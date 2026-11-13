@@ -200,11 +200,11 @@ pub use iroh_live_node::moq_net;
 #[cfg(feature = "rooms")]
 pub use self::rooms_node::RoomsNode;
 pub use iroh_live_node::{
-    Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
-    LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
-    NodeConfig, Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session,
-    Subscription, UnpublishOnDrop, ValueError, ValueReader, ValueWriter, crypto_provider, layout,
-    load_or_create_secret_key,
+    Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, FanOut,
+    Grant, LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample,
+    Node, NodeConfig, Publication, RateControl, Reach, RelayConfig, RelayLink, RelayStatus,
+    SendEstimate, ServingLink, Session, Subscription, UnpublishOnDrop, ValueError, ValueReader,
+    ValueWriter, crypto_provider, layout, load_or_create_secret_key,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;
@@ -285,5 +285,6 @@ mod guide {
         tune => "how-to/tune.md",
         control_access => "how-to/control-access.md",
         tokens => "how-to/tokens.md",
+        rate_control => "architecture/rate-control.md",
     }
 }
