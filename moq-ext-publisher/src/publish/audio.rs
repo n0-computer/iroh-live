@@ -120,7 +120,10 @@ async fn pcm(
 ) -> Result<(), Error> {
     let track = encoding.track_name();
     let input = moq_audio::encode::Input::new(format.sample_rate, format.layout);
-    let options = encoding.options(track.clone());
+    let mut options = encoding.options(track.clone());
+    if let Some(allocator) = job.bandwidth.borrow().clone() {
+        options.bandwidth = allocator;
+    }
     let mut broadcast = job.producer.clone();
     let mut encoder =
         moq_audio::encode::Producer::new(&mut broadcast, job.catalog.clone(), input, &options)
@@ -170,7 +173,10 @@ async fn microphone(
     stop: &CancellationToken,
 ) -> Result<(), Error> {
     let track = encoding.track_name();
-    let encode_options = encoding.options(track.clone());
+    let mut encode_options = encoding.options(track.clone());
+    if let Some(allocator) = job.bandwidth.borrow().clone() {
+        encode_options.bandwidth = allocator;
+    }
 
     let (handle_tx, handle) = oneshot::channel();
     let broadcast = job.producer.clone();
