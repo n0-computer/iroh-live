@@ -14,7 +14,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, Span, debug, info, info_span, trace, warn};
 
 use crate::{
-    NetworkSample, Player, PlayerConfig, clean_close::CleanClose as _, network::NetworkSignals,
+    NetworkSample, Player, PlayerConfig,
+    catalog::{Pausing, Sections},
+    clean_close::CleanClose as _,
+    network::NetworkSignals,
 };
 
 /// How long to look for an ended broadcast again before it counts as gone.
@@ -77,6 +80,9 @@ struct Shared {
     /// Whether the publisher answered that it has no catalog track.
     #[debug(skip)]
     catalog_missing: watch::Sender<bool>,
+    /// Whether the publisher pauses renditions, from the catalog's `rate` section.
+    #[debug(skip)]
+    pausing: watch::Sender<Pausing>,
     closed: CancellationToken,
     #[debug(skip)]
     network: Mutex<Option<NetworkSignals>>,
@@ -347,6 +353,11 @@ impl RemoteBroadcast {
         self.shared.epoch.subscribe()
     }
 
+    /// Returns whether the publisher pauses renditions, as its latest catalog says.
+    pub(crate) fn pausing(&self) -> Pausing {
+        *self.shared.pausing.borrow()
+    }
+
     /// Returns the network signals, if a transport attached any.
     pub(crate) fn network(&self) -> Option<NetworkSignals> {
         self.shared.network.lock().expect("poisoned").clone()
@@ -366,6 +377,7 @@ impl RemoteBroadcast {
         let epoch = watch::Sender::new(Epoch::default());
         let catalog = watch::Sender::new(None);
         let catalog_missing = watch::Sender::new(false);
+        let pausing = watch::Sender::new(Pausing::default());
         let closed = CancellationToken::new();
         let task = {
             let origin = origin.clone();
@@ -373,6 +385,7 @@ impl RemoteBroadcast {
             let catalogs = Catalogs {
                 catalog: catalog.clone(),
                 missing: catalog_missing.clone(),
+                pausing: pausing.clone(),
             };
             let closed = closed.clone();
             n0_future::task::spawn(
@@ -385,6 +398,7 @@ impl RemoteBroadcast {
                 epoch,
                 catalog,
                 catalog_missing,
+                pausing,
                 closed,
                 #[cfg(feature = "record")]
                 local: std::sync::OnceLock::new(),
@@ -543,6 +557,8 @@ struct Catalogs {
     catalog: watch::Sender<Option<Arc<Catalog>>>,
     /// Whether the publisher answered that it has no catalog track.
     missing: watch::Sender<bool>,
+    /// Whether the publisher pauses renditions, from the catalog's `rate` section.
+    pausing: watch::Sender<Pausing>,
 }
 
 /// Reads catalog updates into `catalogs` until the catalog track ends, and reports a missing one.
@@ -550,11 +566,13 @@ struct Catalogs {
 /// Asks again for a catalog track that is not there yet, as
 /// [`RemoteBroadcast::catalog`] describes. Cancellation safe.
 async fn read_catalog(consumer: &moq_net::broadcast::Consumer, catalogs: &Catalogs) {
-    let Catalogs { catalog, missing } = catalogs;
+    let Catalogs {
+        catalog, missing, ..
+    } = catalogs;
     missing.send_if_modified(|missing| std::mem::replace(missing, false));
     let mut retry = CATALOG_RETRY;
     let mut reader = loop {
-        match moq_mux::catalog::Consumer::<()>::new(consumer, Default::default()).await {
+        match moq_mux::catalog::Consumer::<Sections>::new(consumer, Default::default()).await {
             Ok(reader) => {
                 missing.send_if_modified(|missing| std::mem::replace(missing, false));
                 break reader;
@@ -589,7 +607,18 @@ async fn read_catalog(consumer: &moq_net::broadcast::Consumer, catalogs: &Catalo
         match reader.next().await {
             Ok(Some(next)) => {
                 trace!(catalog = ?next.value, "catalog updated");
-                catalog.send_replace(Some(Arc::new(next.value)));
+                let (next, pausing) = crate::catalog::split(next.value);
+                // Before the catalog, so a player that wakes on the catalog
+                // reads the rule that goes with it.
+                catalogs.pausing.send_if_modified(|current| {
+                    let changed = *current != pausing;
+                    if changed {
+                        debug!(?pausing, "the publisher's pausing changed");
+                        *current = pausing;
+                    }
+                    changed
+                });
+                catalog.send_replace(Some(Arc::new(next)));
             }
             Ok(None) => {
                 debug!("catalog track ended");
