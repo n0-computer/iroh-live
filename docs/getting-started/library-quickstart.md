@@ -56,7 +56,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The broadcast is at the path `live/<endpoint id>/hello`, and the ticket names
 that path. `MediaEncoding::default()` is one rendition at the source's size,
-and a rendition encodes only while someone watches it. `MediaSpec::camera()`
+and a rendition encodes only while a viewer subscribes to it. `MediaSpec::camera()`
 publishes the camera and the microphone instead, with the `capture` feature.
 
 ## Watch
@@ -122,12 +122,12 @@ this endpoint. An application that stores its own key sets
 `EndpointConfig::with_secret_key`, and `iroh_live::load_or_create_secret_key(path)`
 keeps one in a file.
 
-## Next steps
+## Where to go next
 
 - To publish a camera, a screen or a file, see
   [Publish](../how-to/publish.md).
 - To draw the frames, see [Watch a broadcast](../how-to/watch.md).
-- For calls and rooms, see [Make a call](../how-to/call.md) and
+- For calls and rooms, see [Make a one-to-one call](../how-to/call.md) and
   [Run a room](../how-to/rooms.md).
 - To reach browsers, see [Serve browsers](../how-to/browsers.md).
 - To learn what a node, a path and a route are, start at
