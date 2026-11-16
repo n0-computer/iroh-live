@@ -102,10 +102,11 @@ patches. Without it the build succeeds, but the first `crypto_provider()`
 call panics with a message that names the block. `crypto-aws-lc-rs` and
 `crypto-ring` do not need the patch. `full` turns
 on the media stack with device capture, speaker playback, GPU rendering,
-recording, PipeWire and PulseAudio. `media` is `player` and `publisher`
-together, and an app that only subscribes and decodes takes `player` alone.
-Without any of them, the crate is the node, tickets and layouts, which is what
-a relay needs. The [features reference](../reference/features.md) lists every
+recording, PipeWire and PulseAudio. It does not include media files (`file`):
+add it when you need it. `media` is `player` and `publisher` together, and an
+app that only subscribes and decodes takes `player` alone. Without any of
+them, the crate is the node, tickets and layouts, which is what a relay needs.
+The [features reference](../reference/features.md) lists every
 feature of every crate.
 
 The same system libraries as for `irl` are needed for `capture`, `pipewire`

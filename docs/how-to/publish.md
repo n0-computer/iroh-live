@@ -60,7 +60,8 @@ clock, so audio and video stay in sync and loop together.
 
 This program publishes the camera, or the screen with `screen` as its first
 argument. A second argument names a WAV, MP3 or MP4 file whose audio plays
-instead of the microphone. It needs the `capture` and `file` features.
+instead of the microphone. It needs the `capture` and `file` features, and
+`file` is not part of `full`: `features = ["full", "file"]`.
 
 ```rust,no_run
 use iroh::protocol::Router;
