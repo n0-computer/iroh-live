@@ -48,7 +48,22 @@ cargo install --locked --path iroh-live-cli
 
 `irl` turns on every feature by default. The Linux-only ones compile to
 nothing on macOS and Windows. To cross-compile for a Raspberry Pi, see
-[Cross-compile for aarch64](../how-to/cross-compile.md).
+[Publish from a Raspberry Pi](../how-to/raspberry-pi.md#cross-compiling).
+
+## Build the iroh-live relay
+
+The relay has no prebuilt binary. Its build script bundles the web viewer it
+serves to browsers, so building it also needs [Node.js](https://nodejs.org/)
+and `npm` on `PATH`. The first build runs `npm install` in
+`iroh-live-relay/web`, which downloads the viewer's dependencies.
+
+```sh
+cargo install --locked --path iroh-live-relay
+```
+
+A workspace build, such as `cargo build --workspace`, builds the relay too and
+needs `npm` as well. [Run the iroh-live relay](../how-to/run-relay.md)
+continues from here.
 
 ## Use the library
 
@@ -97,10 +112,10 @@ The same system libraries as for `irl` are needed for `capture`, `pipewire`
 and `render`. A build without those features needs none of them.
 
 When a moq release contains the APIs iroh-live uses, crates.io versions will
-replace the git pins. Breaking changes are listed in
-[Migrating](../migration.md).
+replace the git pins. [Migrating from the previous
+release](../migration.md) lists the breaking changes.
 
-## Next steps
+## Where to go next
 
 - [Quickstart: CLI](cli-quickstart.md)
 - [Quickstart: library](library-quickstart.md)

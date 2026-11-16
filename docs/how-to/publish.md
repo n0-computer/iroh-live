@@ -19,8 +19,8 @@ irl publish --video none --audio file:music.mp3:loop
 ```
 
 The [CLI reference](../reference/cli.md#sources) lists every source, and
-[Raspberry Pi](raspberry-pi.md) covers the Pi camera. The next section
-explains the two ways to publish a file.
+[Publish from a Raspberry Pi](raspberry-pi.md) covers the Pi camera. The next
+section explains the two ways to publish a file.
 
 ## Publish a file
 
@@ -160,7 +160,7 @@ feeds it.
 - `MediaFile` publishes an MP4 file as it is or decodes it, see
   [Publish a file](#publish-a-file).
 - `rpicam_h264` publishes the Raspberry Pi camera's own H.264, see
-  [Raspberry Pi](raspberry-pi.md).
+  [Publish from a Raspberry Pi](raspberry-pi.md).
 - The source specifiers of `irl`, such as `cam:2`, `screen` or
   `file:clip.mp4:loop`, parse into `spec::VideoSourceSpec` and
   `spec::AudioSourceSpec`. A `MediaSpec` pairs a video with its audio, and

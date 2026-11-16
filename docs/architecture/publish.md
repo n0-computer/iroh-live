@@ -43,6 +43,12 @@ previews can read it.
   thread-bound platform objects.
 - `rpicam(config)` reads raw pictures from `rpicam-vid` on a Raspberry Pi.
 
+The test pattern changes every frame on purpose. A static image compresses
+to almost nothing after the first keyframe, so a test that waits for bytes
+would pass on a stalled pipeline. With `AudioSource::test_pattern`, it shows
+smoothness, dropped frames, latency and A/V sync without a camera or
+microphone.
+
 `FrameSender::push` never blocks: a new video frame replaces one not yet taken.
 `FrameSender::demand()` reports whether anything wants the frames: a rendition
 that encodes, or a `VideoFrames` handle from `VideoSource::frames()`. An
@@ -76,7 +82,7 @@ returns the same token, for a device that something else opens next.
 `set_encoded_video` takes H.264 that is already encoded: an Annex-B byte
 stream such as `rpicam_h264(config)` returns, or a file's access units with
 their timestamps from `MediaFile::encoded_video`. On a Raspberry Pi,
-`rpicam-vid` encodes in hardware and no raw picture reaches us.
+`rpicam-vid` encodes in hardware and no raw picture reaches iroh-live.
 `set_encoded_audio` takes a file's AAC the same way, and `set_encoded_file`
 sets whichever of the two a `MediaFile` has.
 
@@ -91,7 +97,8 @@ of the file `VideoOpenOptions::with_file` holds, shares the file's clock.
 `AudioSource` has these constructors:
 
 - `microphone(config)` opens a microphone from moq-audio's `capture::Config`.
-- `file(path, at_end)` decodes a WAV, MP3 or MP4 file in real time. The
+- `file(path, at_end)` decodes a WAV, MP3 or MP4 file in real time, a WAV or
+  MP3 with symphonia on its own thread and an MP4 through `MediaFile`. The
   `FileEnd` says whether it stops or restarts at the end of the file.
 - `tone(hz, layout)` and `test_pattern(layout)` generate sound.
 - `push(format)` returns a `FrameSender` for PCM the application produces,
@@ -282,7 +289,7 @@ renditions scale them. The decode path puts pictures back into
 presentation order, since moq-video's VideoToolbox backend returns them in
 decode order.
 
-See [Raspberry Pi](../how-to/raspberry-pi.md) for `rpicam_h264`.
+See [Publish from a Raspberry Pi](../how-to/raspberry-pi.md) for `rpicam_h264`.
 
 ## Catalog and clock
 
