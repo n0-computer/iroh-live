@@ -1,18 +1,28 @@
-//! A room member's broadcast as media, followed across its subscriptions.
+//! A room member's broadcast as media, followed across its subscriptions,
+//! and this member's broadcast published with the node's allocator.
 
+#[cfg(feature = "player")]
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "player")]
 use iroh::EndpointId;
+#[cfg(feature = "player")]
 use iroh_live_node::Subscription;
 use iroh_live_rooms::Room;
+#[cfg(feature = "player")]
 use moq_ext_player::RemoteBroadcast;
+#[cfg(feature = "publisher")]
+use moq_ext_publisher::LocalBroadcast;
+#[cfg(feature = "player")]
 use tracing::{Instrument, debug, info_span};
 
-use crate::network::{sealed, signals};
+#[cfg(feature = "player")]
+use crate::network::signals;
 
-/// Reads a room member's broadcast as media.
+/// Reads a room member's broadcast as media, and publishes this member's.
 ///
-/// The trait is sealed: only [`Room`] implements it.
+/// The trait is sealed: only [`Room`] implements it. `watch` needs the
+/// `player` feature, `publish_media` the `publisher` feature.
 ///
 /// # Examples
 ///
@@ -46,11 +56,37 @@ pub trait RoomExt: sealed::Sealed {
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
+    #[cfg(feature = "player")]
     #[must_use]
     fn watch(&self, peer: EndpointId, name: &str) -> RemoteBroadcast;
+
+    /// Publishes a [`LocalBroadcast`] into the room as `name`, to its members only, and returns it.
+    ///
+    /// On a node with [`rate_control`](iroh_live_node::NodeConfig::rate_control),
+    /// the broadcast's encoders follow
+    /// [`Node::bandwidth`](iroh_live_node::Node::bandwidth). Otherwise this
+    /// is [`Room::publish`], which stays for a bare producer.
+    ///
+    /// # Errors
+    ///
+    /// Fails like [`Room::publish`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    #[cfg(feature = "publisher")]
+    fn publish_media(&self, name: &str) -> Result<LocalBroadcast, iroh_live_rooms::Error>;
 }
 
 impl RoomExt for Room {
+    #[cfg(feature = "publisher")]
+    fn publish_media(&self, name: &str) -> Result<LocalBroadcast, iroh_live_rooms::Error> {
+        let broadcast: LocalBroadcast = self.publish(name)?;
+        crate::publish::follow_rate(self.node(), &broadcast);
+        Ok(broadcast)
+    }
+
+    #[cfg(feature = "player")]
     fn watch(&self, peer: EndpointId, name: &str) -> RemoteBroadcast {
         let serving = Arc::new(Mutex::new(None::<Subscription>));
         let span = info_span!("watch", peer = %peer.fmt_short(), %name);
@@ -82,8 +118,10 @@ impl RoomExt for Room {
 ///
 /// Dropped with the feed once the subscriptions end, so the last one does
 /// not stay open with the remote broadcast.
+#[cfg(feature = "player")]
 struct Serving(Arc<Mutex<Option<Subscription>>>);
 
+#[cfg(feature = "player")]
 impl Serving {
     /// Replaces the subscription that serves now.
     fn set(&self, subscription: Option<Subscription>) {
@@ -91,8 +129,17 @@ impl Serving {
     }
 }
 
+#[cfg(feature = "player")]
 impl Drop for Serving {
     fn drop(&mut self) {
         self.set(None);
     }
+}
+
+mod sealed {
+    /// Keeps [`RoomExt`](super::RoomExt) to the type implemented here.
+    #[allow(unnameable_types, reason = "a sealed trait is unnameable on purpose")]
+    pub trait Sealed {}
+
+    impl Sealed for iroh_live_rooms::Room {}
 }

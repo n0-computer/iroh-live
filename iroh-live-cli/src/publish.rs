@@ -6,7 +6,7 @@
 
 use iroh_live::{
     layout::LiveLayout,
-    media::{LocalBroadcast, SlotState},
+    media::{LiveLayoutExt, LocalBroadcast, SlotState},
 };
 use n0_error::Result;
 use tracing::info;
@@ -54,7 +54,7 @@ async fn setup_capture(args: &PublishArgs) -> Result<(SharedNode, LocalBroadcast
     let node = bind_node(args.transport.inbound()).await?;
     let (node, (broadcast, ticket)) = transport::with_node(node, async |node| {
         let broadcast: LocalBroadcast =
-            LiveLayout::default().publish(node, &args.transport.name)?;
+            LiveLayout::default().publish_media(node, &args.transport.name)?;
         source::configure(&broadcast, &args.capture, None).await?;
         let ticket = transport::advertise(node, &args.transport)?;
         // `--test-source` overrides both flags, so log what was opened.

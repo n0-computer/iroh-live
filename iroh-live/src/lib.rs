@@ -29,7 +29,7 @@ use iroh_live::{
     BroadcastTicket, EndpointConfig, Node,
     layout::LiveLayout,
     media::{
-        LocalBroadcast, PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition,
+        LiveLayoutExt, LocalBroadcast, PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition,
         VideoSource, video,
     },
 };
@@ -42,7 +42,7 @@ let node = Node::new(endpoint.clone(), layout.config());
 let router = node.mount(Router::builder(endpoint)).spawn();
 
 // Created in the node's route table: peers read it without a copy.
-let broadcast: LocalBroadcast = layout.publish(&node, "studio")?;
+let broadcast: LocalBroadcast = layout.publish_media(&node, "studio")?;
 let source = VideoSource::test_pattern(
     video::Size::new(1280, 720),
     video::FrameRate::new(30, 1).expect("a valid rate"),
@@ -137,7 +137,9 @@ pub mod calls;
 mod error;
 #[cfg(feature = "player")]
 mod network;
-#[cfg(all(feature = "player", feature = "rooms"))]
+#[cfg(feature = "publisher")]
+mod publish;
+#[cfg(all(any(feature = "player", feature = "publisher"), feature = "rooms"))]
 mod room;
 #[cfg(feature = "rooms")]
 mod rooms_node;
@@ -189,7 +191,9 @@ pub mod media {
 
     #[cfg(feature = "player")]
     pub use crate::network::SubscriptionExt;
-    #[cfg(all(feature = "player", feature = "rooms"))]
+    #[cfg(feature = "publisher")]
+    pub use crate::publish::LiveLayoutExt;
+    #[cfg(feature = "rooms")]
     pub use crate::room::RoomExt;
 }
 pub use iroh_live_node as node;
