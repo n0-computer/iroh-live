@@ -152,7 +152,7 @@ pub struct Config {
     /// covers its path and every path beneath it, and the empty prefix `""`
     /// covers every path. A wildcard such as `anon/**` is refused. Prefixes
     /// are rooted at `/`, as moq-relay reads them. A publish prefix may not
-    /// reach live/<id>/... or rooms/<id>/..., whose paths name an iroh
+    /// reach `live/<id>/...` or `rooms/<id>/...`, whose paths name an iroh
     /// publisher.
     #[arg(long, value_name = "PREFIX", value_delimiter = ',')]
     pub auth_public: Vec<Prefix>,
@@ -167,8 +167,8 @@ pub struct Config {
 
     /// Lets iroh clients without a token publish at their own paths, and makes the relay private.
     ///
-    /// Their own paths are live/<id>/** and rooms/*/<id>/**, the paths that
-    /// name their endpoint id. They read only what the --auth-public patterns
+    /// Their own paths are `live/<id>/...` and `rooms/<id>/...`, the paths that
+    /// name their endpoint id. They read only what the --auth-public prefixes
     /// allow. Browsers have no endpoint id, so they gain nothing. Anyone can
     /// make a new endpoint id, so this lets anyone publish.
     #[arg(long)]
