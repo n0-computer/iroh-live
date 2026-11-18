@@ -73,7 +73,8 @@ impl From<ChainError> for Rejection {
 ///
 /// The prefixes are relative to [`root`](Self::root), as in a moq-auth JWT,
 /// and each covers its path and every path beneath it. One capability permits
-/// another when its paths cover the other's.
+/// another when its paths cover the other's. Build one with [`new`](Self::new)
+/// and the `with_*` methods, since later kinds of rights may add fields.
 ///
 /// On the wire each prefix is spelled as the subtree pattern it covers,
 /// `foo/**` or `**`, which verifiers from before prefixes read the same way.
@@ -83,6 +84,7 @@ impl From<ChainError> for Rejection {
 /// subtree. Such a chain must be issued again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "Wire", try_from = "Wire")]
+#[non_exhaustive]
 pub struct MoqCapability {
     /// The path the prefixes are relative to.
     pub root: String,
