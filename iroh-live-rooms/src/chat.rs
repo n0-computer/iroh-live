@@ -6,23 +6,20 @@
 //! [`Chat`] is the whole thing in one handle: it publishes this member's chat,
 //! reads every other member's, and hands their messages over through
 //! [`Chat::try_recv`] or [`Chat::recv`]. [`Writer`] and [`read`] are the
-//! parts, for an application that follows the membership itself.
+//! parts, for an application that reads each member with
+//! [`Room::for_each_member`] itself.
 
-use std::{
-    collections::{HashMap, VecDeque},
-    time::Duration,
-};
+use std::{collections::VecDeque, time::Duration};
 
 use iroh::EndpointId;
 use moq_json::window;
 use moq_net::{broadcast, track};
 use n0_error::{Result, StdResultExt};
 use n0_future::task::AbortOnDropHandle;
-use n0_watcher::Watcher;
 use tokio::{sync::mpsc, time::Instant};
 use tracing::{debug, warn};
 
-use crate::Room;
+use crate::{Room, members::RETRY};
 
 /// The name of the track that carries the chat window.
 const TRACK: &str = "chat";
@@ -44,9 +41,6 @@ const SEND_QUEUE: usize = 16;
 
 /// How many received messages wait for the application in [`Chat`].
 const RECV_QUEUE: usize = 64;
-
-/// How long a reader waits before reading a member again.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// How many delivered messages a reader remembers to skip replays.
 const REMEMBERED: usize = 64;
@@ -86,7 +80,9 @@ impl Chat {
     pub fn new(room: &Room) -> Result<Self> {
         let writer = Writer::new(room.publish(NAME)?)?;
         let (tx, rx) = mpsc::channel(RECV_QUEUE);
-        let follow = tokio::spawn(follow(room.clone(), tx));
+        let reader = room.clone();
+        let follow = room.for_each_member(NAME, move |from| read(reader.clone(), from, tx.clone()));
+        let follow = tokio::spawn(follow);
         Ok(Self {
             writer,
             rx,
@@ -112,30 +108,6 @@ impl Chat {
     /// Returns `None` once the room was left. Cancel safe.
     pub async fn recv(&mut self) -> Option<Message> {
         self.rx.recv().await
-    }
-}
-
-/// Keeps one chat reader per member that publishes chat, until `tx` closes.
-async fn follow(room: Room, tx: mpsc::Sender<Message>) {
-    let mut state = room.state();
-    let mut readers: HashMap<EndpointId, AbortOnDropHandle<()>> = HashMap::new();
-    loop {
-        let members = state.get().members;
-        readers.retain(|id, _| {
-            members
-                .get(id)
-                .is_some_and(|member| member.broadcasts.contains(NAME))
-        });
-        for (id, member) in &members {
-            if member.broadcasts.contains(NAME) && !readers.contains_key(id) {
-                let reader = tokio::spawn(read(room.clone(), *id, tx.clone()));
-                readers.insert(*id, AbortOnDropHandle::new(reader));
-            }
-        }
-        tokio::select! {
-            changed = state.updated() => if changed.is_err() { return },
-            () = tx.closed() => return,
-        }
     }
 }
 

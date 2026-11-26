@@ -134,15 +134,23 @@ contain a slash.
 
 `Room::publish_value::<T>(name, track)` publishes state the members share,
 such as presence or a game, as a broadcast with one latest-value JSON track
-and no media catalog. Members read it with
-`room.subscribe(peer, name).await?.value_track::<T>(track)`. The broadcast
-leaves the room when the last clone of its `ValueWriter` drops. `irl room`
-shows no tile for a broadcast without a catalog.
+and no media catalog. `Room::read_values::<T>(name, track)` reads it from
+every member that publishes it, as `(member, value)` updates, with `None`
+once a member stops. It reads a member again when its read ends. For one
+member, `room.subscribe(peer, name).await?.value_track::<T>(track)` reads
+the track directly. The broadcast leaves the room when the last clone of its
+`ValueWriter` drops. `irl room` shows no tile for a broadcast without a
+catalog.
 
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, so no other peer can stand in
 for it. It waits until the member announces the name, so bound the wait with
 a timeout. Leaving the room does not close subscriptions.
+
+`Room::for_each_member(name, task)` runs a task for each member that
+publishes `name`, and aborts it once the member no longer does.
+`read_values` and the chat build on it, and an application can read its own
+tracks the same way.
 
 A grid cannot follow the room state alone. A member can end a broadcast and
 publish it again before its announcement changes, and a member can drop this

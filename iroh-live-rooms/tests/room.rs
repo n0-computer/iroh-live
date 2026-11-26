@@ -744,3 +744,40 @@ async fn a_published_value_reaches_the_other_member() {
     peer_b.shutdown().await;
     peer_a.shutdown().await;
 }
+
+/// `read_values` reports a member's value as it publishes it, and the member once it stops.
+#[tokio::test]
+#[traced_test]
+async fn read_values_follows_a_member_until_it_stops() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let a = peer_a.id();
+    let mut presence = room_b.read_values::<String>("presence", "status");
+    let status = room_a
+        .publish_value::<String>("presence", "status")
+        .expect("publish");
+    status.update(&"typing".to_owned()).expect("update");
+
+    let (from, value) = tokio::time::timeout(TIMEOUT, presence.recv())
+        .await
+        .expect("timed out on the value")
+        .expect("reader closed");
+    assert_eq!(from, a);
+    assert_eq!(value.expect("a value").value, "typing");
+
+    drop(status);
+    let (from, value) = tokio::time::timeout(TIMEOUT, presence.recv())
+        .await
+        .expect("timed out on the stop")
+        .expect("reader closed");
+    assert_eq!(from, a);
+    assert!(value.is_none(), "a stopped member reported a value");
+
+    room_b.leave().await;
+    let end = tokio::time::timeout(TIMEOUT, presence.recv())
+        .await
+        .expect("timed out on the end");
+    assert!(end.is_none(), "the reader outlived the room");
+    room_a.leave().await;
+    peer_b.shutdown().await;
+    peer_a.shutdown().await;
+}

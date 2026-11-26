@@ -9,8 +9,10 @@ returns a `Room` with its membership as a watched `RoomState`. `Room::publish`
 places a broadcast at `rooms/<member>/<topic>/<name>` visible to the members
 only, and `Room::subscribe` reads a member's broadcast on demand.
 `Room::publish_value` publishes state the members share as one
-latest-value JSON track, with no media catalog. Most
-applications get this through `iroh_live::rooms`.
+latest-value JSON track, with no media catalog, and `Room::read_values` reads
+it from every member. `Room::for_each_member` runs a task for each member
+that publishes a name. Most applications get this through
+`iroh_live::rooms`.
 
 ```rust
 use iroh_live_rooms::{RoomTicket, Rooms};

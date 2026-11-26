@@ -7,7 +7,9 @@
 //! on demand. The rooms know nothing of what the broadcasts carry, apart
 //! from [`chat`], a text chat every member can publish next to its media,
 //! and [`Room::publish_value`], a broadcast of one latest-value JSON track
-//! for state the members share.
+//! for state the members share, which [`Room::read_values`] reads from every
+//! member. Both readers build on [`Room::for_each_member`], which runs a
+//! task for each member that publishes a given name.
 //!
 //! A member stays in the room while its gossip lease holds. It renews the
 //! lease every thirty seconds, and drops out about two minutes after the last
@@ -77,11 +79,13 @@
 
 mod actor;
 pub mod chat;
+mod members;
 mod room;
 mod rooms;
 mod ticket;
 
 pub use self::{
+    members::MemberValues,
     room::{MemberConnection, Room, RoomMember, RoomState, RoomsLayout},
     rooms::{ALPN, Error, Rooms},
     ticket::RoomTicket,
