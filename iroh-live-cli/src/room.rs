@@ -110,7 +110,7 @@ mod window {
     //! The room window: a grid of everybody's pictures over a chat panel.
 
     use std::{
-        collections::{BTreeSet, HashMap, HashSet, VecDeque},
+        collections::{BTreeSet, HashSet, VecDeque},
         time::{Duration, Instant},
     };
 
@@ -176,15 +176,19 @@ mod window {
             .with_broadcast(broadcast.clone());
         crate::ui::run_window("irl room", fullscreen, teardown.clone(), move |cc| {
             let (chat_tx, chat_rx) = mpsc::channel(CHAT_QUEUE);
+            let chat_readers = {
+                let (reader, ctx) = (room.clone(), cc.egui_ctx.clone());
+                room.for_each_member(chat::NAME, move |from| {
+                    read_chat(reader.clone(), from, chat_tx.clone(), ctx.clone())
+                })
+            };
             RoomApp {
                 teardown,
                 state: room.state(),
                 known: RoomState::default(),
                 _wake: wake_on_room(&cc.egui_ctx, &room),
-                ctx: cc.egui_ctx.clone(),
-                chat_tx,
                 chat_rx,
-                chat_readers: HashMap::new(),
+                _chat_readers: AbortOnDropHandle::new(tokio::spawn(chat_readers)),
                 chat_writer: chat,
                 room,
                 ticket,
@@ -215,19 +219,16 @@ mod window {
         room: Room,
         /// The room's membership, read every pass.
         state: n0_watcher::Direct<RoomState>,
-        /// The membership the grid and the chat last caught up with.
+        /// The membership the grid and the join and leave lines last caught up with.
         known: RoomState,
-        /// Where the chat readers hand messages over.
-        chat_tx: mpsc::Sender<chat::Message>,
         /// Chat messages the readers handed over, drained every pass.
         chat_rx: mpsc::Receiver<chat::Message>,
-        /// One chat reader per member that publishes chat.
-        chat_readers: HashMap<EndpointId, AbortOnDropHandle<()>>,
+        /// Keeps one chat reader per member that publishes chat.
+        _chat_readers: AbortOnDropHandle<()>,
         /// This member's chat broadcast.
         chat_writer: chat::Writer,
         /// Wakes the window when the room changes.
         _wake: AbortOnDropHandle<()>,
-        ctx: egui::Context,
         /// The room's ticket, shown in the top bar.
         ticket: String,
         /// The name this node announced, used to label its own chat lines.
@@ -305,7 +306,7 @@ mod window {
     }
 
     impl RoomApp {
-        /// Updates the grid, chat readers, and join and leave lines.
+        /// Updates the grid, and the join and leave lines.
         ///
         /// Join and leave lines follow membership changes only. The grid also
         /// catches up when a reconcile is due, because a tile can close while
@@ -334,7 +335,6 @@ mod window {
             }
             self.reconcile_at = None;
             self.reconcile_tiles();
-            self.reconcile_chat();
         }
 
         /// Opens tiles for newly listed broadcasts and drops unlisted ones.
@@ -374,28 +374,6 @@ mod window {
                     self.playback,
                     self.speaker.clone(),
                 ));
-            }
-        }
-
-        /// Keeps one chat reader per member that publishes chat.
-        fn reconcile_chat(&mut self) {
-            let members = &self.known.members;
-            self.chat_readers.retain(|remote, _| {
-                members
-                    .get(remote)
-                    .is_some_and(|peer| peer.broadcasts.contains(chat::NAME))
-            });
-            for (remote, peer) in members {
-                if peer.broadcasts.contains(chat::NAME) && !self.chat_readers.contains_key(remote) {
-                    let reader = read_chat(
-                        self.room.clone(),
-                        *remote,
-                        self.chat_tx.clone(),
-                        self.ctx.clone(),
-                    );
-                    self.chat_readers
-                        .insert(*remote, AbortOnDropHandle::new(tokio::spawn(reader)));
-                }
             }
         }
 

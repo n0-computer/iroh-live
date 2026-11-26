@@ -51,7 +51,7 @@ use iroh_live::{
         spec::{AudioSourceSpec, TestTone, VideoOpenOptions, VideoSourceSpec},
         video,
     },
-    rooms::{Room, RoomState, RoomTicket, Rooms, RoomsLayout, chat::Chat},
+    rooms::{MemberValues, Room, RoomState, RoomTicket, Rooms, RoomsLayout, chat::Chat},
 };
 use moq_ext_bevy::{VideoTexture, VideoTexturePlugin};
 use n0_error::{Result, StdResultExt};
@@ -151,8 +151,6 @@ enum Source {
 
 /// What the network tasks hand to the frame loop.
 enum NetEvent {
-    /// A member's newest cubes, or none once it left.
-    State(EndpointId, MemberState),
     /// A player of the named broadcast for `entity`.
     ///
     /// For an own cube it carries the published broadcast too.
@@ -170,12 +168,13 @@ struct Net {
     /// The speaker every cube plays its sound on, if one opened.
     speaker: Option<Engine>,
     state: ValueWriter<MemberState>,
+    /// The other members' cubes.
+    worlds: MemberValues<MemberState>,
     events: mpsc::Receiver<NetEvent>,
     events_tx: mpsc::Sender<NetEvent>,
     ticket: String,
     /// The other members, as of this frame.
     members: n0_watcher::Direct<RoomState>,
-    _follow: AbortOnDropHandle<()>,
 }
 
 /// The editor's own state.
@@ -437,56 +436,20 @@ async fn connect(
         .ok();
     let chat = Chat::new(&room)?;
     let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
-    let follow = tokio::spawn(follow(room.clone(), events_tx.clone()));
     info!(ticket = %room.ticket(), "joined the room");
     joined.set((room.clone(), router)).ok();
     Ok(Net {
         tokio,
         ticket: room.ticket().to_string(),
         members: room.state(),
+        worlds: room.read_values(WORLD, STATE),
         room,
         chat,
         speaker,
         state,
         events,
         events_tx,
-        _follow: AbortOnDropHandle::new(follow),
     })
-}
-
-/// Keeps one world reader per member that has one.
-async fn follow(room: Room, tx: mpsc::Sender<NetEvent>) {
-    let mut state = room.state();
-    let mut readers: HashMap<EndpointId, AbortOnDropHandle<()>> = HashMap::new();
-    loop {
-        let members = state.get().members;
-        let has_world = |id: &EndpointId| {
-            members
-                .get(id)
-                .is_some_and(|m| m.broadcasts.contains(WORLD))
-        };
-        let gone: Vec<_> = readers
-            .keys()
-            .filter(|id| !has_world(id))
-            .copied()
-            .collect();
-        for id in gone {
-            readers.remove(&id);
-            tx.send(NetEvent::State(id, MemberState::default()))
-                .await
-                .ok();
-        }
-        for id in members.keys().filter(|id| has_world(id)) {
-            readers.entry(*id).or_insert_with(|| {
-                let (room, peer, tx) = (room.clone(), *id, tx.clone());
-                let task = retry(tx, move |tx| read_world(room.clone(), peer, tx));
-                AbortOnDropHandle::new(tokio::spawn(task))
-            });
-        }
-        if tx.is_closed() || state.updated().await.is_err() {
-            return;
-        }
-    }
 }
 
 /// Runs `attempt` again each time it ends, until the frame loop is gone.
@@ -500,18 +463,6 @@ where
         }
         tokio::time::sleep(RETRY).await;
     }
-}
-
-/// Reads member `peer`'s cubes into `tx`.
-async fn read_world(room: Room, peer: EndpointId, tx: mpsc::Sender<NetEvent>) -> Result<()> {
-    let subscription = room.subscribe(peer, WORLD).await?;
-    let mut reader = subscription.value_track::<MemberState>(STATE)?;
-    while let Some(state) = reader.latest().await.std_context("reading the cubes")? {
-        if tx.send(NetEvent::State(peer, state.value)).await.is_err() {
-            break;
-        }
-    }
-    Ok(())
 }
 
 /// Returns how every cube plays: with its sound on the speaker, if there is one.
@@ -1094,11 +1045,12 @@ fn network(
     // Only a member's newest state counts. Applying two in one frame would
     // compare the second with components the first has not written yet.
     let mut states = BTreeMap::new();
+    while let Some((owner, state)) = net.worlds.try_recv() {
+        // A member that stopped publishing has no cubes.
+        states.insert(owner, state.map(|state| state.value).unwrap_or_default());
+    }
     while let Ok(event) = net.events.try_recv() {
         match event {
-            NetEvent::State(owner, state) => {
-                states.insert(owner, state);
-            }
             NetEvent::Video(entity, broadcast, player, published) => {
                 // A player for a cube deleted or switched meanwhile drops here.
                 let Ok(mut hold) = holds.get_mut(entity) else {

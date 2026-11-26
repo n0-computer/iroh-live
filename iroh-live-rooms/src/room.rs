@@ -180,7 +180,8 @@ impl Room {
     /// For state the members share, such as presence, a cursor or a game:
     /// each [`update`](ValueWriter::update) replaces the value, and a member
     /// that subscribes late gets the current one at once. Members read it
-    /// with [`subscribe`](Self::subscribe) and
+    /// from everyone with [`read_values`](Self::read_values), or from one
+    /// member with [`subscribe`](Self::subscribe) and
     /// [`Subscription::value_track`]. The track exists before the broadcast
     /// is announced, so no member misses it, and the broadcast carries no
     /// media catalog. The last clone of the writer to drop finishes the track
