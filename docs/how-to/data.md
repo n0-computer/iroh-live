@@ -118,8 +118,10 @@ async fn read_latency(subscription: &Subscription) -> Result<(), Box<dyn std::er
 
 `LocalBroadcast::value_track` puts such a track next to the video and audio,
 and also returns a `ValueWriter`. Create it in the fill closure of
-`Node::publish_with`, so it exists before anyone can ask for it. `iroh_live::json` re-exports moq-json for other typed
-JSON tracks.
+`Node::publish_with`, so it exists before anyone can ask for it. In a room,
+`Room::publish_value` publishes the track to the members, as
+[Rooms](rooms.md) describes. `iroh_live::json` re-exports moq-json for other
+typed JSON tracks.
 
 ## Where to go next
 

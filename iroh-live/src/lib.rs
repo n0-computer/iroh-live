@@ -199,8 +199,9 @@ pub use iroh_live_rooms as rooms;
 ///
 /// [`Node::publish_value`] publishes a broadcast with one latest-value track,
 /// and [`Subscription::value_track`] reads it with a [`ValueReader`] that
-/// follows the subscription to a restarted publisher. A track next to media goes
-/// through `LocalBroadcast::value_track`, and any other through
+/// follows the subscription to a restarted publisher. In a room,
+/// `Room::publish_value` publishes one to the members. A track next to media
+/// goes through `LocalBroadcast::value_track`, and any other through
 /// [`ValueWriter::new`] on a track of your own. The track counts
 /// milliseconds, and the [`ValueWriter`] stamps each update with the time it
 /// is made. This publishes a latency in milliseconds and reads it back:

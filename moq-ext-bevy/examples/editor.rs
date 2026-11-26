@@ -175,7 +175,6 @@ struct Net {
     ticket: String,
     /// The other members, as of this frame.
     members: n0_watcher::Direct<RoomState>,
-    _world: LocalBroadcast,
     _follow: AbortOnDropHandle<()>,
 }
 
@@ -429,9 +428,8 @@ async fn connect(
     let ticket = ticket.unwrap_or_else(RoomTicket::generate);
     let room = rooms.join(&ticket, name).await?;
 
-    let world: LocalBroadcast = room.publish(WORLD)?;
     // `publish_state` writes the first state.
-    let state = world.value_track(STATE)?;
+    let state = room.publish_value(WORLD, STATE)?;
 
     let speaker = Engine::open(Default::default())
         .await
@@ -452,7 +450,6 @@ async fn connect(
         state,
         events,
         events_tx,
-        _world: world,
         _follow: AbortOnDropHandle::new(follow),
     })
 }

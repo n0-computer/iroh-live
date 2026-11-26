@@ -192,6 +192,7 @@ mod window {
                 tiles: Vec::new(),
                 opening_keys: HashSet::new(),
                 opening: JoinSet::new(),
+                no_media: HashSet::new(),
                 reconcile_at: None,
                 chat: ChatState::default(),
                 preview: VideoView::new(
@@ -236,7 +237,9 @@ mod window {
         /// The broadcasts being opened, so none is opened twice.
         opening_keys: HashSet<(EndpointId, String)>,
         /// Subscriptions still opening, with their keys.
-        opening: JoinSet<(EndpointId, String, Option<Opened>)>,
+        opening: JoinSet<(EndpointId, String, Opening)>,
+        /// The broadcasts without a media catalog, skipped while listed.
+        no_media: HashSet<(EndpointId, String)>,
         /// When to reconcile the grid after a tile dropped or failed to open.
         reconcile_at: Option<Instant>,
         chat: ChatState,
@@ -262,6 +265,15 @@ mod window {
     struct Opened {
         sub: Subscribed,
         player: Player,
+    }
+
+    /// How opening a member's broadcast ended.
+    enum Opening {
+        Opened(Box<Opened>),
+        /// The broadcast has no catalog, such as a member's shared state.
+        NoMedia,
+        /// The broadcast could not be opened, and is retried while listed.
+        Failed,
     }
 
     impl eframe::App for RoomApp {
@@ -341,8 +353,12 @@ mod window {
             self.close_tiles("no longer published", |tile| {
                 !wanted.contains(&(tile.remote, tile.name.clone()))
             });
+            self.no_media.retain(|key| wanted.contains(key));
             for (remote, name) in wanted {
                 let key = (remote, name.clone());
+                if self.no_media.contains(&key) {
+                    continue;
+                }
                 let shown = self
                     .tiles
                     .iter()
@@ -408,11 +424,19 @@ mod window {
                         continue;
                     }
                 };
-                self.opening_keys.remove(&(remote, name.clone()));
-                let Some(Opened { sub, player }) = opened else {
-                    // Retried after a pause if the member still lists it.
-                    self.reconcile_later(ctx);
-                    continue;
+                let key = (remote, name.clone());
+                self.opening_keys.remove(&key);
+                let Opened { sub, player } = match opened {
+                    Opening::Opened(opened) => *opened,
+                    Opening::NoMedia => {
+                        self.no_media.insert(key);
+                        continue;
+                    }
+                    Opening::Failed => {
+                        // Retried after a pause if the member still lists it.
+                        self.reconcile_later(ctx);
+                        continue;
+                    }
                 };
                 if !self
                     .known
@@ -632,46 +656,70 @@ mod window {
         }))
     }
 
-    /// Subscribes to a member's broadcast and plays it.
-    ///
-    /// Returns `None` with the key when the broadcast cannot be reached or
-    /// produces no catalog within [`PEER_TIMEOUT`].
+    /// Subscribes to a member's broadcast and plays it, returning the key with the outcome.
     async fn open(
         room: Room,
         remote: EndpointId,
         name: String,
         playback: PlaybackArgs,
         speaker: Option<Speaker>,
-    ) -> (EndpointId, String, Option<Opened>) {
+    ) -> (EndpointId, String, Opening) {
         let opened = open_inner(room, remote, &name, playback, speaker).await;
         (remote, name, opened)
     }
 
-    /// Subscribes to `name` of `remote` and starts playing it, or returns `None` on failure.
+    /// Subscribes to `name` of `remote` and starts playing it.
+    ///
+    /// Fails when the broadcast cannot be reached or produces no catalog
+    /// within [`PEER_TIMEOUT`], and finds no media when its publisher has no
+    /// catalog track.
     async fn open_inner(
         room: Room,
         remote: EndpointId,
         name: &str,
         playback: PlaybackArgs,
         speaker: Option<Speaker>,
-    ) -> Option<Opened> {
+    ) -> Opening {
         let config = crate::playback::player_config(&playback, speaker.as_ref());
         // A member may announce a name it never publishes.
         let opened = tokio::time::timeout(PEER_TIMEOUT, async {
             let subscription = room.subscribe(remote, name).await?;
-            crate::playback::open(Subscribed::open(subscription), config).await
+            if lacks_catalog(&subscription.broadcast()).await {
+                return n0_error::Ok(None);
+            }
+            crate::playback::open(Subscribed::open(subscription), config)
+                .await
+                .map(Some)
         });
         match opened.await {
-            Ok(Ok((sub, player))) => Some(Opened { sub, player }),
+            Ok(Ok(Some((sub, player)))) => Opening::Opened(Box::new(Opened { sub, player })),
+            Ok(Ok(None)) => {
+                info!(peer = %short(remote), %name, "peer broadcast has no catalog, not showing it");
+                Opening::NoMedia
+            }
             Ok(Err(err)) => {
                 warn!(peer = %short(remote), %name, error = format_args!("{err:#}"), "peer broadcast failed to open");
-                None
+                Opening::Failed
             }
             Err(_) => {
                 warn!(peer = %short(remote), %name, "peer broadcast produced no catalog");
-                None
+                Opening::Failed
             }
         }
+    }
+
+    /// Reports whether the publisher of `broadcast` has no catalog track, so it carries no media.
+    ///
+    /// The publisher answers at once. A player asks again for a missing
+    /// catalog instead, since it may come later.
+    async fn lacks_catalog(broadcast: &moq_net::broadcast::Consumer) -> bool {
+        use moq_net::{Error, StreamError};
+        matches!(
+            moq_mux::catalog::Consumer::<()>::new(broadcast, Default::default()).await,
+            Err(moq_mux::Error::Moq(
+                Error::NotFound | Error::Stream(StreamError::NotFound)
+            ))
+        )
     }
 
     /// Returns columns, rows, and cell size for `count` tiles in `available`.

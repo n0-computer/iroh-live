@@ -5,7 +5,9 @@
 //! instance, and [`Rooms::join`] returns a [`Room`]. Its membership is a
 //! watched [`RoomState`], and [`Room::subscribe`] reads a member's broadcast
 //! on demand. The rooms know nothing of what the broadcasts carry, apart
-//! from [`chat`], a text chat every member can publish next to its media.
+//! from [`chat`], a text chat every member can publish next to its media,
+//! and [`Room::publish_value`], a broadcast of one latest-value JSON track
+//! for state the members share.
 //!
 //! A member stays in the room while its gossip lease holds. It renews the
 //! lease every thirty seconds, and drops out about two minutes after the last
