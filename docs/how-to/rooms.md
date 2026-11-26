@@ -132,6 +132,13 @@ loses the path at once. `Room::unpublish(name)`, or closing the broadcast,
 removes the name from this member's announcement. A name must not be empty or
 contain a slash.
 
+`Room::publish_value::<T>(name, track)` publishes state the members share,
+such as presence or a game, as a broadcast with one latest-value JSON track
+and no media catalog. Members read it with
+`room.subscribe(peer, name).await?.value_track::<T>(track)`. The broadcast
+leaves the room when the last clone of its `ValueWriter` drops. `irl room`
+shows no tile for a broadcast without a catalog.
+
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, so no other peer can stand in
 for it. It waits until the member announces the name, so bound the wait with

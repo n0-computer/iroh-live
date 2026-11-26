@@ -696,3 +696,51 @@ async fn a_chat_message_reaches_the_other_member() {
     peer_b.shutdown().await;
     peer_a.shutdown().await;
 }
+
+/// A value published with `publish_value` reaches the other member, and leaves the room with its writer.
+#[tokio::test]
+#[traced_test]
+async fn a_published_value_reaches_the_other_member() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let a = peer_a.id();
+    let status = room_a
+        .publish_value::<String>("presence", "status")
+        .expect("publish");
+    status.update(&"typing".to_owned()).expect("update");
+    let listed = lists(a, "presence");
+    wait_for_state(&room_b, "b sees a's presence", listed).await;
+
+    let subscription = tokio::time::timeout(TIMEOUT, room_b.subscribe(a, "presence"))
+        .await
+        .expect("timed out subscribing")
+        .expect("subscribe");
+    let mut reader = subscription
+        .value_track::<String>("status")
+        .expect("value track");
+    let value = tokio::time::timeout(TIMEOUT, reader.latest())
+        .await
+        .expect("timed out reading")
+        .expect("read")
+        .expect("a value");
+    assert_eq!(value.value, "typing");
+    let catalog = subscription
+        .broadcast()
+        .track("catalog.json")
+        .expect("a lazy track")
+        .subscribe(None)
+        .await;
+    assert!(catalog.is_err(), "the broadcast has a media catalog");
+
+    drop(status);
+    wait_for_state(&room_b, "a's presence is gone", |state| !listed(state)).await;
+    assert!(
+        !room_a.unpublish("presence"),
+        "the room still held the broadcast"
+    );
+
+    drop((reader, subscription));
+    room_b.leave().await;
+    room_a.leave().await;
+    peer_b.shutdown().await;
+    peer_a.shutdown().await;
+}
