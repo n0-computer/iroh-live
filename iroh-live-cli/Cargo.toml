@@ -14,9 +14,9 @@ name = "irl"
 path = "src/main.rs"
 
 [dependencies]
-bytes = "1.12.1"
+bytes = "1.12.2"
 bytesize = "2.7"
-clap = { version = "4.6.7", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 derive_more = { version = "2.1.1", features = ["debug", "display"] }
 dirs = "7"
 eframe = { workspace = true, features = ["default_fonts", "wgpu"] }
@@ -35,13 +35,14 @@ n0-watcher = "1.0.1"
 qr2term = "0.3"
 # QR encoding for the ticket a call window shows its peer, and for the codes the
 # scan tests decode. Only the encoder itself is wanted: the default features
-# render to `image` and to SVG, and what we draw into is an egui texture.
+# render to `image` and to SVG, and what we draw into is an egui texture. Held
+# at 0.14, the major qr2term 0.3 links, so the binary carries one QR encoder.
 qrcode = { version = "0.14", default-features = false }
 # QR decoding for `irl watch --scan`: the zxing port, which reads a grayscale
 # buffer and through about twice the defocus quirc's port (rqrr) does. QR only:
 # the default feature set pulls in image formats, serde and a URI parser for
 # pixels we already hold in a buffer.
-rxing = { version = "0.9.2", default-features = false, features = ["qrcode", "decoders", "encoding_rs"] }
+rxing = { version = "0.9.4", default-features = false, features = ["qrcode", "decoders", "encoding_rs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = "0.7.20"
@@ -54,7 +55,7 @@ tempfile = "3"
 
 # `_exit`, for leaving at once without running exit handlers, see `shutdown.rs`.
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.189"
+libc = "0.2.191"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["wayland", "x11"] }

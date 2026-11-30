@@ -12,7 +12,7 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-bytes = "1.12.1"
+bytes = "1.12.2"
 derive_more = { version = "2.1.1", features = ["display", "debug", "eq", "deref"] }
 hang = { workspace = true }
 # `Waiter::noop`, to read whether a subscriber asks for a new group.
