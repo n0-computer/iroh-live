@@ -126,6 +126,18 @@ pub enum AudioMode {
     Play(#[debug(skip)] moq_audio::playback::Engine),
 }
 
+impl AudioMode {
+    /// Returns [`Play`](Self::Play) on `speaker` if there is one, and [`Decode`](Self::Decode) otherwise.
+    ///
+    /// For an application whose speaker may fail to open: its players
+    /// still decode the audio without one.
+    #[cfg(feature = "playback")]
+    #[must_use]
+    pub fn play_or_decode(speaker: Option<moq_audio::playback::Engine>) -> Self {
+        speaker.map_or(Self::Decode, Self::Play)
+    }
+}
+
 /// How a player plays.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -184,22 +196,6 @@ impl PlayerConfig {
     #[must_use]
     pub fn with_audio(mut self, audio: AudioMode) -> Self {
         self.audio = audio;
-        self
-    }
-
-    /// Returns this config playing the audio on `speaker`, if there is one.
-    ///
-    /// `Some(engine)` sets [`AudioMode::Play`]. `None` leaves the audio mode
-    /// as it is, so a player without a speaker keeps [`AudioMode::Off`], or
-    /// whatever [`with_audio`](Self::with_audio) set before:
-    /// `with_audio(AudioMode::Decode).with_speaker(speaker)` still decodes
-    /// the audio without one.
-    #[cfg(feature = "playback")]
-    #[must_use]
-    pub fn with_speaker(mut self, speaker: Option<moq_audio::playback::Engine>) -> Self {
-        if let Some(engine) = speaker {
-            self.audio = AudioMode::Play(engine);
-        }
         self
     }
 
@@ -655,13 +651,8 @@ mod tests {
 
     #[cfg(feature = "playback")]
     #[test]
-    fn no_speaker_leaves_the_audio_mode_alone() {
-        let config = PlayerConfig::default().with_speaker(None);
-        assert!(matches!(config.audio, AudioMode::Off));
-        let config = PlayerConfig::default()
-            .with_audio(AudioMode::Decode)
-            .with_speaker(None);
-        assert!(matches!(config.audio, AudioMode::Decode));
+    fn no_speaker_decodes_the_audio() {
+        assert!(matches!(AudioMode::play_or_decode(None), AudioMode::Decode));
     }
 
     #[test]

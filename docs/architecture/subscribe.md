@@ -117,8 +117,9 @@ each picture landed on this node.
 application opens the engine with `Engine::open(config)` and passes a clone
 to every `PlayerConfig` that should play there, so several players share one
 device stream. The engine lists and switches devices.
-`PlayerConfig::with_speaker` takes an `Option<Engine>` and sets
-`AudioMode::Play` only for `Some`. `AudioMode::Decode`
+`AudioMode::play_or_decode` takes an `Option<Engine>` and returns
+`AudioMode::Play` for `Some` and `AudioMode::Decode` for `None`.
+`AudioMode::Decode`
 still decodes, for `Player::audio_frames`, headless use and tests, but
 nothing paces the audio. `AudioMode::Off`, the default, does not subscribe to
 audio at all.

@@ -16,8 +16,8 @@ derive_more = { version = "2.1.1", features = ["display", "debug", "eq", "deref"
 hang = { workspace = true }
 moq-audio = { workspace = true }
 moq-ext-adaptive = { workspace = true }
-# `RemoteBroadcast::from_local`, and the publisher of the `test-util` helpers.
-moq-ext-publisher = { workspace = true }
+# The publisher of the `test-util` helpers.
+moq-ext-publisher = { workspace = true, optional = true }
 moq-ext-sources = { workspace = true }
 moq-mux = { workspace = true }
 kio = { workspace = true }
@@ -60,4 +60,4 @@ vaapi = ["moq-video/vaapi"]
 # `playback::Engine::canceller`, the echo canceller a microphone takes.
 aec = ["playback"]
 # Helpers for tests that switch a published source, in `test_util`.
-test-util = ["tokio/macros", "tokio/rt"]
+test-util = ["dep:moq-ext-publisher", "tokio/macros", "tokio/rt"]

@@ -314,11 +314,8 @@ async fn set_microphone(broadcast: &LocalBroadcast, echo: Option<&Engine>) {
 
 /// Starts playing `remote`, with its audio through `output`, or decoded without one.
 fn play(remote: &RemoteBroadcast, output: Option<&Engine>) -> Result<Player> {
-    Ok(remote.play(
-        PlayerConfig::default()
-            .with_audio(AudioMode::Decode)
-            .with_speaker(output.cloned()),
-    )?)
+    Ok(remote
+        .play(PlayerConfig::default().with_audio(AudioMode::play_or_decode(output.cloned())))?)
 }
 
 /// Opens the default speaker, or returns `None` so audio plays nowhere.

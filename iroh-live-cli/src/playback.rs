@@ -26,9 +26,7 @@ pub(crate) fn player_config(args: &PlaybackArgs, speaker: Option<&Speaker>) -> P
 ///
 /// Without a speaker, the audio is decoded and discarded.
 pub(crate) fn audio_on(config: PlayerConfig, speaker: Option<&Speaker>) -> PlayerConfig {
-    config
-        .with_audio(AudioMode::Decode)
-        .with_speaker(speaker.cloned())
+    config.with_audio(AudioMode::play_or_decode(speaker.cloned()))
 }
 
 /// Waits for the catalog of `sub`'s broadcast and plays it with `config`.

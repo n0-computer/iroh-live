@@ -6,7 +6,6 @@ use std::{
 };
 
 use hang::catalog::Catalog;
-use moq_ext_publisher::LocalBroadcast;
 use moq_ext_sources::Error;
 use moq_mux::catalog::Stream as _;
 use n0_future::{Stream, StreamExt as _, task::AbortOnDropHandle};
@@ -75,6 +74,9 @@ struct Shared {
     epoch: watch::Sender<Epoch>,
     #[debug(skip)]
     catalog: watch::Sender<Option<Arc<Catalog>>>,
+    /// Whether the publisher answered that it has no catalog track.
+    #[debug(skip)]
+    catalog_missing: watch::Sender<bool>,
     closed: CancellationToken,
     #[debug(skip)]
     network: Mutex<Option<NetworkSignals>>,
@@ -111,15 +113,17 @@ impl RemoteBroadcast {
     /// Starts reading the catalog of `broadcast`, published in this process.
     ///
     /// Plays what an application sends, without a transport, such as a
-    /// preview of its own camera with sound. The remote broadcast ends when
-    /// `broadcast` closes. The same as [`from_consumer`](Self::from_consumer)
-    /// with [`LocalBroadcast::consume`].
+    /// preview of its own camera with sound. Takes anything that hands out
+    /// consumers of its broadcast, such as a `LocalBroadcast` of
+    /// moq-ext-publisher. The remote broadcast ends when `broadcast` closes.
+    /// The same as [`from_consumer`](Self::from_consumer) with
+    /// [`consume`](moq_net::Consume::consume).
     ///
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
     #[must_use]
-    pub fn from_local(broadcast: &LocalBroadcast) -> Self {
+    pub fn from_local(broadcast: &impl moq_net::Consume<moq_net::broadcast::Consumer>) -> Self {
         Self::from_consumer(broadcast.consume())
     }
 
@@ -201,6 +205,18 @@ impl RemoteBroadcast {
     #[must_use]
     pub fn catalog(&self) -> watch::Receiver<Option<Arc<Catalog>>> {
         self.shared.catalog.subscribe()
+    }
+
+    /// Returns a receiver that is `true` while the publisher answers that it has no catalog track.
+    ///
+    /// Such a broadcast carries no media, for example one that holds only
+    /// JSON values. The catalog is still asked for again, since a publisher
+    /// may create the track after it announced the broadcast, and the
+    /// receiver turns `false` once the track appears or another consumer
+    /// takes the broadcast over.
+    #[must_use]
+    pub fn catalog_missing(&self) -> watch::Receiver<bool> {
+        self.shared.catalog_missing.subscribe()
     }
 
     /// Waits for the first catalog, at most `timeout`.
@@ -349,14 +365,18 @@ impl RemoteBroadcast {
     ) -> Self {
         let epoch = watch::Sender::new(Epoch::default());
         let catalog = watch::Sender::new(None);
+        let catalog_missing = watch::Sender::new(false);
         let closed = CancellationToken::new();
         let task = {
             let origin = origin.clone();
             let epoch = epoch.clone();
-            let catalog = catalog.clone();
+            let catalogs = Catalogs {
+                catalog: catalog.clone(),
+                missing: catalog_missing.clone(),
+            };
             let closed = closed.clone();
             n0_future::task::spawn(
-                follow(origin, first, feed, epoch, catalog, closed).instrument(span.clone()),
+                follow(origin, first, feed, epoch, catalogs, closed).instrument(span.clone()),
             )
         };
         Self {
@@ -364,6 +384,7 @@ impl RemoteBroadcast {
                 origin,
                 epoch,
                 catalog,
+                catalog_missing,
                 closed,
                 #[cfg(feature = "record")]
                 local: std::sync::OnceLock::new(),
@@ -412,7 +433,7 @@ async fn follow(
     first: Option<moq_net::broadcast::Consumer>,
     mut feed: Option<Feed>,
     epoch: watch::Sender<Epoch>,
-    catalog: watch::Sender<Option<Arc<Catalog>>>,
+    catalogs: Catalogs,
     closed: CancellationToken,
 ) {
     let mut generation = 0u64;
@@ -504,7 +525,7 @@ async fn follow(
                 }
             },
             _ = async {
-                read_catalog(&consumer, &catalog).await;
+                read_catalog(&consumer, &catalogs).await;
                 consumer.closed().await;
             } => debug!("the broadcast ended"),
         }
@@ -516,24 +537,35 @@ async fn follow(
     closed.cancel();
 }
 
-/// Reads catalog updates into `catalog` until the catalog track ends.
+/// Where [`read_catalog`] reports what it finds.
+struct Catalogs {
+    /// The newest catalog.
+    catalog: watch::Sender<Option<Arc<Catalog>>>,
+    /// Whether the publisher answered that it has no catalog track.
+    missing: watch::Sender<bool>,
+}
+
+/// Reads catalog updates into `catalogs` until the catalog track ends, and reports a missing one.
 ///
 /// Asks again for a catalog track that is not there yet, as
 /// [`RemoteBroadcast::catalog`] describes. Cancellation safe.
-async fn read_catalog(
-    consumer: &moq_net::broadcast::Consumer,
-    catalog: &watch::Sender<Option<Arc<Catalog>>>,
-) {
+async fn read_catalog(consumer: &moq_net::broadcast::Consumer, catalogs: &Catalogs) {
+    let Catalogs { catalog, missing } = catalogs;
+    missing.send_if_modified(|missing| std::mem::replace(missing, false));
     let mut retry = CATALOG_RETRY;
     let mut reader = loop {
         match moq_mux::catalog::Consumer::<()>::new(consumer, Default::default()).await {
-            Ok(reader) => break reader,
+            Ok(reader) => {
+                missing.send_if_modified(|missing| std::mem::replace(missing, false));
+                break reader;
+            }
             // A local origin answers `NotFound`. A peer's answer arrives as a
             // stream error.
             Err(moq_mux::Error::Moq(
                 moq_net::Error::NotFound | moq_net::Error::Stream(moq_net::StreamError::NotFound),
             )) => {
                 debug!(?retry, "no catalog track yet, asking again");
+                missing.send_if_modified(|missing| !std::mem::replace(missing, true));
                 tokio::select! {
                     () = tokio::time::sleep(retry) => {}
                     () = consumer.closed() => {
@@ -643,7 +675,7 @@ mod tests {
         assert!(again.video.renditions.contains_key("video"));
     }
 
-    /// A catalog track created after the broadcast is read is still found.
+    /// A catalog track created after the broadcast is read is still found, and counts as missing until then.
     #[tokio::test]
     async fn a_catalog_created_late_is_read() {
         let producer = moq_net::broadcast::Info::new().produce();
@@ -651,6 +683,11 @@ mod tests {
         // Long enough for the first request to find no catalog.
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(remote.catalog().borrow().is_none());
+        let mut missing = remote.catalog_missing();
+        assert!(
+            *missing.borrow(),
+            "the missing catalog track was not reported"
+        );
 
         let broadcast =
             moq_ext_publisher::LocalBroadcast::new_in(producer).expect("no catalog yet");
@@ -670,6 +707,10 @@ mod tests {
             .await
             .expect("the late catalog was read")
             .expect("the remote is alive");
+        assert!(
+            !*missing.borrow_and_update(),
+            "the catalog still counts as missing"
+        );
     }
 
     /// A broadcast that closes while its catalog is awaited closes its remote.
