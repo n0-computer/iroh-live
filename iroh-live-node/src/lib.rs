@@ -39,6 +39,8 @@
 //! - [`MoqPreset`]: iroh's N0 preset with BBR3, to bind the node's endpoint
 //!   with. [`Congestion`] names the controllers to compare it against.
 //!   [`EndpointConfig`] binds an endpoint with it, a secret key and mDNS.
+//! - [`crypto_provider`]: the rustls crypto provider iroh and moq share,
+//!   picked by the `crypto-*` features. [`MinimalPreset`] sets only it.
 //! - [`layout::LiveLayout`]: the `<root>/<peer>/<name>` path convention, with
 //!   the policy that lets each peer publish only under its own id.
 //!
@@ -97,6 +99,7 @@
 mod actor;
 mod admission;
 mod claim;
+mod crypto;
 mod endpoint;
 mod error;
 mod handshake;
@@ -131,6 +134,7 @@ pub use moq_transport_iroh::{ALPN, HANDSHAKE_TIMEOUT, alpns};
 pub use self::{
     admission::{ConnectOptions, Grant, SessionRequest},
     claim::PathClaim,
+    crypto::{MinimalPreset, crypto_provider},
     endpoint::{EndpointConfig, EndpointError, Mdns, load_or_create_secret_key},
     error::Error,
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},

@@ -20,7 +20,9 @@ file, pass `iroh_live::load_or_create_secret_key(path)` as
 ## Binding the endpoint
 
 `EndpointConfig::bind()` binds an endpoint with `MoqPreset`: iroh's default
-relays and address lookup, with BBR3 congestion control. It adds mDNS, so
+relays and address lookup, with BBR3 congestion control and the crypto
+provider the `crypto-*` features pick (see
+[Cargo features](../reference/features.md#crypto-backend)). It adds mDNS, so
 peers on one network find each other without internet access. To set other
 iroh options, `EndpointConfig::apply(builder)` adds the same settings to
 your own `iroh::endpoint::Builder`. Make your own settings after `apply`.

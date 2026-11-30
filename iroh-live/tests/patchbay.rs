@@ -15,9 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use iroh::{Endpoint, endpoint::presets, protocol::Router};
+use iroh::{Endpoint, protocol::Router};
 use iroh_live::{
-    Node, Reach, Subscription,
+    MinimalPreset, Node, Reach, Subscription,
     layout::LiveLayout,
     media::{
         Adaptation, LocalBroadcast, Player, PlayerConfig, Rate, RemoteBroadcast, RenditionMode,
@@ -120,13 +120,13 @@ impl Fixture {
         // `spawn` runs the closure in the device's namespace, where the
         // endpoint has to bind.
         let publisher_endpoint = publisher_device
-            .spawn(|_device| async move { Endpoint::builder(presets::Minimal).bind().await })
+            .spawn(|_device| async move { Endpoint::builder(MinimalPreset).bind().await })
             .expect("failed to spawn on the publisher device")
             .await
             .expect("the publisher bind task failed")
             .expect("failed to bind the publisher endpoint");
         let subscriber_endpoint = subscriber_device
-            .spawn(|_device| async move { Endpoint::builder(presets::Minimal).bind().await })
+            .spawn(|_device| async move { Endpoint::builder(MinimalPreset).bind().await })
             .expect("failed to spawn on the subscriber device")
             .await
             .expect("the subscriber bind task failed")

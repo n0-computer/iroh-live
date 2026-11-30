@@ -31,7 +31,6 @@ async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
                 .ok_or(moq_net::Error::Duplicate)
         })
         .expect("publish");
-    // Fixed times, so the reader's stamps can be checked.
     let writer = ValueWriter::<u64>::new(track, snapshot::Config::default());
     for (at, latency) in [100, 150, 200].into_iter().enumerate() {
         writer
@@ -58,18 +57,20 @@ async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
             .expect("the track is open");
         (newest.value, newest.at)
     };
-    assert_eq!(
-        read().await,
-        (200, millis(2)),
-        "the newest value, not an older one"
-    );
+    // The stamps are compared by order alone: moq-lite 05 and 06 drop frame
+    // timestamps, so over them a reader's stamp is the group's sequence with
+    // no timescale, while moq-lite 07 carries the writer's time.
+    let (value, newest) = read().await;
+    assert_eq!(value, 200, "the newest value, not an older one");
     writer.update_at(&80, millis(3)).expect("write");
-    assert_eq!(read().await, (80, millis(3)));
+    let (value, next) = read().await;
+    assert_eq!(value, 80);
+    assert!(next > newest, "stamped {next:?}, not after {newest:?}");
     // A stamped update lands after the fixed times.
     writer.update(&90).expect("write");
-    let (value, at) = read().await;
+    let (value, last) = read().await;
     assert_eq!(value, 90);
-    assert!(at > millis(3), "stamped {at:?}, not after the last write");
+    assert!(last > next, "stamped {last:?}, not after {next:?}");
 
     subscriber.shutdown().await;
     publisher.shutdown().await;

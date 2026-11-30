@@ -1232,10 +1232,10 @@ async fn a_peer_reads_the_publishers_own_broadcast() {
 
     for n in 0..3u8 {
         track
-            .write_frame(
+            .write_frame(moq_net::frame::Frame::new(
                 moq_net::Timestamp::unscaled(u64::from(n)),
                 bytes::Bytes::from(vec![n]),
-            )
+            ))
             .expect("write");
         let mut group = step("a group", subscriber.recv_group())
             .await

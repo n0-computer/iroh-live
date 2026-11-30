@@ -117,6 +117,14 @@ estimate moq-net gives subscribers tracks the link. `Congestion` names BBR3,
 CUBIC and NewReno, for a dial that compares controllers through
 `ConnectOptions::quic`.
 
+The `crypto-aws-lc-rs` (default), `crypto-ring` and `crypto-rind` features
+pick the rustls crypto provider that iroh and moq's transports share.
+`crypto_provider()` installs it as rustls's process default and returns it,
+and `MoqPreset`, `MinimalPreset` and `EndpointConfig` hand it to iroh. With
+more than one feature on, ring wins over aws-lc-rs, and both over rind, so
+`crypto-rind` needs default features off. The default moves to
+`crypto-rind` once rind releases per-path QUIC keys (kixel-ai/rind#1278).
+
 ## Examples
 
 `examples/delegated_publisher.rs` lets a device publish into another

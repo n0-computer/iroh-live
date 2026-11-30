@@ -43,6 +43,9 @@ n0-watcher = "1.0.1"
 # CUBIC and NewReno a `Congestion` names.
 noq-proto = { workspace = true }
 percent-encoding = "2.3.2"
+# The crypto provider iroh and moq share, see `crypto-*` below. The ring and
+# aws-lc-rs providers come with their features.
+rustls = { version = "0.23.46", default-features = false, features = ["std"] }
 serde = "1.0.229"
 # `time` seeds each session driver's clock, `macros` is for `select!`.
 tokio = { version = "1.54.1", features = ["sync", "time", "macros", "rt"] }
@@ -51,6 +54,21 @@ tracing = "0.1.44"
 url = "2.5.9"
 
 [features]
+# aws-lc-rs is the default until kixel-ai/rind#1278 is released, since a git
+# dependent that does not copy the root `[patch.crates-io]` gets a rind that
+# cannot run iroh's multipath QUIC. The default then moves to `crypto-rind`.
+default = ["crypto-aws-lc-rs"]
+# The rustls crypto backend for iroh's QUIC and TLS and for moq's transports
+# (see `crypto_provider`). Features are additive: with more than one on,
+# ring wins over aws-lc-rs, as in iroh, and both over rind, so `crypto-rind`
+# takes effect only with default features off. rind, pure Rust, is also what
+# a build gets with none on, since moq always compiles it in. Until
+# kixel-ai/rind#1278 is released, rind needs the root Cargo.toml's
+# `[patch.crates-io]` for iroh's multipath QUIC, and `crypto_provider` panics
+# with a hint without it.
+crypto-rind = []
+crypto-ring = ["iroh/tls-ring", "rustls/ring"]
+crypto-aws-lc-rs = ["iroh/tls-aws-lc-rs", "rustls/aws-lc-rs"]
 # Re-exports the JWT verifier as `policy::JwtVerifier`.
 jwt = ["moq-ext-access/jwt"]
 # Re-exports the rcan verifier and its capability as `policy::RcanVerifier`.
@@ -67,8 +85,9 @@ derive_more = { version = "2.1.1", features = ["deref"] }
 data-encoding = "2.11.1"
 # Issues the keys and capability chains of the delegated-publisher tests.
 ed25519-dalek = "3"
-# Turns on `test-util` for this crate's own tests.
-iroh-live-node = { path = ".", features = ["test-util"] }
+# Turns on `test-util` for this crate's own tests. Default features off, so a
+# build with one crypto backend alone does not gain the default one in tests.
+iroh-live-node = { path = ".", default-features = false, features = ["test-util"] }
 # The rcan verifier, for the delegated-publisher tests.
 moq-ext-access = { workspace = true, features = ["rcan"] }
 n0-tracing-test = "0.3.0"

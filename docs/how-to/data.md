@@ -18,7 +18,7 @@ use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     Audience, EndpointConfig, Node, Reach,
     layout::LiveLayout,
-    moq_net::{Timescale, Timestamp, time::Instant, track},
+    moq_net::{Timescale, Timestamp, frame::Frame, time::Instant, track},
 };
 
 #[tokio::main]
@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("the track exists")?;
             for n in 0u32.. {
                 let now = Timestamp::from(Instant::now());
-                control.write_frame(now, format!("tick {n}").into_bytes())?;
+                control.write_frame(Frame::new(now, format!("tick {n}").into_bytes()))?;
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
@@ -91,8 +91,10 @@ the newest value, and a late reader gets the current one at once. The reader
 follows the subscription, so it reads on after the publisher restarts. The
 track counts milliseconds, and the `ValueWriter` that `publish_value` returns
 stamps each update with the time it is made, so updates may come as fast as
-you like. `update_at` takes a time of your choice instead. Clones of the
-writer share the track, and the last one to drop finishes it:
+you like. `update_at` takes a time of your choice instead. The stamp does
+not reach a remote reader: moq-lite 06 drops frame timestamps, so a reader's
+`at` only orders the values, and a value that needs a time should carry it.
+Clones of the writer share the track, and the last one to drop finishes it:
 
 ```rust,no_run
 use iroh_live::{Audience, Node, Publication, Subscription, ValueReader};

@@ -95,9 +95,13 @@ mod tests {
         let _first = track.subscribe(None);
         assert!(asked(&demand), "a track with no group asks for its first");
 
-        let mut group = track.append_group(at(0), &b"key"[..]).expect("a group");
+        let mut group = track
+            .append_group(moq_net::frame::Frame::new(at(0), &b"key"[..]))
+            .expect("a group");
         assert!(!asked(&demand), "the first group answered it");
-        group.write_frame(at(0), &b"delta"[..]).expect("a frame");
+        group
+            .write_frame(moq_net::frame::Frame::new(at(0), &b"delta"[..]))
+            .expect("a frame");
         assert!(!asked(&demand), "a delta asks nothing");
 
         let live = Subscription::default().with_ranges([Range::from(Start::LATEST)]);
@@ -106,7 +110,9 @@ mod tests {
         group.finish().expect("finished");
         assert!(asked(&demand), "the request holds until a group lands");
 
-        let _next = track.append_group(at(1), &b"key"[..]).expect("a group");
+        let _next = track
+            .append_group(moq_net::frame::Frame::new(at(1), &b"key"[..]))
+            .expect("a group");
         assert!(!asked(&demand), "the next group answered it");
     }
 

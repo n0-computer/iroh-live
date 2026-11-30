@@ -8,7 +8,6 @@ use std::{future::Future, sync::OnceLock, time::Duration};
 use iroh::{
     Endpoint, EndpointId,
     address_lookup::MemoryLookup,
-    endpoint::presets,
     protocol::{Router, RouterBuilder},
 };
 use moq_net::announce;
@@ -32,7 +31,7 @@ pub fn lookup() -> &'static MemoryLookup {
 ///
 /// Panics if the endpoint fails to bind.
 pub async fn endpoint() -> Endpoint {
-    let endpoint = Endpoint::builder(presets::Minimal)
+    let endpoint = Endpoint::builder(crate::MinimalPreset)
         .address_lookup(lookup().clone())
         .bind()
         .await

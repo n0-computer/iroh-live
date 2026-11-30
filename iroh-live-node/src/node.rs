@@ -165,11 +165,11 @@ impl NodeConfig {
 /// Publish a broadcast and serve it to whoever connects:
 ///
 /// ```no_run
-/// use iroh::{Endpoint, endpoint::presets, protocol::Router};
-/// use iroh_live_node::{Audience, Node, NodeConfig};
+/// use iroh::{Endpoint, protocol::Router};
+/// use iroh_live_node::{Audience, MinimalPreset, Node, NodeConfig};
 ///
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-/// let endpoint = Endpoint::bind(presets::Minimal).await?;
+/// let endpoint = Endpoint::bind(MinimalPreset).await?;
 /// let node = Node::new(endpoint.clone(), NodeConfig::default());
 /// let _router = node.mount(Router::builder(endpoint)).spawn();
 ///

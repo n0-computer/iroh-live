@@ -95,10 +95,10 @@ impl TestBroadcast {
         let writer = tokio::spawn(async move {
             for n in first.. {
                 if track
-                    .write_frame(
+                    .write_frame(moq_net::frame::Frame::new(
                         moq_net::Timestamp::unscaled(n),
                         Bytes::from(n.to_be_bytes().to_vec()),
-                    )
+                    ))
                     .is_err()
                 {
                     break;

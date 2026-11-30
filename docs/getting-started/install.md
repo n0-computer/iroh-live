@@ -54,7 +54,7 @@ nothing on macOS and Windows. To cross-compile for a Raspberry Pi, see
 
 iroh-live depends on the unreleased `main` branch of
 [moq-dev/moq](https://github.com/moq-dev/moq), pinned by git rev in the root
-`Cargo.toml`. The pinned rev is `1518f576f` (2026-11-30). The moq crates on
+`Cargo.toml`. The pinned rev is `f0aaaac39` (2026-11-30). The moq crates on
 crates.io come from moq's `release` branch, which lags `main` by weeks, and
 iroh-live uses APIs that exist only on `main`. A crate with git dependencies
 cannot be published to crates.io, so none of the iroh-live crates is there
@@ -70,14 +70,27 @@ moq crate directly, such as `moq-mux`, must name the same rev, or Cargo
 builds two copies whose types do not match:
 
 ```toml
-moq-mux = { git = "https://github.com/moq-dev/moq", rev = "1518f576f" }
+moq-mux = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
 ```
 
-`iroh-live` has no default features. `full` turns on the media stack with
-device capture, speaker playback, GPU rendering, recording, PipeWire and
-PulseAudio. `media` is `player` and `publisher` together, and an app that only
-subscribes and decodes takes `player` alone. Without any of them, the crate is
-the node, tickets and layouts, which is what a relay needs. The [features reference](../reference/features.md) lists every
+`iroh-live`'s only default feature is `crypto-aws-lc-rs`, the crypto
+backend. `crypto-ring` picks ring instead, and `crypto-rind` picks rind, pure
+Rust, with `default-features = false`, see the
+[features reference](../reference/features.md#crypto-backend). The default
+moves to `crypto-rind` once rind releases the per-path QUIC keys iroh's
+multipath QUIC needs (kixel-ai/rind#1278).
+
+Until then, the root `Cargo.toml` patches `rind` and `rind-rustls` from git
+for that fix. An app on `crypto-rind` must copy its `[patch.crates-io]` block
+into its own workspace, since Cargo applies only the root workspace's
+patches. Without it the build succeeds, but the first `crypto_provider()`
+call panics with a message that names the block. `crypto-aws-lc-rs` and
+`crypto-ring` do not need the patch. `full` turns
+on the media stack with device capture, speaker playback, GPU rendering,
+recording, PipeWire and PulseAudio. `media` is `player` and `publisher`
+together, and an app that only subscribes and decodes takes `player` alone.
+Without any of them, the crate is the node, tickets and layouts, which is what
+a relay needs. The [features reference](../reference/features.md) lists every
 feature of every crate.
 
 The same system libraries as for `irl` are needed for `capture`, `pipewire`

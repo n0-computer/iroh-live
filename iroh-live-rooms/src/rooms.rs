@@ -257,7 +257,7 @@ impl ProtocolHandler for Handler {
 
 #[cfg(test)]
 mod tests {
-    use iroh::{Endpoint, endpoint::presets, protocol::Router};
+    use iroh::{Endpoint, protocol::Router};
     use iroh_live_node::NodeConfig;
 
     use super::*;
@@ -265,7 +265,9 @@ mod tests {
     /// Mounting the service marks it mounted, which stops the unmounted warning.
     #[tokio::test]
     async fn mounting_marks_the_rooms_mounted() {
-        let endpoint = Endpoint::bind(presets::Minimal).await.expect("binds");
+        let endpoint = Endpoint::bind(iroh_live_node::MinimalPreset)
+            .await
+            .expect("binds");
         let node = Node::new(endpoint.clone(), NodeConfig::default());
         let rooms = Rooms::new(&node);
         assert!(!rooms.mounted.load(Ordering::Relaxed));

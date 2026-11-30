@@ -20,5 +20,8 @@ n0-error = "1.0.3"
 tracing = "0.1.44"
 
 [dev-dependencies]
+# The tests' crypto provider: rind, which moq compiles in either way.
+rind-rustls = "0.23.4"
+rustls = { version = "0.23.46", default-features = false, features = ["std"] }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
 url = "2.5.9"

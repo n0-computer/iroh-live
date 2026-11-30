@@ -339,7 +339,9 @@ pub(crate) fn poll_op<T>(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use iroh::endpoint::presets;
+    use std::sync::{Arc, LazyLock};
+
+    use iroh::endpoint::{Builder, presets};
     use moq_net::transport::{
         CloseKind, Error as _,
         poll::{RecvStream as _, SendStream as _, Session as _},
@@ -348,6 +350,16 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// Returns an endpoint builder on rind, the crypto provider moq compiles in.
+    ///
+    /// iroh's own presets exist only with one of its `tls-*` features, which
+    /// this workspace leaves to the application.
+    fn builder() -> Builder {
+        static PROVIDER: LazyLock<Arc<rustls::crypto::CryptoProvider>> =
+            LazyLock::new(|| Arc::new(rind_rustls::default_provider()));
+        Endpoint::builder(presets::Empty).crypto_provider(PROVIDER.clone())
+    }
 
     /// Returns a dialed and an accepted transport, and the endpoints that drive them.
     ///
@@ -360,7 +372,7 @@ pub(crate) mod tests {
         config: Option<endpoint::QuicTransportConfig>,
     ) -> (Transport, Transport, [Endpoint; 2]) {
         let builder = || {
-            let builder = Endpoint::builder(presets::Minimal);
+            let builder = builder();
             match &config {
                 Some(config) => builder.transport_config(config.clone()),
                 None => builder,
@@ -455,11 +467,8 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn accept_refuses_a_foreign_alpn() {
-        let client = Endpoint::builder(presets::Minimal)
-            .bind()
-            .await
-            .expect("bind");
-        let server = Endpoint::builder(presets::Minimal)
+        let client = builder().bind().await.expect("bind");
+        let server = builder()
             .alpns(vec![b"other".to_vec()])
             .bind()
             .await

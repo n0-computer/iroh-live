@@ -393,6 +393,10 @@ fn uplink(
         };
         return Ok((uplink, auth::Tokens::new(config.tokens.clone())));
     }
+    // The client's TLS config reads the process default, and moq installs
+    // rind there if nothing is installed. Install the selected backend first,
+    // for a node whose endpoint was not bound through `MoqPreset`.
+    crate::crypto_provider();
     let mut tokio_config = moq_tokio::client::Config::default();
     tokio_config.connect.tokens = config.tokens.clone();
     let mut client = tokio_config
