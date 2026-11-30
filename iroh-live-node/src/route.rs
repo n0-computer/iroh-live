@@ -39,9 +39,11 @@ const REASK_PAUSE: Duration = Duration::from_millis(100);
 
 /// A path resolved in a route table.
 ///
-/// moq moves the broadcast between routes of one identity, such as a direct
-/// link and a relay, without ending it. When another identity takes the path
-/// over, [`broadcast`](Self::broadcast) switches to what serves it now. Cheap
+/// moq moves the broadcast between routes of one identity without ending it.
+/// When another identity takes the path over, [`broadcast`](Self::broadcast)
+/// switches to what serves it now. moq-lite-06 names no identity on the wire,
+/// so each session mints its own: a move between a direct link and a relay is
+/// such a switch, and readers of the old broadcast start over on the new. Cheap
 /// to clone. For media, `iroh_live::media::SubscriptionExt::remote_broadcast` reads it
 /// as a `RemoteBroadcast` that adapts to the serving link.
 ///

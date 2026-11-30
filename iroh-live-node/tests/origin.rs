@@ -358,11 +358,14 @@ async fn two_sessions_see_different_publications_of_one_origin() {
     wait_for_paths(&carol_ingest, &[EVERYONE, MANUAL]).await;
 }
 
-/// A route table serves the cheaper of two routes, and moves to the other when it dies.
+/// A route table serves the cheaper of two routes, and hands out the other when it dies.
 ///
-/// Both sessions announce straight into the table, tagged as links. The
-/// publisher's stream has one instance on the direct route and on the relay's,
-/// so a reader moves from one to the other without noticing.
+/// Both sessions announce straight into the table, tagged as links. They speak
+/// moq-lite-06, which names no identity on the wire, so each session mints its
+/// own for the path: the two routes are two identities of the one source. A
+/// subscription never moves between identities. Following the path hands out
+/// the relay's broadcast once the direct route goes, and it continues the
+/// source.
 #[tokio::test]
 #[n0_tracing_test::traced_test]
 async fn a_route_table_fails_over_between_links() {
@@ -445,37 +448,52 @@ async fn a_route_table_fails_over_between_links() {
     .await;
     assert!(best.cost().value() < RELAY_COST, "{:?}", best.cost());
 
-    let consumer = resolve(&table, "live/p/cam").await;
-    let mut subscriber = step(
-        "subscribe to the track",
-        consumer
-            .track("video")
-            .expect("track")
-            .subscribe(subscription()),
-    )
-    .await
-    .expect("subscribe");
+    let mut following = table.consume().follow("live/p/cam", None).expect("follow");
+    let direct = step("resolve the direct route", following.available())
+        .await
+        .expect("resolve failed")
+        .expect("the first change is an identity");
+    let mut subscriber = subscribe(&direct).await;
     let mut last = 0;
     for _ in 0..3 {
         last = next_counter(&mut subscriber).await;
     }
 
-    // The direct link goes. Both routes serve one instance, so the table moves
-    // the same subscription to the relay's route, which continues the source.
+    // The direct link goes, and with it the direct route's identity. The
+    // follower hands out the relay's, which continues the source, well past
+    // anything the direct session still had in flight.
     drop(direct_link);
     drop(direct_server);
+    let relayed = step("the relay's identity takes over", following.available())
+        .await
+        .expect("resolve failed")
+        .expect("the relay serves the path");
+    let mut subscriber = subscribe(&relayed).await;
     step("the relay continues the source", async {
         loop {
-            if next_counter(&mut subscriber).await > last {
+            if next_counter(&mut subscriber).await > last + 50 {
                 break;
             }
         }
     })
     .await;
     assert!(
-        !consumer.is_closed(),
-        "the broadcast ended with the direct link"
+        !relayed.is_closed(),
+        "the relay's broadcast ended with the direct link"
     );
+}
+
+/// Subscribes to `broadcast`'s video track as the tests read it.
+async fn subscribe(broadcast: &broadcast::Consumer) -> moq_net::track::Subscriber {
+    step(
+        "subscribe to the track",
+        broadcast
+            .track("video")
+            .expect("track")
+            .subscribe(subscription()),
+    )
+    .await
+    .expect("subscribe")
 }
 
 /// Reads the next frame's counter from `subscriber`.
