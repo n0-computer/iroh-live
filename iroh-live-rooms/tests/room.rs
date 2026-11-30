@@ -62,10 +62,10 @@ fn counting_into(broadcast: &broadcast::Producer, first: u32) -> AbortOnDropHand
     let writer = tokio::spawn(async move {
         for counter in first.. {
             if track
-                .write_frame(
+                .write_frame(moq_net::frame::Frame::new(
                     Timestamp::from(moq_net::time::Instant::now()),
                     counter.to_be_bytes().to_vec(),
-                )
+                ))
                 .is_err()
             {
                 return;

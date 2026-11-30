@@ -535,7 +535,10 @@ async fn publish_into(relay: &TestRelay, end: End) -> (String, Box<dyn std::any:
                     .create_track(name, timed())
                     .expect("track");
                 let group = track
-                    .append_group(moq_net::Timestamp::ZERO, payload)
+                    .append_group(moq_net::frame::Frame::new(
+                        moq_net::Timestamp::ZERO,
+                        payload,
+                    ))
                     .expect("group");
                 group.finish().expect("finish");
                 track
@@ -909,7 +912,10 @@ async fn a_relay_link_publishes_and_consumes() {
         .create_track("data", timed())
         .expect("track");
     let group = track
-        .append_group(moq_net::Timestamp::ZERO, b"from-the-browser".as_ref())
+        .append_group(moq_net::frame::Frame::new(
+            moq_net::Timestamp::ZERO,
+            b"from-the-browser".as_ref(),
+        ))
         .expect("group");
     group.finish().expect("finish");
     let _browser_publisher = established(
@@ -984,7 +990,10 @@ fn counter(broadcast: &moq_net::broadcast::Producer, first: u64) -> AbortOnDropH
         .expect("track");
     AbortOnDropHandle::new(tokio::spawn(async move {
         for n in first.. {
-            if track.write_frame(now(), n.to_be_bytes().to_vec()).is_err() {
+            if track
+                .write_frame(moq_net::frame::Frame::new(now(), n.to_be_bytes().to_vec()))
+                .is_err()
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1386,7 +1395,10 @@ async fn the_shipped_relay_refuses_forged_paths() {
         .create_track("data", timed())
         .expect("track");
     let group = track
-        .append_group(moq_net::Timestamp::ZERO, b"from-the-browser".as_ref())
+        .append_group(moq_net::frame::Frame::new(
+            moq_net::Timestamp::ZERO,
+            b"from-the-browser".as_ref(),
+        ))
         .expect("group");
     group.finish().expect("finish");
     let subscription = step(
@@ -1638,7 +1650,10 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
         .create_track("data", timed().with_max_age(Duration::from_secs(5)))
         .expect("track");
     let _forger = AbortOnDropHandle::new(tokio::spawn(async move {
-        while track.write_frame(now(), &b"forged"[..]).is_ok() {
+        while track
+            .write_frame(moq_net::frame::Frame::new(now(), &b"forged"[..]))
+            .is_ok()
+        {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }));

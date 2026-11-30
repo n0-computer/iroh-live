@@ -2805,7 +2805,7 @@ dependencies = [
 [[package]]
 name = "hang"
 version = "0.21.11"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "bytes",
  "derive_more",
@@ -4146,7 +4146,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 [[package]]
 name = "kio"
 version = "0.6.2"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "crossbeam-epoch",
  "kio-macros",
@@ -4161,7 +4161,7 @@ dependencies = [
 [[package]]
 name = "kio-macros"
 version = "0.1.0"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4171,7 +4171,7 @@ dependencies = [
 [[package]]
 name = "kongest"
 version = "0.1.0"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "kio",
  "rand",
@@ -4181,7 +4181,7 @@ dependencies = [
 [[package]]
 name = "kopus"
 version = "0.1.0"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "arrayref",
  "num-complex",
@@ -4212,7 +4212,7 @@ dependencies = [
 [[package]]
 name = "kuic"
 version = "0.1.0"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "bytes",
  "fastbloom",
@@ -4258,9 +4258,9 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libcrux-hacl-rs"
-version = "0.0.6"
+version = "0.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27ce64ead37fc67c1039fdbcf1e8c97044e6a644cb3d1f79060b5c9ac8fdfe0a"
+checksum = "762189c1588b1b79ebd035cb7685d9c4eb5ecf4a8cd39806e33f3850ac25bc8c"
 dependencies = [
  "libcrux-macros",
 ]
@@ -4277,9 +4277,9 @@ dependencies = [
 
 [[package]]
 name = "libcrux-poly1305"
-version = "0.0.7"
+version = "0.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d727ee28ee0d5d2661daa5f2f47965cd3489a0ac9130f3410e95632a98b12e49"
+checksum = "095f778be28b50af4c32887b31c8cc1911c8cd3cb3d51529232f17434cb90c20"
 dependencies = [
  "libcrux-hacl-rs",
  "libcrux-macros",
@@ -4640,7 +4640,7 @@ dependencies = [
 [[package]]
 name = "moq-audio"
 version = "0.1.10"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "block2 0.6.2",
  "bytes",
@@ -4671,7 +4671,7 @@ dependencies = [
 [[package]]
 name = "moq-auth"
 version = "0.2.1"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4699,7 +4699,7 @@ dependencies = [
 [[package]]
 name = "moq-crypto"
 version = "0.0.11"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "rind",
  "rind-rustls",
@@ -4830,7 +4830,7 @@ dependencies = [
 [[package]]
 name = "moq-json"
 version = "0.5.8"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "bytes",
  "kio",
@@ -4845,7 +4845,7 @@ dependencies = [
 [[package]]
 name = "moq-loc"
 version = "0.2.19"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "bytes",
  "moq-net",
@@ -4855,7 +4855,7 @@ dependencies = [
 [[package]]
 name = "moq-msf"
 version = "0.5.1"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "serde",
  "serde_json",
@@ -4865,7 +4865,7 @@ dependencies = [
 [[package]]
 name = "moq-mux"
 version = "0.10.11"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "base64 0.23.1",
  "bitstream-io",
@@ -4898,7 +4898,7 @@ dependencies = [
 [[package]]
 name = "moq-net"
 version = "0.3.10"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "arrayvec",
  "bytes",
@@ -4920,7 +4920,7 @@ dependencies = [
 [[package]]
 name = "moq-nvenc"
 version = "0.1.2"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "cudarc",
  "libloading 0.9.1",
@@ -4930,7 +4930,7 @@ dependencies = [
 [[package]]
 name = "moq-relay"
 version = "0.17.2"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "anyhow",
  "axum",
@@ -4979,7 +4979,7 @@ dependencies = [
 [[package]]
 name = "moq-sock"
 version = "0.2.0"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "arc-swap",
  "cfg_aliases",
@@ -4994,7 +4994,7 @@ dependencies = [
 [[package]]
 name = "moq-stats"
 version = "0.2.12"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "kio",
  "moq-json",
@@ -5011,7 +5011,7 @@ dependencies = [
 [[package]]
 name = "moq-tokio"
 version = "0.19.23"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "bytes",
  "dns-lookup",
@@ -5076,7 +5076,7 @@ dependencies = [
 [[package]]
 name = "moq-uring"
 version = "0.0.12"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "bytes",
  "futures",
@@ -5102,7 +5102,7 @@ dependencies = [
 [[package]]
 name = "moq-v4l"
 version = "0.1.0"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
@@ -5111,7 +5111,7 @@ dependencies = [
 [[package]]
 name = "moq-vaapi"
 version = "0.2.1"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -5123,7 +5123,7 @@ dependencies = [
 [[package]]
 name = "moq-video"
 version = "0.1.10"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "anyhow",
  "ash",
@@ -7012,7 +7012,7 @@ dependencies = [
 [[package]]
 name = "qmux"
 version = "0.7.0"
-source = "git+https://github.com/moq-dev/moq?rev=1518f576f#1518f576f764736d971641183da98c5c9b90ece7"
+source = "git+https://github.com/moq-dev/moq?rev=cd3c76894#cd3c76894ada7586db3bdf4138d2b8831b29e165"
 dependencies = [
  "bytes",
  "futures",
@@ -7351,8 +7351,7 @@ dependencies = [
 [[package]]
 name = "rind"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37c47315f463b429601c472ac6c72bcf2c08d28ac580c8c62d1ad01520cdc9e3"
+source = "git+https://github.com/Frando/rind?branch=fix%2Fquic-per-path-keys#554655499c1a66e1b672b4e930272996e038d598"
 dependencies = [
  "cfg-if",
  "curve25519-dalek",
@@ -7391,8 +7390,7 @@ dependencies = [
 [[package]]
 name = "rind-rustls"
 version = "0.23.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a78b5c3eb25a6779b4aa9c5cc80a93e50481a807d262f305c84d3b78ea1a107"
+source = "git+https://github.com/Frando/rind?branch=fix%2Fquic-per-path-keys#554655499c1a66e1b672b4e930272996e038d598"
 dependencies = [
  "rind",
  "rustls",

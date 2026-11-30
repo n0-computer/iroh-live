@@ -35,17 +35,17 @@ iroh-gossip = "0.103.0"
 noq-proto = { version = "1.5", default-features = false }
 iroh-tickets = "1.0.0"
 iroh-smol-kv = { version = "0.5.0", default-features = false }
-hang = { git = "https://github.com/moq-dev/moq", rev = "1518f576f" }
-moq-net = { git = "https://github.com/moq-dev/moq", rev = "1518f576f", features = ["async"] }
-moq-mux = { git = "https://github.com/moq-dev/moq", rev = "1518f576f" }
-moq-json = { git = "https://github.com/moq-dev/moq", rev = "1518f576f", features = ["async"] }
-moq-audio = { git = "https://github.com/moq-dev/moq", rev = "1518f576f", default-features = false }
-moq-video = { git = "https://github.com/moq-dev/moq", rev = "1518f576f", default-features = false }
-moq-auth = { git = "https://github.com/moq-dev/moq", rev = "1518f576f", default-features = false }
-moq-relay = { git = "https://github.com/moq-dev/moq", rev = "1518f576f", default-features = false }
-moq-tokio = { git = "https://github.com/moq-dev/moq", rev = "1518f576f", default-features = false }
+hang = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894" }
+moq-net = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894", features = ["async"] }
+moq-mux = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894" }
+moq-json = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894", features = ["async"] }
+moq-audio = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894", default-features = false }
+moq-video = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894", default-features = false }
+moq-auth = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894", default-features = false }
+moq-relay = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894", default-features = false }
+moq-tokio = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894", default-features = false }
 # moq-net's poll primitives (`Waiter`, `Bridge`, `wait`), no longer re-exported.
-kio = { git = "https://github.com/moq-dev/moq", rev = "1518f576f" }
+kio = { git = "https://github.com/moq-dev/moq", rev = "cd3c76894" }
 
 # UI. egui-wgpu pins the wgpu major it links, and `moq_video::render` hands back
 # a `wgpu::Texture` from its own build of wgpu 30. A texture from a different
@@ -86,3 +86,10 @@ absolute_paths = "allow"
 manual_let_else = "warn"
 allow_attributes_without_reason = "warn"
 mod_module_files = "deny"
+
+# rind-rustls seals and opens QUIC packets per path only from this branch on,
+# which iroh's multipath QUIC needs on every packet. rind is patched with it so
+# the graph keeps one rind. Drop both once a rind-rustls release has the fix.
+[patch.crates-io]
+rind = { git = "https://github.com/Frando/rind", branch = "fix/quic-per-path-keys" }
+rind-rustls = { git = "https://github.com/Frando/rind", branch = "fix/quic-per-path-keys" }
