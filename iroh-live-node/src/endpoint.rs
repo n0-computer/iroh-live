@@ -1,6 +1,10 @@
 //! Binding an endpoint: [`MoqPreset`] plus a secret key and mDNS.
 
-use std::{io::Write, path::Path};
+use std::{
+    io::Write,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path,
+};
 
 use iroh::{
     Endpoint, EndpointId, SecretKey,
@@ -191,7 +195,7 @@ struct MdnsLookup(Option<MdnsAddressLookup>);
 impl AddressLookup for MdnsLookup {
     fn publish(&self, data: &EndpointData) {
         if let Some(lookup) = &self.0 {
-            lookup.publish(data);
+            lookup.publish(&with_loopback(data));
         }
     }
 
@@ -201,6 +205,31 @@ impl AddressLookup for MdnsLookup {
     ) -> Option<BoxStream<Result<Item, AddressLookupError>>> {
         self.0.as_ref()?.resolve(endpoint_id)
     }
+}
+
+/// Returns `data` with a loopback address added for each port it lists.
+///
+/// mdns-sd announces an address only on the interface whose subnet holds it,
+/// and iroh lists no loopback addresses, so without these the loopback
+/// interface carries no records. Endpoints on one host then find each other
+/// only over the LAN interfaces, which macOS Local Network Privacy closes to
+/// processes it has not granted access, such as a launchd agent or a test
+/// binary. Loopback stays open to them, and each loopback address reaches the
+/// socket iroh bound on the unspecified address with that port.
+fn with_loopback(data: &EndpointData) -> EndpointData {
+    let loopback: Vec<SocketAddr> = data
+        .ip_addrs()
+        .map(|addr| {
+            let ip: IpAddr = match addr {
+                SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+                SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+            };
+            SocketAddr::new(ip, addr.port())
+        })
+        .collect();
+    let mut data = data.clone();
+    data.add_ip_addrs(loopback);
+    data
 }
 
 /// Loads the secret key stored at `path`, or generates one and stores it there.
@@ -280,6 +309,10 @@ mod tests {
 
     /// A lookup-only endpoint dials an announcing one by its id alone, so the
     /// addresses can only have come from mDNS.
+    ///
+    /// The two endpoints share a host, so they also find each other over
+    /// loopback where LAN multicast is blocked, as for a test binary under
+    /// macOS Local Network Privacy.
     #[tokio::test]
     async fn an_announced_endpoint_resolves_over_mdns() {
         const ALPN: &[u8] = b"iroh-live/test/mdns";
