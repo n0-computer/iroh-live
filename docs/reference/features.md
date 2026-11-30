@@ -50,17 +50,30 @@ TLS, its relay and DNS clients, and moq's QUIC, WebTransport and relay
 listeners. `iroh_live::crypto_provider` installs it as rustls's process
 default on first use, before an endpoint or a moq config is built, and every
 endpoint `MoqPreset`, `MinimalPreset` and `EndpointConfig` build runs on that
-same provider. A provider the application installed before is kept and used
-instead.
+same provider. A provider the process installed before is kept and used
+instead, and a warning names it if it is not the selected backend. Two such
+installs come without the application asking: moq code that runs first
+installs rind, and rustls installs ring on the first `ClientConfig::builder()`
+when it has only its `ring` feature on, as through reqwest's `rustls-tls`.
 
-Features are additive, so a build can end up with more than one. aws-lc-rs
-wins over ring, and ring over rind. A build with none of them on uses rind.
+Features are additive, so a build can end up with more than one. ring wins
+over aws-lc-rs, as in iroh's own presets, and both win over rind. A build with
+none of them on uses rind, so `--no-default-features` builds what
+`crypto-rind` builds. A library that depends on iroh-live with default
+features cannot force rind, since any other `crypto-*` feature in the graph
+wins.
 
 moq requires rind, so it is compiled in with every backend. moq-auth's JWTs,
 the QUIC Retry tag and moq's self-signed certificates stay on rind whatever
 the feature. `crypto-rind` builds neither ring nor aws-lc-rs, and needs no C
-toolchain for TLS. `crypto-aws-lc-rs` needs cmake and a C compiler for
-aws-lc-sys, for every target.
+toolchain for TLS. `crypto-ring` and `crypto-aws-lc-rs` need a C compiler,
+for ring and for aws-lc-sys. aws-lc-sys needs CMake only for FIPS, no-asm,
+sanitizer or bindgen builds.
+
+Until rind's per-path QUIC keys (kixel-ai/rind#1278) are released,
+`crypto-rind` needs the root `Cargo.toml`'s `[patch.crates-io]` block for
+`rind` and `rind-rustls`. Without it, `crypto_provider` panics with a message
+that names the block. See [Install](../getting-started/install.md#use-the-library).
 
 iroh's `presets::N0` and `presets::Minimal` exist only with one of iroh's
 `tls-*` features, so a `crypto-rind` build does not have them. Use

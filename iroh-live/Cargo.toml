@@ -62,7 +62,7 @@ workspace = true
 [features]
 default = ["crypto-rind"]
 # The rustls backend iroh and moq share, see `crypto_provider`. With more than
-# one on, aws-lc-rs wins over ring, and ring over rind.
+# one on, ring wins over aws-lc-rs, and both over rind.
 crypto-rind = ["iroh-live-node/crypto-rind"]
 crypto-ring = ["iroh-live-node/crypto-ring"]
 crypto-aws-lc-rs = ["iroh-live-node/crypto-aws-lc-rs"]

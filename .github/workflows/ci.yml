@@ -72,15 +72,16 @@ jobs:
         run: |
           set -eu
           refuse() {
-            if cargo tree --locked -p iroh-live -p iroh-live-relay --no-default-features \
-                --features "$1" --target all -e normal,build --prefix none -f '{p}' \
-                | grep -E "^($2) "; then
+            # A failing cargo tree fails the step here, not in the grep.
+            tree=$(cargo tree --locked -p iroh-live -p iroh-live-relay --no-default-features \
+              --features "$1" --target all -e normal,build --prefix none -f '{p}')
+            if grep -E "^($2) " <<<"$tree"; then
               echo "::error::$1 pulls in $2"
               exit 1
             fi
           }
-          refuse crypto-rind 'ring|aws-lc-sys'
-          refuse crypto-ring 'aws-lc-sys'
+          refuse crypto-rind 'ring|aws-lc-rs|aws-lc-sys|aws-lc-fips-sys'
+          refuse crypto-ring 'aws-lc-rs|aws-lc-sys|aws-lc-fips-sys'
           refuse crypto-aws-lc-rs 'ring'
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo nextest run --locked --workspace

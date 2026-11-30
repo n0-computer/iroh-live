@@ -57,8 +57,11 @@ url = "2.5.9"
 default = ["crypto-rind"]
 # The rustls crypto backend for iroh's QUIC and TLS and for moq's transports
 # (see `crypto_provider`). Features are additive: with more than one on,
-# aws-lc-rs wins over ring, and ring over rind. rind, pure Rust, is also what
-# a build gets with none on, since moq always compiles it in.
+# ring wins over aws-lc-rs, as in iroh, and both over rind. rind, pure Rust,
+# is also what a build gets with none on, since moq always compiles it in.
+# Until kixel-ai/rind#1278 is released, rind needs the root Cargo.toml's
+# `[patch.crates-io]` for iroh's multipath QUIC, and `crypto_provider` panics
+# with a hint without it.
 crypto-rind = []
 crypto-ring = ["iroh/tls-ring", "rustls/ring"]
 crypto-aws-lc-rs = ["iroh/tls-aws-lc-rs", "rustls/aws-lc-rs"]

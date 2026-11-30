@@ -113,15 +113,15 @@ statistics. `Node::accepted()` yields each accepted session once.
 `moq-ext-json`, and `alpns()`, `ALPN` and
 `HANDSHAKE_TIMEOUT` from `moq-transport-iroh`. This crate re-exports them.
 `MoqPreset` is iroh's N0 preset with BBR3 congestion control, so the send-rate
-estimate moq-net gives subscribers tracks the link.
+estimate moq-net gives subscribers tracks the link. `Congestion` names BBR3,
+CUBIC and NewReno, for a dial that compares controllers through
+`ConnectOptions::quic`.
 
 The `crypto-rind` (default), `crypto-ring` and `crypto-aws-lc-rs` features
 pick the rustls crypto provider that iroh and moq's transports share.
 `crypto_provider()` installs it as rustls's process default and returns it,
 and `MoqPreset`, `MinimalPreset` and `EndpointConfig` hand it to iroh. With
-more than one feature on, aws-lc-rs wins over ring, and ring over rind. `Congestion` names BBR3,
-CUBIC and NewReno, for a dial that compares controllers through
-`ConnectOptions::quic`.
+more than one feature on, ring wins over aws-lc-rs, and both over rind.
 
 ## Examples
 

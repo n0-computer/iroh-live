@@ -6,6 +6,8 @@
 
 use std::{fmt, str::FromStr, sync::Arc};
 
+#[cfg(not(target_family = "wasm"))]
+use iroh::address_lookup::DnsAddressLookup;
 use iroh::{
     address_lookup::{PkarrPublisher, PkarrResolver},
     endpoint::{Builder, QuicTransportConfig, default_relay_mode, presets},
@@ -53,7 +55,7 @@ impl presets::Preset for MoqPreset {
             .address_lookup(PkarrResolver::n0_dns());
         #[cfg(not(target_family = "wasm"))]
         {
-            builder = builder.address_lookup(iroh::address_lookup::DnsAddressLookup::n0_dns());
+            builder = builder.address_lookup(DnsAddressLookup::n0_dns());
         }
         builder
             .relay_mode(default_relay_mode())

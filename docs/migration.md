@@ -19,9 +19,12 @@ behavior.
 - **Crypto backend.** iroh and moq share one rustls provider, picked by
   `crypto-rind` (the default), `crypto-ring` or `crypto-aws-lc-rs`, and
   installed as the process default by `iroh_live::crypto_provider`. The
-  workspace no longer turns on iroh's `tls-aws-lc-rs`, so with `crypto-rind`
-  iroh's `presets::N0` and `presets::Minimal` are gone. Bind with `MoqPreset`
-  or `MinimalPreset`. The relay no longer installs aws-lc-rs itself.
+  workspace no longer turns on iroh's `tls-aws-lc-rs`, so iroh's
+  `presets::N0` and `presets::Minimal` are gone unless `crypto-ring` or
+  `crypto-aws-lc-rs` is on. Bind with `MoqPreset` or `MinimalPreset`. The
+  relay no longer installs aws-lc-rs itself. An app that installs its own
+  provider must do so before it binds the first endpoint or starts the relay,
+  since a later `install_default().expect(..)` now panics.
 - **The moq dependency.** The workspace builds against moq's unreleased `main`
   branch, pinned by git rev, instead of a patched fork of the crates.io
   releases. iroh-live is a git dependency, see
@@ -206,9 +209,10 @@ Names from development versions between the two releases:
   the moq-json producer for anything else. The writer and `ValueReader`
   return `ValueError`, which `?` converts in a function that returns an
   `n0_error::Result`; `json()` returns the moq-json error behind it for a
-  match. Every frame moq-net writes now
-  carries a time: `write_frame` takes a `Timestamp`, and `Timestamp::now()`
-  is gone.
+  match.
+- **moq-net frames.** Every frame moq-net writes now carries a time.
+  `write_frame` and `append_group` take a `moq_net::frame::Frame`, built with
+  `Frame::new(timestamp, payload)`, and `Timestamp::now()` is gone.
 - **Config structs.** `EndpointConfig`, `NodeConfig`, `ConnectOptions`,
   `RelayConfig`, `PlayerConfig`, `VideoEncoding`, `VideoRendition` and
   `Adaptation` are `#[non_exhaustive]`. Build them from `Default` or a

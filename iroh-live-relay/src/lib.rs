@@ -168,8 +168,9 @@ pub struct Config {
 /// [`Error::Relay`] if the moq relay cannot start or one of its listeners
 /// fails.
 pub async fn run(config: Config) -> Result<(), Error> {
-    // moq-relay builds its TLS configs on the process default, so install
-    // the provider before any of them, to share it with the iroh endpoint.
+    // moq-relay builds its TLS configs on the process default, and moq
+    // installs rind there if nothing is installed. Install the selected
+    // backend before any of them.
     iroh_live_node::crypto_provider();
     // mDNS finds a ticket's publisher on this machine or LAN at once, where
     // pkarr and DNS take seconds and need internet. `Announce`, since clients
