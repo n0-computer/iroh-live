@@ -45,7 +45,7 @@ use iroh_live::{
     layout::LiveLayout,
     media::{
         AudioMode, FileEnd, LocalBroadcast, MediaFile, Player, PlayerConfig, RemoteBroadcast,
-        SubscriptionExt, VideoEncoding, VideoRendition,
+        RoomExt, VideoEncoding, VideoRendition,
         audio::playback::Engine,
         audio_encoding,
         spec::{AudioSourceSpec, TestTone, VideoOpenOptions, VideoSourceSpec},
@@ -63,7 +63,7 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
 /// The broadcast each member publishes its cubes on.
 const WORLD: &str = "world";
@@ -73,8 +73,6 @@ const STATE: &str = "state";
 const SYNC_INTERVAL: Duration = Duration::from_millis(50);
 /// How many network events wait for the frame loop.
 const EVENT_QUEUE: usize = 256;
-/// How long a reader waits before it reads a broadcast again.
-const RETRY: Duration = Duration::from_secs(2);
 /// How many chat lines the panel shows.
 const CHAT_LINES: usize = 10;
 /// How far the pointer travels, in pixels, before a press counts as a drag.
@@ -151,10 +149,8 @@ enum Source {
 
 /// What the network tasks hand to the frame loop.
 enum NetEvent {
-    /// A player of the named broadcast for `entity`.
-    ///
-    /// For an own cube it carries the published broadcast too.
-    Video(Entity, String, Box<Player>, Option<LocalBroadcast>),
+    /// A player of own cube `entity`'s published broadcast, named.
+    Video(Entity, String, Box<Player>, LocalBroadcast),
     /// The file picked for own cube `entity`.
     Picked(Entity, PathBuf),
 }
@@ -228,8 +224,8 @@ struct Muted;
 
 /// What keeps a cube's video running.
 ///
-/// It holds the task that starts the video, the player, and for an own cube
-/// the published broadcast, which ends when it drops.
+/// It holds the player, and for an own cube the published broadcast, which
+/// ends when it drops, and the task that publishes it.
 #[derive(Component)]
 struct VideoHold {
     /// The broadcast held, to tell a stale player from the current one.
@@ -238,11 +234,11 @@ struct VideoHold {
     /// The volume last set on the player.
     volume: f32,
     _published: Option<LocalBroadcast>,
-    _task: AbortOnDropHandle<()>,
+    _task: Option<AbortOnDropHandle<()>>,
 }
 
 impl VideoHold {
-    /// Replaces what `entity` plays with `broadcast`, which `task` starts.
+    /// Replaces what `entity` plays with `broadcast`, which `task` publishes.
     fn start(commands: &mut Commands, entity: Entity, broadcast: String, task: JoinHandle<()>) {
         commands
             .entity(entity)
@@ -252,7 +248,7 @@ impl VideoHold {
                 player: None,
                 volume: -1.0,
                 _published: None,
-                _task: AbortOnDropHandle::new(task),
+                _task: Some(AbortOnDropHandle::new(task)),
             });
     }
 }
@@ -452,43 +448,9 @@ async fn connect(
     })
 }
 
-/// Runs `attempt` again each time it ends, until the frame loop is gone.
-async fn retry<F>(tx: mpsc::Sender<NetEvent>, mut attempt: impl FnMut(mpsc::Sender<NetEvent>) -> F)
-where
-    F: Future<Output = Result<()>>,
-{
-    while !tx.is_closed() {
-        if let Err(err) = attempt(tx.clone()).await {
-            debug!(error = %err, "a read ended");
-        }
-        tokio::time::sleep(RETRY).await;
-    }
-}
-
 /// Returns how every cube plays: with its sound on the speaker, if there is one.
 fn player_config(speaker: Option<Engine>) -> PlayerConfig {
     PlayerConfig::default().with_audio(speaker.map_or(AudioMode::Off, AudioMode::Play))
-}
-
-/// Plays member `peer`'s video broadcast `name` onto `entity`, until it closes.
-async fn play_video(
-    room: Room,
-    speaker: Option<Engine>,
-    peer: EndpointId,
-    name: String,
-    entity: Entity,
-    tx: mpsc::Sender<NetEvent>,
-) -> Result<()> {
-    let subscription = room.subscribe(peer, &name).await?;
-    let player = subscription
-        .remote_broadcast()
-        .play(player_config(speaker))?;
-    let video = NetEvent::Video(entity, name, Box::new(player), None);
-    if tx.send(video).await.is_ok() {
-        // The player follows the subscription when the publisher restarts.
-        subscription.closed().await;
-    }
-    Ok(())
 }
 
 /// Opens `source`, publishes it into the room as `name`, and plays it back.
@@ -528,7 +490,7 @@ async fn publish_video(
     let player =
         RemoteBroadcast::from_consumer(broadcast.consume()).play(player_config(speaker))?;
     let player = Box::new(player);
-    tx.send(NetEvent::Video(entity, name, player, Some(broadcast)))
+    tx.send(NetEvent::Video(entity, name, player, broadcast))
         .await
         .ok();
     Ok(())
@@ -1005,19 +967,29 @@ fn play_remote(commands: &mut Commands, net: &Net, entity: Entity, cube: &Cube) 
             .remove::<(VideoHold, VideoTexture)>();
         return;
     };
-    let (room, speaker) = (net.room.clone(), net.speaker.clone());
-    let name = video.broadcast.clone();
-    let task = net.tokio.spawn(retry(net.events_tx.clone(), move |tx| {
-        play_video(
-            room.clone(),
-            speaker.clone(),
-            peer,
-            name.clone(),
-            entity,
-            tx,
-        )
-    }));
-    VideoHold::start(commands, entity, video.broadcast.clone(), task);
+    // The watched broadcast subscribes again whenever the owner restarts it.
+    let _runtime = net.tokio.enter();
+    let watched = net.room.watch(peer, &video.broadcast);
+    let player = match watched.play(player_config(net.speaker.clone())) {
+        Ok(player) => player,
+        Err(err) => {
+            warn!(broadcast = video.broadcast, error = %err, "could not play the video");
+            commands
+                .entity(entity)
+                .remove::<(VideoHold, VideoTexture)>();
+            return;
+        }
+    };
+    commands
+        .entity(entity)
+        .insert(VideoTexture::new(player.video_frames()))
+        .insert(VideoHold {
+            broadcast: video.broadcast.clone(),
+            player: Some(player),
+            volume: -1.0,
+            _published: None,
+            _task: None,
+        });
 }
 
 fn push_chat(editor: &mut Editor, line: String) {
@@ -1059,12 +1031,12 @@ fn network(
                 if hold.broadcast != broadcast {
                     continue;
                 }
-                info!(broadcast, own = published.is_some(), "a video cube plays");
+                info!(broadcast, "an own video cube plays");
                 let frames = VideoTexture::new(player.video_frames());
                 commands.entity(entity).insert(frames);
                 hold.player = Some(*player);
                 hold.volume = -1.0;
-                hold._published = published;
+                hold._published = Some(published);
             }
             NetEvent::Picked(entity, path) => {
                 if let Ok(mut cube) = cubes.get_mut(entity)

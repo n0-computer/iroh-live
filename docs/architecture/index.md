@@ -44,7 +44,9 @@ waiting for the catalog, for a subscription from a ticket, a room or
 `Node::subscribe`. The broadcast follows the path through
 the route table and carries the serving link's measurements, so
 `remote.play(config)` starts a player that adapts with nothing further to
-wire.
+wire. `room.watch(peer, name)`, from `iroh_live::media::RoomExt`, does the
+same for a room member's broadcast and subscribes again while the member
+lists it, handing each new subscription to `RemoteBroadcast::from_consumers`.
 
 The facade's error is `iroh_live::Error`: `Node` wraps an
 `iroh_live_node::Error`, `Media` a `moq_ext_player::Error`, `Rooms` an

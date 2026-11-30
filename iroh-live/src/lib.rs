@@ -124,6 +124,8 @@ router.shutdown().await?;
 
 pub mod calls;
 mod error;
+#[cfg(all(feature = "player", feature = "rooms"))]
+mod member;
 #[cfg(feature = "player")]
 mod network;
 
@@ -172,6 +174,8 @@ pub mod media {
     #[cfg(feature = "render")]
     pub use wgpu;
 
+    #[cfg(all(feature = "player", feature = "rooms"))]
+    pub use crate::member::RoomExt;
     #[cfg(feature = "player")]
     pub use crate::network::SubscriptionExt;
 }

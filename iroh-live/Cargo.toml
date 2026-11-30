@@ -97,7 +97,7 @@ jwt = ["iroh-live-node/jwt"]
 rcan = ["iroh-live-node/rcan"]
 # qlog traces of every connection, into `QLOGDIR` if set.
 qlog = ["iroh-live-node/qlog"]
-# `iroh_live::rooms`.
+# `iroh_live::rooms`, and `media::RoomExt` together with `player`.
 rooms = ["dep:iroh-live-rooms"]
 
 # The example opens a camera and a microphone, so it needs the devices.

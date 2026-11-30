@@ -109,15 +109,12 @@ async fn join(
 mod window {
     //! The room window: a grid of everybody's pictures over a chat panel.
 
-    use std::{
-        collections::{BTreeSet, HashSet, VecDeque},
-        time::{Duration, Instant},
-    };
+    use std::collections::{BTreeSet, HashSet, VecDeque};
 
     use eframe::egui;
     use iroh::EndpointId;
     use iroh_live::{
-        media::{Player, VideoSource},
+        media::{Player, RemoteBroadcast, RoomExt, VideoSource},
         rooms::{Room, RoomState},
     };
     use moq_ext_egui::{VideoView, egui_wgpu::RenderState};
@@ -129,10 +126,7 @@ mod window {
 
     use super::{Joined, chat};
     use crate::{
-        args::PlaybackArgs,
-        playback::Speaker,
-        shutdown::Teardown,
-        transport::{PEER_TIMEOUT, Subscribed},
+        args::PlaybackArgs, playback::Speaker, shutdown::Teardown, transport::PEER_TIMEOUT,
         ui::RemoteView,
     };
 
@@ -150,15 +144,6 @@ mod window {
 
     /// Height of the chat input line, in points.
     const CHAT_INPUT_HEIGHT: f32 = 22.0;
-
-    /// How often the window checks its tiles when nothing else wakes it.
-    const TILE_CHECK: Duration = Duration::from_secs(1);
-
-    /// How long the grid waits before reopening a closed or failed broadcast.
-    ///
-    /// A member stays listed for minutes after its session dropped. The delay
-    /// keeps the retries from spinning against a peer that is gone.
-    const REOPEN_DELAY: Duration = Duration::from_secs(2);
 
     /// Opens the room window and runs it until it closes.
     pub(super) fn run(joined: Joined, playback: PlaybackArgs, fullscreen: bool) -> Result {
@@ -197,7 +182,6 @@ mod window {
                 opening_keys: HashSet::new(),
                 opening: JoinSet::new(),
                 no_media: HashSet::new(),
-                reconcile_at: None,
                 chat: ChatState::default(),
                 preview: VideoView::new(
                     &cc.egui_ctx,
@@ -237,12 +221,10 @@ mod window {
         tiles: Vec<PeerTile>,
         /// The broadcasts being opened, so none is opened twice.
         opening_keys: HashSet<(EndpointId, String)>,
-        /// Subscriptions still opening, with their keys.
+        /// Broadcasts waiting for their catalog, with their keys.
         opening: JoinSet<(EndpointId, String, Opening)>,
         /// The broadcasts without a media catalog, skipped while listed.
         no_media: HashSet<(EndpointId, String)>,
-        /// When to reconcile the grid after a tile dropped or failed to open.
-        reconcile_at: Option<Instant>,
         chat: ChatState,
         preview: VideoView,
         /// The speaker every peer plays on.
@@ -258,22 +240,19 @@ mod window {
         /// The broadcast name, which tells two tiles of one peer apart.
         name: String,
         view: RemoteView,
-        /// Keeps the subscription open and tells when the broadcast closed.
-        sub: Subscribed,
-    }
-
-    /// A subscribed and playing broadcast, not yet in the grid.
-    struct Opened {
-        sub: Subscribed,
-        player: Player,
+        /// The member's broadcast, which subscribes again while listed.
+        broadcast: RemoteBroadcast,
     }
 
     /// How opening a member's broadcast ended.
     enum Opening {
-        Opened(Box<Opened>),
+        /// The broadcast described itself and plays.
+        Opened(Box<Player>),
         /// The broadcast has no catalog, such as a member's shared state.
         NoMedia,
-        /// The broadcast could not be opened, and is retried while listed.
+        /// The broadcast closed first, since the member stopped listing it.
+        Closed,
+        /// The broadcast could not play, and is tried again on the next change of the room.
         Failed,
     }
 
@@ -283,7 +262,7 @@ mod window {
             self.apply_state();
             self.drain_chat();
             self.collect_opened(ctx);
-            self.drop_closed(ctx);
+            self.drop_closed();
         }
 
         fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -307,33 +286,24 @@ mod window {
 
     impl RoomApp {
         /// Updates the grid, and the join and leave lines.
-        ///
-        /// Join and leave lines follow membership changes only. The grid also
-        /// catches up when a reconcile is due, because a tile can close while
-        /// the membership stays the same.
         fn apply_state(&mut self) {
             let state = self.state.get();
-            let changed = state != self.known;
-            let due = self.reconcile_at.is_some_and(|at| Instant::now() >= at);
-            if !changed && !due {
+            if state == self.known {
                 return;
             }
-            if changed {
-                for (remote, peer) in &state.members {
-                    if !self.known.members.contains_key(remote) {
-                        let name = peer.display_name.clone().unwrap_or_else(|| short(*remote));
-                        self.chat.push_system(format!("{name} joined"));
-                    }
+            for (remote, peer) in &state.members {
+                if !self.known.members.contains_key(remote) {
+                    let name = peer.display_name.clone().unwrap_or_else(|| short(*remote));
+                    self.chat.push_system(format!("{name} joined"));
                 }
-                for remote in self.known.members.keys() {
-                    if !state.members.contains_key(remote) {
-                        let name = self.label(*remote);
-                        self.chat.push_system(format!("{name} left"));
-                    }
-                }
-                self.known = state;
             }
-            self.reconcile_at = None;
+            for remote in self.known.members.keys() {
+                if !state.members.contains_key(remote) {
+                    let name = self.label(*remote);
+                    self.chat.push_system(format!("{name} left"));
+                }
+            }
+            self.known = state;
             self.reconcile_tiles();
         }
 
@@ -366,7 +336,7 @@ mod window {
                 if shown || !self.opening_keys.insert(key) {
                     continue;
                 }
-                info!(peer = %short(remote), %name, "subscribing to a member");
+                info!(peer = %short(remote), %name, "watching a member's broadcast");
                 self.opening.spawn(open(
                     self.room.clone(),
                     remote,
@@ -377,13 +347,6 @@ mod window {
             }
         }
 
-        /// Schedules a grid reconcile after [`REOPEN_DELAY`].
-        fn reconcile_later(&mut self, ctx: &egui::Context) {
-            let at = Instant::now() + REOPEN_DELAY;
-            self.reconcile_at = Some(self.reconcile_at.map_or(at, |due| due.min(at)));
-            ctx.request_repaint_after(REOPEN_DELAY);
-        }
-
         /// Appends the messages the chat readers handed over.
         fn drain_chat(&mut self) {
             while let Ok(message) = self.chat_rx.try_recv() {
@@ -392,8 +355,9 @@ mod window {
             }
         }
 
-        /// Moves finished subscriptions into the grid.
+        /// Moves the broadcasts that described themselves into the grid.
         fn collect_opened(&mut self, ctx: &egui::Context) {
+            let mut closed = false;
             while let Some(result) = self.opening.try_join_next() {
                 let (remote, name, opened) = match result {
                     Ok(result) => result,
@@ -404,17 +368,17 @@ mod window {
                 };
                 let key = (remote, name.clone());
                 self.opening_keys.remove(&key);
-                let Opened { sub, player } = match opened {
-                    Opening::Opened(opened) => *opened,
+                let player = match opened {
+                    Opening::Opened(player) => *player,
                     Opening::NoMedia => {
                         self.no_media.insert(key);
                         continue;
                     }
-                    Opening::Failed => {
-                        // Retried after a pause if the member still lists it.
-                        self.reconcile_later(ctx);
+                    Opening::Closed => {
+                        closed = true;
                         continue;
                     }
+                    Opening::Failed => continue,
                 };
                 if !self
                     .known
@@ -422,10 +386,10 @@ mod window {
                     .get(&remote)
                     .is_some_and(|peer| peer.broadcasts.contains(&name))
                 {
-                    // Withdrawn while opening. Dropping it leaves the session
-                    // open, since it also carries the member's chat.
+                    // Withdrawn while opening.
                     continue;
                 }
+                let broadcast = player.broadcast().clone();
                 let view = RemoteView::new(
                     ctx,
                     &format!("{}-{name}", short(remote)),
@@ -437,37 +401,32 @@ mod window {
                     remote,
                     name,
                     view,
-                    sub,
+                    broadcast,
                 });
+            }
+            if closed {
+                // The member may list the broadcast again by now.
+                self.reconcile_tiles();
             }
         }
 
-        /// Drops tiles whose broadcast closed, to reopen them after a pause.
+        /// Drops tiles whose broadcast closed, and opens them again if still listed.
         ///
-        /// A broadcast can end while the membership stays the same, for
-        /// example when its session fails. The room drops a gone member only
-        /// once its lease runs out, after minutes. Without this check the tile
-        /// would freeze.
-        ///
-        /// The broadcast closes three seconds after no route serves it, which
-        /// also covers a failed session.
-        fn drop_closed(&mut self, ctx: &egui::Context) {
+        /// A watched broadcast subscribes again by itself while the member
+        /// lists it, so it closes only once the member stopped listing it. The
+        /// state can show the listing unchanged when it came back in between.
+        fn drop_closed(&mut self) {
             let dropped =
-                self.close_tiles("the broadcast ended", |tile| tile.sub.broadcast.is_closed());
+                self.close_tiles("the broadcast ended", |tile| tile.broadcast.is_closed());
             if dropped > 0 {
-                self.reconcile_later(ctx);
-            }
-            if !self.tiles.is_empty() {
-                // A tile without frames requests no repaints, so check on a
-                // timer.
-                ctx.request_repaint_after(TILE_CHECK);
+                self.reconcile_tiles();
             }
         }
 
         /// Removes the tiles `drop_it` selects and returns how many it removed.
         ///
-        /// Dropping a tile stops its player. The session stays open, because
-        /// it may carry other broadcasts of the same peer.
+        /// Dropping a tile stops its player and its subscriptions. The session
+        /// stays open, because it may carry other broadcasts of the same peer.
         fn close_tiles(&mut self, reason: &str, drop_it: impl Fn(&PeerTile) -> bool) -> usize {
             let mut dropped = 0;
             let mut index = 0;
@@ -634,7 +593,7 @@ mod window {
         }))
     }
 
-    /// Subscribes to a member's broadcast and plays it, returning the key with the outcome.
+    /// Watches a member's broadcast and plays it, returning the key with the outcome.
     async fn open(
         room: Room,
         remote: EndpointId,
@@ -646,11 +605,11 @@ mod window {
         (remote, name, opened)
     }
 
-    /// Subscribes to `name` of `remote` and starts playing it.
+    /// Watches `name` of `remote` and starts playing it once it describes itself.
     ///
-    /// Fails when the broadcast cannot be reached or produces no catalog
-    /// within [`PEER_TIMEOUT`], and finds no media when its publisher has no
-    /// catalog track.
+    /// Finds no media when the publisher has no catalog track. Otherwise
+    /// waits for the catalog as long as the member lists the broadcast, since
+    /// the watched broadcast subscribes again after each failure.
     async fn open_inner(
         room: Room,
         remote: EndpointId,
@@ -658,29 +617,34 @@ mod window {
         playback: PlaybackArgs,
         speaker: Option<Speaker>,
     ) -> Opening {
-        let config = crate::playback::player_config(&playback, speaker.as_ref());
-        // A member may announce a name it never publishes.
-        let opened = tokio::time::timeout(PEER_TIMEOUT, async {
+        // A probe that cannot reach the member within the timeout tells
+        // nothing, and the watched broadcast keeps trying.
+        let probe = tokio::time::timeout(PEER_TIMEOUT, async {
             let subscription = room.subscribe(remote, name).await?;
-            if lacks_catalog(&subscription.broadcast()).await {
-                return n0_error::Ok(None);
-            }
-            crate::playback::open(Subscribed::open(subscription), config)
-                .await
-                .map(Some)
+            n0_error::Ok(lacks_catalog(&subscription.broadcast()).await)
         });
-        match opened.await {
-            Ok(Ok(Some((sub, player)))) => Opening::Opened(Box::new(Opened { sub, player })),
-            Ok(Ok(None)) => {
-                info!(peer = %short(remote), %name, "peer broadcast has no catalog, not showing it");
-                Opening::NoMedia
+        if let Ok(Ok(true)) = probe.await {
+            info!(peer = %short(remote), %name, "peer broadcast has no catalog, not showing it");
+            return Opening::NoMedia;
+        }
+        let broadcast = room.watch(remote, name);
+        let mut catalog = broadcast.catalog();
+        tokio::select! {
+            described = catalog.wait_for(Option::is_some) => {
+                if described.is_err() {
+                    return Opening::Closed;
+                }
             }
-            Ok(Err(err)) => {
-                warn!(peer = %short(remote), %name, error = format_args!("{err:#}"), "peer broadcast failed to open");
-                Opening::Failed
+            () = broadcast.closed() => {
+                info!(peer = %short(remote), %name, "peer broadcast closed before its catalog");
+                return Opening::Closed;
             }
-            Err(_) => {
-                warn!(peer = %short(remote), %name, "peer broadcast produced no catalog");
+        }
+        let config = crate::playback::player_config(&playback, speaker.as_ref());
+        match broadcast.play(config) {
+            Ok(player) => Opening::Opened(Box::new(player)),
+            Err(err) => {
+                warn!(peer = %short(remote), %name, error = format_args!("{err:#}"), "peer broadcast failed to play");
                 Opening::Failed
             }
         }

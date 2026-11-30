@@ -32,8 +32,7 @@ use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
     media::{
-        LocalBroadcast, PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource,
-        video,
+        LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoRendition, VideoSource, video,
     },
     rooms::{RoomTicket, Rooms},
 };
@@ -79,8 +78,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         state.updated().await?;
     };
-    let subscription = room.subscribe(peer, &name).await?;
-    let player = subscription.remote_broadcast().play(PlayerConfig::default())?;
+    let player = room.watch(peer, &name).play(PlayerConfig::default())?;
     let mut frames = player.video_frames();
     while let Some(frame) = frames.next().await {
         println!("{peer} {name}: {}", frame.size());
@@ -152,12 +150,14 @@ publishes `name`, and aborts it once the member no longer does.
 `read_values` and the chat build on it, and an application can read its own
 tracks the same way.
 
-A grid cannot follow the room state alone. A member can end a broadcast and
-publish it again before its announcement changes, and a member can drop this
-node from its membership for a moment. In both cases the state stays the same
-and the tile freezes. So a grid also checks `RemoteBroadcast::is_closed()` on a
-timer, drops every closed tile, and subscribes again if the member still
-lists the name. `iroh-live-cli/src/room.rs` does this.
+For media, `room.watch(peer, name)`, from `iroh_live::media::RoomExt`, returns
+a `RemoteBroadcast` at once, without waiting for the member. A member can end
+a broadcast and publish it again before its announcement changes, and a
+session with it can fail, while the room state stays the same. The watched
+broadcast subscribes again after each such end, as long as the member lists
+the name, and its players switch to each new subscription. It closes once the
+member no longer lists the name, or the room is left, so a grid drops the
+tiles whose broadcast closed. `iroh-live-cli/src/room.rs` does this.
 
 ## Limits
 

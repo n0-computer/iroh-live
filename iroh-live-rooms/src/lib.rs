@@ -67,7 +67,7 @@
 //! A member can end a broadcast and publish it again, or briefly drop this
 //! node from its membership, without [`RoomState`] changing. So watch each
 //! subscription for its end, and subscribe again while the state still lists
-//! the broadcast.
+//! the broadcast. For media, `iroh_live::media::RoomExt::watch` does this.
 //!
 //! [`Rooms::join`] and [`Room::subscribe`] are cancellation safe: a dropped
 //! `join` leaves the topic, and a dropped `subscribe` leaves its dial running.

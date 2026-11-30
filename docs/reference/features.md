@@ -14,7 +14,7 @@ turns on no side and applies to whichever side is on.
 |---|---|---|---|
 | `full` | The usual app set | `media`, `capture`, `playback`, `render`, `record`, `pipewire`, `pulseaudio` | all |
 | `media` | Both sides of `iroh_live::media` | `player`, `publisher` | all |
-| `player` | Receive: `RemoteBroadcast`, `Player`, the decoders, `media::SubscriptionExt` | | all |
+| `player` | Receive: `RemoteBroadcast`, `Player`, the decoders, `media::SubscriptionExt`, and `media::RoomExt` with `rooms` | | all |
 | `publisher` | Send: `LocalBroadcast`, the encoders, the sources, the test pattern | | all |
 | `capture` | Camera, screen and microphone | `publisher` | all |
 | `file` | `MediaFile` for MP4, `AudioSource::file` for WAV, MP3 and MP4 | `publisher` | all |
