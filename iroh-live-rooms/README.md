@@ -11,8 +11,9 @@ only, and `Room::subscribe` reads a member's broadcast on demand.
 `Room::publish_value` publishes state the members share as one
 latest-value JSON track, with no media catalog, and `Room::read_values` reads
 it from every member. `Room::for_each_member` runs a task for each member
-that publishes a name. Most applications get this through
-`iroh_live::rooms`.
+that publishes a name, and `Room::subscriptions` subscribes to one member's
+broadcast again after each end. `chat::Chat` publishes and reads the room's
+text chat. Most applications get this through `iroh_live::rooms`.
 
 ```rust
 use iroh_live_rooms::{RoomTicket, Rooms};

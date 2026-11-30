@@ -32,7 +32,7 @@ impl RoomState {
     /// The short id stands in for a member that announced no name, and for an
     /// id that is not a member, such as one that just left.
     #[must_use]
-    pub fn name(&self, id: EndpointId) -> String {
+    pub fn member_name(&self, id: EndpointId) -> String {
         self.members
             .get(&id)
             .and_then(|member| member.display_name.clone())
@@ -506,9 +506,9 @@ mod tests {
             },
         );
         state.members.insert(unnamed, RoomMember::default());
-        assert_eq!(state.name(named), "ada");
-        assert_eq!(state.name(unnamed), unnamed.fmt_short().to_string());
-        assert_eq!(state.name(gone), gone.fmt_short().to_string());
+        assert_eq!(state.member_name(named), "ada");
+        assert_eq!(state.member_name(unnamed), unnamed.fmt_short().to_string());
+        assert_eq!(state.member_name(gone), gone.fmt_short().to_string());
     }
 
     #[test]

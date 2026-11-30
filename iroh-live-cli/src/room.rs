@@ -46,7 +46,7 @@ struct Joined {
     /// The speaker every participant plays on, and what the microphone cancels.
     speaker: Option<Speaker>,
     room: Room,
-    chat: chat::Writer,
+    chat: chat::Chat,
     ticket: String,
     display_name: String,
 }
@@ -84,7 +84,7 @@ async fn join(
 
     let broadcast: LocalBroadcast = room.publish(BROADCAST_NAME)?;
     source::configure(&broadcast, &args.capture, speaker.as_ref()).await?;
-    let chat: chat::Writer = room.publish(chat::NAME)?;
+    let chat = chat::Chat::new(&room)?;
 
     let ticket = room.ticket().to_string();
     println!("room ticket: {ticket}");
@@ -121,10 +121,7 @@ mod window {
     use tracing::{info, warn};
 
     use super::{Joined, chat};
-    use crate::{
-        args::PlaybackArgs, playback::Speaker, shutdown::Teardown, transport::PEER_TIMEOUT,
-        ui::RemoteView,
-    };
+    use crate::{args::PlaybackArgs, playback::Speaker, shutdown::Teardown, ui::RemoteView};
 
     /// How many chat messages queue up before the readers wait.
     const CHAT_QUEUE: usize = 64;
@@ -156,21 +153,16 @@ mod window {
             .with_room(room.clone())
             .with_broadcast(broadcast.clone());
         crate::ui::run_window("irl room", fullscreen, teardown.clone(), move |cc| {
-            let (chat_tx, chat_rx) = mpsc::channel(CHAT_QUEUE);
-            let chat_readers = {
-                let (reader, ctx) = (room.clone(), cc.egui_ctx.clone());
-                room.for_each_member(chat::NAME, move |from| {
-                    read_chat(reader.clone(), from, chat_tx.clone(), ctx.clone())
-                })
-            };
+            let (chat_writer, messages) = chat.split();
+            let (chat_rx, chat_forward) = forward_chat(messages, cc.egui_ctx.clone());
             RoomApp {
                 teardown,
                 state: room.state(),
                 known: RoomState::default(),
                 _wake: wake_on_room(&cc.egui_ctx, &room),
                 chat_rx,
-                _chat_readers: AbortOnDropHandle::new(tokio::spawn(chat_readers)),
-                chat_writer: chat,
+                _chat_forward: chat_forward,
+                chat_writer,
                 room,
                 ticket,
                 display_name,
@@ -203,8 +195,8 @@ mod window {
         known: RoomState,
         /// Chat messages the readers handed over, drained every pass.
         chat_rx: mpsc::Receiver<chat::Message>,
-        /// Keeps one chat reader per member that publishes chat.
-        _chat_readers: AbortOnDropHandle<()>,
+        /// Hands the chat messages over and wakes the window for each.
+        _chat_forward: AbortOnDropHandle<()>,
         /// This member's chat broadcast.
         chat_writer: chat::Writer,
         /// Wakes the window when the room changes.
@@ -289,13 +281,13 @@ mod window {
             }
             for remote in state.members.keys() {
                 if !self.known.members.contains_key(remote) {
-                    let name = state.name(*remote);
+                    let name = state.member_name(*remote);
                     self.chat.push_system(format!("{name} joined"));
                 }
             }
             for remote in self.known.members.keys() {
                 if !state.members.contains_key(remote) {
-                    let name = self.known.name(*remote);
+                    let name = self.known.member_name(*remote);
                     self.chat.push_system(format!("{name} left"));
                 }
             }
@@ -346,7 +338,7 @@ mod window {
         /// Appends the messages the chat readers handed over.
         fn drain_chat(&mut self) {
             while let Ok(message) = self.chat_rx.try_recv() {
-                let sender = self.known.name(message.from);
+                let sender = self.known.member_name(message.from);
                 self.chat.push(sender, message.text);
             }
         }
@@ -489,7 +481,7 @@ mod window {
             let Some(remote) = self.tiles.get(index).map(|tile| tile.remote) else {
                 return;
             };
-            let label = self.known.name(remote);
+            let label = self.known.member_name(remote);
             let Some(tile) = self.tiles.get_mut(index) else {
                 return;
             };
@@ -550,23 +542,21 @@ mod window {
         }
     }
 
-    /// Reads member `from`'s chat into `tx`, waking the window on each message.
-    async fn read_chat(
-        room: Room,
-        from: EndpointId,
-        tx: mpsc::Sender<chat::Message>,
+    /// Hands the chat `messages` over to the window, and wakes it for each.
+    fn forward_chat(
+        mut messages: chat::Messages,
         ctx: egui::Context,
-    ) {
-        let (read_tx, mut read_rx) = mpsc::channel(1);
-        let forward = async move {
-            while let Some(message) = read_rx.recv().await {
+    ) -> (mpsc::Receiver<chat::Message>, AbortOnDropHandle<()>) {
+        let (tx, rx) = mpsc::channel(CHAT_QUEUE);
+        let forward = tokio::spawn(async move {
+            while let Some(message) = messages.recv().await {
                 if tx.send(message).await.is_err() {
                     return;
                 }
                 ctx.request_repaint();
             }
-        };
-        tokio::join!(chat::read(room, from, read_tx), forward);
+        });
+        (rx, AbortOnDropHandle::new(forward))
     }
 
     /// Wakes the window whenever the room's state changes.
@@ -604,26 +594,27 @@ mod window {
         playback: PlaybackArgs,
         speaker: Option<Speaker>,
     ) -> Opening {
-        // A probe that cannot reach the member within the timeout tells
-        // nothing, and the watched broadcast keeps trying.
-        let probe = tokio::time::timeout(PEER_TIMEOUT, async {
-            let subscription = room.subscribe(remote, name).await?;
-            n0_error::Ok(lacks_catalog(&subscription.broadcast()).await)
-        });
-        if let Ok(Ok(true)) = probe.await {
-            info!(peer = %short(remote), %name, "peer broadcast has no catalog, not showing it");
-            return Opening::NoMedia;
-        }
         let broadcast = room.watch(remote, name);
         let mut catalog = broadcast.catalog();
+        let mut missing = broadcast.catalog_missing();
         tokio::select! {
             described = catalog.wait_for(Option::is_some) => {
                 if described.is_err() {
                     return Opening::Closed;
                 }
             }
+            _ = missing.wait_for(|missing| *missing) => {
+                info!(peer = %short(remote), %name, "peer broadcast has no catalog, not showing it");
+                return Opening::NoMedia;
+            }
             () = broadcast.closed() => {
                 info!(peer = %short(remote), %name, "peer broadcast closed before its catalog");
+                return Opening::Closed;
+            }
+            // The watched broadcast waits for a member that never listed the
+            // name, such as one that left before the watch began.
+            () = unlisted(&room, remote, name) => {
+                info!(peer = %short(remote), %name, "peer no longer lists the broadcast");
                 return Opening::Closed;
             }
         }
@@ -637,18 +628,19 @@ mod window {
         }
     }
 
-    /// Reports whether the publisher of `broadcast` has no catalog track, so it carries no media.
-    ///
-    /// The publisher answers at once. A player asks again for a missing
-    /// catalog instead, since it may come later.
-    async fn lacks_catalog(broadcast: &moq_net::broadcast::Consumer) -> bool {
-        use moq_net::{Error, StreamError};
-        matches!(
-            moq_mux::catalog::Consumer::<()>::new(broadcast, Default::default()).await,
-            Err(moq_mux::Error::Moq(
-                Error::NotFound | Error::Stream(StreamError::NotFound)
-            ))
-        )
+    /// Waits until `room` no longer lists broadcast `name` of member `remote`, or is gone.
+    async fn unlisted(room: &Room, remote: EndpointId, name: &str) {
+        let mut state = room.state();
+        loop {
+            let lists = state
+                .get()
+                .members
+                .get(&remote)
+                .is_some_and(|member| member.broadcasts.contains(name));
+            if !lists || state.updated().await.is_err() {
+                return;
+            }
+        }
     }
 
     /// Returns columns, rows, and cell size for `count` tiles in `available`.

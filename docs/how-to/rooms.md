@@ -94,7 +94,7 @@ warning, since the other members cannot reach its gossip.
 `Room::state()` watches a `RoomState`: every other member, its display name,
 the names of its broadcasts, and its connection. A slow reader sees the
 latest state and no backlog. To show "joined" and "left", compare two states.
-`RoomState::name(id)` gives the name to show for a member: its display name,
+`RoomState::member_name(id)` gives the name to show for a member: its display name,
 or its short endpoint id when it announced none or is no longer listed.
 
 A member renews its announcement every 30 seconds. A member that stops
@@ -132,34 +132,44 @@ contain a slash.
 `Room::publish_value::<T>(name, track)` publishes state the members share,
 such as presence or a game, as a broadcast with one latest-value JSON track
 and no media catalog. `Room::read_values::<T>(name, track)` reads it from
-every member that publishes it, as `(member, value)` updates, with `None`
-once a member stops. It reads a member again when its read ends. For one
-member, `room.subscribe(peer, name).await?.value_track::<T>(track)` reads
-the track directly. The broadcast leaves the room when the last clone of its
-`ValueWriter` drops. `irl room` shows no tile for a broadcast without a
-catalog.
+every member that publishes it, as `MemberValue { member, value }` updates,
+with `None` once a member stops. It reads a member again when its
+subscription ends, skips a value that does not decode, and stops reading a
+member whose broadcast has no such track. For one member,
+`room.subscribe(peer, name).await?.value_track::<T>(track)` reads the track
+directly. The broadcast leaves the room when the last clone of its
+`ValueWriter` drops.
 
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, so no other peer can stand in
 for it. It waits until the member announces the name, so bound the wait with
 a timeout. Leaving the room does not close subscriptions.
 
+`Room::subscriptions(peer, name)` subscribes to one member's broadcast, and
+again after each end of the subscription while the member lists the name,
+such as when the member restarts its broadcast or the session with it fails.
+After a subscription that failed or closed early, it waits first, from two
+seconds up to sixteen, since a member that vanished stays listed for minutes.
+It ends once the member stops listing the name.
+
 `Room::for_each_member(name, task)` runs a task for each member that
-publishes `name`, and aborts it once the member no longer does.
-`read_values` and the chat build on it, and an application can read its own
-tracks the same way.
+publishes `name`, aborts it once the member no longer does, and returns the
+handle that keeps the tasks running. `read_values` and the chat build on it
+and on `subscriptions`, and an application can read its own tracks the same
+way. None of these keep the room joined: they stop once its last `Room`
+handle drops.
 
 For media, `room.watch(peer, name)`, from `iroh_live::media::RoomExt`, returns
 a `RemoteBroadcast` at once, without waiting for the member. A member can end
 a broadcast and publish it again before its announcement changes, and a
 session with it can fail, while the room state stays the same. The watched
-broadcast subscribes again after each such end, as long as the member lists
-the name, and its players switch to each new subscription. After a
-subscription that failed or ended early, it waits first, from two seconds up
-to sixteen, since a member that vanished stays listed for minutes. The value
-and chat readers retry the same way. The watched broadcast closes once the
-member no longer lists the name, or the room is left, so a grid drops the
-tiles whose broadcast closed. `iroh-live-cli/src/room.rs` does this.
+broadcast follows the member through `Room::subscriptions`, and its players
+switch to each new subscription. It closes once the member stops listing the
+name, or the room is left, so a grid drops the tiles whose broadcast closed.
+A member that never lists the name leaves the watched broadcast waiting.
+`RemoteBroadcast::catalog_missing` tells a broadcast without a media catalog,
+such as one of `publish_value`, apart from one whose catalog is late.
+`iroh-live-cli/src/room.rs` does this.
 
 ## Limits
 

@@ -757,26 +757,93 @@ async fn read_values_follows_a_member_until_it_stops() {
         .expect("publish");
     status.update(&"typing".to_owned()).expect("update");
 
-    let (from, value) = tokio::time::timeout(TIMEOUT, presence.recv())
+    let update = tokio::time::timeout(TIMEOUT, presence.recv())
         .await
         .expect("timed out on the value")
         .expect("reader closed");
-    assert_eq!(from, a);
-    assert_eq!(value.expect("a value").value, "typing");
+    assert_eq!(update.member, a);
+    assert_eq!(update.value.expect("a value").value, "typing");
 
     drop(status);
-    let (from, value) = tokio::time::timeout(TIMEOUT, presence.recv())
+    let update = tokio::time::timeout(TIMEOUT, presence.recv())
         .await
         .expect("timed out on the stop")
         .expect("reader closed");
-    assert_eq!(from, a);
-    assert!(value.is_none(), "a stopped member reported a value");
+    assert_eq!(update.member, a);
+    assert!(update.value.is_none(), "a stopped member reported a value");
 
     room_b.leave().await;
     let end = tokio::time::timeout(TIMEOUT, presence.recv())
         .await
         .expect("timed out on the end");
     assert!(end.is_none(), "the reader outlived the room");
+    room_a.leave().await;
+    peer_b.shutdown().await;
+    peer_a.shutdown().await;
+}
+
+/// A value written as another type than the reader's.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum Wire {
+    Number(u32),
+    Text(String),
+}
+
+/// `read_values` skips a value that does not decode and reads the next one.
+#[tokio::test]
+#[traced_test]
+async fn read_values_skips_a_value_that_does_not_decode() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let a = peer_a.id();
+    let mut presence = room_b.read_values::<String>("presence", "status");
+    let status = room_a
+        .publish_value::<Wire>("presence", "status")
+        .expect("publish");
+    status.update(&Wire::Number(1)).expect("update");
+    wait_for_state(&room_b, "b sees a's presence", lists(a, "presence")).await;
+    // Written once the reader read the bad value, or skipped past it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    status.update(&Wire::Text("typing".into())).expect("update");
+
+    let update = tokio::time::timeout(TIMEOUT, presence.recv())
+        .await
+        .expect("timed out on the value")
+        .expect("reader closed");
+    assert_eq!(update.member, a);
+    assert_eq!(update.value.expect("a value").value, "typing");
+
+    drop(status);
+    room_b.leave().await;
+    room_a.leave().await;
+    peer_b.shutdown().await;
+    peer_a.shutdown().await;
+}
+
+/// `read_values` reads nothing from a member whose broadcast lacks the track, and reports it once it stops.
+#[tokio::test]
+#[traced_test]
+async fn read_values_skips_a_member_without_the_track() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let a = peer_a.id();
+    let mut presence = room_b.read_values::<String>("presence", "other");
+    let status = room_a
+        .publish_value::<String>("presence", "status")
+        .expect("publish");
+    status.update(&"typing".to_owned()).expect("update");
+    wait_for_state(&room_b, "b sees a's presence", lists(a, "presence")).await;
+    let early = tokio::time::timeout(Duration::from_secs(1), presence.recv()).await;
+    assert!(early.is_err(), "read a value of a missing track: {early:?}");
+
+    drop(status);
+    let update = tokio::time::timeout(TIMEOUT, presence.recv())
+        .await
+        .expect("timed out on the stop")
+        .expect("reader closed");
+    assert_eq!(update.member, a);
+    assert!(update.value.is_none(), "a stopped member reported a value");
+
+    room_b.leave().await;
     room_a.leave().await;
     peer_b.shutdown().await;
     peer_a.shutdown().await;

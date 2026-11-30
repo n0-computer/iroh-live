@@ -9,7 +9,9 @@
 //! and [`Room::publish_value`], a broadcast of one latest-value JSON track
 //! for state the members share, which [`Room::read_values`] reads from every
 //! member. Both readers build on [`Room::for_each_member`], which runs a
-//! task for each member that publishes a given name.
+//! task for each member that publishes a given name, and on
+//! [`Room::subscriptions`], which subscribes to one member's broadcast again
+//! after each end.
 //!
 //! A member stays in the room while its gossip lease holds. It renews the
 //! lease every thirty seconds, and drops out about two minutes after the last
@@ -67,7 +69,8 @@
 //! A member can end a broadcast and publish it again, or briefly drop this
 //! node from its membership, without [`RoomState`] changing. So watch each
 //! subscription for its end, and subscribe again while the state still lists
-//! the broadcast. For media, `iroh_live::media::RoomExt::watch` does this.
+//! the broadcast. [`Room::subscriptions`] does this, and for media,
+//! `iroh_live::media::RoomExt::watch` builds on it.
 //!
 //! [`Rooms::join`] and [`Room::subscribe`] are cancellation safe: a dropped
 //! `join` leaves the topic, and a dropped `subscribe` leaves its dial running.
@@ -85,7 +88,7 @@ mod rooms;
 mod ticket;
 
 pub use self::{
-    members::MemberValues,
+    members::{MemberSubscriptions, MemberValue, MemberValues},
     room::{MemberConnection, Room, RoomMember, RoomState, RoomsLayout},
     rooms::{ALPN, Error, Rooms},
     ticket::RoomTicket,
