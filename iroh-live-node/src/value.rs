@@ -2,6 +2,7 @@
 
 use std::{fmt, time::Duration};
 
+use moq_ext_json::ValueError;
 use moq_net::broadcast;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
@@ -83,8 +84,8 @@ impl<T: DeserializeOwned> ValueReader<T> {
     /// Fails when a value does not decode, or when the publisher refuses the
     /// track, such as a track it does not publish. A track that ends with its
     /// broadcast is no error: the reader waits for the next broadcast.
-    pub async fn latest(&mut self) -> json::Result<Option<json::Timed<T>>> {
-        self.read(Read::Latest).await
+    pub async fn latest(&mut self) -> Result<Option<json::Timed<T>>, ValueError> {
+        Ok(self.read(Read::Latest).await?)
     }
 
     /// Waits for the next value, in order within the newest group.
@@ -94,8 +95,8 @@ impl<T: DeserializeOwned> ValueReader<T> {
     /// # Errors
     ///
     /// As [`latest`](Self::latest).
-    pub async fn next(&mut self) -> json::Result<Option<json::Timed<T>>> {
-        self.read(Read::Next).await
+    pub async fn next(&mut self) -> Result<Option<json::Timed<T>>, ValueError> {
+        Ok(self.read(Read::Next).await?)
     }
 
     /// Reads a value from the track, and moves to the next broadcast when it ends.

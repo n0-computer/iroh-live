@@ -96,6 +96,8 @@ warning, since the other members cannot reach its gossip.
 `Room::state()` watches a `RoomState`: every other member, its display name,
 the names of its broadcasts, and its connection. A slow reader sees the
 latest state and no backlog. To show "joined" and "left", compare two states.
+`RoomState::name(id)` gives the name to show for a member: its display name,
+or its short endpoint id when it announced none or is no longer listed.
 
 A member renews its announcement every 30 seconds. A member that stops
 renewing drops out two to two and a half minutes after its last renewal, and

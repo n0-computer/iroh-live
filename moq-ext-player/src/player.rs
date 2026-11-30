@@ -187,6 +187,22 @@ impl PlayerConfig {
         self
     }
 
+    /// Returns this config playing the audio on `speaker`, if there is one.
+    ///
+    /// `Some(engine)` sets [`AudioMode::Play`]. `None` leaves the audio mode
+    /// as it is, so a player without a speaker keeps [`AudioMode::Off`], or
+    /// whatever [`with_audio`](Self::with_audio) set before:
+    /// `with_audio(AudioMode::Decode).with_speaker(speaker)` still decodes
+    /// the audio without one.
+    #[cfg(feature = "playback")]
+    #[must_use]
+    pub fn with_speaker(mut self, speaker: Option<moq_audio::playback::Engine>) -> Self {
+        if let Some(engine) = speaker {
+            self.audio = AudioMode::Play(engine);
+        }
+        self
+    }
+
     /// Returns this config with `decoder` as the decoder backend to open.
     #[must_use]
     pub fn with_decoder(mut self, decoder: moq_video::decode::Backend) -> Self {
@@ -635,6 +651,17 @@ mod tests {
 
     const fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)
+    }
+
+    #[cfg(feature = "playback")]
+    #[test]
+    fn no_speaker_leaves_the_audio_mode_alone() {
+        let config = PlayerConfig::default().with_speaker(None);
+        assert!(matches!(config.audio, AudioMode::Off));
+        let config = PlayerConfig::default()
+            .with_audio(AudioMode::Decode)
+            .with_speaker(None);
+        assert!(matches!(config.audio, AudioMode::Decode));
     }
 
     #[test]

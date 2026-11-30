@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 moq-json = { workspace = true }
 moq-net = { workspace = true }
+# `ValueError`, a stack error so that `?` converts it into an `AnyError`.
+n0-error = "1.0.3"
 serde = "1.0.229"
 
 [dev-dependencies]

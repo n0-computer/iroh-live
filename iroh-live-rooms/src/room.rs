@@ -26,6 +26,20 @@ pub struct RoomState {
     pub members: BTreeMap<EndpointId, RoomMember>,
 }
 
+impl RoomState {
+    /// Returns the name member `id` goes by: its display name, or its short endpoint id.
+    ///
+    /// The short id stands in for a member that announced no name, and for an
+    /// id that is not a member, such as one that just left.
+    #[must_use]
+    pub fn name(&self, id: EndpointId) -> String {
+        self.members
+            .get(&id)
+            .and_then(|member| member.display_name.clone())
+            .unwrap_or_else(|| id.fmt_short().to_string())
+    }
+}
+
 /// One member of a room.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RoomMember {
@@ -475,6 +489,27 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
+
+    #[test]
+    fn a_member_goes_by_its_display_name_or_its_short_id() {
+        let (named, unnamed, gone) = (
+            SecretKey::from_bytes(&[1; 32]).public(),
+            SecretKey::from_bytes(&[2; 32]).public(),
+            SecretKey::from_bytes(&[3; 32]).public(),
+        );
+        let mut state = RoomState::default();
+        state.members.insert(
+            named,
+            RoomMember {
+                display_name: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        state.members.insert(unnamed, RoomMember::default());
+        assert_eq!(state.name(named), "ada");
+        assert_eq!(state.name(unnamed), unnamed.fmt_short().to_string());
+        assert_eq!(state.name(gone), gone.fmt_short().to_string());
+    }
 
     #[test]
     fn a_room_path_names_topic_and_publisher() {

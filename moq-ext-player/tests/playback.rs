@@ -19,11 +19,6 @@ use moq_mux::catalog::Stream as _;
 use moq_net::bandwidth::Rate;
 use tokio::{sync::watch, task::JoinHandle};
 
-/// Reads `broadcast` in-process, without a transport.
-fn local(broadcast: &LocalBroadcast) -> RemoteBroadcast {
-    RemoteBroadcast::from_consumer(broadcast.consume())
-}
-
 /// How long any one wait may take.
 ///
 /// Generous, because debug-build software codecs share the machine with the
@@ -118,7 +113,7 @@ async fn wait_for_size(frames: &mut moq_ext_player::VideoFrames, size: moq_video
 #[tokio::test]
 async fn a_local_broadcast_plays_in_process() {
     let (broadcast, _source) = ladder();
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_rendition(RenditionMode::pinned("low")))
         .expect("a valid config");
     on_screen(&player, "low").await;
@@ -150,7 +145,7 @@ async fn a_local_broadcast_plays_in_process() {
 #[tokio::test]
 async fn a_player_started_after_the_catalog_plays() {
     let (broadcast, _source) = ladder();
-    let remote = local(&broadcast);
+    let remote = RemoteBroadcast::from_local(&broadcast);
     until(remote.catalog(), |catalog| {
         catalog
             .as_ref()
@@ -194,7 +189,7 @@ async fn a_held_shortfall_moves_the_player_down() {
         ..NetworkSample::default()
     }));
     let reader = sample.clone();
-    let remote = local(&broadcast);
+    let remote = RemoteBroadcast::from_local(&broadcast);
     remote.set_network(move || *reader.lock().expect("poisoned"));
     let player = remote.play(PlayerConfig::default()).expect("valid");
     // A healthy link plays the top rendition.
@@ -212,7 +207,7 @@ async fn a_held_shortfall_moves_the_player_down() {
 #[tokio::test]
 async fn two_players_of_one_broadcast_do_not_interfere() {
     let (broadcast, _source) = ladder();
-    let remote = local(&broadcast);
+    let remote = RemoteBroadcast::from_local(&broadcast);
     let high = remote
         .play(PlayerConfig::default().with_rendition(RenditionMode::pinned("high")))
         .expect("valid");
@@ -230,7 +225,7 @@ async fn two_players_of_one_broadcast_do_not_interfere() {
 #[tokio::test]
 async fn a_pin_switches_without_ending_the_frames() {
     let (broadcast, _source) = ladder();
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_rendition(RenditionMode::pinned("high")))
         .expect("valid");
     let mut frames = player.video_frames();
@@ -245,11 +240,14 @@ async fn a_pin_switches_without_ending_the_frames() {
 #[tokio::test]
 async fn a_rendition_the_catalog_lacks_is_unknown() {
     let (broadcast, _source) = ladder();
-    let catalog = until(local(&broadcast).catalog(), |catalog| {
-        catalog
-            .as_ref()
-            .is_some_and(|catalog| catalog.video.renditions.len() >= 2)
-    })
+    let catalog = until(
+        RemoteBroadcast::from_local(&broadcast).catalog(),
+        |catalog| {
+            catalog
+                .as_ref()
+                .is_some_and(|catalog| catalog.video.renditions.len() >= 2)
+        },
+    )
     .await
     .expect("a catalog");
     let result = moq_ext_player::video_rendition(&catalog, "4k");
@@ -265,7 +263,7 @@ async fn a_rendition_the_catalog_lacks_is_unknown() {
 #[tokio::test]
 async fn a_pin_that_cannot_be_honoured_falls_back_and_says_why() {
     let (broadcast, _source) = ladder();
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_rendition(RenditionMode::pinned("4k")))
         .expect("valid");
     let fell_back = until(player.status(), |status| {
@@ -279,7 +277,7 @@ async fn a_pin_that_cannot_be_honoured_falls_back_and_says_why() {
 #[tokio::test]
 async fn a_decoder_that_will_not_open_fails_the_video() {
     let (broadcast, _source) = ladder();
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(
             PlayerConfig::default().with_decoder(moq_video::decode::Backend::Named(
                 "no-such-decoder".to_string(),
@@ -308,7 +306,7 @@ async fn a_failed_first_decoder_is_tried_again() {
             software(VideoEncoding::single(VideoRendition::new("video"))),
         )
         .expect("valid");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(
             PlayerConfig::default().with_decoder(moq_video::decode::Backend::Named(
                 "no-such-decoder".to_string(),
@@ -517,7 +515,7 @@ async fn a_player_keeps_playing_when_its_route_goes() {
 #[tokio::test]
 async fn video_comes_back_after_the_publisher_replaces_it() {
     let broadcast = single(moq_video::Size::new(320, 180));
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let mut frames = player.video_frames();
@@ -541,7 +539,7 @@ async fn video_comes_back_after_the_publisher_replaces_it() {
 #[tokio::test]
 async fn turning_video_off_leaves_nothing_decoding() {
     let (broadcast, _source) = ladder();
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let mut frames = player.video_frames();
@@ -563,7 +561,7 @@ async fn a_latency_whose_maximum_is_below_its_minimum_is_refused() {
         min: Some(Duration::from_millis(500)),
         max: Some(Duration::from_millis(100)),
     });
-    let result = local(&broadcast).play(config);
+    let result = RemoteBroadcast::from_local(&broadcast).play(config);
     assert!(matches!(result, Err(Error::InvalidConfig { .. })));
 }
 
@@ -748,7 +746,7 @@ async fn a_late_joiner_gets_a_fresh_keyframe() {
         .set_video(source, software(VideoEncoding::single(rendition)))
         .expect("a valid encoding");
 
-    let first = local(&broadcast)
+    let first = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let mut frames = first.video_frames();
@@ -759,7 +757,7 @@ async fn a_late_joiner_gets_a_fresh_keyframe() {
     assert_eq!(keyframe_interval(), None, "one keyframe so far");
 
     let joined = tokio::time::Instant::now();
-    let late = local(&broadcast)
+    let late = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let mut late_frames = late.video_frames();
@@ -829,7 +827,7 @@ async fn audio_decodes_without_a_speaker() {
             audio_encoding::voice(),
         )
         .expect("a valid encoding");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_audio(AudioMode::Decode))
         .expect("valid");
     tokio::time::timeout(TIMEOUT, async {
@@ -860,7 +858,7 @@ async fn the_decoded_audio_reaches_an_audio_frames_reader() {
             audio_encoding::voice(),
         )
         .expect("a valid encoding");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_audio(AudioMode::Decode))
         .expect("valid");
     let mut audio = player.audio_frames();
@@ -913,7 +911,7 @@ async fn closing_the_broadcast_ends_the_audio() {
             audio_encoding::voice(),
         )
         .expect("a valid encoding");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_audio(AudioMode::Decode))
         .expect("valid");
     until(player.status(), |status| status.audio == SlotState::Running).await;
@@ -931,7 +929,7 @@ async fn an_audio_only_broadcast_ends_the_video() {
             audio_encoding::voice(),
         )
         .expect("a valid encoding");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_audio(AudioMode::Decode))
         .expect("valid");
     let status = until(player.status(), |status| status.video == SlotState::Ended).await;
@@ -947,7 +945,7 @@ async fn audio_comes_back_after_the_publisher_replaces_it() {
     broadcast
         .set_audio(tone(), audio_encoding::voice())
         .expect("a valid encoding");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_audio(AudioMode::Decode))
         .expect("valid");
     let frames_past = |count: u64| {
@@ -1063,7 +1061,7 @@ async fn a_pushed_source_sees_demand_while_played() {
         )
         .expect("valid");
     assert!(!*sender.demand().borrow(), "nobody watches yet");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     until(sender.demand(), |wanted| *wanted).await;
@@ -1095,7 +1093,7 @@ async fn a_source_that_waits_for_demand_is_played() {
             software(VideoEncoding::single(VideoRendition::new("video"))),
         )
         .expect("valid");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let frame = tokio::time::timeout(TIMEOUT, player.video_frames().next())
@@ -1125,7 +1123,7 @@ async fn a_decoded_timestamp_maps_back_to_its_source_frame() {
             ),
         )
         .expect("valid");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let mut frames = player.video_frames();
@@ -1191,7 +1189,7 @@ async fn a_decoded_timestamp_maps_back_to_when_its_frame_was_pushed() {
             ),
         )
         .expect("valid");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let mut frames = player.video_frames();
@@ -1244,7 +1242,7 @@ async fn timestamps_are_not_recorded_by_default() {
             software(VideoEncoding::single(VideoRendition::new("video"))),
         )
         .expect("valid");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let frame = tokio::time::timeout(TIMEOUT, player.video_frames().next())
@@ -1274,7 +1272,7 @@ async fn take_latest_video_hands_out_the_newest_picture_once() {
             software(VideoEncoding::single(VideoRendition::new("video"))),
         )
         .expect("valid");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let take = || async {
@@ -1328,7 +1326,7 @@ async fn a_video_backlog_hands_out_every_presented_picture_once() {
             software(VideoEncoding::single(VideoRendition::new("video"))),
         )
         .expect("valid");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let backlog = player.video_backlog(64);
@@ -1382,7 +1380,7 @@ async fn a_presented_frame_knows_when_its_data_arrived() {
             software(VideoEncoding::single(VideoRendition::new("video"))),
         )
         .expect("valid");
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let mut frames = player.video_frames();
@@ -1416,7 +1414,7 @@ async fn a_presented_frame_knows_when_its_data_arrived() {
 #[tokio::test]
 async fn the_frames_end_when_the_broadcast_closes() {
     let (broadcast, _source) = ladder();
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let mut frames = player.video_frames();
@@ -1437,7 +1435,7 @@ async fn the_frames_end_when_the_broadcast_closes() {
 #[tokio::test]
 async fn the_frames_end_when_the_player_is_dropped() {
     let (broadcast, _source) = ladder();
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default())
         .expect("valid");
     let mut frames = player.video_frames();
@@ -1456,7 +1454,7 @@ async fn the_frames_end_when_the_player_is_dropped() {
 #[tokio::test]
 async fn the_audio_frames_of_a_player_without_audio_end_with_it() {
     let (broadcast, _source) = ladder();
-    let player = local(&broadcast)
+    let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_audio(AudioMode::Off))
         .expect("valid");
     let mut audio = player.audio_frames();
@@ -1478,7 +1476,7 @@ async fn the_audio_frames_of_a_player_without_audio_end_with_it() {
 #[tokio::test]
 async fn a_mux_source_exports_a_container() {
     let (broadcast, _source) = ladder();
-    let remote = local(&broadcast);
+    let remote = RemoteBroadcast::from_local(&broadcast);
     let source = tokio::time::timeout(TIMEOUT, remote.mux_source())
         .await
         .expect("the broadcast has a route and a catalog")

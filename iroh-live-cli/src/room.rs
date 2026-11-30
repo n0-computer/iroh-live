@@ -287,15 +287,15 @@ mod window {
             if state == self.known {
                 return;
             }
-            for (remote, peer) in &state.members {
+            for remote in state.members.keys() {
                 if !self.known.members.contains_key(remote) {
-                    let name = peer.display_name.clone().unwrap_or_else(|| short(*remote));
+                    let name = state.name(*remote);
                     self.chat.push_system(format!("{name} joined"));
                 }
             }
             for remote in self.known.members.keys() {
                 if !state.members.contains_key(remote) {
-                    let name = self.label(*remote);
+                    let name = self.known.name(*remote);
                     self.chat.push_system(format!("{name} left"));
                 }
             }
@@ -346,7 +346,7 @@ mod window {
         /// Appends the messages the chat readers handed over.
         fn drain_chat(&mut self) {
             while let Ok(message) = self.chat_rx.try_recv() {
-                let sender = self.label(message.from);
+                let sender = self.known.name(message.from);
                 self.chat.push(sender, message.text);
             }
         }
@@ -443,15 +443,6 @@ mod window {
             dropped
         }
 
-        /// Returns the display name of `remote`, or its short endpoint id.
-        fn label(&self, remote: EndpointId) -> String {
-            self.known
-                .members
-                .get(&remote)
-                .and_then(|peer| peer.display_name.clone())
-                .unwrap_or_else(|| short(remote))
-        }
-
         /// Draws the top bar: the ticket and the participant count.
         fn bar_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.horizontal(|ui| {
@@ -498,7 +489,7 @@ mod window {
             let Some(remote) = self.tiles.get(index).map(|tile| tile.remote) else {
                 return;
             };
-            let label = self.label(remote);
+            let label = self.known.name(remote);
             let Some(tile) = self.tiles.get_mut(index) else {
                 return;
             };

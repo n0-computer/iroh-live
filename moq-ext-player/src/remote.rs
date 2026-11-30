@@ -6,6 +6,7 @@ use std::{
 };
 
 use hang::catalog::Catalog;
+use moq_ext_publisher::LocalBroadcast;
 use moq_ext_sources::Error;
 use moq_mux::catalog::Stream as _;
 use n0_future::{Stream, StreamExt as _, task::AbortOnDropHandle};
@@ -95,9 +96,8 @@ pub struct RemoteBroadcast {
 impl RemoteBroadcast {
     /// Starts reading the catalog of `broadcast`.
     ///
-    /// The remote broadcast ends when `broadcast` ends. This reads a broadcast
-    /// that lives in the same process too: pass it
-    /// `moq_ext_publisher::LocalBroadcast::consume`.
+    /// The remote broadcast ends when `broadcast` ends. A broadcast published
+    /// in the same process reads through [`from_local`](Self::from_local).
     ///
     /// # Panics
     ///
@@ -106,6 +106,21 @@ impl RemoteBroadcast {
     pub fn from_consumer(broadcast: moq_net::broadcast::Consumer) -> Self {
         let span = info_span!("remote");
         Self::spawn(Origin::Consumer, Some(broadcast), None, span)
+    }
+
+    /// Starts reading the catalog of `broadcast`, published in this process.
+    ///
+    /// Plays what an application sends, without a transport, such as a
+    /// preview of its own camera with sound. The remote broadcast ends when
+    /// `broadcast` closes. The same as [`from_consumer`](Self::from_consumer)
+    /// with [`LocalBroadcast::consume`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    #[must_use]
+    pub fn from_local(broadcast: &LocalBroadcast) -> Self {
+        Self::from_consumer(broadcast.consume())
     }
 
     /// Reads each broadcast `consumers` yields, in turn.
@@ -601,7 +616,7 @@ mod tests {
     #[tokio::test]
     async fn a_catalog_wait_returns_the_first_catalog() {
         let broadcast = moq_ext_publisher::LocalBroadcast::new();
-        let remote = RemoteBroadcast::from_consumer(broadcast.consume());
+        let remote = RemoteBroadcast::from_local(&broadcast);
         broadcast
             .set_video(
                 moq_ext_sources::VideoSource::test_pattern(
@@ -672,7 +687,7 @@ mod tests {
     #[tokio::test]
     async fn a_closed_local_broadcast_closes_its_remote() {
         let broadcast = moq_ext_publisher::LocalBroadcast::new();
-        let remote = RemoteBroadcast::from_consumer(broadcast.consume());
+        let remote = RemoteBroadcast::from_local(&broadcast);
         broadcast.close();
         tokio::time::timeout(Duration::from_secs(5), remote.closed())
             .await

@@ -116,6 +116,10 @@ async fn read_latency(subscription: &Subscription) -> Result<(), Box<dyn std::er
 }
 ```
 
+The writer and the reader fail with a `ValueError`, which wraps the moq-json
+error and, as a stack error, also converts with `?` in a function that
+returns an `n0_error::Result`.
+
 `LocalBroadcast::value_track` puts such a track next to the video and audio,
 and also returns a `ValueWriter`. Create it in the fill closure of
 `Node::publish_with`, so it exists before anyone can ask for it. In a room,
