@@ -844,4 +844,24 @@ mod tests {
             .await
             .expect("the remote closed with its feed");
     }
+
+    /// Dropping a fed broadcast drops its feed, which stops whatever fills it.
+    #[tokio::test]
+    async fn a_dropped_fed_broadcast_drops_its_feed() {
+        let dropped = CancellationToken::new();
+        let guard = dropped.clone().drop_guard();
+        let remote =
+            RemoteBroadcast::from_consumers(n0_future::stream::unfold(guard, |guard| async move {
+                std::future::pending::<()>().await;
+                Some((moq_net::broadcast::Info::new().produce().consume(), guard))
+            }));
+        let clone = remote.clone();
+        drop(remote);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!dropped.is_cancelled(), "a clone still reads the feed");
+        drop(clone);
+        tokio::time::timeout(Duration::from_secs(5), dropped.cancelled())
+            .await
+            .expect("the feed was dropped");
+    }
 }

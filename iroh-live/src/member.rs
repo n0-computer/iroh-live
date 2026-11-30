@@ -9,14 +9,20 @@ use iroh::EndpointId;
 use iroh_live_node::Subscription;
 use iroh_live_rooms::Room;
 use moq_ext_player::RemoteBroadcast;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info_span};
 
 use crate::network::{sealed, signals};
 
-/// How long a failed subscription waits before it subscribes again.
+/// The first wait before subscribing again, after a subscription that failed or ended early.
 const RETRY: Duration = Duration::from_secs(2);
+
+/// The longest wait before subscribing again.
+///
+/// A subscription that served this long counts as one that worked, and the
+/// next starts at once.
+const RETRY_MAX: Duration = Duration::from_secs(16);
 
 /// Reads a room member's broadcast as media.
 ///
@@ -39,8 +45,11 @@ pub trait RoomExt: sealed::Sealed {
     ///
     /// Subscribes once the member lists `name`, and again after each end of
     /// the subscription while the member still lists it, such as when the
-    /// member restarts its broadcast or the session with it fails. Players
-    /// switch to each new subscription and adapt to the link that serves it.
+    /// member restarts its broadcast or the session with it fails. After a
+    /// subscription that failed or ended early it waits first, from two
+    /// seconds up to sixteen, since a member that vanished stays listed for
+    /// minutes. Players switch to each new subscription and adapt to the link
+    /// that serves it.
     /// The broadcast closes once the member no longer lists `name`, or the
     /// room is left. The catalog arrives later: watch
     /// [`RemoteBroadcast::catalog`] for it.
@@ -101,7 +110,12 @@ impl RoomExt for Room {
 
 /// Subscribes to member `peer`'s broadcast `name` and hands each subscription's broadcast to `feed`.
 ///
-/// Subscribes again after each end, until `feed` closes.
+/// Subscribes again after each end, until `feed` closes or the task is
+/// dropped: at once after a subscription that served for [`RETRY_MAX`], and
+/// otherwise after a wait that doubles from [`RETRY`] up to [`RETRY_MAX`],
+/// since a member that vanished stays listed for minutes. Holds the current
+/// subscription in `serving`, and empties it when it ends, so the last one
+/// does not stay open with the remote broadcast.
 async fn subscribe(
     room: Room,
     peer: EndpointId,
@@ -109,7 +123,10 @@ async fn subscribe(
     feed: mpsc::Sender<moq_net::broadcast::Consumer>,
     serving: Arc<Mutex<Option<Subscription>>>,
 ) {
+    let serving = Serving(serving);
+    let mut wait = RETRY;
     loop {
+        let started = Instant::now();
         let subscription = tokio::select! {
             subscription = room.subscribe(peer, &name) => subscription,
             () = feed.closed() => return,
@@ -117,7 +134,7 @@ async fn subscribe(
         match subscription {
             Ok(subscription) => {
                 let broadcast = subscription.broadcast();
-                *serving.lock().expect("poisoned") = Some(subscription.clone());
+                serving.set(Some(subscription.clone()));
                 if feed.send(broadcast).await.is_err() {
                     return;
                 }
@@ -125,14 +142,34 @@ async fn subscribe(
                     () = subscription.closed() => debug!("the subscription ended, subscribing again"),
                     () = feed.closed() => return,
                 }
+                serving.set(None);
             }
-            Err(err) => {
-                debug!(error = %err, "subscribing failed, trying again");
-                tokio::select! {
-                    () = tokio::time::sleep(RETRY) => {}
-                    () = feed.closed() => return,
-                }
-            }
+            Err(err) => debug!(error = %err, "subscribing failed, trying again"),
         }
+        if started.elapsed() >= RETRY_MAX {
+            wait = RETRY;
+            continue;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = feed.closed() => return,
+        }
+        wait = (wait * 2).min(RETRY_MAX);
+    }
+}
+
+/// The subscription that serves a watched broadcast now, emptied when dropped.
+struct Serving(Arc<Mutex<Option<Subscription>>>);
+
+impl Serving {
+    /// Replaces the subscription that serves now.
+    fn set(&self, subscription: Option<Subscription>) {
+        *self.0.lock().expect("poisoned") = subscription;
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        self.set(None);
     }
 }
