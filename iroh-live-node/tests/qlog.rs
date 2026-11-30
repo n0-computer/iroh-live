@@ -47,8 +47,8 @@ fn endpoints_trace_connections_if_qlogdir_was_set_when_built() {
                 dir.display()
             );
 
-            let server = bind(configured().await).await;
-            let client = bind(configured().await).await;
+            let server = bind(configured()).await;
+            let client = bind(configured()).await;
             connect_and_close(server, client).await;
         });
 
@@ -90,11 +90,10 @@ fn connection_id<'a>(name: &'a str, side: &str) -> Option<&'a str> {
 }
 
 /// Returns a builder set up by [`EndpointConfig`] without mDNS.
-async fn configured() -> Builder {
+fn configured() -> Builder {
     EndpointConfig::default()
         .with_mdns(Mdns::Off)
         .apply(Builder::empty())
-        .await
 }
 
 /// Binds `builder` for local use only: no relay and no address lookup.

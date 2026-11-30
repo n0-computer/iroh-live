@@ -2,8 +2,18 @@
 
 use std::{io::Write, path::Path};
 
-use iroh::{Endpoint, SecretKey, endpoint::Builder};
+use iroh::{
+    Endpoint, EndpointId, SecretKey,
+    address_lookup::{
+        AddressLookup, AddressLookupBuilder, AddressLookupBuilderError,
+        Error as AddressLookupError, Item,
+    },
+    endpoint::Builder,
+    endpoint_info::EndpointData,
+};
+use iroh_mdns_sd::MdnsAddressLookup;
 use n0_error::{e, stack_error};
+use n0_future::boxed::BoxStream;
 use tracing::{debug, info, warn};
 
 use crate::MoqPreset;
@@ -87,8 +97,9 @@ impl EndpointConfig {
     /// `transport_config(Congestion::Cubic.transport_config())` afterwards
     /// (see [`Congestion`](crate::Congestion)).
     ///
-    /// If mDNS cannot start, as in a sandbox or on a phone without a multicast
-    /// lock, logs a warning and goes without it.
+    /// The mDNS lookup starts when the endpoint binds. If it cannot start, as
+    /// in a sandbox or on a phone without a multicast lock, the endpoint logs a
+    /// warning and goes without it.
     ///
     /// ```no_run
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -97,14 +108,13 @@ impl EndpointConfig {
     ///
     /// let endpoint = EndpointConfig::from_env()?
     ///     .apply(Builder::empty())
-    ///     .await
     ///     .relay_mode(RelayMode::Disabled)
     ///     .bind()
     ///     .await?;
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn apply(self, builder: Builder) -> Builder {
+    pub fn apply(self, builder: Builder) -> Builder {
         let mut builder = builder.preset(MoqPreset);
         if let Some(key) = self.secret_key {
             builder = builder.secret_key(key);
@@ -114,23 +124,7 @@ impl EndpointConfig {
             Mdns::Lookup => false,
             Mdns::Off => return builder,
         };
-        let options = iroh_mdns_peer_lookup::Options::new()
-            .announce(announce)
-            .build();
-        match iroh_mdns_peer_lookup::lookup(options).await {
-            Ok(lookup) => {
-                debug!(announce, "mDNS address lookup ready");
-                builder.address_lookup(lookup)
-            }
-            Err(err) => {
-                warn!(
-                    error = %err,
-                    "could not start the mDNS address lookup. Peers on this network are \
-                     found only through pkarr and DNS, which need internet access."
-                );
-                builder
-            }
-        }
+        builder.address_lookup(MdnsLookupBuilder { announce })
     }
 
     /// Binds an endpoint with [`MoqPreset`] and this config.
@@ -146,12 +140,66 @@ impl EndpointConfig {
     pub async fn bind(self) -> Result<Endpoint, EndpointError> {
         let endpoint = self
             .apply(Builder::empty())
-            .await
             .bind()
             .await
             .map_err(|source| e!(EndpointError::Bind { source }))?;
         info!(id = %endpoint.id(), "endpoint bound");
         Ok(endpoint)
+    }
+}
+
+/// Starts the mDNS address lookup when the endpoint binds.
+///
+/// A failure to start mDNS does not fail the bind: the endpoint gets a
+/// [`MdnsLookup`] without a lookup inside and logs a warning instead.
+#[derive(Debug)]
+struct MdnsLookupBuilder {
+    /// Whether to publish this endpoint's addresses as well.
+    announce: bool,
+}
+
+impl AddressLookupBuilder for MdnsLookupBuilder {
+    fn into_address_lookup(
+        self,
+        endpoint: &Endpoint,
+    ) -> Result<impl AddressLookup, AddressLookupBuilderError> {
+        let started = MdnsAddressLookup::builder()
+            .advertise(self.announce)
+            .build(endpoint.id());
+        let lookup = match started {
+            Ok(lookup) => {
+                debug!(announce = self.announce, "mDNS address lookup ready");
+                Some(lookup)
+            }
+            Err(err) => {
+                warn!(
+                    error = %err,
+                    "could not start the mDNS address lookup. Peers on this network are \
+                     found only through pkarr and DNS, which need internet access."
+                );
+                None
+            }
+        };
+        Ok(MdnsLookup(lookup))
+    }
+}
+
+/// The mDNS address lookup, or nothing if mDNS could not start.
+#[derive(Debug)]
+struct MdnsLookup(Option<MdnsAddressLookup>);
+
+impl AddressLookup for MdnsLookup {
+    fn publish(&self, data: &EndpointData) {
+        if let Some(lookup) = &self.0 {
+            lookup.publish(data);
+        }
+    }
+
+    fn resolve(
+        &self,
+        endpoint_id: EndpointId,
+    ) -> Option<BoxStream<Result<Item, AddressLookupError>>> {
+        self.0.as_ref()?.resolve(endpoint_id)
     }
 }
 
@@ -214,5 +262,49 @@ mod tests {
         let result = load_or_create_secret_key(&path);
         std::fs::remove_file(&path).expect("removes the scratch file");
         assert!(result.is_err());
+    }
+
+    /// Binds an endpoint whose only address lookup is mDNS, without a relay.
+    async fn bind_mdns_only(announce: bool, alpn: &[u8]) -> Endpoint {
+        EndpointConfig::default()
+            .with_mdns(Mdns::Off)
+            .apply(Builder::empty())
+            .clear_address_lookup()
+            .address_lookup(MdnsLookupBuilder { announce })
+            .relay_mode(iroh::RelayMode::Disabled)
+            .alpns(vec![alpn.to_vec()])
+            .bind()
+            .await
+            .expect("binds the endpoint")
+    }
+
+    /// A lookup-only endpoint dials an announcing one by its id alone, so the
+    /// addresses can only have come from mDNS.
+    #[tokio::test]
+    async fn an_announced_endpoint_resolves_over_mdns() {
+        const ALPN: &[u8] = b"iroh-live/test/mdns";
+        let server = bind_mdns_only(true, ALPN).await;
+        let client = bind_mdns_only(false, ALPN).await;
+
+        let accept = async {
+            let incoming = server.accept().await.expect("the server endpoint closed");
+            incoming.await.expect("accepts the connection").remote_id()
+        };
+        let connect = async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                client.connect(server.id(), ALPN),
+            )
+            .await
+            .expect("resolves the server over mDNS in time")
+            .expect("connects to the server")
+        };
+        let (remote, conn) = tokio::join!(accept, connect);
+        assert_eq!(remote, client.id());
+        assert_eq!(conn.remote_id(), server.id());
+
+        conn.close(0u32.into(), b"done");
+        client.close().await;
+        server.close().await;
     }
 }
