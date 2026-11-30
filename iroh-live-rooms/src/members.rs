@@ -114,7 +114,8 @@ impl Room {
     /// # async fn run(room: iroh_live_rooms::Room, peer: iroh::EndpointId) {
     /// let mut subscriptions = room.subscriptions(peer, "cam");
     /// while let Some(subscription) = subscriptions.next().await {
-    ///     println!("reading {:?}", subscription.broadcast());
+    ///     let _broadcast = subscription.broadcast();
+    ///     // Read the broadcast until it closes, then take the next one.
     /// }
     /// # }
     /// ```
