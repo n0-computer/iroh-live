@@ -6,8 +6,9 @@
 use std::{path::Path, sync::Mutex, time::Duration};
 
 use iroh_live::media::{
-    AudioEncoding, AudioFormat, AudioSource, FileEnd, LocalBroadcast, MediaFile, Rate,
-    VideoFileConfig, VideoSource, audio, audio_encoding, video,
+    AudioEncoding, AudioFormat, AudioSource, Error as MediaError, FileEnd, LocalBroadcast,
+    MediaEncoding, MediaFile, Rate, VideoFileConfig, VideoSource, audio, audio_encoding,
+    spec::MediaSpec, video,
 };
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 use iroh_live::media::{EncodedVideo, RpicamConfig, rpicam_h264, video::Size};
@@ -60,42 +61,61 @@ pub(crate) async fn configure(
     args: &CaptureArgs,
     speaker: Option<&Speaker>,
 ) -> Result<()> {
-    let opened = open_video(args).await?;
-    let own_audio = match (&args.audio, args.video_source()) {
-        (None, VideoSourceSpec::File { path, looping }) => {
-            opened_file(&path).map(|file| file.with_end(FileEnd::looping(looping)))
+    let video = args.video_source();
+    let ladder = rendition::ladder(&video, args)?;
+    let mut options = open_options(args, ladder.framerate);
+    let reencode = args.reencodes()?;
+    let own_audio = args.audio.is_none() && matches!(video, VideoSourceSpec::File { .. });
+    let file = match &video {
+        VideoSourceSpec::File { path, looping } => {
+            let file = media_file(path, FileEnd::looping(*looping)).await?;
+            check_file(&file, args, reencode)?;
+            options = options.with_file(file.clone());
+            Some(file)
         }
         _ => None,
     };
-    if let Some(file) = &own_audio
-        && !args.reencodes()?
-    {
-        // Publishes the video and the audio, whichever passes through.
-        return broadcast
-            .set_encoded_file(file)
-            .map_err(|err| codec_hint(file.path(), err));
-    }
-    if let Some(opened) = opened {
-        opened.apply(broadcast)?;
-    }
-    if own_audio
-        .as_ref()
-        .is_some_and(|file| file.info().audio.is_none())
-    {
-        info!("the file has no audio");
-        return Ok(());
-    }
-    let source = match audio_source(&args.audio_source(), speaker).await {
-        // The user did not ask for the file's audio, so the video goes out alone.
-        Err(err) if own_audio.is_some() => {
-            warn!(error = %err, "publishing the video without the file's audio");
-            return Ok(());
+    let mut spec = MediaSpec::new(video).with_reencode(reencode);
+    // The microphone opens here, with the speaker's echo canceller.
+    let microphone = match args.audio_source() {
+        _ if own_audio => None,
+        AudioSourceSpec::Microphone(id) => {
+            spec = spec.with_audio(AudioSourceSpec::None);
+            let config = microphone_config(id, speaker)?;
+            Some(AudioSource::microphone(config).await?)
         }
-        source => source?,
+        audio => {
+            spec = spec.with_audio(audio);
+            None
+        }
     };
-    if let Some(source) = source {
-        let encoding = audio_encoding_for(args, &source);
-        broadcast.set_audio(source, encoding)?;
+    #[cfg(all(target_os = "linux", feature = "rpicam"))]
+    let rpicam = match spec.video {
+        VideoSourceSpec::Rpicam(RpicamMode::Encoded) => {
+            spec.video = VideoSourceSpec::None;
+            Some(rpicam_h264_source(args, ladder.framerate)?)
+        }
+        _ => None,
+    };
+    let encoding =
+        MediaEncoding::new(ladder.encoding.clone()).with_audio(audio_encoding_for(args, None));
+    broadcast
+        .set_spec(&spec, &options, encoding)
+        .await
+        .map_err(|err| match &file {
+            Some(file) => file_error(file.path(), err),
+            None => err.into(),
+        })?;
+    if broadcast.video_source().is_some() {
+        ladder.report();
+    }
+    #[cfg(all(target_os = "linux", feature = "rpicam"))]
+    if let Some(rpicam) = rpicam {
+        broadcast.set_encoded_video(rpicam)?;
+    }
+    if let Some(microphone) = microphone {
+        let encoding = audio_encoding_for(args, microphone.format());
+        broadcast.set_audio(microphone, encoding)?;
     }
     Ok(())
 }
@@ -164,12 +184,31 @@ impl OpenedVideo {
 
 /// Opens the video of `file`: decoded if `args` encodes it, as it is otherwise.
 ///
-/// Returns `None` for a file without video whose audio comes along, which
-/// [`configure`] publishes alone.
+/// Returns `None` for a file without video whose audio comes along.
 async fn file_video(file: MediaFile, args: &CaptureArgs) -> Result<Option<Video>> {
+    let reencode = args.reencodes()?;
+    check_file(&file, args, reencode)?;
+    if file.info().video.is_none() {
+        return Ok(None);
+    }
+    if reencode {
+        let source = file
+            .video(VideoFileConfig::default())
+            .await
+            .map_err(|err| codec_hint(file.path(), err))?;
+        return Ok(Some(Video::Raw(source)));
+    }
+    Ok(Some(Video::File(file)))
+}
+
+/// Checks that `file` suits the flags, and says what they do to it.
+///
+/// Fails for a file without video and an `--audio` of its own, which would
+/// publish nothing of the file. Warns of a passthrough file whose keyframes
+/// lie far apart.
+fn check_file(file: &MediaFile, args: &CaptureArgs, reencode: bool) -> Result<()> {
     let path = file.path();
-    let reencodes = args.reencodes()?;
-    if reencodes && !args.reencode {
+    if reencode && !args.reencode {
         info!(
             flags = %args.encoding_flags().join(", "),
             "an encoding flag decodes and encodes the file, as --reencode does"
@@ -177,7 +216,7 @@ async fn file_video(file: MediaFile, args: &CaptureArgs) -> Result<Option<Video>
     }
     let Some(info) = &file.info().video else {
         if args.audio.is_none() {
-            return Ok(None);
+            return Ok(());
         }
         return Err(anyerr!(
             "{} has no video track. Publish it with --video none --audio file:{}",
@@ -185,28 +224,21 @@ async fn file_video(file: MediaFile, args: &CaptureArgs) -> Result<Option<Video>
             path.display()
         ));
     };
-    if reencodes {
-        let source = file
-            .video(VideoFileConfig::default())
-            .await
-            .map_err(|err| codec_hint(path, err))?;
-        return Ok(Some(Video::Raw(source)));
-    }
-    if info.gop > LONG_GOP {
+    if !reencode && info.gop > LONG_GOP {
         warn!(
             gop = ?info.gop,
             "the file has keyframes this far apart, so a new viewer waits up to that long \
              for a picture. --reencode sets its own keyframe interval"
         );
     }
-    Ok(Some(Video::File(file)))
+    Ok(())
 }
 
 /// The files `file:` sources opened, which every later source of the same file shares.
 ///
-/// A video that opens again, after the scan screen of `irl call` or a switch
-/// in the preview, and an `--audio` of the video's file then play against
-/// one clock and stay in sync. The list lives as long as the process and
+/// A video that opens again, after the scan screen of `irl call`, plays
+/// against the clock of the audio that [`configure`] started from the same
+/// file, and stays in sync with it. The list lives as long as the process and
 /// never shrinks, which suits a command line tool.
 static OPENED: Mutex<Vec<MediaFile>> = Mutex::new(Vec::new());
 
@@ -260,6 +292,18 @@ fn codec_hint(path: &Path, err: impl std::fmt::Display) -> n0_error::AnyError {
     )
 }
 
+/// Adds the conversion of [`codec_hint`] to an error about the codec of the file at `path`.
+///
+/// Other errors, such as a device's, pass as they are.
+fn file_error(path: &Path, err: MediaError) -> n0_error::AnyError {
+    match err {
+        MediaError::InvalidConfig { .. }
+        | MediaError::NoDecoder { .. }
+        | MediaError::Decoder { .. } => codec_hint(path, err),
+        err => err.into(),
+    }
+}
+
 /// Opens the video source `spec` names, or `None` for `--video none`.
 async fn video_source(
     spec: &VideoSourceSpec,
@@ -268,7 +312,9 @@ async fn video_source(
 ) -> Result<Option<Video>> {
     let source = match spec {
         #[cfg(all(target_os = "linux", feature = "rpicam"))]
-        VideoSourceSpec::Rpicam(mode) => rpicam_source(args, framerate, *mode).await?,
+        VideoSourceSpec::Rpicam(RpicamMode::Encoded) => {
+            Video::Encoded(rpicam_h264_source(args, framerate)?)
+        }
         spec => match spec.open(&open_options(args, framerate)).await? {
             Some(source) => Video::Raw(source),
             None => return Ok(None),
@@ -291,34 +337,24 @@ fn open_options(args: &CaptureArgs, framerate: CaptureFramerate) -> VideoOpenOpt
     options.with_portal_grants("iroh-live")
 }
 
-/// Starts `rpicam-vid` in the mode `mode` names.
+/// Starts `rpicam-vid`, which encodes H.264 itself.
 ///
-/// Under [`RpicamMode::Encoded`], `--bitrate` goes to `rpicam-vid` and our
-/// encoding flags are refused. Under [`RpicamMode::Raw`], the pictures go
-/// through our encoders like any camera's.
+/// `--bitrate` goes to `rpicam-vid`, and our encoding flags are refused.
+/// `rpicam:raw` opens through its spec instead, and its pictures go through
+/// our encoders like any camera's.
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
-async fn rpicam_source(
-    args: &CaptureArgs,
-    framerate: CaptureFramerate,
-    mode: RpicamMode,
-) -> Result<Video> {
+fn rpicam_h264_source(args: &CaptureArgs, framerate: CaptureFramerate) -> Result<EncodedVideo> {
+    check_rpicam_flags(args)?;
     let size = Size::new(
         args.width.unwrap_or(RPICAM_SIZE.width),
         args.height.unwrap_or(RPICAM_SIZE.height),
     );
-    let framerate = framerate.generated();
     // `--keyframe-interval` does not apply: the config keeps a keyframe a second.
-    let mut config = RpicamConfig::new(size, framerate);
-    match mode {
-        RpicamMode::Raw => Ok(Video::Raw(VideoSource::rpicam(config).await?)),
-        RpicamMode::Encoded => {
-            check_rpicam_flags(args)?;
-            if let Some(bitrate) = args.bitrate {
-                config.bitrate = Rate::from_bps(bitrate);
-            }
-            Ok(Video::Encoded(rpicam_h264(config)?))
-        }
+    let mut config = RpicamConfig::new(size, framerate.generated());
+    if let Some(bitrate) = args.bitrate {
+        config.bitrate = Rate::from_bps(bitrate);
     }
+    Ok(rpicam_h264(config)?)
 }
 
 /// Returns the capture config for microphone `id`, cancelling the echo of `speaker`.
@@ -353,43 +389,16 @@ pub(crate) fn microphone_config(
     Ok(config)
 }
 
-/// Opens the audio source `spec` names, or `None` for `--audio none`.
-///
-/// A microphone cancels the echo of `speaker`.
-async fn audio_source(
-    spec: &AudioSourceSpec,
-    speaker: Option<&Speaker>,
-) -> Result<Option<AudioSource>> {
-    match spec {
-        AudioSourceSpec::Microphone(id) => Ok(Some(
-            AudioSource::microphone(microphone_config(id.clone(), speaker)?).await?,
-        )),
-        spec => match file_audio(spec) {
-            Some(file) => Ok(Some(file.audio()?)),
-            None => Ok(spec.open().await?),
-        },
-    }
-}
-
-/// Returns the file a `file:` audio `spec` names if a video already plays it.
-///
-/// The audio then shares the video's clock and stays in sync with it.
-fn file_audio(spec: &AudioSourceSpec) -> Option<MediaFile> {
-    let AudioSourceSpec::File { path, looping } = spec else {
-        return None;
-    };
-    Some(opened_file(path)?.with_end(FileEnd::looping(*looping)))
-}
-
-/// Returns the encoding of `source` for `--audio-codec` and `--audio-bitrate`.
+/// Returns the encoding for `--audio-codec` and `--audio-bitrate` of a source in `format`.
 ///
 /// A microphone gets the voice preset. Any other source may be music and
-/// keeps its channels. PCM keeps the source's format, 48 kHz stereo for a
-/// microphone, and ignores `--audio-bitrate`.
-fn audio_encoding_for(args: &CaptureArgs, source: &AudioSource) -> AudioEncoding {
+/// keeps its channels. PCM keeps `format`, 48 kHz stereo without one, and
+/// ignores `--audio-bitrate`. `set_spec` gives PCM the format of the source
+/// it opens.
+fn audio_encoding_for(args: &CaptureArgs, format: Option<AudioFormat>) -> AudioEncoding {
     let mut encoding = match (args.audio_codec, is_microphone(args)) {
         (AudioCodecArg::Pcm, _) => {
-            let format = source.format().unwrap_or(AudioFormat {
+            let format = format.unwrap_or(AudioFormat {
                 sample_rate: 48_000,
                 layout: audio::Layout::Stereo,
             });
@@ -466,21 +475,19 @@ mod tests {
         assert!(!mic.reencodes().expect("the flag is the microphone's"));
     }
 
-    /// An `--audio` of the file the video plays shares the video's file, and with it the clock.
+    /// A file opens once, so a video that opens again shares the clock of the audio already playing.
     #[tokio::test]
-    async fn the_audio_of_the_video_file_shares_its_clock() {
+    async fn a_file_opens_once() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../moq-ext-sources/src/source/test_data/clip.mp4");
-        let spec = |path: &Path| AudioSourceSpec::File {
-            path: path.to_path_buf(),
-            looping: false,
-        };
-        assert!(file_audio(&spec(&path)).is_none());
-        media_file(&path, FileEnd::Restart)
+        assert!(opened_file(&path).is_none());
+        let first = media_file(&path, FileEnd::Restart)
             .await
             .expect("the clip opens");
-        let shared = file_audio(&spec(&path)).expect("the video's file");
-        assert_eq!(shared.path(), path);
-        assert!(file_audio(&spec(Path::new("other.mp4"))).is_none());
+        let again = media_file(&path, FileEnd::Restart)
+            .await
+            .expect("the clip opens");
+        assert_eq!(first, again, "the file opened twice");
+        assert!(opened_file(Path::new("other.mp4")).is_none());
     }
 }

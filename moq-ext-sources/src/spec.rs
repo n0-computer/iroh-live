@@ -11,6 +11,8 @@
 //! deserialize from, and serialize to, the same string.
 //! [`VideoSourceSpec::open`] and [`AudioSourceSpec::open`] open the source a
 //! specifier names.
+//! [`MediaSpec`] pairs a video with the audio that goes with it, which
+//! `LocalBroadcast::set_spec` in `moq-ext-publisher` opens and publishes.
 //!
 //! # Examples
 //!
@@ -400,6 +402,78 @@ const TEST_TONE_HZ: f32 = 440.0;
 #[cfg(feature = "pattern")]
 const TEST_TONE_LAYOUT: audio::Layout = audio::Layout::Stereo;
 
+/// A video source and the audio that goes with it, which a broadcast publishes together.
+///
+/// `LocalBroadcast::set_spec` in `moq-ext-publisher` opens and publishes
+/// one. A `file:` video brings its own audio unless [`audio`](Self::audio)
+/// names another source, and goes out as it is stored unless
+/// [`reencode`](Self::reencode) is set.
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_sources::spec::{AudioSourceSpec, MediaSpec, TestTone};
+///
+/// # fn main() -> Result<(), moq_ext_sources::spec::ParseSpecError> {
+/// let spec =
+///     MediaSpec::new("test:bounce".parse()?).with_audio(AudioSourceSpec::Test(TestTone::Beeps));
+/// let file = MediaSpec::new("file:clip.mp4:loop".parse()?);
+/// assert!(file.audio.is_none());
+/// # drop(spec);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MediaSpec {
+    /// The video source. [`VideoSourceSpec::None`] stops the video.
+    pub video: VideoSourceSpec,
+    /// The audio source, or `None` to leave the audio to the video.
+    ///
+    /// With `None`, a `file:` video publishes the file's own audio, or none
+    /// if the file has none, and any other video leaves the current audio
+    /// alone. [`AudioSourceSpec::None`] stops the audio.
+    pub audio: Option<AudioSourceSpec>,
+    /// Whether a `file:` video and its own audio are decoded and encoded again.
+    ///
+    /// Off by default: the file's H.264 and AAC go out as they are stored,
+    /// at no CPU cost but in one rendition at the file's size, bitrate and
+    /// keyframe interval.
+    pub reencode: bool,
+}
+
+impl MediaSpec {
+    /// Creates a spec of `video`, leaving the audio to the video.
+    #[must_use]
+    pub fn new(video: VideoSourceSpec) -> Self {
+        Self {
+            video,
+            audio: None,
+            reencode: false,
+        }
+    }
+
+    /// Publishes `audio` with the video.
+    #[must_use]
+    pub fn with_audio(mut self, audio: AudioSourceSpec) -> Self {
+        self.audio = Some(audio);
+        self
+    }
+
+    /// Sets whether a `file:` video and its own audio are decoded and encoded again.
+    #[must_use]
+    pub fn with_reencode(mut self, reencode: bool) -> Self {
+        self.reencode = reencode;
+        self
+    }
+}
+
+impl From<VideoSourceSpec> for MediaSpec {
+    fn from(video: VideoSourceSpec) -> Self {
+        Self::new(video)
+    }
+}
+
 /// How [`VideoSourceSpec::open`] opens a source.
 ///
 /// Every field is a hint. A device that cannot honor one picks the closest
@@ -421,6 +495,9 @@ pub struct VideoOpenOptions {
     portal_grants: Option<String>,
     /// Whether the grants stay stored when the stream ends.
     portal_grants_kept_after_end: bool,
+    /// An open file that a `file:` source of its path plays instead of opening it again.
+    #[cfg(feature = "file")]
+    file: Option<crate::MediaFile>,
 }
 
 impl Default for VideoOpenOptions {
@@ -432,6 +509,8 @@ impl Default for VideoOpenOptions {
             cursor: true,
             portal_grants: None,
             portal_grants_kept_after_end: false,
+            #[cfg(feature = "file")]
+            file: None,
         }
     }
 }
@@ -473,6 +552,38 @@ impl VideoOpenOptions {
         self
     }
 
+    /// Plays `file` for a `file:` source of its path, instead of opening the path again.
+    ///
+    /// Clones of a [`MediaFile`](crate::MediaFile) share its clock, so a video
+    /// that opens again, or an audio source of the same file, plays in sync
+    /// with the streams the file already feeds.
+    #[cfg(feature = "file")]
+    #[must_use]
+    pub fn with_file(mut self, file: crate::MediaFile) -> Self {
+        self.file = Some(file);
+        self
+    }
+
+    /// Returns the file at `path` with `end`: the one [`with_file`](Self::with_file) holds, or newly opened.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::Device`] if the file is not the one the options
+    /// hold and does not open, as [`MediaFile::open`](crate::MediaFile::open)
+    /// does.
+    #[cfg(feature = "file")]
+    pub async fn open_file(
+        &self,
+        path: &Path,
+        end: crate::FileEnd,
+    ) -> Result<crate::MediaFile, Error> {
+        let file = match &self.file {
+            Some(file) if file.path() == path => file.clone(),
+            _ => crate::MediaFile::open(path).await?,
+        };
+        Ok(file.with_end(end))
+    }
+
     /// Returns the size these options ask for, filling in from `default`.
     fn size_or(&self, default: video::Size) -> video::Size {
         video::Size::new(
@@ -511,16 +622,16 @@ impl VideoSourceSpec {
     /// device or the file does not open.
     ///
     /// A file decodes through [`MediaFile::video`](crate::MediaFile::video),
-    /// at its own size and rate, which the options do not change.
+    /// at its own size and rate, which the options do not change. It plays
+    /// the file [`VideoOpenOptions::with_file`] holds if the paths match.
     pub async fn open(&self, options: &VideoOpenOptions) -> Result<Option<VideoSource>, Error> {
         let source = match self {
             Self::None => return Ok(None),
             Self::Test(pattern) => test_pattern(*pattern, options)?,
             #[cfg(feature = "file")]
             Self::File { path, looping } => {
-                let file = crate::MediaFile::open(path).await?;
-                let file = file.with_end(crate::FileEnd::looping(*looping));
-                return file.video(Default::default()).await.map(Some);
+                let file = options.open_file(path, crate::FileEnd::looping(*looping));
+                return file.await?.video(Default::default()).await.map(Some);
             }
             #[cfg(not(feature = "file"))]
             Self::File { path, .. } => {
@@ -1049,5 +1160,25 @@ mod tests {
                 looping: false,
             }
         );
+    }
+
+    /// The options play the file they hold for its path, and open any other path anew.
+    #[cfg(feature = "file")]
+    #[tokio::test]
+    async fn options_play_the_file_they_hold() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/source/test_data");
+        let clip = data.join("clip.mp4");
+        let held = crate::MediaFile::open(&clip).await.expect("the clip opens");
+        let options = VideoOpenOptions::default().with_file(held.clone());
+        let again = options
+            .open_file(&clip, crate::FileEnd::Restart)
+            .await
+            .expect("the held file");
+        assert_eq!(again, held.with_end(crate::FileEnd::Restart));
+        let other = options
+            .open_file(&data.join("fragmented.mp4"), crate::FileEnd::Stop)
+            .await
+            .expect("the fragmented clip opens");
+        assert_ne!(other.path(), clip);
     }
 }

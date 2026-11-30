@@ -14,12 +14,11 @@ use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
     media::{
-        FileEnd, LocalBroadcast, MediaFile, VideoEncoding, VideoFileConfig, VideoRendition,
-        audio_encoding,
+        LocalBroadcast, VideoEncoding, VideoRendition,
+        spec::{MediaSpec, VideoOpenOptions, VideoSourceSpec},
     },
 };
 use n0_error::StdResultExt;
-use tracing::info;
 
 /// Command-line arguments of the example.
 #[derive(Parser)]
@@ -48,21 +47,17 @@ async fn main() -> n0_error::Result {
     let router = node.mount(Router::builder(endpoint)).spawn();
     let broadcast: LocalBroadcast = layout.publish(&node, "file")?;
 
-    // Reads the file's index; its streams share one clock and loop together.
-    let file = MediaFile::open(&args.path)
-        .await?
-        .with_end(FileEnd::looping(args.looping));
-    info!(info = ?file.info(), "file opened");
-    if args.reencode {
-        let video = file.video(VideoFileConfig::default()).await?;
-        let ladder = VideoEncoding::ladder([VideoRendition::p720(), VideoRendition::p360()]);
-        broadcast.set_video(video, ladder)?;
-        if file.info().audio.is_some() {
-            broadcast.set_audio(file.audio()?, audio_encoding::music())?;
-        }
-    } else {
-        broadcast.set_encoded_file(&file)?;
-    }
+    // The file's video and its own audio share one clock and loop together.
+    let video = VideoSourceSpec::File {
+        path: args.path,
+        looping: args.looping,
+    };
+    let spec = MediaSpec::new(video).with_reencode(args.reencode);
+    // Passed through, the file's H.264 is the one rendition and the ladder goes unused.
+    let ladder = VideoEncoding::ladder([VideoRendition::p720(), VideoRendition::p360()]);
+    broadcast
+        .set_spec(&spec, &VideoOpenOptions::default(), ladder)
+        .await?;
 
     println!("{}", layout.ticket(node.id(), "file")?);
     tokio::signal::ctrl_c().await?;
