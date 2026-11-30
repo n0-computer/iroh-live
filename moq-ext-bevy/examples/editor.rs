@@ -44,11 +44,12 @@ use iroh_live::{
     EndpointConfig, Node, ValueWriter,
     layout::LiveLayout,
     media::{
-        AudioMode, FileEnd, LocalBroadcast, MediaFile, Player, PlayerConfig, RemoteBroadcast,
-        RoomExt, VideoEncoding, VideoRendition,
+        AudioMode, LocalBroadcast, Player, PlayerConfig, RemoteBroadcast, RoomExt, VideoEncoding,
+        VideoRendition,
         audio::playback::Engine,
-        audio_encoding,
-        spec::{AudioSourceSpec, TestTone, VideoOpenOptions, VideoSourceSpec},
+        spec::{
+            AudioSourceSpec, MediaSpec, TestPattern, TestTone, VideoOpenOptions, VideoSourceSpec,
+        },
         video,
     },
     rooms::{MemberValues, Room, RoomState, RoomTicket, Rooms, RoomsLayout, chat::Chat},
@@ -82,10 +83,18 @@ const FULL_VOLUME_DISTANCE: f32 = 4.0;
 /// How far the arrow keys turn a cube: 15 degrees.
 const TURN_STEP: f32 = PI / 12.0;
 /// The video sources an own cube switches to: the key, the label, the source spec.
-const SOURCES: [(KeyCode, &str, Option<&str>); 4] = [
-    (KeyCode::Digit1, "cam", Some("cam")),
-    (KeyCode::Digit2, "screen", Some("screen")),
-    (KeyCode::Digit3, "test pattern", Some("test:bounce")),
+const SOURCES: [(KeyCode, &str, Option<VideoSourceSpec>); 4] = [
+    (KeyCode::Digit1, "cam", Some(VideoSourceSpec::Camera(None))),
+    (
+        KeyCode::Digit2,
+        "screen",
+        Some(VideoSourceSpec::Display(None)),
+    ),
+    (
+        KeyCode::Digit3,
+        "test pattern",
+        Some(VideoSourceSpec::Test(TestPattern::Bounce)),
+    ),
     (KeyCode::Digit4, "none", None),
 ];
 
@@ -136,15 +145,6 @@ struct Cube {
 struct CubeVideo {
     label: String,
     broadcast: String,
-}
-
-/// Where the video of an own cube comes from.
-#[derive(Debug, Clone)]
-enum Source {
-    /// A source spec, such as `cam`.
-    Spec(&'static str),
-    /// A video file, sent as it is stored.
-    File(PathBuf),
 }
 
 /// What the network tasks hand to the frame loop.
@@ -453,7 +453,7 @@ fn player_config(speaker: Option<Engine>) -> PlayerConfig {
     PlayerConfig::default().with_audio(speaker.map_or(AudioMode::Off, AudioMode::Play))
 }
 
-/// Opens `source`, publishes it into the room as `name`, and plays it back.
+/// Opens `video`, publishes it into the room as `name`, and plays it back.
 ///
 /// The owner plays its own broadcast, so it sees and hears what the others
 /// do. A file goes out as it is stored, sound included, and starts over at its
@@ -462,31 +462,22 @@ fn player_config(speaker: Option<Engine>) -> PlayerConfig {
 async fn publish_video(
     room: Room,
     speaker: Option<Engine>,
-    source: Source,
+    video: VideoSourceSpec,
     name: String,
     entity: Entity,
     tx: mpsc::Sender<NetEvent>,
 ) -> Result<()> {
     let broadcast: LocalBroadcast = room.publish(&name)?;
-    match source {
-        Source::File(path) => {
-            let file = MediaFile::open(&path).await?.with_end(FileEnd::Restart);
-            broadcast.set_encoded_file(&file)?;
-        }
-        Source::Spec(spec) => {
-            let spec: VideoSourceSpec = spec.parse().std_context("parsing the video spec")?;
-            let options = VideoOpenOptions::default()
-                .with_size(video::Size::new(640, 360))
-                .with_portal_grants("iroh-live-editor");
-            let video = spec.open(&options).await?.std_context("no video")?;
-            broadcast.set_video(video, VideoEncoding::single(VideoRendition::p360()))?;
-            if matches!(spec, VideoSourceSpec::Test(_)) {
-                let beeps = AudioSourceSpec::Test(TestTone::Beeps).open().await?;
-                let beeps = beeps.std_context("no test tone")?;
-                broadcast.set_audio(beeps, audio_encoding::music())?;
-            }
-        }
+    let beeps = matches!(video, VideoSourceSpec::Test(_));
+    let mut spec = MediaSpec::new(video);
+    if beeps {
+        spec = spec.with_audio(AudioSourceSpec::Test(TestTone::Beeps));
     }
+    let options = VideoOpenOptions::default()
+        .with_size(video::Size::new(640, 360))
+        .with_portal_grants("iroh-live-editor");
+    let encoding = VideoEncoding::single(VideoRendition::p360());
+    broadcast.set_spec(&spec, &options, encoding).await?;
     let player =
         RemoteBroadcast::from_consumer(broadcast.consume()).play(player_config(speaker))?;
     let player = Box::new(player);
@@ -695,8 +686,8 @@ fn poll_launch(
     }
     if launch.video_cube {
         let at = Transform::from_xyz(0.0, 0.5, 0.0);
-        let (_, label, spec) = SOURCES[2];
-        let video = spec.map(|spec| (label.to_string(), Source::Spec(spec)));
+        let (_, label, spec) = SOURCES[2].clone();
+        let video = spec.map(|spec| (label.to_string(), spec));
         spawn_own(&mut commands, &mut editor, &net, at, video, &mut materials);
     }
     commands.insert_resource(net);
@@ -771,8 +762,8 @@ fn keyboard(
                 if cube.owner.is_some() {
                     continue;
                 }
-                if let Some(&(_, label, spec)) = SOURCES.iter().find(|s| s.0 == code) {
-                    let video = spec.map(|spec| (label.to_string(), Source::Spec(spec)));
+                if let Some((_, label, spec)) = SOURCES.iter().find(|s| s.0 == code) {
+                    let video = spec.clone().map(|spec| (label.to_string(), spec));
                     switch_video(&mut commands, &mut editor, &net, entity, &mut cube, video);
                 }
                 match code {
@@ -900,7 +891,7 @@ fn spawn_own(
     editor: &mut Editor,
     net: &Net,
     transform: Transform,
-    video: Option<(String, Source)>,
+    video: Option<(String, VideoSourceSpec)>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Entity {
     let id = editor.next_id;
@@ -934,9 +925,9 @@ fn switch_video(
     net: &Net,
     entity: Entity,
     cube: &mut Cube,
-    video: Option<(String, Source)>,
+    video: Option<(String, VideoSourceSpec)>,
 ) {
-    let Some((label, source)) = video else {
+    let Some((label, spec)) = video else {
         cube.video = None;
         commands
             .entity(entity)
@@ -952,7 +943,7 @@ fn switch_video(
     let (room, speaker, tx) = (net.room.clone(), net.speaker.clone(), net.events_tx.clone());
     let name = broadcast.clone();
     let task = net.tokio.spawn(async move {
-        if let Err(err) = publish_video(room, speaker, source, name, entity, tx).await {
+        if let Err(err) = publish_video(room, speaker, spec, name, entity, tx).await {
             warn!(label, error = %err, "could not publish the video");
         }
     });
@@ -1043,7 +1034,14 @@ fn network(
                     && cube.owner.is_none()
                 {
                     let name = path.file_name().unwrap_or_default();
-                    let video = (name.to_string_lossy().into_owned(), Source::File(path));
+                    let label = name.to_string_lossy().into_owned();
+                    let video = (
+                        label,
+                        VideoSourceSpec::File {
+                            path,
+                            looping: true,
+                        },
+                    );
                     let (editor, net) = (&mut editor, &net);
                     switch_video(&mut commands, editor, net, entity, &mut cube, Some(video));
                 }

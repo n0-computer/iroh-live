@@ -61,6 +61,15 @@ pub struct MediaFile {
     end: FileEnd,
 }
 
+/// Two files are equal when they are clones of one open file with the same end.
+impl PartialEq for MediaFile {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared) && self.end == other.end
+    }
+}
+
+impl Eq for MediaFile {}
+
 /// What every stream of a [`MediaFile`] shares.
 #[derive(Debug)]
 struct Shared {

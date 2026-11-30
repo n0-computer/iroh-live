@@ -46,13 +46,15 @@ codec first, for example with
 publishes whichever of its tracks is H.264 or AAC and leaves the other out
 with a warning. A file without video publishes its audio alone.
 
-From Rust, `MediaFile` does the same. `MediaFile::open` reads the file's
-index, and `info()` reports its codecs, size, rate and GOP.
-`LocalBroadcast::set_encoded_file` publishes the file's H.264 and AAC as
-they are, and the file's `video` and `audio` decode it into sources for
+From Rust, `LocalBroadcast::set_spec` makes the same choice in one call:
+it takes a `MediaSpec` of a `file:` video, passes the file's H.264 and AAC
+through, or decodes and encodes them with `with_reencode(true)`. The
+`publish-file` example does that. For finer control, `MediaFile::open`
+reads the file's index, and `info()` reports its codecs, size, rate and
+GOP. `LocalBroadcast::set_encoded_file` publishes the file's H.264 and AAC
+as they are, and the file's `video` and `audio` decode it into sources for
 `set_video` and `set_audio`. Every stream of one file plays against one
 clock, so audio and video stay in sync and loop together.
-The `publish-file` example shows both ways.
 
 ## From Rust
 
@@ -148,6 +150,10 @@ feeds it.
   [Publish a file](#publish-a-file).
 - `rpicam_h264` publishes the Raspberry Pi camera's own H.264, see
   [Raspberry Pi](raspberry-pi.md).
+- The source specifiers of `irl`, such as `cam:2`, `screen` or
+  `file:clip.mp4:loop`, parse into `spec::VideoSourceSpec` and
+  `spec::AudioSourceSpec`. A `MediaSpec` pairs a video with its audio, and
+  `LocalBroadcast::set_spec` opens both and publishes them in one call.
 
 ## Where to go next
 

@@ -25,6 +25,7 @@ use tracing::{Instrument, Span, debug, info, info_span, warn};
 use self::status::{Medium, StatusCell};
 pub use self::{
     encoding::{VideoEncoding, VideoRendition, music, pcm, voice},
+    spec::MediaEncoding,
     status::{PublishStatus, RenditionState},
 };
 use crate::stats::{PublishRecorder, PublishStats};
@@ -40,6 +41,7 @@ pub(crate) fn micros(timestamp: moq_net::Timestamp) -> u128 {
 mod audio;
 mod cuts;
 mod encoding;
+mod spec;
 pub(crate) mod status;
 mod video;
 
