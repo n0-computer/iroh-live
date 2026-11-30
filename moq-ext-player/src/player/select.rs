@@ -528,7 +528,7 @@ mod tests {
         });
         let clock = super::super::PlayoutClock::new(Duration::from_millis(100));
         let inputs = Inputs {
-            broadcast: RemoteBroadcast::from_consumer(broadcast.consume()),
+            broadcast: RemoteBroadcast::from_local(&broadcast),
             controls: controls.clone(),
             status: watch::Sender::default(),
             reports,

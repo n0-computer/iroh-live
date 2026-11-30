@@ -5543,6 +5543,7 @@ dependencies = [
  "kio",
  "moq-json",
  "moq-net",
+ "n0-error",
  "serde",
 ]
 

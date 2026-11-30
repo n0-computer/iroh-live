@@ -43,10 +43,48 @@ use std::{
 
 use moq_json::snapshot;
 use moq_net::{Timestamp, time::Instant, track};
+use n0_error::stack_error;
 use serde::{Serialize, de::DeserializeOwned};
 
 #[cfg(test)]
 mod tests;
+
+/// An error from a value track: a [`moq_json::Error`] that `?` can convert.
+///
+/// [`ValueWriter`] returns it, and so do the value-track readers built on
+/// this crate. It displays as the [`moq_json::Error`] it wraps, which
+/// [`json`](Self::json) returns for a match on the cause. As a stack error it
+/// converts into an [`n0_error::AnyError`], so `?` works on it in a function
+/// that returns an [`n0_error::Result`], which the moq-json error alone does
+/// not.
+#[stack_error(derive, add_meta)]
+#[error(transparent)]
+#[derive(Clone)]
+pub struct ValueError {
+    #[error(source, from, std_err)]
+    source: moq_json::Error,
+}
+
+impl ValueError {
+    /// Returns the moq-json error behind this one.
+    #[must_use]
+    pub fn json(&self) -> &moq_json::Error {
+        &self.source
+    }
+
+    /// Returns the moq-json error behind this one, consuming it.
+    #[must_use]
+    pub fn into_json(self) -> moq_json::Error {
+        self.source
+    }
+}
+
+impl From<moq_net::Error> for ValueError {
+    #[track_caller]
+    fn from(source: moq_net::Error) -> Self {
+        moq_json::Error::from(source).into()
+    }
+}
 
 /// Writes a latest-value JSON track, stamping each update with the time it is made.
 ///
@@ -119,7 +157,7 @@ impl<T: Serialize> ValueWriter<T> {
     /// Fails with [`moq_net::Error::Closed`] once the track is finished,
     /// with [`moq_net::Error::TimestampMismatch`] on an untimed track, and
     /// with any error of [`snapshot::Producer::update`].
-    pub fn update(&self, value: &T) -> moq_json::Result<Option<usize>> {
+    pub fn update(&self, value: &T) -> Result<Option<usize>, ValueError> {
         let mut shared = self.lock();
         let at = shared.next(Timestamp::from(Instant::now()))?;
         let written = shared.producer.update(value, at)?;
@@ -140,7 +178,7 @@ impl<T: Serialize> ValueWriter<T> {
     /// As [`update`](Self::update), and fails with
     /// [`moq_net::Error::TimestampMismatch`] for an `at` the track cannot
     /// take.
-    pub fn update_at(&self, value: &T, at: Timestamp) -> moq_json::Result<Option<usize>> {
+    pub fn update_at(&self, value: &T, at: Timestamp) -> Result<Option<usize>, ValueError> {
         let mut shared = self.lock();
         let at = shared.info.rescale(at)?;
         let written = shared.producer.update(value, at)?;
@@ -160,7 +198,7 @@ impl<T: Serialize> ValueWriter<T> {
     ///
     /// As [`update`](Self::update), and fails if the current value does not
     /// deserialize as `T`.
-    pub fn mutate(&self, edit: impl FnOnce(&mut T)) -> moq_json::Result<()>
+    pub fn mutate(&self, edit: impl FnOnce(&mut T)) -> Result<(), ValueError>
     where
         T: Default + DeserializeOwned,
     {
@@ -182,9 +220,9 @@ impl<T: Serialize> ValueWriter<T> {
     /// # Errors
     ///
     /// Fails if the track was aborted, or if finishing it fails.
-    pub fn finish(self) -> moq_json::Result<()> {
+    pub fn finish(self) -> Result<(), ValueError> {
         let producer = self.lock().producer.clone();
-        producer.finish().map(drop)
+        producer.finish().map(drop).map_err(ValueError::from)
     }
 
     /// Returns the moq-json producer, for `poll_refresh`, `cut` or `consume`.
@@ -206,7 +244,7 @@ impl<T: Serialize> ValueWriter<T> {
 
 impl<T: Serialize> Shared<T> {
     /// Returns `now` at the track's timescale, or one tick after the last stamp if `now` is not past it.
-    fn next(&self, now: Timestamp) -> moq_json::Result<Timestamp> {
+    fn next(&self, now: Timestamp) -> Result<Timestamp, ValueError> {
         let now = self.info.rescale(now)?;
         Ok(match self.last {
             Some(last) if now <= last => tick_after(last).unwrap_or(now),

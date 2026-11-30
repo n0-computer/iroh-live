@@ -14,6 +14,7 @@ let config = PlayerConfig::default()
 | `rendition`, `with_rendition` | `RenditionMode::Auto` | Which video rendition plays |
 | `latency`, `with_latency` | `DEFAULT_LATENCY`, 100 ms to 150 ms | moq-mux's `Delay { min, max }`, as `iroh_live::media::Delay`: the least time each frame is held, and the lag past which the player skips to the live edge |
 | `audio`, `with_audio` | `AudioMode::Off` | Whether audio is subscribed, decoded and played |
+| `audio`, `with_speaker` | unchanged | `AudioMode::Play` on an `Option<Engine>` that is `Some`, the mode as it was for `None` |
 | `decoder`, `with_decoder` | `decode::Kind::Auto` | Which video decoder opens |
 | `adaptation`, `with_adaptation` | see below | Thresholds and timers of automatic choice |
 

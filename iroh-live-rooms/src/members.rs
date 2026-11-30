@@ -4,7 +4,7 @@ use std::{collections::HashMap, fmt, future::Future, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live_node::json::Timed;
-use n0_error::{Result, StdResultExt};
+use n0_error::Result;
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::Watcher;
 use serde::de::DeserializeOwned;
@@ -221,7 +221,7 @@ async fn read_once<T: DeserializeOwned>(
 ) -> Result<()> {
     let subscription = room.subscribe(member, name).await?;
     let mut reader = subscription.value_track::<T>(track)?;
-    while let Some(value) = reader.latest().await.std_context("reading the value")? {
+    while let Some(value) = reader.latest().await? {
         if tx.send((member, Some(value))).await.is_err() {
             break;
         }

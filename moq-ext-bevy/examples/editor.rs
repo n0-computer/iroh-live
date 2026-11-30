@@ -43,7 +43,7 @@ use iroh::EndpointId;
 use iroh_live::{
     EndpointConfig, RoomsNode, ValueWriter,
     media::{
-        AudioMode, LocalBroadcast, Player, PlayerConfig, RemoteBroadcast, RoomExt, VideoEncoding,
+        LocalBroadcast, Player, PlayerConfig, RemoteBroadcast, RoomExt, VideoEncoding,
         VideoRendition,
         audio::playback::Engine,
         spec::{
@@ -189,15 +189,6 @@ struct Editor {
     /// A short note for the panel, and until when it shows, in app seconds.
     note: Option<(String, f32)>,
     sync: Timer,
-}
-
-impl Net {
-    /// Returns the name member `id` goes by.
-    fn name(&self, id: EndpointId) -> String {
-        let member = self.members.peek().members.get(&id);
-        let name = member.and_then(|member| member.display_name.clone());
-        name.unwrap_or_else(|| id.fmt_short().to_string())
-    }
 }
 
 /// What the left mouse button is doing.
@@ -440,11 +431,6 @@ async fn connect(
     })
 }
 
-/// Returns how every cube plays: with its sound on the speaker, if there is one.
-fn player_config(speaker: Option<Engine>) -> PlayerConfig {
-    PlayerConfig::default().with_audio(speaker.map_or(AudioMode::Off, AudioMode::Play))
-}
-
 /// Opens `video`, publishes it into the room as `name`, and plays it back.
 ///
 /// The owner plays its own broadcast, so it sees and hears what the others
@@ -470,8 +456,8 @@ async fn publish_video(
         .with_portal_grants("iroh-live-editor");
     let encoding = VideoEncoding::single(VideoRendition::p360());
     broadcast.set_spec(&spec, &options, encoding).await?;
-    let player =
-        RemoteBroadcast::from_consumer(broadcast.consume()).play(player_config(speaker))?;
+    let player = RemoteBroadcast::from_local(&broadcast)
+        .play(PlayerConfig::default().with_speaker(speaker))?;
     let player = Box::new(player);
     tx.send(NetEvent::Video(entity, name, player, broadcast))
         .await
@@ -953,7 +939,7 @@ fn play_remote(commands: &mut Commands, net: &Net, entity: Entity, cube: &Cube) 
     // The watched broadcast subscribes again whenever the owner restarts it.
     let _runtime = net.tokio.enter();
     let watched = net.room.watch(peer, &video.broadcast);
-    let player = match watched.play(player_config(net.speaker.clone())) {
+    let player = match watched.play(PlayerConfig::default().with_speaker(net.speaker.clone())) {
         Ok(player) => player,
         Err(err) => {
             warn!(broadcast = video.broadcast, error = %err, "could not play the video");
@@ -994,7 +980,11 @@ fn network(
     let mesh = editor.mesh.clone();
     net.members.update();
     while let Some(message) = net.chat.try_recv() {
-        let line = format!("{}: {}", net.name(message.from), message.text);
+        let line = format!(
+            "{}: {}",
+            net.members.peek().name(message.from),
+            message.text
+        );
         push_chat(&mut editor, line);
     }
     // Only a member's newest state counts. Applying two in one frame would
@@ -1194,10 +1184,10 @@ fn hud(
         &net.ticket[..net.ticket.len().min(24)],
         note.map_or("", |(note, _)| note.as_str()),
     );
-    let members = &net.members.peek().members;
-    top.push_str(&format!("\n{} others here\n", members.len()));
-    for id in members.keys() {
-        top.push_str(&format!("  {}\n", net.name(*id)));
+    let state = net.members.peek();
+    top.push_str(&format!("\n{} others here\n", state.members.len()));
+    for id in state.members.keys() {
+        top.push_str(&format!("  {}\n", state.name(*id)));
     }
     top.push('\n');
     for line in &editor.chat_log {
@@ -1212,7 +1202,7 @@ fn hud(
         let label = cube.video.as_ref().map_or("none", |v| v.label.as_str());
         let mute = format!("M mute: {}\n", if muted { "on" } else { "off" });
         if let Some(owner) = cube.owner {
-            let name = net.name(owner);
+            let name = state.name(owner);
             bottom = format!("cube {} of {name}\nvideo: {label}\n{mute}", cube.id);
         } else {
             bottom = format!("cube {}, yours\n", cube.id);

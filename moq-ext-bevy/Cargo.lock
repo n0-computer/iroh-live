@@ -6662,6 +6662,7 @@ version = "0.1.0"
 dependencies = [
  "moq-json",
  "moq-net",
+ "n0-error",
  "serde",
 ]
 
@@ -6674,6 +6675,7 @@ dependencies = [
  "kio",
  "moq-audio",
  "moq-ext-adaptive",
+ "moq-ext-publisher",
  "moq-ext-sources",
  "moq-mux",
  "moq-net",

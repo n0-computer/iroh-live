@@ -3,7 +3,7 @@ use std::task::Poll;
 use moq_json::{Timed, snapshot};
 use moq_net::{Timescale, Timestamp, time::Instant, track};
 
-use crate::ValueWriter;
+use crate::{ValueError, ValueWriter};
 
 /// Creates a writer on a millisecond track, and a reader that joined before any write.
 fn writer() -> (ValueWriter<u64>, snapshot::Consumer<u64>) {
@@ -116,7 +116,7 @@ fn update_at_before_the_previous_group_fails() {
     let refused = writer.update_at(&2, before);
     assert!(
         matches!(
-            refused,
+            refused.as_ref().map_err(ValueError::json),
             Err(moq_json::Error::Net(moq_net::Error::TimestampMismatch))
         ),
         "an earlier start was taken: {refused:?}"
@@ -184,7 +184,25 @@ fn a_clone_fails_after_finish() {
     writer.finish().expect("finish");
     let refused = clone.update(&2);
     assert!(
-        matches!(refused, Err(moq_json::Error::Net(moq_net::Error::Closed))),
+        matches!(
+            refused.as_ref().map_err(ValueError::json),
+            Err(moq_json::Error::Net(moq_net::Error::Closed))
+        ),
         "a finished track took an update: {refused:?}"
     );
+}
+
+/// `?` turns a refused update into an `AnyError` that reads as the moq-json error.
+#[test]
+fn a_value_error_converts_into_an_any_error() {
+    fn update(writer: &ValueWriter<u64>) -> n0_error::Result<()> {
+        writer.update(&1)?;
+        Ok(())
+    }
+    let (writer, _reader) = writer();
+    let clone = writer.clone();
+    writer.finish().expect("finish");
+    let err = update(&clone).expect_err("a finished track took an update");
+    let closed = moq_json::Error::Net(moq_net::Error::Closed);
+    assert_eq!(err.to_string(), closed.to_string());
 }
