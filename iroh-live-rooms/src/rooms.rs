@@ -38,7 +38,7 @@ pub const ALPN: &[u8] = iroh_gossip::ALPN;
 pub enum Error {
     /// The room's gossip topic could not be joined.
     #[error(transparent)]
-    Gossip(iroh_gossip::api::ApiError),
+    Gossip(iroh_gossip::Error),
     /// The node failed a publication, a subscription or a dial.
     #[error(transparent)]
     Node(iroh_live_node::Error),
