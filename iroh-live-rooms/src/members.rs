@@ -8,16 +8,59 @@ use n0_error::Result;
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::Watcher;
 use serde::de::DeserializeOwned;
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 use tracing::debug;
 
 use crate::Room;
 
-/// How long a reader waits before it reads a member again.
-pub(crate) const RETRY: Duration = Duration::from_secs(2);
+/// The first wait before a reader reads a member again, after a read that ended early.
+const RETRY: Duration = Duration::from_secs(2);
+
+/// The longest wait before a reader reads a member again.
+///
+/// A read that lasted this long counts as one that worked, and the next
+/// starts at once.
+const RETRY_MAX: Duration = Duration::from_secs(16);
 
 /// How many member updates wait in [`MemberValues`].
 const VALUE_QUEUE: usize = 64;
+
+/// The wait before a member is read again.
+///
+/// A member that crashed stays listed until its lease runs out, minutes
+/// later, and a broadcast can close as soon as it opens, so the wait doubles
+/// with each read in a row that ends early, from [`RETRY`] up to
+/// [`RETRY_MAX`]. A read that lasted longer resets it.
+#[derive(Debug)]
+pub(crate) struct Retry {
+    wait: Duration,
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self { wait: RETRY }
+    }
+}
+
+impl Retry {
+    /// Returns the wait after a read that started at `started` and ended now, `None` to read again at once.
+    pub(crate) fn after(&mut self, started: Instant) -> Option<Duration> {
+        if started.elapsed() >= RETRY_MAX {
+            self.wait = RETRY;
+            return None;
+        }
+        let wait = self.wait;
+        self.wait = (self.wait * 2).min(RETRY_MAX);
+        Some(wait)
+    }
+
+    /// Waits as [`after`](Self::after) says.
+    pub(crate) async fn wait(&mut self, started: Instant) {
+        if let Some(wait) = self.after(started) {
+            tokio::time::sleep(wait).await;
+        }
+    }
+}
 
 impl Room {
     /// Runs `task` for every member that publishes `name`, as the membership changes.
@@ -58,8 +101,10 @@ impl Room {
     /// The counterpart of [`publish_value`](Self::publish_value): each member
     /// reports its newest value, and `None` once it no longer lists `name`.
     /// A member whose read ends while it still lists `name`, such as one
-    /// that restarted, is read again after two seconds. Dropping the returned
-    /// [`MemberValues`] stops every reader.
+    /// whose session failed, is read again: at once after a read that went
+    /// on for a while, and otherwise after a wait that doubles from two
+    /// seconds up to sixteen, since a member that vanished stays listed for
+    /// minutes. Dropping the returned [`MemberValues`] stops every reader.
     ///
     /// # Panics
     ///
@@ -203,11 +248,13 @@ async fn read_member<T: DeserializeOwned>(
     track: String,
     tx: mpsc::Sender<Update<T>>,
 ) {
+    let mut retry = Retry::default();
     while !tx.is_closed() {
+        let started = Instant::now();
         if let Err(err) = read_once(&room, member, &name, &track, &tx).await {
             debug!(peer = %member.fmt_short(), %name, %track, error = %err, "a value read ended");
         }
-        tokio::time::sleep(RETRY).await;
+        retry.wait(started).await;
     }
 }
 
@@ -227,4 +274,27 @@ async fn read_once<T: DeserializeOwned>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads that end early wait longer each time, up to the most, and one that went on resets the wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_ends_early_waits_longer_each_time() {
+        let mut retry = Retry::default();
+        let waits: Vec<_> = (0..5).map(|_| retry.after(Instant::now())).collect();
+        let secs = |secs| Some(Duration::from_secs(secs));
+        assert_eq!(waits, [secs(2), secs(4), secs(8), secs(16), secs(16)]);
+
+        let started = Instant::now();
+        tokio::time::advance(RETRY_MAX).await;
+        assert_eq!(
+            retry.after(started),
+            None,
+            "a read that went on reads again at once"
+        );
+        assert_eq!(retry.after(Instant::now()), secs(2));
+    }
 }

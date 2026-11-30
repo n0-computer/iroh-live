@@ -156,7 +156,10 @@ a `RemoteBroadcast` at once, without waiting for the member. A member can end
 a broadcast and publish it again before its announcement changes, and a
 session with it can fail, while the room state stays the same. The watched
 broadcast subscribes again after each such end, as long as the member lists
-the name, and its players switch to each new subscription. It closes once the
+the name, and its players switch to each new subscription. After a
+subscription that failed or ended early, it waits first, from two seconds up
+to sixteen, since a member that vanished stays listed for minutes. The value
+and chat readers retry the same way. The watched broadcast closes once the
 member no longer lists the name, or the room is left, so a grid drops the
 tiles whose broadcast closed. `iroh-live-cli/src/room.rs` does this.
 

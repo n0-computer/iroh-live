@@ -19,7 +19,7 @@ use n0_future::task::AbortOnDropHandle;
 use tokio::{sync::mpsc, time::Instant};
 use tracing::{debug, warn};
 
-use crate::{Room, members::RETRY};
+use crate::{Room, members::Retry};
 
 /// The name of the track that carries the chat window.
 const TRACK: &str = "chat";
@@ -177,18 +177,23 @@ impl Writer {
 
 /// Reads member `from`'s chat into `tx` until `tx` closes or the task is dropped.
 ///
-/// Retries after two seconds when a read ends. A new read replays the
-/// member's window, and messages delivered already are skipped.
+/// Reads again when a read ends: at once after one that went on for a
+/// while, and otherwise after a wait that doubles from two seconds up to
+/// sixteen, since a member that vanished stays listed for minutes. A new
+/// read replays the member's window, and messages delivered already are
+/// skipped.
 pub async fn read(room: Room, from: EndpointId, tx: mpsc::Sender<Message>) {
     let mut delivered = VecDeque::new();
+    let mut retry = Retry::default();
     loop {
+        let started = Instant::now();
         if let Err(err) = read_once(&room, from, &mut delivered, &tx).await {
             debug!(peer = %from.fmt_short(), error = %err, "chat read ended");
         }
         if tx.is_closed() {
             return;
         }
-        tokio::time::sleep(RETRY).await;
+        retry.wait(started).await;
     }
 }
 
