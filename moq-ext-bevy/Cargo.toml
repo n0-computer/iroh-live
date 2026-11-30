@@ -63,7 +63,7 @@ bevy = { version = "0.20.1", default-features = false, features = ["serialize", 
 clap = { version = "4.6.7", features = ["derive"] }
 iroh = { version = "1.5.0", default-features = false }
 # rind as the rustls backend, the one iroh-live moves to once rind is released.
-iroh-live = { path = "../iroh-live", default-features = false, features = ["crypto-rind", "player", "publisher", "capture", "file", "playback", "rooms", "pipewire", "vaapi"] }
+iroh-live = { path = "../iroh-live", default-features = false, features = ["crypto-rind", "player", "publisher", "capture", "file", "playback", "aec", "rooms", "pipewire", "vaapi"] }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 n0-watcher = "1.0.1"
@@ -75,3 +75,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 [[example]]
 name = "editor"
 path = "examples/editor.rs"
+
+[[example]]
+name = "room"
+path = "examples/room.rs"
