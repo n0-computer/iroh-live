@@ -73,16 +73,19 @@ builds two copies whose types do not match:
 moq-mux = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
 ```
 
-The root `Cargo.toml` also patches `rind` and `rind-rustls` from git, for a
-fix iroh's multipath QUIC needs on the default `crypto-rind` backend. Copy its
-`[patch.crates-io]` block into your workspace, since Cargo applies only the
-root workspace's patches. Without it the build succeeds, but the first
-`crypto_provider()` call panics with a message that names the block.
-`crypto-ring` and `crypto-aws-lc-rs` do not need the patch.
+`iroh-live`'s only default feature is `crypto-aws-lc-rs`, the crypto
+backend. `crypto-ring` picks ring instead, and `crypto-rind` picks rind, pure
+Rust, with `default-features = false`, see the
+[features reference](../reference/features.md#crypto-backend). The default
+moves to `crypto-rind` once rind releases the per-path QUIC keys iroh's
+multipath QUIC needs (kixel-ai/rind#1278).
 
-`iroh-live`'s only default feature is `crypto-rind`, the crypto backend.
-`crypto-ring` and `crypto-aws-lc-rs` pick another, see the
-[features reference](../reference/features.md#crypto-backend). `full` turns
+Until then, the root `Cargo.toml` patches `rind` and `rind-rustls` from git
+for that fix. An app on `crypto-rind` must copy its `[patch.crates-io]` block
+into its own workspace, since Cargo applies only the root workspace's
+patches. Without it the build succeeds, but the first `crypto_provider()`
+call panics with a message that names the block. `crypto-aws-lc-rs` and
+`crypto-ring` do not need the patch. `full` turns
 on the media stack with device capture, speaker playback, GPU rendering,
 recording, PipeWire and PulseAudio. `media` is `player` and `publisher`
 together, and an app that only subscribes and decodes takes `player` alone.

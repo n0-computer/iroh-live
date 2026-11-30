@@ -6,15 +6,15 @@ through to the crates below it.
 
 ## iroh-live
 
-Only `crypto-rind` is on by default. `player` is the receive side,
+Only `crypto-aws-lc-rs` is on by default. `player` is the receive side,
 `publisher` the send side. A device feature turns on its side; a backend or codec feature
 turns on no side and applies to whichever side is on.
 
 | Feature | Enables | Implies | Platform |
 |---|---|---|---|
-| `crypto-rind` | rind, pure Rust, as the crypto backend. The default | | all |
+| `crypto-rind` | rind, pure Rust, as the crypto backend. Needs default features off | | all |
 | `crypto-ring` | ring as the crypto backend, for iroh's `tls-ring` | | all |
-| `crypto-aws-lc-rs` | aws-lc-rs as the crypto backend, for iroh's `tls-aws-lc-rs` | | all |
+| `crypto-aws-lc-rs` | aws-lc-rs as the crypto backend, for iroh's `tls-aws-lc-rs`. The default | | all |
 | `full` | The usual app set | `media`, `capture`, `playback`, `render`, `record`, `pipewire`, `pulseaudio` | all |
 | `media` | Both sides of `iroh_live::media` | `player`, `publisher` | all |
 | `player` | Receive: `RemoteBroadcast`, `Player`, the decoders, `media::SubscriptionExt`, and `media::RoomExt` with `rooms` | | all |
@@ -59,9 +59,18 @@ when it has only its `ring` feature on, as through reqwest's `rustls-tls`.
 Features are additive, so a build can end up with more than one. ring wins
 over aws-lc-rs, as in iroh's own presets, and both win over rind. A build with
 none of them on uses rind, so `--no-default-features` builds what
-`crypto-rind` builds. A library that depends on iroh-live with default
-features cannot force rind, since any other `crypto-*` feature in the graph
-wins.
+`crypto-rind` builds. Since `crypto-aws-lc-rs` is on by default, an app that
+asks for `crypto-rind` still runs on aws-lc-rs unless it also sets
+`default-features = false`:
+
+```toml
+iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-rind", "full"] }
+```
+
+Any crate in the graph that depends on iroh-live, iroh-live-node or
+iroh-live-relay with default features turns aws-lc-rs back on, so a library
+should depend on them with `default-features = false` and leave the backend
+to the app. The workspace's own dependencies do so.
 
 moq requires rind, so it is compiled in with every backend. moq-auth's JWTs,
 the QUIC Retry tag and moq's self-signed certificates stay on rind whatever
@@ -70,10 +79,11 @@ toolchain for TLS. `crypto-ring` and `crypto-aws-lc-rs` need a C compiler,
 for ring and for aws-lc-sys. aws-lc-sys needs CMake only for FIPS, no-asm,
 sanitizer or bindgen builds.
 
-Until rind's per-path QUIC keys (kixel-ai/rind#1278) are released,
-`crypto-rind` needs the root `Cargo.toml`'s `[patch.crates-io]` block for
-`rind` and `rind-rustls`. Without it, `crypto_provider` panics with a message
-that names the block. See [Install](../getting-started/install.md#use-the-library).
+aws-lc-rs is the default until rind's per-path QUIC keys
+(kixel-ai/rind#1278) are released, and the default then moves to
+`crypto-rind`. Until then, `crypto-rind` needs the root `Cargo.toml`'s
+`[patch.crates-io]` block for `rind` and `rind-rustls`. Without it,
+`crypto_provider` panics with a message that names the block. See [Install](../getting-started/install.md#use-the-library).
 
 iroh's `presets::N0` and `presets::Minimal` exist only with one of iroh's
 `tls-*` features, so a `crypto-rind` build does not have them. Use
@@ -122,8 +132,8 @@ define them:
 | `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2` | none |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
-| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, and `qlog`, forwarded to `iroh` | `crypto-rind` |
-| `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog` | `crypto-rind` |
+| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs` |
+| `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog` | `crypto-aws-lc-rs` |
 
 `moq-ext-publisher` and `moq-ext-player` encode and decode with no feature at
 all. They cannot open a device or draw until `capture`, `playback` or

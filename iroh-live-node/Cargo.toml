@@ -54,12 +54,16 @@ tracing = "0.1.44"
 url = "2.5.9"
 
 [features]
-default = ["crypto-rind"]
+# aws-lc-rs is the default until kixel-ai/rind#1278 is released, since a git
+# dependent that does not copy the root `[patch.crates-io]` gets a rind that
+# cannot run iroh's multipath QUIC. The default then moves to `crypto-rind`.
+default = ["crypto-aws-lc-rs"]
 # The rustls crypto backend for iroh's QUIC and TLS and for moq's transports
 # (see `crypto_provider`). Features are additive: with more than one on,
-# ring wins over aws-lc-rs, as in iroh, and both over rind. rind, pure Rust,
-# is also what a build gets with none on, since moq always compiles it in.
-# Until kixel-ai/rind#1278 is released, rind needs the root Cargo.toml's
+# ring wins over aws-lc-rs, as in iroh, and both over rind, so `crypto-rind`
+# takes effect only with default features off. rind, pure Rust, is also what
+# a build gets with none on, since moq always compiles it in. Until
+# kixel-ai/rind#1278 is released, rind needs the root Cargo.toml's
 # `[patch.crates-io]` for iroh's multipath QUIC, and `crypto_provider` panics
 # with a hint without it.
 crypto-rind = []
@@ -81,8 +85,9 @@ derive_more = { version = "2.1.1", features = ["deref"] }
 data-encoding = "2.11.1"
 # Issues the keys and capability chains of the delegated-publisher tests.
 ed25519-dalek = "3"
-# Turns on `test-util` for this crate's own tests.
-iroh-live-node = { path = ".", features = ["test-util"] }
+# Turns on `test-util` for this crate's own tests. Default features off, so a
+# build with one crypto backend alone does not gain the default one in tests.
+iroh-live-node = { path = ".", default-features = false, features = ["test-util"] }
 # The rcan verifier, for the delegated-publisher tests.
 moq-ext-access = { workspace = true, features = ["rcan"] }
 n0-tracing-test = "0.3.0"

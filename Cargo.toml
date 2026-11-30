@@ -92,7 +92,8 @@ mod_module_files = "deny"
 # which iroh's multipath QUIC needs on every packet. rind is patched with it so
 # the graph keeps one rind. The rev is the head of Frando/rind's
 # fix/quic-per-path-keys branch, pinned so the branch cannot drift. Drop both
-# patches once kixel-ai/rind#1278 is merged and released.
+# patches once kixel-ai/rind#1278 is merged and released, and move the crates'
+# default from `crypto-aws-lc-rs` to `crypto-rind` then.
 [patch.crates-io]
 rind = { git = "https://github.com/Frando/rind", rev = "554655499c1a66e1b672b4e930272996e038d598" }
 rind-rustls = { git = "https://github.com/Frando/rind", rev = "554655499c1a66e1b672b4e930272996e038d598" }

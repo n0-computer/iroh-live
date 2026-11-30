@@ -101,12 +101,14 @@ fn seals_per_path(provider: &CryptoProvider) -> bool {
 
 /// Returns the rustls crypto provider for iroh's and moq's TLS.
 ///
-/// A cargo feature picks the backend: `crypto-ring`, `crypto-aws-lc-rs`, or
-/// `crypto-rind`, the default. Features are additive, so more than one can be
+/// A cargo feature picks the backend: `crypto-ring`, `crypto-aws-lc-rs`, the
+/// default, or `crypto-rind`. Features are additive, so more than one can be
 /// on in a build. The first of ring, aws-lc-rs and rind that is on wins, in
-/// that order, which is the order iroh's own presets prefer. rind is also
-/// what a build gets with none of them on, since moq compiles it in either
-/// way.
+/// that order, which is the order iroh's own presets prefer, so `crypto-rind`
+/// takes effect only with default features off. rind is also what a build
+/// gets with none of them on, since moq compiles it in either way. The
+/// default moves to `crypto-rind` once rind-rustls releases per-path QUIC
+/// keys (kixel-ai/rind#1278).
 ///
 /// The first call installs the backend as rustls's process default. If the
 /// process installed a provider before, that one stays and is returned

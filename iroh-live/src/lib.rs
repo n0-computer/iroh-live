@@ -114,10 +114,11 @@ router.shutdown().await?;
 //! rooms, and [`calls::Error`] from calls. Each one converts into [`Error`], so
 //! `?` works in a function that returns it.
 //!
-//! Only `crypto-rind` is on by default. `crypto-rind`, `crypto-ring` and
+//! Only `crypto-aws-lc-rs` is on by default. `crypto-rind`, `crypto-ring` and
 //! `crypto-aws-lc-rs` pick the rustls backend that iroh and moq share, see
 //! [`crypto_provider`]. With more than one on, ring wins over aws-lc-rs and
-//! both over rind.
+//! both over rind, so `crypto-rind` needs default features off. The default
+//! moves to `crypto-rind` once rind releases per-path QUIC keys.
 //!
 //! `player` builds the receive side of `media`, `publisher` the send side,
 //! and `media` both. Device features turn on their side: `capture`, `file`

@@ -17,20 +17,23 @@ behavior.
   (`ilv1:...`), which holds a full path. Room tickets have the new kind
   `room2`. Old tickets do not parse.
 - **Crypto backend.** iroh and moq share one rustls provider, picked by
-  `crypto-rind` (the default), `crypto-ring` or `crypto-aws-lc-rs`, and
+  `crypto-aws-lc-rs` (the default), `crypto-ring` or `crypto-rind`, and
   installed as the process default by `iroh_live::crypto_provider`. The
-  workspace no longer turns on iroh's `tls-aws-lc-rs`, so iroh's
+  workspace no longer turns on iroh's `tls-aws-lc-rs` directly, so iroh's
   `presets::N0` and `presets::Minimal` are gone unless `crypto-ring` or
   `crypto-aws-lc-rs` is on. Bind with `MoqPreset` or `MinimalPreset`. The
-  relay no longer installs aws-lc-rs itself. An app that installs its own
-  provider must do so before it binds the first endpoint or starts the relay,
-  since a later `install_default().expect(..)` now panics.
+  default moves to `crypto-rind` once rind releases per-path QUIC keys
+  (kixel-ai/rind#1278); until then an app needs default features off to run
+  on `crypto-rind`. The relay no longer installs aws-lc-rs itself. An app
+  that installs its own provider must do so before it binds the first
+  endpoint or starts the relay, since a later `install_default().expect(..)`
+  now panics.
 - **The moq dependency.** The workspace builds against moq's unreleased `main`
   branch, pinned by git rev, instead of a patched fork of the crates.io
   releases. iroh-live is a git dependency, see
   [Install](getting-started/install.md#use-the-library).
-- **Features.** `iroh-live`'s only default feature is `crypto-rind`, the
-  crypto backend. Ask for `full`, or pick from the
+- **Features.** `iroh-live`'s only default feature is `crypto-aws-lc-rs`,
+  the crypto backend. Ask for `full`, or pick from the
   [features reference](reference/features.md). `media` is now
   `player` and `publisher` together, and each device feature turns on only
   its own side:

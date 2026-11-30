@@ -64,27 +64,36 @@ jobs:
       - run: cargo check --locked -p iroh-live --tests --examples --no-default-features --features player
       - run: cargo check --locked -p iroh-live --tests --examples --no-default-features --features publisher
       # Each crypto backend alone. Its graph holds no other backend's crate,
-      # except rind, which moq always compiles in.
+      # except rind, which moq always compiles in. The default features are
+      # crypto-aws-lc-rs alone until rind ships per-path QUIC keys.
       - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-rind -- -D warnings
       - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-ring -- -D warnings
       - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-aws-lc-rs -- -D warnings
       - name: No other crypto backend in each backend's graph
         run: |
           set -eu
+          # refuse <label> <crates> [cargo feature args]
           refuse() {
+            label=$1 crates=$2
+            shift 2
             # A failing cargo tree fails the step here, not in the grep.
-            tree=$(cargo tree --locked -p iroh-live -p iroh-live-relay --no-default-features \
-              --features "$1" --target all -e normal,build --prefix none -f '{p}')
-            if grep -E "^($2) " <<<"$tree"; then
-              echo "::error::$1 pulls in $2"
+            tree=$(cargo tree --locked -p iroh-live -p iroh-live-relay "$@" \
+              --target all -e normal,build --prefix none -f '{p}')
+            if grep -E "^($crates) " <<<"$tree"; then
+              echo "::error::$label pulls in $crates"
               exit 1
             fi
           }
-          refuse crypto-rind 'ring|aws-lc-rs|aws-lc-sys|aws-lc-fips-sys'
-          refuse crypto-ring 'aws-lc-rs|aws-lc-sys|aws-lc-fips-sys'
-          refuse crypto-aws-lc-rs 'ring'
+          refuse crypto-rind 'ring|aws-lc-rs|aws-lc-sys|aws-lc-fips-sys' --no-default-features --features crypto-rind
+          refuse crypto-ring 'aws-lc-rs|aws-lc-sys|aws-lc-fips-sys' --no-default-features --features crypto-ring
+          refuse crypto-aws-lc-rs 'ring' --no-default-features --features crypto-aws-lc-rs
+          # The default features are crypto-aws-lc-rs alone.
+          refuse default 'ring'
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo nextest run --locked --workspace
+      # The workspace run is on the default aws-lc-rs, so the node's tests
+      # run again on rind, through the workspace's [patch.crates-io].
+      - run: cargo nextest run --locked -p iroh-live-node --no-default-features --features crypto-rind
       # The qlog test needs its feature, which the workspace run leaves off.
       - run: cargo nextest run --locked -p iroh-live-node --features qlog --test qlog
       # nextest does not run doctests.

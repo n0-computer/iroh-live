@@ -50,10 +50,12 @@ percent-encoding = "2"
 url = "2"
 
 [features]
-default = ["crypto-rind"]
+# aws-lc-rs until kixel-ai/rind#1278 is released, then `crypto-rind`. See
+# iroh-live-node's features.
+default = ["crypto-aws-lc-rs"]
 # The rustls backend for iroh, moq-relay's listeners and its clients, see
 # `iroh_live_node::crypto_provider`. With more than one on, ring wins over
-# aws-lc-rs, and both over rind.
+# aws-lc-rs, and both over rind, so `crypto-rind` needs default features off.
 crypto-rind = ["iroh-live-node/crypto-rind"]
 crypto-ring = ["iroh-live-node/crypto-ring"]
 crypto-aws-lc-rs = ["iroh-live-node/crypto-aws-lc-rs"]
