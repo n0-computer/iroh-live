@@ -5,10 +5,9 @@
 //! with the picture on screen. The state machine for that is
 //! [`Switcher`], and this module drives it with real decoders.
 //!
-//! Each decoder is read by its own task, not from a `select!` arm.
-//! `moq_video::decode::Consumer` reads through a `Sink`, whose `read` is not
-//! cancel-safe: dropping the future poisons the decoder. So the read runs in a
-//! task and reaches the supervisor over a channel.
+//! Each decoder is read by its own task, which reaches the supervisor over a
+//! channel. The task also follows the latency: a new maximum moves the
+//! decoder's subscription in place, which a cancelled read picks up.
 //!
 //! An access unit the decoder refuses is skipped. After a skipped group or a
 //! truncated access unit, a decoder refuses every picture until the next
@@ -647,15 +646,39 @@ async fn spawn_reader(
     let is_on_screen = on_screen.clone();
     let failure = Arc::new(OnceLock::new());
     let gave_up = failure.clone();
+    let mut latency = settings.latency.clone();
+    let mut max = settings.delay.max;
     let task = spawn(
         async move {
             // Access units refused since the last picture.
             let mut failures = 0u32;
             let mut timing = Smoothed::default();
             let mut cadence = RateMeter::over(CADENCE_EVERY);
+            // Whether the player is still there to change the latency.
+            let mut following = true;
             loop {
+                // A maximum set since the settings were made counts too. A
+                // change of the minimum, or to no maximum, opens a new
+                // decoder instead.
+                let wanted = latency.borrow_and_update().max;
+                if let Some(wanted) = wanted
+                    && max != Some(wanted)
+                {
+                    debug!(max = ?wanted, "following the new latency maximum");
+                    consumer.set_max_delay(wanted);
+                    max = Some(wanted);
+                }
                 let started = Instant::now();
-                match consumer.read().await {
+                // A read is cancel-safe: a decode in flight finishes on the next one.
+                let read = tokio::select! {
+                    biased;
+                    changed = latency.changed(), if following => {
+                        following = changed.is_ok();
+                        continue;
+                    }
+                    read = consumer.read() => read,
+                };
+                match read {
                     Ok(Some(moq_video::decode::Read::Frame(frame))) => {
                         if failures > 0 {
                             info!(skipped = failures, "video decoding recovered");
@@ -904,6 +927,10 @@ mod tests {
             consumer: consumer.clone(),
             decoder: moq_video::decode::Backend::Software,
             delay: moq_mux::container::Delay::default().with_max(Duration::from_secs(60)),
+            latency: watch::channel(
+                moq_mux::container::Delay::default().with_max(Duration::from_secs(60)),
+            )
+            .1,
         };
         let remote = RemoteBroadcast::from_consumer(consumer);
         // The catalog has its own track, so the first snapshot may not have

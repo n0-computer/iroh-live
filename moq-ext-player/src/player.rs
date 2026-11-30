@@ -433,11 +433,12 @@ impl Player {
     ///
     /// The playout clock starts over at the new delay, so the schedule moves
     /// once: the next video frame or audio write anchors it again. The latency
-    /// is the subscription's [`Delay`], so a changed one also rebuilds the
-    /// video decoder behind the picture with the new range. The new decoder
-    /// takes over once it has caught up, as in a switch, and the current
-    /// picture stays up until then. Audio keeps its old range until it next
-    /// opens, because a rebuild would be audible.
+    /// is the subscription's [`Delay`]. A new `max` alone moves the video's
+    /// subscription in place. A new `min`, or a change to or from no `max`,
+    /// rebuilds the video decoder behind the picture with the new range: the
+    /// new decoder takes over once it has caught up, as in a switch, and the
+    /// current picture stays up until then. Audio keeps its old range until it
+    /// next opens, because a rebuild would be audible.
     ///
     /// This does not block or await, so there is nothing to cancel: the change
     /// is recorded before it returns, and the player's tasks apply it on their

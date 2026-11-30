@@ -665,8 +665,9 @@ async fn more_frames(frames: &mut moq_ext_player::VideoFrames, count: usize) {
 /// A running player takes a new latency without ending its video.
 ///
 /// The subscription asks for the new range once the rebuilt decoder has taken
-/// over, and the playout clock runs the new minimum behind live, in both
-/// directions and into an unpaced latency.
+/// over, or at once when only the maximum changed, and the playout clock runs
+/// the new minimum behind live, in both directions and into an unpaced
+/// latency.
 #[tokio::test]
 async fn a_running_player_changes_its_latency() {
     let size = moq_video::Size::new(320, 180);
@@ -691,6 +692,16 @@ async fn a_running_player_changes_its_latency() {
     player.set_latency(deeper).expect("a valid latency");
     clock_at(&player, Duration::from_millis(300)).await;
     subscribed_with(&track, deeper).await;
+    more_frames(&mut frames, 10).await;
+
+    // A new maximum alone moves the open decoder's subscription in place.
+    let wider = Delay {
+        max: Some(Duration::from_millis(600)),
+        ..deeper
+    };
+    player.set_latency(wider).expect("a valid latency");
+    subscribed_with(&track, wider).await;
+    clock_at(&player, Duration::from_millis(300)).await;
     more_frames(&mut frames, 10).await;
 
     player

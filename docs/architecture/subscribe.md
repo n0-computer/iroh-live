@@ -146,7 +146,8 @@ past 150 ms.
 
 `Player::set_latency` and `Player::set_decoder` change a running player. Each
 opens a new video decoder behind the picture, which takes over once it has
-caught up, as in a switch. A backend that fails to open leaves the incumbent
+caught up, as in a switch, except that a new latency `max` alone moves the
+open decoder's subscription in place. A backend that fails to open leaves the incumbent
 playing and says why in `PlayerStatus::switch_error`.
 [Playout and sync](playout.md) covers the latency in full.
 
