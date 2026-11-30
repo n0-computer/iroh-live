@@ -26,6 +26,11 @@ const END_GRACE: Duration = Duration::from_millis(500);
 ///
 /// The reader holds the subscription, so the subscription stays open while
 /// the reader lives.
+///
+/// A value's `at` orders it among the others but is not the writer's time:
+/// moq-lite 06, which sessions speak, drops frame timestamps, so a track
+/// arrives untimed and `at` holds the group's sequence with no timescale. Put
+/// a time in the value itself when the reader needs it.
 pub struct ValueReader<T> {
     subscription: Subscription,
     name: String,
