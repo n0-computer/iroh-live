@@ -8,8 +8,11 @@
 //! with the sound fading with the distance to the camera. The chat is the room
 //! chat that `irl room` speaks too.
 //!
+//! Without a ticket or a name on the command line, a start screen asks for
+//! them. C copies the room ticket, Ctrl+V pastes one.
+//!
 //! ```sh
-//! cargo run --manifest-path moq-ext-bevy/Cargo.toml --example editor
+//! cargo run --manifest-path moq-ext-bevy/Cargo.toml --example editor -- --name a
 //! # in a second terminal, with the ticket the first one printed
 //! cargo run --manifest-path moq-ext-bevy/Cargo.toml --example editor -- <TICKET>
 //! ```
@@ -18,10 +21,12 @@ use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     f32::consts::{FRAC_PI_2, PI},
     path::PathBuf,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
 use bevy::{
+    clipboard::Clipboard,
     input::{
         ButtonState,
         keyboard::{Key, KeyboardInput},
@@ -29,6 +34,7 @@ use bevy::{
     },
     log::LogPlugin,
     math::Affine2,
+    picking::events::PointerClick,
     picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
     prelude::*,
 };
@@ -45,16 +51,19 @@ use iroh_live::{
         spec::{AudioSourceSpec, TestTone, VideoOpenOptions, VideoSourceSpec},
         video,
     },
-    moq_net::{self, broadcast},
-    rooms::{Room, RoomTicket, Rooms, RoomsLayout, chat::Chat},
+    rooms::{Room, RoomState, RoomTicket, Rooms, RoomsLayout, chat::Chat},
 };
 use moq_ext_bevy::{VideoTexture, VideoTexturePlugin};
 use n0_error::{Result, StdResultExt};
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::Watcher;
 use serde::{Deserialize, Serialize};
-use tokio::{runtime, sync::mpsc};
-use tracing::{debug, info, warn};
+use tokio::{
+    runtime,
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
+use tracing::{debug, error, info, warn};
 
 /// The broadcast each member publishes its cubes on.
 const WORLD: &str = "world";
@@ -78,14 +87,15 @@ const TURN_STEP: f32 = PI / 12.0;
 const SOURCES: [(KeyCode, &str, Option<&str>); 4] = [
     (KeyCode::Digit1, "cam", Some("cam")),
     (KeyCode::Digit2, "screen", Some("screen")),
-    (KeyCode::Digit3, "test", Some("test:bounce")),
+    (KeyCode::Digit3, "test pattern", Some("test:bounce")),
     (KeyCode::Digit4, "none", None),
 ];
 
 #[derive(Debug, Parser)]
 #[command(about = "Edit a scene of cubes together, over an iroh-live room")]
 struct Args {
-    /// The room to join. Without one, a new room is opened.
+    /// The room to join. Without one, a new room is opened, and without a
+    /// name either, a start screen asks.
     ticket: Option<RoomTicket>,
     /// The name the others see.
     #[arg(long)]
@@ -107,8 +117,9 @@ struct MemberState {
 /// A cube, and what its owner publishes about it besides the transform.
 #[derive(Component, Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Cube {
-    /// The member who owns it, `None` for this member. A reader knows whose
-    /// state it reads, so it is not sent.
+    /// The member who owns it, `None` for this member.
+    ///
+    /// A reader knows whose state it reads, so it is not sent.
     #[serde(skip)]
     owner: Option<EndpointId>,
     id: u32,
@@ -118,24 +129,33 @@ struct Cube {
     turns: u8,
 }
 
-/// The video on a cube: its source spec, and the broadcast that carries it.
+/// The video on a cube: what it shows, and the broadcast that carries it.
 ///
 /// Each switch of source publishes under a new name, so a reader never takes
-/// the old video for the new one.
+/// the old video for the new one. The label is all the others learn of the
+/// source: a file shows by its name, not its path.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct CubeVideo {
-    source: String,
+    label: String,
     broadcast: String,
+}
+
+/// Where the video of an own cube comes from.
+#[derive(Debug, Clone)]
+enum Source {
+    /// A source spec, such as `cam`.
+    Spec(&'static str),
+    /// A video file, sent as it is stored.
+    File(PathBuf),
 }
 
 /// What the network tasks hand to the frame loop.
 enum NetEvent {
-    /// The other members, by id, with the names to show.
-    Members(BTreeMap<EndpointId, String>),
     /// A member's newest cubes, or none once it left.
     State(EndpointId, MemberState),
-    /// A player for `entity` of the named broadcast, and for an own cube the
-    /// broadcast itself.
+    /// A player of the named broadcast for `entity`.
+    ///
+    /// For an own cube it carries the published broadcast too.
     Video(Entity, String, Box<Player>, Option<LocalBroadcast>),
     /// The file picked for own cube `entity`.
     Picked(Entity, PathBuf),
@@ -153,7 +173,9 @@ struct Net {
     events: mpsc::Receiver<NetEvent>,
     events_tx: mpsc::Sender<NetEvent>,
     ticket: String,
-    _world: broadcast::Producer,
+    /// The other members, as of this frame.
+    members: n0_watcher::Direct<RoomState>,
+    _world: LocalBroadcast,
     _follow: AbortOnDropHandle<()>,
 }
 
@@ -165,22 +187,22 @@ struct Editor {
     next_broadcast: u32,
     /// The mesh every cube shares.
     mesh: Handle<Mesh>,
-    members: BTreeMap<EndpointId, String>,
     remote: HashMap<(EndpointId, u32), Entity>,
     /// The selected cube, any member's.
     selected: Option<Entity>,
     chat_log: VecDeque<String>,
     /// The chat line being typed, while the chat has the keyboard.
     typing: Option<String>,
+    /// A short note for the panel, and until when it shows, in app seconds.
+    note: Option<(String, f32)>,
     sync: Timer,
-    /// Whether to place a video cube at the start.
-    video_cube: bool,
 }
 
-impl Editor {
+impl Net {
     /// Returns the name member `id` goes by.
     fn name(&self, id: EndpointId) -> String {
-        let name = self.members.get(&id).cloned();
+        let member = self.members.peek().members.get(&id);
+        let name = member.and_then(|member| member.display_name.clone());
         name.unwrap_or_else(|| id.fmt_short().to_string())
     }
 }
@@ -188,8 +210,9 @@ impl Editor {
 /// What the left mouse button is doing.
 #[derive(Resource, Default)]
 struct Pointer {
-    /// Where the button went down, and the cube it went down on.
+    /// Where the button went down.
     pressed_at: Option<Vec2>,
+    /// The cube the button went down on.
     hit: Option<Entity>,
     /// Whether the pointer moved past [`DRAG_THRESHOLD`] since.
     dragging: bool,
@@ -205,8 +228,10 @@ struct Glide(Transform);
 #[derive(Component)]
 struct Muted;
 
-/// What keeps a cube's video running: the task, the player, and for an own
-/// cube the broadcast, which ends when it drops.
+/// What keeps a cube's video running.
+///
+/// It holds the task that starts the video, the player, and for an own cube
+/// the published broadcast, which ends when it drops.
 #[derive(Component)]
 struct VideoHold {
     /// The broadcast held, to tell a stale player from the current one.
@@ -216,6 +241,22 @@ struct VideoHold {
     volume: f32,
     _published: Option<LocalBroadcast>,
     _task: AbortOnDropHandle<()>,
+}
+
+impl VideoHold {
+    /// Replaces what `entity` plays with `broadcast`, which `task` starts.
+    fn start(commands: &mut Commands, entity: Entity, broadcast: String, task: JoinHandle<()>) {
+        commands
+            .entity(entity)
+            .remove::<VideoTexture>()
+            .insert(Self {
+                broadcast,
+                player: None,
+                volume: -1.0,
+                _published: None,
+                _task: AbortOnDropHandle::new(task),
+            });
+    }
 }
 
 /// An orbit camera, which looks at `focus` from `distance` away.
@@ -235,20 +276,77 @@ impl Orbit {
     }
 }
 
-/// The text panel.
+/// A text panel: the room at the top left, the selected cube at the bottom left.
+#[derive(Component, PartialEq)]
+enum Hud {
+    Room,
+    Selection,
+}
+
+/// How the editor gets into a room: the start screen's form, then the connection.
+#[derive(Resource)]
+struct Launch {
+    tokio: runtime::Handle,
+    /// The room and the router once joined, to leave after the window closes.
+    joined: Arc<OnceLock<(Room, Router)>>,
+    connecting: Option<oneshot::Receiver<Result<Net>>>,
+    name: String,
+    ticket: String,
+    /// Whether the ticket field has the keyboard, else the name field.
+    on_ticket: bool,
+    status: String,
+    /// Whether to place a video cube once in the room.
+    video_cube: bool,
+}
+
+impl Launch {
+    /// Joins the room of `ticket`, or opens a new one.
+    fn connect(&mut self, ticket: Option<RoomTicket>) {
+        let (tx, rx) = oneshot::channel();
+        let (tokio, joined) = (self.tokio.clone(), self.joined.clone());
+        let name = Some(self.name.trim().to_string()).filter(|name| !name.is_empty());
+        self.tokio.spawn(async move {
+            tx.send(connect(name, ticket, tokio, joined).await).ok();
+        });
+        self.connecting = Some(rx);
+        self.status = "connecting...".into();
+    }
+}
+
+/// The start screen.
 #[derive(Component)]
-struct Hud;
+struct StartScreen;
+
+/// A line of the start screen; all but the status take clicks.
+#[derive(Component, Clone, Copy, PartialEq)]
+enum FormLine {
+    Name,
+    Create,
+    Ticket,
+    Join,
+    Status,
+}
 
 fn main() -> Result<()> {
     let args = Args::parse();
     let rt = tokio::runtime::Runtime::new().std_context("starting tokio")?;
-    let (net, router) = rt.block_on(connect(&args, rt.handle().clone()))?;
-    println!("room ticket: {}", net.ticket);
-    let room = net.room.clone();
+    let mut launch = Launch {
+        tokio: rt.handle().clone(),
+        joined: Default::default(),
+        connecting: None,
+        name: args.name.clone().unwrap_or_default(),
+        ticket: String::new(),
+        on_ticket: false,
+        status: "Tab: next field   Enter: go   Ctrl+V: paste".into(),
+        video_cube: args.video_cube,
+    };
+    if args.ticket.is_some() || args.name.is_some() {
+        launch.connect(args.ticket.clone());
+    }
+    let joined = launch.joined.clone();
     let editor = Editor {
         next_id: 1,
         sync: Timer::new(SYNC_INTERVAL, TimerMode::Repeating),
-        video_cube: args.video_cube,
         ..Default::default()
     };
 
@@ -267,7 +365,7 @@ fn main() -> Result<()> {
                 })
                 .set(LogPlugin {
                     filter: "wgpu=error,naga=warn,iroh=warn,iroh_quinn=warn,iroh_relay=warn,\
-                             iroh_gossip=warn,iroh_smol_kv=warn"
+                             iroh_gossip=warn,iroh_smol_kv=warn,arboard=error"
                         .into(),
                     ..default()
                 }),
@@ -275,39 +373,52 @@ fn main() -> Result<()> {
         .add_plugins(VideoTexturePlugin {
             cpu_only: args.cpu_video,
         })
-        .insert_resource(net)
+        .insert_resource(launch)
         .insert_resource(editor)
         .init_resource::<Pointer>()
         .add_systems(Startup, setup)
-        .add_systems(Update, (keyboard, mouse, network).chain())
+        .add_systems(
+            Update,
+            (start_form, poll_launch)
+                .chain()
+                .run_if(resource_exists::<Launch>),
+        )
         .add_systems(
             Update,
             (
-                glide,
-                publish_state,
-                apply_looks,
-                set_volumes,
-                draw_outlines,
-                hud,
+                (keyboard, mouse, network).chain(),
+                (
+                    glide,
+                    publish_state,
+                    apply_looks,
+                    set_volumes,
+                    draw_outlines,
+                    hud,
+                )
+                    .after(network),
             )
-                .after(network),
+                .run_if(resource_exists::<Net>),
         )
         .run();
 
-    rt.block_on(async {
+    if let Some((room, router)) = joined.get() {
         let shutdown = async {
             room.leave().await;
             router.shutdown().await.ok();
         };
-        tokio::time::timeout(Duration::from_secs(2), shutdown)
-            .await
+        rt.block_on(tokio::time::timeout(Duration::from_secs(2), shutdown))
             .ok();
-    });
+    }
     Ok(())
 }
 
 /// Binds a node, joins the room, publishes this member's world and opens the speaker.
-async fn connect(args: &Args, tokio: runtime::Handle) -> Result<(Net, Router)> {
+async fn connect(
+    name: Option<String>,
+    ticket: Option<RoomTicket>,
+    tokio: runtime::Handle,
+    joined: Arc<OnceLock<(Room, Router)>>,
+) -> Result<Net> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let node = Node::new(
         endpoint.clone(),
@@ -315,18 +426,12 @@ async fn connect(args: &Args, tokio: runtime::Handle) -> Result<(Net, Router)> {
     );
     let rooms = Rooms::new(&node);
     let router = rooms.mount(node.mount(Router::builder(endpoint))).spawn();
-    let ticket = args.ticket.clone().unwrap_or_else(RoomTicket::generate);
-    let room = rooms.join(&ticket, args.name.clone()).await?;
+    let ticket = ticket.unwrap_or_else(RoomTicket::generate);
+    let room = rooms.join(&ticket, name).await?;
 
-    let world: broadcast::Producer = room.publish(WORLD)?;
-    let info = moq_net::track::Info::default().with_timescale(moq_net::Timescale::MILLI);
-    let track = world
-        .create_track(STATE, info)
-        .std_context("creating the state track")?;
-    let state = ValueWriter::new(track, Default::default());
-    state
-        .update(&MemberState::default())
-        .std_context("publishing the cubes")?;
+    let world: LocalBroadcast = room.publish(WORLD)?;
+    // `publish_state` writes the first state.
+    let state = world.value_track(STATE)?;
 
     let speaker = Engine::open(Default::default())
         .await
@@ -336,9 +441,11 @@ async fn connect(args: &Args, tokio: runtime::Handle) -> Result<(Net, Router)> {
     let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
     let follow = tokio::spawn(follow(room.clone(), events_tx.clone()));
     info!(ticket = %room.ticket(), "joined the room");
-    let net = Net {
+    joined.set((room.clone(), router)).ok();
+    Ok(Net {
         tokio,
         ticket: room.ticket().to_string(),
+        members: room.state(),
         room,
         chat,
         speaker,
@@ -347,24 +454,15 @@ async fn connect(args: &Args, tokio: runtime::Handle) -> Result<(Net, Router)> {
         events_tx,
         _world: world,
         _follow: AbortOnDropHandle::new(follow),
-    };
-    Ok((net, router))
+    })
 }
 
-/// Reports the membership, and keeps one world reader per member that has one.
+/// Keeps one world reader per member that has one.
 async fn follow(room: Room, tx: mpsc::Sender<NetEvent>) {
     let mut state = room.state();
     let mut readers: HashMap<EndpointId, AbortOnDropHandle<()>> = HashMap::new();
     loop {
         let members = state.get().members;
-        let names = members
-            .iter()
-            .map(|(id, member)| {
-                let name = member.display_name.clone();
-                (*id, name.unwrap_or_else(|| id.fmt_short().to_string()))
-            })
-            .collect();
-        tx.send(NetEvent::Members(names)).await.ok();
         let has_world = |id: &EndpointId| {
             members
                 .get(id)
@@ -439,45 +537,52 @@ async fn play_video(
         .play(player_config(speaker))?;
     let video = NetEvent::Video(entity, name, Box::new(player), None);
     if tx.send(video).await.is_ok() {
-        subscription.broadcast().closed().await;
+        // The player follows the subscription when the publisher restarts.
+        subscription.closed().await;
     }
     Ok(())
 }
 
-/// Opens the source `video` names, publishes it into the room, and plays it back.
+/// Opens `source`, publishes it into the room as `name`, and plays it back.
 ///
 /// The owner plays its own broadcast, so it sees and hears what the others
-/// do. A file goes out as it is stored, sound included. The test pattern beeps
-/// once a second, which makes the volume easy to follow.
+/// do. A file goes out as it is stored, sound included, and starts over at its
+/// end. The test pattern beeps once a second, which makes the volume easy to
+/// follow.
 async fn publish_video(
     room: Room,
     speaker: Option<Engine>,
-    video: CubeVideo,
+    source: Source,
+    name: String,
     entity: Entity,
     tx: mpsc::Sender<NetEvent>,
 ) -> Result<()> {
-    let spec: VideoSourceSpec = video.source.parse().std_context("parsing the video spec")?;
-    let broadcast: LocalBroadcast = room.publish(&video.broadcast)?;
-    if let VideoSourceSpec::File { path, .. } = &spec {
-        let file = MediaFile::open(path).await?.with_end(FileEnd::Restart);
-        broadcast.set_encoded_file(&file)?;
-    } else {
-        let options = VideoOpenOptions::default()
-            .with_size(video::Size::new(640, 360))
-            .with_portal_grants("iroh-live-editor");
-        let source = spec.open(&options).await?.std_context("no video")?;
-        broadcast.set_video(source, VideoEncoding::single(VideoRendition::p360()))?;
-        if matches!(spec, VideoSourceSpec::Test(_)) {
-            let beeps = AudioSourceSpec::Test(TestTone::Beeps).open().await?;
-            let beeps = beeps.std_context("no test tone")?;
-            broadcast.set_audio(beeps, audio_encoding::music())?;
+    let broadcast: LocalBroadcast = room.publish(&name)?;
+    match source {
+        Source::File(path) => {
+            let file = MediaFile::open(&path).await?.with_end(FileEnd::Restart);
+            broadcast.set_encoded_file(&file)?;
+        }
+        Source::Spec(spec) => {
+            let spec: VideoSourceSpec = spec.parse().std_context("parsing the video spec")?;
+            let options = VideoOpenOptions::default()
+                .with_size(video::Size::new(640, 360))
+                .with_portal_grants("iroh-live-editor");
+            let video = spec.open(&options).await?.std_context("no video")?;
+            broadcast.set_video(video, VideoEncoding::single(VideoRendition::p360()))?;
+            if matches!(spec, VideoSourceSpec::Test(_)) {
+                let beeps = AudioSourceSpec::Test(TestTone::Beeps).open().await?;
+                let beeps = beeps.std_context("no test tone")?;
+                broadcast.set_audio(beeps, audio_encoding::music())?;
+            }
         }
     }
     let player =
         RemoteBroadcast::from_consumer(broadcast.consume()).play(player_config(speaker))?;
     let player = Box::new(player);
-    let video = NetEvent::Video(entity, video.broadcast, player, Some(broadcast));
-    tx.send(video).await.ok();
+    tx.send(NetEvent::Video(entity, name, player, Some(broadcast)))
+        .await
+        .ok();
     Ok(())
 }
 
@@ -497,15 +602,11 @@ async fn pick_file(entity: Entity, tx: mpsc::Sender<NetEvent>) {
 fn setup(
     mut commands: Commands,
     mut editor: ResMut<Editor>,
-    net: Res<Net>,
+    launch: Res<Launch>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     editor.mesh = meshes.add(Cuboid::default());
-    if editor.video_cube {
-        let (at, test) = (Transform::from_xyz(0.0, 0.5, 0.0), SOURCES[2].2);
-        spawn_own(&mut commands, &mut editor, &net, at, test, &mut materials);
-    }
     let orbit = Orbit {
         focus: Vec3::ZERO,
         yaw: 0.5,
@@ -525,17 +626,171 @@ fn setup(
         MeshMaterial3d(materials.add(Color::srgb(0.18, 0.19, 0.21))),
         Transform::from_xyz(0.0, -0.01, 0.0),
     ));
-    commands.spawn((
-        Hud,
-        Text::default(),
-        TextFont::from_font_size(14.0),
-        bevy::ui::Node {
+    let panel = |hud, top, bottom| {
+        let at = bevy::ui::Node {
             position_type: PositionType::Absolute,
-            top: px(10),
             left: px(10),
+            top,
+            bottom,
             ..default()
+        };
+        (hud, Text::default(), TextFont::from_font_size(14.0), at)
+    };
+    commands.spawn(panel(Hud::Room, px(10), Val::Auto));
+    commands.spawn(panel(Hud::Selection, Val::Auto, px(10)));
+    if launch.connecting.is_some() {
+        return;
+    }
+    let screen = bevy::ui::Node {
+        width: percent(100),
+        height: percent(100),
+        flex_direction: FlexDirection::Column,
+        justify_content: JustifyContent::Center,
+        align_items: AlignItems::Center,
+        row_gap: px(6),
+        ..default()
+    };
+    let shade = BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.75));
+    commands
+        .spawn((StartScreen, screen, shade))
+        .with_children(|ui| {
+            let title = TextFont::from_font_size(22.0);
+            ui.spawn((Text::new("iroh-live editor\n"), title));
+            let (name, ticket, status) = (FormLine::Name, FormLine::Ticket, FormLine::Status);
+            for line in [name, FormLine::Create, ticket, FormLine::Join, status] {
+                let padding = UiRect::axes(px(8), px(3));
+                let pad = bevy::ui::Node {
+                    padding,
+                    ..default()
+                };
+                ui.spawn((line, Text::default(), BackgroundColor::DEFAULT, pad));
+            }
+        });
+}
+
+/// Types `key` into `line`: text, Backspace, and Ctrl+V to paste.
+fn type_into(
+    line: &mut String,
+    key: &KeyboardInput,
+    held: &ButtonInput<KeyCode>,
+    clip: &mut Clipboard,
+) {
+    let ctrl = held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let text = match (ctrl, key.key_code) {
+        (true, KeyCode::KeyV) => clip.fetch_text().poll_result().and_then(|text| {
+            text.inspect_err(|err| warn!(error = %err, "could not paste"))
+                .ok()
+        }),
+        (false, KeyCode::Backspace) => {
+            line.pop();
+            None
+        }
+        (false, _) => key.text.as_ref().map(ToString::to_string),
+        (true, _) => None,
+    };
+    line.extend(text.unwrap_or_default().chars().filter(|c| !c.is_control()));
+}
+
+/// The start screen: typing into its fields, Tab, Enter, and clicks.
+fn start_form(
+    mut launch: ResMut<Launch>,
+    mut keys: MessageReader<KeyboardInput>,
+    mut clicks: MessageReader<PointerClick>,
+    held: Res<ButtonInput<KeyCode>>,
+    mut clipboard: ResMut<Clipboard>,
+    mut lines: Query<(&FormLine, &mut Text, &mut BackgroundColor)>,
+) {
+    if launch.connecting.is_some() {
+        keys.clear();
+        clicks.clear();
+    }
+    // Whether to join a room, or to open one.
+    let mut go = None;
+    for key in keys.read().filter(|key| key.state == ButtonState::Pressed) {
+        let launch = &mut *launch;
+        match key.logical_key {
+            Key::Enter => go = Some(launch.on_ticket),
+            Key::Tab => launch.on_ticket = !launch.on_ticket,
+            _ if launch.on_ticket => type_into(&mut launch.ticket, key, &held, &mut clipboard),
+            _ => type_into(&mut launch.name, key, &held, &mut clipboard),
+        }
+    }
+    for click in clicks.read() {
+        match lines.get(click.entity).map(|(line, ..)| *line) {
+            Ok(FormLine::Name) => launch.on_ticket = false,
+            Ok(FormLine::Ticket) => launch.on_ticket = true,
+            Ok(FormLine::Create) => go = Some(false),
+            Ok(FormLine::Join) => go = Some(true),
+            _ => {}
+        }
+    }
+    match go {
+        Some(false) => launch.connect(None),
+        Some(true) => match launch.ticket.trim().parse::<RoomTicket>() {
+            Ok(ticket) => launch.connect(Some(ticket)),
+            Err(err) => launch.status = format!("not a room ticket: {err}"),
         },
-    ));
+        None => {}
+    }
+    let (on_ticket, cursor) = (launch.on_ticket, |on: bool| if on { "_" } else { "" });
+    // The end of a long ticket, which is where the typing happens.
+    let (name, ticket) = (&launch.name, &launch.ticket);
+    let ticket = ticket
+        .get(ticket.len().saturating_sub(40)..)
+        .unwrap_or(ticket);
+    for (line, mut text, mut background) in &mut lines {
+        let (out, lit) = match line {
+            FormLine::Name => (format!("name    {name}{}", cursor(!on_ticket)), !on_ticket),
+            FormLine::Create => ("[ create room ]".into(), false),
+            FormLine::Ticket => (format!("ticket  {ticket}{}", cursor(on_ticket)), on_ticket),
+            FormLine::Join => ("[ join room ]".into(), false),
+            FormLine::Status => (format!("\n{}", launch.status), false),
+        };
+        if text.0 != out {
+            text.0 = out;
+        }
+        let lit = Color::srgba(1.0, 1.0, 1.0, if lit { 0.15 } else { 0.0 });
+        background.set_if_neq(BackgroundColor(lit));
+    }
+}
+
+/// Takes the connection once it is up: into the editor, or back to the form if it failed.
+fn poll_launch(
+    mut commands: Commands,
+    mut launch: ResMut<Launch>,
+    mut editor: ResMut<Editor>,
+    screen: Query<Entity, With<StartScreen>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(Ok(result)) = launch.connecting.as_mut().map(|rx| rx.try_recv()) else {
+        return;
+    };
+    launch.connecting = None;
+    let net = match result {
+        Ok(net) => net,
+        Err(err) if screen.is_empty() => {
+            error!(error = %err, "could not join the room");
+            exit.write(AppExit::error());
+            return;
+        }
+        Err(err) => {
+            launch.status = format!("could not connect: {err}");
+            return;
+        }
+    };
+    println!("room ticket: {}", net.ticket);
+    for entity in &screen {
+        commands.entity(entity).despawn();
+    }
+    if launch.video_cube {
+        let at = Transform::from_xyz(0.0, 0.5, 0.0);
+        let (_, label, spec) = SOURCES[2];
+        let video = spec.map(|spec| (label.to_string(), Source::Spec(spec)));
+        spawn_own(&mut commands, &mut editor, &net, at, video, &mut materials);
+    }
+    commands.insert_resource(net);
+    commands.remove_resource::<Launch>();
 }
 
 /// The editor keys, or the chat line while it has the keyboard.
@@ -543,6 +798,9 @@ fn setup(
 fn keyboard(
     mut commands: Commands,
     mut keys: MessageReader<KeyboardInput>,
+    held: Res<ButtonInput<KeyCode>>,
+    mut clipboard: ResMut<Clipboard>,
+    time: Res<Time>,
     mut editor: ResMut<Editor>,
     net: Res<Net>,
     orbit: Single<&Orbit>,
@@ -563,14 +821,7 @@ fn keyboard(
                     }
                 }
                 Key::Escape => editor.typing = None,
-                Key::Backspace => {
-                    line.pop();
-                }
-                _ => {
-                    if let Some(text) = &key.text {
-                        line.extend(text.chars().filter(|c| !c.is_control()));
-                    }
-                }
+                _ => type_into(line, key, &held, &mut clipboard),
             }
             continue;
         }
@@ -579,6 +830,13 @@ fn keyboard(
         }
         match key.key_code {
             KeyCode::Enter => editor.typing = Some(String::new()),
+            KeyCode::KeyC => {
+                let note = match clipboard.set_text(net.ticket.as_str()) {
+                    Ok(()) => "ticket copied".to_string(),
+                    Err(err) => format!("could not copy: {err}"),
+                };
+                editor.note = Some((note, time.elapsed_secs() + 3.0));
+            }
             KeyCode::KeyN => {
                 let at = Transform::from_translation(orbit.focus.with_y(0.5));
                 let entity = spawn_own(&mut commands, &mut editor, &net, at, None, &mut materials);
@@ -603,9 +861,9 @@ fn keyboard(
                 if cube.owner.is_some() {
                     continue;
                 }
-                if let Some(&(_, _, source)) = SOURCES.iter().find(|s| s.0 == code) {
-                    let source = source.map(str::to_string);
-                    switch_video(&mut commands, &mut editor, &net, entity, &mut cube, source);
+                if let Some(&(_, label, spec)) = SOURCES.iter().find(|s| s.0 == code) {
+                    let video = spec.map(|spec| (label.to_string(), Source::Spec(spec)));
+                    switch_video(&mut commands, &mut editor, &net, entity, &mut cube, video);
                 }
                 match code {
                     KeyCode::KeyF => {
@@ -626,14 +884,17 @@ fn keyboard(
     }
 }
 
-/// The mouse: orbits, pans and zooms the camera, picks a cube, moves an own cube.
+/// The mouse and WASD: moves the camera, picks a cube, moves an own cube.
 ///
 /// A left press that stays within [`DRAG_THRESHOLD`] is a click, and selects
 /// the cube under it or nothing. A left drag orbits, unless it started on an
 /// own cube, which then follows the pointer over the ground. The right or
-/// middle button pans, and the wheel zooms.
+/// middle button pans, and the wheel zooms. WASD moves the camera along the
+/// ground the way it faces, Q and E down and up, unless the chat is typed in.
 #[allow(clippy::too_many_arguments, reason = "a Bevy system")]
 fn mouse(
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
@@ -693,12 +954,21 @@ fn mouse(
         }
         *pointer = Pointer::default();
     }
+    let (turn, distance) = (Quat::from_rotation_y(orbit.yaw), orbit.distance);
     if buttons.any_pressed([MouseButton::Right, MouseButton::Middle]) {
         // Pans over the ground, so the scene follows the pointer.
-        let turn = Quat::from_rotation_y(orbit.yaw);
         let pan = turn * Vec3::new(-delta.x, 0.0, -delta.y);
-        let pan = pan * orbit.distance * 0.0015;
-        orbit.focus += pan;
+        orbit.focus += pan * distance * 0.0015;
+    }
+    if editor.typing.is_none() {
+        let axis =
+            |plus, minus| f32::from(i8::from(keys.pressed(plus)) - i8::from(keys.pressed(minus)));
+        let walk = Vec3::new(
+            axis(KeyCode::KeyD, KeyCode::KeyA),
+            axis(KeyCode::KeyE, KeyCode::KeyQ),
+            axis(KeyCode::KeyS, KeyCode::KeyW),
+        );
+        orbit.focus += turn * walk * distance.max(4.0) * 0.6 * time.delta_secs();
     }
     let lines = match scroll.unit {
         MouseScrollUnit::Line => scroll.delta.y,
@@ -714,13 +984,13 @@ fn ground_point(ray: Ray3d, y: f32) -> Option<Vec3> {
     Some(ray.get_point(distance))
 }
 
-/// Spawns a cube this member owns, showing `source` if given.
+/// Spawns a cube this member owns, showing `video` if given.
 fn spawn_own(
     commands: &mut Commands,
     editor: &mut Editor,
     net: &Net,
     transform: Transform,
-    source: Option<&str>,
+    video: Option<(String, Source)>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Entity {
     let id = editor.next_id;
@@ -739,59 +1009,67 @@ fn spawn_own(
     let entity = commands
         .spawn((Mesh3d(editor.mesh.clone()), material, transform))
         .id();
-    let source = source.map(Into::into);
-    switch_video(commands, editor, net, entity, &mut cube, source);
+    switch_video(commands, editor, net, entity, &mut cube, video);
     commands.entity(entity).insert(cube);
     entity
 }
 
-/// Switches own cube `cube` to `source`, published under a fresh broadcast name.
+/// Switches own cube `cube` to `video`, a label and a source, or to none.
+///
+/// The video is published under a fresh broadcast name, and the old one ends
+/// when its [`VideoHold`] drops.
 fn switch_video(
     commands: &mut Commands,
     editor: &mut Editor,
     net: &Net,
     entity: Entity,
     cube: &mut Cube,
-    source: Option<String>,
+    video: Option<(String, Source)>,
 ) {
-    cube.video = source.map(|source| {
-        editor.next_broadcast += 1;
-        let broadcast = format!("cube-{}-{}", cube.id, editor.next_broadcast);
-        CubeVideo { source, broadcast }
-    });
-    start_video(commands, net, entity, cube);
-}
-
-/// Replaces what `entity` plays with the video `cube` names.
-///
-/// An own cube publishes the video, a remote one subscribes to it.
-fn start_video(commands: &mut Commands, net: &Net, entity: Entity, cube: &Cube) {
-    let mut target = commands.entity(entity);
-    target.remove::<(VideoHold, VideoTexture)>();
-    let Some(video) = cube.video.clone() else {
+    let Some((label, source)) = video else {
+        cube.video = None;
+        commands
+            .entity(entity)
+            .remove::<(VideoHold, VideoTexture)>();
         return;
     };
-    let (room, speaker, tx) = (net.room.clone(), net.speaker.clone(), net.events_tx.clone());
-    let broadcast = video.broadcast.clone();
-    let task = match cube.owner {
-        None => net.tokio.spawn(async move {
-            let source = video.source.clone();
-            if let Err(err) = publish_video(room, speaker, video, entity, tx).await {
-                warn!(source, error = %err, "could not publish the video");
-            }
-        }),
-        Some(peer) => net.tokio.spawn(retry(tx, move |tx| {
-            let name = video.broadcast.clone();
-            play_video(room.clone(), speaker.clone(), peer, name, entity, tx)
-        })),
-    };
-    target.insert(VideoHold {
-        broadcast,
-        player: None,
-        volume: -1.0,
-        _published: None,
-        _task: AbortOnDropHandle::new(task),
+    editor.next_broadcast += 1;
+    let broadcast = format!("cube-{}-{}", cube.id, editor.next_broadcast);
+    cube.video = Some(CubeVideo {
+        label: label.clone(),
+        broadcast: broadcast.clone(),
     });
+    let (room, speaker, tx) = (net.room.clone(), net.speaker.clone(), net.events_tx.clone());
+    let name = broadcast.clone();
+    let task = net.tokio.spawn(async move {
+        if let Err(err) = publish_video(room, speaker, source, name, entity, tx).await {
+            warn!(label, error = %err, "could not publish the video");
+        }
+    });
+    VideoHold::start(commands, entity, broadcast, task);
+}
+
+/// Plays the video of remote cube `cube` on `entity`, or nothing if it has none.
+fn play_remote(commands: &mut Commands, net: &Net, entity: Entity, cube: &Cube) {
+    let (Some(peer), Some(video)) = (cube.owner, &cube.video) else {
+        commands
+            .entity(entity)
+            .remove::<(VideoHold, VideoTexture)>();
+        return;
+    };
+    let (room, speaker) = (net.room.clone(), net.speaker.clone());
+    let name = video.broadcast.clone();
+    let task = net.tokio.spawn(retry(net.events_tx.clone(), move |tx| {
+        play_video(
+            room.clone(),
+            speaker.clone(),
+            peer,
+            name.clone(),
+            entity,
+            tx,
+        )
+    }));
+    VideoHold::start(commands, entity, video.broadcast.clone(), task);
 }
 
 fn push_chat(editor: &mut Editor, line: String) {
@@ -801,7 +1079,7 @@ fn push_chat(editor: &mut Editor, line: String) {
     }
 }
 
-/// Applies what the network tasks sent: members, remote cubes, videos, files, chat.
+/// Applies what the network tasks sent: remote cubes, videos, files, chat.
 fn network(
     mut commands: Commands,
     mut net: ResMut<Net>,
@@ -811,45 +1089,18 @@ fn network(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let mesh = editor.mesh.clone();
+    net.members.update();
     while let Some(message) = net.chat.try_recv() {
-        let line = format!("{}: {}", editor.name(message.from), message.text);
+        let line = format!("{}: {}", net.name(message.from), message.text);
         push_chat(&mut editor, line);
     }
+    // Only a member's newest state counts. Applying two in one frame would
+    // compare the second with components the first has not written yet.
+    let mut states = BTreeMap::new();
     while let Ok(event) = net.events.try_recv() {
         match event {
-            NetEvent::Members(members) => editor.members = members,
             NetEvent::State(owner, state) => {
-                // Cubes the owner no longer lists are gone.
-                editor.remote.retain(|(from, id), entity| {
-                    let keep = *from != owner || state.cubes.iter().any(|(cube, _)| cube.id == *id);
-                    if !keep {
-                        commands.entity(*entity).despawn();
-                    }
-                    keep
-                });
-                for (cube, transform) in state.cubes {
-                    let cube = Cube {
-                        owner: Some(owner),
-                        ..cube
-                    };
-                    let key = (owner, cube.id);
-                    let previous = editor.remote.get(&key).and_then(|e| cubes.get(*e).ok());
-                    let previous = previous.map(|cube| (*cube).clone());
-                    let entity = *editor.remote.entry(key).or_insert_with(|| {
-                        info!(owner = %owner.fmt_short(), id = cube.id, "a remote cube appeared");
-                        let material = MeshMaterial3d(materials.add(StandardMaterial::default()));
-                        commands
-                            .spawn((Mesh3d(mesh.clone()), material, transform))
-                            .id()
-                    });
-                    if previous.as_ref().map(|p| &p.video) != Some(&cube.video) {
-                        start_video(&mut commands, &net, entity, &cube);
-                    }
-                    if previous.as_ref() != Some(&cube) {
-                        commands.entity(entity).insert(cube);
-                    }
-                    commands.entity(entity).insert(Glide(transform));
-                }
+                states.insert(owner, state);
             }
             NetEvent::Video(entity, broadcast, player, published) => {
                 // A player for a cube deleted or switched meanwhile drops here.
@@ -864,17 +1115,51 @@ fn network(
                 commands.entity(entity).insert(frames);
                 hold.player = Some(*player);
                 hold.volume = -1.0;
-                if published.is_some() {
-                    hold._published = published;
-                }
+                hold._published = published;
             }
             NetEvent::Picked(entity, path) => {
-                if let Ok(mut cube) = cubes.get_mut(entity) {
-                    let source = format!("file:{}:loop", path.display());
+                if let Ok(mut cube) = cubes.get_mut(entity)
+                    && cube.owner.is_none()
+                {
+                    let name = path.file_name().unwrap_or_default();
+                    let video = (name.to_string_lossy().into_owned(), Source::File(path));
                     let (editor, net) = (&mut editor, &net);
-                    switch_video(&mut commands, editor, net, entity, &mut cube, Some(source));
+                    switch_video(&mut commands, editor, net, entity, &mut cube, Some(video));
                 }
             }
+        }
+    }
+    for (owner, state) in states {
+        // Cubes the owner no longer lists are gone.
+        editor.remote.retain(|(from, id), entity| {
+            let keep = *from != owner || state.cubes.iter().any(|(cube, _)| cube.id == *id);
+            if !keep {
+                commands.entity(*entity).despawn();
+            }
+            keep
+        });
+        for (cube, transform) in state.cubes {
+            let cube = Cube {
+                owner: Some(owner),
+                ..cube
+            };
+            let key = (owner, cube.id);
+            let previous = editor.remote.get(&key).and_then(|e| cubes.get(*e).ok());
+            let previous = previous.map(|cube| (*cube).clone());
+            let entity = *editor.remote.entry(key).or_insert_with(|| {
+                info!(owner = %owner.fmt_short(), id = cube.id, "a remote cube appeared");
+                let material = MeshMaterial3d(materials.add(StandardMaterial::default()));
+                commands
+                    .spawn((Mesh3d(mesh.clone()), material, transform))
+                    .id()
+            });
+            if previous.as_ref().map(|p| &p.video) != Some(&cube.video) {
+                play_remote(&mut commands, &net, entity, &cube);
+            }
+            if previous.as_ref() != Some(&cube) {
+                commands.entity(entity).insert(cube);
+            }
+            commands.entity(entity).insert(Glide(transform));
         }
     }
 }
@@ -911,8 +1196,10 @@ fn publish_state(
     }
 }
 
-/// Sets the material of each changed cube: its color, or white and unlit for a
-/// video, with the picture turned by the cube's quarter turns.
+/// Sets the material of each changed cube.
+///
+/// A cube shows its color, or for a video white and unlit, with the picture
+/// turned by the cube's quarter turns.
 fn apply_looks(
     cubes: Query<(&Cube, &MeshMaterial3d<StandardMaterial>), Changed<Cube>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -976,59 +1263,69 @@ fn draw_outlines(
     }
 }
 
-/// Writes the panel: the room, the keys for what is selected, the members, the chat.
+/// Writes the panels: the room, the members and the chat at the top, the
+/// selected cube and its keys at the bottom.
 fn hud(
+    time: Res<Time>,
     editor: Res<Editor>,
     net: Res<Net>,
     cubes: Query<(&Cube, Has<Muted>)>,
-    mut text: Single<&mut Text, With<Hud>>,
+    mut texts: Query<(&Hud, &mut Text)>,
 ) {
-    let ticket = &net.ticket;
-    let mut out = format!(
-        "room {}...  (full ticket on stdout)\n\
-         left drag: orbit   right/middle drag: pan   wheel: zoom\n",
-        &ticket[..ticket.len().min(24)]
+    let note = editor
+        .note
+        .as_ref()
+        .filter(|(_, until)| *until > time.elapsed_secs());
+    let mut top = format!(
+        "room {}...   C: copy ticket   {}\n\
+         WASD: move   Q/E: down/up   drag: orbit   right drag: pan   wheel: zoom\n\
+         click: select   N: new cube   Enter: chat\n",
+        &net.ticket[..net.ticket.len().min(24)],
+        note.map_or("", |(note, _)| note.as_str()),
     );
-    match editor.selected.and_then(|entity| cubes.get(entity).ok()) {
-        None => out.push_str("click: select a cube   N: new cube   Enter: chat\n"),
-        Some((cube, muted)) => {
-            let owner = cube
-                .owner
-                .map_or_else(|| "yours".into(), |id| editor.name(id));
-            // A file shows by its name.
-            let source = cube.video.as_ref().map(|v| v.source.as_str());
-            let label = source.map_or("none", |s| s.rsplit(['/', '\\']).next().unwrap_or(s));
-            out.push_str(&format!(
-                "\n> cube {} ({owner})   video: {label}   image: {} deg   sound: {}\n",
-                cube.id,
-                u32::from(cube.turns) * 90,
-                if muted { "muted" } else { "on" },
-            ));
-            if cube.owner.is_none() {
-                for (i, (_, name, spec)) in SOURCES.iter().enumerate() {
-                    let mark = if *spec == source { "*" } else { " " };
-                    out.push_str(&format!(" {mark}{} {name}", i + 1));
-                }
-                out.push_str("   F file\n");
-                out.push_str("  drag: move   up/down: height   left/right: turn   +/-: size\n");
-                out.push_str("  X: turn image   M: mute   Del: delete   Esc: deselect\n");
-            } else {
-                out.push_str("  M: mute   Esc: deselect   (the owner picks the video)\n");
-            }
-        }
+    let members = &net.members.peek().members;
+    top.push_str(&format!("\n{} others here\n", members.len()));
+    for id in members.keys() {
+        top.push_str(&format!("  {}\n", net.name(*id)));
     }
-    out.push_str(&format!("\n{} others here\n", editor.members.len()));
-    for name in editor.members.values() {
-        out.push_str(&format!("  {name}\n"));
-    }
-    out.push('\n');
+    top.push('\n');
     for line in &editor.chat_log {
-        out.push_str(&format!("{line}\n"));
+        top.push_str(&format!("{line}\n"));
     }
     if let Some(line) = &editor.typing {
-        out.push_str(&format!("> {line}_\n"));
+        top.push_str(&format!("> {line}_\n"));
     }
-    if text.0 != out {
-        text.0 = out;
+
+    let mut bottom = String::new();
+    if let Some((cube, muted)) = editor.selected.and_then(|entity| cubes.get(entity).ok()) {
+        let label = cube.video.as_ref().map_or("none", |v| v.label.as_str());
+        let mute = format!("M mute: {}\n", if muted { "on" } else { "off" });
+        if let Some(owner) = cube.owner {
+            let name = net.name(owner);
+            bottom = format!("cube {} of {name}\nvideo: {label}\n{mute}", cube.id);
+        } else {
+            bottom = format!("cube {}, yours\n", cube.id);
+            let mut file = true;
+            for (i, (_, name, _)) in SOURCES.iter().enumerate() {
+                let mark = if *name == label { ">" } else { " " };
+                file &= *name != label;
+                bottom.push_str(&format!("{mark} {} {name}\n", i + 1));
+            }
+            if file {
+                bottom.push_str(&format!("> F file: {label}\n"));
+            } else {
+                bottom.push_str("  F file...\n");
+            }
+            let turn = u32::from(cube.turns) * 90;
+            bottom.push_str(&format!("X turn image: {turn} deg\n{mute}drag: move\n"));
+            bottom.push_str("up/down: height\nleft/right: turn\n+/-: size\nDel: delete\n");
+        }
+        bottom.push_str("Esc: deselect");
+    }
+    for (hud, mut text) in &mut texts {
+        let out = if *hud == Hud::Room { &top } else { &bottom };
+        if text.0 != *out {
+            text.0 = out.clone();
+        }
     }
 }
