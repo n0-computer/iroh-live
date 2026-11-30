@@ -8,7 +8,7 @@ use std::{
 use hang::catalog::Catalog;
 use moq_ext_sources::Error;
 use moq_mux::catalog::Stream as _;
-use n0_future::task::AbortOnDropHandle;
+use n0_future::{Stream, StreamExt as _, task::AbortOnDropHandle};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, Span, debug, info, info_span, trace, warn};
@@ -41,10 +41,13 @@ pub(crate) struct Epoch {
     pub(crate) consumer: Option<moq_net::broadcast::Consumer>,
 }
 
+/// The consumers a [`RemoteBroadcast::from_consumers`] reads, in turn.
+type Feed = n0_future::boxed::BoxStream<moq_net::broadcast::Consumer>;
+
 /// Where a remote broadcast comes from.
 #[derive(Clone)]
 enum Origin {
-    /// One broadcast consumer, which ends the remote broadcast when it ends.
+    /// Consumers handed in, one or a [`Feed`] of them, with no route table to ask.
     Consumer,
     /// A path in a route table, requested again when a change of route ends it.
     Routed {
@@ -102,7 +105,25 @@ impl RemoteBroadcast {
     #[must_use]
     pub fn from_consumer(broadcast: moq_net::broadcast::Consumer) -> Self {
         let span = info_span!("remote");
-        Self::spawn(Origin::Consumer, Some(broadcast), span)
+        Self::spawn(Origin::Consumer, Some(broadcast), None, span)
+    }
+
+    /// Reads each broadcast `consumers` yields, in turn.
+    ///
+    /// Players switch to each new consumer as it arrives, and wait through
+    /// the gap after one ends, so a transport can hand in what serves the
+    /// broadcast now, such as a new subscription after a restarted publisher
+    /// or a failed session. The remote broadcast closes once `consumers` ends.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    #[must_use]
+    pub fn from_consumers(
+        consumers: impl Stream<Item = moq_net::broadcast::Consumer> + Send + 'static,
+    ) -> Self {
+        let span = info_span!("remote");
+        Self::spawn(Origin::Consumer, None, Some(Box::pin(consumers)), span)
     }
 
     /// Follows `path` in a route table, starting from a resolved `broadcast`.
@@ -139,6 +160,7 @@ impl RemoteBroadcast {
                 path,
             },
             first,
+            None,
             span,
         )
     }
@@ -304,7 +326,12 @@ impl RemoteBroadcast {
         &self.shared.span
     }
 
-    fn spawn(origin: Origin, first: Option<moq_net::broadcast::Consumer>, span: Span) -> Self {
+    fn spawn(
+        origin: Origin,
+        first: Option<moq_net::broadcast::Consumer>,
+        feed: Option<Feed>,
+        span: Span,
+    ) -> Self {
         let epoch = watch::Sender::new(Epoch::default());
         let catalog = watch::Sender::new(None);
         let closed = CancellationToken::new();
@@ -314,7 +341,7 @@ impl RemoteBroadcast {
             let catalog = catalog.clone();
             let closed = closed.clone();
             n0_future::task::spawn(
-                follow(origin, first, epoch, catalog, closed).instrument(span.clone()),
+                follow(origin, first, feed, epoch, catalog, closed).instrument(span.clone()),
             )
         };
         Self {
@@ -363,9 +390,12 @@ impl LocalOrigin {
 }
 
 /// Reads the broadcast, requesting it again when a change of route ends it.
+///
+/// With a `feed`, reads each consumer it yields instead, and ends with it.
 async fn follow(
     origin: Origin,
     first: Option<moq_net::broadcast::Consumer>,
+    mut feed: Option<Feed>,
     epoch: watch::Sender<Epoch>,
     catalog: watch::Sender<Option<Arc<Catalog>>>,
     closed: CancellationToken,
@@ -391,9 +421,16 @@ async fn follow(
     loop {
         let consumer = match next.take() {
             Some(consumer) => consumer,
-            None => match &mut routes {
-                None => break,
-                Some(routes) => {
+            None => match (&mut routes, &mut feed) {
+                (None, None) => break,
+                (None, Some(feed)) => match feed.next().await {
+                    Some(consumer) => consumer,
+                    None => {
+                        debug!("the feed of consumers ended");
+                        break;
+                    }
+                },
+                (Some(routes), _) => {
                     // The publisher may not have announced yet, so only a
                     // failover has a time limit.
                     let resolved = match generation {
@@ -431,18 +468,26 @@ async fn follow(
         // until its own routes go, and its stream may already be dead to the
         // publisher. Switch as soon as the table names the new instance. An error,
         // or `None` for a path that went offline, disables this arm, and the
-        // broadcast's own end drives the loop.
+        // broadcast's own end drives the loop. A feed switches to each consumer
+        // it yields, and its end, `Some(None)` here, ends the broadcast.
         let taken_over = async {
-            match &mut routes {
-                Some(routes) => routes.available().await.ok().flatten(),
-                None => std::future::pending().await,
+            match (&mut routes, &mut feed) {
+                (Some(routes), _) => routes.available().await.ok().flatten().map(Some),
+                (None, Some(feed)) => Some(feed.next().await),
+                (None, None) => std::future::pending().await,
             }
         };
         tokio::select! {
-            Some(taken) = taken_over => {
-                debug!("another instance took the broadcast over");
-                next = Some(taken);
-            }
+            Some(taken) = taken_over => match taken {
+                Some(taken) => {
+                    debug!("another consumer took the broadcast over");
+                    next = Some(taken);
+                }
+                None => {
+                    debug!("the feed of consumers ended");
+                    break;
+                }
+            },
             _ = async {
                 read_catalog(&consumer, &catalog).await;
                 consumer.closed().await;
@@ -742,5 +787,46 @@ mod tests {
         .generation;
         assert!(next > seen);
         assert!(!remote.is_closed());
+    }
+
+    /// A fed broadcast waits through the gap after a consumer ends, and closes with its feed.
+    #[tokio::test]
+    async fn a_fed_broadcast_switches_consumers_and_closes_with_the_feed() {
+        let (feed, consumers) = tokio::sync::mpsc::channel(1);
+        let remote = RemoteBroadcast::from_consumers(n0_future::stream::unfold(
+            consumers,
+            |mut consumers| async move { Some((consumers.recv().await?, consumers)) },
+        ));
+        let first = moq_net::broadcast::Info::new().produce();
+        feed.send(first.consume()).await.expect("the remote reads");
+        let mut epoch = remote.epoch();
+        let seen = tokio::time::timeout(
+            Duration::from_secs(5),
+            epoch.wait_for(|epoch| epoch.consumer.is_some()),
+        )
+        .await
+        .expect("the first consumer was read")
+        .expect("epochs keep coming")
+        .generation;
+
+        // The first consumer ends, and the remote waits for the next.
+        first.close();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!remote.is_closed());
+        let second = moq_net::broadcast::Info::new().produce();
+        feed.send(second.consume()).await.expect("the remote reads");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            epoch.wait_for(|epoch| epoch.generation > seen && epoch.consumer.is_some()),
+        )
+        .await
+        .expect("players switched to the second consumer")
+        .expect("epochs keep coming");
+
+        // The feed ends while the second consumer still lives.
+        drop(feed);
+        tokio::time::timeout(Duration::from_secs(5), remote.closed())
+            .await
+            .expect("the remote closed with its feed");
     }
 }

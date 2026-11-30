@@ -2,7 +2,7 @@
 
 use std::sync::Mutex;
 
-use iroh_live_node::{LinkId, Subscription};
+use iroh_live_node::{LinkId, ServingLink, Subscription};
 use moq_ext_player::{NetworkSample, RemoteBroadcast};
 
 /// Reads a [`Subscription`] as media.
@@ -36,35 +36,41 @@ pub trait SubscriptionExt: sealed::Sealed {
     fn remote_broadcast(&self) -> RemoteBroadcast;
 }
 
-mod sealed {
-    /// Keeps [`SubscriptionExt`](super::SubscriptionExt) to the types implemented here.
+pub(crate) mod sealed {
+    /// Keeps the extension traits to the types implemented here.
     // Sealed: not nameable on purpose.
     #[allow(unnameable_types, reason = "a sealed trait is unnameable on purpose")]
     pub trait Sealed {}
 
     impl Sealed for iroh_live_node::Subscription {}
+
+    #[cfg(feature = "rooms")]
+    impl Sealed for iroh_live_rooms::Room {}
 }
 
 impl SubscriptionExt for Subscription {
     fn remote_broadcast(&self) -> RemoteBroadcast {
         let remote =
             RemoteBroadcast::from_resolved(self.origin(), self.path().clone(), self.broadcast());
-        remote.set_network(signals(self.clone()));
+        let subscription = self.clone();
+        remote.set_network(signals(move || subscription.serving_link()));
         remote
     }
 }
 
-/// Returns the network signals of the link serving `subscription`.
+/// Returns the network signals of the link `serving` names.
 ///
-/// Each sample reads whichever link serves the subscription at that moment.
+/// Each sample reads whichever link serves the broadcast at that moment.
 /// The path generation also counts changes of the serving link, so
 /// adaptation never compares one link's history with another's.
-fn signals(subscription: Subscription) -> impl Fn() -> NetworkSample + Send + Sync + 'static {
+pub(crate) fn signals(
+    serving: impl Fn() -> Option<ServingLink> + Send + Sync + 'static,
+) -> impl Fn() -> NetworkSample + Send + Sync + 'static {
     // The serving link and path generation at the last sample, and how often
     // that pair changed.
     let last = Mutex::new((None::<(LinkId, u64)>, 0));
     move || {
-        let link = subscription.serving_link();
+        let link = serving();
         let mut last = last.lock().expect("poisoned");
         let serving = link
             .as_ref()
