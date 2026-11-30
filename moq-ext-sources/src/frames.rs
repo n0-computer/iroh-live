@@ -286,7 +286,7 @@ mod tests {
         let size = Size::new(2, 2);
         let surface = Surface::rgba(&[0u8; 16], size).expect("a 2x2 picture");
         let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
-        Arc::new(video::Frame::new(surface, timestamp))
+        Arc::new(video::Frame::new(timestamp, surface))
     }
 
     fn micros(frame: &video::Frame) -> u64 {

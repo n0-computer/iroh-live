@@ -218,8 +218,8 @@ mod tests {
         let frame = |micros| {
             let surface = video::Surface::rgba(&[0; 16], size).expect("2x2");
             video::Frame::new(
-                surface,
                 moq_net::Timestamp::from_micros(micros).expect("in range"),
+                surface,
             )
         };
         sender.push(frame(0)).expect("open");
@@ -241,7 +241,7 @@ mod tests {
         closed.cancel();
         let size = video::Size::new(2, 2);
         let surface = video::Surface::rgba(&[0; 16], size).expect("2x2");
-        let frame = video::Frame::new(surface, moq_net::Timestamp::from_micros(0).expect("0"));
+        let frame = video::Frame::new(moq_net::Timestamp::from_micros(0).expect("0"), surface);
         assert_eq!(sender.push(frame), Err(SourceClosed));
     }
 }

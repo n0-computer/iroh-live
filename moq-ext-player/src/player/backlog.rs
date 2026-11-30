@@ -117,8 +117,8 @@ mod tests {
         let i420 =
             moq_video::I420::new(moq_video::Size::new(2, 2), vec![0; 6]).expect("a 2x2 I420");
         let frame = Arc::new(moq_video::Frame::new(
-            moq_video::Surface::I420(i420),
             timestamp,
+            moq_video::Surface::I420(i420),
         ));
         let now = Instant::now();
         let timing = FrameTiming {

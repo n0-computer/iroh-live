@@ -32,7 +32,7 @@ pub(crate) const MAX_AGE: Duration = Duration::from_secs(5);
 /// edge and tolerates as much reordering.
 pub(crate) fn subscription() -> track::Subscription {
     track::Subscription::default().with_ranges([track::Range::from(track::Start::Live {
-        min: MAX_AGE,
+        min: Some(MAX_AGE),
         max: Some(MAX_AGE),
     })])
 }

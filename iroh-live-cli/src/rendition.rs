@@ -303,7 +303,7 @@ fn unmet_rates(rungs: &[Rung], framerate: CaptureFramerate) -> Vec<UnmetRate> {
 /// Turns parsed rungs into the renditions `set_video` encodes.
 fn renditions(args: &CaptureArgs, rungs: &[Rung]) -> Vec<VideoRendition> {
     let codec = args.codec.into();
-    let kind = video::encode::Kind::from(args.encoder);
+    let backend = video::encode::Backend::from(args.encoder);
 
     // `--bitrate` is for the largest rung. An unsized rung is at source size,
     // which is unknown here, so there is nothing to scale against.
@@ -322,7 +322,7 @@ fn renditions(args: &CaptureArgs, rungs: &[Rung]) -> Vec<VideoRendition> {
             let mut rendition = VideoRendition::new(rung.name.clone());
             rendition.size = rung.size;
             rendition.config.codec = codec;
-            rendition.config.kind = kind.clone();
+            rendition.config.backend = backend.clone();
             if args.keyframe_interval > 0.0 {
                 rendition.config.join = Duration::from_secs_f64(args.keyframe_interval);
             }

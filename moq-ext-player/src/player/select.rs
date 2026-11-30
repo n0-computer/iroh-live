@@ -40,7 +40,7 @@ pub(crate) struct DecodeSettings {
     #[debug(skip)]
     pub consumer: moq_net::broadcast::Consumer,
     /// The backend to open.
-    pub decoder: moq_video::decode::Kind,
+    pub decoder: moq_video::decode::Backend,
     /// What the subscription asks for: the latency's minimum and maximum.
     pub delay: Delay,
 }
@@ -118,7 +118,7 @@ pub(crate) struct Inputs {
 /// The decoder configuration a target was last built under.
 #[derive(Debug, Clone, PartialEq)]
 struct Config {
-    decoder: moq_video::decode::Kind,
+    decoder: moq_video::decode::Backend,
     delay: Delay,
     /// The generation of the broadcast consumer, bumped on a new route.
     epoch: u64,
@@ -150,7 +150,7 @@ struct Selector {
     clock: super::PlayoutClock,
     mode: watch::Receiver<RenditionMode>,
     latency: watch::Receiver<Delay>,
-    decoder: watch::Receiver<moq_video::decode::Kind>,
+    decoder: watch::Receiver<moq_video::decode::Backend>,
     catalog: watch::Receiver<Option<Arc<hang::catalog::Catalog>>>,
     epoch: watch::Receiver<crate::remote::Epoch>,
     player: watch::Receiver<PlayerStatus>,
@@ -523,7 +523,7 @@ mod tests {
         let controls = Arc::new(Controls {
             mode: watch::Sender::new(RenditionMode::Auto),
             latency: watch::Sender::new(super::super::DEFAULT_LATENCY),
-            decoder: watch::Sender::new(moq_video::decode::Kind::Software),
+            decoder: watch::Sender::new(moq_video::decode::Backend::Software),
             volume: watch::Sender::new(1.0),
         });
         let clock = super::super::PlayoutClock::new(Duration::from_millis(100));

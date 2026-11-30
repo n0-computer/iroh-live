@@ -99,7 +99,7 @@ impl VideoEncoding {
             // OpenH264 is the one encoder every build carries, and it only
             // encodes H.264. A software-only H.265 rendition can never open.
             if rendition.config.codec == moq_video::encode::Codec::H265
-                && rendition.config.kind == moq_video::encode::Kind::Software
+                && rendition.config.backend == moq_video::encode::Backend::Software
             {
                 return Err(n0_error::e!(Error::NoEncoder {
                     codec: "H.265 in software".to_string()
@@ -313,7 +313,7 @@ mod tests {
     fn software_h265_has_no_encoder() {
         let mut rendition = VideoRendition::p360();
         rendition.config.codec = moq_video::encode::Codec::H265;
-        rendition.config.kind = moq_video::encode::Kind::Software;
+        rendition.config.backend = moq_video::encode::Backend::Software;
         assert!(matches!(
             VideoEncoding::single(rendition).validate(fps(30)),
             Err(Error::NoEncoder { .. })

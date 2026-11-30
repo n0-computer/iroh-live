@@ -22,9 +22,9 @@ version is a different type.
 ## Backends
 
 Upstream picks the codec backend: platform hardware first, then openh264 as
-the software fallback. `moq_video::encode::Kind` and `moq_video::decode::Kind`
-let a caller ask for `Auto`, `Hardware`, `Software` or one backend by name,
-such as `Named("vaapi")`. The CLI's `--encoder` and `--decoder` take `auto`,
+the software fallback. `moq_video::encode::Backend` and
+`moq_video::decode::Backend` let a caller ask for `Auto`, `Hardware`,
+`Software` or one backend by name, such as `Named("vaapi")`. The CLI's `--encoder` and `--decoder` take `auto`,
 `hardware` (`hw`), `software` (`sw`) or a name from moq-video's `encode::NAMES`
 and `decode::NAMES`.
 

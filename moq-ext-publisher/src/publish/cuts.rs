@@ -95,8 +95,7 @@ mod tests {
         let _first = track.subscribe(None);
         assert!(asked(&demand), "a track with no group asks for its first");
 
-        let mut group = track.append_group(at(0)).expect("a group");
-        group.write_frame(at(0), &b"key"[..]).expect("a frame");
+        let mut group = track.append_group(at(0), &b"key"[..]).expect("a group");
         assert!(!asked(&demand), "the first group answered it");
         group.write_frame(at(0), &b"delta"[..]).expect("a frame");
         assert!(!asked(&demand), "a delta asks nothing");
@@ -107,8 +106,7 @@ mod tests {
         group.finish().expect("finished");
         assert!(asked(&demand), "the request holds until a group lands");
 
-        let mut next = track.append_group(at(1)).expect("a group");
-        next.write_frame(at(1), &b"key"[..]).expect("a frame");
+        let _next = track.append_group(at(1), &b"key"[..]).expect("a group");
         assert!(!asked(&demand), "the next group answered it");
     }
 

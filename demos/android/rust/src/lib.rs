@@ -717,7 +717,7 @@ pub extern "system" fn Java_com_n0_irohlive_demo_IrohBridge_pushCameraFrame(
     };
     if target
         .sink
-        .push(Frame::new(surface, target.timestamp))
+        .push(Frame::new(target.timestamp, surface))
         .is_err()
     {
         return;
@@ -775,7 +775,7 @@ pub extern "system" fn Java_com_n0_irohlive_demo_IrohBridge_pushCameraNv12(
             return;
         }
     };
-    let frame = Frame::new(Surface::I420(planes), target.timestamp);
+    let frame = Frame::new(target.timestamp, Surface::I420(planes));
     if target.sink.push(frame).is_err() {
         return;
     }

@@ -355,7 +355,7 @@ mod tests {
         let surface = video::Surface::rgba(&[0; 16], format().size).expect("2x2");
         let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
         sender
-            .push(video::Frame::new(surface, timestamp))
+            .push(video::Frame::new(timestamp, surface))
             .expect("open");
     }
 

@@ -526,8 +526,8 @@ mod tests {
         let size = video::Size::new(width, 2);
         let surface = video::Surface::rgba(&vec![0; width as usize * 8], size).expect("valid size");
         Some(video::Frame::new(
-            surface,
             moq_net::Timestamp::from_micros(0).expect("0"),
+            surface,
         ))
     }
 

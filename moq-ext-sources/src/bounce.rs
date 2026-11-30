@@ -106,7 +106,7 @@ impl BouncePattern {
         let surface = self
             .surface(elapsed)
             .map_err(|err| Error::invalid(err.to_string()))?;
-        Ok(video::Frame::new(surface, timestamp))
+        Ok(video::Frame::new(timestamp, surface))
     }
 
     /// Returns the picture `elapsed` after the start.

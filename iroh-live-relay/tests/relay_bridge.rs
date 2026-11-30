@@ -5,7 +5,7 @@
 //! random ports and with fresh keys, and each endpoint has its own entry in
 //! the lookup. The tests therefore share nothing and run in parallel.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, future::IntoFuture, sync::Arc, time::Duration};
 
 use iroh::protocol::AcceptError;
 use iroh_live::{
@@ -337,8 +337,8 @@ fn noq_client() -> moq_tokio::Client {
 }
 
 /// Waits for a dialed connection to complete its MoQ handshake.
-async fn established(connection: moq_tokio::Connection) -> moq_tokio::Connection {
-    step("connect timeout", connection.established())
+async fn established(connection: moq_tokio::Connecting) -> moq_tokio::Connection {
+    step("connect timeout", connection.into_future())
         .await
         .expect("connect")
 }
@@ -534,10 +534,9 @@ async fn publish_into(relay: &TestRelay, end: End) -> (String, Box<dyn std::any:
                     .broadcast()
                     .create_track(name, timed())
                     .expect("track");
-                let mut group = track.append_group(moq_net::Timestamp::ZERO).expect("group");
-                group
-                    .write_frame(moq_net::Timestamp::ZERO, payload)
-                    .expect("write");
+                let group = track
+                    .append_group(moq_net::Timestamp::ZERO, payload)
+                    .expect("group");
                 group.finish().expect("finish");
                 track
             })
@@ -909,10 +908,9 @@ async fn a_relay_link_publishes_and_consumes() {
         .broadcast()
         .create_track("data", timed())
         .expect("track");
-    let mut group = track.append_group(moq_net::Timestamp::ZERO).expect("group");
-    group
-        .write_frame(moq_net::Timestamp::ZERO, b"from-the-browser".as_ref())
-        .expect("write");
+    let group = track
+        .append_group(moq_net::Timestamp::ZERO, b"from-the-browser".as_ref())
+        .expect("group");
     group.finish().expect("finish");
     let _browser_publisher = established(
         noq_client()
@@ -1222,7 +1220,7 @@ async fn subscribed(broadcast: &moq_net::broadcast::Consumer) -> moq_net::track:
         broadcast.track("data").expect("track").subscribe(
             moq_net::track::Subscription::default().with_ranges([moq_net::track::Range::from(
                 moq_net::track::Start::Live {
-                    min: Duration::from_secs(5),
+                    min: Some(Duration::from_secs(5)),
                     max: Some(Duration::from_secs(5)),
                 },
             )]),
@@ -1387,10 +1385,9 @@ async fn the_shipped_relay_refuses_forged_paths() {
         .broadcast()
         .create_track("data", timed())
         .expect("track");
-    let mut group = track.append_group(moq_net::Timestamp::ZERO).expect("group");
-    group
-        .write_frame(moq_net::Timestamp::ZERO, b"from-the-browser".as_ref())
-        .expect("write");
+    let group = track
+        .append_group(moq_net::Timestamp::ZERO, b"from-the-browser".as_ref())
+        .expect("group");
     group.finish().expect("finish");
     let subscription = step(
         "subscribe timeout",
@@ -1439,7 +1436,7 @@ async fn a_browser_cannot_publish_under_a_dialed_iroh_path() {
             noq_client()
                 .with_publisher(browser.consume())
                 .connect(url)
-                .established(),
+                .into_future(),
         )
         .await
         else {
@@ -1916,7 +1913,7 @@ async fn a_browser_with_a_signed_token_publishes_where_it_allows() {
         .connect(forged);
     // The client's half of the handshake may complete before the refusal.
     // Held, since dropping the connection would close the session.
-    let _forged = tokio::time::timeout(TIMEOUT, forged.established()).await;
+    let _forged = tokio::time::timeout(TIMEOUT, forged.clone().into_future()).await;
     for path in ["screen", "studio/screen"] {
         assert!(
             !routed_soon(&relay.cluster.origin, path).await,
@@ -1956,7 +1953,7 @@ async fn a_rotated_key_file_takes_effect_for_browsers() {
 
     let (_browser, _route, connection) = publish(&old, "old");
     // Held, since dropping the connection would close the session.
-    let _old = tokio::time::timeout(TIMEOUT, connection.established()).await;
+    let _old = tokio::time::timeout(TIMEOUT, connection.clone().into_future()).await;
     assert!(
         !routed_soon(&relay.cluster.origin, "studio/old").await,
         "a token of the rotated-out key was admitted"
@@ -2175,7 +2172,7 @@ async fn browser_at(
     let connection = noq_client()
         .with_subscriber(moq_tokio::origin::spawn())
         .connect(url);
-    tokio::time::timeout(TIMEOUT, connection.established())
+    tokio::time::timeout(TIMEOUT, connection.into_future())
         .await
         .ok()
         .and_then(Result::ok)

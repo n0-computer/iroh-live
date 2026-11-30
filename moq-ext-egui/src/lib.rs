@@ -460,7 +460,7 @@ mod tests {
         let size = moq_video::Size::new(2, 2);
         let surface = moq_video::Surface::rgba(&[0u8; 16], size).expect("a 2x2 picture");
         let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
-        Arc::new(moq_video::Frame::new(surface, timestamp))
+        Arc::new(moq_video::Frame::new(timestamp, surface))
     }
 
     /// The view reports the frame each render took, and keeps it across a new stream.

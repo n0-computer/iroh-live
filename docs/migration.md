@@ -133,6 +133,8 @@ Names from development versions between the two releases:
 | `RelayConfig::token`, `TokenFn`, `TokenSource` | `RelayConfig::tokens`, `RelayConfig::with_token`, and `RelayLink::tokens().set(..)` on a live link |
 | `Player::video_timing(Duration)` | `Player::video_timing(Timestamp)`, with the frame's `timestamp` as it is |
 | `Subscription::value_track` returning a `json::snapshot::Consumer` | A `ValueReader` with the same `latest()` and `next()`, which follows a restarted publisher |
+| `moq_video::decode::Kind` in `PlayerConfig::decoder`, `with_decoder`, `Player::set_decoder` and `VideoFileConfig::decoder` | `moq_video::decode::Backend`, with the same variants |
+| `moq_video::encode::Kind` and `VideoRendition::config.kind` | `moq_video::encode::Backend` and `config.backend` |
 
 ## Removed
 

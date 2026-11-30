@@ -208,9 +208,9 @@ fn decode_once(
         // `Frame::new` marks the samples active. The encoder decides what is
         // silence.
         let frame = moq_audio::Frame::new(
-            data,
             moq_net::Timestamp::from_micros(published.as_micros() as u64)
                 .expect("a file plays for far less than the timestamp range"),
+            data,
         );
         if sender.push(frame).is_err() {
             return Ok(sent);

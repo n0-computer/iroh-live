@@ -612,7 +612,7 @@ struct Reader {
 /// Returns the decode options for a player's settings.
 fn decode_options(settings: &DecodeSettings) -> moq_video::decode::Options {
     let mut options = moq_video::decode::Options::new();
-    options.decoder.kind = settings.decoder.clone();
+    options.decoder.backend = settings.decoder.clone();
     // Frames stay on the GPU for the renderer to import. A frame converts to
     // CPU pixels on demand.
     options.decoder.output = moq_video::Output::Native;
@@ -790,10 +790,8 @@ mod tests {
     struct Published {
         _broadcast: moq_net::broadcast::Producer,
         _catalog: moq_mux::catalog::Producer,
-        _track: moq_mux::container::Finished<
-            moq_mux::catalog::hang::Container,
-            hang::catalog::VideoConfig,
-        >,
+        _track:
+            moq_mux::container::Finished<moq_mux::catalog::hang::Wire, hang::catalog::VideoConfig>,
         /// Cancels every decode task on drop, so the reader stops with it.
         _remote: RemoteBroadcast,
     }
@@ -805,7 +803,7 @@ mod tests {
     fn encoded_stream() -> Vec<encode::Encoded> {
         let framerate = moq_video::FrameRate::new(30, 1).expect("a valid frame rate");
         let mut config = encode::Config::new(SIZE.width, SIZE.height, framerate);
-        config.kind = encode::Kind::Software;
+        config.backend = encode::Backend::Software;
         // Ten frames at 30 fps.
         config.join = Duration::from_secs(1) * PICTURES_PER_GROUP / 30;
         let mut encoder = encode::Encoder::new(&config).expect("the software encoder always opens");
@@ -823,7 +821,7 @@ mod tests {
             let timestamp = moq_net::Timestamp::from_micros(index * FRAME_MICROS)
                 .expect("the stream is a second long");
             encoder
-                .encode(&moq_video::Frame::new(surface, timestamp))
+                .encode(&moq_video::Frame::new(timestamp, surface))
                 .expect("the software encoder takes every frame");
             while let Some(unit) = encoder.receive().expect("the encoder hands out its units") {
                 units.push(unit);
@@ -904,7 +902,7 @@ mod tests {
         // skipping past it.
         let settings = DecodeSettings {
             consumer: consumer.clone(),
-            decoder: moq_video::decode::Kind::Software,
+            decoder: moq_video::decode::Backend::Software,
             delay: moq_mux::container::Delay::default().with_max(Duration::from_secs(60)),
         };
         let remote = RemoteBroadcast::from_consumer(consumer);

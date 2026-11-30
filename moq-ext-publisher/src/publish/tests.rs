@@ -143,8 +143,8 @@ async fn a_pushed_audio_source_ends_when_its_senders_go() {
     let silence = bytes::Bytes::from(vec![0u8; 960 * 4]);
     sender
         .push(moq_audio::Frame::new(
-            silence,
             moq_net::Timestamp::from_micros(0).expect("0"),
+            silence,
         ))
         .expect("the source is open");
     drop(sender);
@@ -225,7 +225,7 @@ async fn a_rendition_smaller_than_its_source_encodes_scaled_frames() {
             let pixels = vec![0x80; moq_video::I420::len(size).expect("a valid size")];
             let picture = moq_video::I420::new(size, pixels).expect("a whole picture");
             assert_eq!(picture.color(), None, "the frame names no space");
-            let frame = moq_video::Frame::new(moq_video::Surface::I420(picture), clock.now());
+            let frame = moq_video::Frame::new(clock.now(), moq_video::Surface::I420(picture));
             if sender.push(frame).is_err() {
                 return;
             }
@@ -268,7 +268,7 @@ async fn a_source_that_changes_size_keeps_encoding() {
             };
             let pixels = vec![0x80; moq_video::I420::len(size).expect("a valid size")];
             let picture = moq_video::I420::new(size, pixels).expect("a whole picture");
-            let frame = moq_video::Frame::new(moq_video::Surface::I420(picture), clock.now());
+            let frame = moq_video::Frame::new(clock.now(), moq_video::Surface::I420(picture));
             if sender.push(frame).is_err() {
                 return;
             }
@@ -380,7 +380,7 @@ fn grey(micros: u64) -> moq_video::Frame {
     let pixels = vec![0x80; moq_video::I420::len(size).expect("a valid size")];
     let picture = moq_video::I420::new(size, pixels).expect("a whole picture");
     let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
-    moq_video::Frame::new(moq_video::Surface::I420(picture), timestamp)
+    moq_video::Frame::new(timestamp, moq_video::Surface::I420(picture))
 }
 
 /// Returns the catalog's counters of every rendition in `names`.

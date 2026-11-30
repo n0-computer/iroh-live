@@ -263,7 +263,10 @@ pub async fn run(config: Config) -> Result<(), Error> {
     }
     let iroh_router = iroh_sessions.mount(Router::builder(iroh_endpoint)).spawn();
 
-    let quic_port = relay.quic_addr().map_err(relay_error)?.port();
+    let quic_port = relay
+        .quic_addr()
+        .ok_or_else(|| relay_error(anyhow::anyhow!("the QUIC listener is not bound")))?
+        .port();
     let http_port = relay
         .web_addrs()
         .http
@@ -473,7 +476,12 @@ async fn browser_session_grant(
     if let Some(path) = path {
         path.clone_into(&mut request.path);
     }
-    if let Some(token) = request.auth.clone().filter(|_| admission.attached()) {
+    if let Some(token) = request
+        .event
+        .auth()
+        .map(str::to_owned)
+        .filter(|_| admission.attached())
+    {
         request.token = Some(moq_auth::Token {
             kind: moq_auth::Token::OUT_OF_BAND,
             value: token.into_bytes(),

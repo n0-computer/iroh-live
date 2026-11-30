@@ -156,8 +156,8 @@ fn to_i420(frame: Arc<video::Frame>, size: video::Size) -> Result<Arc<video::Fra
             .into_i420()?
     };
     Ok(Arc::new(video::Frame::new(
-        video::Surface::I420(image),
         frame.timestamp,
+        video::Surface::I420(image),
     )))
 }
 
@@ -182,7 +182,7 @@ mod tests {
         let surface = video::Surface::rgba(&vec![128; len], size).expect("a valid size");
         let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
         sender
-            .push(video::Frame::new(surface, timestamp))
+            .push(video::Frame::new(timestamp, surface))
             .expect("open");
     }
 
@@ -220,7 +220,7 @@ mod tests {
         let image = rgba.to_i420().expect("a CPU picture").into_owned();
         let timestamp = moq_net::Timestamp::from_micros(2).expect("in range");
         sender
-            .push(video::Frame::new(video::Surface::I420(image), timestamp))
+            .push(video::Frame::new(timestamp, video::Surface::I420(image)))
             .expect("open");
         let pushed = next(&mut input).await;
         assert!(Arc::ptr_eq(&pushed, &next(&mut frames).await));

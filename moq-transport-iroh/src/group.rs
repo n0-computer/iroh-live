@@ -57,7 +57,7 @@ pub(crate) fn lock(stream: &SharedStream) -> MutexGuard<'_, endpoint::SendStream
 /// levels: a higher-priority group preempts every lower one, groups of equal
 /// priority share the bytes, and inside a group streams go in their own order,
 /// the newest group of a track first. Streams outside every group, the control
-/// streams, go before all of them. moq-quic schedules exactly that, with
+/// streams, go before all of them. kuic schedules exactly that, with
 /// deficit round robin between groups.
 ///
 /// iroh's QUIC stack has one level instead: an `i32` urgency per stream,
@@ -89,7 +89,7 @@ pub(crate) fn lock(stream: &SharedStream) -> MutexGuard<'_, endpoint::SendStream
 /// may never happen. A stream that joins is queued at its urgency from its
 /// first write, so a new subscription is not affected.
 ///
-/// It departs from moq-quic in one more way: fairness is per stream and per
+/// It departs from kuic in one more way: fairness is per stream and per
 /// turn, not per group and per byte, and only between streams of one tier. Two
 /// streams of one group that tie at its head take two turns to another group's
 /// one, and a turn is up to one packet whatever the stream has queued. When the

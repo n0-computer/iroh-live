@@ -95,7 +95,7 @@ let config = PlayerConfig::default()
         min: Some(Duration::from_millis(400)),
         max: Some(Duration::from_millis(600)),
     })
-    .with_decoder(decode::Kind::Software);
+    .with_decoder(decode::Backend::Software);
 ```
 
 `decoder` becomes the `kind` on `moq_video::decode::Options`. `Auto` tries the

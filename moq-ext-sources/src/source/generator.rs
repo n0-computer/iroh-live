@@ -191,7 +191,7 @@ fn run_frames(
         let timestamp = clock.now();
         // The clock is timed, so the conversion only fails past its range.
         match paint(count, Duration::try_from(timestamp).unwrap_or_default()) {
-            Ok(surface) => slot.send(Arc::new(video::Frame::new(surface, timestamp))),
+            Ok(surface) => slot.send(Arc::new(video::Frame::new(timestamp, surface))),
             Err(err) => {
                 warn!(error = %err, "a generated source could not build a picture");
                 break;
@@ -251,7 +251,7 @@ pub(crate) fn run_tone(
             break;
         };
         if sender
-            .push(audio::Frame::new(data.into(), timestamp))
+            .push(audio::Frame::new(timestamp, data.into()))
             .is_err()
         {
             break;

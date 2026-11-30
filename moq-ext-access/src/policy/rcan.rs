@@ -112,12 +112,7 @@ impl From<MoqCapability> for Wire {
     /// and rcan checks a link's signature over the payload written again, so
     /// a chain must read back to the bytes it was signed as.
     fn from(capability: MoqCapability) -> Self {
-        let strings = |prefixes: &Prefixes| {
-            prefixes
-                .iter()
-                .map(|prefix| prefix.pattern().to_string())
-                .collect()
-        };
+        let strings = |prefixes: &Prefixes| prefixes.iter().map(written_prefix).collect();
         Self::Access {
             publish: strings(&capability.publish),
             subscribe: strings(&capability.subscribe),
@@ -146,6 +141,19 @@ impl TryFrom<Wire> for MoqCapability {
             publish: prefixes(publish)?,
             subscribe: prefixes(subscribe)?,
         })
+    }
+}
+
+/// Spells a prefix as the subtree pattern it covers in a capability's wire form.
+///
+/// The empty prefix is `**`, and any other is `foo/**`, except a prefix
+/// already as deep as a path may be, which can have nothing beneath it and is
+/// written as is. [`wire_prefix`] reads each spelling back to the same prefix.
+fn written_prefix(prefix: &Prefix) -> String {
+    match prefix.as_str() {
+        "" => "**".to_owned(),
+        text if moq_net::path::parts(text).count() == moq_net::Path::MAX_PARTS => text.to_owned(),
+        text => format!("{text}/**"),
     }
 }
 
