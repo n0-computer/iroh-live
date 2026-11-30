@@ -54,7 +54,7 @@ tracing-subscriber = "0.3.23"
 # ELF initialiser, before the test harness has spawned a thread.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ctor = "1.0"
-patchbay = "0.7.0"
+patchbay = "0.8.0"
 
 [lints]
 workspace = true

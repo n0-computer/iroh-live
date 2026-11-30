@@ -36,8 +36,9 @@ use tracing::info;
 /// before any test runs, so this runs from `.init_array`.
 #[ctor::ctor(unsafe)]
 fn patchbay_init() {
-    // SAFETY: runs from `.init_array`, single-threaded, before `main`.
-    unsafe { patchbay::init_userns_for_ctor() };
+    // A failure surfaces again when a test builds its lab, which cannot
+    // start without the namespace.
+    let _ = patchbay::init_userns();
 }
 
 /// How long any one wait may take.
