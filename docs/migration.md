@@ -186,7 +186,10 @@ Names from development versions between the two releases:
   counter of your own. Use `update_at(&value, at)` to choose the time
   yourself. The writer finishes the track when its last clone drops, so a
   drop guard that calls `finish` is no longer needed. `producer()` returns
-  the moq-json producer for anything else. Every frame moq-net writes now
+  the moq-json producer for anything else. The writer and `ValueReader`
+  return `ValueError`, which `?` converts in a function that returns an
+  `n0_error::Result`; `json()` returns the moq-json error behind it for a
+  match. Every frame moq-net writes now
   carries a time: `write_frame` takes a `Timestamp`, and `Timestamp::now()`
   is gone.
 - **Config structs.** `EndpointConfig`, `NodeConfig`, `ConnectOptions`,
