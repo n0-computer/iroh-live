@@ -30,8 +30,6 @@ plays the first broadcast another member announces. Pass a ticket to join
 instead.
 
 ```rust,no_run
-use std::time::Duration;
-
 use iroh::Watcher;
 use iroh_live::{
     EndpointConfig, RoomsNode,
@@ -78,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(frame) = frames.next().await {
         println!("{peer} {name}: {}", frame.size());
     }
-    live.shutdown(Duration::from_secs(2)).await;
+    live.shutdown().await;
     Ok(())
 }
 ```

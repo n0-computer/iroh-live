@@ -1,11 +1,9 @@
 //! A node with rooms, set up in one call.
 
-use std::time::Duration;
-
 use iroh::{Endpoint, protocol::Router};
 use iroh_live_node::{EndpointConfig, EndpointError, Node, layout::LiveLayout};
 use iroh_live_rooms::{Rooms, RoomsLayout};
-use tracing::{info, warn};
+use tracing::warn;
 
 /// A node that serves both live broadcasts and rooms, with its router.
 ///
@@ -17,8 +15,6 @@ use tracing::{info, warn};
 /// # Examples
 ///
 /// ```no_run
-/// use std::time::Duration;
-///
 /// use iroh_live::{EndpointConfig, RoomsNode, rooms::RoomTicket};
 ///
 /// # async fn run() -> Result<(), iroh_live::Error> {
@@ -26,7 +22,7 @@ use tracing::{info, warn};
 /// let room = live.rooms.join(&RoomTicket::generate(), Some("ada".into())).await?;
 /// println!("room ticket: {}", room.ticket());
 /// // At exit.
-/// live.shutdown(Duration::from_secs(2)).await;
+/// live.shutdown().await;
 /// # Ok(())
 /// # }
 /// ```
@@ -78,18 +74,18 @@ impl RoomsNode {
     /// Leaving tells the other members at once, see [`Rooms::leave_all`].
     /// Only rooms that a handle still holds are left, since a room stops
     /// with its last handle. The router's shutdown stops the node and the
-    /// rooms, then closes the endpoint. Gives up after `timeout`, which a
-    /// peer that vanished can take, and logs that it did. Not cancellation
-    /// safe: call it again to finish.
-    pub async fn shutdown(&self, timeout: Duration) {
-        let shutdown = async {
-            self.rooms.leave_all().await;
-            if let Err(err) = self.router.shutdown().await {
-                warn!(error = %err, "the router failed to shut down");
-            }
-        };
-        if tokio::time::timeout(timeout, shutdown).await.is_err() {
-            info!(?timeout, "stopped waiting for the rooms node to shut down");
+    /// rooms, then closes the endpoint. Each step is bounded: leaving takes
+    /// seconds at most even with every other member gone, and closing the
+    /// endpoint waits for each peer to acknowledge the close, for up to a
+    /// few seconds for a peer that vanished.
+    ///
+    /// Not cancellation safe. A shutdown cut short, such as by a timeout
+    /// around it, can leave the endpoint dropped without being closed, so
+    /// let it finish.
+    pub async fn shutdown(&self) {
+        self.rooms.leave_all().await;
+        if let Err(err) = self.router.shutdown().await {
+            warn!(error = %err, "the router failed to shut down");
         }
     }
 }

@@ -1608,11 +1608,6 @@ async fn a_pull_keeps_the_publishers_other_broadcasts_out() {
     publisher.shutdown().await;
 }
 
-/// Binds a node with rooms that accepts both MoQ and the rooms' gossip.
-async fn room_node() -> iroh_live::RoomsNode {
-    iroh_live::RoomsNode::new(endpoint().await)
-}
-
 /// A forged room broadcast that a relay routes never reaches the room.
 ///
 /// The room reads each member over its own session, even with the forgery routed first.
@@ -1620,8 +1615,8 @@ async fn room_node() -> iroh_live::RoomsNode {
 async fn a_relay_cannot_forge_a_room_members_broadcast() {
     let _ = tracing_subscriber::fmt::try_init();
     let relay = TestRelay::start().await;
-    let alice = room_node().await;
-    let bob = room_node().await;
+    let alice = iroh_live::RoomsNode::new(endpoint().await);
+    let bob = iroh_live::RoomsNode::new(endpoint().await);
     let room_a = alice
         .rooms
         .join(
@@ -1675,8 +1670,8 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
         "the relay's forgery reached the room"
     );
 
-    bob.shutdown(TIMEOUT).await;
-    alice.shutdown(TIMEOUT).await;
+    bob.shutdown().await;
+    alice.shutdown().await;
     drop(link);
 }
 

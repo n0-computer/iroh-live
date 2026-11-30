@@ -6,7 +6,7 @@ use iroh_live::{
     RoomsNode,
     rooms::{Room, RoomTicket},
 };
-use iroh_live_node::test_util::{TIMEOUT, endpoint, step};
+use iroh_live_node::test_util::{endpoint, step};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher as _;
 
@@ -21,7 +21,7 @@ async fn until_member(room: &Room, peer: iroh::EndpointId, listed: bool) {
     .await;
 }
 
-/// A shut down rooms node leaves its room at once and closes its endpoint.
+/// A shut down rooms node leaves its room at once and closes its endpoint, also after its peer went away.
 #[tokio::test]
 #[traced_test]
 async fn a_shut_down_rooms_node_leaves_its_rooms() {
@@ -41,11 +41,11 @@ async fn a_shut_down_rooms_node_leaves_its_rooms() {
 
     // Bob's room handle stays alive, so only the leave can tell Alice. Without
     // it she would list Bob until his lease runs out, minutes later.
-    bob.shutdown(TIMEOUT).await;
+    step("bob shuts down", bob.shutdown()).await;
     until_member(&room_a, bob.node.id(), false).await;
     assert!(bob.node.endpoint().is_closed(), "the endpoint stays open");
     drop(room_b);
 
-    alice.shutdown(TIMEOUT).await;
+    step("alice shuts down", alice.shutdown()).await;
     assert!(alice.node.endpoint().is_closed(), "the endpoint stays open");
 }
