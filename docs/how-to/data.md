@@ -18,7 +18,7 @@ use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     Audience, EndpointConfig, Node, Reach,
     layout::LiveLayout,
-    moq_net::{Timescale, Timestamp, time::Instant, track},
+    moq_net::{Timescale, Timestamp, frame::Frame, time::Instant, track},
 };
 
 #[tokio::main]
@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .ok_or("the track exists")?;
             for n in 0u32.. {
                 let now = Timestamp::from(Instant::now());
-                control.write_frame(now, format!("tick {n}").into_bytes())?;
+                control.write_frame(Frame::new(now, format!("tick {n}").into_bytes()))?;
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }

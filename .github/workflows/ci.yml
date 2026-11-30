@@ -1,4 +1,4 @@
-# The moq crates come from moq-dev/moq by git rev (`cd3c76894`), set in
+# The moq crates come from moq-dev/moq by git rev (`f0aaaac39`), set in
 # `[workspace.dependencies]` of the root `Cargo.toml`, and the root
 # `[patch.crates-io]` takes rind and rind-rustls from git. `Cargo.lock` pins
 # both, so the `--locked` jobs build what a local checkout builds. See
