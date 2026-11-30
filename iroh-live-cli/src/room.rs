@@ -7,10 +7,8 @@
 
 use std::sync::Arc;
 
-use iroh::protocol::Router;
 use iroh_live::{
-    EndpointConfig, Node,
-    layout::LiveLayout,
+    EndpointConfig, RoomsNode,
     media::LocalBroadcast,
     rooms::{Room, RoomTicket, Rooms},
 };
@@ -58,14 +56,12 @@ async fn setup(args: &RoomArgs) -> Result<Joined> {
     // Opened first so the microphone can cancel its echo.
     let speaker = crate::playback::open_speaker(None).await?;
     // Rooms always serve, since other participants dial in.
-    let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(
-        endpoint.clone(),
-        iroh_live::layout::config((LiveLayout::default(), iroh_live::rooms::RoomsLayout)),
-    );
-    let rooms = Rooms::new(&node);
-    // Mounts rooms' gossip next to the moq ALPNs.
-    let router = rooms.mount(node.mount(Router::builder(endpoint))).spawn();
+    let RoomsNode {
+        node,
+        rooms,
+        router,
+        ..
+    } = RoomsNode::bind(EndpointConfig::from_env()?).await?;
     let node = Arc::new(transport::Bound { node, router });
     let (_, joined) =
         transport::with_node(node, async |node| join(node, &rooms, args, speaker).await).await?;

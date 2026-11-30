@@ -17,14 +17,14 @@ use iroh_gossip::Gossip;
 use iroh_live_node::Node;
 use iroh_smol_kv::ExpiryConfig;
 use n0_error::stack_error;
-use n0_future::task::AbortOnDropHandle;
+use n0_future::{join_all, task::AbortOnDropHandle};
 use n0_watcher::Watchable;
 use tokio::sync::{OnceCell, mpsc};
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
     actor::{Actor, EXPIRY_CHECK_INTERVAL, STATE_HORIZON},
-    room::{Inner, Room, RoomState},
+    room::{Inner, Room, RoomState, WeakRoom},
     ticket::RoomTicket,
 };
 
@@ -85,6 +85,8 @@ pub struct Rooms {
     mounted: Arc<AtomicBool>,
     /// Set once a join has warned that the service is not mounted.
     warned_unmounted: Arc<AtomicBool>,
+    /// The rooms joined here, for [`leave_all`](Self::leave_all).
+    joined: Arc<Mutex<Vec<WeakRoom>>>,
 }
 
 impl Rooms {
@@ -112,6 +114,7 @@ impl Rooms {
             closing: Arc::default(),
             mounted: Arc::default(),
             warned_unmounted: Arc::default(),
+            joined: Arc::default(),
         }
     }
 
@@ -125,11 +128,27 @@ impl Rooms {
         router.accept(ALPN, Handler(self.clone()))
     }
 
+    /// Leaves every room joined here that a handle still holds.
+    ///
+    /// Tells the other members at once, as [`Room::leave`] does for one room.
+    /// The rooms are left concurrently. A room whose last handle dropped has
+    /// stopped already without telling anyone, so keep a handle until this
+    /// runs. Call it before [`shutdown`](Self::shutdown). Not cancellation
+    /// safe: call it again to finish.
+    pub async fn leave_all(&self) {
+        let rooms: Vec<Room> = {
+            let mut joined = self.joined.lock().expect("poisoned");
+            joined.retain(|room| room.upgrade().is_some());
+            joined.iter().filter_map(WeakRoom::upgrade).collect()
+        };
+        join_all(rooms.iter().map(Room::leave)).await;
+    }
+
     /// Shuts the gossip down for every clone.
     ///
     /// Leaves every gossip topic, so the rooms joined here stop. Call
-    /// [`Room::leave`] first to tell the other members at once. Idempotent,
-    /// and concurrent calls wait for the same shutdown.
+    /// [`leave_all`](Self::leave_all) first to tell the other members at
+    /// once. Idempotent, and concurrent calls wait for the same shutdown.
     pub async fn shutdown(&self) {
         self.closing.store(true, Ordering::Relaxed);
         self.shut_down
@@ -211,10 +230,14 @@ impl Rooms {
         let span = info_span!("room", topic = %topic.fmt_short(), me = %me.fmt_short());
         let task = tokio::spawn(actor.run(inbox, restarts).instrument(span));
         info!(topic = %topic.fmt_short(), "joined room");
-        Ok(Room {
+        let room = Room {
             inner,
             _actor: Arc::new(AbortOnDropHandle::new(task)),
-        })
+        };
+        let mut joined = self.joined.lock().expect("poisoned");
+        joined.retain(|room| room.upgrade().is_some());
+        joined.push(room.downgrade());
+        Ok(room)
     }
 }
 

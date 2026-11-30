@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Instant,
 };
 
@@ -78,6 +78,23 @@ pub enum MemberConnection {
 pub struct Room {
     pub(crate) inner: Arc<Inner>,
     pub(crate) _actor: Arc<AbortOnDropHandle<()>>,
+}
+
+/// A room that does not keep its actor running, see [`Room::downgrade`].
+#[derive(Debug)]
+pub(crate) struct WeakRoom {
+    inner: Weak<Inner>,
+    actor: Weak<AbortOnDropHandle<()>>,
+}
+
+impl WeakRoom {
+    /// Returns the room if a handle still keeps its actor running.
+    pub(crate) fn upgrade(&self) -> Option<Room> {
+        Some(Room {
+            inner: self.inner.upgrade()?,
+            _actor: self.actor.upgrade()?,
+        })
+    }
 }
 
 /// What every handle of a room shares with its actor.
@@ -351,6 +368,14 @@ impl Room {
             if done.updated().await.is_err() {
                 break;
             }
+        }
+    }
+
+    /// Returns a handle that does not keep the room's actor running.
+    pub(crate) fn downgrade(&self) -> WeakRoom {
+        WeakRoom {
+            inner: Arc::downgrade(&self.inner),
+            actor: Arc::downgrade(&self._actor),
         }
     }
 }
