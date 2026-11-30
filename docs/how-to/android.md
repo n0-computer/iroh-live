@@ -11,7 +11,7 @@ To build it yourself, follow the sections below.
 ## Where the pieces live
 
 The MediaCodec encoder and decoder are in `moq-video`. Automatic backend
-selection finds them, and `moq_video::encode::Kind::Named("mediacodec")` asks
+selection finds them, and `moq_video::encode::Backend::Named("mediacodec")` asks
 for one by name.
 
 The demo crate, `demos/android/rust`, is the JNI bridge. It runs one tokio

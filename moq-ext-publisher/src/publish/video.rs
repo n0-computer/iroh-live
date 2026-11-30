@@ -274,7 +274,7 @@ fn open_track(
     let reserved = catalog.reserve().with_interval(config.effective_join());
     let track_info = reserved
         .track_info(hang::catalog::PRIORITY.video)
-        .with_refresh(moq_net::track::Refresh::default().with_ratio(refresh(&config.kind)));
+        .with_refresh(moq_net::track::Refresh::default().with_ratio(refresh(&config.backend)));
     let track = producer
         .create_track(name, Some(track_info))
         .ok_or_else(|| Error::broadcast(moq_net::Error::Duplicate))?;
@@ -288,8 +288,8 @@ fn open_track(
 /// V4L2 encoder. We advertise one unless V4L2 is named: an encoder that
 /// cannot cut answers a request with its next scheduled keyframe, which is
 /// what a subscriber gets without a refresh.
-fn refresh(kind: &encode::Kind) -> Option<u32> {
-    (!matches!(kind, encode::Kind::Named(name) if name == "v4l2")).then_some(REFRESH)
+fn refresh(backend: &encode::Backend) -> Option<u32> {
+    (!matches!(backend, encode::Backend::Named(name) if name == "v4l2")).then_some(REFRESH)
 }
 
 /// Reads the source for its frame rate while the encoders run, and reports how the slot ends.
@@ -395,20 +395,20 @@ async fn probe(config: &mut encode::Config) -> Result<hang::catalog::VideoConfig
     }
 }
 
-/// Returns whether an encoder of `kind` falls back to software.
-fn allows_fallback(kind: &encode::Kind) -> bool {
-    matches!(kind, encode::Kind::Auto | encode::Kind::Hardware)
+/// Returns whether an encoder of `backend` falls back to software.
+fn allows_fallback(backend: &encode::Backend) -> bool {
+    matches!(backend, encode::Backend::Auto | encode::Backend::Hardware)
 }
 
 /// Switches `config` to the software encoder if its backend allows a fallback.
 ///
 /// Returns whether it switched.
 fn fall_back(config: &mut encode::Config, err: &moq_video::Error) -> bool {
-    if !allows_fallback(&config.kind) {
+    if !allows_fallback(&config.backend) {
         return false;
     }
     warn!(error = %err, "the hardware encoder failed, falling back to software");
-    config.kind = encode::Kind::Software;
+    config.backend = encode::Backend::Software;
     true
 }
 
@@ -1026,18 +1026,21 @@ mod tests {
     /// Every rendition asks joiners' relays for a fresh group, unless it names the V4L2 encoder.
     #[test]
     fn a_rendition_advertises_a_refresh_unless_its_encoder_cannot_cut() {
-        assert_eq!(refresh(&encode::Kind::Auto), Some(REFRESH));
-        assert_eq!(refresh(&encode::Kind::Software), Some(REFRESH));
-        assert_eq!(refresh(&encode::Kind::Named("vaapi".into())), Some(REFRESH));
-        assert_eq!(refresh(&encode::Kind::Named("v4l2".into())), None);
+        assert_eq!(refresh(&encode::Backend::Auto), Some(REFRESH));
+        assert_eq!(refresh(&encode::Backend::Software), Some(REFRESH));
+        assert_eq!(
+            refresh(&encode::Backend::Named("vaapi".into())),
+            Some(REFRESH)
+        );
+        assert_eq!(refresh(&encode::Backend::Named("v4l2".into())), None);
     }
 
     #[test]
     fn only_an_open_choice_allows_fallback() {
-        assert!(allows_fallback(&encode::Kind::Auto));
-        assert!(allows_fallback(&encode::Kind::Hardware));
-        assert!(!allows_fallback(&encode::Kind::Software));
-        assert!(!allows_fallback(&encode::Kind::Named("vaapi".into())));
+        assert!(allows_fallback(&encode::Backend::Auto));
+        assert!(allows_fallback(&encode::Backend::Hardware));
+        assert!(!allows_fallback(&encode::Backend::Software));
+        assert!(!allows_fallback(&encode::Backend::Named("vaapi".into())));
     }
 
     #[test]

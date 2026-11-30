@@ -209,8 +209,7 @@ impl RelayLink {
         match &self.inner.uplink {
             Uplink::Tokio(connection) => {
                 connection.abort(moq_net::Error::Cancel);
-                // An error only says the session was already gone.
-                connection.closed().await.ok();
+                closed(&connection.monitor()).await;
             }
             Uplink::Iroh { stop, .. } => stop.cancel(),
         }
@@ -453,7 +452,7 @@ fn spawn_uplink(uplink: &Uplink, parts: LinkParts) -> tokio::task::JoinHandle<()
         Uplink::Tokio(connection) => {
             let run = tokio_uplink(
                 parts.shared,
-                moq_tokio::Connection::clone(connection),
+                moq_tokio::Connecting::clone(connection),
                 parts.link,
                 parts.latest_sample,
                 parts.status,
@@ -465,8 +464,9 @@ fn spawn_uplink(uplink: &Uplink, parts: LinkParts) -> tokio::task::JoinHandle<()
 
 /// How a relay link reaches its relay.
 enum Uplink {
-    /// A moq-tokio client connection, which redials itself.
-    Tokio(Box<moq_tokio::Connection>),
+    /// A moq-tokio client connection, which redials itself once its first
+    /// session is established.
+    Tokio(Box<moq_tokio::Connecting>),
     /// An iroh dial loop to the relay with endpoint id `relay`, stopped by cancelling `stop`.
     Iroh {
         relay: EndpointId,
@@ -486,7 +486,7 @@ const REDIAL_MAX: Duration = Duration::from_secs(30);
 /// Runs a moq-tokio relay link until its client gives up.
 async fn tokio_uplink(
     shared: Arc<Shared>,
-    connection: moq_tokio::Connection,
+    connection: moq_tokio::Connecting,
     link: LinkId,
     latest_sample: LatestSample,
     status: Watchable<RelayStatus>,
@@ -840,8 +840,21 @@ fn jitter_factor() -> f64 {
     0.5 + f64::from(nanos % 1_000_000) / 2_000_000.0
 }
 
+/// Waits until a moq-tokio connection's loop has stopped.
+///
+/// A stopped monitor means the loop is gone as well.
+async fn closed(monitor: &moq_tokio::connection::Monitor) {
+    let mut state = monitor.state();
+    while !matches!(state.phase, Phase::Closed { .. }) {
+        match monitor.state_changed(state.revision).await {
+            Ok(next) => state = next,
+            Err(_) => break,
+        }
+    }
+}
+
 /// A guard that aborts a moq-tokio connection when dropped.
-struct StopOnDrop(moq_tokio::Connection);
+struct StopOnDrop(moq_tokio::Connecting);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {

@@ -13,7 +13,7 @@ use std::{
 };
 
 use moq_net::{
-    Instance, Path, Prefix, Prefixes, broadcast,
+    Identity, Path, Prefix, Prefixes, broadcast,
     origin::{self, Link, RouteEvent, RouteKind},
 };
 use n0_error::e;
@@ -39,9 +39,11 @@ const REASK_PAUSE: Duration = Duration::from_millis(100);
 
 /// A path resolved in a route table.
 ///
-/// moq moves the broadcast between routes of one instance, such as a direct
-/// link and a relay, without ending it. When another instance takes the path
-/// over, [`broadcast`](Self::broadcast) switches to what serves it now. Cheap
+/// moq moves the broadcast between routes of one identity without ending it.
+/// When another identity takes the path over, [`broadcast`](Self::broadcast)
+/// switches to what serves it now. moq-lite-06 names no identity on the wire,
+/// so each session mints its own: a move between a direct link and a relay is
+/// such a switch, and readers of the old broadcast start over on the new. Cheap
 /// to clone. For media, `iroh_live::media::SubscriptionExt::remote_broadcast` reads it
 /// as a `RemoteBroadcast` that adapts to the serving link.
 ///
@@ -130,13 +132,13 @@ fn routes_under(table: &origin::Consumer, path: &Path) -> Result<origin::Routes,
 impl Subscription {
     /// Creates a subscription that reads `broadcast`, resolved at `path` in `origin`.
     ///
-    /// `pin` is the link, and the instance it announced, that the subscription
+    /// `pin` is the link, and the identity it announced, that the subscription
     /// is limited to. Must run inside a tokio runtime.
     pub(crate) fn new(
         path: Path,
         origin: origin::Consumer,
         broadcast: broadcast::Consumer,
-        pin: Option<(LinkId, Instance)>,
+        pin: Option<(LinkId, Identity)>,
         shared: Weak<Shared>,
     ) -> Self {
         let routes = Routes::new(&origin, &path);
@@ -145,7 +147,7 @@ impl Subscription {
         let follow = tokio::spawn(follow(
             path.clone(),
             origin.clone(),
-            pin.as_ref().map(|(_, instance)| instance.clone()),
+            pin.as_ref().map(|(_, identity)| identity.clone()),
             current.clone(),
             ended.clone(),
         ));
@@ -285,7 +287,7 @@ impl Subscription {
 
     /// Waits until nothing serves the path.
     ///
-    /// A pinned subscription never moves to another instance, and ends once
+    /// A pinned subscription never moves to another identity, and ends once
     /// its own no longer serves the path. Cancellation safe.
     pub async fn closed(&self) {
         self.inner.ended.cancelled().await;
@@ -294,19 +296,19 @@ impl Subscription {
 
 /// Follows `path` in `origin` and keeps `current` on what serves it, until nothing does.
 ///
-/// moq moves between routes of one instance by itself, and hands out each
-/// instance that takes the path over. Once the broadcast ends, this asks the
+/// moq moves between routes of one identity by itself, and hands out each
+/// identity that takes the path over. Once the broadcast ends, this asks the
 /// table again after [`REASK_PAUSE`], and ends if no route serves the path.
-/// With `instance` set, it follows only that instance.
+/// With `identity` set, it follows only that identity.
 async fn follow(
     path: Path,
     origin: origin::Consumer,
-    instance: Option<Instance>,
+    identity: Option<Identity>,
     current: watch::Sender<broadcast::Consumer>,
     ended: CancellationToken,
 ) {
     let _ended = ended.drop_guard();
-    let mut following = origin.follow(&path, instance.clone()).ok();
+    let mut following = origin.follow(&path, identity.clone()).ok();
     loop {
         let serving = current.borrow().clone();
         let taken = async {
@@ -318,7 +320,7 @@ async fn follow(
         tokio::select! {
             taken = taken => match taken {
                 Ok(Some(next)) if !next.is_closed() => {
-                    debug!(%path, "another instance serves the path");
+                    debug!(%path, "another identity serves the path");
                     current.send_replace(next);
                     continue;
                 }
@@ -332,7 +334,7 @@ async fn follow(
             _ = serving.closed() => {}
         }
         tokio::time::sleep(REASK_PAUSE).await;
-        match origin.request(&path, instance.clone()).await {
+        match origin.request(&path, identity.clone()).await {
             Ok(next) if !next.is_closed() => {
                 debug!(%path, "broadcast ended, a route still serves it");
                 current.send_replace(next);
@@ -359,19 +361,19 @@ pub(crate) fn direct_view(table: &origin::Producer) -> origin::Consumer {
     table.clone().with_link(Link::Upstream).consume()
 }
 
-/// Waits for a route to `path` that entered from a hop `from` accepts, and returns its instance.
+/// Waits for a route to `path` that entered from a hop `from` accepts, and returns its identity.
 pub(crate) async fn announced_by(
     view: &origin::Consumer,
     path: &Path,
     from: impl Fn(Hop) -> bool,
-) -> Result<Instance, moq_net::Error> {
+) -> Result<Identity, moq_net::Error> {
     let mut announced = routes_under(view, path)?;
     while let Some(event) = announced.next().await {
         if event.announce.prefix == *path
             && let Some(announce) = live_route(&event)
             && Hop::of_route(Source::of(&announce.route)).is_some_and(&from)
         {
-            return Ok(announce.route.instance().clone());
+            return Ok(announce.route.identity().clone());
         }
     }
     Err(moq_net::Error::Closed)
@@ -512,12 +514,12 @@ mod tests {
     }
 
     impl Followed {
-        /// Resolves `path` in `table` and follows it, pinned to `instance` if given.
-        async fn start(table: &origin::Producer, path: &str, instance: Option<Instance>) -> Self {
+        /// Resolves `path` in `table` and follows it, pinned to `identity` if given.
+        async fn start(table: &origin::Producer, path: &str, identity: Option<Identity>) -> Self {
             let path = Path::new(path).expect("a path");
             let consumer = table.consume();
             let broadcast =
-                tokio::time::timeout(TIMEOUT, consumer.request(&path, instance.clone()))
+                tokio::time::timeout(TIMEOUT, consumer.request(&path, identity.clone()))
                     .await
                     .expect("resolved in time")
                     .expect("a route serves the path");
@@ -526,7 +528,7 @@ mod tests {
             let task = tokio::spawn(follow(
                 path,
                 consumer,
-                instance,
+                identity,
                 current.clone(),
                 ended.clone(),
             ));
@@ -537,15 +539,15 @@ mod tests {
             }
         }
 
-        /// Returns the instance of the broadcast the follow task keeps current.
-        fn instance(&self) -> Option<Instance> {
-            self.current.borrow().info().instance.clone()
+        /// Returns the identity of the broadcast the follow task keeps current.
+        fn identity(&self) -> Option<Identity> {
+            self.current.borrow().info().identity.clone()
         }
 
-        /// Waits until the current broadcast is one of `instance`.
-        async fn moves_to(&self, instance: &Instance) {
+        /// Waits until the current broadcast is one of `identity`.
+        async fn moves_to(&self, identity: &Identity) {
             tokio::time::timeout(TIMEOUT, async {
-                while self.instance().as_ref() != Some(instance) {
+                while self.identity().as_ref() != Some(identity) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })
@@ -573,10 +575,10 @@ mod tests {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 5);
         let followed = Followed::start(&table, "cam", None).await;
-        assert_eq!(followed.instance(), Some(first.instance()));
+        assert_eq!(followed.identity(), Some(first.identity()));
 
         let second = route(&table, "cam", 1);
-        followed.moves_to(&second.instance()).await;
+        followed.moves_to(&second.identity()).await;
         assert!(!followed.ended.is_cancelled());
     }
 
@@ -586,10 +588,10 @@ mod tests {
         let first = route(&table, "cam", 1);
         let second = route(&table, "cam", 5);
         let followed = Followed::start(&table, "cam", None).await;
-        assert_eq!(followed.instance(), Some(first.instance()));
+        assert_eq!(followed.identity(), Some(first.identity()));
 
         drop(first);
-        followed.moves_to(&second.instance()).await;
+        followed.moves_to(&second.identity()).await;
         assert!(!followed.ended.is_cancelled());
     }
 
@@ -604,7 +606,7 @@ mod tests {
         drop(first);
         tokio::time::sleep(REASK_PAUSE / 4).await;
         let second = route(&table, "cam", 1);
-        followed.moves_to(&second.instance()).await;
+        followed.moves_to(&second.identity()).await;
         assert!(!followed.ended.is_cancelled());
     }
 
@@ -622,11 +624,11 @@ mod tests {
     async fn a_pinned_subscription_never_moves_to_another_instance() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 5);
-        let followed = Followed::start(&table, "cam", Some(first.instance())).await;
+        let followed = Followed::start(&table, "cam", Some(first.identity())).await;
 
         let _second = route(&table, "cam", 1);
         tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(followed.instance(), Some(first.instance()));
+        assert_eq!(followed.identity(), Some(first.identity()));
         drop(first);
         followed.ends().await;
     }
@@ -635,7 +637,7 @@ mod tests {
     async fn a_pinned_subscription_stays_while_its_instance_serves() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 1);
-        let followed = Followed::start(&table, "cam", Some(first.instance())).await;
+        let followed = Followed::start(&table, "cam", Some(first.identity())).await;
 
         let other = route(&table, "other", 1);
         tokio::time::sleep(Duration::from_millis(200)).await;

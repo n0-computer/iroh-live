@@ -496,8 +496,8 @@ async fn read_catalog(
     loop {
         match reader.next().await {
             Ok(Some(next)) => {
-                trace!(catalog = ?next, "catalog updated");
-                catalog.send_replace(Some(Arc::new(next)));
+                trace!(catalog = ?next.value, "catalog updated");
+                catalog.send_replace(Some(Arc::new(next.value)));
             }
             Ok(None) => {
                 debug!("catalog track ended");
@@ -517,7 +517,7 @@ async fn read_catalog(
 
 #[cfg(test)]
 mod tests {
-    use moq_net::{Instance, origin::RouteOptions};
+    use moq_net::{Identity, origin::RouteOptions};
 
     use super::*;
 
@@ -670,7 +670,7 @@ mod tests {
         let _first = origin
             .route(
                 "live/cam",
-                RouteOptions::default().with_instance(Instance::random(), 1),
+                RouteOptions::default().with_identity(Identity::random(), 1),
             )
             .expect("published");
         let remote = RemoteBroadcast::routed_to(
@@ -691,7 +691,7 @@ mod tests {
         let _second = origin
             .route(
                 "live/cam",
-                RouteOptions::default().with_instance(Instance::random(), 2),
+                RouteOptions::default().with_identity(Identity::random(), 2),
             )
             .expect("published again");
         tokio::time::timeout(

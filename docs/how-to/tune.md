@@ -89,7 +89,7 @@ fn smooth() -> PlayerConfig {
 fn pin(player: &Player) {
     // Plays only `720p`, and falls back to automatic choice while it cannot.
     player.set_rendition(RenditionMode::pinned("720p"));
-    player.set_decoder(decode::Kind::Software);
+    player.set_decoder(decode::Backend::Software);
 }
 ```
 

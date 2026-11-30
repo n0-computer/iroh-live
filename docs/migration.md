@@ -133,6 +133,8 @@ Names from development versions between the two releases:
 | `RelayConfig::token`, `TokenFn`, `TokenSource` | `RelayConfig::tokens`, `RelayConfig::with_token`, and `RelayLink::tokens().set(..)` on a live link |
 | `Player::video_timing(Duration)` | `Player::video_timing(Timestamp)`, with the frame's `timestamp` as it is |
 | `Subscription::value_track` returning a `json::snapshot::Consumer` | A `ValueReader` with the same `latest()` and `next()`, which follows a restarted publisher |
+| `moq_video::decode::Kind` in `PlayerConfig::decoder`, `with_decoder`, `Player::set_decoder` and `VideoFileConfig::decoder` | `moq_video::decode::Backend`, with the same variants |
+| `moq_video::encode::Kind` and `VideoRendition::config.kind` | `moq_video::encode::Backend` and `config.backend` |
 
 ## Removed
 
@@ -175,7 +177,15 @@ Names from development versions between the two releases:
   The playout delay follows the catalog's `delay` and the measured audio
   jitter above it.
 - **Upstream types.** A `VideoRendition` holds moq-video's
-  `encode::Config`, and `set_audio` takes moq-audio's `encode::Config`.
+  `encode::Config`. `set_audio` takes an `AudioEncoding`, which holds
+  moq-audio's `encode::Config` in `config` and converts from one, so a bare
+  config still works. The `audio_encoding` presets return an
+  `AudioEncoding`: set a preset's bitrate through `config.bitrate`.
+- **Audio groups.** Each audio group now carries 100 ms of audio, up from
+  20 ms, following moq-audio's new default. Shorter groups lose less audio
+  on a loss and join a little closer to live, and longer ones mean fewer
+  streams at a relay. To keep 20 ms, call
+  `with_group_span(Duration::from_millis(20))` on the encoding.
 - **The relay.** It pulls tickets only for sessions whose token allows it, or
   with `--open-pulls`. Under `--auth-key`, browsers are decided by moq-auth's
   reference policy. See the [relay reference](reference/relay.md).

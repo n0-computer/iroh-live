@@ -87,7 +87,7 @@ fn stamped_source(handed: Handed) -> VideoSource {
                 .lock()
                 .expect("poisoned")
                 .insert(micros, Instant::now());
-            if sender.push(Frame::new(surface, timestamp)).is_err() {
+            if sender.push(Frame::new(timestamp, surface)).is_err() {
                 break;
             }
         }
@@ -154,7 +154,7 @@ async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
     let remote = subscription.remote_broadcast();
     let config = PlayerConfig::default()
         .with_latency(latency)
-        .with_decoder(decode::Kind::Software);
+        .with_decoder(decode::Backend::Software);
     let player = remote.play(config).expect("failed to play");
     let mut frames = player.video_frames();
 

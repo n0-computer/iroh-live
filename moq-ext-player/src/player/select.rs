@@ -40,9 +40,15 @@ pub(crate) struct DecodeSettings {
     #[debug(skip)]
     pub consumer: moq_net::broadcast::Consumer,
     /// The backend to open.
-    pub decoder: moq_video::decode::Kind,
+    pub decoder: moq_video::decode::Backend,
     /// What the subscription asks for: the latency's minimum and maximum.
     pub delay: Delay,
+    /// The latency asked for from now on, which an open decoder follows.
+    ///
+    /// A new maximum moves the decoder's subscription in place. Any other
+    /// change starts a new configuration, and with it a new decoder.
+    #[debug(skip)]
+    pub latency: watch::Receiver<Delay>,
 }
 
 /// What the video supervisor should play.
@@ -118,8 +124,14 @@ pub(crate) struct Inputs {
 /// The decoder configuration a target was last built under.
 #[derive(Debug, Clone, PartialEq)]
 struct Config {
-    decoder: moq_video::decode::Kind,
-    delay: Delay,
+    decoder: moq_video::decode::Backend,
+    /// The latency's minimum, where the subscription joins behind live.
+    ///
+    /// The maximum is left out while it stays bounded, since an open decoder
+    /// follows it in place.
+    min: Option<Duration>,
+    /// Whether the latency has a maximum at all.
+    bounded: bool,
     /// The generation of the broadcast consumer, bumped on a new route.
     epoch: u64,
     /// Bumped to rebuild a video that ended.
@@ -150,7 +162,7 @@ struct Selector {
     clock: super::PlayoutClock,
     mode: watch::Receiver<RenditionMode>,
     latency: watch::Receiver<Delay>,
-    decoder: watch::Receiver<moq_video::decode::Kind>,
+    decoder: watch::Receiver<moq_video::decode::Backend>,
     catalog: watch::Receiver<Option<Arc<hang::catalog::Catalog>>>,
     epoch: watch::Receiver<crate::remote::Epoch>,
     player: watch::Receiver<PlayerStatus>,
@@ -441,7 +453,8 @@ impl Selector {
         }
         let config = Config {
             decoder: self.decoder.borrow().clone(),
-            delay: latency,
+            min: latency.min,
+            bounded: latency.max.is_some(),
             epoch: route,
             restart: self.restart,
         };
@@ -461,6 +474,7 @@ impl Selector {
             consumer,
             decoder: self.decoder.borrow().clone(),
             delay: latency,
+            latency: self.latency.clone(),
         }
     }
 }
@@ -523,7 +537,7 @@ mod tests {
         let controls = Arc::new(Controls {
             mode: watch::Sender::new(RenditionMode::Auto),
             latency: watch::Sender::new(super::super::DEFAULT_LATENCY),
-            decoder: watch::Sender::new(moq_video::decode::Kind::Software),
+            decoder: watch::Sender::new(moq_video::decode::Backend::Software),
             volume: watch::Sender::new(1.0),
         });
         let clock = super::super::PlayoutClock::new(Duration::from_millis(100));
@@ -618,5 +632,35 @@ mod tests {
             latency
         );
         assert_eq!(running.clock.delay(), Duration::from_millis(300));
+    }
+
+    /// A new maximum alone keeps the target, and the open decoder follows it in place.
+    #[tokio::test]
+    async fn a_new_maximum_alone_keeps_the_target() {
+        let running = selector();
+        let mut desired = running.desired.clone();
+        let first = next_target(&mut desired, None).await;
+
+        let latency = Delay {
+            max: Some(Duration::from_millis(400)),
+            ..super::super::DEFAULT_LATENCY
+        };
+        running.controls.latency.send_replace(latency);
+        let rebuilt = tokio::time::timeout(
+            Duration::from_millis(500),
+            next_target(&mut desired, Some(&first)),
+        )
+        .await;
+        assert!(
+            rebuilt.is_err(),
+            "a new maximum rebuilt the decoder: {rebuilt:?}"
+        );
+        let settings = desired
+            .borrow()
+            .as_ref()
+            .expect("a target")
+            .settings
+            .clone();
+        assert_eq!(*settings.latency.borrow(), latency);
     }
 }

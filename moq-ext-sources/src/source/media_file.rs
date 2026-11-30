@@ -119,13 +119,13 @@ pub struct AudioInfo {
 #[non_exhaustive]
 pub struct VideoFileConfig {
     /// The decoder backend to open.
-    pub decoder: video::decode::Kind,
+    pub decoder: video::decode::Backend,
 }
 
 impl VideoFileConfig {
     /// Returns this config with `decoder` as the decoder backend to open.
     #[must_use]
-    pub fn with_decoder(mut self, decoder: video::decode::Kind) -> Self {
+    pub fn with_decoder(mut self, decoder: video::decode::Backend) -> Self {
         self.decoder = decoder;
         self
     }
@@ -243,7 +243,7 @@ impl MediaFile {
         let (opened, ready) = tokio::sync::oneshot::channel();
         let source = VideoSource::spawn("video-file", format, move |sender| {
             let mut decoder_config = video::decode::Config::new();
-            decoder_config.kind = config.decoder;
+            decoder_config.backend = config.decoder;
             let decoder = match video::decode::Decoder::new(&catalog, &decoder_config) {
                 Ok(decoder) => {
                     let _ = opened.send(Ok(()));
@@ -453,7 +453,7 @@ impl MediaFile {
                         .flat_map(|sample| sample.to_le_bytes()),
                 );
                 if sender
-                    .push(audio::Frame::new(data, to_timestamp(timestamp)?))
+                    .push(audio::Frame::new(to_timestamp(timestamp)?, data))
                     .is_err()
                 {
                     return Ok(());
@@ -994,7 +994,7 @@ mod tests {
             .with_end(FileEnd::Restart);
         let catalog = moq_mux::codec::h264::config(&file.codec_record(true).unwrap()).unwrap();
         let mut config = video::decode::Config::new();
-        config.kind = video::decode::Kind::Software;
+        config.backend = video::decode::Backend::Software;
         let decoder = video::decode::Decoder::new(&catalog, &config).unwrap();
         let mut frames = Vec::new();
         file.decode_video(

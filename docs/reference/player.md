@@ -14,7 +14,7 @@ let config = PlayerConfig::default()
 | `rendition`, `with_rendition` | `RenditionMode::Auto` | Which video rendition plays |
 | `latency`, `with_latency` | `DEFAULT_LATENCY`, 100 ms to 150 ms | moq-mux's `Delay { min, max }`, as `iroh_live::media::Delay`: the least time each frame is held, and the lag past which the player skips to the live edge |
 | `audio`, `with_audio` | `AudioMode::Off` | Whether audio is subscribed, decoded and played |
-| `decoder`, `with_decoder` | `decode::Kind::Auto` | Which video decoder opens |
+| `decoder`, `with_decoder` | `decode::Backend::Auto` | Which video decoder opens |
 | `adaptation`, `with_adaptation` | see below | Thresholds and timers of automatic choice |
 
 [Tune quality and latency](../how-to/tune.md) shows them in use.
@@ -54,8 +54,8 @@ explains the clock.
 
 ## Decoders
 
-`decode::Kind::Auto` tries the platform's hardware decoders and falls back to
-software. `Hardware` and `Software` restrict the choice, and
+`decode::Backend::Auto` tries the platform's hardware decoders and falls back
+to software. `Hardware` and `Software` restrict the choice, and
 `Named("vaapi")` opens one backend only, with no fallback. `irl watch
 --decoder` takes `auto`, `hardware`, `software` or a backend name.
 `Player::set_decoder` changes a running player.

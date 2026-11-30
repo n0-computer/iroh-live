@@ -34,7 +34,7 @@ use crate::{ALPN, Error, RecvStream, SendGroup, SendStream, TransportError};
 /// - [`send_group`](poll::Session::send_group) returns a [`SendGroup`]. iroh
 ///   schedules streams by an urgency alone, so a group's priority and each
 ///   stream's order in it are packed into the urgency; see [`SendGroup`] for
-///   the mapping and where it departs from moq-quic's.
+///   the mapping and where it departs from kuic's.
 /// - [`wire`](poll::Session::wire) holds the UDP byte counts and the bytes
 ///   declared lost, refreshed from the connection statistics whenever moq-net
 ///   reads [`metrics`](poll::Session::metrics). iroh reports neither the time

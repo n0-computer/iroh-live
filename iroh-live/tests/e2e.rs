@@ -369,7 +369,7 @@ async fn changing_the_decoder_backend_rebuilds_it() {
     // runs openh264, only the replacement on its way shows the rebuild.
     let mut status = player.status();
     let was_software = status.borrow().decoder.as_deref() == Some("openh264");
-    player.set_decoder(decode::Kind::Software);
+    player.set_decoder(decode::Backend::Software);
     let rebuilt = tokio::time::timeout(TIMEOUT, async {
         if was_software {
             status

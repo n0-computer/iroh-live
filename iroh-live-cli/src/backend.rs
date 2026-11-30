@@ -70,8 +70,8 @@ mod tests {
         assert_eq!(flags.decoder, Backend::Named("nvdec"));
         assert_eq!(parse(&[]).expect("defaults").encoder, Backend::Auto);
         assert_eq!(
-            encode::Kind::from(Backend::Named("vaapi")),
-            encode::Kind::Named("vaapi".to_string())
+            encode::Backend::from(Backend::Named("vaapi")),
+            encode::Backend::Named("vaapi".to_string())
         );
     }
 

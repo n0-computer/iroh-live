@@ -5,10 +5,9 @@
 //! with the picture on screen. The state machine for that is
 //! [`Switcher`], and this module drives it with real decoders.
 //!
-//! Each decoder is read by its own task, not from a `select!` arm.
-//! `moq_video::decode::Consumer` reads through a `Sink`, whose `read` is not
-//! cancel-safe: dropping the future poisons the decoder. So the read runs in a
-//! task and reaches the supervisor over a channel.
+//! Each decoder is read by its own task, which reaches the supervisor over a
+//! channel. The task also follows the latency: a new maximum moves the
+//! decoder's subscription in place, which a cancelled read picks up.
 //!
 //! An access unit the decoder refuses is skipped. After a skipped group or a
 //! truncated access unit, a decoder refuses every picture until the next
@@ -612,7 +611,7 @@ struct Reader {
 /// Returns the decode options for a player's settings.
 fn decode_options(settings: &DecodeSettings) -> moq_video::decode::Options {
     let mut options = moq_video::decode::Options::new();
-    options.decoder.kind = settings.decoder.clone();
+    options.decoder.backend = settings.decoder.clone();
     // Frames stay on the GPU for the renderer to import. A frame converts to
     // CPU pixels on demand.
     options.decoder.output = moq_video::Output::Native;
@@ -647,15 +646,39 @@ async fn spawn_reader(
     let is_on_screen = on_screen.clone();
     let failure = Arc::new(OnceLock::new());
     let gave_up = failure.clone();
+    let mut latency = settings.latency.clone();
+    let mut max = settings.delay.max;
     let task = spawn(
         async move {
             // Access units refused since the last picture.
             let mut failures = 0u32;
             let mut timing = Smoothed::default();
             let mut cadence = RateMeter::over(CADENCE_EVERY);
+            // Whether the player is still there to change the latency.
+            let mut following = true;
             loop {
+                // A maximum set since the settings were made counts too. A
+                // change of the minimum, or to no maximum, opens a new
+                // decoder instead.
+                let wanted = latency.borrow_and_update().max;
+                if let Some(wanted) = wanted
+                    && max != Some(wanted)
+                {
+                    debug!(max = ?wanted, "following the new latency maximum");
+                    consumer.set_max_delay(wanted);
+                    max = Some(wanted);
+                }
                 let started = Instant::now();
-                match consumer.read().await {
+                // A read is cancel-safe: a decode in flight finishes on the next one.
+                let read = tokio::select! {
+                    biased;
+                    changed = latency.changed(), if following => {
+                        following = changed.is_ok();
+                        continue;
+                    }
+                    read = consumer.read() => read,
+                };
+                match read {
                     Ok(Some(moq_video::decode::Read::Frame(frame))) => {
                         if failures > 0 {
                             info!(skipped = failures, "video decoding recovered");
@@ -790,10 +813,8 @@ mod tests {
     struct Published {
         _broadcast: moq_net::broadcast::Producer,
         _catalog: moq_mux::catalog::Producer,
-        _track: moq_mux::container::Finished<
-            moq_mux::catalog::hang::Container,
-            hang::catalog::VideoConfig,
-        >,
+        _track:
+            moq_mux::container::Finished<moq_mux::catalog::hang::Wire, hang::catalog::VideoConfig>,
         /// Cancels every decode task on drop, so the reader stops with it.
         _remote: RemoteBroadcast,
     }
@@ -805,7 +826,7 @@ mod tests {
     fn encoded_stream() -> Vec<encode::Encoded> {
         let framerate = moq_video::FrameRate::new(30, 1).expect("a valid frame rate");
         let mut config = encode::Config::new(SIZE.width, SIZE.height, framerate);
-        config.kind = encode::Kind::Software;
+        config.backend = encode::Backend::Software;
         // Ten frames at 30 fps.
         config.join = Duration::from_secs(1) * PICTURES_PER_GROUP / 30;
         let mut encoder = encode::Encoder::new(&config).expect("the software encoder always opens");
@@ -823,7 +844,7 @@ mod tests {
             let timestamp = moq_net::Timestamp::from_micros(index * FRAME_MICROS)
                 .expect("the stream is a second long");
             encoder
-                .encode(&moq_video::Frame::new(surface, timestamp))
+                .encode(&moq_video::Frame::new(timestamp, surface))
                 .expect("the software encoder takes every frame");
             while let Some(unit) = encoder.receive().expect("the encoder hands out its units") {
                 units.push(unit);
@@ -904,8 +925,12 @@ mod tests {
         // skipping past it.
         let settings = DecodeSettings {
             consumer: consumer.clone(),
-            decoder: moq_video::decode::Kind::Software,
+            decoder: moq_video::decode::Backend::Software,
             delay: moq_mux::container::Delay::default().with_max(Duration::from_secs(60)),
+            latency: watch::channel(
+                moq_mux::container::Delay::default().with_max(Duration::from_secs(60)),
+            )
+            .1,
         };
         let remote = RemoteBroadcast::from_consumer(consumer);
         // The catalog has its own track, so the first snapshot may not have

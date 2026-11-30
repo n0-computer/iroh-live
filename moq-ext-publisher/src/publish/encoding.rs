@@ -1,6 +1,6 @@
 //! How a broadcast encodes its sources: renditions and their presets.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use moq_ext_sources::{AudioFormat, Error};
 use moq_net::bandwidth::Rate;
@@ -99,7 +99,7 @@ impl VideoEncoding {
             // OpenH264 is the one encoder every build carries, and it only
             // encodes H.264. A software-only H.265 rendition can never open.
             if rendition.config.codec == moq_video::encode::Codec::H265
-                && rendition.config.kind == moq_video::encode::Kind::Software
+                && rendition.config.backend == moq_video::encode::Backend::Software
             {
                 return Err(n0_error::e!(Error::NoEncoder {
                     codec: "H.265 in software".to_string()
@@ -214,15 +214,102 @@ impl VideoRendition {
     }
 }
 
+/// How an audio source is encoded: moq-audio's encoder settings and the span of each group.
+///
+/// Build one from a preset in [`audio_encoding`](crate::audio_encoding), or
+/// from any moq-audio [`Config`] through `From`.
+///
+/// [`Config`]: moq_audio::encode::Config
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct AudioEncoding {
+    /// The encoder settings: codec, sample rate, layout, bitrate, frame duration.
+    pub config: moq_audio::encode::Config,
+    /// How much audio each group carries, moq-audio's `join`.
+    ///
+    /// Each group is a stream of its own on the wire. A shorter span loses
+    /// less audio when a packet is lost, since a loss stalls only the rest of
+    /// its group, and lets a new subscriber start closer to the live edge. A
+    /// longer one opens fewer streams, which matters most at a relay that
+    /// fans out to many subscribers. moq-audio's default is 100 ms; 20 ms, one
+    /// Opus frame per group, was its default before. It cannot be zero.
+    pub group_span: Duration,
+}
+
+impl AudioEncoding {
+    /// Creates an encoding of `config` with moq-audio's default group span.
+    #[must_use]
+    pub fn new(config: moq_audio::encode::Config) -> Self {
+        Self {
+            config,
+            group_span: moq_audio::encode::Options::default().join,
+        }
+    }
+
+    /// Returns this encoding with each group carrying `span` of audio.
+    ///
+    /// See [`group_span`](Self::group_span) for the trade-off.
+    #[must_use]
+    pub fn with_group_span(mut self, span: Duration) -> Self {
+        self.group_span = span;
+        self
+    }
+
+    /// Returns the track name this encoding publishes under.
+    pub(crate) fn track_name(&self) -> String {
+        self.config.codec.to_string()
+    }
+
+    /// Returns moq-audio's publication options for this encoding under `track`.
+    pub(crate) fn options(&self, track: String) -> moq_audio::encode::Options {
+        let mut options = moq_audio::encode::Options::default();
+        options.track = Some(track);
+        options.config = self.config.clone();
+        options.join = self.group_span;
+        options
+    }
+
+    /// Checks everything that can be checked without opening an encoder.
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        let config = &self.config;
+        if config.codec == moq_audio::encode::Codec::Pcm && config.bitrate.is_some() {
+            return Err(Error::invalid(
+                "PCM's bitrate follows from its rate and layout and cannot be set",
+            ));
+        }
+        if config.frame_duration.is_zero() {
+            return Err(Error::invalid("an audio frame duration cannot be zero"));
+        }
+        if config.codec == moq_audio::encode::Codec::Opus
+            && !OPUS_FRAMES_MICROS.contains(&config.frame_duration.as_micros())
+        {
+            return Err(Error::invalid(format!(
+                "Opus encodes frames of 2.5, 5, 10, 20, 40 or 60 ms, not {:?}",
+                config.frame_duration
+            )));
+        }
+        if self.group_span.is_zero() {
+            return Err(Error::invalid("an audio group span cannot be zero"));
+        }
+        Ok(())
+    }
+}
+
+impl From<moq_audio::encode::Config> for AudioEncoding {
+    fn from(config: moq_audio::encode::Config) -> Self {
+        Self::new(config)
+    }
+}
+
 /// Returns Opus mono at 32 kbit/s in 20 ms frames, for speech.
 #[must_use]
-pub fn voice() -> moq_audio::encode::Config {
+pub fn voice() -> AudioEncoding {
     opus(moq_audio::Layout::Mono, 32)
 }
 
 /// Returns Opus stereo at 128 kbit/s in 20 ms frames, for music.
 #[must_use]
-pub fn music() -> moq_audio::encode::Config {
+pub fn music() -> AudioEncoding {
     opus(moq_audio::Layout::Stereo, 128)
 }
 
@@ -232,49 +319,21 @@ pub fn music() -> moq_audio::encode::Config {
 /// microphone's format is known only once it opens, and is resampled to
 /// whatever is passed here.
 #[must_use]
-pub fn pcm(format: AudioFormat) -> moq_audio::encode::Config {
+pub fn pcm(format: AudioFormat) -> AudioEncoding {
     let input = moq_audio::encode::Input::new(format.sample_rate, format.layout);
-    moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Pcm, &input)
+    moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Pcm, &input).into()
 }
 
 /// Returns Opus at 48 kHz in `layout` at `kbps`.
-fn opus(layout: moq_audio::Layout, kbps: u64) -> moq_audio::encode::Config {
+fn opus(layout: moq_audio::Layout, kbps: u64) -> AudioEncoding {
     let mut config = moq_audio::encode::Config::new(48_000, layout);
     config.codec = moq_audio::encode::Codec::Opus;
     config.bitrate = Some(Rate::from_kbps(kbps));
-    config
-}
-
-/// Returns the track name an audio encoding publishes under.
-pub(crate) fn audio_track_name(config: &moq_audio::encode::Config) -> String {
-    config.codec.to_string()
-}
-
-/// Checks everything about an audio encoding that can be checked without opening an encoder.
-pub(crate) fn validate_audio(config: &moq_audio::encode::Config) -> Result<(), Error> {
-    if config.codec == moq_audio::encode::Codec::Pcm && config.bitrate.is_some() {
-        return Err(Error::invalid(
-            "PCM's bitrate follows from its rate and layout and cannot be set",
-        ));
-    }
-    if config.frame_duration.is_zero() {
-        return Err(Error::invalid("an audio frame duration cannot be zero"));
-    }
-    if config.codec == moq_audio::encode::Codec::Opus
-        && !OPUS_FRAMES_MICROS.contains(&config.frame_duration.as_micros())
-    {
-        return Err(Error::invalid(format!(
-            "Opus encodes frames of 2.5, 5, 10, 20, 40 or 60 ms, not {:?}",
-            config.frame_duration
-        )));
-    }
-    Ok(())
+    config.into()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     fn fps(n: u32) -> moq_video::FrameRate {
@@ -313,7 +372,7 @@ mod tests {
     fn software_h265_has_no_encoder() {
         let mut rendition = VideoRendition::p360();
         rendition.config.codec = moq_video::encode::Codec::H265;
-        rendition.config.kind = moq_video::encode::Kind::Software;
+        rendition.config.backend = moq_video::encode::Backend::Software;
         assert!(matches!(
             VideoEncoding::single(rendition).validate(fps(30)),
             Err(Error::NoEncoder { .. })
@@ -346,22 +405,48 @@ mod tests {
 
     #[test]
     fn voice_is_mono_opus() {
-        let config = voice();
-        assert_eq!(config.layout, moq_audio::Layout::Mono);
-        assert_eq!(config.codec, moq_audio::encode::Codec::Opus);
-        assert!(validate_audio(&config).is_ok());
+        let encoding = voice();
+        assert_eq!(encoding.config.layout, moq_audio::Layout::Mono);
+        assert_eq!(encoding.config.codec, moq_audio::encode::Codec::Opus);
+        assert!(encoding.validate().is_ok());
     }
 
     #[test]
     fn pcm_follows_the_source() {
-        let mut config = pcm(AudioFormat {
+        let mut encoding = pcm(AudioFormat {
             sample_rate: 44_100,
             layout: moq_audio::Layout::Stereo,
         });
-        assert_eq!(config.sample_rate, 44_100);
-        assert_eq!(config.layout, moq_audio::Layout::Stereo);
-        assert!(validate_audio(&config).is_ok());
-        config.bitrate = Some(Rate::from_kbps(1));
-        assert!(validate_audio(&config).is_err());
+        assert_eq!(encoding.config.sample_rate, 44_100);
+        assert_eq!(encoding.config.layout, moq_audio::Layout::Stereo);
+        assert!(encoding.validate().is_ok());
+        encoding.config.bitrate = Some(Rate::from_kbps(1));
+        assert!(encoding.validate().is_err());
+    }
+
+    /// The group span defaults to moq-audio's and reaches its publication options.
+    #[test]
+    fn the_group_span_sets_the_audio_join() {
+        let default = voice();
+        assert_eq!(default.group_span, Duration::from_millis(100));
+        assert_eq!(
+            default.options("opus".to_string()).join,
+            moq_audio::encode::Options::default().join
+        );
+
+        let short = voice().with_group_span(Duration::from_millis(20));
+        let options = short.options("opus".to_string());
+        assert_eq!(options.join, Duration::from_millis(20));
+        assert_eq!(options.track.as_deref(), Some("opus"));
+        assert_eq!(options.config.bitrate, Some(Rate::from_kbps(32)));
+    }
+
+    #[test]
+    fn a_zero_group_span_is_refused() {
+        let encoding = voice().with_group_span(Duration::ZERO);
+        assert!(matches!(
+            encoding.validate(),
+            Err(Error::InvalidConfig { .. })
+        ));
     }
 }

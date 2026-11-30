@@ -95,7 +95,7 @@ let config = PlayerConfig::default()
         min: Some(Duration::from_millis(400)),
         max: Some(Duration::from_millis(600)),
     })
-    .with_decoder(decode::Kind::Software);
+    .with_decoder(decode::Backend::Software);
 ```
 
 `decoder` becomes the `kind` on `moq_video::decode::Options`. `Auto` tries the
@@ -105,7 +105,9 @@ That helps tell a driver problem from a stream problem.
 
 A changed latency or decoder applies to a running player without a gap:
 `set_latency` and `set_decoder` build a replacement video decoder behind the
-picture, which takes over once it has caught up. A changed latency also moves
+picture, which takes over once it has caught up. A latency whose `max` alone
+changed needs no new decoder: the open one moves its subscription in place.
+A changed latency also moves
 the playout clock to the new delay, so the schedule moves once. An audio
 track keeps its subscription range until it next reopens, but its target
 follows the new latency from its next frame.

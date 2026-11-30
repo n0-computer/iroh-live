@@ -155,10 +155,19 @@ backend named explicitly is never replaced, so a broken driver shows
 as a failed rendition.
 
 Audio has no ladder. `set_audio(source, encoding)` publishes one track, named
-after its codec. The encoding is moq-audio's `encode::Config`, and the
-`audio_encoding` module has three: `voice()` is Opus mono at 32 kbit/s,
-`music()` Opus stereo at 128 kbit/s, and `pcm(format)` uncompressed PCM in the
-given format, usually the source's (`AudioSource::format`).
+after its codec. The encoding is an `AudioEncoding`: moq-audio's
+`encode::Config` and the span of each group. The `audio_encoding` module has
+three presets: `voice()` is Opus mono at 32 kbit/s, `music()` Opus stereo at
+128 kbit/s, and `pcm(format)` uncompressed PCM in the given format, usually
+the source's (`AudioSource::format`). A plain `encode::Config` converts with
+the default span.
+
+Each group carries 100 ms of audio by default, moq-audio's own default, and
+`with_group_span` sets another. A lost packet stalls only the rest of its
+group, and a new subscriber joins at a group boundary, so shorter groups lose
+less audio on a loss and join a little closer to live. Longer groups mean
+fewer streams, which a relay with many subscribers feels most. 20 ms puts each
+Opus frame in a group of its own, as moq-audio did before.
 
 ## Demand
 

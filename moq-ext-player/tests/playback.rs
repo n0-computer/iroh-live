@@ -38,7 +38,7 @@ fn fps(frames_per_second: u32) -> moq_video::FrameRate {
 /// Returns `encoding` on the software encoder, which every build has.
 fn software(mut encoding: VideoEncoding) -> VideoEncoding {
     for rendition in &mut encoding.renditions {
-        rendition.config.kind = moq_video::encode::Kind::Software;
+        rendition.config.backend = moq_video::encode::Backend::Software;
     }
     encoding
 }
@@ -76,7 +76,7 @@ async fn push_frames(sender: FrameSender<moq_video::Frame>, format: VideoFormat)
         let surface = moq_video::Surface::rgba(&rgba, format.size).expect("valid");
         let timestamp = moq_net::Timestamp::from_micros(index * 33_333).expect("in range");
         if sender
-            .push(moq_video::Frame::new(surface, timestamp))
+            .push(moq_video::Frame::new(timestamp, surface))
             .is_err()
         {
             return;
@@ -281,7 +281,7 @@ async fn a_decoder_that_will_not_open_fails_the_video() {
     let (broadcast, _source) = ladder();
     let player = local(&broadcast)
         .play(
-            PlayerConfig::default().with_decoder(moq_video::decode::Kind::Named(
+            PlayerConfig::default().with_decoder(moq_video::decode::Backend::Named(
                 "no-such-decoder".to_string(),
             )),
         )
@@ -310,7 +310,7 @@ async fn a_failed_first_decoder_is_tried_again() {
         .expect("valid");
     let player = local(&broadcast)
         .play(
-            PlayerConfig::default().with_decoder(moq_video::decode::Kind::Named(
+            PlayerConfig::default().with_decoder(moq_video::decode::Backend::Named(
                 "no-such-decoder".to_string(),
             )),
         )
@@ -432,7 +432,7 @@ fn pattern_with(
         let _broadcast = broadcast;
         let mut split = moq_mux::codec::h264::Split::new();
         let mut config = moq_video::encode::Config::new(size.width, size.height, fps(30));
-        config.kind = moq_video::encode::Kind::Software;
+        config.backend = moq_video::encode::Backend::Software;
         config.join = Duration::from_secs(1);
         let mut encoder = moq_video::encode::Sink::open(&config)
             .await
@@ -453,7 +453,7 @@ fn pattern_with(
             let surface = moq_video::Surface::rgba(&rgba, size).expect("valid");
             let timestamp = moq_net::Timestamp::from_micros(index * 33_333).expect("in range");
             encoder
-                .encode(moq_video::Frame::new(surface, timestamp))
+                .encode(moq_video::Frame::new(timestamp, surface))
                 .await
                 .expect("the software encoder takes every frame");
             while let Some(unit) = encoder.receive().expect("the encoder hands out its units") {
@@ -617,9 +617,9 @@ async fn joined_with(track: &moq_net::track::Producer, wanted: Delay) {
     tokio::time::timeout(TIMEOUT, async {
         loop {
             if track.subscription().is_some_and(|sub| {
-                sub.ranges
-                    .iter()
-                    .any(|range| matches!(range.start, Start::Live { min, .. } if min == start))
+                sub.ranges.iter().any(
+                    |range| matches!(range.start, Start::Live { min, .. } if min == Some(start)),
+                )
             }) {
                 return;
             }
@@ -665,8 +665,9 @@ async fn more_frames(frames: &mut moq_ext_player::VideoFrames, count: usize) {
 /// A running player takes a new latency without ending its video.
 ///
 /// The subscription asks for the new range once the rebuilt decoder has taken
-/// over, and the playout clock runs the new minimum behind live, in both
-/// directions and into an unpaced latency.
+/// over, or at once when only the maximum changed, and the playout clock runs
+/// the new minimum behind live, in both directions and into an unpaced
+/// latency.
 #[tokio::test]
 async fn a_running_player_changes_its_latency() {
     let size = moq_video::Size::new(320, 180);
@@ -691,6 +692,16 @@ async fn a_running_player_changes_its_latency() {
     player.set_latency(deeper).expect("a valid latency");
     clock_at(&player, Duration::from_millis(300)).await;
     subscribed_with(&track, deeper).await;
+    more_frames(&mut frames, 10).await;
+
+    // A new maximum alone moves the open decoder's subscription in place.
+    let wider = Delay {
+        max: Some(Duration::from_millis(600)),
+        ..deeper
+    };
+    player.set_latency(wider).expect("a valid latency");
+    subscribed_with(&track, wider).await;
+    clock_at(&player, Duration::from_millis(300)).await;
     more_frames(&mut frames, 10).await;
 
     player
@@ -1158,7 +1169,7 @@ async fn a_decoded_timestamp_maps_back_to_when_its_frame_was_pushed() {
                 let timestamp = moq_net::Timestamp::from_micros(index * 33_333).expect("in range");
                 let before = std::time::Instant::now();
                 let open = sender
-                    .push(moq_video::Frame::new(surface, timestamp))
+                    .push(moq_video::Frame::new(timestamp, surface))
                     .is_ok();
                 let after = std::time::Instant::now();
                 pushed

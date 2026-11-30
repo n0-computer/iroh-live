@@ -12,7 +12,7 @@ use tracing::{debug, info, warn};
 #[cfg(feature = "capture")]
 use super::status::Reporter;
 use super::{
-    Job, SourceClock, encoding::audio_track_name, pump_frames, report_encoded_end,
+    Job, SourceClock, encoding::AudioEncoding, pump_frames, report_encoded_end,
     status::RenditionState,
 };
 use crate::stats::AudioEncodeStats;
@@ -21,14 +21,14 @@ use crate::stats::AudioEncodeStats;
 pub(super) async fn run(
     mut job: Job,
     source: AudioSource,
-    encoding: moq_audio::encode::Config,
+    encoding: AudioEncoding,
     stop: CancellationToken,
 ) {
     let Some(_tracks) = job.take_over(&stop).await else {
         return;
     };
     let stats = job.stats.audio();
-    let codec = encoding.codec.to_string();
+    let codec = encoding.config.codec.to_string();
     stats.update(|stats| stats.codec = Some(codec.clone()));
     let result = match source.kind() {
         #[cfg(feature = "capture")]
@@ -115,14 +115,12 @@ async fn pcm(
     stats: &SharedCell<AudioEncodeStats>,
     format: AudioFormat,
     mut frames: broadcast::Receiver<moq_audio::Frame>,
-    encoding: &moq_audio::encode::Config,
+    encoding: &AudioEncoding,
     stop: &CancellationToken,
 ) -> Result<(), Error> {
-    let track = audio_track_name(encoding);
+    let track = encoding.track_name();
     let input = moq_audio::encode::Input::new(format.sample_rate, format.layout);
-    let mut options = moq_audio::encode::Options::default();
-    options.track = Some(track.clone());
-    options.config = encoding.clone();
+    let options = encoding.options(track.clone());
     let mut broadcast = job.producer.clone();
     let mut encoder =
         moq_audio::encode::Producer::new(&mut broadcast, job.catalog.clone(), input, &options)
@@ -132,7 +130,7 @@ async fn pcm(
     job.reporter.rendition(
         &track,
         RenditionState::Encoding {
-            encoder: encoding.codec.to_string(),
+            encoder: encoding.config.codec.to_string(),
         },
     );
 
@@ -168,12 +166,11 @@ async fn pcm(
 async fn microphone(
     job: &Job,
     capture: moq_audio::capture::Config,
-    encoding: &moq_audio::encode::Config,
+    encoding: &AudioEncoding,
     stop: &CancellationToken,
 ) -> Result<(), Error> {
-    let track = audio_track_name(encoding);
-    let encode_track = track.clone();
-    let encode_config = encoding.clone();
+    let track = encoding.track_name();
+    let encode_options = encoding.options(track.clone());
 
     let (handle_tx, handle) = oneshot::channel();
     let broadcast = job.producer.clone();
@@ -191,8 +188,7 @@ async fn microphone(
                 }
             };
             let mut options = moq_audio::encode::Capture::new(capture.consume());
-            options.encode.track = Some(encode_track);
-            options.encode.config = encode_config;
+            options.encode = encode_options;
             let (publication, driver) =
                 match moq_audio::encode::publish_capture(broadcast, catalog, options) {
                     Ok(created) => created,
@@ -239,7 +235,7 @@ async fn follow(
     handle: oneshot::Receiver<Result<moq_audio::encode::Publication, Error>>,
     reporter: &Reporter,
     track: &str,
-    encoding: &moq_audio::encode::Config,
+    encoding: &AudioEncoding,
     stop: &CancellationToken,
 ) -> Result<(), Error> {
     let mut publication = handle
@@ -267,7 +263,7 @@ async fn follow(
                 reporter.rendition(
                     track,
                     RenditionState::Encoding {
-                        encoder: encoding.codec.to_string(),
+                        encoder: encoding.config.codec.to_string(),
                     },
                 );
             }

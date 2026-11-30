@@ -10,7 +10,7 @@ use crate::video::{decode, encode};
 
 /// A choice of encoder or decoder backend: a strategy, or one backend by name.
 ///
-/// Converts into moq-video's [`encode::Kind`] and [`decode::Kind`]. It
+/// Converts into moq-video's [`encode::Backend`] and [`decode::Backend`]. It
 /// displays as the name it parses from.
 ///
 /// # Examples
@@ -19,8 +19,8 @@ use crate::video::{decode, encode};
 /// use moq_ext_sources::Backend;
 ///
 /// assert_eq!(Backend::parse_encoder("hw"), Ok(Backend::Hardware));
-/// let kind: moq_video::encode::Kind = Backend::Software.into();
-/// assert_eq!(kind, moq_video::encode::Kind::Software);
+/// let backend: moq_video::encode::Backend = Backend::Software.into();
+/// assert_eq!(backend, moq_video::encode::Backend::Software);
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, derive_more::Display)]
 #[display("{}", self.name())]
@@ -121,7 +121,7 @@ impl Backend {
     }
 }
 
-impl From<Backend> for encode::Kind {
+impl From<Backend> for encode::Backend {
     fn from(backend: Backend) -> Self {
         match backend {
             Backend::Auto => Self::Auto,
@@ -132,7 +132,7 @@ impl From<Backend> for encode::Kind {
     }
 }
 
-impl From<Backend> for decode::Kind {
+impl From<Backend> for decode::Backend {
     fn from(backend: Backend) -> Self {
         match backend {
             Backend::Auto => Self::Auto,
@@ -153,8 +153,8 @@ mod tests {
         assert_eq!(Backend::parse_decoder("sw"), Ok(Backend::Software));
         assert_eq!(Backend::parse_decoder("nvdec"), Ok(Backend::Named("nvdec")));
         assert_eq!(
-            encode::Kind::from(Backend::Named("vaapi")),
-            encode::Kind::Named("vaapi".to_string())
+            encode::Backend::from(Backend::Named("vaapi")),
+            encode::Backend::Named("vaapi".to_string())
         );
     }
 

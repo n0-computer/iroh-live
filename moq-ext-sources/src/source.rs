@@ -898,8 +898,8 @@ mod tests {
         let surface = video::Surface::rgba(&[0; 16], format.size).expect("2x2");
         sender
             .push(video::Frame::new(
-                surface,
                 moq_net::Timestamp::from_micros(0).expect("0"),
+                surface,
             ))
             .expect("open");
         assert!(frames.next().await.is_some());
@@ -960,7 +960,7 @@ mod tests {
                 .expect("the source is open");
             let surface = video::Surface::rgba(&[0; 16], format.size).expect("2x2");
             let timestamp = moq_net::Timestamp::from_micros(7).expect("in range");
-            sender.push(video::Frame::new(surface, timestamp))
+            sender.push(video::Frame::new(timestamp, surface))
         });
         let mut frames = source.frames();
         let frame = tokio::time::timeout(std::time::Duration::from_secs(5), frames.next())

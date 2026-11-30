@@ -70,7 +70,7 @@ pub fn fps(frames_per_second: u32) -> FrameRate {
 pub fn single(size: Option<Size>) -> VideoEncoding {
     let mut rendition = VideoRendition::new("video");
     rendition.size = size;
-    rendition.config.kind = moq_video::encode::Kind::Software;
+    rendition.config.backend = moq_video::encode::Backend::Software;
     rendition.config.join = Duration::from_secs(1);
     VideoEncoding::single(rendition)
 }
@@ -190,7 +190,7 @@ pub fn feed(sender: FrameSender<Frame>, feed: Feed) -> AbortOnDropHandle<()> {
         loop {
             tick.tick().await;
             let image = I420::new(look.size, planes.clone()).expect("valid planes");
-            let frame = Frame::new(Surface::I420(image), clock.now(opened));
+            let frame = Frame::new(clock.now(opened), Surface::I420(image));
             if sender.push(frame).is_err() {
                 return;
             }

@@ -148,7 +148,7 @@ pub struct PlayerConfig {
     /// What to do with the audio, [`AudioMode::Off`] by default.
     pub audio: AudioMode,
     /// The decoder backend to open, `Auto` by default.
-    pub decoder: moq_video::decode::Kind,
+    pub decoder: moq_video::decode::Backend,
     /// How automatic selection follows the link.
     pub adaptation: Adaptation,
 }
@@ -159,7 +159,7 @@ impl Default for PlayerConfig {
             rendition: RenditionMode::default(),
             latency: DEFAULT_LATENCY,
             audio: AudioMode::Off,
-            decoder: moq_video::decode::Kind::default(),
+            decoder: moq_video::decode::Backend::default(),
             adaptation: Adaptation::default(),
         }
     }
@@ -189,7 +189,7 @@ impl PlayerConfig {
 
     /// Returns this config with `decoder` as the decoder backend to open.
     #[must_use]
-    pub fn with_decoder(mut self, decoder: moq_video::decode::Kind) -> Self {
+    pub fn with_decoder(mut self, decoder: moq_video::decode::Backend) -> Self {
         self.decoder = decoder;
         self
     }
@@ -251,7 +251,7 @@ pub(crate) struct PlaybackRecorder {
 pub(crate) struct Controls {
     pub(crate) mode: watch::Sender<RenditionMode>,
     pub(crate) latency: watch::Sender<Delay>,
-    pub(crate) decoder: watch::Sender<moq_video::decode::Kind>,
+    pub(crate) decoder: watch::Sender<moq_video::decode::Backend>,
     pub(crate) volume: watch::Sender<f32>,
 }
 
@@ -433,11 +433,12 @@ impl Player {
     ///
     /// The playout clock starts over at the new delay, so the schedule moves
     /// once: the next video frame or audio write anchors it again. The latency
-    /// is the subscription's [`Delay`], so a changed one also rebuilds the
-    /// video decoder behind the picture with the new range. The new decoder
-    /// takes over once it has caught up, as in a switch, and the current
-    /// picture stays up until then. Audio keeps its old range until it next
-    /// opens, because a rebuild would be audible.
+    /// is the subscription's [`Delay`]. A new `max` alone moves the video's
+    /// subscription in place. A new `min`, or a change to or from no `max`,
+    /// rebuilds the video decoder behind the picture with the new range: the
+    /// new decoder takes over once it has caught up, as in a switch, and the
+    /// current picture stays up until then. Audio keeps its old range until it
+    /// next opens, because a rebuild would be audible.
     ///
     /// This does not block or await, so there is nothing to cancel: the change
     /// is recorded before it returns, and the player's tasks apply it on their
@@ -464,7 +465,7 @@ impl Player {
     /// says so in [`PlayerStatus::switch_error`]. Automatic rendition switches
     /// also open under the failing backend, so they fail until the next
     /// `set_decoder`.
-    pub fn set_decoder(&self, decoder: moq_video::decode::Kind) {
+    pub fn set_decoder(&self, decoder: moq_video::decode::Backend) {
         self.controls.decoder.send_replace(decoder);
     }
 

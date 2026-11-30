@@ -131,6 +131,16 @@ impl poll::SendStream for SendStream {
         group::lock(&self.stream).reset(code.into()).ok();
     }
 
+    /// Resets the stream without delivering anything first.
+    ///
+    /// The offset is `()`, so there is nothing to deliver up to. moq-net asks
+    /// for this only on sessions whose
+    /// [`reliable_reset`](poll::Session::reliable_reset) is true, which iroh's
+    /// is not, so a plain reset is what the caller expects.
+    fn reset_at(&mut self, _offset: &(), code: u32) {
+        self.reset(code);
+    }
+
     fn poll_closed(&self, waiter: &Waiter) -> Poll<Result<(), TransportError>> {
         poll_op(&self.closed, waiter, || {
             Box::pin(group::lock(&self.stream).stopped())

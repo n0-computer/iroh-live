@@ -274,7 +274,7 @@ fn frames(size: Size, framerate: u32, clock: moq_mux::Clock) -> Result<BoxStream
         |mut state| async move {
             loop {
                 if let Some(picture) = state.pictures.take() {
-                    let frame = Frame::new(Surface::I420(picture), state.clock.now());
+                    let frame = Frame::new(state.clock.now(), Surface::I420(picture));
                     return Some((frame, state));
                 }
                 match state

@@ -283,7 +283,7 @@ queued at its urgency from the start, so a rendition switch, which opens new
 streams, is not affected. Requeueing a stream when its priority changes needs
 a change in noq.
 
-moq-quic, the QUIC stack behind moq-tokio, schedules groups with deficit round
+kuic, the QUIC stack behind moq-tokio, schedules groups with deficit round
 robin, which the mapping only approximates. Fairness is per stream and per
 turn, not per group and per byte, and only between streams of one tier. Two
 streams tied at one group's head take two turns to another group's one, and a
