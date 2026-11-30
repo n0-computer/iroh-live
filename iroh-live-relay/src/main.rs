@@ -12,10 +12,6 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    rustls::crypto::aws_lc_rs::default_provider()
-        .install_default()
-        .expect("failed to install crypto provider");
-
     // The relay's startup and session lines are at info, which `RUST_LOG`
     // left unset would hide.
     tracing_subscriber::fmt()

@@ -30,7 +30,7 @@ lto = "thin"
 
 [workspace.dependencies]
 # External
-iroh = { version = "1.5.0", default-features = false, features = ["metrics", "portmapper", "fast-apple-datapath", "tls-aws-lc-rs"] }
+iroh = { version = "1.5.0", default-features = false, features = ["metrics", "portmapper", "fast-apple-datapath"] }
 iroh-gossip = "0.103.0"
 noq-proto = { version = "1.5", default-features = false }
 iroh-tickets = "1.0.0"
@@ -60,7 +60,8 @@ egui-wgpu = "0.37.0"
 
 # In-repo crates
 iroh-live = { path = "iroh-live", default-features = false }
-iroh-live-node = { path = "iroh-live-node" }
+# Without a `crypto-*` feature, so the application's choice is the only one.
+iroh-live-node = { path = "iroh-live-node", default-features = false }
 moq-transport-iroh = { path = "moq-transport-iroh" }
 moq-ext-access = { path = "moq-ext-access" }
 moq-ext-adaptive = { path = "moq-ext-adaptive" }

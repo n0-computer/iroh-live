@@ -36,9 +36,6 @@
 //! }
 //!
 //! # async fn main_() -> Result<(), iroh_live_relay::Error> {
-//! rustls::crypto::aws_lc_rs::default_provider()
-//!     .install_default()
-//!     .expect("no crypto provider installed yet");
 //! iroh_live_relay::run(Cli::parse().relay).await
 //! # }
 //! ```
@@ -157,9 +154,11 @@ pub struct Config {
 /// Runs the relay server until a shutdown signal or an error.
 ///
 /// The first SIGINT or SIGTERM drains the browser sessions, and a second one
-/// ends the relay at once. Install a rustls crypto provider first, as the
-/// crate example does. The relay prints its endpoint id and the addresses it
-/// listens at to stdout, for an operator and for the browser tests.
+/// ends the relay at once. It runs iroh and moq-relay on
+/// [`iroh_live_node::crypto_provider`], the backend the `crypto-*` features
+/// select, or on a provider the process installed before. The relay prints
+/// its endpoint id and the addresses it listens at to stdout, for an
+/// operator and for the browser tests.
 ///
 /// # Errors
 ///
@@ -169,6 +168,9 @@ pub struct Config {
 /// [`Error::Relay`] if the moq relay cannot start or one of its listeners
 /// fails.
 pub async fn run(config: Config) -> Result<(), Error> {
+    // moq-relay builds its TLS configs on the process default, so install
+    // the provider before any of them, to share it with the iroh endpoint.
+    iroh_live_node::crypto_provider();
     // mDNS finds a ticket's publisher on this machine or LAN at once, where
     // pkarr and DNS take seconds and need internet. `Announce`, since clients
     // reach the relay by endpoint id.

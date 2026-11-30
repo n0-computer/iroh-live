@@ -24,7 +24,7 @@ which is built on this crate.
 ```rust
 use moq_transport_iroh::Transport;
 
-let endpoint = iroh::Endpoint::bind(iroh::endpoint::presets::N0).await?;
+// `endpoint` is a bound `iroh::Endpoint`.
 let transport = Transport::connect(&endpoint, peer).await?;
 let (session, driver) = moq_net::Client::new()
     .connect(moq_net::time::Instant::now(), transport)

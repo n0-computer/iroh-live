@@ -449,7 +449,7 @@ pub(crate) fn check_path(path: &Path) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use iroh::{Endpoint, SecretKey, endpoint::presets};
+    use iroh::{Endpoint, SecretKey};
 
     use super::*;
     use crate::{Node, NodeConfig};
@@ -473,7 +473,7 @@ mod tests {
     /// Dropping the guard frees the path, and a disarmed guard leaves it published.
     #[tokio::test]
     async fn the_unpublish_guard_frees_the_path_unless_disarmed() {
-        let endpoint = Endpoint::bind(presets::Minimal).await.expect("binds");
+        let endpoint = Endpoint::bind(crate::MinimalPreset).await.expect("binds");
         let node = Node::new(endpoint.clone(), NodeConfig::default());
         let path = "live/test/results";
 
@@ -506,7 +506,7 @@ mod tests {
     /// this calls the step it takes under the lock with its old generation.
     #[tokio::test]
     async fn a_replaced_peers_task_does_not_restore_its_set() {
-        let endpoint = Endpoint::bind(presets::Minimal).await.expect("binds");
+        let endpoint = Endpoint::bind(crate::MinimalPreset).await.expect("binds");
         let node = Node::new(endpoint.clone(), NodeConfig::default());
         let (revoked, kept) = (
             SecretKey::generate().public(),

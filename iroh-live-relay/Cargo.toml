@@ -43,7 +43,6 @@ clap = { version = "4.6.10", features = ["derive"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 anyhow = "1"
-rustls = { version = "0.23.46", features = ["aws-lc-rs"], default-features = false }
 include_dir = "0.7"
 dirs = "7"
 # Decodes the broadcast name in a request path. Already in the tree through `url`.
@@ -51,6 +50,13 @@ percent-encoding = "2"
 url = "2"
 
 [features]
+default = ["crypto-rind"]
+# The rustls backend for iroh, moq-relay's listeners and its clients, see
+# `iroh_live_node::crypto_provider`. With more than one on, aws-lc-rs wins
+# over ring, and ring over rind.
+crypto-rind = ["iroh-live-node/crypto-rind"]
+crypto-ring = ["iroh-live-node/crypto-ring"]
+crypto-aws-lc-rs = ["iroh-live-node/crypto-aws-lc-rs"]
 # qlog traces of every iroh connection, written into `QLOGDIR` if set. This
 # does not cover the browsers' connections, which moq-relay serves.
 qlog = ["iroh-live-node/qlog"]

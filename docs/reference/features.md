@@ -6,12 +6,15 @@ through to the crates below it.
 
 ## iroh-live
 
-No feature is on by default. `player` is the receive side, `publisher` the
-send side. A device feature turns on its side; a backend or codec feature
+Only `crypto-rind` is on by default. `player` is the receive side,
+`publisher` the send side. A device feature turns on its side; a backend or codec feature
 turns on no side and applies to whichever side is on.
 
 | Feature | Enables | Implies | Platform |
 |---|---|---|---|
+| `crypto-rind` | rind, pure Rust, as the crypto backend. The default | | all |
+| `crypto-ring` | ring as the crypto backend, for iroh's `tls-ring` | | all |
+| `crypto-aws-lc-rs` | aws-lc-rs as the crypto backend, for iroh's `tls-aws-lc-rs` | | all |
 | `full` | The usual app set | `media`, `capture`, `playback`, `render`, `record`, `pipewire`, `pulseaudio` | all |
 | `media` | Both sides of `iroh_live::media` | `player`, `publisher` | all |
 | `player` | Receive: `RemoteBroadcast`, `Player`, the decoders, `media::SubscriptionExt`, and `media::RoomExt` with `rooms` | | all |
@@ -39,6 +42,29 @@ and calls, with no codec dependency. A `player`-only build has no
 vendors OpenH264 as one library.
 
 `player` decodes without a speaker; `playback` adds the speaker.
+
+## Crypto backend
+
+The `crypto-*` features pick one rustls `CryptoProvider` for iroh's QUIC and
+TLS, its relay and DNS clients, and moq's QUIC, WebTransport and relay
+listeners. `iroh_live::crypto_provider` installs it as rustls's process
+default on first use, before an endpoint or a moq config is built, and every
+endpoint `MoqPreset`, `MinimalPreset` and `EndpointConfig` build runs on that
+same provider. A provider the application installed before is kept and used
+instead.
+
+Features are additive, so a build can end up with more than one. aws-lc-rs
+wins over ring, and ring over rind. A build with none of them on uses rind.
+
+moq requires rind, so it is compiled in with every backend. moq-auth's JWTs,
+the QUIC Retry tag and moq's self-signed certificates stay on rind whatever
+the feature. `crypto-rind` builds neither ring nor aws-lc-rs, and needs no C
+toolchain for TLS. `crypto-aws-lc-rs` needs cmake and a C compiler for
+aws-lc-sys, for every target.
+
+iroh's `presets::N0` and `presets::Minimal` exist only with one of iroh's
+`tls-*` features, so a `crypto-rind` build does not have them. Use
+`MoqPreset` and `MinimalPreset` instead.
 
 The audio server behind `pipewire` and `pulseaudio` is checked at runtime,
 so a build with either still runs on a system without that server, and
@@ -83,7 +109,8 @@ define them:
 | `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2` | none |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
-| `iroh-live-node` | `jwt`, `rcan`, forwarded to `moq-ext-access`, and `qlog`, forwarded to `iroh` | none |
+| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, and `qlog`, forwarded to `iroh` | `crypto-rind` |
+| `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog` | `crypto-rind` |
 
 `moq-ext-publisher` and `moq-ext-player` encode and decode with no feature at
 all. They cannot open a device or draw until `capture`, `playback` or

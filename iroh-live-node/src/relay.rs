@@ -393,6 +393,9 @@ fn uplink(
         };
         return Ok((uplink, auth::Tokens::new(config.tokens.clone())));
     }
+    // The client's TLS config reads the process default, which has to be the
+    // provider the node's endpoint runs on.
+    crate::crypto_provider();
     let mut tokio_config = moq_tokio::client::Config::default();
     tokio_config.connect.tokens = config.tokens.clone();
     let mut client = tokio_config

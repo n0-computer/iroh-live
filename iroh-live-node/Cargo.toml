@@ -43,6 +43,9 @@ n0-watcher = "1.0.1"
 # CUBIC and NewReno a `Congestion` names.
 noq-proto = { workspace = true }
 percent-encoding = "2.3.2"
+# The crypto provider iroh and moq share, see `crypto-*` below. The ring and
+# aws-lc-rs providers come with their features.
+rustls = { version = "0.23.46", default-features = false, features = ["std"] }
 serde = "1.0.229"
 # `time` seeds each session driver's clock, `macros` is for `select!`.
 tokio = { version = "1.54.1", features = ["sync", "time", "macros", "rt"] }
@@ -51,6 +54,14 @@ tracing = "0.1.44"
 url = "2.5.9"
 
 [features]
+default = ["crypto-rind"]
+# The rustls crypto backend for iroh's QUIC and TLS and for moq's transports
+# (see `crypto_provider`). Features are additive: with more than one on,
+# aws-lc-rs wins over ring, and ring over rind. rind, pure Rust, is also what
+# a build gets with none on, since moq always compiles it in.
+crypto-rind = []
+crypto-ring = ["iroh/tls-ring", "rustls/ring"]
+crypto-aws-lc-rs = ["iroh/tls-aws-lc-rs", "rustls/aws-lc-rs"]
 # Re-exports the JWT verifier as `policy::JwtVerifier`.
 jwt = ["moq-ext-access/jwt"]
 # Re-exports the rcan verifier and its capability as `policy::RcanVerifier`.

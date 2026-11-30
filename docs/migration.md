@@ -16,12 +16,19 @@ behavior.
 - **Tickets.** `LiveTicket` (`iroh-live:...`) becomes `BroadcastTicket`
   (`ilv1:...`), which holds a full path. Room tickets have the new kind
   `room2`. Old tickets do not parse.
+- **Crypto backend.** iroh and moq share one rustls provider, picked by
+  `crypto-rind` (the default), `crypto-ring` or `crypto-aws-lc-rs`, and
+  installed as the process default by `iroh_live::crypto_provider`. The
+  workspace no longer turns on iroh's `tls-aws-lc-rs`, so with `crypto-rind`
+  iroh's `presets::N0` and `presets::Minimal` are gone. Bind with `MoqPreset`
+  or `MinimalPreset`. The relay no longer installs aws-lc-rs itself.
 - **The moq dependency.** The workspace builds against moq's unreleased `main`
   branch, pinned by git rev, instead of a patched fork of the crates.io
   releases. iroh-live is a git dependency, see
   [Install](getting-started/install.md#use-the-library).
-- **Features.** `iroh-live` has no default features. Ask for `full`, or pick
-  from the [features reference](reference/features.md). `media` is now
+- **Features.** `iroh-live`'s only default feature is `crypto-rind`, the
+  crypto backend. Ask for `full`, or pick from the
+  [features reference](reference/features.md). `media` is now
   `player` and `publisher` together, and each device feature turns on only
   its own side:
 

@@ -114,12 +114,17 @@ router.shutdown().await?;
 //! rooms, and [`calls::Error`] from calls. Each one converts into [`Error`], so
 //! `?` works in a function that returns it.
 //!
-//! No feature is on by default. `player` builds the receive side of
-//! `media`, `publisher` the send side, and `media` both. Device features
-//! turn on their side: `capture`, `file` and `rpicam` imply `publisher`,
-//! `playback`, `render` and `record` imply `player`. `pipewire`,
-//! `pulseaudio` and the hardware codecs apply to whichever side is on;
-//! `pipewire` with `publisher` also builds device capture.
+//! Only `crypto-rind` is on by default. `crypto-rind`, `crypto-ring` and
+//! `crypto-aws-lc-rs` pick the rustls backend that iroh and moq share, see
+//! [`crypto_provider`]. With more than one on, aws-lc-rs wins over ring and
+//! ring over rind.
+//!
+//! `player` builds the receive side of `media`, `publisher` the send side,
+//! and `media` both. Device features turn on their side: `capture`, `file`
+//! and `rpicam` imply `publisher`, `playback`, `render` and `record` imply
+//! `player`. `pipewire`, `pulseaudio` and the hardware codecs apply to
+//! whichever side is on; `pipewire` with `publisher` also builds device
+//! capture.
 //! `full` is the usual app set, and `rooms` re-exports `iroh-live-rooms`
 //! and adds `RoomsNode`.
 //! Without a side the crate is the node, the layout, calls and endpoint
@@ -195,9 +200,10 @@ pub use iroh_live_node::moq_net;
 pub use self::rooms_node::RoomsNode;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
-    LinkKind, Mdns, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node, NodeConfig,
-    Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session, Subscription,
-    UnpublishOnDrop, ValueError, ValueReader, ValueWriter, layout, load_or_create_secret_key,
+    LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
+    NodeConfig, Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session,
+    Subscription, UnpublishOnDrop, ValueError, ValueReader, ValueWriter, crypto_provider, layout,
+    load_or_create_secret_key,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;

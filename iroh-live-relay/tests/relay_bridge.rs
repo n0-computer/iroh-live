@@ -1,6 +1,6 @@
 //! The relay's bridging, pulls and admission, over real connections.
 //!
-//! Endpoints use `presets::Minimal` and a shared `MemoryLookup`, so no test
+//! Endpoints use `MinimalPreset` and a shared `MemoryLookup`, so no test
 //! needs network discovery. Each test binds its own relay and endpoints, on
 //! random ports and with fresh keys, and each endpoint has its own entry in
 //! the lookup. The tests therefore share nothing and run in parallel.
@@ -167,7 +167,7 @@ impl TestRelay {
             .map(<[u8]>::to_vec)
             .collect();
 
-        let iroh = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        let iroh = iroh::Endpoint::builder(iroh_live_node::MinimalPreset)
             .address_lookup(lookup().clone())
             .secret_key(secret_key)
             .alpns(alpns)

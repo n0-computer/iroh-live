@@ -1,11 +1,15 @@
 //! The endpoint preset for MoQ and its congestion controllers.
 //!
-//! [`MoqPreset`] is iroh's N0 preset with a QUIC transport tuned for MoQ.
+//! [`MoqPreset`] is iroh's N0 preset with this crate's crypto provider and a
+//! QUIC transport tuned for MoQ.
 //! [`Congestion`] names the controllers to choose from.
 
 use std::{fmt, str::FromStr, sync::Arc};
 
-use iroh::endpoint::{Builder, QuicTransportConfig, presets};
+use iroh::{
+    address_lookup::{PkarrPublisher, PkarrResolver},
+    endpoint::{Builder, QuicTransportConfig, default_relay_mode, presets},
+};
 use n0_error::stack_error;
 use noq_proto::congestion::{Bbr3Config, ControllerFactory, CubicConfig, NewRenoConfig};
 
@@ -13,7 +17,13 @@ use noq_proto::congestion::{Bbr3Config, ControllerFactory, CubicConfig, NewRenoC
 #[cfg(feature = "qlog")]
 const QLOG_PREFIX: &str = "iroh-live";
 
-/// iroh's [`N0`](presets::N0) preset with BBR3 congestion control.
+/// iroh's N0 preset with BBR3 congestion control.
+///
+/// It sets what iroh's `presets::N0` sets: n0's pkarr publisher and resolver,
+/// its DNS address lookup and the default relays. The crypto provider is
+/// [`crypto_provider`](crate::crypto_provider), the backend this crate's
+/// features select, where iroh's preset would pick one by iroh's own `tls-*`
+/// features.
 ///
 /// Works anywhere iroh takes a preset:
 ///
@@ -37,8 +47,16 @@ pub struct MoqPreset;
 
 impl presets::Preset for MoqPreset {
     fn apply(self, builder: Builder) -> Builder {
-        presets::N0
+        let mut builder = crate::MinimalPreset
             .apply(builder)
+            .address_lookup(PkarrPublisher::n0_dns())
+            .address_lookup(PkarrResolver::n0_dns());
+        #[cfg(not(target_family = "wasm"))]
+        {
+            builder = builder.address_lookup(iroh::address_lookup::DnsAddressLookup::n0_dns());
+        }
+        builder
+            .relay_mode(default_relay_mode())
             .transport_config(Congestion::default().transport_config())
     }
 }
