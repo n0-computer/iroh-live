@@ -17,44 +17,39 @@ to join through.
 
 ## From Rust
 
-Rooms need the `rooms` feature. The node's config must let members publish
-under their room paths, so it takes the union of the live layout and
-`RoomsLayout`. `Rooms::mount` adds the gossip protocol to the router next to
-the transport.
+Rooms need the `rooms` feature. `RoomsNode::bind` binds an endpoint and
+sets up a node for rooms on it. The node's config takes the union of the live
+layout and `RoomsLayout`, so members publish under their room paths, and the
+router accepts both the node's sessions and the rooms' gossip.
+`RoomsNode::shutdown` leaves every joined room, which tells the other members
+at once, and then shuts the node and the router down. A room stops with its
+last `Room` handle and tells nobody, so keep one until the shutdown.
 
 This program creates a room, prints its ticket, publishes a test pattern, and
 plays the first broadcast another member announces. Pass a ticket to join
 instead.
 
 ```rust,no_run
-use iroh::{Watcher, protocol::Router};
+use std::time::Duration;
+
+use iroh::Watcher;
 use iroh_live::{
-    EndpointConfig, Node,
-    layout::LiveLayout,
+    EndpointConfig, RoomsNode,
     media::{
         LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoRendition, VideoSource, video,
     },
-    rooms::{RoomTicket, Rooms},
+    rooms::RoomTicket,
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let layout = LiveLayout::default();
-    let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(
-        endpoint.clone(),
-        iroh_live::layout::config((layout, iroh_live::rooms::RoomsLayout)),
-    );
-    let rooms = Rooms::new(&node);
     // Members dial in over gossip and moq.
-    let _router = rooms
-        .mount(node.mount(Router::builder(endpoint)))
-        .spawn();
+    let live = RoomsNode::bind(EndpointConfig::from_env()?).await?;
     let ticket = match std::env::args().nth(1) {
         Some(ticket) => ticket.parse()?,
         None => RoomTicket::generate(),
     };
-    let room = rooms.join(&ticket, Some("ada".into())).await?;
+    let room = live.rooms.join(&ticket, Some("ada".into())).await?;
     println!("room ticket: {}", room.ticket());
 
     let broadcast: LocalBroadcast = room.publish("cam")?;
@@ -83,14 +78,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(frame) = frames.next().await {
         println!("{peer} {name}: {}", frame.size());
     }
+    live.shutdown(Duration::from_secs(2)).await;
     Ok(())
 }
 ```
 
-Only an application that passes `RoomsLayout` to its config lets members
-publish room broadcasts. The `rooms` feature alone grants nothing. A node
-that joins a room without `Rooms::mount` logs a warning, since the other
-members cannot reach its gossip.
+Only an application whose config includes `RoomsLayout`, as `RoomsNode`'s
+does, lets members publish room broadcasts. The `rooms` feature alone grants
+nothing. An application that builds its own node and router composes the
+layouts with `layout::config((LiveLayout::default(), RoomsLayout))`, creates
+the service with `Rooms::new(&node)`, and mounts it with `Rooms::mount` next
+to `Node::mount`. A node that joins a room without `Rooms::mount` logs a
+warning, since the other members cannot reach its gossip.
 
 ## Membership
 

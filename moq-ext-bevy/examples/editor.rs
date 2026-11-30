@@ -39,10 +39,9 @@ use bevy::{
     prelude::*,
 };
 use clap::Parser;
-use iroh::{EndpointId, protocol::Router};
+use iroh::EndpointId;
 use iroh_live::{
-    EndpointConfig, Node, ValueWriter,
-    layout::LiveLayout,
+    EndpointConfig, RoomsNode, ValueWriter,
     media::{
         AudioMode, LocalBroadcast, Player, PlayerConfig, RemoteBroadcast, RoomExt, VideoEncoding,
         VideoRendition,
@@ -52,7 +51,7 @@ use iroh_live::{
         },
         video,
     },
-    rooms::{MemberValues, Room, RoomState, RoomTicket, Rooms, RoomsLayout, chat::Chat},
+    rooms::{MemberValues, Room, RoomState, RoomTicket, chat::Chat},
 };
 use moq_ext_bevy::{VideoTexture, VideoTexturePlugin};
 use n0_error::{Result, StdResultExt};
@@ -281,8 +280,12 @@ enum Hud {
 #[derive(Resource)]
 struct Launch {
     tokio: runtime::Handle,
-    /// The room and the router once joined, to leave after the window closes.
-    joined: Arc<OnceLock<(Room, Router)>>,
+    /// The node and the room once joined, to leave and shut down after the window closes.
+    ///
+    /// Bevy drops [`Net`] with the window, and the room's actor stops with its
+    /// last handle, so this one keeps the room running until the shutdown
+    /// leaves it.
+    joined: Arc<OnceLock<(RoomsNode, Room)>>,
     connecting: Option<oneshot::Receiver<Result<Net>>>,
     name: String,
     ticket: String,
@@ -395,13 +398,8 @@ fn main() -> Result<()> {
         )
         .run();
 
-    if let Some((room, router)) = joined.get() {
-        let shutdown = async {
-            room.leave().await;
-            router.shutdown().await.ok();
-        };
-        rt.block_on(tokio::time::timeout(Duration::from_secs(2), shutdown))
-            .ok();
+    if let Some((live, _room)) = joined.get() {
+        rt.block_on(live.shutdown(Duration::from_secs(2)));
     }
     Ok(())
 }
@@ -411,17 +409,11 @@ async fn connect(
     name: Option<String>,
     ticket: Option<RoomTicket>,
     tokio: runtime::Handle,
-    joined: Arc<OnceLock<(Room, Router)>>,
+    joined: Arc<OnceLock<(RoomsNode, Room)>>,
 ) -> Result<Net> {
-    let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(
-        endpoint.clone(),
-        iroh_live::layout::config((LiveLayout::default(), RoomsLayout)),
-    );
-    let rooms = Rooms::new(&node);
-    let router = rooms.mount(node.mount(Router::builder(endpoint))).spawn();
+    let live = RoomsNode::bind(EndpointConfig::from_env()?).await?;
     let ticket = ticket.unwrap_or_else(RoomTicket::generate);
-    let room = rooms.join(&ticket, name).await?;
+    let room = live.rooms.join(&ticket, name).await?;
 
     // `publish_state` writes the first state.
     let state = room.publish_value(WORLD, STATE)?;
@@ -433,7 +425,7 @@ async fn connect(
     let chat = Chat::new(&room)?;
     let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
     info!(ticket = %room.ticket(), "joined the room");
-    joined.set((room.clone(), router)).ok();
+    joined.set((live, room.clone())).ok();
     Ok(Net {
         tokio,
         ticket: room.ticket().to_string(),

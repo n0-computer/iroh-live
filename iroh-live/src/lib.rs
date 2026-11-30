@@ -80,6 +80,10 @@ router.shutdown().await?;
 //! - [`BroadcastTicket`]: a publisher's endpoint id and the path of a broadcast.
 //! - [`calls::Calls`]: one-to-one calls.
 #![cfg_attr(
+    feature = "rooms",
+    doc = "- [`RoomsNode`]: a node that serves live broadcasts and rooms, bound in one call."
+)]
+#![cfg_attr(
     feature = "publisher",
     doc = "- [`LocalBroadcast`](media::LocalBroadcast): a broadcast this node publishes, from [`media`]."
 )]
@@ -116,7 +120,8 @@ router.shutdown().await?;
 //! `playback`, `render` and `record` imply `player`. `pipewire`,
 //! `pulseaudio` and the hardware codecs apply to whichever side is on;
 //! `pipewire` with `publisher` also builds device capture.
-//! `full` is the usual app set, and `rooms` re-exports `iroh-live-rooms`.
+//! `full` is the usual app set, and `rooms` re-exports `iroh-live-rooms`
+//! and adds `RoomsNode`.
 //! Without a side the crate is the node, the layout, calls and endpoint
 //! setup.
 
@@ -128,6 +133,8 @@ mod error;
 mod member;
 #[cfg(feature = "player")]
 mod network;
+#[cfg(feature = "rooms")]
+mod rooms_node;
 
 /// Sources, broadcasts and players, with the codec stacks they sit on.
 ///
@@ -184,6 +191,8 @@ pub use iroh_live_node as node;
 pub use iroh_live_node::moq_net;
 // A type that a top-level item's method takes or returns is top-level too,
 // so a caller never has to guess which path holds it.
+#[cfg(feature = "rooms")]
+pub use self::rooms_node::RoomsNode;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, Mdns, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node, NodeConfig,
