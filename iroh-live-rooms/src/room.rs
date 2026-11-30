@@ -2,17 +2,18 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Instant,
 };
 
 use iroh::EndpointId;
 use iroh_gossip::TopicId;
-use iroh_live_node::{Audience, Node, Publication, Subscription, layout::Layout};
-use moq_net::{Prefix, Prefixes, broadcast};
+use iroh_live_node::{Audience, Node, Publication, Subscription, ValueWriter, layout::Layout};
+use moq_net::{Prefix, Prefixes, broadcast, track};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::{Watchable, Watcher};
+use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, info};
 
@@ -23,6 +24,20 @@ use crate::{rooms::Error, ticket::RoomTicket};
 pub struct RoomState {
     /// Every other member, by endpoint id. This node is not among them.
     pub members: BTreeMap<EndpointId, RoomMember>,
+}
+
+impl RoomState {
+    /// Returns the name member `id` goes by: its display name, or its short endpoint id.
+    ///
+    /// The short id stands in for a member that announced no name, and for an
+    /// id that is not a member, such as one that just left.
+    #[must_use]
+    pub fn member_name(&self, id: EndpointId) -> String {
+        self.members
+            .get(&id)
+            .and_then(|member| member.display_name.clone())
+            .unwrap_or_else(|| id.fmt_short().to_string())
+    }
 }
 
 /// One member of a room.
@@ -77,6 +92,23 @@ pub enum MemberConnection {
 pub struct Room {
     pub(crate) inner: Arc<Inner>,
     pub(crate) _actor: Arc<AbortOnDropHandle<()>>,
+}
+
+/// A room that does not keep its actor running, see [`Room::downgrade`].
+#[derive(Debug)]
+pub(crate) struct WeakRoom {
+    inner: Weak<Inner>,
+    actor: Weak<AbortOnDropHandle<()>>,
+}
+
+impl WeakRoom {
+    /// Returns the room if a handle still keeps its actor running.
+    pub(crate) fn upgrade(&self) -> Option<Room> {
+        Some(Room {
+            inner: self.inner.upgrade()?,
+            _actor: self.actor.upgrade()?,
+        })
+    }
 }
 
 /// What every handle of a room shares with its actor.
@@ -161,6 +193,67 @@ impl Room {
     where
         B: TryFrom<broadcast::Producer, Error: std::error::Error + Send + Sync + 'static>,
     {
+        let path = self.local_path(name)?;
+        // `B` is built before the broadcast is announced, so no member finds
+        // it without the tracks `B` creates, such as a catalog.
+        let (publication, filled) =
+            self.inner
+                .node
+                .publish_with(path, self.audience(), |producer| {
+                    B::try_from(producer.clone())
+                })?;
+        self.add_local(name, &publication, None);
+        Ok(filled)
+    }
+
+    /// Publishes a broadcast into the room as `name` whose one track `track` holds a latest-value JSON value.
+    ///
+    /// For state the members share, such as presence, a cursor or a game:
+    /// each [`update`](ValueWriter::update) replaces the value, and a member
+    /// that subscribes late gets the current one at once. Members read it
+    /// from everyone with [`read_values`](Self::read_values), or from one
+    /// member with [`subscribe`](Self::subscribe) and
+    /// [`Subscription::value_track`]. The track exists before the broadcast
+    /// is announced, so no member misses it, and the broadcast carries no
+    /// media catalog. The last clone of the writer to drop finishes the track
+    /// and closes the broadcast, which takes `name` out of the room. Otherwise
+    /// it stays as [`publish`](Self::publish) describes.
+    ///
+    /// # Errors
+    ///
+    /// As [`publish`](Self::publish).
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(room: iroh_live_rooms::Room) -> Result<(), Box<dyn std::error::Error>> {
+    /// let presence = room.publish_value::<String>("presence", "status")?;
+    /// presence.update(&"typing".to_owned())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn publish_value<T: Serialize>(
+        &self,
+        name: &str,
+        track: &str,
+    ) -> Result<ValueWriter<T>, Error> {
+        let path = self.local_path(name)?;
+        let (publication, writer) = self
+            .inner
+            .node
+            .publish_value(path, self.audience(), track)?;
+        self.add_local(name, &publication, Some(writer.producer().demand()));
+        Ok(writer)
+    }
+
+    /// Returns the path of this member's broadcast `name` in the room.
+    ///
+    /// Fails as [`publish`](Self::publish) does for an invalid name or a left room.
+    fn local_path(&self, name: &str) -> Result<String, Error> {
         if name.is_empty() || name.contains('/') {
             return Err(e!(Error::InvalidName {
                 name: name.to_owned()
@@ -169,14 +262,19 @@ impl Room {
         if self.inner.done.get() {
             return Err(e!(Error::Left));
         }
-        let topic = self.inner.ticket.topic_id();
-        // `B` is built before the broadcast is announced, so no member finds
-        // it without the tracks `B` creates, such as a catalog.
-        let (publication, filled) = self.inner.node.publish_with(
-            room_path(topic, self.inner.me, name),
-            Audience::Peers(self.inner.members.clone()),
-            |producer| B::try_from(producer.clone()),
-        )?;
+        Ok(room_path(self.inner.ticket.topic_id(), self.inner.me, name))
+    }
+
+    /// Returns the audience of this member's room broadcasts, the other members.
+    fn audience(&self) -> Audience {
+        Audience::Peers(self.inner.members.clone())
+    }
+
+    /// Announces `publication` as this member's broadcast `name`, until it is withdrawn.
+    ///
+    /// With `track`, closes the broadcast once that track ends, which
+    /// withdraws it.
+    fn add_local(&self, name: &str, publication: &Publication, track: Option<track::Demand>) {
         info!(%name, path = %publication.path(), "published into the room");
         {
             let mut local = self.inner.local.lock().expect("poisoned");
@@ -187,7 +285,21 @@ impl Room {
                 let name = name.to_owned();
                 let publication = publication.clone();
                 AbortOnDropHandle::new(tokio::spawn(async move {
-                    publication.withdrawn().await;
+                    let ended = async {
+                        match track {
+                            // Ends with any outcome, a finish or a drop.
+                            Some(track) => drop(track.closed().await),
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        () = publication.withdrawn() => {}
+                        () = ended => {
+                            debug!(%name, "the value track ended, closing the broadcast");
+                            publication.broadcast().close();
+                            publication.withdrawn().await;
+                        }
+                    }
                     if let Some(inner) = inner.upgrade() {
                         debug!(%name, "room broadcast withdrawn");
                         inner.remove_local(&name, &publication);
@@ -203,7 +315,6 @@ impl Room {
             );
         }
         self.inner.bump_local();
-        Ok(filled)
     }
 
     /// Takes `name` out of the room, if this member publishes it.
@@ -271,6 +382,14 @@ impl Room {
             if done.updated().await.is_err() {
                 break;
             }
+        }
+    }
+
+    /// Returns a handle that does not keep the room's actor running.
+    pub(crate) fn downgrade(&self) -> WeakRoom {
+        WeakRoom {
+            inner: Arc::downgrade(&self.inner),
+            actor: Arc::downgrade(&self._actor),
         }
     }
 }
@@ -370,6 +489,27 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
+
+    #[test]
+    fn a_member_goes_by_its_display_name_or_its_short_id() {
+        let (named, unnamed, gone) = (
+            SecretKey::from_bytes(&[1; 32]).public(),
+            SecretKey::from_bytes(&[2; 32]).public(),
+            SecretKey::from_bytes(&[3; 32]).public(),
+        );
+        let mut state = RoomState::default();
+        state.members.insert(
+            named,
+            RoomMember {
+                display_name: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        state.members.insert(unnamed, RoomMember::default());
+        assert_eq!(state.member_name(named), "ada");
+        assert_eq!(state.member_name(unnamed), unnamed.fmt_short().to_string());
+        assert_eq!(state.member_name(gone), gone.fmt_short().to_string());
+    }
 
     #[test]
     fn a_room_path_names_topic_and_publisher() {

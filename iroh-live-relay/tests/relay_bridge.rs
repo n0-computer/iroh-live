@@ -1608,25 +1608,6 @@ async fn a_pull_keeps_the_publishers_other_broadcasts_out() {
     publisher.shutdown().await;
 }
 
-/// Binds a node with rooms that accepts both MoQ and the rooms' gossip.
-async fn room_node() -> (
-    iroh::Endpoint,
-    iroh_live_node::Node,
-    iroh_live_rooms::Rooms,
-    iroh::protocol::Router,
-) {
-    let endpoint = endpoint().await;
-    let node = iroh_live_node::Node::new(
-        endpoint.clone(),
-        iroh_live::layout::config((LiveLayout::default(), iroh_live_rooms::RoomsLayout)),
-    );
-    let rooms = iroh_live_rooms::Rooms::new(&node);
-    let router = rooms
-        .mount(node.mount(iroh::protocol::Router::builder(endpoint.clone())))
-        .spawn();
-    (endpoint, node, rooms, router)
-}
-
 /// A forged room broadcast that a relay routes never reaches the room.
 ///
 /// The room reads each member over its own session, even with the forgery routed first.
@@ -1634,9 +1615,10 @@ async fn room_node() -> (
 async fn a_relay_cannot_forge_a_room_members_broadcast() {
     let _ = tracing_subscriber::fmt::try_init();
     let relay = TestRelay::start().await;
-    let (alice_endpoint, alice_node, alice_rooms, alice_router) = room_node().await;
-    let (bob_endpoint, bob_node, bob_rooms, bob_router) = room_node().await;
-    let room_a = alice_rooms
+    let alice = iroh_live::RoomsNode::new(endpoint().await);
+    let bob = iroh_live::RoomsNode::new(endpoint().await);
+    let room_a = alice
+        .rooms
         .join(
             &iroh_live_rooms::RoomTicket::generate(),
             Some("alice".into()),
@@ -1644,7 +1626,7 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
         .await
         .expect("join");
     let topic = room_a.ticket().topic_id();
-    let cam_path = format!("rooms/{}/{topic}/cam", bob_endpoint.id());
+    let cam_path = format!("rooms/{}/{topic}/cam", bob.node.id());
 
     // Mallory publishes Bob's camera into the relay before Bob is there.
     let mallory = moq_tokio::origin::spawn();
@@ -1668,21 +1650,19 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
     .await;
 
     // Alice consumes through the relay, and the forged route is in her table.
-    let link = attached(&alice_node, &relay).await;
-    routed(&alice_node.origin(), cam_path.as_str()).await;
+    let link = attached(&alice.node, &relay).await;
+    routed(&alice.node.origin(), cam_path.as_str()).await;
 
-    let room_b = bob_rooms
+    let room_b = bob
+        .rooms
         .join(&room_a.ticket(), Some("bob".into()))
         .await
         .expect("join");
     let cam: moq_net::broadcast::Producer = room_b.publish("cam").expect("publish");
     let _writer = counter(&cam, 0);
-    let subscription = step(
-        "subscribe timeout",
-        room_a.subscribe(bob_endpoint.id(), "cam"),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe timeout", room_a.subscribe(bob.node.id(), "cam"))
+        .await
+        .expect("subscribe");
     let frame = first_frame(&subscription.broadcast(), "data").await;
     assert_ne!(
         &frame.payload[..],
@@ -1690,13 +1670,9 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
         "the relay's forgery reached the room"
     );
 
-    room_b.leave().await;
-    room_a.leave().await;
-    bob_node.shutdown().await;
-    alice_node.shutdown().await;
-    bob_router.shutdown().await.expect("router");
-    alice_router.shutdown().await.expect("router");
-    drop((alice_endpoint, link));
+    bob.shutdown().await;
+    alice.shutdown().await;
+    drop(link);
 }
 
 /// A relay link over QUIC, through moq-tokio, publishes one node's broadcast to another.

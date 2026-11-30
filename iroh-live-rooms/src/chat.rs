@@ -1,20 +1,26 @@
 //! Room chat: one more broadcast every member publishes into the room.
 //!
-//! The broadcast carries a `chat` track, a JSON window of the last ten seconds
-//! of messages, which `@moq/room` reads too. It is the format moq-room wrote
-//! before upstream removed that crate.
+//! The broadcast is named [`NAME`] and carries a `chat` track, a JSON window
+//! of the last ten seconds of messages, which `@moq/room` reads too.
+//!
+//! [`Chat`] is the whole thing in one handle: it publishes this member's chat,
+//! reads every other member's, and hands their messages over through
+//! [`Chat::try_recv`] or [`Chat::recv`]. [`Chat::split`] parts it into the
+//! [`Writer`] and the [`Messages`], for an application that sends from one
+//! place and receives in another.
 
 use std::{collections::VecDeque, time::Duration};
 
-use eframe::egui;
 use iroh::EndpointId;
-use iroh_live::rooms::Room;
+use iroh_live_node::Subscription;
 use moq_json::window;
 use moq_net::{broadcast, track};
 use n0_error::{Result, StdResultExt};
 use n0_future::task::AbortOnDropHandle;
 use tokio::{sync::mpsc, time::Instant};
 use tracing::{debug, warn};
+
+use crate::{MemberSubscriptions, Room};
 
 /// The name of the track that carries the chat window.
 const TRACK: &str = "chat";
@@ -29,26 +35,127 @@ const HISTORY: Duration = Duration::from_secs(10);
 type Event = window::Event<String>;
 
 /// The name of the chat broadcast.
-pub(super) const NAME: &str = "chat";
+pub const NAME: &str = "chat";
 
 /// How many typed messages wait for the writer task.
 const SEND_QUEUE: usize = 16;
 
-/// How long a reader waits before reading a member again.
-const RETRY: Duration = Duration::from_secs(2);
+/// How many received messages wait for the application in [`Messages`].
+const RECV_QUEUE: usize = 64;
 
 /// How many delivered messages a reader remembers to skip replays.
 const REMEMBERED: usize = 64;
 
 /// A message another member sent.
+#[derive(Debug, Clone)]
+pub struct Message {
+    /// The member that sent it.
+    pub from: EndpointId,
+    /// The message text.
+    pub text: String,
+}
+
+/// This member's chat in a room, and every other member's.
+///
+/// Dropping it withdraws this member's chat and stops the readers. Neither
+/// keeps the room joined: the readers stop once its last handle drops.
 #[derive(Debug)]
-pub(super) struct Message {
-    pub(super) from: EndpointId,
-    pub(super) text: String,
+pub struct Chat {
+    writer: Writer,
+    messages: Messages,
+}
+
+impl Chat {
+    /// Publishes this member's chat into `room` and starts reading the others.
+    ///
+    /// Keeps one reader per member that publishes [`NAME`], as the
+    /// membership changes. A reader follows the member through
+    /// [`Room::subscriptions`], and a new subscription replays the member's
+    /// window without repeating the messages delivered already.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the chat broadcast cannot be published.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    pub fn new(room: &Room) -> Result<Self> {
+        let writer: Writer = room.publish(NAME)?;
+        let (tx, rx) = mpsc::channel(RECV_QUEUE);
+        let weak = room.downgrade();
+        let follow = room.for_each_member(NAME, move |from| {
+            let subscriptions = weak.upgrade().map(|room| room.subscriptions(from, NAME));
+            read(subscriptions, from, tx.clone())
+        });
+        Ok(Self {
+            writer,
+            messages: Messages {
+                rx,
+                _follow: follow,
+            },
+        })
+    }
+
+    /// Sends `text` to the room, unless the writer is backed up.
+    ///
+    /// Other members' copies come back through [`recv`](Self::recv), this
+    /// member's own do not.
+    pub fn send(&self, text: impl Into<String>) {
+        self.writer.send(text);
+    }
+
+    /// Returns the next received message, if one is waiting.
+    pub fn try_recv(&mut self) -> Option<Message> {
+        self.messages.try_recv()
+    }
+
+    /// Waits for the next received message.
+    ///
+    /// Returns `None` once the room was left. Cancel safe.
+    pub async fn recv(&mut self) -> Option<Message> {
+        self.messages.recv().await
+    }
+
+    /// Parts the chat into its writer and its received messages.
+    ///
+    /// Dropping the writer withdraws this member's chat, and dropping the
+    /// messages stops the readers.
+    #[must_use]
+    pub fn split(self) -> (Writer, Messages) {
+        (self.writer, self.messages)
+    }
+}
+
+/// The messages other members send, from [`Chat::split`].
+///
+/// Dropping it stops the readers.
+#[derive(Debug)]
+pub struct Messages {
+    rx: mpsc::Receiver<Message>,
+    _follow: AbortOnDropHandle<()>,
+}
+
+impl Messages {
+    /// Returns the next received message, if one is waiting.
+    pub fn try_recv(&mut self) -> Option<Message> {
+        self.rx.try_recv().ok()
+    }
+
+    /// Waits for the next received message.
+    ///
+    /// Returns `None` once the room was left. Cancel safe.
+    pub async fn recv(&mut self) -> Option<Message> {
+        self.rx.recv().await
+    }
 }
 
 /// This member's chat broadcast, and the task that writes and expires it.
-pub(super) struct Writer {
+///
+/// Built by `room.publish::<Writer>(NAME)`, which creates the track before
+/// the room announces the broadcast, or taken from [`Chat::split`].
+#[derive(Debug)]
+pub struct Writer {
     tx: mpsc::Sender<String>,
     _task: AbortOnDropHandle<()>,
 }
@@ -63,8 +170,31 @@ impl Drop for ClosesOnDrop {
 }
 
 impl Writer {
-    /// Writes the chat into `producer`, the broadcast published into the room.
-    pub(super) fn new(mut producer: broadcast::Producer) -> Result<Self> {
+    /// Sends `text` to the room, unless the writer is backed up.
+    pub fn send(&self, text: impl Into<String>) {
+        if self.tx.try_send(text.into()).is_err() {
+            warn!("the chat writer is backed up, dropping a message");
+        }
+    }
+}
+
+impl TryFrom<broadcast::Producer> for Writer {
+    type Error = moq_net::Error;
+
+    /// Creates the chat track on `producer` and starts writing it.
+    ///
+    /// [`Room::publish`] builds a writer this way before it announces the
+    /// broadcast, so no member finds the broadcast without its track.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`moq_net::Error::Duplicate`] if `producer` has a chat
+    /// track already.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    fn try_from(mut producer: broadcast::Producer) -> Result<Self, Self::Error> {
         let mut publisher = Publisher::create(&mut producer)?;
         let (tx, mut rx) = mpsc::channel::<String>(SEND_QUEUE);
         let task = tokio::spawn(async move {
@@ -93,46 +223,46 @@ impl Writer {
             _task: AbortOnDropHandle::new(task),
         })
     }
-
-    /// Sends `text` to the room, unless the writer is backed up.
-    pub(super) fn send(&self, text: String) {
-        if self.tx.try_send(text).is_err() {
-            warn!("the chat writer is backed up, dropping a message");
-        }
-    }
 }
 
-/// Reads member `from`'s chat into `tx` until the task is dropped.
+/// Reads member `from`'s chat into `tx` from each of `subscriptions`, until they end or `tx` closes.
 ///
-/// Retries after [`RETRY`] when a read ends. A new read replays the member's
-/// window, and messages delivered already are skipped.
-pub(super) async fn read(
-    room: Room,
+/// A new subscription replays the member's window, and messages delivered
+/// already are skipped. `None` for `subscriptions` stands for a room whose
+/// last handle dropped.
+async fn read(
+    subscriptions: Option<MemberSubscriptions>,
     from: EndpointId,
     tx: mpsc::Sender<Message>,
-    ctx: egui::Context,
 ) {
+    let Some(mut subscriptions) = subscriptions else {
+        return;
+    };
     let mut delivered = VecDeque::new();
     loop {
-        if let Err(err) = read_once(&room, from, &mut delivered, &tx, &ctx).await {
+        let subscription = tokio::select! {
+            subscription = subscriptions.next() => subscription,
+            () = tx.closed() => return,
+        };
+        let Some(subscription) = subscription else {
+            return;
+        };
+        if let Err(err) = read_once(&subscription, from, &mut delivered, &tx).await {
             debug!(peer = %from.fmt_short(), error = %err, "chat read ended");
         }
         if tx.is_closed() {
             return;
         }
-        tokio::time::sleep(RETRY).await;
     }
 }
 
-/// Reads member `from`'s chat until its broadcast ends.
+/// Reads member `from`'s chat from `subscription` until its broadcast ends or `tx` closes.
 async fn read_once(
-    room: &Room,
+    subscription: &Subscription,
     from: EndpointId,
     delivered: &mut VecDeque<(u64, String)>,
     tx: &mpsc::Sender<Message>,
-    ctx: &egui::Context,
 ) -> Result<()> {
-    let subscription = room.subscribe(from, NAME).await?;
     let broadcast = subscription.broadcast();
     let mut chat = subscribe(&broadcast).await?;
     loop {
@@ -140,6 +270,7 @@ async fn read_once(
         let event = tokio::select! {
             event = chat.next() => event.std_context("reading the chat")?,
             _ = broadcast.closed() => None,
+            () = tx.closed() => None,
         };
         let Some(event) = event else {
             return Ok(());
@@ -153,7 +284,6 @@ async fn read_once(
         if tx.send(Message { from, text }).await.is_err() {
             return Ok(());
         }
-        ctx.request_repaint();
     }
 }
 
@@ -167,14 +297,14 @@ struct Publisher {
 }
 
 impl Publisher {
-    /// Creates the chat track on `broadcast`.
-    fn create(broadcast: &mut broadcast::Producer) -> Result<Self> {
+    /// Creates the chat track on `broadcast`, failing if it has one already.
+    fn create(broadcast: &mut broadcast::Producer) -> Result<Self, moq_net::Error> {
         let info = track::Info::default()
             .with_timescale(moq_net::Timescale::MILLI)
             .with_priority(PRIORITY);
         let track = broadcast
             .create_track(TRACK, info)
-            .std_context("creating the chat track")?;
+            .ok_or(moq_net::Error::Duplicate)?;
         let config = window::Config::default().with_ops(false);
         Ok(Self {
             producer: window::Producer::new(track, config),
@@ -287,13 +417,24 @@ fn remember(delivered: &mut VecDeque<(u64, String)>, index: u64, text: String) -
 mod tests {
     use super::*;
 
+    /// A writer creates its track as it is built, so a second one on the same broadcast is refused.
+    #[tokio::test]
+    async fn a_writer_creates_its_track_as_it_is_built() {
+        let producer = broadcast::Info::new().produce();
+        let _writer = Writer::try_from(producer.clone()).expect("writer");
+        assert!(matches!(
+            Writer::try_from(producer.clone()),
+            Err(moq_net::Error::Duplicate)
+        ));
+    }
+
     /// A message the writer sends reaches a subscriber of its broadcast.
     #[tokio::test]
     async fn a_message_reaches_a_subscriber() {
         let producer = broadcast::Info::new().produce();
-        let writer = Writer::new(producer.clone()).expect("writer");
+        let writer = Writer::try_from(producer.clone()).expect("writer");
         let mut chat = subscribe(&producer.consume()).await.expect("subscribe");
-        writer.send("hello".into());
+        writer.send("hello");
         let event = tokio::time::timeout(Duration::from_secs(5), chat.next())
             .await
             .expect("timed out")

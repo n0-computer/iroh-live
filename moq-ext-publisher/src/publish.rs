@@ -25,6 +25,7 @@ use tracing::{Instrument, Span, debug, info, info_span, warn};
 use self::status::{Medium, StatusCell};
 pub use self::{
     encoding::{AudioEncoding, VideoEncoding, VideoRendition, music, pcm, voice},
+    spec::MediaEncoding,
     status::{PublishStatus, RenditionState},
 };
 use crate::stats::{PublishRecorder, PublishStats};
@@ -40,6 +41,7 @@ pub(crate) fn micros(timestamp: moq_net::Timestamp) -> u128 {
 mod audio;
 mod cuts;
 mod encoding;
+mod spec;
 pub(crate) mod status;
 mod video;
 
@@ -1015,7 +1017,7 @@ impl LocalBroadcast {
     /// Returns a reader of the broadcast, for playing it in-process.
     ///
     /// The same as the [`Consume`] impl, without importing the trait:
-    /// `RemoteBroadcast::from_consumer(broadcast.consume())` plays it.
+    /// `RemoteBroadcast::from_local(&broadcast)` plays it.
     #[must_use]
     pub fn consume(&self) -> moq_net::broadcast::Consumer {
         self.shared.producer.consume()

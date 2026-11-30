@@ -14,7 +14,7 @@ turns on no side and applies to whichever side is on.
 |---|---|---|---|
 | `full` | The usual app set | `media`, `capture`, `playback`, `render`, `record`, `pipewire`, `pulseaudio` | all |
 | `media` | Both sides of `iroh_live::media` | `player`, `publisher` | all |
-| `player` | Receive: `RemoteBroadcast`, `Player`, the decoders, `media::SubscriptionExt` | | all |
+| `player` | Receive: `RemoteBroadcast`, `Player`, the decoders, `media::SubscriptionExt`, and `media::RoomExt` with `rooms` | | all |
 | `publisher` | Send: `LocalBroadcast`, the encoders, the sources, the test pattern | | all |
 | `capture` | Camera, screen and microphone | `publisher` | all |
 | `file` | `MediaFile` for MP4, `AudioSource::file` for WAV, MP3 and MP4 | `publisher` | all |
@@ -28,7 +28,7 @@ turns on no side and applies to whichever side is on.
 | `vaapi` | VA-API decode with `player`, encode with `publisher`, Intel and AMD | no side | Linux |
 | `nvidia` | NVDEC with `player`, NVENC with `publisher` | no side | Linux |
 | `v4l2` | The V4L2 memory-to-memory H.264 codec of ARM SoCs, such as a Pi 4 | no side | Linux |
-| `rooms` | `iroh_live::rooms`, the `iroh-live-rooms` crate | | all |
+| `rooms` | `iroh_live::rooms`, the `iroh-live-rooms` crate, and `RoomsNode` | | all |
 | `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs | | all |
 | `rcan` | `policy::RcanVerifier`, which verifies rcan capability chains | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |

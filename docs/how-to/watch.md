@@ -39,6 +39,9 @@ async fn play(subscription: &Subscription) -> Result<Player, Box<dyn std::error:
 
 `AudioMode::Decode` decodes the audio without a speaker, for a headless
 consumer. `AudioMode::Off`, the default, does not subscribe to audio at all.
+An application whose speaker may fail to open holds an `Option<Engine>`, and
+`with_audio(AudioMode::play_or_decode(speaker))` plays on the engine when
+there is one and decodes the audio when there is not.
 
 ## Draw the frames
 

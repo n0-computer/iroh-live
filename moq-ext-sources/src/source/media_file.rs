@@ -163,6 +163,13 @@ impl MediaFile {
         self
     }
 
+    /// Returns whether `other` is a clone of this open file with the same end.
+    ///
+    /// Clones share the file and its clock. Two opens of one path do not.
+    pub(crate) fn is_clone_of(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared) && self.end == other.end
+    }
+
     /// Returns the file's tracks, codecs and length.
     #[must_use]
     pub fn info(&self) -> &MediaInfo {

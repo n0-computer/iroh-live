@@ -9,6 +9,8 @@
 //!
 //! The sources come from `moq-ext-sources`, and the codecs from `moq_video`
 //! and `moq_audio`. Nothing here depends on iroh or on a player.
+//! [`LocalBroadcast::set_spec`] opens the sources a text specifier such as
+//! `cam` or `file:clip.mp4` names, and sets them in one call.
 //!
 //! # Examples
 //!
@@ -51,12 +53,13 @@ pub mod audio_encoding {
     pub use crate::publish::{music, pcm, voice};
 }
 
-pub use moq_ext_json::ValueWriter;
+pub use moq_ext_json::{ValueError, ValueWriter};
 pub use moq_ext_sources::{Error, SlotState, SourceClosed};
 
 pub use self::{
     publish::{
-        AudioEncoding, LocalBroadcast, PublishStatus, RenditionState, VideoEncoding, VideoRendition,
+        AudioEncoding, LocalBroadcast, MediaEncoding, PublishStatus, RenditionState, VideoEncoding,
+        VideoRendition,
     },
     stats::{AudioEncodeStats, EncodeStats, PublishStats},
 };

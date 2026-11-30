@@ -4,7 +4,14 @@
 //! the broadcasts they publish into the room. [`Rooms`] owns the gossip
 //! instance, and [`Rooms::join`] returns a [`Room`]. Its membership is a
 //! watched [`RoomState`], and [`Room::subscribe`] reads a member's broadcast
-//! on demand. Nothing here knows what the broadcasts carry.
+//! on demand. The rooms know nothing of what the broadcasts carry, apart
+//! from [`chat`], a text chat every member can publish next to its media,
+//! and [`Room::publish_value`], a broadcast of one latest-value JSON track
+//! for state the members share, which [`Room::read_values`] reads from every
+//! member. Both readers build on [`Room::for_each_member`], which runs a
+//! task for each member that publishes a given name, and on
+//! [`Room::subscriptions`], which subscribes to one member's broadcast again
+//! after each end.
 //!
 //! A member stays in the room while its gossip lease holds. It renews the
 //! lease every thirty seconds, and drops out about two minutes after the last
@@ -62,7 +69,8 @@
 //! A member can end a broadcast and publish it again, or briefly drop this
 //! node from its membership, without [`RoomState`] changing. So watch each
 //! subscription for its end, and subscribe again while the state still lists
-//! the broadcast.
+//! the broadcast. [`Room::subscriptions`] does this, and for media,
+//! `iroh_live::media::RoomExt::watch` builds on it.
 //!
 //! [`Rooms::join`] and [`Room::subscribe`] are cancellation safe: a dropped
 //! `join` leaves the topic, and a dropped `subscribe` leaves its dial running.
@@ -73,11 +81,14 @@
 #![forbid(unsafe_code)]
 
 mod actor;
+pub mod chat;
+mod members;
 mod room;
 mod rooms;
 mod ticket;
 
 pub use self::{
+    members::{MemberSubscriptions, MemberValue, MemberValues},
     room::{MemberConnection, Room, RoomMember, RoomState, RoomsLayout},
     rooms::{ALPN, Error, Rooms},
     ticket::RoomTicket,

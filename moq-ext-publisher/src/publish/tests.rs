@@ -718,3 +718,79 @@ async fn pre_encoded_streams_stay_aligned() {
     let apart = super::micros(audio_at) as i128 - super::micros(video_at) as i128;
     assert!((apart - 64_000).abs() < 1_000, "{apart} us apart");
 }
+
+/// `set_spec` opens a spec's sources and sets them, and a source that fails leaves the broadcast alone.
+///
+/// A generated video with a tone encodes both. A video without audio leaves
+/// the audio as it is. A file goes out as it is stored with its own audio,
+/// or decoded into the renditions with `reencode`.
+#[cfg(feature = "file")]
+#[tokio::test]
+async fn a_spec_publishes_its_sources() {
+    use moq_ext_sources::spec::{AudioSourceSpec, MediaSpec, TestTone, VideoOpenOptions};
+
+    let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../moq-ext-sources/src/source/test_data/clip.mp4");
+    let file: MediaSpec = format!("file:{}", clip.display())
+        .parse::<moq_ext_sources::spec::VideoSourceSpec>()
+        .expect("a file spec")
+        .into();
+    let options = VideoOpenOptions::default().with_size(moq_video::Size::new(64, 48));
+    let encoding = || VideoEncoding::single(VideoRendition::p360());
+    let broadcast = LocalBroadcast::new();
+
+    let pattern = MediaSpec::new("test:bounce".parse().expect("a test spec"))
+        .with_audio(AudioSourceSpec::Test(TestTone::Beeps));
+    broadcast
+        .set_spec(&pattern, &options, encoding())
+        .await
+        .expect("the pattern and the beeps open");
+    assert!(broadcast.video_source().is_some() && broadcast.audio_source().is_some());
+
+    // Without the failed audio, this spec would stop the video.
+    let missing = MediaSpec::new(moq_ext_sources::spec::VideoSourceSpec::None).with_audio(
+        AudioSourceSpec::File {
+            path: "missing.mp4".into(),
+            looping: false,
+        },
+    );
+    broadcast
+        .set_spec(&missing, &options, encoding())
+        .await
+        .expect_err("the file does not open");
+    assert!(
+        broadcast.video_source().is_some(),
+        "a failed spec stopped the video"
+    );
+
+    let silent = MediaSpec::new("test:gradient".parse().expect("a test spec"));
+    broadcast
+        .set_spec(&silent, &options, encoding())
+        .await
+        .expect("the gradient opens");
+    assert!(broadcast.audio_source().is_some(), "the beeps were dropped");
+
+    broadcast
+        .set_spec(&file, &options, encoding())
+        .await
+        .expect("the clip passes through");
+    assert!(broadcast.video_source().is_none() && broadcast.audio_source().is_none());
+    let mut status = broadcast.status();
+    tokio::time::timeout(
+        TIMEOUT,
+        status.wait_for(|status| status.video != SlotState::Off && status.audio != SlotState::Off),
+    )
+    .await
+    .expect("the file's video and audio publish")
+    .expect("the broadcast is alive");
+
+    broadcast
+        .set_spec(&file.clone().with_reencode(true), &options, encoding())
+        .await
+        .expect("the clip decodes");
+    assert!(broadcast.video_source().is_some() && broadcast.audio_source().is_some());
+    // Stops the decoder before the process exits, where a hardware
+    // decoder still running at exit crashes the test binary.
+    broadcast.close();
+    broadcast.closed().await;
+}

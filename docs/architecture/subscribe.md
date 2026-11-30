@@ -24,8 +24,8 @@ end. The broadcast closes once no route has served the path for three seconds
 (`REROUTE_PATIENCE`). So `closed()` resolves about three seconds after a
 publisher ends its broadcast, or after the open if the publisher was already
 gone.
-`RemoteBroadcast::from_consumer(broadcast.consume())` reads a
-`LocalBroadcast` in-process, without a transport.
+`RemoteBroadcast::from_local(&broadcast)` reads a `LocalBroadcast`
+in-process, without a transport.
 
 `Catalog` is hang's catalog, re-exported. Its `video.ranked()` lists the video
 renditions best first: enabled, then by `preference`, picture size and bitrate.
@@ -116,7 +116,10 @@ each picture landed on this node.
 `playback` feature) plays on a `moq_audio::playback::Engine`. The
 application opens the engine with `Engine::open(config)` and passes a clone
 to every `PlayerConfig` that should play there, so several players share one
-device stream. The engine lists and switches devices. `AudioMode::Decode`
+device stream. The engine lists and switches devices.
+`AudioMode::play_or_decode` takes an `Option<Engine>` and returns
+`AudioMode::Play` for `Some` and `AudioMode::Decode` for `None`.
+`AudioMode::Decode`
 still decodes, for `Player::audio_frames`, headless use and tests, but
 nothing paces the audio. `AudioMode::Off`, the default, does not subscribe to
 audio at all.

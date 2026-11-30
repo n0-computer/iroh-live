@@ -126,6 +126,18 @@ pub enum AudioMode {
     Play(#[debug(skip)] moq_audio::playback::Engine),
 }
 
+impl AudioMode {
+    /// Returns [`Play`](Self::Play) on `speaker` if there is one, and [`Decode`](Self::Decode) otherwise.
+    ///
+    /// For an application whose speaker may fail to open: its players
+    /// still decode the audio without one.
+    #[cfg(feature = "playback")]
+    #[must_use]
+    pub fn play_or_decode(speaker: Option<moq_audio::playback::Engine>) -> Self {
+        speaker.map_or(Self::Decode, Self::Play)
+    }
+}
+
 /// How a player plays.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -635,6 +647,12 @@ mod tests {
 
     const fn ms(millis: u64) -> Duration {
         Duration::from_millis(millis)
+    }
+
+    #[cfg(feature = "playback")]
+    #[test]
+    fn no_speaker_decodes_the_audio() {
+        assert!(matches!(AudioMode::play_or_decode(None), AudioMode::Decode));
     }
 
     #[test]

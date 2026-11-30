@@ -17,45 +17,37 @@ to join through.
 
 ## From Rust
 
-Rooms need the `rooms` feature. The node's config must let members publish
-under their room paths, so it takes the union of the live layout and
-`RoomsLayout`. `Rooms::mount` adds the gossip protocol to the router next to
-the transport.
+Rooms need the `rooms` feature. `RoomsNode::bind` binds an endpoint and
+sets up a node for rooms on it. The node's config takes the union of the live
+layout and `RoomsLayout`, so members publish under their room paths, and the
+router accepts both the node's sessions and the rooms' gossip.
+`RoomsNode::shutdown` leaves every joined room, which tells the other members
+at once, and then shuts the node and the router down. A room stops with its
+last `Room` handle and tells nobody, so keep one until the shutdown.
 
 This program creates a room, prints its ticket, publishes a test pattern, and
 plays the first broadcast another member announces. Pass a ticket to join
 instead.
 
 ```rust,no_run
-use iroh::{Watcher, protocol::Router};
+use iroh::Watcher;
 use iroh_live::{
-    EndpointConfig, Node,
-    layout::LiveLayout,
+    EndpointConfig, RoomsNode,
     media::{
-        LocalBroadcast, PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource,
-        video,
+        LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoRendition, VideoSource, video,
     },
-    rooms::{RoomTicket, Rooms},
+    rooms::RoomTicket,
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let layout = LiveLayout::default();
-    let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(
-        endpoint.clone(),
-        iroh_live::layout::config((layout, iroh_live::rooms::RoomsLayout)),
-    );
-    let rooms = Rooms::new(&node);
     // Members dial in over gossip and moq.
-    let _router = rooms
-        .mount(node.mount(Router::builder(endpoint)))
-        .spawn();
+    let live = RoomsNode::bind(EndpointConfig::from_env()?).await?;
     let ticket = match std::env::args().nth(1) {
         Some(ticket) => ticket.parse()?,
         None => RoomTicket::generate(),
     };
-    let room = rooms.join(&ticket, Some("ada".into())).await?;
+    let room = live.rooms.join(&ticket, Some("ada".into())).await?;
     println!("room ticket: {}", room.ticket());
 
     let broadcast: LocalBroadcast = room.publish("cam")?;
@@ -79,26 +71,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         state.updated().await?;
     };
-    let subscription = room.subscribe(peer, &name).await?;
-    let player = subscription.remote_broadcast().play(PlayerConfig::default())?;
+    let player = room.watch(peer, &name).play(PlayerConfig::default())?;
     let mut frames = player.video_frames();
     while let Some(frame) = frames.next().await {
         println!("{peer} {name}: {}", frame.size());
     }
+    live.shutdown().await;
     Ok(())
 }
 ```
 
-Only an application that passes `RoomsLayout` to its config lets members
-publish room broadcasts. The `rooms` feature alone grants nothing. A node
-that joins a room without `Rooms::mount` logs a warning, since the other
-members cannot reach its gossip.
+Only an application whose config includes `RoomsLayout`, as `RoomsNode`'s
+does, lets members publish room broadcasts. The `rooms` feature alone grants
+nothing. An application that builds its own node and router composes the
+layouts with `layout::config((LiveLayout::default(), RoomsLayout))`, creates
+the service with `Rooms::new(&node)`, and mounts it with `Rooms::mount` next
+to `Node::mount`. A node that joins a room without `Rooms::mount` logs a
+warning, since the other members cannot reach its gossip.
 
 ## Membership
 
 `Room::state()` watches a `RoomState`: every other member, its display name,
 the names of its broadcasts, and its connection. A slow reader sees the
 latest state and no backlog. To show "joined" and "left", compare two states.
+`RoomState::member_name(id)` gives the name to show for a member: its display name,
+or its short endpoint id when it announced none or is no longer listed.
 
 A member renews its announcement every 30 seconds. A member that stops
 renewing drops out two to two and a half minutes after its last renewal, and
@@ -132,17 +129,47 @@ loses the path at once. `Room::unpublish(name)`, or closing the broadcast,
 removes the name from this member's announcement. A name must not be empty or
 contain a slash.
 
+`Room::publish_value::<T>(name, track)` publishes state the members share,
+such as presence or a game, as a broadcast with one latest-value JSON track
+and no media catalog. `Room::read_values::<T>(name, track)` reads it from
+every member that publishes it, as `MemberValue { member, value }` updates,
+with `None` once a member stops. It reads a member again when its
+subscription ends, skips a value that does not decode, and stops reading a
+member whose broadcast has no such track. For one member,
+`room.subscribe(peer, name).await?.value_track::<T>(track)` reads the track
+directly. The broadcast leaves the room when the last clone of its
+`ValueWriter` drops.
+
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, so no other peer can stand in
 for it. It waits until the member announces the name, so bound the wait with
 a timeout. Leaving the room does not close subscriptions.
 
-A grid cannot follow the room state alone. A member can end a broadcast and
-publish it again before its announcement changes, and a member can drop this
-node from its membership for a moment. In both cases the state stays the same
-and the tile freezes. So a grid also checks `RemoteBroadcast::is_closed()` on a
-timer, drops every closed tile, and subscribes again if the member still
-lists the name. `iroh-live-cli/src/room.rs` does this.
+`Room::subscriptions(peer, name)` subscribes to one member's broadcast, and
+again after each end of the subscription while the member lists the name,
+such as when the member restarts its broadcast or the session with it fails.
+After a subscription that failed or closed early, it waits first, from two
+seconds up to sixteen, since a member that vanished stays listed for minutes.
+It ends once the member stops listing the name.
+
+`Room::for_each_member(name, task)` runs a task for each member that
+publishes `name`, aborts it once the member no longer does, and returns the
+handle that keeps the tasks running. `read_values` and the chat build on it
+and on `subscriptions`, and an application can read its own tracks the same
+way. None of these keep the room joined: they stop once its last `Room`
+handle drops.
+
+For media, `room.watch(peer, name)`, from `iroh_live::media::RoomExt`, returns
+a `RemoteBroadcast` at once, without waiting for the member. A member can end
+a broadcast and publish it again before its announcement changes, and a
+session with it can fail, while the room state stays the same. The watched
+broadcast follows the member through `Room::subscriptions`, and its players
+switch to each new subscription. It closes once the member stops listing the
+name, or the room is left, so a grid drops the tiles whose broadcast closed.
+A member that never lists the name leaves the watched broadcast waiting.
+`RemoteBroadcast::catalog_missing` tells a broadcast without a media catalog,
+such as one of `publish_value`, apart from one whose catalog is late.
+`iroh-live-cli/src/room.rs` does this.
 
 ## Limits
 

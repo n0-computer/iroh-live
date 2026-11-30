@@ -80,6 +80,10 @@ router.shutdown().await?;
 //! - [`BroadcastTicket`]: a publisher's endpoint id and the path of a broadcast.
 //! - [`calls::Calls`]: one-to-one calls.
 #![cfg_attr(
+    feature = "rooms",
+    doc = "- [`RoomsNode`]: a node that serves live broadcasts and rooms, bound in one call."
+)]
+#![cfg_attr(
     feature = "publisher",
     doc = "- [`LocalBroadcast`](media::LocalBroadcast): a broadcast this node publishes, from [`media`]."
 )]
@@ -116,7 +120,8 @@ router.shutdown().await?;
 //! `playback`, `render` and `record` imply `player`. `pipewire`,
 //! `pulseaudio` and the hardware codecs apply to whichever side is on;
 //! `pipewire` with `publisher` also builds device capture.
-//! `full` is the usual app set, and `rooms` re-exports `iroh-live-rooms`.
+//! `full` is the usual app set, and `rooms` re-exports `iroh-live-rooms`
+//! and adds `RoomsNode`.
 //! Without a side the crate is the node, the layout, calls and endpoint
 //! setup.
 
@@ -126,6 +131,10 @@ pub mod calls;
 mod error;
 #[cfg(feature = "player")]
 mod network;
+#[cfg(all(feature = "player", feature = "rooms"))]
+mod room;
+#[cfg(feature = "rooms")]
+mod rooms_node;
 
 /// Sources, broadcasts and players, with the codec stacks they sit on.
 ///
@@ -143,8 +152,8 @@ pub mod media {
     };
     #[cfg(feature = "publisher")]
     pub use moq_ext_publisher::{
-        AudioEncodeStats, AudioEncoding, EncodeStats, LocalBroadcast, PublishStats, PublishStatus,
-        RenditionState, VideoEncoding, VideoRendition, audio_encoding,
+        AudioEncodeStats, AudioEncoding, EncodeStats, LocalBroadcast, MediaEncoding, PublishStats,
+        PublishStatus, RenditionState, VideoEncoding, VideoRendition, audio_encoding,
     };
     #[cfg(all(target_os = "linux", feature = "pipewire", feature = "publisher"))]
     pub use moq_ext_sources::PortalGrant;
@@ -174,17 +183,21 @@ pub mod media {
 
     #[cfg(feature = "player")]
     pub use crate::network::SubscriptionExt;
+    #[cfg(all(feature = "player", feature = "rooms"))]
+    pub use crate::room::RoomExt;
 }
 pub use iroh_live_node as node;
 /// The moq-net this crate builds against.
 pub use iroh_live_node::moq_net;
 // A type that a top-level item's method takes or returns is top-level too,
 // so a caller never has to guess which path holds it.
+#[cfg(feature = "rooms")]
+pub use self::rooms_node::RoomsNode;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, Mdns, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node, NodeConfig,
     Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session, Subscription,
-    UnpublishOnDrop, ValueReader, ValueWriter, layout, load_or_create_secret_key,
+    UnpublishOnDrop, ValueError, ValueReader, ValueWriter, layout, load_or_create_secret_key,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;
@@ -199,8 +212,10 @@ pub use iroh_live_rooms as rooms;
 ///
 /// [`Node::publish_value`] publishes a broadcast with one latest-value track,
 /// and [`Subscription::value_track`] reads it with a [`ValueReader`] that
-/// follows the subscription to a restarted publisher. A track next to media goes
-/// through `LocalBroadcast::value_track`, and any other through
+/// follows the subscription to a restarted publisher. In a room,
+/// `Room::publish_value` publishes one to the members, and
+/// `Room::read_values` reads it from each of them. A track next to media
+/// goes through `LocalBroadcast::value_track`, and any other through
 /// [`ValueWriter::new`] on a track of your own. The track counts
 /// milliseconds, and the [`ValueWriter`] stamps each update with the time it
 /// is made. This publishes a latency in milliseconds and reads it back:

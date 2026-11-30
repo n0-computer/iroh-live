@@ -24,7 +24,7 @@ use moq_ext_sources::{VideoFormat, VideoSource};
 
 /// Plays `broadcast` in-process.
 fn play(broadcast: &LocalBroadcast) -> (moq_ext_player::Player, VideoFrames) {
-    let player = RemoteBroadcast::from_consumer(broadcast.consume())
+    let player = RemoteBroadcast::from_local(broadcast)
         .play(PlayerConfig::default())
         .expect("a valid config");
     let frames = player.video_frames();

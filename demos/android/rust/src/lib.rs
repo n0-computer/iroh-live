@@ -314,10 +314,8 @@ async fn set_microphone(broadcast: &LocalBroadcast, echo: Option<&Engine>) {
 
 /// Starts playing `remote`, with its audio through `output`, or decoded without one.
 fn play(remote: &RemoteBroadcast, output: Option<&Engine>) -> Result<Player> {
-    Ok(remote.play(
-        PlayerConfig::default()
-            .with_audio(output.cloned().map_or(AudioMode::Decode, AudioMode::Play)),
-    )?)
+    Ok(remote
+        .play(PlayerConfig::default().with_audio(AudioMode::play_or_decode(output.cloned())))?)
 }
 
 /// Opens the default speaker, or returns `None` so audio plays nowhere.
@@ -652,8 +650,7 @@ fn start_h264_impl(size: Size) -> Result<jlong> {
 /// The catalog appears only after the first camera frame. The player waits for
 /// it on its own.
 fn open_loopback(broadcast: &LocalBroadcast) -> Result<Player> {
-    let player =
-        RemoteBroadcast::from_consumer(broadcast.consume()).play(PlayerConfig::default())?;
+    let player = RemoteBroadcast::from_local(broadcast).play(PlayerConfig::default())?;
     info!(broadcast = LOOPBACK_NAME, "loopback playing");
     Ok(player)
 }
