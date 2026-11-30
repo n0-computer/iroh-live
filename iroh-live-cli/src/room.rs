@@ -84,7 +84,7 @@ async fn join(
 
     let broadcast: LocalBroadcast = room.publish(BROADCAST_NAME)?;
     source::configure(&broadcast, &args.capture, speaker.as_ref()).await?;
-    let chat = chat::Writer::new(room.publish(chat::NAME)?)?;
+    let chat: chat::Writer = room.publish(chat::NAME)?;
 
     let ticket = room.ticket().to_string();
     println!("room ticket: {ticket}");

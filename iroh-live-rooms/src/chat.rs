@@ -7,7 +7,9 @@
 //! reads every other member's, and hands their messages over through
 //! [`Chat::try_recv`] or [`Chat::recv`]. [`Writer`] and [`read`] are the
 //! parts, for an application that reads each member with
-//! [`Room::for_each_member`] itself.
+//! [`Room::for_each_member`] itself. Publish the writer with
+//! `room.publish::<Writer>(NAME)`, which creates its track before the room
+//! announces it.
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -78,7 +80,7 @@ impl Chat {
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn new(room: &Room) -> Result<Self> {
-        let writer = Writer::new(room.publish(NAME)?)?;
+        let writer: Writer = room.publish(NAME)?;
         let (tx, rx) = mpsc::channel(RECV_QUEUE);
         let reader = room.clone();
         let follow = room.for_each_member(NAME, move |from| read(reader.clone(), from, tx.clone()));
@@ -128,7 +130,12 @@ impl Drop for ClosesOnDrop {
 }
 
 impl Writer {
-    /// Writes the chat into `producer`, the broadcast published into the room.
+    /// Writes the chat into `producer`, a broadcast published already.
+    ///
+    /// Members that subscribe before the track exists find none and read
+    /// again later. Publish the writer with `room.publish::<Writer>(NAME)`
+    /// instead, which creates the track before the room announces the
+    /// broadcast.
     ///
     /// # Errors
     ///
@@ -137,7 +144,35 @@ impl Writer {
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    pub fn new(mut producer: broadcast::Producer) -> Result<Self> {
+    pub fn new(producer: broadcast::Producer) -> Result<Self> {
+        Self::try_from(producer).std_context("creating the chat track")
+    }
+
+    /// Sends `text` to the room, unless the writer is backed up.
+    pub fn send(&self, text: String) {
+        if self.tx.try_send(text).is_err() {
+            warn!("the chat writer is backed up, dropping a message");
+        }
+    }
+}
+
+impl TryFrom<broadcast::Producer> for Writer {
+    type Error = moq_net::Error;
+
+    /// Creates the chat track on `producer` and starts writing it.
+    ///
+    /// [`Room::publish`] builds a writer this way before it announces the
+    /// broadcast, so no member finds the broadcast without its track.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`moq_net::Error::Duplicate`] if `producer` has a chat
+    /// track already.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    fn try_from(mut producer: broadcast::Producer) -> Result<Self, Self::Error> {
         let mut publisher = Publisher::create(&mut producer)?;
         let (tx, mut rx) = mpsc::channel::<String>(SEND_QUEUE);
         let task = tokio::spawn(async move {
@@ -165,13 +200,6 @@ impl Writer {
             tx,
             _task: AbortOnDropHandle::new(task),
         })
-    }
-
-    /// Sends `text` to the room, unless the writer is backed up.
-    pub fn send(&self, text: String) {
-        if self.tx.try_send(text).is_err() {
-            warn!("the chat writer is backed up, dropping a message");
-        }
     }
 }
 
@@ -238,14 +266,14 @@ struct Publisher {
 }
 
 impl Publisher {
-    /// Creates the chat track on `broadcast`.
-    fn create(broadcast: &mut broadcast::Producer) -> Result<Self> {
+    /// Creates the chat track on `broadcast`, failing if it has one already.
+    fn create(broadcast: &mut broadcast::Producer) -> Result<Self, moq_net::Error> {
         let info = track::Info::default()
             .with_timescale(moq_net::Timescale::MILLI)
             .with_priority(PRIORITY);
         let track = broadcast
             .create_track(TRACK, info)
-            .std_context("creating the chat track")?;
+            .ok_or(moq_net::Error::Duplicate)?;
         let config = window::Config::default().with_ops(false);
         Ok(Self {
             producer: window::Producer::new(track, config),
@@ -357,6 +385,17 @@ fn remember(delivered: &mut VecDeque<(u64, String)>, index: u64, text: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A writer creates its track as it is built, so a second one on the same broadcast is refused.
+    #[tokio::test]
+    async fn a_writer_creates_its_track_as_it_is_built() {
+        let producer = broadcast::Info::new().produce();
+        let _writer = Writer::try_from(producer.clone()).expect("writer");
+        assert!(matches!(
+            Writer::try_from(producer.clone()),
+            Err(moq_net::Error::Duplicate)
+        ));
+    }
 
     /// A message the writer sends reaches a subscriber of its broadcast.
     #[tokio::test]
