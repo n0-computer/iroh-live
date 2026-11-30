@@ -481,13 +481,15 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../moq-ext-sources/src/source/test_data/clip.mp4");
         assert!(opened_file(&path).is_none());
-        let first = media_file(&path, FileEnd::Restart)
-            .await
-            .expect("the clip opens");
-        let again = media_file(&path, FileEnd::Restart)
-            .await
-            .expect("the clip opens");
-        assert_eq!(first, again, "the file opened twice");
+        for _ in 0..2 {
+            media_file(&path, FileEnd::Restart)
+                .await
+                .expect("the clip opens");
+        }
+        let opened = OPENED.lock().expect("poisoned");
+        let count = opened.iter().filter(|file| file.path() == path).count();
+        assert_eq!(count, 1, "the file opened twice");
+        drop(opened);
         assert!(opened_file(Path::new("other.mp4")).is_none());
     }
 }

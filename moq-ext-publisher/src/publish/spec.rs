@@ -32,7 +32,7 @@ impl MediaEncoding {
         Self { video, audio: None }
     }
 
-    /// Encodes the audio with `audio`.
+    /// Returns this encoding with `audio` as the audio encoding.
     #[must_use]
     pub fn with_audio(mut self, audio: impl Into<AudioEncoding>) -> Self {
         self.audio = Some(audio.into());
@@ -112,10 +112,12 @@ impl LocalBroadcast {
     ///
     /// Fails if a source does not open, as
     /// [`VideoSourceSpec::open`](moq_ext_sources::spec::VideoSourceSpec::open)
-    /// and [`AudioSourceSpec::open`] do, for a file whose video does not
-    /// open and whose own audio does not go out instead, for an encoding
-    /// that [`set_video`](Self::set_video) or [`set_audio`](Self::set_audio)
-    /// refuses, and with [`Error::Closed`] after [`close`](Self::close).
+    /// and [`AudioSourceSpec::open`] do, with [`Error::InvalidConfig`] for a
+    /// file that has neither video nor audio while the spec names no other
+    /// audio, for a file whose video does not open and whose own audio does
+    /// not go out instead, for an encoding that [`set_video`](Self::set_video)
+    /// or [`set_audio`](Self::set_audio) refuses, and with [`Error::Closed`]
+    /// after [`close`](Self::close).
     ///
     /// # Panics
     ///
@@ -197,6 +199,12 @@ async fn open_file(
     options: &VideoOpenOptions,
     file: MediaFile,
 ) -> Result<(Video, Audio), Error> {
+    if file.info().video.is_none() && file.info().audio.is_none() && spec.audio.is_none() {
+        return Err(Error::invalid(format!(
+            "{} has neither video nor audio",
+            file.path().display()
+        )));
+    }
     let video = match (&file.info().video, spec.reencode) {
         (None, _) => Ok(Video::Clear),
         (Some(_), false) => file.encoded_video().map(Video::Encoded),

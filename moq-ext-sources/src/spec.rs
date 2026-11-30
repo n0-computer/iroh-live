@@ -453,14 +453,14 @@ impl MediaSpec {
         }
     }
 
-    /// Publishes `audio` with the video.
+    /// Returns this spec with `audio` as the audio source.
     #[must_use]
     pub fn with_audio(mut self, audio: AudioSourceSpec) -> Self {
         self.audio = Some(audio);
         self
     }
 
-    /// Sets whether a `file:` video and its own audio are decoded and encoded again.
+    /// Returns this spec with `reencode` as whether a `file:` video and its own audio are decoded and encoded again.
     #[must_use]
     pub fn with_reencode(mut self, reencode: bool) -> Self {
         self.reencode = reencode;
@@ -497,8 +497,23 @@ pub struct VideoOpenOptions {
     portal_grants_kept_after_end: bool,
     /// An open file that a `file:` source of its path plays instead of opening it again.
     #[cfg(feature = "file")]
-    file: Option<crate::MediaFile>,
+    file: Option<HeldFile>,
 }
+
+/// The file [`VideoOpenOptions::with_file`] holds, equal to the clones of the same open file.
+#[cfg(feature = "file")]
+#[derive(Debug, Clone)]
+struct HeldFile(crate::MediaFile);
+
+#[cfg(feature = "file")]
+impl PartialEq for HeldFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.is_clone_of(&other.0)
+    }
+}
+
+#[cfg(feature = "file")]
+impl Eq for HeldFile {}
 
 impl Default for VideoOpenOptions {
     fn default() -> Self {
@@ -554,13 +569,15 @@ impl VideoOpenOptions {
 
     /// Plays `file` for a `file:` source of its path, instead of opening the path again.
     ///
-    /// Clones of a [`MediaFile`](crate::MediaFile) share its clock, so a video
-    /// that opens again, or an audio source of the same file, plays in sync
-    /// with the streams the file already feeds.
+    /// Applies to audio sources too: `LocalBroadcast::set_spec` opens a
+    /// `file:` audio source through these options. Clones of a
+    /// [`MediaFile`](crate::MediaFile) share its clock, so a video that opens
+    /// again, or an audio source of the same file, plays in sync with the
+    /// streams the file already feeds.
     #[cfg(feature = "file")]
     #[must_use]
     pub fn with_file(mut self, file: crate::MediaFile) -> Self {
-        self.file = Some(file);
+        self.file = Some(HeldFile(file));
         self
     }
 
@@ -571,6 +588,8 @@ impl VideoOpenOptions {
     /// Fails with [`Error::Device`] if the file is not the one the options
     /// hold and does not open, as [`MediaFile::open`](crate::MediaFile::open)
     /// does.
+    // Shared with moq-ext-publisher, not public API.
+    #[doc(hidden)]
     #[cfg(feature = "file")]
     pub async fn open_file(
         &self,
@@ -578,7 +597,7 @@ impl VideoOpenOptions {
         end: crate::FileEnd,
     ) -> Result<crate::MediaFile, Error> {
         let file = match &self.file {
-            Some(file) if file.path() == path => file.clone(),
+            Some(HeldFile(file)) if file.path() == path => file.clone(),
             _ => crate::MediaFile::open(path).await?,
         };
         Ok(file.with_end(end))
@@ -1174,7 +1193,10 @@ mod tests {
             .open_file(&clip, crate::FileEnd::Restart)
             .await
             .expect("the held file");
-        assert_eq!(again, held.with_end(crate::FileEnd::Restart));
+        assert!(
+            again.is_clone_of(&held.with_end(crate::FileEnd::Restart)),
+            "the held file was opened again"
+        );
         let other = options
             .open_file(&data.join("fragmented.mp4"), crate::FileEnd::Stop)
             .await

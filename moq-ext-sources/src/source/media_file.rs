@@ -61,15 +61,6 @@ pub struct MediaFile {
     end: FileEnd,
 }
 
-/// Two files are equal when they are clones of one open file with the same end.
-impl PartialEq for MediaFile {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.shared, &other.shared) && self.end == other.end
-    }
-}
-
-impl Eq for MediaFile {}
-
 /// What every stream of a [`MediaFile`] shares.
 #[derive(Debug)]
 struct Shared {
@@ -170,6 +161,13 @@ impl MediaFile {
     pub fn with_end(mut self, end: FileEnd) -> Self {
         self.end = end;
         self
+    }
+
+    /// Returns whether `other` is a clone of this open file with the same end.
+    ///
+    /// Clones share the file and its clock. Two opens of one path do not.
+    pub(crate) fn is_clone_of(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared) && self.end == other.end
     }
 
     /// Returns the file's tracks, codecs and length.
