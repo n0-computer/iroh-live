@@ -1,7 +1,8 @@
-# The moq crates come from moq-dev/moq `main` by git rev (`e8075629a`), set in
-# `[workspace.dependencies]` of the root `Cargo.toml`. There is no `[patch]`
-# block. `Cargo.lock` pins the rev, so the `--locked` jobs build what a local
-# checkout builds. See docs/getting-started/install.md.
+# The moq crates come from moq-dev/moq by git rev (`cd3c76894`), set in
+# `[workspace.dependencies]` of the root `Cargo.toml`, and the root
+# `[patch.crates-io]` takes rind and rind-rustls from git. `Cargo.lock` pins
+# both, so the `--locked` jobs build what a local checkout builds. See
+# docs/getting-started/install.md.
 name: CI
 on:
   push:
@@ -62,6 +63,25 @@ jobs:
       # The tests and examples with each side alone.
       - run: cargo check --locked -p iroh-live --tests --examples --no-default-features --features player
       - run: cargo check --locked -p iroh-live --tests --examples --no-default-features --features publisher
+      # Each crypto backend alone. Its graph holds no other backend's crate,
+      # except rind, which moq always compiles in.
+      - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-rind -- -D warnings
+      - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-ring -- -D warnings
+      - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-aws-lc-rs -- -D warnings
+      - name: No other crypto backend in each backend's graph
+        run: |
+          set -eu
+          refuse() {
+            if cargo tree --locked -p iroh-live -p iroh-live-relay --no-default-features \
+                --features "$1" --target all -e normal,build --prefix none -f '{p}' \
+                | grep -E "^($2) "; then
+              echo "::error::$1 pulls in $2"
+              exit 1
+            fi
+          }
+          refuse crypto-rind 'ring|aws-lc-sys'
+          refuse crypto-ring 'aws-lc-sys'
+          refuse crypto-aws-lc-rs 'ring'
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo nextest run --locked --workspace
       # The qlog test needs its feature, which the workspace run leaves off.
