@@ -6,8 +6,8 @@
 use std::{path::Path, sync::Mutex, time::Duration};
 
 use iroh_live::media::{
-    AudioFormat, AudioSource, FileEnd, LocalBroadcast, MediaFile, Rate, VideoFileConfig,
-    VideoSource, audio, audio_encoding, video,
+    AudioEncoding, AudioFormat, AudioSource, FileEnd, LocalBroadcast, MediaFile, Rate,
+    VideoFileConfig, VideoSource, audio, audio_encoding, video,
 };
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 use iroh_live::media::{EncodedVideo, RpicamConfig, rpicam_h264, video::Size};
@@ -94,7 +94,7 @@ pub(crate) async fn configure(
         source => source?,
     };
     if let Some(source) = source {
-        let encoding = audio_config(args, &source);
+        let encoding = audio_encoding_for(args, &source);
         broadcast.set_audio(source, encoding)?;
     }
     Ok(())
@@ -386,7 +386,7 @@ fn file_audio(spec: &AudioSourceSpec) -> Option<MediaFile> {
 /// A microphone gets the voice preset. Any other source may be music and
 /// keeps its channels. PCM keeps the source's format, 48 kHz stereo for a
 /// microphone, and ignores `--audio-bitrate`.
-fn audio_config(args: &CaptureArgs, source: &AudioSource) -> audio::encode::Config {
+fn audio_encoding_for(args: &CaptureArgs, source: &AudioSource) -> AudioEncoding {
     let mut encoding = match (args.audio_codec, is_microphone(args)) {
         (AudioCodecArg::Pcm, _) => {
             let format = source.format().unwrap_or(AudioFormat {
@@ -399,7 +399,7 @@ fn audio_config(args: &CaptureArgs, source: &AudioSource) -> audio::encode::Conf
         (AudioCodecArg::Opus, false) => audio_encoding::music(),
     };
     if let Some(bps) = args.audio_bitrate {
-        encoding.bitrate = Some(Rate::from_bps(bps.into()));
+        encoding.config.bitrate = Some(Rate::from_bps(bps.into()));
     }
     encoding
 }

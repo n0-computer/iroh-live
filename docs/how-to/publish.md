@@ -128,6 +128,17 @@ the screen the user picks in the desktop portal. `capture.width`, `capture.heigh
 opens once `set_audio` runs, and a failure then shows in
 `LocalBroadcast::status()` as a failed audio slot.
 
+Each audio group carries 100 ms by default. Shorter groups lose less audio
+when a packet is lost and let a viewer join a little closer to live, and
+longer ones mean fewer streams at a relay. For one Opus frame per group:
+
+```rust,ignore
+broadcast.set_audio(
+    microphone,
+    audio_encoding::voice().with_group_span(Duration::from_millis(20)),
+)?;
+```
+
 ### Changing the source
 
 `set_video` and `set_audio` replace the current source of a running

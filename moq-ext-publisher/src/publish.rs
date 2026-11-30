@@ -24,7 +24,7 @@ use tracing::{Instrument, Span, debug, info, info_span, warn};
 
 use self::status::{Medium, StatusCell};
 pub use self::{
-    encoding::{VideoEncoding, VideoRendition, music, pcm, voice},
+    encoding::{AudioEncoding, VideoEncoding, VideoRendition, music, pcm, voice},
     status::{PublishStatus, RenditionState},
 };
 use crate::stats::{PublishRecorder, PublishStats};
@@ -779,6 +779,10 @@ impl LocalBroadcast {
 
     /// Encodes `source` as the broadcast's audio, replacing the current audio.
     ///
+    /// `encoding` is an [`AudioEncoding`], such as a preset from
+    /// [`audio_encoding`](crate::audio_encoding), or a moq-audio
+    /// `encode::Config` with the default group span.
+    ///
     /// A microphone opens when the publication starts. If it fails then or
     /// later, the audio slot shows the failure in [`status`](Self::status) and
     /// stays failed until the audio is set again.
@@ -794,11 +798,12 @@ impl LocalBroadcast {
     pub fn set_audio(
         &self,
         source: AudioSource,
-        encoding: moq_audio::encode::Config,
+        encoding: impl Into<AudioEncoding>,
     ) -> Result<(), Error> {
         self.check_open()?;
-        encoding::validate_audio(&encoding)?;
-        let name = encoding::audio_track_name(&encoding);
+        let encoding = encoding.into();
+        encoding.validate()?;
+        let name = encoding.track_name();
         info!(parent: &self.shared.span, source = source.label(), track = %name, "audio set");
         let kept = SlotSource::Audio(source.clone());
         self.replace(Medium::Audio, vec![name], kept, move |job, stop| {

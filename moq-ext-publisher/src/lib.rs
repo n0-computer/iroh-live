@@ -42,7 +42,11 @@
 mod publish;
 mod stats;
 
-/// Audio encodings for [`LocalBroadcast::set_audio`], as moq-audio configs.
+/// Audio encoding presets for [`LocalBroadcast::set_audio`].
+///
+/// Each returns an [`AudioEncoding`] with moq-audio's default group span of
+/// 100 ms. [`AudioEncoding::with_group_span`] sets another, such as 20 ms for
+/// finer loss recovery at the cost of more streams.
 pub mod audio_encoding {
     pub use crate::publish::{music, pcm, voice};
 }
@@ -51,6 +55,8 @@ pub use moq_ext_json::ValueWriter;
 pub use moq_ext_sources::{Error, SlotState, SourceClosed};
 
 pub use self::{
-    publish::{LocalBroadcast, PublishStatus, RenditionState, VideoEncoding, VideoRendition},
+    publish::{
+        AudioEncoding, LocalBroadcast, PublishStatus, RenditionState, VideoEncoding, VideoRendition,
+    },
     stats::{AudioEncodeStats, EncodeStats, PublishStats},
 };
