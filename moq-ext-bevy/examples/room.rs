@@ -26,7 +26,7 @@ use iroh_live::{
         spec::{AudioSourceSpec, MediaSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
         video,
     },
-    rooms::{MemberConnection, Room, RoomTicket},
+    rooms::{Room, RoomMember, RoomTicket},
 };
 use moq_ext_bevy::{TokioPlugin, VideoTexture, VideoTexturePlugin};
 use n0_error::{Result, StdResultExt};
@@ -176,10 +176,7 @@ fn sync_tiles(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let state = view.room.state().get();
-    let here = |peer: &EndpointId| {
-        let member = state.members.get(peer);
-        member.is_some_and(|m| !matches!(m.connection, MemberConnection::Disconnected { .. }))
-    };
+    let here = |peer: &EndpointId| state.members.get(peer).is_some_and(RoomMember::is_present);
     for (entity, tile) in &tiles {
         if let Some(peer) = tile.peer.filter(|peer| !here(peer)) {
             info!(peer = %peer.fmt_short(), "a member left");

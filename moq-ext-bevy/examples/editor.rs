@@ -18,7 +18,7 @@
 //! ```
 
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{HashMap, VecDeque},
     f32::consts::{FRAC_PI_2, PI},
     path::PathBuf,
     sync::{Arc, OnceLock},
@@ -936,13 +936,9 @@ fn network(
     }
     // Only a member's newest state counts. Applying two in one frame would
     // compare the second with components the first has not written yet.
-    let mut states = BTreeMap::new();
-    while let Some(update) = net.worlds.try_recv() {
+    for (owner, state) in net.worlds.try_recv_latest() {
         // A member that stopped publishing has no cubes.
-        let state = update.value.map(|state| state.value).unwrap_or_default();
-        states.insert(update.member, state);
-    }
-    for (owner, state) in states {
+        let state = state.map(|state| state.value).unwrap_or_default();
         // Cubes the owner no longer lists are gone.
         editor.remote.retain(|(from, id), entity| {
             let keep = *from != owner || state.cubes.iter().any(|(cube, _)| cube.id == *id);
@@ -1146,8 +1142,13 @@ fn hud(
         note.map_or("", |(note, _)| note.as_str()),
     );
     let state = net.members.peek();
-    top.push_str(&format!("\n{} others here\n", state.members.len()));
-    for id in state.members.keys() {
+    let here: Vec<_> = state
+        .members
+        .iter()
+        .filter(|(_, member)| member.is_present())
+        .collect();
+    top.push_str(&format!("\n{} others here\n", here.len()));
+    for (id, _) in here {
         top.push_str(&format!("  {}\n", state.member_name(*id)));
     }
     top.push('\n');

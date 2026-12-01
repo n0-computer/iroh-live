@@ -51,6 +51,20 @@ pub struct RoomMember {
     pub connection: MemberConnection,
 }
 
+impl RoomMember {
+    /// Returns whether the member counts as here: its last direct session with this node has not closed.
+    ///
+    /// The room lists a member until it leaves or its lease runs out, which
+    /// for a member that vanished takes minutes. One whose last direct
+    /// session closed is most likely gone already, as
+    /// [`MemberConnection::Disconnected`] describes, so this counts it out
+    /// sooner. A member without a direct session yet counts as here.
+    #[must_use]
+    pub fn is_present(&self) -> bool {
+        !matches!(self.connection, MemberConnection::Disconnected { .. })
+    }
+}
+
 /// Whether this node has a direct session with a room member.
 ///
 /// Gossip lists a member until its lease runs out, about two minutes after
@@ -536,6 +550,18 @@ mod tests {
         assert_eq!(state.member_name(named), "ada");
         assert_eq!(state.member_name(unnamed), unnamed.fmt_short().to_string());
         assert_eq!(state.member_name(gone), gone.fmt_short().to_string());
+    }
+
+    #[test]
+    fn a_member_whose_session_closed_is_not_present() {
+        let member = |connection| RoomMember {
+            connection,
+            ..Default::default()
+        };
+        assert!(member(MemberConnection::Unknown).is_present());
+        assert!(member(MemberConnection::Connected).is_present());
+        let since = Instant::now();
+        assert!(!member(MemberConnection::Disconnected { since }).is_present());
     }
 
     #[test]
