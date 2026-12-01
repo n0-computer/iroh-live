@@ -86,7 +86,7 @@ every source before it sets any, and then calls `set_video` or
 `set_encoded_video`, and `set_audio` or `set_encoded_audio`. A `file:` video
 passes through unless the spec asks to re-encode it, and brings its own
 audio unless the spec names another. An audio source of the same file, or
-of the file `VideoOpenOptions::with_file` holds, shares the file's clock.
+of the file `OpenOptions::with_file` holds, shares the file's clock.
 
 `AudioSource` has these constructors:
 
@@ -100,7 +100,9 @@ of the file `VideoOpenOptions::with_file` holds, shares the file's clock.
 For echo cancellation, the config's `aec` holds the canceller of the speaker's
 `playback::Engine`, from `Engine::canceller` (needs the `aec` feature). The
 microphone attaches to it when its publication opens the device, after a
-publication it replaces has let go. A PCM source fans out to every broadcast
+publication it replaces has let go. A spec's microphone gets the canceller
+from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once,
+so every `set_spec` with those options shares it. A PCM source fans out to every broadcast
 through a buffer of 100 frames. A broadcast that falls further behind loses
 the oldest frames and counts them in its stats.
 

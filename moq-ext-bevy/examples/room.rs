@@ -21,13 +21,9 @@ use iroh::EndpointId;
 use iroh_live::{
     EndpointConfig, RoomsNode,
     media::{
-        AudioMode, AudioSource, LocalBroadcast, Player, PlayerConfig, RoomExt, VideoEncoding,
-        VideoRendition,
-        audio::{aec, capture, playback::Engine},
-        audio_encoding,
-        spec::{
-            AudioSourceSpec, MediaSpec, TestPattern, TestTone, VideoOpenOptions, VideoSourceSpec,
-        },
+        AudioMode, LocalBroadcast, Player, PlayerConfig, RoomExt, VideoEncoding, VideoRendition,
+        audio::playback::Engine,
+        spec::{AudioSourceSpec, MediaSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
         video,
     },
     rooms::{MemberConnection, Room, RoomTicket},
@@ -129,21 +125,14 @@ async fn join(args: &Args) -> Result<(RoomsNode, RoomView)> {
         MediaSpec::new(VideoSourceSpec::Test(TestPattern::Bounce))
             .with_audio(AudioSourceSpec::Test(TestTone::Beeps))
     } else {
-        MediaSpec::new(VideoSourceSpec::Camera(None))
+        MediaSpec::new(VideoSourceSpec::Camera(None)).with_audio(AudioSourceSpec::Microphone(None))
     };
-    let options = VideoOpenOptions::default().with_size(video::Size::new(640, 360));
+    // The microphone cancels the speaker's echo, so the others do not hear themselves.
+    let options = OpenOptions::default()
+        .with_size(video::Size::new(640, 360))
+        .with_echo_cancellation(speaker.as_ref())?;
     let encoding = VideoEncoding::single(VideoRendition::p360());
     cam.set_spec(&spec, &options, encoding).await?;
-    // A spec opens the microphone without echo cancellation, so it opens here
-    // with the speaker's canceller, and the others do not hear themselves.
-    if !args.test {
-        let mut mic = capture::Config::default();
-        let canceller = speaker
-            .as_ref()
-            .map(|engine| engine.canceller(aec::Config::default()));
-        mic.aec = canceller.transpose().std_context("cancelling the echo")?;
-        cam.set_audio(AudioSource::microphone(mic).await?, audio_encoding::voice())?;
-    }
     let view = RoomView {
         tokio: runtime::Handle::current(),
         playback: PlayerConfig::default().with_audio(AudioMode::play_or_decode(speaker)),

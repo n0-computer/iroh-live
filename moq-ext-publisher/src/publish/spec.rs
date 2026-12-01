@@ -2,7 +2,7 @@
 
 use moq_ext_sources::{
     AudioSource, Error, VideoSource,
-    spec::{AudioSourceSpec, MediaSpec, VideoOpenOptions},
+    spec::{AudioSourceSpec, MediaSpec, OpenOptions},
 };
 #[cfg(feature = "file")]
 use moq_ext_sources::{EncodedAudio, EncodedVideo, MediaFile, spec::VideoSourceSpec};
@@ -94,16 +94,16 @@ impl LocalBroadcast {
     /// file's own audio, passed through or decoded as the video is, and any
     /// other video leaves the audio as it is. An audio source of the video's
     /// file plays against the file's clock, as does any file
-    /// `VideoOpenOptions::with_file` holds. The file's own audio is left out
+    /// `OpenOptions::with_file` holds. The file's own audio is left out
     /// with a warning if it does not open, for example in another codec than
     /// AAC. Passed through, the video is left out the same way if the audio
     /// goes out, as `set_encoded_file` does. A file without video publishes
     /// its audio alone.
     ///
     /// Every source opens before any is set, so a source that fails to open
-    /// leaves the broadcast as it was. A microphone opens without echo
-    /// cancellation, as [`AudioSourceSpec::open`] does: open it with a
-    /// canceller and pass it to [`set_audio`](Self::set_audio) instead. A
+    /// leaves the broadcast as it was. A microphone opens as
+    /// [`AudioSourceSpec::open`] does, cancelling the echo of the speaker
+    /// that `OpenOptions::with_echo_cancellation` names, if any. A
     /// passthrough file leaves [`video_source`](Self::video_source) empty.
     ///
     /// Cancellation safe: dropping the future drops the sources it opened.
@@ -128,20 +128,20 @@ impl LocalBroadcast {
     /// ```no_run
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// use moq_ext_publisher::{LocalBroadcast, VideoEncoding, VideoRendition};
-    /// use moq_ext_sources::spec::{AudioSourceSpec, MediaSpec, TestTone, VideoOpenOptions};
+    /// use moq_ext_sources::spec::{AudioSourceSpec, MediaSpec, TestTone, OpenOptions};
     ///
     /// let broadcast = LocalBroadcast::new();
     /// let spec = MediaSpec::new("test:bounce".parse()?)
     ///     .with_audio(AudioSourceSpec::Test(TestTone::Beeps));
     /// let encoding = VideoEncoding::single(VideoRendition::p360());
-    /// broadcast.set_spec(&spec, &VideoOpenOptions::default(), encoding).await?;
+    /// broadcast.set_spec(&spec, &OpenOptions::default(), encoding).await?;
     /// # Ok(())
     /// # }
     /// ```
     pub async fn set_spec(
         &self,
         spec: &MediaSpec,
-        options: &VideoOpenOptions,
+        options: &OpenOptions,
         encoding: impl Into<MediaEncoding>,
     ) -> Result<(), Error> {
         self.check_open()?;
@@ -173,7 +173,7 @@ impl LocalBroadcast {
 }
 
 /// Opens the video and the audio `spec` names.
-async fn open(spec: &MediaSpec, options: &VideoOpenOptions) -> Result<(Video, Audio), Error> {
+async fn open(spec: &MediaSpec, options: &OpenOptions) -> Result<(Video, Audio), Error> {
     #[cfg(feature = "file")]
     if let VideoSourceSpec::File { path, looping } = &spec.video {
         let file = options
@@ -196,7 +196,7 @@ async fn open(spec: &MediaSpec, options: &VideoOpenOptions) -> Result<(Video, Au
 #[cfg(feature = "file")]
 async fn open_file(
     spec: &MediaSpec,
-    options: &VideoOpenOptions,
+    options: &OpenOptions,
     file: MediaFile,
 ) -> Result<(Video, Audio), Error> {
     if file.info().video.is_none() && file.info().audio.is_none() && spec.audio.is_none() {
@@ -246,11 +246,7 @@ async fn open_file(
 }
 
 /// Opens the audio source `spec` names, a file through the one `options` holds if the paths match.
-#[cfg_attr(
-    not(feature = "file"),
-    expect(unused_variables, reason = "only a file reads the options")
-)]
-async fn open_audio(spec: &AudioSourceSpec, options: &VideoOpenOptions) -> Result<Audio, Error> {
+async fn open_audio(spec: &AudioSourceSpec, options: &OpenOptions) -> Result<Audio, Error> {
     #[cfg(feature = "file")]
     if let AudioSourceSpec::File { path, looping } = spec {
         let file = options
@@ -258,7 +254,7 @@ async fn open_audio(spec: &AudioSourceSpec, options: &VideoOpenOptions) -> Resul
             .await?;
         return file.audio().map(Audio::Raw);
     }
-    Ok(match spec.open().await? {
+    Ok(match spec.open(options).await? {
         Some(source) => Audio::Raw(source),
         None => Audio::Clear,
     })

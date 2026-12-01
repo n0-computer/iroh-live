@@ -148,6 +148,8 @@ Names from development versions between the two releases:
 | `Subscription::value_track` returning a `json::snapshot::Consumer` | A `ValueReader` with the same `latest()` and `next()`, which follows a restarted publisher |
 | `moq_video::decode::Kind` in `PlayerConfig::decoder`, `with_decoder`, `Player::set_decoder` and `VideoFileConfig::decoder` | `moq_video::decode::Backend`, with the same variants |
 | `moq_video::encode::Kind` and `VideoRendition::config.kind` | `moq_video::encode::Backend` and `config.backend` |
+| `spec::VideoOpenOptions` | `spec::OpenOptions`, which audio sources open with too |
+| `AudioSourceSpec::open()` | `AudioSourceSpec::open(&options)`, whose microphone cancels the echo that `OpenOptions::with_echo_cancellation` names |
 
 ## Removed
 

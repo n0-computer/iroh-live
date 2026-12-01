@@ -15,7 +15,7 @@ use iroh_live::{
     layout::LiveLayout,
     media::{
         LocalBroadcast, VideoEncoding, VideoRendition,
-        spec::{MediaSpec, VideoOpenOptions, VideoSourceSpec},
+        spec::{MediaSpec, OpenOptions, VideoSourceSpec},
     },
 };
 use n0_error::StdResultExt;
@@ -56,7 +56,7 @@ async fn main() -> n0_error::Result {
     // Passed through, the file's H.264 is the one rendition and the ladder goes unused.
     let ladder = VideoEncoding::ladder([VideoRendition::p720(), VideoRendition::p360()]);
     broadcast
-        .set_spec(&spec, &VideoOpenOptions::default(), ladder)
+        .set_spec(&spec, &OpenOptions::default(), ladder)
         .await?;
 
     println!("{}", layout.ticket(node.id(), "file")?);

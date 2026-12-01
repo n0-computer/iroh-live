@@ -46,9 +46,7 @@ use iroh_live::{
         AudioMode, LocalBroadcast, Player, PlayerConfig, RemoteBroadcast, RoomExt, VideoEncoding,
         VideoRendition,
         audio::playback::Engine,
-        spec::{
-            AudioSourceSpec, MediaSpec, TestPattern, TestTone, VideoOpenOptions, VideoSourceSpec,
-        },
+        spec::{AudioSourceSpec, MediaSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
         video,
     },
     rooms::{MemberValues, Room, RoomState, RoomTicket, chat::Chat},
@@ -451,7 +449,7 @@ async fn publish_video(
     if beeps {
         spec = spec.with_audio(AudioSourceSpec::Test(TestTone::Beeps));
     }
-    let options = VideoOpenOptions::default()
+    let options = OpenOptions::default()
         .with_size(video::Size::new(640, 360))
         .with_portal_grants("iroh-live-editor");
     let encoding = VideoEncoding::single(VideoRendition::p360());

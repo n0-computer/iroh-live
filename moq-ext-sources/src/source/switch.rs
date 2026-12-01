@@ -21,7 +21,7 @@ use super::{Demand, Driver, VideoFormat, VideoSource};
 use crate::{
     ByPtr, Error, SlotState,
     frames::FrameSlot,
-    spec::{VideoOpenOptions, VideoSourceSpec},
+    spec::{OpenOptions, VideoSourceSpec},
 };
 
 /// The source that feeds a switch, and which install it belongs to.
@@ -202,7 +202,7 @@ impl VideoSwitch {
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    pub fn open_spec(&self, spec: VideoSourceSpec, options: VideoOpenOptions) {
+    pub fn open_spec(&self, spec: VideoSourceSpec, options: OpenOptions) {
         if spec == VideoSourceSpec::None {
             self.clear();
             return;
@@ -585,7 +585,7 @@ mod tests {
     async fn a_spec_opens_with_its_options_and_none_clears() {
         let (switch, source) = VideoSource::switchable(format());
         let mut frames = source.frames();
-        let options = VideoOpenOptions::default()
+        let options = OpenOptions::default()
             .with_size(video::Size::new(64, 48))
             .with_framerate(video::FrameRate::new(30, 1).expect("a valid rate"));
         switch.open_spec("test".parse().expect("a valid spec"), options.clone());
