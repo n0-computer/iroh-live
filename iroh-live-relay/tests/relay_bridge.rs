@@ -1942,7 +1942,7 @@ async fn a_browser_with_a_signed_token_publishes_where_it_allows() {
     // rule would allow.
     let forger = moq_tokio::origin::spawn();
     let _screen = forger
-        .route("screen", origin::RouteOptions::default())
+        .route("anon/screen", origin::RouteOptions::default())
         .expect("broadcast");
     let _studio = forger
         .route("studio/screen", origin::RouteOptions::default())
@@ -1957,7 +1957,7 @@ async fn a_browser_with_a_signed_token_publishes_where_it_allows() {
     // The client's half of the handshake may complete before the refusal.
     // Held, since dropping the connection would close the session.
     let _forged = tokio::time::timeout(TIMEOUT, forged.clone().into_future()).await;
-    for path in ["screen", "studio/screen"] {
+    for path in ["anon/screen", "studio/screen"] {
         assert!(
             !routed_soon(&relay.cluster.origin, path).await,
             "a session with a forged token published {path}"
@@ -2165,7 +2165,7 @@ async fn a_relay_link_waits_for_a_relay_that_is_down_at_attach() {
     holder.shutdown().await;
 }
 
-/// With a key and no public patterns, a browser without a token is refused.
+/// With a key and no public prefixes, a browser without a token is refused.
 #[tokio::test]
 async fn a_private_relay_refuses_anonymous_browsers() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2183,7 +2183,7 @@ async fn a_private_relay_refuses_anonymous_browsers() {
         .connect(relay.url());
     // The client's half of the handshake may complete before the refusal.
     // Held, since dropping the connection would close the session.
-    let _session = tokio::time::timeout(TIMEOUT, connection.established()).await;
+    let _session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
     for path in ["anon/screen", "studio/cam"] {
         assert!(
             !routed_soon(&relay.cluster.origin, path).await,
@@ -2321,10 +2321,10 @@ async fn an_iroh_client_pulls_nothing_from_a_relay_without_a_key() {
     publisher.shutdown().await;
 }
 
-/// Returns the config of a relay with a public area: sessions without a token read and publish `demo/**`.
+/// Returns the config of a relay with a public area: sessions without a token read and publish under `demo/`.
 fn public_area() -> Config {
     let mut config = Config::default();
-    config.auth_public = vec!["demo/**".parse().expect("a pattern")];
+    config.auth_public = vec!["demo".parse().expect("a prefix")];
     config
 }
 
@@ -2337,7 +2337,7 @@ fn principal_config(principal: &iroh::SecretKey) -> Config {
 
 /// Returns a capability that reads everything on the relay, as a membership does.
 fn membership() -> MoqCapability {
-    MoqCapability::new("").with_subscribe(moq_net::Pattern::all())
+    MoqCapability::new("").with_subscribe(moq_net::Prefix::all())
 }
 
 /// Returns a chain from `principal` through a fresh account key to `device`, carrying `capability`.
@@ -2442,7 +2442,7 @@ async fn a_public_area_serves_sessions_without_a_token() {
         .route("demo/browser", origin::RouteOptions::default())
         .expect("broadcast");
     let _outside = browser
-        .route("screen", origin::RouteOptions::default())
+        .route("anon/screen", origin::RouteOptions::default())
         .expect("broadcast");
     let reader = moq_tokio::origin::spawn();
     let _session = established(
@@ -2453,7 +2453,7 @@ async fn a_public_area_serves_sessions_without_a_token() {
     )
     .await;
     routed(&relay.cluster.origin.consume(), "demo/browser").await;
-    assert!(!routed_soon(&relay.cluster.origin, "screen").await);
+    assert!(!routed_soon(&relay.cluster.origin, "anon/screen").await);
     announced_at(&reader, "demo/stage").await;
 
     // An iroh reader without a token reads the area and nothing else.
@@ -2523,8 +2523,8 @@ async fn a_token_that_never_expires_is_refused_unless_allowed() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let claims = Claims::default()
-        .with_publish(["tokens/**".parse().expect("a pattern")])
-        .with_subscribe([moq_net::Pattern::all()]);
+        .with_publish(["tokens".parse().expect("a prefix")])
+        .with_subscribe([moq_net::Prefix::all()]);
     let forever = keys.sign(&claims).expect("signed");
     for allowed in [false, true] {
         let mut config = Config::default();
@@ -2546,7 +2546,7 @@ async fn a_token_that_never_expires_is_refused_unless_allowed() {
         let mut url = relay.url();
         url.query_pairs_mut().append_pair("jwt", &forever);
         let connection = noq_client().with_publisher(browser.consume()).connect(url);
-        let _session = tokio::time::timeout(TIMEOUT, connection.established()).await;
+        let _session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
         assert_eq!(
             routed_soon(&relay.cluster.origin, "tokens/screen").await,
             allowed,
@@ -2618,8 +2618,8 @@ async fn a_chain_outside_its_principals_root_is_refused() {
     // Inside the root, the same principal's chain admits.
     let (_member_endpoint, member) = relay_node().await;
     let space = MoqCapability::new("spaces/team")
-        .with_subscribe(moq_net::Pattern::all())
-        .with_publish(moq_net::Pattern::all());
+        .with_subscribe(moq_net::Prefix::all())
+        .with_publish(moq_net::Prefix::all());
     let _cam = publish_at(&member, "spaces/team/cam");
     let chain = delegated_chain(&team, member.id(), space, Duration::from_secs(600));
     let _member_link = attach_with_token(&member, &relay, Some(chain));
@@ -2644,7 +2644,7 @@ async fn a_relay_with_a_key_and_a_principal_takes_either() {
 
     let (_chain_endpoint, chain_holder) = relay_node().await;
     let _chain_cam = publish_at(&chain_holder, "tokens/chain");
-    let capability = MoqCapability::new("tokens").with_publish(moq_net::Pattern::all());
+    let capability = MoqCapability::new("tokens").with_publish(moq_net::Prefix::all());
     let chain = delegated_chain(
         &team,
         chain_holder.id(),
@@ -2664,13 +2664,13 @@ async fn a_browser_with_a_chain_is_refused() {
     let _ = tracing_subscriber::fmt::try_init();
     let team = iroh::SecretKey::generate();
     let mut config = principal_config(&team);
-    config.auth_public_subscribe = vec!["demo/**".parse().expect("a pattern")];
+    config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
     let relay = TestRelay::start_config(config, None).await;
     let browser = moq_tokio::origin::spawn();
     let _cam = browser
         .route("tokens/cam", origin::RouteOptions::default())
         .expect("broadcast");
-    let capability = MoqCapability::new("tokens").with_publish(moq_net::Pattern::all());
+    let capability = MoqCapability::new("tokens").with_publish(moq_net::Prefix::all());
     let chain = delegated_chain(
         &team,
         iroh::SecretKey::generate().public(),
@@ -2680,7 +2680,7 @@ async fn a_browser_with_a_chain_is_refused() {
     let mut url = relay.url();
     url.query_pairs_mut().append_pair("jwt", &chain);
     let connection = noq_client().with_publisher(browser.consume()).connect(url);
-    let _session = tokio::time::timeout(TIMEOUT, connection.established()).await;
+    let _session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
     assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
 }
 
@@ -2692,7 +2692,7 @@ async fn an_expired_chain_closes_the_session() {
     let relay = TestRelay::start_config(principal_config(&team), None).await;
     let (_endpoint, device) = relay_node().await;
     let _cam = publish_at(&device, "tokens/cam");
-    let capability = MoqCapability::new("tokens").with_publish(moq_net::Pattern::all());
+    let capability = MoqCapability::new("tokens").with_publish(moq_net::Prefix::all());
     let chain = delegated_chain(&team, device.id(), capability, Duration::from_secs(5));
     let mut updates = relay.cluster.origin.consume().announced();
     let link = attach_with_token(&device, &relay, Some(chain));
@@ -2790,9 +2790,9 @@ fn record_statuses(link: &iroh_live_node::RelayLink) -> Statuses {
 
 /// Returns a token that reads exactly `path` and publishes `publish`, if set.
 fn exact_reader_token(keys: &KeySet, path: &str, publish: Option<&str>) -> String {
-    let mut claims = Claims::default().with_subscribe([path.parse().expect("a pattern")]);
+    let mut claims = Claims::default().with_subscribe([path.parse().expect("a prefix")]);
     if let Some(publish) = publish {
-        claims = claims.with_publish([publish.parse().expect("a pattern")]);
+        claims = claims.with_publish([publish.parse().expect("a prefix")]);
     }
     signed(keys, claims)
 }
@@ -2841,7 +2841,7 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     first_frame(&subscription.broadcast(), "catalog.json").await;
 
     let (_chain_endpoint, chain_holder) = relay_node().await;
-    let capability = MoqCapability::new(path.as_str()).with_subscribe(moq_net::Pattern::all());
+    let capability = MoqCapability::new(path.as_str()).with_subscribe(moq_net::Prefix::all());
     let chain = delegated_chain(
         &team,
         chain_holder.id(),
@@ -2866,7 +2866,7 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
 /// A ticket's session publishes only what the path it dialed allows, and reads only the mount.
 ///
 /// The decision at the ticket's path adds reading the pulled broadcast and
-/// nothing else, so a token that publishes `live/**` cannot publish through
+/// nothing else, so a token that publishes under `live` cannot publish through
 /// the session, which dialed the ticket's string.
 #[tokio::test]
 async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
@@ -2884,14 +2884,14 @@ async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
     routed(&relay.cluster.origin.consume(), "tokens/elsewhere").await;
 
     let (_endpoint, client) = relay_node().await;
-    // Next to the pulled broadcast, which `live/**` covers when decided at the root.
+    // Next to the pulled broadcast, which `live` covers when decided at the root.
     let forged = live_path(ticket.peer(), "forged");
     let _forged = publish_at(&client, &forged);
     let _foreign = publish_at(
         &client,
         &live_path(iroh::SecretKey::generate().public(), "cam"),
     );
-    let token = exact_reader_token(&keys, &path, Some("live/**"));
+    let token = exact_reader_token(&keys, &path, Some("live"));
     let _link = attach_at_ticket(&client, &relay, &name, Some(token));
     let subscription = step(
         "subscribe through the ticket",
@@ -2920,7 +2920,7 @@ async fn open_pulls_on_a_private_relay_need_admission() {
 
     // A public area outside `live/`: sessions without a token may not pull.
     let mut config = principal_config(&team);
-    config.auth_public_subscribe = vec!["demo/**".parse().expect("a pattern")];
+    config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
     config.open_pulls = true;
     let relay = TestRelay::start_config(config, Some(true)).await;
     let (_endpoint, anonymous) = relay_node().await;
@@ -2934,7 +2934,7 @@ async fn open_pulls_on_a_private_relay_need_admission() {
 
     // A public area that reads everything: any session may pull.
     let mut config = principal_config(&team);
-    config.auth_public_subscribe = vec![moq_net::Pattern::all()];
+    config.auth_public_subscribe = vec![moq_net::Prefix::all()];
     config.open_pulls = true;
     let relay = TestRelay::start_config(config, Some(true)).await;
     let _browser = browser_at(&relay, &name, None).await;
@@ -3000,7 +3000,7 @@ async fn the_http_routes_follow_the_access_mode() {
     }
 
     let mut config = principal_config(&team);
-    config.auth_public_subscribe = vec!["demo/**".parse().expect("a pattern")];
+    config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
     let relay = TestRelay::start_config_http(config).await;
     let _stage = relay
         .cluster

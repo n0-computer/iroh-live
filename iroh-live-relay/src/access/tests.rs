@@ -70,9 +70,9 @@ fn the_access_mode_is_inferred() {
         vec!["--auth-key", keys.arg()],
         vec!["--rcan-principal", key.as_str()],
         vec!["--auth-url", "https://auth.example"],
-        vec!["--auth-public", "demo/**"],
-        vec!["--auth-public-publish", "demo/**"],
-        vec!["--auth-public-subscribe", "demo/**"],
+        vec!["--auth-public", "demo"],
+        vec!["--auth-public-publish", "demo"],
+        vec!["--auth-public-subscribe", "demo"],
         vec!["--auth-public-own-paths"],
         vec!["--auth-own-paths"],
     ] {
@@ -109,12 +109,12 @@ fn a_contradictory_access_config_is_refused() {
     let mut nothing = parse(&[]);
     nothing.access = Some(AccessMode::Private);
     assert!(refused(&nothing).contains("every reader"));
-    let message = refused(&parse(&["--auth-public-publish", "demo/**"]));
+    let message = refused(&parse(&["--auth-public-publish", "demo"]));
     assert!(message.contains("every reader"), "{message}");
 
     for flag in ["--auth-own-paths", "--allow-unexpiring-tokens"] {
         let mut args = vec![flag];
-        args.extend(["--auth-public-subscribe", "demo/**"]);
+        args.extend(["--auth-public-subscribe", "demo"]);
         let message = refused(&parse(&args));
         assert!(message.contains(flag), "{message}");
     }
@@ -146,30 +146,37 @@ fn an_iroh_policy_needs_auth_settings_or_an_explicit_mode() {
 }
 
 #[test]
-fn a_public_publish_pattern_cannot_reach_iroh_paths() {
-    for pattern in ["live/**", "**", "*/*/**", "rooms/*/*/**", "live/*/*"] {
+fn a_public_publish_prefix_cannot_reach_iroh_paths() {
+    for prefix in ["live", "", "rooms", "live/someone", "rooms/someone/topic"] {
         for flag in ["--auth-public", "--auth-public-publish"] {
-            let message = refused(&parse(&[flag, pattern]));
+            let message = refused(&parse(&[flag, prefix]));
             assert!(message.contains("--auth-public-subscribe"), "{message}");
         }
     }
-    parse(&["--auth-public", "demo/**"])
+    parse(&["--auth-public", "demo"])
         .policies()
         .expect("outside live/ and rooms/");
-    parse(&["--auth-public-subscribe", "**"])
+    parse(&["--auth-public", "livestream"])
+        .policies()
+        .expect("a prefix ends at a segment");
+    parse(&["--auth-public-subscribe", ""])
         .policies()
         .expect("reading is fine");
 }
 
 #[test]
-fn a_public_pattern_without_a_wildcard_is_refused() {
+fn a_public_wildcard_is_refused() {
     for flag in [
         "--auth-public",
         "--auth-public-publish",
         "--auth-public-subscribe",
     ] {
-        let message = refused(&parse(&[flag, "demo"]));
-        assert!(message.contains("`demo/**`"), "{message}");
+        for wildcard in ["demo/**", "**", "*/cam"] {
+            assert!(
+                Cli::try_parse_from(["relay", flag, wildcard]).is_err(),
+                "{flag} {wildcard}"
+            );
+        }
     }
 }
 
@@ -216,7 +223,7 @@ fn the_modes_compose_the_iroh_policy() {
     assert!(anonymous_iroh(&private).is_none());
     assert!(private.pull_tokens.is_some());
 
-    let area = parse(&["--rcan-principal", &key, "--auth-public", "demo/**"])
+    let area = parse(&["--rcan-principal", &key, "--auth-public", "demo"])
         .policies()
         .expect("a public area");
     let grant = anonymous_iroh(&area).expect("the public area admits anyone");
@@ -242,7 +249,7 @@ fn the_startup_line_names_the_mode_and_its_cause() {
         "--rcan-principal",
         &format!("{key}@spaces/team"),
         "--auth-public-subscribe",
-        "demo/**",
+        "demo",
         "--bind",
         "127.0.0.1:0",
     ])
@@ -256,9 +263,7 @@ fn the_startup_line_names_the_mode_and_its_cause() {
         "{text}"
     );
     assert!(
-        text.contains(
-            "without a token: browsers and iroh clients subscribe demo/**, publish nothing"
-        ),
+        text.contains("without a token: browsers and iroh clients subscribe demo, publish nothing"),
         "{text}"
     );
     assert!(text.contains("at spaces/team"), "{text}");
@@ -285,7 +290,7 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
         "--rcan-principal",
         &key,
         "--auth-public-subscribe",
-        "**",
+        "",
         "--open-pulls",
     ])
     .policies()
@@ -298,12 +303,12 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
         "{:?}",
         reads_live.warnings
     );
-    // A ticket's name may span segments, so a pattern below `live/*/*` still reaches pulls.
+    // A ticket's name may span segments, so a prefix below `live/<id>/<name>` still reaches pulls.
     let deep = parse(&[
         "--rcan-principal",
         &key,
         "--auth-public-subscribe",
-        "live/*/cams/hd/**",
+        "live/someone/cams/hd",
         "--open-pulls",
     ])
     .policies()
@@ -319,7 +324,7 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
         "--rcan-principal",
         &key,
         "--auth-public-subscribe",
-        "demo/**",
+        "demo",
         "--open-pulls",
     ])
     .policies()

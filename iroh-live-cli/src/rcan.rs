@@ -13,7 +13,7 @@ use std::{
 
 use iroh::{EndpointId, PublicKey};
 use iroh_live::node::policy::{Chain, ChainError, Expires, MoqCapability, RcanVerifier};
-use moq_net::{Pattern, Patterns};
+use moq_net::Prefixes;
 use n0_error::{Result, anyerr};
 
 use crate::{
@@ -38,11 +38,11 @@ fn sign(args: &RcanSignArgs) -> Result<String> {
 /// Signs the chain `args` describe with `key` and returns its token.
 fn sign_with(key: &iroh::SecretKey, args: &RcanSignArgs) -> Result<String> {
     let expires = Expires::valid_for(args.ttl);
-    let no_patterns = args.subscribe.is_empty() && args.publish.is_empty();
-    let narrowed = args.root.is_some() || !no_patterns;
+    let no_prefixes = args.subscribe.is_empty() && args.publish.is_empty();
+    let narrowed = args.root.is_some() || !no_prefixes;
     let chain = match &args.chain {
         None => {
-            if no_patterns {
+            if no_prefixes {
                 return Err(anyerr!(
                     "a new chain grants nothing without --subscribe or --publish"
                 ));
@@ -56,9 +56,9 @@ fn sign_with(key: &iroh::SecretKey, args: &RcanSignArgs) -> Result<String> {
             )
         }
         Some(path) => {
-            // A narrowed link carries exactly the patterns it names, so --root
+            // A narrowed link carries exactly the prefixes it names, so --root
             // alone would delegate a capability that grants nothing.
-            if no_patterns && args.root.is_some() {
+            if no_prefixes && args.root.is_some() {
                 return Err(anyerr!(
                     "--root narrows a chain only together with --subscribe or --publish, \
                      or the new link grants nothing"
@@ -98,11 +98,11 @@ fn warn_dropped(capability: &MoqCapability, args: &RcanSignArgs) {
     }
 }
 
-/// Returns the capability under `root` with the patterns `args` name.
+/// Returns the capability under `root` with the prefixes `args` name.
 fn capability(root: &str, args: &RcanSignArgs) -> MoqCapability {
     MoqCapability::new(root.trim_matches('/'))
-        .with_subscribe(args.subscribe.iter().cloned().collect::<Patterns>())
-        .with_publish(args.publish.iter().cloned().collect::<Patterns>())
+        .with_subscribe(args.subscribe.iter().cloned().collect::<Prefixes>())
+        .with_publish(args.publish.iter().cloned().collect::<Prefixes>())
 }
 
 /// Returns the description of the chain `args` names, and of the grant a relay computes.
@@ -119,8 +119,8 @@ fn show(args: &RcanShowArgs) -> Result<String> {
         out.push_str(&format!(
             "  root {:?}: subscribe {}, publish {}\n",
             capability.root,
-            patterns(&capability.subscribe),
-            patterns(&capability.publish)
+            prefixes(&capability.subscribe),
+            prefixes(&capability.publish)
         ));
         let expires = match link.expires() {
             Expires::Never => "never".to_owned(),
@@ -146,8 +146,8 @@ fn show(args: &RcanShowArgs) -> Result<String> {
             out.push_str(&format!(
                 "a relay with --rcan-principal {principal} admits {}:\n  subscribe {}, publish {}\n  until {}\n",
                 peer.fmt_short(),
-                patterns(&authorization.grant.subscribe),
-                patterns(&authorization.grant.publish),
+                prefixes(&authorization.grant.subscribe),
+                prefixes(&authorization.grant.publish),
                 authorization.expires.map_or_else(|| "never".to_owned(), expiry),
             ));
         }
@@ -201,14 +201,19 @@ fn read_chain(path: &Path) -> Result<Chain> {
         .map_err(|err: ChainError| anyerr!("{} holds no capability chain: {err}", path.display()))
 }
 
-/// Formats `patterns` as a comma-separated list, or "nothing".
-fn patterns(patterns: &Patterns) -> String {
-    if patterns.is_empty() {
+/// Formats `prefixes` as a comma-separated list, or "nothing".
+///
+/// The empty prefix, which covers every path, reads as "everything".
+fn prefixes(prefixes: &Prefixes) -> String {
+    if prefixes.is_empty() {
         return "nothing".to_owned();
     }
-    patterns
+    prefixes
         .iter()
-        .map(Pattern::as_str)
+        .map(|prefix| match prefix.as_str() {
+            "" => "everything",
+            text => text,
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -227,6 +232,8 @@ fn expiry(at: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    use moq_net::Prefix;
+
     use super::*;
 
     /// Writes `token` to a file in `dir` and returns its path.
@@ -275,7 +282,7 @@ mod tests {
         );
 
         let mut issue = sign_args(alice.public());
-        issue.subscribe = vec![Pattern::all()];
+        issue.subscribe = vec![Prefix::all()];
         let issued = sign_with(&team, &issue).expect("issued");
         let issued_path = chain_file(dir.path(), "alice.rcan", &issued);
 
@@ -300,7 +307,7 @@ mod tests {
         // Narrowing to something the chain does not cover is refused.
         let mut widen = sign_args(device.public());
         widen.chain = Some(issued_path.clone());
-        widen.publish = vec!["live/**".parse().expect("a pattern")];
+        widen.publish = vec!["live".parse().expect("a prefix")];
         let err = sign_with(&alice, &widen).expect_err("wider");
         assert!(err.to_string().contains("wider"), "{err}");
 
@@ -323,7 +330,7 @@ mod tests {
         sign_with(&team, &empty).expect_err("grants nothing");
     }
 
-    /// A delegation with `--root` and no patterns is refused, as a new chain without patterns is.
+    /// A delegation with `--root` and no prefixes is refused, as a new chain without prefixes is.
     #[test]
     fn sign_refuses_a_delegation_narrowed_to_nothing() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -334,7 +341,7 @@ mod tests {
         );
         let mut issue = sign_args(alice.public());
         issue.root = Some("spaces".to_owned());
-        issue.subscribe = vec![Pattern::all()];
+        issue.subscribe = vec![Prefix::all()];
         let issued = sign_with(&team, &issue).expect("issued");
         let issued_path = chain_file(dir.path(), "alice.rcan", &issued);
 
@@ -344,8 +351,8 @@ mod tests {
         let err = sign_with(&alice, &rooted).expect_err("grants nothing");
         assert!(err.to_string().contains("--root"), "{err}");
 
-        // With a pattern the same root narrows the chain.
-        rooted.subscribe = vec![Pattern::all()];
+        // With a prefix the same root narrows the chain.
+        rooted.subscribe = vec![Prefix::all()];
         let delegated: Chain = sign_with(&alice, &rooted)
             .expect("narrowed")
             .parse()

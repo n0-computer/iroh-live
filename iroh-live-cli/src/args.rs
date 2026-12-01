@@ -618,22 +618,25 @@ pub(crate) struct RcanSignArgs {
     #[arg(long, value_name = "PATH")]
     pub(crate) chain: Option<PathBuf>,
 
-    /// The path the patterns are relative to, the capability's root.
+    /// The path the prefixes are relative to, the capability's root.
     ///
     /// It must lie within the root of the principal on the relay. A new
     /// chain defaults to the whole relay, a delegation to the chain's root.
     /// A delegation that sets it must also name --subscribe or --publish,
-    /// since the new link carries only the patterns it names.
+    /// since the new link carries only the prefixes it names.
     #[arg(long, value_name = "PATH")]
     pub(crate) root: Option<String>,
 
-    /// A pattern the holder may subscribe to, relative to the root. Repeatable.
-    #[arg(long, value_name = "PATTERN")]
-    pub(crate) subscribe: Vec<moq_net::Pattern>,
+    /// A prefix the holder may subscribe under, relative to the root. Repeatable.
+    ///
+    /// A prefix covers its path and every path beneath it, and the empty
+    /// prefix `""` covers every path under the root.
+    #[arg(long, value_name = "PREFIX")]
+    pub(crate) subscribe: Vec<moq_net::Prefix>,
 
-    /// A pattern the holder may publish at, relative to the root. Repeatable.
-    #[arg(long, value_name = "PATTERN")]
-    pub(crate) publish: Vec<moq_net::Pattern>,
+    /// A prefix the holder may publish under, relative to the root. Repeatable.
+    #[arg(long, value_name = "PREFIX")]
+    pub(crate) publish: Vec<moq_net::Prefix>,
 
     /// How long the new link is valid, such as 8h or 30d.
     #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = humantime::parse_duration)]

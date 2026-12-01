@@ -178,7 +178,7 @@ mod tests {
     /// Generates a JWK as `--auth-key` takes it.
     fn jwk() -> String {
         let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).unwrap();
-        key.to_str().unwrap()
+        key.to_base64().unwrap()
     }
 
     #[test]

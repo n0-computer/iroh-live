@@ -5,13 +5,13 @@
 //!
 //! An *open* relay, the default, verifies no tokens. Every session reads
 //! every broadcast. An iroh client publishes only at its own paths, the
-//! paths that name its endpoint id ([`relay_policy`]), and a browser only at
-//! names of one segment. Use it on your own machine or a trusted network.
+//! paths that name its endpoint id ([`relay_policy`]), and a browser only
+//! under `anon/`. Use it on your own machine or a trusted network.
 //!
 //! Any `--auth-*` or `--rcan-*` flag makes the relay *private*. A session that
 //! presents a valid token gets what the token grants, for at most
 //! `--max-session`. A session without a token gets exactly the
-//! `--auth-public*` patterns, the relay's public area, and is refused when
+//! `--auth-public*` prefixes, the relay's public area, and is refused when
 //! there are none. A presented token that does not verify is refused, never
 //! narrowed to the public area. Browsers present JWTs, which moq-auth's
 //! reference policy verifies with `--auth-key`, or an auth server decides
@@ -56,7 +56,7 @@
 //!
 //! let mut config = Config::default();
 //! config.auth_key = Some("public.jwk".into());
-//! config.auth_public_subscribe = vec!["demo/**".parse().expect("a pattern")];
+//! config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
 //! config.rcan_principals = vec![RcanPrincipal::new(team)];
 //! iroh_live_relay::run(config).await
 //! # }
@@ -127,7 +127,7 @@ pub struct Config {
     ///
     /// A session with a valid token gets what its claims grant, and one with
     /// an invalid token is refused. A session without a token gets the
-    /// --auth-public patterns, or is refused without them. Browsers and iroh
+    /// --auth-public prefixes, or is refused without them. Browsers and iroh
     /// clients both present JWTs. A token grants what it states and no more:
     /// see --auth-own-paths.
     ///
@@ -213,7 +213,7 @@ pub struct Config {
     /// grants reading the ticket's path may do that. With it, any session
     /// the relay admits to read the path may: every session on an open relay,
     /// and on a private one also the sessions that the --auth-public
-    /// patterns let read it. Meant for local and development use, or for a
+    /// prefixes let read it. Meant for local and development use, or for a
     /// private relay whose public area holds no pullable paths.
     #[arg(long)]
     pub open_pulls: bool,
@@ -235,7 +235,7 @@ pub struct Config {
 
     /// Decides the sessions of iroh clients, instead of the relay's own rules.
     ///
-    /// It replaces the key file, the principals and the public patterns for
+    /// It replaces the key file, the principals and the public prefixes for
     /// iroh sessions, so it must refuse the clients it should. Compose it
     /// from [`Config::iroh_tokens`] to keep the relay's token verification.
     /// The key file and the principals still decide pulls.
@@ -315,7 +315,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
     }
 
     let mut relay_config = moq_relay::Config::default();
-    // The public patterns stay with the relay's own `admit`, which applies
+    // The public prefixes stay with the relay's own `admit`, which applies
     // them to browsers and iroh clients alike.
     relay_config.auth.url = config.auth_url.clone();
     // HTTP shares the QUIC port unless told otherwise. On port 0 moq-relay
@@ -431,7 +431,7 @@ fn relay_error(err: anyhow::Error) -> Error {
 ///
 /// `policy` decides each session: on an open relay every session gets
 /// [`browser_grant`], and on a private one moq-auth's reference policy
-/// decides with the relay's keys and public patterns. The same admissions
+/// decides with the relay's keys and public prefixes. The same admissions
 /// cover WebTransport sessions and moq-relay's HTTP routes, `/announced` and
 /// `/fetch`, so both get the same rules.
 ///
@@ -517,7 +517,7 @@ pub async fn admit(mut admissions: Admissions, pulls: Option<pull::Pulls>, polic
 ///
 /// With [open pulls](pull::Pulls::with_open_pulls) the session must be
 /// admitted to read the ticket's path, which `reads_ticket` says. Without
-/// them the session's token, verified without the public patterns, must
+/// them the session's token, verified without the public prefixes, must
 /// grant reading the path.
 async fn may_pull(
     pulls: &pull::Pulls,
@@ -766,9 +766,9 @@ mod tests {
     }
 
     #[test]
-    fn a_key_and_another_auth_source_combine_but_a_url_and_patterns_conflict() {
+    fn a_key_and_another_auth_source_combine_but_a_url_and_prefixes_conflict() {
         parse(&["--auth-key", "k", "--auth-url", "https://auth.example"]).expect("key and url");
-        parse(&["--auth-key", "k", "--auth-public", "anon/**"]).expect("key and patterns");
+        parse(&["--auth-key", "k", "--auth-public", "anon"]).expect("key and prefixes");
         assert!(
             parse(&[
                 "--auth-url",

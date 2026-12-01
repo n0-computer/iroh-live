@@ -394,13 +394,13 @@ impl Pulls {
     /// Off by default: then only a session whose token grants reading the
     /// ticket's path pulls. The relay verifies the token as it does for the
     /// session itself, but at the path of the ticket's broadcast and without
-    /// the public patterns. A JWT and an rcan chain count alike. Without
+    /// the public prefixes. A JWT and an rcan chain count alike. Without
     /// `--auth-key` or `--rcan-principal` no token verifies, so nobody pulls.
     ///
     /// On an open relay, open pulls let every session pull, so anyone who
     /// reaches the relay can make it dial any iroh endpoint, within the
     /// [`Limits`]. On a private relay they let the token holders who read
-    /// the path pull, and the sessions without a token whose public patterns
+    /// the path pull, and the sessions without a token whose public prefixes
     /// reach it. Use them for local and development relays, or for a private
     /// relay whose public area holds no `live/` or `rooms/` paths.
     ///

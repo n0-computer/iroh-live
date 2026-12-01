@@ -280,7 +280,7 @@ mod tests {
 
     /// Returns a chain from `principal` to `holder` that reads under `root`.
     fn reader_chain(principal: &SecretKey, holder: &SecretKey, root: &str) -> String {
-        let capability = MoqCapability::new(root).with_subscribe(moq_net::Pattern::all());
+        let capability = MoqCapability::new(root).with_subscribe(moq_net::Prefix::all());
         Chain::issue(
             principal.as_signing_key(),
             holder.public().as_verifying_key(),
@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn an_expired_chain_keeps_its_code_across_principals() {
         let (team, device) = (key(1), key(2));
-        let capability = MoqCapability::new("spaces/b").with_subscribe(moq_net::Pattern::all());
+        let capability = MoqCapability::new("spaces/b").with_subscribe(moq_net::Prefix::all());
         let chain = Chain::issue(
             team.as_signing_key(),
             device.public().as_verifying_key(),
@@ -406,7 +406,7 @@ mod tests {
         let on = tokens(&[RcanPrincipal::new(team.public())], true);
         let grant = granted(&on, &at_root);
         assert!(grant.allows_publish(&own));
-        assert!(grant.allows_publish(&format!("rooms/topic/{}/cam", device.public())));
+        assert!(grant.allows_publish(&format!("rooms/{}/topic/cam", device.public())));
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
         // A principal below the relay root never adds them.
         let space = tokens(
@@ -423,7 +423,7 @@ mod tests {
         let chain = Chain::issue(
             team.as_signing_key(),
             device.public().as_verifying_key(),
-            MoqCapability::new("").with_subscribe(moq_net::Pattern::all()),
+            MoqCapability::new("").with_subscribe(moq_net::Prefix::all()),
             Expires::Never,
         )
         .to_token();

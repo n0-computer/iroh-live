@@ -11,7 +11,7 @@ use iroh::EndpointId;
 use iroh_live_node::policy::DynPolicy;
 use moq_auth::{Permissions, serve};
 use moq_ext_access::policy::Verify;
-use moq_net::{Pattern, Patterns};
+use moq_net::{Prefix, Prefixes};
 use n0_error::e;
 
 use crate::{
@@ -29,22 +29,30 @@ use crate::{
 pub enum AccessMode {
     /// Every session reads every broadcast.
     ///
-    /// Browsers publish names of one segment, and iroh clients publish at
-    /// their own paths, the paths that name their endpoint id. The relay
-    /// verifies no tokens.
+    /// Browsers publish under [`ANON`](crate::ANON), and iroh clients
+    /// publish at their own paths, the paths that name their endpoint id. The
+    /// relay verifies no tokens.
     Open,
     /// Token holders get what their token grants.
     ///
-    /// Sessions without a token get the `--auth-public*` patterns, which may
+    /// Sessions without a token get the `--auth-public*` prefixes, which may
     /// be nothing, and then the relay refuses them.
     Private,
 }
 
-/// The paths whose broadcasts name an iroh publisher, which anonymous sessions must not publish at.
-const OWNED_PATHS: [&str; 2] = ["live/*/**", "rooms/*/*/**"];
+/// The roots of the paths that name an iroh publisher, `live/<id>/...` and `rooms/<id>/...`.
+///
+/// Anonymous sessions must not publish beneath them, and a relay pulls
+/// tickets only at paths beneath them.
+const OWNED_ROOTS: [&str; 2] = ["live", "rooms"];
 
-/// The paths a relay pulls tickets at: a publisher's own paths with a name, which may span segments.
-const PULLED_PATHS: [&str; 2] = ["live/*/*/**", "rooms/*/*/*/**"];
+/// Reports whether `prefix` covers a path beneath one of the [`OWNED_ROOTS`].
+///
+/// A prefix covers such a path when it lies beneath a root, such as
+/// `live/<id>`, or when a root lies beneath it, as with `live` or `""`.
+fn reaches_owned(prefix: &Prefix) -> bool {
+    OWNED_ROOTS.iter().any(|root| prefix.overlaps(root))
+}
 
 /// The policies a relay decides its sessions with, built by [`Config::policies`].
 #[doc(hidden)]
@@ -267,13 +275,13 @@ impl Config {
 
     /// Returns what a session without a token gets in private mode, rooted at `/`.
     fn anonymous(&self) -> Permissions {
-        let publish: Patterns = self
+        let publish: Prefixes = self
             .auth_public
             .iter()
             .chain(&self.auth_public_publish)
             .cloned()
             .collect();
-        let subscribe: Patterns = self
+        let subscribe: Prefixes = self
             .auth_public
             .iter()
             .chain(&self.auth_public_subscribe)
@@ -289,37 +297,18 @@ impl Config {
 
     /// Refuses settings that contradict each other or would admit no reader.
     fn validate(&self, access: AccessMode) -> Result<(), Error> {
-        let public = [
+        let publish = [
             ("--auth-public", &self.auth_public),
             ("--auth-public-publish", &self.auth_public_publish),
-            ("--auth-public-subscribe", &self.auth_public_subscribe),
         ];
-        for (flag, patterns) in public {
-            for pattern in patterns.iter().filter(|pattern| pattern.is_literal()) {
-                // A literal at the deepest level is already its own subtree.
-                let subtree = Pattern::subtree(pattern.as_str())
-                    .map_err(|err| config_error(format!("{flag} `{pattern}`: {err}")))?;
-                if subtree != *pattern {
-                    return Err(config_error(format!(
-                        "{flag} `{pattern}` has no wildcard, so it names exactly one broadcast; \
-                         write `{subtree}` for the subtree"
-                    )));
-                }
-            }
-        }
-        for (flag, patterns) in &public[..2] {
-            for pattern in patterns.iter() {
-                if OWNED_PATHS
-                    .iter()
-                    .any(|owned| pattern.overlaps(&owned.parse().expect("a valid pattern")))
-                {
-                    return Err(config_error(format!(
-                        "{flag} `{pattern}` lets sessions without a token publish at live/<id>/... \
-                         or rooms/<topic>/<id>/..., where viewers cannot tell them from the real \
-                         publisher; use a prefix outside live/ and rooms/, such as demo/**, or \
-                         --auth-public-subscribe for read-only access"
-                    )));
-                }
+        for (flag, prefixes) in publish {
+            if let Some(prefix) = prefixes.iter().find(|prefix| reaches_owned(prefix)) {
+                return Err(config_error(format!(
+                    "{flag} {prefix:?} lets sessions without a token publish at live/<id>/... \
+                     or rooms/<id>/..., where viewers cannot tell them from the real \
+                     publisher; use a prefix outside live/ and rooms/, such as demo, or \
+                     --auth-public-subscribe for read-only access"
+                )));
             }
         }
         for principal in &self.rcan_principals {
@@ -356,7 +345,7 @@ impl Config {
             };
             return Err(config_error(format!(
                 "this relay would refuse every reader: {why}; add --auth-key <PATH>, \
-                 --rcan-principal <KEY> or --auth-public-subscribe <PATTERN>"
+                 --rcan-principal <KEY> or --auth-public-subscribe <PREFIX>"
             )));
         }
         Ok(())
@@ -379,9 +368,10 @@ impl Config {
                     None => "no --auth-* or --rcan-* flag",
                 };
                 lines.push(format!("access: open ({from})"));
-                lines.push(
-                    "  browsers: subscribe everything, publish names of one segment".to_owned(),
-                );
+                lines.push(format!(
+                    "  browsers: subscribe everything, publish under {}/",
+                    crate::ANON
+                ));
                 if self.iroh_policy.is_some() {
                     lines.push(format!("  {custom}"));
                 } else {
@@ -465,7 +455,7 @@ impl Config {
                 }
                 if self.auth_url.is_some() && !verifies_tokens && self.iroh_policy.is_none() {
                     warnings.push(
-                        "iroh clients without a public pattern are refused, since --auth-url \
+                        "iroh clients without a public prefix are refused, since --auth-url \
                          decides browsers only; add --auth-key <PATH> or --rcan-principal <KEY> \
                          to admit iroh publishers"
                             .to_owned(),
@@ -488,12 +478,8 @@ impl Config {
             self.describe_pulls(access, verifies_tokens)
         ));
         if self.open_pulls {
-            let pullable = access == AccessMode::Open
-                || anonymous.subscribe.iter().any(|pattern| {
-                    PULLED_PATHS
-                        .iter()
-                        .any(|pulled| pattern.overlaps(&pulled.parse().expect("a valid pattern")))
-                });
+            let pullable =
+                access == AccessMode::Open || anonymous.subscribe.iter().any(reaches_owned);
             if pullable {
                 warnings.push(
                     "--open-pulls: sessions without a token may make the relay dial any iroh \
@@ -518,13 +504,16 @@ impl Config {
 
 /// Describes what `permissions` grant, as the startup line says it.
 fn describe(permissions: &Permissions) -> String {
-    let list = |patterns: &Patterns| {
-        if patterns.is_empty() {
+    let list = |prefixes: &Prefixes| {
+        if prefixes.is_empty() {
             "nothing".to_owned()
         } else {
-            patterns
+            prefixes
                 .iter()
-                .map(Pattern::as_str)
+                .map(|prefix| match prefix.as_str() {
+                    "" => "everything",
+                    text => text,
+                })
                 .collect::<Vec<_>>()
                 .join(", ")
         }

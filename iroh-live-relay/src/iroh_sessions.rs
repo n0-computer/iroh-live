@@ -302,7 +302,7 @@ impl IrohSessions {
         let mut reads = grant.subscribe.clone();
         let source = match (&ticket, name.as_deref()) {
             (Some(_), Some(name)) => {
-                if reads_ticket && let Ok(alias) = Pattern::literal(name) {
+                if reads_ticket && let Ok(alias) = name.parse::<Prefix>() {
                     reads.extend([alias]);
                 }
                 crate::pull::mounted(&self.cluster, name)
@@ -708,14 +708,14 @@ pub fn relay_policy() -> impl Policy<EndpointId> + Clone {
     layout::policy((LiveLayout::default(), RoomsLayout))
 }
 
-/// Returns the own paths of `peer`: `live/<peer>/**` and `rooms/*/<peer>/**`.
-pub(crate) fn own_paths(peer: EndpointId) -> Patterns {
+/// Returns the own paths of `peer`: `live/<peer>/...` and `rooms/<peer>/...`.
+pub(crate) fn own_paths(peer: EndpointId) -> Prefixes {
     layout::grant(&(LiveLayout::default(), RoomsLayout), peer).publish
 }
 
 /// Returns the policy for iroh clients without a token on a private relay.
 ///
-/// A client gets `anonymous`, the public patterns rooted at `/`, and with
+/// A client gets `anonymous`, the public prefixes rooted at `/`, and with
 /// `own_paths` also publishes at its own paths. With neither, every client
 /// is refused.
 pub(crate) fn anonymous_policy(
@@ -756,18 +756,18 @@ mod tests {
     }
 
     #[test]
-    fn the_anonymous_policy_follows_the_patterns_and_own_paths() {
+    fn the_anonymous_policy_follows_the_prefixes_and_own_paths() {
         let id = iroh::SecretKey::from_bytes(&[5; 32]).public();
         let own = format!("live/{id}/cam");
         let none = moq_auth::Permissions::default();
         assert!(decide(&*anonymous_policy(&none, false), id).is_none());
         let grant = decide(&*anonymous_policy(&none, true), id).expect("admitted");
         assert!(grant.allows_publish(&own));
-        assert!(grant.allows_publish(&format!("rooms/topic/{id}/cam")));
+        assert!(grant.allows_publish(&format!("rooms/{id}/topic/cam")));
         assert!(!grant.allows_subscribe(&own));
         let demo = moq_auth::Permissions::new(
-            "demo/**".parse::<Pattern>().unwrap(),
-            "demo/**".parse::<Pattern>().unwrap(),
+            "demo".parse::<Prefix>().unwrap(),
+            "demo".parse::<Prefix>().unwrap(),
         );
         let grant = decide(&*anonymous_policy(&demo, false), id).expect("admitted");
         assert!(grant.allows_publish("demo/cam") && grant.allows_subscribe("demo/cam"));
@@ -781,8 +781,8 @@ mod tests {
     /// A key change that changes a token's grant reconnects its session, one that rejects the token closes it.
     #[test]
     fn a_changed_grant_reconnects_and_a_rejection_closes() {
-        let admitted = Grant::publish_under(Pattern::subtree("tokens").unwrap());
-        let wider = admitted.union(&Grant::publish_under(Pattern::subtree("other").unwrap()));
+        let admitted = Grant::publish_under("tokens".parse::<Prefix>().unwrap());
+        let wider = admitted.union(&Grant::publish_under("other".parse::<Prefix>().unwrap()));
         let decided = |grant: &Grant| -> policy::Decision { Ok(grant.clone().into()) };
         for now in [&wider, &Grant::everything(), &Grant::subscribe_only()] {
             assert!(matches!(
