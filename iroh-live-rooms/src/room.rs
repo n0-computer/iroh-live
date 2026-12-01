@@ -86,28 +86,45 @@ pub enum MemberConnection {
 
 /// A joined room.
 ///
-/// Cheap to clone. The actor behind it runs while any clone exists, and
-/// [`leave`](Self::leave) ends it for all of them.
+/// Cheap to clone. [`leave`](Self::leave) leaves the room for every clone.
+/// Dropping the last clone leaves it too, in the background: the other
+/// members are told and this member's publications are withdrawn, within
+/// seconds even if every other member is gone.
+/// [`Rooms::leave_all`](crate::Rooms::leave_all) waits for such leaves.
 #[derive(Debug, Clone)]
 pub struct Room {
     pub(crate) inner: Arc<Inner>,
-    pub(crate) _actor: Arc<AbortOnDropHandle<()>>,
+    pub(crate) _joined: Arc<Joined>,
 }
 
-/// A room that does not keep its actor running, see [`Room::downgrade`].
+/// Keeps a room joined while any [`Room`] handle holds it.
+///
+/// Dropping it tells the room's actor to leave.
+#[derive(Debug)]
+pub(crate) struct Joined {
+    /// Never sent on: the actor's receiver resolves once it drops.
+    pub(crate) _dropped: oneshot::Sender<()>,
+}
+
+/// A room that does not keep it joined, see [`Room::downgrade`].
 #[derive(Debug)]
 pub(crate) struct WeakRoom {
     inner: Weak<Inner>,
-    actor: Weak<AbortOnDropHandle<()>>,
+    joined: Weak<Joined>,
 }
 
 impl WeakRoom {
-    /// Returns the room if a handle still keeps its actor running.
+    /// Returns the room if a handle still keeps it joined.
     pub(crate) fn upgrade(&self) -> Option<Room> {
         Some(Room {
             inner: self.inner.upgrade()?,
-            _actor: self.actor.upgrade()?,
+            _joined: self.joined.upgrade()?,
         })
+    }
+
+    /// Returns the room's shared state while its actor runs, including while it leaves.
+    pub(crate) fn inner(&self) -> Option<Arc<Inner>> {
+        self.inner.upgrade()
     }
 }
 
@@ -373,31 +390,23 @@ impl Room {
     /// drop them too. Returns within seconds even if every other member is
     /// gone. Idempotent. Not cancellation safe: call it again to finish.
     pub async fn leave(&self) {
-        let (reply, reply_rx) = oneshot::channel();
-        if self.inner.leave.send(reply).await.is_ok() {
-            reply_rx.await.ok();
-        }
-        let mut done = self.inner.done.watch();
-        while !done.get() {
-            if done.updated().await.is_err() {
-                break;
-            }
-        }
+        self.inner.leave().await;
     }
 
-    /// Returns a handle that does not keep the room's actor running.
+    /// Returns a handle that does not keep the room joined.
     pub(crate) fn downgrade(&self) -> WeakRoom {
         WeakRoom {
             inner: Arc::downgrade(&self.inner),
-            actor: Arc::downgrade(&self._actor),
+            joined: Arc::downgrade(&self._joined),
         }
     }
 }
 
 impl Drop for Inner {
-    /// Unpublishes this member's broadcasts when the last handle drops.
+    /// Unpublishes this member's broadcasts that are still listed.
     ///
-    /// Applies when [`Room::leave`] was not called, so that rejoining can
+    /// The actor withdraws them as it stops. This covers an actor that did
+    /// not get there, such as one that panicked, so that rejoining can
     /// publish the same names.
     fn drop(&mut self) {
         for local in self.local.get_mut().expect("poisoned").values() {
@@ -407,6 +416,24 @@ impl Drop for Inner {
 }
 
 impl Inner {
+    /// Asks the actor to leave, and waits until it stopped.
+    ///
+    /// Also waits for a leave in progress, such as one the last handle's drop
+    /// started: the actor reads no more requests then, and the request ends
+    /// with it.
+    pub(crate) async fn leave(&self) {
+        let (reply, reply_rx) = oneshot::channel();
+        if self.leave.send(reply).await.is_ok() {
+            reply_rx.await.ok();
+        }
+        let mut done = self.done.watch();
+        while !done.get() {
+            if done.updated().await.is_err() {
+                break;
+            }
+        }
+    }
+
     /// Forgets the local publication `name`, if it is still `publication`.
     ///
     /// Compared by identity: `name` may have been published anew since, and

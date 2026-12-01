@@ -108,6 +108,7 @@ fn main() -> Result<()> {
     .add_systems(Startup, setup)
     .add_systems(Update, (sync_tiles, animate).chain())
     .run();
+    // `run` drops `RoomView`, which leaves the room; the shutdown waits for that.
     rt.block_on(node.shutdown());
     Ok(())
 }

@@ -271,12 +271,11 @@ enum Hud {
 #[derive(Resource)]
 struct Launch {
     tokio: runtime::Handle,
-    /// The node and the room once joined, to leave and shut down after the window closes.
+    /// The node once in a room, to shut down after the window closes.
     ///
-    /// Bevy drops [`Net`] with the window, and the room's actor stops with its
-    /// last handle, so this one keeps the room running until the shutdown
-    /// leaves it.
-    joined: Arc<OnceLock<(RoomsNode, Room)>>,
+    /// The room leaves when Bevy drops [`Net`] with the window, and the
+    /// shutdown waits for that.
+    joined: Arc<OnceLock<RoomsNode>>,
     connecting: Option<oneshot::Receiver<Result<Net>>>,
     name: String,
     ticket: String,
@@ -389,7 +388,7 @@ fn main() -> Result<()> {
         )
         .run();
 
-    if let Some((live, _room)) = joined.get() {
+    if let Some(live) = joined.get() {
         rt.block_on(live.shutdown());
     }
     Ok(())
@@ -400,7 +399,7 @@ async fn connect(
     name: Option<String>,
     ticket: Option<RoomTicket>,
     tokio: runtime::Handle,
-    joined: Arc<OnceLock<(RoomsNode, Room)>>,
+    joined: Arc<OnceLock<RoomsNode>>,
 ) -> Result<Net> {
     let live = RoomsNode::bind(EndpointConfig::from_env()?).await?;
     let ticket = ticket.unwrap_or_else(RoomTicket::generate);
@@ -417,7 +416,7 @@ async fn connect(
     let chat = Chat::new(&room)?;
     let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
     info!(ticket = %room.ticket(), "joined the room");
-    joined.set((live, room.clone())).ok();
+    joined.set(live).ok();
     Ok(Net {
         tokio,
         ticket: room.ticket().to_string(),

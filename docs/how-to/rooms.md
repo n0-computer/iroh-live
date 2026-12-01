@@ -22,8 +22,9 @@ sets up a node for rooms on it. The node's config takes the union of the live
 layout and `RoomsLayout`, so members publish under their room paths, and the
 router accepts both the node's sessions and the rooms' gossip.
 `RoomsNode::shutdown` leaves every joined room, which tells the other members
-at once, and then shuts the node and the router down. A room stops with its
-last `Room` handle and tells nobody, so keep one until the shutdown.
+at once, and then shuts the node and the router down. Dropping the last
+`Room` handle leaves that room in the background, and the shutdown waits for
+such leaves too.
 
 This program creates a room, prints its ticket, publishes a test pattern, and
 plays the first broadcast another member announces. Pass a ticket to join

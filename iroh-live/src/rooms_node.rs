@@ -72,8 +72,8 @@ impl RoomsNode {
     /// Leaves every joined room, then shuts the node and the router down.
     ///
     /// Leaving tells the other members at once, see [`Rooms::leave_all`].
-    /// Only rooms that a handle still holds are left, since a room stops
-    /// with its last handle. The router's shutdown stops the node and the
+    /// A room whose last handle dropped is leaving already, and the shutdown
+    /// waits for it. The router's shutdown stops the node and the
     /// rooms, then closes the endpoint. Each step is bounded: leaving takes
     /// seconds at most even with every other member gone, and closing the
     /// endpoint waits for each peer to acknowledge the close, for up to a
