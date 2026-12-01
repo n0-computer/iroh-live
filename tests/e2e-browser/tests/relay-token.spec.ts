@@ -12,7 +12,8 @@ import {
  * address bar, and sent only to the page's own origin.
  *
  * The relay verifies JWTs with a key the fixture generates and has no public
- * area, so a session without a token is refused.
+ * area, so a session without a token is refused. It runs with
+ * `--auth-key-pulls`, since the viewer watches a ticket the relay pulls.
  */
 
 let relay: PrivateRelayInfo;
@@ -93,7 +94,8 @@ test("a #jwt= token watches a private relay and leaves the address bar", async (
       expect(new URL(session.url).searchParams.get("jwt")).toBe(token);
     }
 
-    // The token grants reading the ticket's path, so the relay pulls it.
+    // The token grants reading the ticket's path, and the relay runs with
+    // `--auth-key-pulls`, so it pulls the ticket.
     const canvas = page.locator("moq-watch canvas");
     await expect(canvas).toBeVisible({ timeout: 15_000 });
     await expectVideoContent(canvas);

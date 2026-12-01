@@ -17,16 +17,20 @@
 //! reference policy verifies with `--auth-key`, or an auth server decides
 //! under `--auth-url`. iroh clients present a JWT, which the relay verifies with
 //! the same key file, or an rcan capability chain from a
-//! `--rcan-principal`, as [`IrohTokens`] does. The key file is read again
-//! when it changes, and the live iroh sessions are decided again then.
+//! `--rcan-principal`, as [`IrohTokens`] does. JWTs suit browsers, and chains
+//! suit iroh clients: a chain is bound to the client's endpoint id, while a
+//! JWT works for whoever holds it. Every token must expire within
+//! `--max-token-lifetime`. The key file and the `--rcan-revoked` list are read
+//! again when they change, and the live iroh sessions are decided again then.
 //!
 //! A session that names a broadcast ticket gets it pulled, see [`pull`]: the
-//! media relay dials the ticket's publisher over iroh. Since that makes the media relay
-//! dial an endpoint the client chose, only a session whose token grants
-//! reading the ticket's path may pull. `--open-pulls` lets any session that
-//! the relay admits to read the ticket's path pull, which on an open relay is
-//! every session. Either way the pulls are capped in total and per client,
-//! and each client's new dials are rate limited ([`pull::Limits`]).
+//! relay dials the ticket's publisher over iroh. Since that makes the relay
+//! dial an endpoint the client chose, pulling is a right of its own: a chain
+//! must grant `read` and `use` on the ticket's path, and a JWT that reads the
+//! path pulls only with `--auth-key-pulls`. `--open-pulls` lets any session
+//! that the relay admits to read the ticket's path pull, which on an open
+//! relay is every session. Either way the pulls are capped in total and per
+//! client, and each client's new dials are rate limited ([`pull::Limits`]).
 //!
 //! The relay prints its access at startup, one line per kind of session.
 //!
@@ -91,6 +95,7 @@ mod error;
 mod iroh_sessions;
 mod keys;
 pub mod pull;
+mod revoked;
 mod tokens;
 
 #[doc(hidden)]
@@ -128,8 +133,10 @@ pub struct Config {
     /// A session with a valid token gets what its claims grant, and one with
     /// an invalid token is refused. A session without a token gets the
     /// --auth-public prefixes, or is refused without them. Browsers and iroh
-    /// clients both present JWTs. A token grants what it states and no more:
-    /// see --auth-own-paths.
+    /// clients both present JWTs, though a JWT is a bearer token: prefer
+    /// --rcan-principal chains for iroh clients, which bind to their key. A
+    /// token grants what it states and no more: see --auth-own-paths. A JWT
+    /// makes the relay pull a ticket only with --auth-key-pulls.
     ///
     /// The file holds a JWK or a JWK set, as `moq auth` writes them. The relay
     /// reads it again when it changes. New sessions see the change at once,
@@ -185,11 +192,48 @@ pub struct Config {
     /// Accepts rcan capability chains that this key issued, from iroh clients, and makes the relay private.
     ///
     /// The value is `KEY[@ROOT]`: the principal's public key in endpoint id
-    /// form, as `irl key` prints it, and optionally the root its chains must
-    /// stay within, a literal path without * or **. Repeat the flag for more
-    /// principals. Browsers cannot present chains.
+    /// form, as `irl key` prints it, and optionally a root, a literal path
+    /// without * or **, that limits what its chains grant. Repeat the flag
+    /// for more principals. Browsers cannot present chains.
+    ///
+    /// A chain grants the moq path `P` as the resource `<mount>/P/`, see
+    /// --rcan-mount: `read` subscribes, `write` publishes, and `read` with
+    /// `use` lets the client have the relay pull a ticket. The chain's last
+    /// link names the client, or the client signed it to the relay's
+    /// endpoint id. The chain grants what all its links grant together.
     #[arg(long = "rcan-principal", value_name = "KEY[@ROOT]")]
     pub rcan_principals: Vec<RcanPrincipal>,
+
+    /// The first segment of the resources in rcan chains.
+    ///
+    /// The moq path `live/alice` is the resource `moq/live/alice/` under the
+    /// default mount. Two relays that trust the same principal under
+    /// different mounts accept different chains.
+    #[arg(long, value_name = "NAME", default_value = moq_ext_access::policy::DEFAULT_MOUNT)]
+    pub rcan_mount: String,
+
+    /// Refuses rcan chains that hold a link this file lists.
+    ///
+    /// One link per line, as `irl rcan revoke` prints it. Blank lines and
+    /// lines starting with `#` are skipped. The relay reads the file again
+    /// every second, and closes the live sessions of chains with a newly
+    /// listed link.
+    #[arg(long, value_name = "PATH")]
+    pub rcan_revoked: Option<PathBuf>,
+
+    /// Refuses tokens that stay valid for longer than this, JWTs and rcan chains alike.
+    ///
+    /// Measured from when the token is presented. It bounds how long a leaked
+    /// token keeps working, since the relay can revoke a JWT only by its key.
+    #[arg(long, value_name = "DURATION", default_value = "30d", value_parser = humantime::parse_duration)]
+    pub max_token_lifetime: Duration,
+
+    /// Lets a JWT that reads a ticket's path make the relay pull the ticket.
+    ///
+    /// Without it, JWTs never make the relay pull, since their claims cannot
+    /// tell reading from pulling. rcan chains need the `use` verb instead.
+    #[arg(long, requires = "auth_key")]
+    pub auth_key_pulls: bool,
 
     /// Bounds how long a session admitted with a token lasts.
     ///
@@ -199,10 +243,11 @@ pub struct Config {
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
     pub max_session: Duration,
 
-    /// Accepts tokens that never expire: JWTs without `exp`, and chains whose links never expire.
+    /// Accepts tokens that never expire: JWTs without `exp`, and chains with a link that never expires.
     ///
     /// A private relay refuses them by default, since --max-session is then
-    /// the only bound on a leaked token.
+    /// the only bound on a leaked token. A token that does expire still
+    /// keeps to --max-token-lifetime.
     #[arg(long)]
     pub allow_unexpiring_tokens: bool,
 
@@ -210,7 +255,7 @@ pub struct Config {
     ///
     /// A session that names a broadcast ticket makes the relay dial the
     /// ticket's iroh endpoint. Without this flag, only a session whose token
-    /// grants reading the ticket's path may do that. With it, any session
+    /// grants pulling the ticket's path may do that. With it, any session
     /// the relay admits to read the path may: every session on an open relay,
     /// and on a private one also the sessions that the --auth-public
     /// prefixes let read it. Meant for local and development use, or for a
@@ -292,6 +337,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
             })
         })?;
     info!(endpoint_id = %iroh_endpoint.id(), "iroh endpoint bound");
+    policies.set_relay_id(iroh_endpoint.id());
     println!("iroh endpoint: {}", iroh_endpoint.id());
     for line in &policies.summary {
         println!("{line}");
@@ -593,6 +639,9 @@ async fn browser_session_grant(
             "the token never expires, which this relay refuses without --allow-unexpiring-tokens"
                 .to_owned(),
         ));
+    }
+    if let (Some(expires), Some(max)) = (grant.expires, policy.max_lifetime) {
+        tokens::check_lifetime(expires.into(), max).map_err(forbidden)?;
     }
     if let Some(bound) = policy.max_session {
         let latest = std::time::SystemTime::now() + bound;

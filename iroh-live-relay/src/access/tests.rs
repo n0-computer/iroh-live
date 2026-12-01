@@ -362,3 +362,75 @@ fn the_startup_line_hides_the_auth_servers_secret() {
     assert!(text.contains("https://auth.example/"), "{text}");
     assert!(!text.contains("hunter2"), "{text}");
 }
+
+#[test]
+fn the_chain_and_lifetime_settings_are_checked() {
+    let key = principal();
+    let message = refused(&parse(&[
+        "--rcan-revoked",
+        "revoked.txt",
+        "--auth-public-subscribe",
+        "demo",
+    ]));
+    assert!(message.contains("--rcan-revoked"), "{message}");
+    let message = refused(&parse(&[
+        "--rcan-mount",
+        "moq-eu",
+        "--auth-public-subscribe",
+        "demo",
+    ]));
+    assert!(message.contains("--rcan-mount"), "{message}");
+    for mount in ["", "a//b", "moq/*"] {
+        let message = refused(&parse(&["--rcan-principal", &key, "--rcan-mount", mount]));
+        assert!(message.contains("--rcan-mount"), "{mount:?}: {message}");
+    }
+    let message = refused(&parse(&[
+        "--rcan-principal",
+        &key,
+        "--rcan-revoked",
+        "/nonexistent/revoked.txt",
+    ]));
+    assert!(message.contains("--rcan-revoked"), "{message}");
+    let message = refused(&parse(&[
+        "--rcan-principal",
+        &key,
+        "--max-token-lifetime",
+        "0s",
+    ]));
+    assert!(message.contains("--max-token-lifetime"), "{message}");
+
+    // `--auth-key-pulls` needs a key file, on the command line and in code.
+    assert!(Cli::try_parse_from(["relay", "--auth-key-pulls"]).is_err());
+    let mut config = parse(&["--rcan-principal", &key]);
+    config.auth_key_pulls = true;
+    assert!(refused(&config).contains("--auth-key-pulls"));
+}
+
+#[test]
+fn the_startup_line_says_who_may_pull() {
+    let keys = KeysFile::new();
+    let key = principal();
+    let text = |args: &[&str]| parse(args).policies().expect("private").summary.join("\n");
+    let chains = text(&["--rcan-principal", &key, "--auth-key", keys.arg()]);
+    assert!(
+        chains.contains("pulls: sessions with a chain that grants read and use"),
+        "{chains}"
+    );
+    assert!(!chains.contains("JWT that reads"), "{chains}");
+    assert!(chains.contains("tokens valid for at most"), "{chains}");
+    assert!(chains.contains("resources under moq/"), "{chains}");
+    let jwts = text(&["--auth-key", keys.arg(), "--auth-key-pulls"]);
+    assert!(jwts.contains("pulls: sessions with a JWT"), "{jwts}");
+    let neither = text(&["--auth-key", keys.arg()]);
+    assert!(
+        neither.contains("JWTs pull only with --auth-key-pulls"),
+        "{neither}"
+    );
+
+    // A browser's JWT pulls only with the flag.
+    let browsers = |args: &[&str]| parse(args).policies().expect("private").browsers;
+    let without = browsers(&["--auth-key", keys.arg()]).expect("browsers");
+    assert!(without.tokens.is_none());
+    let with = browsers(&["--auth-key", keys.arg(), "--auth-key-pulls"]).expect("browsers");
+    assert!(with.tokens.is_some());
+}

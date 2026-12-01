@@ -10,7 +10,7 @@ use std::{sync::Arc, time::Duration};
 use iroh::EndpointId;
 use iroh_live_node::policy::DynPolicy;
 use moq_auth::{Permissions, serve};
-use moq_ext_access::policy::Verify;
+use moq_ext_access::policy::{Revocations, Verify};
 use moq_net::{Prefix, Prefixes};
 use n0_error::e;
 
@@ -18,6 +18,7 @@ use crate::{
     Config, Error, IrohTokens,
     iroh_sessions::{anonymous_policy, relay_policy},
     keys::KeyFile,
+    revoked::RevocationFile,
 };
 
 /// Whether a relay admits sessions without a token to everything, or only to its public area.
@@ -67,8 +68,12 @@ pub struct Policies {
     pub(crate) iroh: Arc<dyn DynPolicy<EndpointId>>,
     /// Decides which iroh clients may pull without [open pulls](crate::pull::Pulls::with_open_pulls).
     pub(crate) pull_tokens: Option<Arc<dyn DynPolicy<EndpointId>>>,
+    /// The relay's own token verifier, which learns the relay's endpoint id once it is bound.
+    pub(crate) tokens: Option<IrohTokens>,
     /// The key file iroh clients' JWTs are verified with, watched for changes.
     pub(crate) key_file: Option<KeyFile>,
+    /// The revoked chain links, watched for changes.
+    pub(crate) revoked: Option<RevocationFile>,
     /// The longest a session admitted with a token lasts.
     pub(crate) max_session: Duration,
     /// The lines that describe the access at startup.
@@ -83,12 +88,14 @@ pub struct Policies {
 pub struct BrowserPolicy {
     /// moq-auth's reference policy, or `None` to give every session [`browser_grant`](crate::browser_grant).
     pub(crate) reference: Option<serve::Policy>,
-    /// The same keys without a public rule, so only a token passes. For pulls.
+    /// The same keys without a public rule, so only a token passes, with `--auth-key-pulls`. For pulls.
     pub(crate) tokens: Option<serve::Policy>,
     /// The longest a session admitted with a token lasts.
     pub(crate) max_session: Option<Duration>,
     /// Whether a token without an expiry is accepted.
     pub(crate) allow_unexpiring: bool,
+    /// The longest a token may stay valid from the time it is presented.
+    pub(crate) max_lifetime: Option<Duration>,
 }
 
 impl BrowserPolicy {
@@ -100,6 +107,16 @@ impl BrowserPolicy {
             tokens: None,
             max_session: None,
             allow_unexpiring: false,
+            max_lifetime: None,
+        }
+    }
+}
+
+impl Policies {
+    /// Lets the relay's token verifier accept chains that a client addressed to `id`, the relay's endpoint id.
+    pub(crate) fn set_relay_id(&self, id: EndpointId) {
+        if let Some(tokens) = &self.tokens {
+            tokens.set_relay_id(id);
         }
     }
 }
@@ -136,9 +153,14 @@ impl Config {
     ///
     /// It verifies JWTs with [`auth_key`](Self::auth_key) and capability
     /// chains with [`rcan_principals`](Self::rcan_principals), and applies
-    /// [`auth_own_paths`](Self::auth_own_paths) and
-    /// [`allow_unexpiring_tokens`](Self::allow_unexpiring_tokens). An
-    /// embedder that sets [`iroh_policy`](Self::iroh_policy) composes it in:
+    /// [`auth_own_paths`](Self::auth_own_paths),
+    /// [`allow_unexpiring_tokens`](Self::allow_unexpiring_tokens),
+    /// [`max_token_lifetime`](Self::max_token_lifetime),
+    /// [`rcan_mount`](Self::rcan_mount) and
+    /// [`rcan_revoked`](Self::rcan_revoked). Call
+    /// [`IrohTokens::set_relay_id`] to accept chains that clients address to
+    /// the relay. An embedder that sets [`iroh_policy`](Self::iroh_policy)
+    /// composes it in:
     ///
     /// ```no_run
     /// # fn run() -> Result<(), iroh_live_relay::Error> {
@@ -162,24 +184,41 @@ impl Config {
     /// # Errors
     ///
     /// Fails with [`Error::Keys`] if the key file cannot be read, and with
-    /// [`Error::AccessConfig`] if a principal's root is invalid.
+    /// [`Error::AccessConfig`] if a principal's root or the mount is invalid,
+    /// or the revocation file cannot be read.
     pub fn iroh_tokens(&self) -> Result<Option<IrohTokens>, Error> {
         let keys = self.auth_key.clone().map(KeyFile::load).transpose()?;
-        self.tokens_with(keys)
+        let revoked = self
+            .rcan_revoked
+            .clone()
+            .map(RevocationFile::load)
+            .transpose()?;
+        self.tokens_with(keys, revoked)
     }
 
-    /// Returns the token verifier over `keys` and the principals, or `None` with neither.
-    fn tokens_with(&self, keys: Option<KeyFile>) -> Result<Option<IrohTokens>, Error> {
+    /// Returns the token verifier over `keys`, `revoked` and the principals, or `None` with neither.
+    fn tokens_with(
+        &self,
+        keys: Option<KeyFile>,
+        revoked: Option<RevocationFile>,
+    ) -> Result<Option<IrohTokens>, Error> {
         if keys.is_none() && self.rcan_principals.is_empty() {
             return Ok(None);
         }
-        IrohTokens::new(
-            keys,
-            &self.rcan_principals,
-            self.auth_own_paths,
-            self.allow_unexpiring_tokens,
-        )
-        .map(Some)
+        let revoked = revoked.map(|file| Arc::new(file) as Arc<dyn Revocations>);
+        IrohTokens::new(keys, revoked, self).map(Some)
+    }
+
+    /// Returns the mount of chain resources, or why it is no valid mount.
+    pub(crate) fn checked_mount(&self) -> Result<String, Error> {
+        match self.rcan_mount.parse::<Prefix>() {
+            Ok(mount) if !mount.is_empty() => Ok(self.rcan_mount.clone()),
+            Ok(_) => Err(config_error("--rcan-mount must not be empty")),
+            Err(err) => Err(config_error(format!(
+                "--rcan-mount `{}` is no valid path: {err}",
+                self.rcan_mount
+            ))),
+        }
     }
 
     /// Checks the config and returns the policies the relay decides sessions with.
@@ -197,9 +236,14 @@ impl Config {
         let access = self.access_mode()?;
         self.validate(access)?;
         let key_file = self.auth_key.clone().map(KeyFile::load).transpose()?;
+        let revoked = self
+            .rcan_revoked
+            .clone()
+            .map(RevocationFile::load)
+            .transpose()?;
         // From the same read as the iroh verifier, so both start with one version of the file.
         let key_source = key_file.as_ref().map(KeyFile::source);
-        let tokens = self.tokens_with(key_file.clone())?;
+        let tokens = self.tokens_with(key_file.clone(), revoked.clone())?;
         let anonymous = self.anonymous();
 
         let browsers = match (self.auth_url.is_some(), access) {
@@ -209,16 +253,21 @@ impl Config {
                 let mut reference = serve::Policy::default();
                 reference.keys.clone_from(&key_source);
                 reference.public = anonymous.clone();
-                let tokens = key_source.clone().map(|keys| {
-                    let mut tokens = serve::Policy::default();
-                    tokens.keys = Some(keys);
-                    tokens
-                });
+                // A JWT makes the relay pull only with the operator's consent.
+                let tokens = key_source
+                    .clone()
+                    .filter(|_| self.auth_key_pulls)
+                    .map(|keys| {
+                        let mut tokens = serve::Policy::default();
+                        tokens.keys = Some(keys);
+                        tokens
+                    });
                 Some(BrowserPolicy {
                     reference: Some(reference),
                     tokens,
                     max_session: Some(self.max_session),
                     allow_unexpiring: self.allow_unexpiring_tokens,
+                    max_lifetime: Some(self.max_token_lifetime),
                 })
             }
         };
@@ -234,16 +283,18 @@ impl Config {
             }
         };
         // No fallback: a pull needs a token.
-        let pull_tokens = tokens
-            .clone()
-            .map(|tokens| Arc::new(Verify::new(tokens)) as Arc<dyn DynPolicy<EndpointId>>);
+        let pull_tokens = tokens.as_ref().map(|tokens| {
+            Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
+        });
         let (summary, warnings) = self.describe(access, tokens.is_some(), &anonymous);
         Ok(Policies {
             access,
             browsers,
             iroh,
             pull_tokens,
+            tokens,
             key_file,
+            revoked,
             max_session: self.max_session,
             summary,
             warnings,
@@ -313,6 +364,31 @@ impl Config {
         }
         for principal in &self.rcan_principals {
             principal.checked_root()?;
+        }
+        self.checked_mount()?;
+        if self.max_token_lifetime.is_zero() {
+            return Err(config_error(
+                "--max-token-lifetime must be longer than zero; it bounds how long a token stays valid",
+            ));
+        }
+        let chain_flags = [
+            ("--rcan-revoked", self.rcan_revoked.is_some()),
+            (
+                "--rcan-mount",
+                self.rcan_mount != moq_ext_access::policy::DEFAULT_MOUNT,
+            ),
+        ];
+        for (flag, set) in chain_flags {
+            if set && self.rcan_principals.is_empty() {
+                return Err(config_error(format!(
+                    "{flag} applies to rcan chains, but no --rcan-principal verifies them"
+                )));
+            }
+        }
+        if self.auth_key_pulls && self.auth_key.is_none() {
+            return Err(config_error(
+                "--auth-key-pulls applies to the JWTs of --auth-key, which is not set",
+            ));
         }
         if self.max_session.is_zero() {
             // Every token session would get a GOAWAY on admission and redial at once.
@@ -436,11 +512,15 @@ impl Config {
                         })
                         .collect();
                     lines.push(format!(
-                        "  rcan chains: {} principal{} ({}), iroh clients only",
+                        "  rcan chains: {} principal{} ({}), resources under {}/, iroh clients only",
                         principals.len(),
                         if principals.len() == 1 { "" } else { "s" },
-                        principals.join(", ")
+                        principals.join(", "),
+                        self.rcan_mount
                     ));
+                    if let Some(path) = &self.rcan_revoked {
+                        lines.push(format!("  revoked links: listed in {}", path.display()));
+                    }
                 }
                 if verifies_tokens || self.auth_url.is_some() {
                     let own = if self.auth_own_paths {
@@ -449,8 +529,10 @@ impl Config {
                         ""
                     };
                     lines.push(format!(
-                        "  with a token: the token's grant{own}, for at most {}",
-                        format_duration(self.max_session)
+                        "  with a token: the token's grant{own}, for at most {}; tokens valid for \
+                         at most {}",
+                        format_duration(self.max_session),
+                        format_duration(self.max_token_lifetime)
                     ));
                 }
                 if self.auth_url.is_some() && !verifies_tokens && self.iroh_policy.is_none() {
@@ -492,12 +574,25 @@ impl Config {
     }
 
     /// Returns which sessions may pull a ticket, for the startup line.
-    fn describe_pulls(&self, access: AccessMode, verifies_tokens: bool) -> &'static str {
+    fn describe_pulls(&self, access: AccessMode, verifies_tokens: bool) -> String {
+        let chains = !self.rcan_principals.is_empty();
+        let jwts = self.auth_key.is_some() && self.auth_key_pulls;
         match (self.open_pulls, access, verifies_tokens) {
-            (true, AccessMode::Open, _) => "any session",
-            (true, AccessMode::Private, _) => "sessions the relay admits to read the ticket's path",
-            (false, _, true) => "sessions whose token reads the ticket's path",
-            (false, _, false) => "none; --open-pulls or a token verifier enables them",
+            (true, AccessMode::Open, _) => "any session".to_owned(),
+            (true, AccessMode::Private, _) => {
+                "sessions the relay admits to read the ticket's path".to_owned()
+            }
+            (false, _, true) if chains && jwts => "sessions with a chain that grants read and use \
+                 on the ticket's path, or a JWT that reads it"
+                .to_owned(),
+            (false, _, true) if chains => {
+                "sessions with a chain that grants read and use on the ticket's path".to_owned()
+            }
+            (false, _, true) if jwts => {
+                "sessions with a JWT that reads the ticket's path".to_owned()
+            }
+            (false, _, true) => "none; JWTs pull only with --auth-key-pulls".to_owned(),
+            (false, _, false) => "none; --open-pulls or a token verifier enables them".to_owned(),
         }
     }
 }

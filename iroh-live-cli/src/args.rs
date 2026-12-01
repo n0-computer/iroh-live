@@ -46,6 +46,9 @@ pub(crate) struct TransportArgs {
     pub(crate) relay_token: Option<SecretString>,
 
     /// Presents the token in this file to --relay: a JWT, or an rcan capability chain.
+    ///
+    /// A chain may be in its token form or its binary form, as `irl rcan
+    /// mint --out` writes it.
     #[arg(long, value_name = "PATH", requires = "relay")]
     pub(crate) relay_token_file: Option<PathBuf>,
 
@@ -102,8 +105,7 @@ impl TransportArgs {
     ) -> Result<Option<moq_net::auth::Token>> {
         let token = match (&self.relay_token, &self.relay_token_file) {
             (Some(token), _) => token.expose().to_owned(),
-            (None, Some(path)) => std::fs::read_to_string(path)
-                .map_err(|err| anyerr!("failed to read {}: {err}", path.display()))?,
+            (None, Some(path)) => crate::rcan::read_token_file(path)?,
             (None, None) => match var.filter(|_| self.relay.is_some()) {
                 Some(token) => token,
                 None => return Ok(None),
@@ -593,60 +595,104 @@ pub(crate) struct KeyArgs {
 /// The `irl rcan` subcommands.
 #[derive(Subcommand, Debug)]
 pub(crate) enum RcanCommand {
-    /// Sign a capability chain: issue a new one, or delegate one you hold.
-    Sign(RcanSignArgs),
+    /// Issue a new capability chain with a principal's key.
+    Mint(RcanMintArgs),
+    /// Delegate a capability chain you hold to another key, the same or narrower.
+    Delegate(RcanDelegateArgs),
     /// Print the links of a capability chain, and the grant a relay computes.
-    Show(RcanShowArgs),
+    Inspect(RcanInspectArgs),
+    /// Print the line that revokes one link of a chain, for a relay's --rcan-revoked file.
+    Revoke(RcanRevokeArgs),
 }
 
-/// Arguments for `irl rcan sign`.
-#[derive(Args, Debug)]
-pub(crate) struct RcanSignArgs {
-    /// Name of the stored key that signs.
+/// What a new link grants, as `irl rcan mint` and `irl rcan delegate` take it.
+#[derive(Args, Debug, Clone)]
+pub(crate) struct RcanGrantArgs {
+    /// A path prefix the holder may subscribe under. Repeatable.
     ///
-    /// For a new chain, the principal's key. Keep principal keys on the
-    /// operator's machine, and do not publish with them. With --chain, the
-    /// key that the chain's last link names.
+    /// A prefix covers its path and every path beneath it. In the chain it
+    /// is the resource `<mount>/<prefix>/` with the `read` verb.
+    #[arg(long, value_name = "PREFIX")]
+    pub(crate) subscribe: Vec<moq_net::Prefix>,
+
+    /// A path prefix the holder may publish under. Repeatable.
+    ///
+    /// In the chain it is the resource `<mount>/<prefix>/` with the `write` verb.
+    #[arg(long, value_name = "PREFIX")]
+    pub(crate) publish: Vec<moq_net::Prefix>,
+
+    /// Lets the holder have a relay pull tickets under its --subscribe prefixes.
+    ///
+    /// A pull makes the relay dial the ticket's publisher, so it is a right
+    /// of its own: the `use` verb next to `read` on the same resources.
+    #[arg(long)]
+    pub(crate) pull: bool,
+
+    /// The first segment of the chain's resources, as the relay's --rcan-mount names it.
+    #[arg(long, value_name = "NAME", default_value = iroh_live::node::policy::DEFAULT_MOUNT)]
+    pub(crate) mount: String,
+
+    /// How long the new link is valid, such as 8h or 7d.
+    ///
+    /// A relay refuses a chain valid for longer than its
+    /// --max-token-lifetime, 30 days by default.
+    #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = humantime::parse_duration)]
+    pub(crate) ttl: std::time::Duration,
+
+    /// Writes the chain to this file in its binary form, instead of printing its token.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) out: Option<PathBuf>,
+}
+
+/// Arguments for `irl rcan mint`.
+#[derive(Args, Debug)]
+pub(crate) struct RcanMintArgs {
+    /// Name of the stored principal key that signs.
+    ///
+    /// Keep principal keys on the operator's machine, and do not publish
+    /// with them.
     #[arg(long, value_name = "NAME")]
     pub(crate) key: String,
+
+    /// The public key or endpoint id the chain names, which holds it.
+    #[arg(long, value_name = "KEY")]
+    pub(crate) to: iroh::PublicKey,
+
+    /// Grants subscribing and publishing under every path.
+    #[arg(long, conflicts_with_all = ["subscribe", "publish"])]
+    pub(crate) all: bool,
+
+    #[command(flatten)]
+    pub(crate) grant: RcanGrantArgs,
+}
+
+/// Arguments for `irl rcan delegate`.
+#[derive(Args, Debug)]
+pub(crate) struct RcanDelegateArgs {
+    /// Name of the stored key that signs: the one the chain's last link names.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) key: String,
+
+    /// The chain to delegate: a token or binary chain file, or `-` for standard input.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) chain: PathBuf,
 
     /// The public key or endpoint id the new link names, which holds the chain next.
     #[arg(long, value_name = "KEY")]
     pub(crate) to: iroh::PublicKey,
 
-    /// Delegates this chain, a file or `-` for standard input, instead of issuing a new one.
-    #[arg(long, value_name = "PATH")]
-    pub(crate) chain: Option<PathBuf>,
-
-    /// The path the prefixes are relative to, the capability's root.
+    /// Narrows the new link to the --subscribe, --publish and --pull it names.
     ///
-    /// It must lie within the root of the principal on the relay. A new
-    /// chain defaults to the whole relay, a delegation to the chain's root.
-    /// A delegation that sets it must also name --subscribe or --publish,
-    /// since the new link carries only the prefixes it names.
-    #[arg(long, value_name = "PATH")]
-    pub(crate) root: Option<String>,
-
-    /// A prefix the holder may subscribe under, relative to the root. Repeatable.
-    ///
-    /// A prefix covers its path and every path beneath it, and the empty
-    /// prefix `""` covers every path under the root.
-    #[arg(long, value_name = "PREFIX")]
-    pub(crate) subscribe: Vec<moq_net::Prefix>,
-
-    /// A prefix the holder may publish under, relative to the root. Repeatable.
-    #[arg(long, value_name = "PREFIX")]
-    pub(crate) publish: Vec<moq_net::Prefix>,
-
-    /// How long the new link is valid, such as 8h or 30d.
-    #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = humantime::parse_duration)]
-    pub(crate) ttl: std::time::Duration,
+    /// Without --subscribe and --publish the new link passes on the chain's
+    /// whole grant. With them, a grant wider than the chain's is refused.
+    #[command(flatten)]
+    pub(crate) grant: RcanGrantArgs,
 }
 
-/// Arguments for `irl rcan show`.
+/// Arguments for `irl rcan inspect`.
 #[derive(Args, Debug)]
-pub(crate) struct RcanShowArgs {
-    /// The chain, a file or `-` for standard input.
+pub(crate) struct RcanInspectArgs {
+    /// The chain: a token or binary chain file, or `-` for standard input.
     pub(crate) chain: PathBuf,
 
     /// Checks the chain as a relay with this `--rcan-principal KEY[@ROOT]` does.
@@ -656,6 +702,24 @@ pub(crate) struct RcanShowArgs {
     /// The endpoint id that presents the chain. Defaults to the one its last link names.
     #[arg(long, value_name = "ID", requires = "principal")]
     pub(crate) peer: Option<EndpointId>,
+
+    /// The first segment of the chain's resources, as the relay's --rcan-mount names it.
+    #[arg(long, value_name = "NAME", default_value = iroh_live::node::policy::DEFAULT_MOUNT)]
+    pub(crate) mount: String,
+}
+
+/// Arguments for `irl rcan revoke`.
+#[derive(Args, Debug)]
+pub(crate) struct RcanRevokeArgs {
+    /// The chain: a token or binary chain file, or `-` for standard input.
+    pub(crate) chain: PathBuf,
+
+    /// The link to revoke, counting from 1 as `irl rcan inspect` does.
+    ///
+    /// Revoking a link refuses every chain that holds it, including the
+    /// chains delegated on from it.
+    #[arg(long, value_name = "N")]
+    pub(crate) link: usize,
 }
 
 /// Arguments for `irl run`.

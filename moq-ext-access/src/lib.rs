@@ -12,10 +12,9 @@
 //!
 //! The default build carries no JWT or crypto stack. The `jwt` feature adds
 //! `policy::JwtVerifier` on moq-auth, and the `rcan` feature adds
-//! `policy::RcanVerifier` on ed25519 capability chains. With `rcan`, the
-//! `rcan` crate is a public dependency: `policy::Chain::links` and the
-//! conversion of a chain into its links hand out `rcan::Rcan` values, so a
-//! major release of `rcan` is a breaking change here too. A conversion between
+//! `policy::RcanVerifier` on ed25519 capability chains in rcan's delegation
+//! format version 2. No `rcan` type is part of the public API, so a release of
+//! `rcan` with the same format is no breaking change here. A conversion between
 //! [`Grant`] and `moq_auth::Grant` is left out on purpose: expiry lives on
 //! [`policy::Authorization`], not on the grant.
 

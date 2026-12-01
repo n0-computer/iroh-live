@@ -7244,17 +7244,19 @@ dependencies = [
 [[package]]
 name = "rcan"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24c2990cfe6fc2f9a033be6689566d53e926b0ff41597426f807d2b9e55d7fdf"
+source = "git+https://github.com/n0-computer/rcan?rev=302152f3d3bb2d22a2975951c24fb52c81f4f414#302152f3d3bb2d22a2975951c24fb52c81f4f414"
 dependencies = [
- "anyhow",
+ "data-encoding",
+ "data-encoding-macro",
  "derive_more",
  "ed25519-dalek",
  "hex",
+ "n0-error",
  "n0-future",
  "postcard",
  "serde",
- "serdect",
+ "serde_bytes",
+ "smallvec",
 ]
 
 [[package]]

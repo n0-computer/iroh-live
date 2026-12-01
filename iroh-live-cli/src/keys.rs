@@ -3,7 +3,7 @@
 //! A stored key lives in `<config dir>/iroh-live/secret_keys/<name>.key`,
 //! readable by this user only. `irl run` binds with one through
 //! `secret_key_name`, `irl publish --key` through its name, and `irl rcan
-//! sign --key` signs with one.
+//! mint --key` and `irl rcan delegate --key` sign with one.
 
 use std::path::{Path, PathBuf};
 

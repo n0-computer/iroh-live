@@ -1,8 +1,12 @@
-use std::fmt;
+use std::{
+    collections::BTreeSet,
+    fmt,
+    sync::{Arc, Mutex},
+};
 
 use ed25519_dalek::SigningKey;
 
-use super::*;
+use super::{resource::LIST, *};
 use crate::{SessionRequest, policy::Event};
 
 /// A peer id that is an ed25519 public key, as iroh's is.
@@ -36,14 +40,25 @@ fn prefix(prefix: &str) -> Prefix {
     prefix.parse().expect("a prefix")
 }
 
-/// Returns a capability under `spaces/alice` to publish under `prefix`.
+/// Returns a capability to publish under `prefix`.
 fn publish_under(prefix: &str) -> MoqCapability {
-    MoqCapability::new("spaces/alice").with_publish(self::prefix(prefix))
+    MoqCapability::new().with_publish(self::prefix(prefix))
 }
 
-/// Returns an expiry `hours` from now.
-fn hours(hours: u64) -> Expires {
-    Expires::valid_for(Duration::from_secs(hours * 3600))
+/// Returns the time `hours` from now.
+fn hours(hours: u64) -> SystemTime {
+    SystemTime::now() + Duration::from_secs(hours * 3600)
+}
+
+/// Returns a chain of one link from `principal` to `to`, under the default mount.
+fn issue(principal: &SigningKey, to: &SigningKey, capability: &MoqCapability) -> Chain {
+    Chain::issue(
+        principal,
+        to.verifying_key(),
+        capability,
+        DEFAULT_MOUNT,
+        hours(2),
+    )
 }
 
 /// Verifies `token` as presented by the holder of `peer` at its connect.
@@ -52,204 +67,140 @@ fn verify(verifier: &RcanVerifier, peer: &SigningKey, token: &str) -> Decision {
     verifier.verify(token, &request)
 }
 
-/// Returns a verifier rooted at alice's key and `spaces/alice`.
+/// Returns a verifier of alice's chains.
 fn alice_verifier() -> RcanVerifier {
-    RcanVerifier::new(key(1).verifying_key(), "spaces/alice")
+    RcanVerifier::new(key(1).verifying_key())
+}
+
+/// Returns the binary form of `links`, as a chain holds them.
+fn chain_bytes(links: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = postcard::to_stdvec(&(links.len() as u64)).expect("a varint");
+    for link in links {
+        out.extend(postcard::to_stdvec(&(link.len() as u64)).expect("a varint"));
+        out.extend_from_slice(link);
+    }
+    out
+}
+
+/// Returns `link`'s encoding with its signature broken.
+fn forged(link: &Delegation<ResourceCap>) -> Vec<u8> {
+    let mut bytes = link.encode();
+    *bytes.last_mut().expect("a signature") ^= 1;
+    bytes
+}
+
+/// Returns a chain of `links` signed as they are, without the checks a chain's constructors make.
+fn raw_chain(links: Vec<Delegation<ResourceCap>>) -> Chain {
+    Chain::from_bytes(&chain_bytes(
+        &links.iter().map(Delegation::encode).collect::<Vec<_>>(),
+    ))
+    .expect("a well-formed chain")
 }
 
 #[test]
-fn a_one_link_chain_admits_its_invoker() {
+fn a_one_link_chain_admits_its_holder() {
     let (alice, bob) = (key(1), key(2));
-    let link =
-        Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob")).sign(hours(1));
-    let authorization = verify(&alice_verifier(), &bob, &encode_chain(&[link])).expect("admitted");
+    let chain = issue(&alice, &bob, &publish_under("spaces/alice/bob"));
+    let authorization = verify(&alice_verifier(), &bob, &chain.to_token()).expect("admitted");
     assert!(authorization.grant.allows_publish("spaces/alice/bob/cam"));
     assert!(!authorization.grant.allows_publish("spaces/alice/carol/cam"));
     assert!(!authorization.grant.allows_subscribe("spaces/alice/bob/cam"));
 }
 
 #[test]
-fn a_two_link_chain_admits_the_device_with_the_narrower_capability() {
+fn a_two_link_chain_admits_the_device_with_the_narrower_grant() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
-    let issued =
-        Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob")).sign(hours(2));
-    let delegated = Rcan::delegating_builder(
+    let chain = issue(&alice, &bob, &publish_under("bob"))
+        .delegate_narrowed(
+            &bob,
+            phone.verifying_key(),
+            &publish_under("bob/phone"),
+            DEFAULT_MOUNT,
+            hours(1),
+        )
+        .expect("bob holds the chain");
+    assert_eq!(chain.link_count(), 2);
+    assert_eq!(chain.principal(), alice.verifying_key());
+    assert_eq!(chain.holder(), phone.verifying_key());
+    let grant = verify(&alice_verifier(), &phone, &chain.to_token())
+        .expect("admitted")
+        .grant;
+    assert!(grant.allows_publish("bob/phone/cam"));
+    assert!(!grant.allows_publish("bob/laptop/cam"));
+}
+
+/// A later link that names more than the links before it grants no more: the chain grants their meet.
+#[test]
+fn a_wider_later_link_is_narrowed_to_the_meet() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let issued = issue(&alice, &bob, &publish_under("bob"));
+    let wider = Delegation::delegate(
         &bob,
         phone.verifying_key(),
         alice.verifying_key(),
-        publish_under("bob/phone"),
-    )
-    .sign(hours(1));
-    let token = encode_chain(&[issued, delegated]);
-    let grant = verify(&alice_verifier(), &phone, &token)
-        .expect("admitted")
+        &MoqCapability::all().to_resource(DEFAULT_MOUNT),
+        link_expiry(hours(1)),
+    );
+    let chain = raw_chain(vec![issued.links[0].clone(), wider]);
+    let grant = verify(&alice_verifier(), &phone, &chain.to_token())
+        .expect("admitted with the meet")
         .grant;
-    assert!(grant.allows_publish("spaces/alice/bob/phone/cam"));
-    assert!(!grant.allows_publish("spaces/alice/bob/laptop/cam"));
+    assert!(grant.allows_publish("bob/cam"));
+    assert!(!grant.allows_publish("carol/cam"));
+    assert!(!grant.allows_subscribe("bob/cam"));
 }
 
 #[test]
 fn a_chain_presented_by_another_peer_rejects() {
     let (alice, bob, mallory) = (key(1), key(2), key(9));
-    let link =
-        Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob")).sign(hours(1));
-    verify(&alice_verifier(), &mallory, &encode_chain(&[link])).expect_err("rejected");
+    let chain = issue(&alice, &bob, &publish_under("bob"));
+    verify(&alice_verifier(), &mallory, &chain.to_token()).expect_err("rejected");
+}
+
+/// With a service, a chain whose last link the peer addressed to the service admits the peer.
+#[test]
+fn a_chain_addressed_to_the_service_admits_its_signer() {
+    let (alice, bob, relay, mallory) = (key(1), key(2), key(7), key(9));
+    let gate = issue(&alice, &bob, &publish_under("bob"))
+        .delegate(&bob, relay.verifying_key(), hours(1))
+        .expect("bob holds the chain");
+    let token = gate.to_token();
+    verify(&alice_verifier(), &bob, &token).expect_err("no service, no gate form");
+    let at_relay = alice_verifier().with_service(relay.verifying_key());
+    let grant = verify(&at_relay, &bob, &token).expect("admitted").grant;
+    assert!(grant.allows_publish("bob/cam"));
+    // Only the key that signed the last link may present it.
+    verify(&at_relay, &mallory, &token).expect_err("another signer");
+    // Another service does not accept it.
+    let elsewhere = alice_verifier().with_service(key(8).verifying_key());
+    verify(&elsewhere, &bob, &token).expect_err("addressed to another service");
 }
 
 #[test]
-fn an_expired_link_rejects() {
+fn an_expired_link_rejects_as_expired() {
     let (alice, bob) = (key(1), key(2));
-    let link = Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob"))
-        .sign(Expires::At(1));
-    let rejection = verify(&alice_verifier(), &bob, &encode_chain(&[link])).expect_err("rejected");
+    let chain = Chain::issue(
+        &alice,
+        bob.verifying_key(),
+        &publish_under("bob"),
+        DEFAULT_MOUNT,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+    );
+    let rejection = verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("rejected");
     assert!(matches!(rejection.code(), moq_net::Error::Expired));
-}
-
-#[test]
-fn a_chain_over_the_link_limit_rejects() {
-    let alice = key(1);
-    let keys: Vec<SigningKey> = (2..=10).map(key).collect();
-    let mut chain = vec![
-        Rcan::issuing_builder(&alice, keys[0].verifying_key(), publish_under("bob")).sign(hours(1)),
-    ];
-    for pair in keys.windows(2) {
-        chain.push(
-            Rcan::delegating_builder(
-                &pair[0],
-                pair[1].verifying_key(),
-                alice.verifying_key(),
-                publish_under("bob"),
-            )
-            .sign(hours(1)),
-        );
-    }
-    assert_eq!(chain.len(), MAX_LINKS + 1);
-    let last = keys.last().expect("a key");
-    let rejection = verify(&alice_verifier(), last, &encode_chain(&chain)).expect_err("rejected");
-    assert!(rejection.reason().contains("more than"), "{rejection}");
-    // At the limit, the same chain admits.
-    chain.pop();
-    verify(
-        &alice_verifier(),
-        &keys[MAX_LINKS - 1],
-        &encode_chain(&chain),
-    )
-    .expect("admitted");
-}
-
-#[test]
-fn a_capability_outside_the_root_rejects() {
-    let (alice, bob) = (key(1), key(2));
-    let elsewhere = MoqCapability::new("spaces/alicea").with_publish(Prefix::all());
-    let link = Rcan::issuing_builder(&alice, bob.verifying_key(), elsewhere).sign(hours(1));
-    let rejection = verify(&alice_verifier(), &bob, &encode_chain(&[link])).expect_err("rejected");
-    assert!(rejection.reason().contains("outside"), "{rejection}");
-}
-
-#[test]
-fn a_delegation_that_widens_its_capability_rejects() {
-    let (alice, bob, phone) = (key(1), key(2), key(3));
-    let issued =
-        Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob")).sign(hours(1));
-    let widened = Rcan::delegating_builder(
-        &bob,
-        phone.verifying_key(),
-        alice.verifying_key(),
-        publish_under("carol"),
-    )
-    .sign(hours(1));
-    verify(&alice_verifier(), &phone, &encode_chain(&[issued, widened])).expect_err("rejected");
-}
-
-#[test]
-fn a_chain_from_another_principal_rejects() {
-    let (eve, bob) = (key(8), key(2));
-    let link =
-        Rcan::issuing_builder(&eve, bob.verifying_key(), publish_under("bob")).sign(hours(1));
-    verify(&alice_verifier(), &bob, &encode_chain(&[link])).expect_err("rejected");
-}
-
-#[test]
-fn the_earliest_link_sets_the_expiry() {
-    let (alice, bob, phone) = (key(1), key(2), key(3));
-    let issued = Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob"))
-        .sign(Expires::At(4_000_000_000));
-    let delegated = Rcan::delegating_builder(
-        &bob,
-        phone.verifying_key(),
-        alice.verifying_key(),
-        publish_under("bob"),
-    )
-    .sign(Expires::At(3_000_000_000));
-    let authorization = verify(
-        &alice_verifier(),
-        &phone,
-        &encode_chain(&[issued, delegated]),
-    )
-    .expect("admitted");
-    assert_eq!(
-        authorization.expires,
-        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
-    );
-    let forever = Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob"))
-        .sign(Expires::Never);
-    let authorization =
-        verify(&alice_verifier(), &bob, &encode_chain(&[forever])).expect("admitted");
-    assert_eq!(authorization.expires, None);
-}
-
-#[test]
-fn a_malformed_token_rejects() {
-    let bob = key(2);
-    for token in ["", "rcan1:", "rcan1:!!", "jwt", "rcan1:aaaa"] {
-        verify(&alice_verifier(), &bob, token).expect_err(token);
-    }
-    let huge = format!("rcan1:{}", "a".repeat(64 * 1024));
-    let rejection = verify(&alice_verifier(), &bob, &huge).expect_err("rejected");
-    assert!(rejection.reason().contains("too large"), "{rejection}");
-}
-
-#[test]
-fn a_token_survives_a_case_change() {
-    let (alice, bob) = (key(1), key(2));
-    let link =
-        Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob")).sign(hours(1));
-    let token = encode_chain(&[link]);
-    let upper = format!("rcan1:{}", token["rcan1:".len()..].to_ascii_uppercase());
-    verify(&alice_verifier(), &bob, &upper).expect("admitted");
-}
-
-#[test]
-fn a_far_future_link_expires_with_its_parent() {
-    let (alice, bob, phone) = (key(1), key(2), key(3));
-    let issued =
-        Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob")).sign(hours(1));
-    let delegated = Rcan::delegating_builder(
-        &bob,
-        phone.verifying_key(),
-        alice.verifying_key(),
-        publish_under("bob/phone"),
-    )
-    .sign(Expires::At(u64::MAX - 1));
-    let authorization = verify(
-        &alice_verifier(),
-        &phone,
-        &encode_chain(&[issued, delegated]),
-    )
-    .expect("admitted");
-    let expires = authorization.expires.expect("the parent's expiry");
-    assert!(
-        expires <= SystemTime::now() + Duration::from_secs(3601),
-        "{expires:?}"
-    );
 }
 
 #[test]
 fn an_expired_chain_from_someone_else_is_unauthorized_not_expired() {
     let (mallory, bob) = (key(9), key(2));
-    let link = Rcan::issuing_builder(&mallory, bob.verifying_key(), publish_under("bob"))
-        .sign(Expires::At(1));
-    let rejection = verify(&alice_verifier(), &bob, &encode_chain(&[link])).expect_err("rejected");
+    let chain = Chain::issue(
+        &mallory,
+        bob.verifying_key(),
+        &publish_under("bob"),
+        DEFAULT_MOUNT,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+    );
+    let rejection = verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("rejected");
     assert!(
         matches!(rejection.code(), moq_net::Error::Unauthorized),
         "{:?}",
@@ -257,217 +208,431 @@ fn an_expired_chain_from_someone_else_is_unauthorized_not_expired() {
     );
 }
 
+/// The link count is read before any link, so a long chain costs no signature check.
 #[test]
-fn an_empty_chain_rejects() {
-    let rejection = verify(&alice_verifier(), &key(2), &encode_chain(&[])).expect_err("rejected");
-    assert!(rejection.reason().contains("empty"), "{rejection}");
-    assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
-}
-
-#[test]
-fn a_peer_id_that_is_no_ed25519_key_rejects() {
+fn a_chain_over_the_link_limit_is_refused_before_any_signature() {
     let (alice, bob) = (key(1), key(2));
-    let link =
-        Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob")).sign(hours(1));
-    // Some 32-byte strings are no point on the curve.
-    let bytes = (0..=u8::MAX)
-        .map(|byte| [byte; 32])
-        .find(|bytes| VerifyingKey::from_bytes(bytes).is_err())
-        .expect("a byte string that is no key");
-    let request = PeerRequest::new(Device(bytes), SessionRequest::default(), Event::Connect);
-    let rejection = alice_verifier()
-        .verify(&encode_chain(&[link]), &request)
-        .expect_err("rejected");
-    assert!(rejection.reason().contains("ed25519"), "{rejection}");
+    let link = forged(&issue(&alice, &bob, &publish_under("bob")).links[0]);
+    let links = vec![link; MAX_LINKS + 1];
+    let err = Chain::from_bytes(&chain_bytes(&links)).expect_err("too many");
+    assert!(
+        matches!(err, ChainError::TooManyLinks { links } if links == MAX_LINKS + 1),
+        "{err}"
+    );
+    // The count alone decides: no link follows it. The count is a one-byte varint.
+    let count = u8::try_from(MAX_LINKS + 1).expect("a one-byte varint");
+    let err = Chain::from_bytes(&[count]).expect_err("too many");
+    assert!(matches!(err, ChainError::TooManyLinks { .. }), "{err}");
+    // At the limit, the forged signature is what fails.
+    let err = Chain::from_bytes(&chain_bytes(&links[..1])).expect_err("forged");
+    assert!(matches!(err, ChainError::BadSignature), "{err}");
 }
 
+/// Links that do not follow each other are refused before any signature.
 #[test]
-fn a_forged_chain_rejects_as_unauthorized() {
-    let (alice, bob, phone) = (key(1), key(2), key(3));
-    let issued =
-        Rcan::issuing_builder(&alice, bob.verifying_key(), publish_under("bob")).sign(hours(1));
-    // Signed by the phone, which nobody delegated to.
-    let forged = Rcan::delegating_builder(
-        &phone,
+fn a_broken_chain_is_refused_before_any_signature() {
+    let (alice, bob, phone, mallory) = (key(1), key(2), key(3), key(9));
+    let issued = forged(&issue(&alice, &bob, &publish_under("bob")).links[0]);
+    // Signed by mallory, whom nobody delegated to.
+    let skipped = Delegation::delegate(
+        &mallory,
         phone.verifying_key(),
         alice.verifying_key(),
-        publish_under("bob"),
-    )
-    .sign(hours(1));
-    let rejection =
-        verify(&alice_verifier(), &phone, &encode_chain(&[issued, forged])).expect_err("rejected");
-    assert!(
-        matches!(rejection.code(), moq_net::Error::Unauthorized),
-        "{rejection}"
+        &publish_under("bob").to_resource(DEFAULT_MOUNT),
+        link_expiry(hours(1)),
+    );
+    let err =
+        Chain::from_bytes(&chain_bytes(&[issued.clone(), forged(&skipped)])).expect_err("broken");
+    assert!(matches!(err, ChainError::Broken), "{err}");
+    // Linked, but delegating another principal's capability.
+    let regrafted = Delegation::delegate(
+        &bob,
+        phone.verifying_key(),
+        mallory.verifying_key(),
+        &publish_under("bob").to_resource(DEFAULT_MOUNT),
+        link_expiry(hours(1)),
+    );
+    let err = Chain::from_bytes(&chain_bytes(&[issued, forged(&regrafted)])).expect_err("broken");
+    assert!(matches!(err, ChainError::Broken), "{err}");
+}
+
+/// The first issuer can be read without a signature check, so a foreign chain costs none.
+#[test]
+fn the_principal_is_read_before_any_signature() {
+    let (mallory, bob) = (key(9), key(2));
+    let link = forged(&issue(&mallory, &bob, &publish_under("bob")).links[0]);
+    let token = format!(
+        "{CHAIN_PREFIX}{}",
+        data_encoding::BASE32_NOPAD
+            .encode(&chain_bytes(&[link]))
+            .to_ascii_lowercase()
+    );
+    assert_eq!(
+        Chain::peek_principal(&token).expect("well-formed"),
+        mallory.verifying_key()
+    );
+    let err = token.parse::<Chain>().expect_err("forged");
+    assert!(matches!(err, ChainError::BadSignature), "{err}");
+}
+
+#[test]
+fn a_link_over_the_size_limit_is_refused() {
+    let err = Chain::from_bytes(&chain_bytes(&[vec![2; MAX_LINK_BYTES + 1]])).expect_err("large");
+    assert!(matches!(err, ChainError::TooLarge), "{err}");
+    let huge = format!("{CHAIN_PREFIX}{}", "a".repeat(64 * 1024));
+    let err = huge.parse::<Chain>().expect_err("large");
+    assert!(matches!(err, ChainError::TooLarge), "{err}");
+}
+
+#[test]
+fn a_version_1_chain_is_refused() {
+    let err = "rcan1:aaaa".parse::<Chain>().expect_err("version 1");
+    assert!(matches!(err, ChainError::Version1), "{err}");
+    assert!(Chain::is_chain("rcan1:aaaa"));
+    let mut link = issue(&key(1), &key(2), &publish_under("bob")).links[0].encode();
+    link[0] = 0x01;
+    let err = Chain::from_bytes(&chain_bytes(&[link])).expect_err("version 1");
+    assert!(matches!(err, ChainError::Version1), "{err}");
+}
+
+#[test]
+fn a_malformed_token_rejects() {
+    let bob = key(2);
+    for token in ["", "rcan2:", "rcan2:!!", "jwt", "rcan2:aaaa"] {
+        verify(&alice_verifier(), &bob, token).expect_err(token);
+    }
+    let empty = chain_bytes(&[]);
+    assert!(matches!(
+        Chain::from_bytes(&empty).expect_err("empty"),
+        ChainError::Empty
+    ));
+    let trailing = {
+        let mut bytes = issue(&key(1), &bob, &publish_under("bob")).to_bytes();
+        bytes.push(0);
+        bytes
+    };
+    assert!(matches!(
+        Chain::from_bytes(&trailing).expect_err("trailing"),
+        ChainError::Malformed { .. }
+    ));
+    // A link count that is not in its shortest form.
+    assert!(matches!(
+        Chain::from_bytes(&[0x81, 0x00]).expect_err("not canonical"),
+        ChainError::Malformed { .. }
+    ));
+    let jwt = "a.signed.jwt".parse::<Chain>().expect_err("no chain");
+    assert!(matches!(jwt, ChainError::NotAChain), "{jwt}");
+}
+
+#[test]
+fn a_chain_round_trips_through_its_token_and_its_bytes() {
+    let (alice, bob) = (key(1), key(2));
+    let chain = Chain::issue(
+        &alice,
+        bob.verifying_key(),
+        &publish_under("bob"),
+        DEFAULT_MOUNT,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_000),
+    );
+    let parsed: Chain = chain.to_token().parse().expect("decodes");
+    assert_eq!(parsed, chain);
+    assert_eq!(parsed.to_string(), chain.to_token());
+    assert!(Chain::is_chain(&parsed.to_token()));
+    assert!(!Chain::is_chain("a.signed.jwt"));
+    assert_eq!(
+        Chain::from_bytes(&chain.to_bytes()).expect("decodes"),
+        chain
+    );
+    assert_eq!(
+        parsed.expires(),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
+    );
+    // The base32 may be in either case.
+    let token = chain.to_token();
+    let upper = format!(
+        "{CHAIN_PREFIX}{}",
+        token[CHAIN_PREFIX.len()..].to_ascii_uppercase()
+    );
+    assert_eq!(upper.parse::<Chain>().expect("decodes"), chain);
+}
+
+/// The container is a postcard sequence of rcan's encoded links, which another tool reads as such.
+#[test]
+fn the_binary_form_is_a_sequence_of_encoded_links() {
+    let chain = issue(&key(1), &key(2), &publish_under("bob"))
+        .delegate(&key(2), key(3).verifying_key(), hours(1))
+        .expect("delegated");
+    let links: Vec<Delegation> = postcard::from_bytes(&chain.to_bytes()).expect("opaque links");
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[1].encode(), chain.links[1].encode());
+    assert_eq!(
+        Chain::from_bytes(&postcard::to_stdvec(&links).expect("encodes")).expect("decodes"),
+        chain
     );
 }
 
 #[test]
-fn the_root_matches_whole_segments() {
-    assert!(within("spaces/alice", "spaces/alice"));
-    assert!(within("spaces/alice/bob", "spaces/alice"));
-    assert!(within("/spaces/alice/", "spaces/alice"));
-    assert!(within("anything", ""));
-    assert!(!within("spaces/alicea", "spaces/alice"));
-    assert!(!within("spaces", "spaces/alice"));
+fn the_earliest_link_sets_the_expiry() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let chain = Chain::issue(
+        &alice,
+        bob.verifying_key(),
+        &publish_under("bob"),
+        DEFAULT_MOUNT,
+        SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_000),
+    )
+    .delegate(
+        &bob,
+        phone.verifying_key(),
+        SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_000),
+    )
+    .expect("delegated");
+    let authorization = verify(&alice_verifier(), &phone, &chain.to_token()).expect("admitted");
+    assert_eq!(
+        authorization.expires,
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
+    );
+    assert!(chain.every_link_expires());
+}
+
+/// A link that never expires is reported, so a node can refuse it, and the others still bound the chain.
+#[test]
+fn a_link_that_never_expires_is_reported() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let cap = publish_under("bob").to_resource(DEFAULT_MOUNT);
+    let forever = Delegation::issue(&alice, bob.verifying_key(), &cap, Expires::Never);
+    let chain = raw_chain(vec![forever.clone()]);
+    assert!(!chain.every_link_expires());
+    assert_eq!(chain.expires(), None);
+    let bounded = Delegation::delegate(
+        &bob,
+        phone.verifying_key(),
+        alice.verifying_key(),
+        &cap,
+        Expires::At(3_000_000_000),
+    );
+    let chain = raw_chain(vec![forever, bounded]);
+    assert!(!chain.every_link_expires());
+    assert_eq!(
+        chain.expires(),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
+    );
 }
 
 #[test]
-fn a_verifier_at_the_empty_root_admits_any_root() {
+fn a_root_limits_the_grant() {
     let (alice, bob) = (key(1), key(2));
-    let elsewhere = MoqCapability::new("fleet").with_publish(Prefix::all());
-    let link = Rcan::issuing_builder(&alice, bob.verifying_key(), elsewhere).sign(hours(1));
-    let verifier = RcanVerifier::new(alice.verifying_key(), "");
-    let authorization = verify(&verifier, &bob, &encode_chain(&[link])).expect("admitted");
-    assert!(authorization.grant.allows_publish("fleet/cam"));
-}
-
-/// Returns a capability's wire form under `spaces/alice`, publishing `publish`.
-fn wire_publishing(publish: &[&str]) -> Wire {
-    Wire::Access {
-        root: "spaces/alice".to_owned(),
-        publish: publish.iter().map(|text| (*text).to_owned()).collect(),
-        subscribe: Vec::new(),
-    }
-}
-
-#[test]
-fn a_chain_spelled_in_subtree_patterns_reads_as_prefixes() {
-    let wire = Wire::Access {
-        root: "spaces/alice".to_owned(),
-        publish: vec!["device/**".to_owned()],
-        subscribe: vec!["**".to_owned()],
-    };
-    let capability = MoqCapability::try_from(wire).expect("a capability");
-    assert_eq!(capability.publish, Prefixes::from(prefix("device")));
-    assert_eq!(capability.subscribe, Prefixes::all());
-
-    for text in [
-        "device/*/cam",
-        "/**",
-        "foo/*/**",
-        "**/foo",
-        "*",
-        "foo/**/**",
-    ] {
-        assert!(
-            MoqCapability::try_from(wire_publishing(&[text])).is_err(),
-            "{text} was read as a prefix"
-        );
-    }
-}
-
-#[test]
-fn a_capability_is_written_as_subtree_patterns_and_reads_back_equal() {
-    let capability = MoqCapability::new("spaces/alice")
-        .with_publish(prefix("foo"))
-        .with_subscribe(Prefixes::all());
-    let Wire::Access {
-        publish, subscribe, ..
-    } = Wire::from(capability.clone());
-    assert_eq!(publish, ["foo/**"]);
-    assert_eq!(subscribe, ["**"]);
-    let read = MoqCapability::try_from(Wire::from(capability.clone())).expect("a capability");
-    assert_eq!(read, capability);
-}
-
-/// A capability as an earlier release wrote it, member for member.
-impl Capability for Wire {
-    fn permits(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-/// Encodes a chain of capabilities in their wire form, as [`encode_chain`] does.
-fn encode_wire_chain(chain: &[Rcan<Wire>]) -> String {
-    let bytes = postcard::to_stdvec(chain).expect("encoding into a vec cannot fail");
-    let encoded = data_encoding::BASE32_NOPAD
-        .encode(&bytes)
-        .to_ascii_lowercase();
-    format!("{CHAIN_PREFIX}{encoded}")
-}
-
-#[test]
-fn an_earlier_chain_in_subtree_patterns_verifies() {
-    let (alice, bob) = (key(1), key(2));
-    let link = Rcan::issuing_builder(&alice, bob.verifying_key(), wire_publishing(&["bob/**"]))
-        .sign(hours(1));
-    let grant = verify(&alice_verifier(), &bob, &encode_wire_chain(&[link]))
+    let chain = issue(
+        &alice,
+        &bob,
+        &MoqCapability::new()
+            .with_publish(prefix("spaces/alice/bob"))
+            .with_subscribe(Prefixes::all()),
+    );
+    let verifier = alice_verifier().with_root(prefix("spaces/alice"));
+    let grant = verify(&verifier, &bob, &chain.to_token())
         .expect("admitted")
         .grant;
-    assert!(grant.allows_publish("spaces/alice/bob"));
     assert!(grant.allows_publish("spaces/alice/bob/cam"));
-    assert!(!grant.allows_publish("spaces/alice/bobby"));
+    assert!(grant.allows_subscribe("spaces/alice/carol/cam"));
+    assert!(!grant.allows_subscribe("spaces/alicea/cam"));
+    assert!(!grant.allows_subscribe("live/cam"));
+    // A chain entirely outside the root grants nothing there, which rejects.
+    let outside = issue(&alice, &bob, &publish_under("spaces/alicea"));
+    let rejection = verify(&verifier, &bob, &outside.to_token()).expect_err("outside");
+    assert!(rejection.reason().contains("grants no path"), "{rejection}");
 }
 
-/// A literal member reads as a prefix, so it would cover its subtree, but its
-/// link is written back as `bob/cam/**` and fails its signature.
 #[test]
-fn an_earlier_chain_with_a_literal_member_rejects() {
+fn a_chain_for_another_mount_grants_nothing() {
     let (alice, bob) = (key(1), key(2));
-    let issued = Rcan::issuing_builder(&alice, bob.verifying_key(), wire_publishing(&["bob/**"]))
-        .sign(hours(2));
-    let delegated = Rcan::delegating_builder(
-        &bob,
-        key(3).verifying_key(),
-        alice.verifying_key(),
-        wire_publishing(&["bob/cam"]),
-    )
-    .sign(hours(1));
-    let token = encode_wire_chain(&[issued, delegated]);
-    verify(&alice_verifier(), &key(3), &token).expect_err("rejected");
-
-    let read = MoqCapability::try_from(wire_publishing(&["bob/cam"])).expect("a capability");
-    assert_eq!(read.publish, Prefixes::from(prefix("bob/cam")));
+    let chain = Chain::issue(
+        &alice,
+        bob.verifying_key(),
+        &publish_under("live"),
+        "moq-eu",
+        hours(1),
+    );
+    let token = chain.to_token();
+    verify(&alice_verifier(), &bob, &token).expect_err("another mount");
+    let grant = verify(&alice_verifier().with_mount("moq-eu"), &bob, &token)
+        .expect("admitted")
+        .grant;
+    assert!(grant.allows_publish("live/cam"));
 }
 
+/// A grant without the trailing slash names one key, which is no moq path.
 #[test]
-fn a_chain_issues_and_delegates_as_the_builders_do() {
+fn a_grant_without_the_trailing_slash_grants_nothing() {
+    let (alice, bob) = (key(1), key(2));
+    // `read,write:moq/live/alice`: the single key, up to the key with a zero byte after it.
+    let key_bytes = b"moq/live/alice";
+    let mut bytes = vec![1, 0, 2, key_bytes.len() as u8];
+    bytes.extend_from_slice(key_bytes);
+    bytes.extend_from_slice(&[(READ | WRITE), key_bytes.len() as u8 + 1]);
+    bytes.extend_from_slice(key_bytes);
+    bytes.extend_from_slice(&[0, 0]);
+    let cap = <ResourceCap as rcan::CapabilityEncoding>::decode(&bytes).expect("canonical");
+    let chain = raw_chain(vec![Delegation::issue(
+        &alice,
+        bob.verifying_key(),
+        &cap,
+        link_expiry(hours(1)),
+    )]);
+    verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("no moq path");
+    let summary = &chain.describe(DEFAULT_MOUNT)[0];
+    assert!(summary.grants.is_empty());
+    assert_eq!(summary.foreign, ["read,write:moq/live/alice"]);
+    // A byte prefix without the slash, which reaches `moq/live/alicea/` too, grants nothing either.
+    let mut cap = ResourceCap::default();
+    cap.grant_prefix(key_bytes, READ | WRITE);
+    let chain = raw_chain(vec![Delegation::issue(
+        &alice,
+        bob.verifying_key(),
+        &cap,
+        link_expiry(hours(1)),
+    )]);
+    verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("no moq path");
+}
+
+/// Grants on other resources ride along, and a moq node ignores them.
+#[test]
+fn grants_on_other_resources_are_ignored() {
+    let (alice, bob) = (key(1), key(2));
+    let mut cap = publish_under("live/bob").to_resource(DEFAULT_MOUNT);
+    cap.grant_prefix(b"secret/app/", READ | LIST);
+    let chain = raw_chain(vec![Delegation::issue(
+        &alice,
+        bob.verifying_key(),
+        &cap,
+        link_expiry(hours(1)),
+    )]);
+    let grant = verify(&alice_verifier(), &bob, &chain.to_token())
+        .expect("admitted")
+        .grant;
+    assert_eq!(grant.publish, Prefixes::from(prefix("live/bob")));
+    assert!(grant.subscribe.is_empty());
+    let summary = &chain.describe(DEFAULT_MOUNT)[0];
+    assert_eq!(summary.grants, ["write:moq/live/bob/"]);
+    assert_eq!(summary.foreign, ["read,list:secret/app/"]);
+}
+
+/// A pull needs `read` and `use` on the ticket's path, in every link.
+#[test]
+fn a_pull_needs_read_and_use() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
-    let issued = Chain::issue(&alice, bob.verifying_key(), publish_under("bob"), hours(2));
-    let delegated = issued
-        .delegate(
+    let reader = MoqCapability::new().with_subscribe(prefix("live"));
+    let puller = reader.clone().with_pull(prefix("live/alice"));
+    let token = issue(&alice, &bob, &puller).to_token();
+    let pulls = alice_verifier()
+        .verify_pull(&token.parse::<Chain>().expect("decodes"), &device(&bob))
+        .expect("may pull")
+        .grant;
+    assert!(pulls.allows_subscribe("live/alice/cam"));
+    assert!(!pulls.allows_subscribe("live/carol/cam"));
+    assert!(pulls.publish.is_empty());
+    // The session's own grant is unchanged by the pull verb.
+    let grant = verify(&alice_verifier(), &bob, &token)
+        .expect("admitted")
+        .grant;
+    assert!(grant.allows_subscribe("live/carol/cam"));
+
+    // Reading alone allows no pull.
+    let chain = issue(&alice, &bob, &reader);
+    let rejection = alice_verifier()
+        .verify_pull(&chain, &device(&bob))
+        .expect_err("no use");
+    assert!(rejection.reason().contains("no pulls"), "{rejection}");
+    // Nor does `use` without `read`.
+    let chain = issue(
+        &alice,
+        &bob,
+        &MoqCapability::new()
+            .with_subscribe(prefix("other"))
+            .with_pull(prefix("live")),
+    );
+    alice_verifier()
+        .verify_pull(&chain, &device(&bob))
+        .expect_err("use without read");
+    // A narrowed link without `use` drops the pull, though the first link has it.
+    let narrowed = issue(&alice, &bob, &puller)
+        .delegate_narrowed(
             &bob,
             phone.verifying_key(),
-            Some(publish_under("bob/phone")),
+            &reader,
+            DEFAULT_MOUNT,
             hours(1),
         )
-        .expect("bob holds the chain");
-    assert_eq!(delegated.links().len(), 2);
-    assert_eq!(delegated.principal(), &alice.verifying_key());
-    assert_eq!(delegated.holder(), &phone.verifying_key());
-    let grant = verify(&alice_verifier(), &phone, &delegated.to_token())
-        .expect("admitted")
-        .grant;
-    assert!(grant.allows_publish("spaces/alice/bob/phone/cam"));
-    assert!(!grant.allows_publish("spaces/alice/bob/laptop/cam"));
+        .expect("narrower");
+    alice_verifier()
+        .verify_pull(&narrowed, &device(&phone))
+        .expect_err("the second link drops use");
+}
+
+/// A set of revoked links, for tests.
+#[derive(Debug, Default)]
+struct Revoked(Mutex<BTreeSet<Vec<u8>>>);
+
+impl Revocations for Revoked {
+    fn is_revoked(&self, link: &[u8]) -> bool {
+        self.0.lock().expect("poisoned").contains(link)
+    }
 }
 
 #[test]
-fn a_chain_delegates_its_own_capability_without_a_narrower_one() {
+fn a_revoked_link_rejects_the_chain() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
-    let delegated = Chain::issue(&alice, bob.verifying_key(), publish_under("bob"), hours(2))
-        .delegate(&bob, phone.verifying_key(), None, hours(1))
-        .expect("bob holds the chain");
-    assert_eq!(delegated.capability(), &publish_under("bob"));
-    verify(&alice_verifier(), &phone, &delegated.to_token()).expect("admitted");
+    let chain = issue(&alice, &bob, &publish_under("bob"))
+        .delegate(&bob, phone.verifying_key(), hours(1))
+        .expect("delegated");
+    let revoked = Arc::new(Revoked::default());
+    let verifier = alice_verifier().with_revocations(revoked.clone());
+    verify(&verifier, &phone, &chain.to_token()).expect("nothing revoked");
+    let line = chain.link_string(1).expect("a second link");
+    let bytes = data_encoding::BASE32_NOPAD_NOCASE
+        .decode(line.as_bytes())
+        .expect("base32");
+    revoked.0.lock().expect("poisoned").insert(bytes);
+    let rejection = verify(&verifier, &phone, &chain.to_token()).expect_err("revoked");
+    assert!(rejection.reason().contains("link 2"), "{rejection}");
+    assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+    assert_eq!(chain.link_string(2), None);
+}
+
+#[test]
+fn an_auto_delegation_forwards_the_grant() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let issued = issue(&alice, &bob, &publish_under("bob"));
+    let auto = Delegation::auto_delegate(
+        &bob,
+        phone.verifying_key(),
+        &publish_under("bob").to_resource(DEFAULT_MOUNT),
+        link_expiry(hours(1)),
+    );
+    let chain = raw_chain(vec![issued.links[0].clone(), auto]);
+    assert!(chain.describe(DEFAULT_MOUNT)[1].auto);
+    let grant = verify(&alice_verifier(), &phone, &chain.to_token())
+        .expect("admitted")
+        .grant;
+    assert!(grant.allows_publish("bob/cam"));
 }
 
 #[test]
 fn a_chain_refuses_a_wider_delegation_and_a_foreign_signer() {
     let (alice, bob, phone, mallory) = (key(1), key(2), key(3), key(9));
-    let issued = Chain::issue(&alice, bob.verifying_key(), publish_under("bob"), hours(2));
+    let issued = issue(&alice, &bob, &publish_under("bob"));
     let wider = issued
-        .delegate(
+        .delegate_narrowed(
             &bob,
             phone.verifying_key(),
-            Some(publish_under("carol")),
+            &publish_under("carol"),
+            DEFAULT_MOUNT,
             hours(1),
         )
         .expect_err("wider");
     assert!(matches!(wider, ChainError::Wider), "{wider}");
     let foreign = issued
-        .delegate(&mallory, phone.verifying_key(), None, hours(1))
+        .delegate(&mallory, phone.verifying_key(), hours(1))
         .expect_err("not the holder");
     assert!(matches!(foreign, ChainError::NotHolder), "{foreign}");
 }
@@ -475,21 +640,16 @@ fn a_chain_refuses_a_wider_delegation_and_a_foreign_signer() {
 #[test]
 fn a_chain_refuses_a_link_past_the_limit() {
     let keys: Vec<SigningKey> = (1..=10).map(key).collect();
-    let mut chain = Chain::issue(
-        &keys[0],
-        keys[1].verifying_key(),
-        publish_under("bob"),
-        hours(1),
-    );
+    let mut chain = issue(&keys[0], &keys[1], &publish_under("bob"));
     for pair in keys[1..].windows(2).take(MAX_LINKS - 1) {
         chain = chain
-            .delegate(&pair[0], pair[1].verifying_key(), None, hours(1))
+            .delegate(&pair[0], pair[1].verifying_key(), hours(1))
             .expect("below the limit");
     }
-    assert_eq!(chain.links().len(), MAX_LINKS);
-    let holder = &keys[MAX_LINKS];
+    assert_eq!(chain.link_count(), MAX_LINKS);
+    verify(&alice_verifier(), &keys[MAX_LINKS], &chain.to_token()).expect("at the limit");
     let err = chain
-        .delegate(holder, keys[0].verifying_key(), None, hours(1))
+        .delegate(&keys[MAX_LINKS], keys[0].verifying_key(), hours(1))
         .expect_err("past the limit");
     assert!(
         matches!(err, ChainError::TooManyLinks { links } if links == MAX_LINKS + 1),
@@ -498,26 +658,49 @@ fn a_chain_refuses_a_link_past_the_limit() {
 }
 
 #[test]
-fn a_chain_round_trips_through_its_token() {
-    let (alice, bob) = (key(1), key(2));
-    let chain = Chain::issue(
-        &alice,
-        bob.verifying_key(),
-        publish_under("bob"),
-        Expires::At(3_000_000_000),
+fn a_chain_from_another_principal_rejects() {
+    let (eve, bob) = (key(8), key(2));
+    let chain = issue(&eve, &bob, &publish_under("bob"));
+    let rejection = verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("rejected");
+    assert!(
+        rejection.reason().contains("another principal"),
+        "{rejection}"
     );
-    let parsed: Chain = chain.to_token().parse().expect("decodes");
-    assert_eq!(parsed, chain);
-    assert_eq!(parsed.to_string(), chain.to_token());
-    assert!(parsed.to_token().starts_with(CHAIN_PREFIX));
-    assert!(Chain::is_chain(&parsed.to_token()));
-    assert!(!Chain::is_chain("a.signed.jwt"));
+}
+
+#[test]
+fn a_peer_id_that_is_no_ed25519_key_rejects() {
+    let chain = issue(&key(1), &key(2), &publish_under("bob"));
+    // Some 32-byte strings are no point on the curve.
+    let bytes = (0..=u8::MAX)
+        .map(|byte| [byte; 32])
+        .find(|bytes| VerifyingKey::from_bytes(bytes).is_err())
+        .expect("a byte string that is no key");
+    let request = PeerRequest::new(Device(bytes), SessionRequest::default(), Event::Connect);
+    let rejection = alice_verifier()
+        .verify(&chain.to_token(), &request)
+        .expect_err("rejected");
+    assert!(rejection.reason().contains("ed25519"), "{rejection}");
+}
+
+#[test]
+fn a_capability_maps_to_its_resources_and_back() {
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix("live"))
+        .with_publish(prefix("live/alice"))
+        .with_pull(prefix("live/alice"));
+    let cap = capability.to_resource(DEFAULT_MOUNT);
     assert_eq!(
-        parsed.expires(),
-        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
+        MoqCapability::from_resource(&cap, DEFAULT_MOUNT),
+        capability
     );
-    let empty = encode_chain(&[]).parse::<Chain>().expect_err("empty");
-    assert!(matches!(empty, ChainError::Empty), "{empty}");
-    let jwt = "a.signed.jwt".parse::<Chain>().expect_err("no chain");
-    assert!(matches!(jwt, ChainError::NotAChain), "{jwt}");
+    assert_eq!(
+        cap.spell(DEFAULT_MOUNT)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>(),
+        ["read:moq/live/", "write,use:moq/live/alice/"]
+    );
+    let all = MoqCapability::all().to_resource(DEFAULT_MOUNT);
+    assert_eq!(all, ResourceCap::prefix(b"moq/", READ | WRITE));
 }

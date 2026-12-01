@@ -18,7 +18,7 @@ use iroh_live_node::{
 };
 use iroh_live_relay::{Config, pull::Client};
 use moq_auth::{Algorithm, Claims, Key, KeySet};
-use moq_ext_access::policy::{Chain, Expires, MoqCapability};
+use moq_ext_access::policy::{Chain, DEFAULT_MOUNT, MoqCapability};
 use moq_net::origin;
 use moq_relay::cluster::Cluster;
 use n0_future::task::AbortOnDropHandle;
@@ -112,16 +112,10 @@ impl TestRelay {
 
     /// Starts a relay as [`start_keyed`](Self::start_keyed) does, which pulls for a token holder.
     ///
-    /// As `iroh_live_relay::run` does with `--auth-key` and no `--open-pulls`.
+    /// As `iroh_live_relay::run` does with `--auth-key`, `--auth-key-pulls`
+    /// and no `--open-pulls`.
     async fn start_keyed_pulling(keys: KeySet) -> Self {
-        Self::start_with(
-            true,
-            Some(false),
-            None,
-            Some(keys),
-            iroh::SecretKey::generate(),
-        )
-        .await
+        Self::start_config_keyed(&keys, jwt_pulls(), Some(false)).await
     }
 
     /// Starts a relay with the admission of the shipped relay if `shipped`, else an open one.
@@ -2335,9 +2329,21 @@ fn principal_config(principal: &iroh::SecretKey) -> Config {
     config
 }
 
+/// Returns the config of a relay whose JWTs may make it pull, as `--auth-key-pulls` does.
+fn jwt_pulls() -> Config {
+    let mut config = Config::default();
+    config.auth_key_pulls = true;
+    config
+}
+
 /// Returns a capability that reads everything on the relay, as a membership does.
 fn membership() -> MoqCapability {
-    MoqCapability::new("").with_subscribe(moq_net::Prefix::all())
+    MoqCapability::new().with_subscribe(moq_net::Prefix::all())
+}
+
+/// Parses `prefix`, which must be valid.
+fn prefix(prefix: &str) -> moq_net::Prefix {
+    prefix.parse().expect("a prefix")
 }
 
 /// Returns a chain from `principal` through a fresh account key to `device`, carrying `capability`.
@@ -2350,17 +2356,18 @@ fn delegated_chain(
     ttl: Duration,
 ) -> String {
     let account = iroh::SecretKey::generate();
+    let now = std::time::SystemTime::now();
     Chain::issue(
         principal.as_signing_key(),
         account.public().as_verifying_key(),
-        capability,
-        Expires::valid_for(Duration::from_secs(3600)),
+        &capability,
+        DEFAULT_MOUNT,
+        now + Duration::from_secs(3600),
     )
     .delegate(
         account.as_signing_key(),
         device.as_verifying_key(),
-        None,
-        Expires::valid_for(ttl),
+        now + ttl,
     )
     .expect("the account holds the chain")
     .to_token()
@@ -2558,7 +2565,7 @@ async fn a_token_that_never_expires_is_refused_unless_allowed() {
 
 /// A device with a delegated chain pushes at its own path and reads another member's broadcast.
 ///
-/// This is also the end-to-end test of an `rcan1:` token on a relay link.
+/// This is also the end-to-end test of an `rcan2:` token on a relay link.
 #[tokio::test]
 async fn a_delegated_chain_admits_an_iroh_client_to_a_private_relay() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2601,6 +2608,9 @@ async fn a_chain_presented_by_another_endpoint_is_refused() {
 }
 
 /// A principal limited to a root admits no chain whose capability lies outside it.
+///
+/// The grant is intersected with the root, so a chain that grants only
+/// paths outside it grants nothing and is refused.
 #[tokio::test]
 async fn a_chain_outside_its_principals_root_is_refused() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2611,15 +2621,18 @@ async fn a_chain_outside_its_principals_root_is_refused() {
     let relay = TestRelay::start_config(config, None).await;
 
     let (_endpoint, outsider) = relay_node().await;
-    let chain = delegated_chain(&team, outsider.id(), membership(), Duration::from_secs(600));
+    let elsewhere = MoqCapability::new()
+        .with_subscribe(prefix("spaces/other"))
+        .with_publish(prefix("spaces/other"));
+    let chain = delegated_chain(&team, outsider.id(), elsewhere, Duration::from_secs(600));
     let link = attach_with_token(&outsider, &relay, Some(chain));
     status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
 
     // Inside the root, the same principal's chain admits.
     let (_member_endpoint, member) = relay_node().await;
-    let space = MoqCapability::new("spaces/team")
-        .with_subscribe(moq_net::Prefix::all())
-        .with_publish(moq_net::Prefix::all());
+    let space = MoqCapability::new()
+        .with_subscribe(prefix("spaces/team"))
+        .with_publish(prefix("spaces/team"));
     let _cam = publish_at(&member, "spaces/team/cam");
     let chain = delegated_chain(&team, member.id(), space, Duration::from_secs(600));
     let _member_link = attach_with_token(&member, &relay, Some(chain));
@@ -2644,7 +2657,7 @@ async fn a_relay_with_a_key_and_a_principal_takes_either() {
 
     let (_chain_endpoint, chain_holder) = relay_node().await;
     let _chain_cam = publish_at(&chain_holder, "tokens/chain");
-    let capability = MoqCapability::new("tokens").with_publish(moq_net::Prefix::all());
+    let capability = MoqCapability::new().with_publish(prefix("tokens"));
     let chain = delegated_chain(
         &team,
         chain_holder.id(),
@@ -2670,7 +2683,7 @@ async fn a_browser_with_a_chain_is_refused() {
     let _cam = browser
         .route("tokens/cam", origin::RouteOptions::default())
         .expect("broadcast");
-    let capability = MoqCapability::new("tokens").with_publish(moq_net::Prefix::all());
+    let capability = MoqCapability::new().with_publish(prefix("tokens"));
     let chain = delegated_chain(
         &team,
         iroh::SecretKey::generate().public(),
@@ -2692,7 +2705,7 @@ async fn an_expired_chain_closes_the_session() {
     let relay = TestRelay::start_config(principal_config(&team), None).await;
     let (_endpoint, device) = relay_node().await;
     let _cam = publish_at(&device, "tokens/cam");
-    let capability = MoqCapability::new("tokens").with_publish(moq_net::Prefix::all());
+    let capability = MoqCapability::new().with_publish(prefix("tokens"));
     let chain = delegated_chain(&team, device.id(), capability, Duration::from_secs(5));
     let mut updates = relay.cluster.origin.consume().announced();
     let link = attach_with_token(&device, &relay, Some(chain));
@@ -2820,7 +2833,9 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let team = iroh::SecretKey::generate();
-    let relay = TestRelay::start_config_keyed(&keys, principal_config(&team), Some(false)).await;
+    let mut config = principal_config(&team);
+    config.auth_key_pulls = true;
+    let relay = TestRelay::start_config_keyed(&keys, config, Some(false)).await;
     let (publisher, broadcast, ticket) = start_publisher("guarded").await;
     let name = ticket.to_string();
     let path = ticket.path().to_string();
@@ -2841,7 +2856,9 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     first_frame(&subscription.broadcast(), "catalog.json").await;
 
     let (_chain_endpoint, chain_holder) = relay_node().await;
-    let capability = MoqCapability::new(path.as_str()).with_subscribe(moq_net::Prefix::all());
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
     let chain = delegated_chain(
         &team,
         chain_holder.id(),
@@ -2863,6 +2880,47 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     publisher.shutdown().await;
 }
 
+/// Pulling is a right of its own: a JWT pulls only with `--auth-key-pulls`, and a chain only with `use`.
+#[tokio::test]
+async fn a_token_that_only_reads_the_ticket_path_does_not_pull() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let team = iroh::SecretKey::generate();
+    let relay = TestRelay::start_config_keyed(&keys, principal_config(&team), Some(false)).await;
+    let (publisher, broadcast, ticket) = start_publisher("guarded").await;
+    let name = ticket.to_string();
+    let path = ticket.path().to_string();
+
+    let (_jwt_endpoint, jwt_holder) = relay_node().await;
+    let token = exact_reader_token(&keys, &path, None);
+    let _jwt_link = attach_at_ticket(&jwt_holder, &relay, &name, Some(token));
+    let (_reader_endpoint, reader) = relay_node().await;
+    let capability = MoqCapability::new().with_subscribe(prefix(&path));
+    let chain = delegated_chain(&team, reader.id(), capability, Duration::from_secs(600));
+    let _reader_link = attach_at_ticket(&reader, &relay, &name, Some(chain));
+    assert!(
+        !routed_soon(&relay.cluster.origin, &path).await,
+        "the relay pulled for a token that only reads the ticket's path"
+    );
+
+    let (_puller_endpoint, puller) = relay_node().await;
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
+    let chain = delegated_chain(&team, puller.id(), capability, Duration::from_secs(600));
+    let _puller_link = attach_at_ticket(&puller, &relay, &name, Some(chain));
+    assert!(
+        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
+        "the relay did not pull for a chain with read and use"
+    );
+
+    jwt_holder.shutdown().await;
+    reader.shutdown().await;
+    puller.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
 /// A ticket's session publishes only what the path it dialed allows, and reads only the mount.
 ///
 /// The decision at the ticket's path adds reading the pulled broadcast and
@@ -2872,7 +2930,7 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
 async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
-    let relay = TestRelay::start_config_keyed(&keys, Config::default(), Some(false)).await;
+    let relay = TestRelay::start_config_keyed(&keys, jwt_pulls(), Some(false)).await;
     let (publisher, broadcast, ticket) = start_publisher("guarded").await;
     let name = ticket.to_string();
     let path = ticket.path().to_string();

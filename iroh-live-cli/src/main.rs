@@ -44,7 +44,7 @@ enum Command {
     Key(args::KeyArgs),
     /// Publish a capture device or a media file.
     Publish(Box<args::PublishArgs>),
-    /// Sign or show rcan capability chains, the tokens a relay's principals issue.
+    /// Mint, delegate, inspect or revoke rcan capability chains, the tokens a relay's principals issue.
     #[command(subcommand)]
     Rcan(args::RcanCommand),
     /// Record a remote broadcast to a file, without a window.
@@ -61,7 +61,7 @@ enum Command {
 /// Parses the command line and runs the chosen command.
 fn main() -> n0_error::Result {
     // Logs go to stderr: stdout carries what scripts read, such as the key
-    // `irl key` prints and the token `irl rcan sign` prints.
+    // `irl key` prints and the token `irl rcan mint` prints.
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)

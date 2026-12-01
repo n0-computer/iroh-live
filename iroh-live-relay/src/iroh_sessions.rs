@@ -40,8 +40,8 @@ const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// without a gap.
 const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 
-/// How often the relay checks its JWT key file for changes.
-const KEY_CHECK: Duration = Duration::from_secs(1);
+/// How often the relay checks its JWT key file and its revocation file for changes.
+const FILE_CHECK: Duration = Duration::from_secs(1);
 
 /// The protocol handler that accepts iroh clients' MoQ sessions into the cluster.
 ///
@@ -58,9 +58,9 @@ pub struct IrohSessions {
     pull_policy: Option<Arc<dyn DynPolicy<EndpointId>>>,
     /// The longest a session admitted with a token lasts.
     max_session: Option<Duration>,
-    /// Changes when the JWT key file does, which decides the token sessions again.
+    /// Changes when the JWT key file or the revocation file does, which decides the token sessions again.
     key_changes: Option<watch::Receiver<u64>>,
-    /// Checks the key file for changes while any clone of the handler lives.
+    /// Checks the files for changes while any clone of the handler lives.
     #[debug(skip)]
     _key_watch: Option<Arc<AbortOnDropHandle<()>>>,
     /// Cancelled when the router shuts down, which closes every session.
@@ -107,9 +107,10 @@ impl IrohSessions {
 
     /// Returns this handler with `policy` deciding who may pull without open pulls.
     ///
-    /// The media relay asks it about the session's peer and token at the path of the
-    /// ticket's broadcast, and the session may pull if the authorization lets
-    /// it read that path. Without one, no session pulls unless the pulls are
+    /// The relay asks it about the session's peer and token at the path of the
+    /// ticket's broadcast, and the session may pull if the authorization's
+    /// subscribe half covers that path. The relay's own pull policy puts
+    /// there what a token lets its holder pull, not what it reads. Without one, no session pulls unless the pulls are
     /// open. It should require a token, as a
     /// [`Verify`](moq_ext_access::policy::Verify) without a fallback does,
     /// since an open policy would let every session pull.
@@ -119,38 +120,67 @@ impl IrohSessions {
         self
     }
 
-    /// Returns this handler with the policies, the session bound and the key file of `policies`.
+    /// Returns this handler with the policies, the session bound and the watched files of `policies`.
     ///
     /// A session that presented a token lasts at most
-    /// [`max_session`](crate::Config::max_session). When the key file
-    /// changes, which the handler checks once a second, every live session
-    /// that presented a token is decided again, and closed if its grant
-    /// changed or its token no longer verifies. Call it within a tokio
-    /// runtime, which runs the check.
+    /// [`max_session`](crate::Config::max_session). When the key file or the
+    /// revocation file changes, which the handler checks once a second, every
+    /// live session that presented a token is decided again, and closed if
+    /// its grant changed or its token no longer verifies. Call it within a
+    /// tokio runtime, which runs the check.
     #[doc(hidden)]
     #[must_use]
     pub fn with_policies(mut self, policies: &crate::Policies) -> Self {
         self.policy = policies.iroh.clone();
         self.pull_policy.clone_from(&policies.pull_tokens);
         self.max_session = Some(policies.max_session);
-        if let Some(keys) = policies.key_file.clone() {
-            self.key_changes = Some(keys.changes());
-            match tokio::runtime::Handle::try_current() {
-                Ok(runtime) => {
-                    let watch = runtime.spawn(async move {
-                        let mut interval = tokio::time::interval(KEY_CHECK);
-                        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                        loop {
-                            interval.tick().await;
+        let keys = policies.key_file.clone();
+        let revoked = policies.revoked.clone();
+        if keys.is_none() && revoked.is_none() {
+            return self;
+        }
+        let changes = watch::Sender::new(0u64);
+        self.key_changes = Some(changes.subscribe());
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                let watch = runtime.spawn(async move {
+                    // A key change the verifier notices between two checks
+                    // reaches the sessions at the next check.
+                    let mut key_changes = keys.as_ref().map(crate::keys::KeyFile::changes);
+                    let mut revoked_changes = revoked
+                        .as_ref()
+                        .map(crate::revoked::RevocationFile::changes);
+                    let mut interval = tokio::time::interval(FILE_CHECK);
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    loop {
+                        interval.tick().await;
+                        if let Some(keys) = &keys {
                             keys.refresh();
                         }
-                    });
-                    self._key_watch = Some(Arc::new(AbortOnDropHandle::new(watch)));
-                }
-                Err(_) => {
-                    warn!("no tokio runtime: the key file is read again only when a token arrives")
-                }
+                        if let Some(revoked) = &revoked {
+                            revoked.refresh();
+                        }
+                        let mut changed = false;
+                        for receiver in [key_changes.as_mut(), revoked_changes.as_mut()]
+                            .into_iter()
+                            .flatten()
+                        {
+                            if receiver.has_changed().unwrap_or(false) {
+                                receiver.mark_unchanged();
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            changes.send_modify(|count| *count += 1);
+                        }
+                    }
+                });
+                self._key_watch = Some(Arc::new(AbortOnDropHandle::new(watch)));
             }
+            Err(_) => warn!(
+                "no tokio runtime: the key file is read again only when a token arrives, and the \
+                 revocation file never"
+            ),
         }
         self
     }
@@ -395,8 +425,8 @@ impl IrohSessions {
     /// Starts the pull of `ticket`, which the session named as `name`.
     ///
     /// Without [open pulls](Pulls::with_open_pulls) the pull policy decides,
-    /// at the ticket's path with the session's `token`, and must grant
-    /// reading that path. With them the session must read the ticket's path,
+    /// at the ticket's path with the session's `token`, and its grant's
+    /// subscribe half must cover that path. With them the session must read the ticket's path,
     /// which `reads_ticket` says.
     async fn start_pull(
         &self,

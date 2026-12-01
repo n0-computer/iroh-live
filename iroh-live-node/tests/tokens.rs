@@ -17,7 +17,7 @@ use iroh_live_node::{
     Audience, ConnectOptions, Error, Grant, Node, NodeConfig, Reach,
     policy::{Authorization, Decision, Open, PeerRequest, Policy},
 };
-use moq_ext_access::policy::{Chain, Expires, MoqCapability, RcanVerifier, Verify};
+use moq_ext_access::policy::{Chain, DEFAULT_MOUNT, MoqCapability, RcanVerifier, Verify};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -35,26 +35,28 @@ fn bob_account() -> SigningKey {
 ///
 /// Peers without a token may subscribe.
 fn alice_config() -> NodeConfig {
-    let verifier = RcanVerifier::new(alice_account().verifying_key(), "spaces/alice");
+    let verifier = RcanVerifier::new(alice_account().verifying_key()).with_root(spaces_alice());
     NodeConfig::default()
         .with_policy(Verify::new(verifier).with_fallback(Open(Grant::subscribe_only())))
 }
 
+/// Returns the space alice's node shares.
+fn spaces_alice() -> moq_net::Prefix {
+    "spaces/alice".parse().expect("a prefix")
+}
+
 /// Returns a chain from alice's account through bob's to `device`, valid for `valid`.
 fn chain_to(device: &Peer, valid: Duration) -> String {
-    let capability = MoqCapability::new("spaces/alice").with_publish(moq_net::Prefixes::all());
+    let capability = MoqCapability::new().with_publish(spaces_alice());
+    let now = std::time::SystemTime::now();
     Chain::issue(
         &alice_account(),
         bob_account().verifying_key(),
-        capability,
-        Expires::valid_for(Duration::from_secs(3600)),
+        &capability,
+        DEFAULT_MOUNT,
+        now + Duration::from_secs(3600),
     )
-    .delegate(
-        &bob_account(),
-        device.id().as_verifying_key(),
-        None,
-        Expires::valid_for(valid),
-    )
+    .delegate(&bob_account(), device.id().as_verifying_key(), now + valid)
     .expect("bob holds the chain")
     .to_token()
 }
@@ -200,7 +202,7 @@ impl<T: Policy<EndpointId>> Policy<EndpointId> for Counted<T> {
 #[traced_test]
 async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
     let decisions = Arc::new(AtomicUsize::new(0));
-    let verifier = RcanVerifier::new(alice_account().verifying_key(), "spaces/alice");
+    let verifier = RcanVerifier::new(alice_account().verifying_key()).with_root(spaces_alice());
     let alice = Peer::bare(NodeConfig::default().with_policy(Counted {
         inner: Verify::new(verifier).with_fallback(Open(Grant::subscribe_only())),
         decisions: decisions.clone(),
