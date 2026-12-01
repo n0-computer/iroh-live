@@ -36,16 +36,13 @@ pub trait SubscriptionExt: sealed::Sealed {
     fn remote_broadcast(&self) -> RemoteBroadcast;
 }
 
-pub(crate) mod sealed {
-    /// Keeps the extension traits to the types implemented here.
+mod sealed {
+    /// Keeps the extension trait to the type implemented here.
     // Sealed: not nameable on purpose.
     #[allow(unnameable_types, reason = "a sealed trait is unnameable on purpose")]
     pub trait Sealed {}
 
     impl Sealed for iroh_live_node::Subscription {}
-
-    #[cfg(feature = "rooms")]
-    impl Sealed for iroh_live_rooms::Room {}
 }
 
 impl SubscriptionExt for Subscription {

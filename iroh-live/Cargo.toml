@@ -13,8 +13,8 @@ data-encoding = "2.11.1"
 derive_more = { version = "2.1.1", features = ["debug"] }
 iroh = { workspace = true }
 iroh-live-node = { workspace = true }
-# Re-exported as `iroh_live::rooms` behind the `rooms` feature. The rest of
-# the crate knows nothing about rooms.
+# Re-exported as `iroh_live::rooms` behind the `rooms` feature. With `player`
+# or `publisher` too, `media::RoomExt` watches and publishes media in a room.
 iroh-live-rooms = { workspace = true, optional = true }
 moq-net = { workspace = true }
 # Re-exported as `iroh_live::json`: typed JSON tracks, the latest-value
@@ -75,7 +75,8 @@ full = ["media", "capture", "playback", "render", "record", "pipewire", "pulseau
 media = ["player", "publisher"]
 # Receive side: `RemoteBroadcast`, the player, decoders, `SubscriptionExt`.
 player = ["dep:moq-ext-player", "dep:moq-ext-sources", "dep:moq-audio", "dep:moq-video"]
-# Send side: `LocalBroadcast`, encoders, sources, the test pattern.
+# Send side: `LocalBroadcast`, encoders, sources, the test pattern,
+# `media::LiveLayoutExt`.
 publisher = ["dep:moq-ext-publisher", "dep:moq-ext-sources", "moq-ext-sources/pattern", "dep:moq-audio", "dep:moq-video"]
 # Camera, screen and microphone.
 capture = ["publisher", "moq-ext-publisher/capture", "moq-ext-sources/capture"]
@@ -105,7 +106,8 @@ jwt = ["iroh-live-node/jwt"]
 rcan = ["iroh-live-node/rcan"]
 # qlog traces of every connection, into `QLOGDIR` if set.
 qlog = ["iroh-live-node/qlog"]
-# `iroh_live::rooms`, and `media::RoomExt` together with `player`.
+# `iroh_live::rooms`, and `media::RoomExt` together with `player` or
+# `publisher`.
 rooms = ["dep:iroh-live-rooms"]
 
 # The example opens a camera and a microphone, so it needs the devices.
