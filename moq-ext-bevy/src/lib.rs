@@ -15,7 +15,8 @@
 //!
 //! Players and network tasks spawn onto a Tokio runtime. [`TokioPlugin`]
 //! enters one on the threads Bevy runs systems on, so a system can start
-//! them as it is.
+//! them as it is. A system that needs a task's result, such as a connect or a
+//! file dialog, keeps a [`Pending`] and polls it on each frame.
 //!
 //! ```no_run
 //! use bevy::prelude::*;
@@ -59,6 +60,8 @@ use moq_video::{
     render::{Config, Renderer},
 };
 use tracing::{debug, info, warn};
+
+pub use moq_ext_sources::pending::Pending;
 
 pub use self::runtime::TokioPlugin;
 
