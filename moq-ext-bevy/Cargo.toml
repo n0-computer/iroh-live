@@ -53,6 +53,7 @@ moq-ext-sources = { path = "../moq-ext-sources", default-features = false }
 # The GPU renderer. The rev matches the root workspace's pin, and its wgpu is
 # the one Bevy renders with, so the renderer draws on Bevy's own device.
 moq-video = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", default-features = false, features = ["render"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
 tracing = "0.1.44"
 wgpu = { version = "30", default-features = false }
 

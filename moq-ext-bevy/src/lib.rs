@@ -13,6 +13,10 @@
 //!
 //! [`Renderer`]: https://docs.rs/moq-video/latest/moq_video/render/struct.Renderer.html
 //!
+//! Players and network tasks spawn onto a Tokio runtime. [`TokioPlugin`]
+//! enters one on the threads Bevy runs systems on, so a system can start
+//! them as it is.
+//!
 //! ```no_run
 //! use bevy::prelude::*;
 //! use moq_ext_bevy::{VideoTexture, VideoTexturePlugin};
@@ -55,6 +59,10 @@ use moq_video::{
     render::{Config, Renderer},
 };
 use tracing::{debug, info, warn};
+
+pub use self::runtime::TokioPlugin;
+
+mod runtime;
 
 /// Adds the systems that draw each [`VideoTexture`] into its material.
 #[derive(Debug, Default, Clone, Copy)]

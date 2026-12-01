@@ -51,13 +51,12 @@ use iroh_live::{
     },
     rooms::{MemberValues, Room, RoomState, RoomTicket, chat::Chat},
 };
-use moq_ext_bevy::{VideoTexture, VideoTexturePlugin};
+use moq_ext_bevy::{TokioPlugin, VideoTexture, VideoTexturePlugin};
 use n0_error::{Result, StdResultExt};
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::Watcher;
 use serde::{Deserialize, Serialize};
 use tokio::{
-    runtime,
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
@@ -155,7 +154,6 @@ enum NetEvent {
 /// The connection to the room, and the channels to the network tasks.
 #[derive(Resource)]
 struct Net {
-    tokio: runtime::Handle,
     room: Room,
     chat: Chat,
     /// How every cube plays: on the speaker if one opened.
@@ -268,7 +266,6 @@ enum Hud {
 /// How the editor gets into a room: the start screen's form, then the connection.
 #[derive(Resource)]
 struct Launch {
-    tokio: runtime::Handle,
     /// The node once in a room, to shut down after the window closes.
     ///
     /// The room leaves when Bevy drops [`Net`] with the window, and the
@@ -288,10 +285,10 @@ impl Launch {
     /// Joins the room of `ticket`, or opens a new one.
     fn connect(&mut self, ticket: Option<RoomTicket>) {
         let (tx, rx) = oneshot::channel();
-        let (tokio, joined) = (self.tokio.clone(), self.joined.clone());
+        let joined = self.joined.clone();
         let name = Some(self.name.trim().to_string()).filter(|name| !name.is_empty());
-        self.tokio.spawn(async move {
-            tx.send(connect(name, ticket, tokio, joined).await).ok();
+        tokio::spawn(async move {
+            tx.send(connect(name, ticket, joined).await).ok();
         });
         self.connecting = Some(rx);
         self.status = "connecting...".into();
@@ -316,7 +313,6 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let rt = tokio::runtime::Runtime::new().std_context("starting tokio")?;
     let mut launch = Launch {
-        tokio: rt.handle().clone(),
         joined: Default::default(),
         connecting: None,
         name: args.name.clone().unwrap_or_default(),
@@ -326,6 +322,7 @@ fn main() -> Result<()> {
         video_cube: args.video_cube,
     };
     if args.ticket.is_some() || args.name.is_some() {
+        let _runtime = rt.enter();
         launch.connect(args.ticket.clone());
     }
     let joined = launch.joined.clone();
@@ -335,12 +332,12 @@ fn main() -> Result<()> {
         ..Default::default()
     };
 
-    // Bevy runs its systems on its own threads, which use `Net::tokio`; this
-    // guard covers the main thread.
-    let _guard = rt.enter();
+    // Systems start players and network tasks, which spawn onto the runtime.
+    let tokio = TokioPlugin::new(rt.handle().clone());
     App::new()
         .add_plugins(
             DefaultPlugins
+                .set(tokio.task_pools())
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "iroh-live editor".into(),
@@ -355,9 +352,12 @@ fn main() -> Result<()> {
                     ..default()
                 }),
         )
-        .add_plugins(VideoTexturePlugin {
-            cpu_only: args.cpu_video,
-        })
+        .add_plugins((
+            tokio,
+            VideoTexturePlugin {
+                cpu_only: args.cpu_video,
+            },
+        ))
         .insert_resource(launch)
         .insert_resource(editor)
         .init_resource::<Pointer>()
@@ -396,7 +396,6 @@ fn main() -> Result<()> {
 async fn connect(
     name: Option<String>,
     ticket: Option<RoomTicket>,
-    tokio: runtime::Handle,
     joined: Arc<OnceLock<RoomsNode>>,
 ) -> Result<Net> {
     let live = RoomsNode::bind(EndpointConfig::from_env()?).await?;
@@ -416,7 +415,6 @@ async fn connect(
     info!(ticket = %room.ticket(), "joined the room");
     joined.set(live).ok();
     Ok(Net {
-        tokio,
         ticket: room.ticket().to_string(),
         members: room.state(),
         worlds: room.read_values(WORLD, STATE),
@@ -742,7 +740,7 @@ fn keyboard(
                 }
                 match code {
                     KeyCode::KeyF => {
-                        net.tokio.spawn(pick_file(entity, net.events_tx.clone()));
+                        tokio::spawn(pick_file(entity, net.events_tx.clone()));
                     }
                     KeyCode::KeyX => cube.turns = (cube.turns + 1) % 4,
                     KeyCode::ArrowUp => transform.translation.y += 0.25,
@@ -917,7 +915,7 @@ fn switch_video(
     let (room, tx) = (net.room.clone(), net.events_tx.clone());
     let playback = net.playback.clone();
     let name = broadcast.clone();
-    let task = net.tokio.spawn(async move {
+    let task = tokio::spawn(async move {
         if let Err(err) = publish_video(room, playback, spec, name, entity, tx).await {
             warn!(label, error = %err, "could not publish the video");
         }
@@ -934,7 +932,6 @@ fn play_remote(commands: &mut Commands, net: &Net, entity: Entity, cube: &Cube) 
         return;
     };
     // The watched broadcast subscribes again whenever the owner restarts it.
-    let _runtime = net.tokio.enter();
     let watched = net.room.watch(peer, &video.broadcast);
     match watched.play(net.playback.clone()) {
         Ok(player) => {

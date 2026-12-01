@@ -28,7 +28,7 @@ use iroh_live::{
     },
     rooms::{MemberConnection, Room, RoomTicket},
 };
-use moq_ext_bevy::{VideoTexture, VideoTexturePlugin};
+use moq_ext_bevy::{TokioPlugin, VideoTexture, VideoTexturePlugin};
 use n0_error::{Result, StdResultExt};
 use n0_watcher::Watcher;
 use tokio::runtime;
@@ -55,7 +55,6 @@ struct Args {
 /// The joined room, and what this member publishes into it.
 #[derive(Resource)]
 struct RoomView {
-    tokio: runtime::Handle,
     room: Room,
     /// How remote members play: on the speaker if one opened.
     playback: PlayerConfig,
@@ -86,13 +85,14 @@ impl Material for Backdrop {
 fn main() -> Result<()> {
     let rt = runtime::Runtime::new().std_context("starting tokio")?;
     let (node, view) = rt.block_on(join(&Args::parse()))?;
-    // Bevy runs its systems on its own threads, which enter `RoomView::tokio`.
-    let _guard = rt.enter();
+    // Systems start players, which spawn onto the runtime.
+    let tokio = TokioPlugin::new(rt.handle().clone());
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(LogPlugin {
+    let log = LogPlugin {
         filter: "warn,wgpu=error,room=info".into(),
         ..default()
-    }));
+    };
+    app.add_plugins((DefaultPlugins.set(tokio.task_pools()).set(log), tokio));
     // The shader lives in the binary, so it loads from any working directory.
     // It goes in before the material's plugin, which loads it when added.
     embedded_asset!(app, "examples", "backdrop.wesl");
@@ -134,7 +134,6 @@ async fn join(args: &Args) -> Result<(RoomsNode, RoomView)> {
     let encoding = VideoEncoding::single(VideoRendition::p360());
     cam.set_spec(&spec, &options, encoding).await?;
     let view = RoomView {
-        tokio: runtime::Handle::current(),
         playback: PlayerConfig::default().with_audio(AudioMode::play_or_decode(speaker)),
         room,
         cam,
@@ -193,8 +192,6 @@ fn sync_tiles(
             text.set_if_neq(Text(name.unwrap_or_else(|| "you".into())));
         }
     }
-    // Watching subscribes from a task on the runtime.
-    let _runtime = view.tokio.enter();
     let peers = state.members.keys().filter(|peer| here(peer)).copied();
     for peer in std::iter::once(None).chain(peers.map(Some)) {
         if tiles.iter().any(|(_, tile)| tile.peer == peer) {
