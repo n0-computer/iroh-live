@@ -13,6 +13,10 @@
 //!
 //! [`Renderer`]: https://docs.rs/moq-video/latest/moq_video/render/struct.Renderer.html
 //!
+//! With the `player` feature, on by default, [`VideoTexture::from_player`]
+//! keeps the player that feeds it playing, sound included, and [`Volume`]
+//! sets that player's volume.
+//!
 //! Players and network tasks spawn onto a Tokio runtime. [`TokioPlugin`]
 //! enters one on the threads Bevy runs systems on, so a system can start
 //! them as it is. A system that needs a task's result, such as a connect or a
@@ -54,6 +58,8 @@ use bevy::{
         texture::GpuImage,
     },
 };
+#[cfg(feature = "player")]
+use moq_ext_player::Player;
 pub use moq_ext_sources::VideoFrames;
 use moq_video::{
     Frame, Surface,
@@ -80,6 +86,8 @@ pub struct VideoTexturePlugin {
 impl Plugin for VideoTexturePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(PostUpdate, take_video_frames);
+        #[cfg(feature = "player")]
+        app.add_systems(PostUpdate, apply_volumes);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             warn!("no render app, so video textures stay empty");
             return;
@@ -110,6 +118,9 @@ pub struct VideoTexture {
     image: Option<Handle<Image>>,
     /// The picture size the image was created at.
     size: UVec2,
+    /// The player the frames come from, kept playing while this lives.
+    #[cfg(feature = "player")]
+    player: Option<Player>,
 }
 
 impl std::fmt::Debug for VideoTexture {
@@ -129,7 +140,28 @@ impl VideoTexture {
             frame: None,
             image: None,
             size: UVec2::ZERO,
+            #[cfg(feature = "player")]
+            player: None,
         }
+    }
+
+    /// Creates a component that shows `player`'s video and keeps the player, with its audio, playing.
+    ///
+    /// Dropping the component stops the player. A [`Volume`] on the entity
+    /// sets the player's volume.
+    #[cfg(feature = "player")]
+    pub fn from_player(player: Player) -> Self {
+        let frames = player.video_frames();
+        Self {
+            player: Some(player),
+            ..Self::new(frames)
+        }
+    }
+
+    /// Returns the player the video comes from, if the component was made [`from_player`](Self::from_player).
+    #[cfg(feature = "player")]
+    pub fn player(&self) -> Option<&Player> {
+        self.player.as_ref()
     }
 
     /// Returns the image the video is drawn into, once the first frame arrived.
@@ -140,6 +172,29 @@ impl VideoTexture {
     /// Returns the size of the newest picture, or zero before the first.
     pub fn size(&self) -> UVec2 {
         self.size
+    }
+}
+
+/// The volume of the entity's [`VideoTexture`] player, 1.0 at full and 0.0 muted.
+///
+/// Applies to a component made with [`VideoTexture::from_player`], when the
+/// volume changes or such a component is added. Set it with `set_if_neq` from a system
+/// that runs every frame, so an unchanged volume is not sent again.
+#[cfg(feature = "player")]
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct Volume(pub f32);
+
+/// Matches an entity whose [`Volume`] changed or whose [`VideoTexture`] is new.
+#[cfg(feature = "player")]
+type VolumeOrPlayerNew = Or<(Changed<Volume>, Added<VideoTexture>)>;
+
+/// Sets each player's volume from its entity's [`Volume`] when that changes or the player is new.
+#[cfg(feature = "player")]
+fn apply_volumes(videos: Query<(&VideoTexture, &Volume), VolumeOrPlayerNew>) {
+    for (video, volume) in &videos {
+        if let Some(player) = &video.player {
+            player.set_volume(volume.0);
+        }
     }
 }
 

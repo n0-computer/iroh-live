@@ -52,7 +52,7 @@ use iroh_live::{
     },
     rooms::{MemberValues, Room, RoomState, RoomTicket, chat::Chat},
 };
-use moq_ext_bevy::{Pending, TokioPlugin, VideoTexture, VideoTexturePlugin};
+use moq_ext_bevy::{Pending, TokioPlugin, VideoTexture, VideoTexturePlugin, Volume};
 use n0_error::{Result, StdResultExt};
 use n0_watcher::Watcher;
 use serde::{Deserialize, Serialize};
@@ -192,16 +192,13 @@ struct Glide(Transform);
 #[derive(Component)]
 struct Muted;
 
-/// What keeps a cube's video running.
+/// What keeps an own cube's video published.
 ///
-/// It holds the player, and for an own cube the published broadcast, which
-/// ends when it drops. Until both are there, it holds the task that opens
-/// them, which a switch to another video drops and so stops.
+/// It holds the published broadcast, which ends when it drops. Until it is
+/// there, it holds the task that opens it, which a switch to another video
+/// drops and so stops. The player is the cube's [`VideoTexture`]'s.
 #[derive(Component)]
 struct VideoHold {
-    player: Option<Player>,
-    /// The volume last set on the player.
-    volume: f32,
     _published: Option<LocalBroadcast>,
     opening: Option<Pending<Result<(Player, LocalBroadcast)>>>,
 }
@@ -217,8 +214,6 @@ impl VideoHold {
             .entity(entity)
             .remove::<VideoTexture>()
             .insert(Self {
-                player: None,
-                volume: -1.0,
                 _published: None,
                 opening: Some(opening),
             });
@@ -856,7 +851,12 @@ fn spawn_own(
     };
     let material = MeshMaterial3d(materials.add(StandardMaterial::default()));
     let entity = commands
-        .spawn((Mesh3d(editor.mesh.clone()), material, transform))
+        .spawn((
+            Mesh3d(editor.mesh.clone()),
+            material,
+            transform,
+            Volume(1.0),
+        ))
         .id();
     switch_video(commands, editor, net, entity, &mut cube, video);
     commands.entity(entity).insert(cube);
@@ -905,14 +905,9 @@ fn play_remote(commands: &mut Commands, net: &Net, entity: Entity, cube: &Cube) 
     let watched = net.room.watch(peer, &video.broadcast);
     match watched.play(net.playback.clone()) {
         Ok(player) => {
-            let frames = VideoTexture::new(player.video_frames());
-            let hold = VideoHold {
-                player: Some(player),
-                volume: -1.0,
-                _published: None,
-                opening: None,
-            };
-            commands.entity(entity).insert((frames, hold));
+            commands
+                .entity(entity)
+                .insert(VideoTexture::from_player(player));
         }
         Err(err) => warn!(broadcast = video.broadcast, error = %err, "could not play the video"),
     }
@@ -968,7 +963,7 @@ fn network(
                 info!(owner = %owner.fmt_short(), id = cube.id, "a remote cube appeared");
                 let material = MeshMaterial3d(materials.add(StandardMaterial::default()));
                 commands
-                    .spawn((Mesh3d(mesh.clone()), material, transform))
+                    .spawn((Mesh3d(mesh.clone()), material, transform, Volume(1.0)))
                     .id()
             });
             if previous.as_ref().map(|p| &p.video) != Some(&cube.video) {
@@ -1000,8 +995,7 @@ fn finish_tasks(
                 info!(%entity, "an own video cube plays");
                 commands
                     .entity(entity)
-                    .insert(VideoTexture::new(player.video_frames()));
-                hold.player = Some(player);
+                    .insert(VideoTexture::from_player(player));
                 hold._published = Some(published);
             }
             Some(Err(err)) => warn!(error = %err, "could not publish the video"),
@@ -1094,20 +1088,17 @@ fn apply_looks(
 }
 
 /// Sets each video cube's volume by its distance to the camera, or to zero if muted.
+///
+/// In steps of a hundredth, so a camera that moves sets a new volume only
+/// now and then.
 fn set_volumes(
     camera: Single<&Transform, With<Orbit>>,
-    mut cubes: Query<(&Transform, &mut VideoHold, Has<Muted>), Without<Orbit>>,
+    mut cubes: Query<(&Transform, &mut Volume, Has<Muted>), Without<Orbit>>,
 ) {
-    for (transform, mut hold, muted) in &mut cubes {
+    for (transform, mut volume, muted) in &mut cubes {
         let distance = transform.translation.distance(camera.translation);
-        let volume = (FULL_VOLUME_DISTANCE / distance).min(1.0);
-        let volume = if muted { 0.0 } else { volume };
-        if (volume - hold.volume).abs() > 0.01
-            && let Some(player) = &hold.player
-        {
-            player.set_volume(volume);
-            hold.volume = volume;
-        }
+        let near = ((FULL_VOLUME_DISTANCE / distance).min(1.0) * 100.0).round() / 100.0;
+        volume.set_if_neq(Volume(if muted { 0.0 } else { near }));
     }
 }
 

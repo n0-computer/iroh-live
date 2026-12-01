@@ -21,7 +21,7 @@ use iroh::EndpointId;
 use iroh_live::{
     EndpointConfig, RoomsNode,
     media::{
-        AudioMode, LocalBroadcast, Player, PlayerConfig, RoomExt, VideoEncoding, VideoRendition,
+        AudioMode, LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoRendition,
         audio::playback::Engine,
         spec::{AudioSourceSpec, MediaSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
         video,
@@ -68,8 +68,6 @@ struct Tile {
     /// The member the tile shows, `None` for this member.
     peer: Option<EndpointId>,
     label: Entity,
-    /// The player of a remote member, which plays its audio too.
-    _player: Option<Player>,
 }
 
 /// The material of the plane behind the tiles, drawn by `backdrop.wesl` next to this file.
@@ -197,10 +195,14 @@ fn sync_tiles(
         if tiles.iter().any(|(_, tile)| tile.peer == peer) {
             continue;
         }
-        let (frames, player) = match peer {
-            None => (view.cam.video_source().map(|source| source.frames()), None),
+        let video = match peer {
+            None => view
+                .cam
+                .video_source()
+                .map(|source| VideoTexture::new(source.frames())),
             Some(peer) => match view.room.watch(peer, CAM).play(view.playback.clone()) {
-                Ok(player) => (Some(player.video_frames()), Some(player)),
+                // The texture keeps the player, which plays the member's audio too.
+                Ok(player) => Some(VideoTexture::from_player(player)),
                 Err(err) => {
                     warn!(peer = %peer.fmt_short(), error = %err, "could not play the member");
                     continue;
@@ -229,11 +231,7 @@ fn sync_tiles(
         };
         let quad = meshes.add(Rectangle::new(1.0, 1.0));
         let mut tile = commands.spawn((
-            Tile {
-                peer,
-                label,
-                _player: player,
-            },
+            Tile { peer, label },
             Mesh3d(quad.clone()),
             unlit(Color::WHITE),
             // It grows in from the middle.
@@ -245,8 +243,8 @@ fn sync_tiles(
                 Transform::from_xyz(0.0, 0.0, -0.01).with_scale(Vec3::new(1.02, 1.035, 1.0)),
             )],
         ));
-        if let Some(frames) = frames {
-            tile.insert(VideoTexture::new(frames));
+        if let Some(video) = video {
+            tile.insert(video);
         }
     }
 }

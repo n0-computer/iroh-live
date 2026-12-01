@@ -45,10 +45,17 @@ opt-level = 3
 [lints]
 workspace = true
 
+[features]
+default = ["player"]
+# A video texture that owns the player feeding it, and a `Volume` component.
+player = ["dep:moq-ext-player"]
+
 [dependencies]
 # Bevy 0.20 renders with wgpu 30, the same major as moq-video. No audio: Bevy's
 # alsa-sys clashes with cpal's.
 bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui"] }
+# `VideoTexture::from_player` and `Volume`, behind the `player` feature.
+moq-ext-player = { path = "../moq-ext-player", default-features = false, optional = true }
 moq-ext-sources = { path = "../moq-ext-sources", default-features = false }
 # The GPU renderer. The rev matches the root workspace's pin, and its wgpu is
 # the one Bevy renders with, so the renderer draws on Bevy's own device.
