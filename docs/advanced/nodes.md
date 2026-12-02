@@ -21,9 +21,9 @@ keep a key in a file, pass `iroh_live::load_or_create_secret_key(path)` as
 ## Binding the endpoint
 
 `EndpointConfig::bind()` binds an endpoint with `MoqPreset`: iroh's default
-iroh iroh relays and address lookup, with BBR3 congestion control and the crypto
+iroh relays and address lookup, with BBR3 congestion control and the crypto
 provider the `crypto-*` features pick (see
-[Cargo features](../reference/features.md#crypto-backend)). BBR3 estimates
+[Crates and features](../reference/features.md#crypto-backend)). BBR3 estimates
 the path's bandwidth, which the player uses to pick a rendition (see
 [Adaptive rendition switching](../internals/adaptive.md#signals)). The
 preset adds mDNS, so peers on one network find each other without internet

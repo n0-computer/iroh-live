@@ -32,13 +32,10 @@ Run `cargo make check-all` before you commit code. The `--no-default-features`
 run is where feature-gated mistakes show up. The browser suite needs
 `npm ci` and `npx playwright install chromium` in `tests/e2e-browser` once.
 
-For docs, run `cargo test --doc -p iroh-live-doc-tests`, which compiles
-every Rust block in `docs/` and the crate READMEs, and
-`cargo run -p iroh-live-site -- check`, which checks the links and the
-hand-written reference. `cargo make site` builds the
-documentation site with the API docs, see
-[site/README.md](site/README.md). See
-[docs/internals/contributing.md](docs/internals/contributing.md) for the docs rules.
+Before you commit docs, run the checks listed in
+[Code in the docs](docs/internals/contributing.md#code-in-the-docs), which
+also holds the docs rules. [site/README.md](site/README.md) describes how to
+build and serve the documentation site.
 
 A test that has to see a rendition switch within its timeout shortens the
 timers in `PlayerConfig::adaptation`, as the patchbay suite does.

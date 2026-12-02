@@ -26,7 +26,7 @@ aarch64, and Windows x86-64, plus an arm64 Android APK, see
 [Install](../getting-started/install.md#download-irl). `irl` turns every
 feature on by default. The Linux-only ones (`nvidia`, `vaapi`, `v4l2`,
 `rpicam`, `pipewire`) compile to nothing on other platforms, see
-[Cargo features](features.md).
+[Crates and features](features.md).
 
 ## Browsers
 

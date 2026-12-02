@@ -52,23 +52,22 @@ in `.html`, and on the word "book" in visible text.
 
 The base path is the URL path the site is served under. Vercel serves
 production and every preview at `/`, so only a build hosted below a path,
-such as `/docs-test/`, needs it. `--base` or the `SITE_BASE` variable sets it,
-and the default is `/`. Every link on the site is
-relative, so only the 404 pages and `site-url` in mdBook use it. `serve`
-takes the same `--base` and serves the site below it.
+such as `/docs-test/`, needs it. `--base` or the `SITE_BASE` variable sets
+it, and the default is `/`. Every link on the site is relative, so only the
+404 pages and `site-url` in mdBook use it. `serve` takes the same `--base`
+and serves the site below it.
 
 `--site-url` or `SITE_URL` (default `https://iroh.live/`) is the production
 root URL. Canonical links, link previews and `sitemap.xml` use it.
-`--preview` or `SITE_PREVIEW=1` marks a preview build, as for a pull request:
-every page gets `noindex` and `robots.txt` disallows all. A build with
-`--no-api` points
-its links into `api/` at `SITE_URL`, so a preview without API docs has no
-broken links.
+`--preview` or `SITE_PREVIEW=1` marks a preview build, as for a pull
+request: every page gets `noindex` and `robots.txt` disallows all. A build
+with `--no-api` points its links into `api/` at `SITE_URL`, so a preview
+without API docs has no broken links.
 
 While editing pages, `mdbook serve site` serves the docs alone with live
 reload. It runs the preprocessor through `cargo run`. It has no clean URLs,
-no front page and no `site.css`, so the header and fonts are unstyled; use
-`site build --no-api --serve` to see a page as it ships.
+no front page and no `site.css`, so the header and fonts are unstyled. Use
+`cargo make site-serve` to see a page as it ships.
 
 `theme/site.css` is the one set of design tokens: the light and dark
 palette (on `data-theme` of `<html>`), the fonts, the radii and the header
@@ -149,9 +148,10 @@ blockquote is a quote.
 
 The front page is plain HTML, CSS and a small script, ported from the
 iroh.live Dioxus site, and shares the theme choice with the docs through
-the `mdbook-theme` key in local storage. Its code window comes from the docs: the CLI tab from
-[`docs/front-page.md`](../docs/front-page.md), whose commands the `irl`
-parse test checks, and the Rust tabs from the Rust quickstart, which
+the `mdbook-theme` key in local storage. Its code window comes from the
+docs: the CLI tab from
+[`docs/front-page.md`](../docs/front-page.md), whose commands the doc
+command tests check, and the Rust tabs from the Rust quickstart, which
 `iroh-live-doc-tests` compiles. `build` fills each
 `<!-- snippet: PAGE N [LANG] -->` marker with the N-th block in LANG
 (default `rust`) of that page.
@@ -163,7 +163,7 @@ Some pages link to examples or crate directories with relative paths such as
 nowhere on the site. The preprocessor (`site preprocess`) rewrites those,
 and links to Markdown files that are not chapters (such as `SUMMARY.md`), to
 GitHub URLs on `main`. A page links to the API docs by their published URL,
-such as `https://iroh.live/api/iroh_live/`, so the
-link also works on GitHub. The preprocessor turns those URLs into relative
+such as `https://iroh.live/api/iroh_live/`, so the link also works on
+GitHub. The preprocessor turns those URLs into relative
 links, which `check-html` checks like any other link. It skips them when the
 site was built with `--no-api`.

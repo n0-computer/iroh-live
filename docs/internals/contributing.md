@@ -116,14 +116,20 @@ Run these checks before you commit docs:
 
 ```sh
 cargo test --doc -p iroh-live-doc-tests
+cargo test -p iroh-live-cli --bin irl
+cargo test -p iroh-live-relay --test doc_commands
 cargo run -p iroh-live-site -- check
-cargo make site
+cargo make site-no-api
 ```
 
-The first compiles every Rust block. The second checks every relative link
-and anchor in the repository's Markdown, that every moq rev in the docs
-matches the root `Cargo.toml`, and that every Cargo feature is in
-[Cargo features](../reference/features.md). The last builds the site, with
-the API docs, and checks the links between its pages. Tests in
-`iroh-live-cli` also check that the [`irl` reference](../reference/cli.md)
-names every flag, and that every `irl` command in a shell block parses.
+The first compiles every Rust block. The next two check every command in a
+shell block of `docs/`, `site/` and the READMEs. An `irl` or
+`iroh-live-relay` command must parse, and a `cargo` command must name
+packages, targets, features and `cargo make` tasks that exist. The `irl`
+tests also check that the [`irl` reference](../reference/cli.md) names every
+flag. `site -- check` checks every relative link and anchor in the
+repository's Markdown, that every moq rev in the docs matches the root
+`Cargo.toml`, and that every Cargo feature is in
+[Crates and features](../reference/features.md). The last builds the site
+without the API docs and checks the links between its pages.
+[site/README.md](../../site/README.md) describes the site build.
