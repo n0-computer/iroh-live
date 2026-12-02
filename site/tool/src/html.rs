@@ -167,6 +167,12 @@ pub(crate) fn post_build(out: &Path, chapters: &[Chapter], site: &Site) -> Resul
         } else if name.starts_with("searchindex-") && name.ends_with(".js") {
             fs::write(&path, clean_search_index(&fs::read_to_string(&path)?)?)?;
             patched.1 = true;
+        } else if ["highlight-", "tomorrow-night-", "ayu-highlight-"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        {
+            // highlight.js and its themes: `site build` highlights the code.
+            fs::remove_file(&path)?;
         }
     }
     ensure!(

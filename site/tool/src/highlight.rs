@@ -88,13 +88,16 @@ static CONFIGS: LazyLock<HashMap<&'static str, HighlightConfiguration>> = LazyLo
         .collect()
 });
 
-/// Returns the configuration for a code block's language, such as `rust` or `sh`.
-fn config(lang: &str) -> Option<&'static HighlightConfiguration> {
+/// Returns the grammar name and configuration for a code block's language,
+/// such as `rust` or `sh`.
+fn config(lang: &str) -> Option<(&'static str, &'static HighlightConfiguration)> {
     let lang = match lang {
         "sh" | "shell" | "console" | "bash" => "bash",
         other => other,
     };
-    CONFIGS.get(lang)
+    CONFIGS
+        .get_key_value(lang)
+        .map(|(name, config)| (*name, config))
 }
 
 /// Returns `code` (plain text) as highlighted HTML.
@@ -110,7 +113,7 @@ pub(crate) fn highlight(code: &str, lang: &str) -> String {
 /// can be wrapped on its own.
 fn highlight_lines(code: &str, lang: &str) -> Vec<String> {
     let plain = || code.split_inclusive('\n').map(escape).collect();
-    let Some(config) = config(lang) else {
+    let Some((grammar, config)) = config(lang) else {
         return plain();
     };
     let mut highlighter = Highlighter::new();
@@ -121,7 +124,13 @@ fn highlight_lines(code: &str, lang: &str) -> Vec<String> {
     let mut stack: Vec<&str> = Vec::new();
     for event in events {
         match event {
-            Ok(HighlightEvent::HighlightStart(h)) => stack.push(NAMES[h.0].1),
+            Ok(HighlightEvent::HighlightStart(h)) => {
+                let (name, class) = NAMES[h.0];
+                // The bash query marks some of a command's `--flags` as
+                // constants and not others, so they all stay plain.
+                let plain_flag = grammar == "bash" && name == "constant";
+                stack.push(if plain_flag { "" } else { class });
+            }
             Ok(HighlightEvent::HighlightEnd) => {
                 stack.pop();
             }
