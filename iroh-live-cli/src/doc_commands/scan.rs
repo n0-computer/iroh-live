@@ -5,10 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-/// Directories the scan skips: build output, dependencies, and the ignored
-/// local ones at the repository root.
-const SKIP_DIRS: &str = "target node_modules build dist plans SANDBOX logs test-media";
-
 /// A shell line in a Markdown file, split into its commands.
 #[derive(Debug)]
 pub(crate) struct ShellLine {
@@ -31,11 +27,8 @@ pub(crate) enum Program {
 
 /// Returns every shell line in `docs/`, `site/` and the `README.md` files under `root`.
 pub(crate) fn shell_lines(root: &Path) -> Vec<ShellLine> {
-    let mut files = Vec::new();
-    markdown_files(root, root, &mut files);
-    files.sort();
     let mut out = Vec::new();
-    for file in files {
+    for file in markdown_files(root) {
         let text = std::fs::read_to_string(root.join(&file)).expect("the page reads");
         for (line, text) in block_lines(&text) {
             let commands = split_commands(&text);
@@ -81,26 +74,37 @@ pub(crate) fn program_args(words: &[String]) -> Option<(Program, Vec<String>)> {
     ))
 }
 
-/// Collects the pages to scan under `dir`, as paths relative to `root`.
-fn markdown_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("the directory reads") {
-        let path = entry.expect("a directory entry").path();
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("");
-        let relative = path.strip_prefix(root).expect("a path under the root");
-        if path.is_dir() {
-            if !name.starts_with('.') && !SKIP_DIRS.split(' ').any(|skip| skip == name) {
-                markdown_files(root, &path, out);
-            }
-        } else if name == "README.md"
-            || (name.ends_with(".md")
-                && (relative.starts_with("docs") || relative.starts_with("site")))
-        {
-            out.push(relative.to_path_buf());
-        }
-    }
+/// Returns the pages to scan, as paths relative to `root`, sorted.
+///
+/// git lists the files it tracks or does not ignore, so the ignore rules
+/// leave out build output, dependencies and local notes.
+fn markdown_files(root: &Path) -> Vec<PathBuf> {
+    let output = std::process::Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .args(["--", "*.md"])
+        .current_dir(root)
+        .output()
+        .expect("git ls-files runs");
+    assert!(output.status.success(), "git ls-files failed");
+    let mut files: Vec<PathBuf> = String::from_utf8(output.stdout)
+        .expect("the file names are UTF-8")
+        .split('\0')
+        .map(PathBuf::from)
+        .filter(|file| {
+            file.ends_with("README.md") || file.starts_with("docs") || file.starts_with("site")
+        })
+        // A tracked file that was deleted in the worktree is still listed.
+        .filter(|file| root.join(file).is_file())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
 }
 
 /// Returns each line of a `sh`, `bash`, `shell` or `console` block with its

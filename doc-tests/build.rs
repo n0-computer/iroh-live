@@ -14,8 +14,11 @@ fn markdown(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// Finds the pages and writes `pages.rs` with one doc item per page.
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crate sits in the workspace");
     let mut pages = vec![root.join("README.md")];
     markdown(&root.join("docs"), &mut pages);
     for entry in std::fs::read_dir(root).expect("the workspace reads") {
@@ -34,7 +37,10 @@ fn main() {
     let mut items = String::new();
     for page in &pages {
         println!("cargo:rerun-if-changed={}", page.display());
-        let rel = page.strip_prefix(root).unwrap().to_string_lossy();
+        let rel = page
+            .strip_prefix(root)
+            .expect("a page under the root")
+            .to_string_lossy();
         let name: String = rel
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
@@ -44,11 +50,8 @@ fn main() {
             "#[doc = include_str!({:?})]\npub struct {name};",
             page.display().to_string()
         )
-        .unwrap();
+        .expect("writing to a String succeeds");
     }
-    std::fs::write(
-        Path::new(&std::env::var("OUT_DIR").unwrap()).join("pages.rs"),
-        items,
-    )
-    .unwrap();
+    let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+    std::fs::write(Path::new(&out).join("pages.rs"), items).expect("pages.rs writes");
 }
