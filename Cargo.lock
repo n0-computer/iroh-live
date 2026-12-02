@@ -3619,7 +3619,7 @@ dependencies = [
  "n0-future",
  "n0-watcher",
  "qr2term",
- "qrcode 0.14.1",
+ "qrcode 0.15.0",
  "rxing",
  "serde",
  "serde_json",
