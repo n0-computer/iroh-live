@@ -100,7 +100,7 @@ pub(crate) async fn configure(
     let encoding =
         MediaEncoding::new(ladder.encoding.clone()).with_audio(audio_encoding_for(args, None));
     broadcast
-        .set_spec(&spec, &options, encoding)
+        .set_spec_with(&spec, &options, encoding)
         .await
         .map_err(|err| match &file {
             Some(file) => file_error(file.path(), err),
@@ -393,7 +393,7 @@ pub(crate) fn microphone_config(
 ///
 /// A microphone gets the voice preset. Any other source may be music and
 /// keeps its channels. PCM keeps `format`, 48 kHz stereo without one, and
-/// ignores `--audio-bitrate`. `set_spec` gives PCM the format of the source
+/// ignores `--audio-bitrate`. `set_spec_with` gives PCM the format of the source
 /// it opens.
 fn audio_encoding_for(args: &CaptureArgs, format: Option<AudioFormat>) -> AudioEncoding {
     let mut encoding = match (args.audio_codec, is_microphone(args)) {

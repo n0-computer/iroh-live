@@ -58,7 +58,7 @@ async fn main() -> n0_error::Result {
             VideoRendition::new("low").with_size(video::Size::new(320, 180)),
         ])
     } else {
-        VideoEncoding::single(VideoRendition::new("video"))
+        VideoEncoding::default()
     };
     broadcast.set_video(source, encoding)?;
 

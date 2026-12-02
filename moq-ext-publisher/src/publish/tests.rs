@@ -719,7 +719,7 @@ async fn pre_encoded_streams_stay_aligned() {
     assert!((apart - 64_000).abs() < 1_000, "{apart} us apart");
 }
 
-/// `set_spec` opens a spec's sources and sets them, and a source that fails leaves the broadcast alone.
+/// `set_spec_with` opens a spec's sources and sets them, and a source that fails leaves the broadcast alone.
 ///
 /// A generated video with a tone encodes both. A video without audio leaves
 /// the audio as it is. A file goes out as it is stored with its own audio,
@@ -742,7 +742,7 @@ async fn a_spec_publishes_its_sources() {
     let pattern = MediaSpec::new("test:bounce".parse().expect("a test spec"))
         .with_audio(AudioSourceSpec::Test(TestTone::Beeps));
     broadcast
-        .set_spec(&pattern, &options, encoding())
+        .set_spec_with(&pattern, &options, encoding())
         .await
         .expect("the pattern and the beeps open");
     assert!(broadcast.video_source().is_some() && broadcast.audio_source().is_some());
@@ -755,7 +755,7 @@ async fn a_spec_publishes_its_sources() {
         },
     );
     broadcast
-        .set_spec(&missing, &options, encoding())
+        .set_spec_with(&missing, &options, encoding())
         .await
         .expect_err("the file does not open");
     assert!(
@@ -765,13 +765,13 @@ async fn a_spec_publishes_its_sources() {
 
     let silent = MediaSpec::new("test:gradient".parse().expect("a test spec"));
     broadcast
-        .set_spec(&silent, &options, encoding())
+        .set_spec_with(&silent, &options, encoding())
         .await
         .expect("the gradient opens");
     assert!(broadcast.audio_source().is_some(), "the beeps were dropped");
 
     broadcast
-        .set_spec(&file, &options, encoding())
+        .set_spec_with(&file, &options, encoding())
         .await
         .expect("the clip passes through");
     assert!(broadcast.video_source().is_none() && broadcast.audio_source().is_none());
@@ -785,7 +785,7 @@ async fn a_spec_publishes_its_sources() {
     .expect("the broadcast is alive");
 
     broadcast
-        .set_spec(&file.clone().with_reencode(true), &options, encoding())
+        .set_spec_with(&file.clone().with_reencode(true), &options, encoding())
         .await
         .expect("the clip decodes");
     assert!(broadcast.video_source().is_some() && broadcast.audio_source().is_some());

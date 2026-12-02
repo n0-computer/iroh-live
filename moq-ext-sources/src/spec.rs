@@ -453,6 +453,37 @@ impl MediaSpec {
         }
     }
 
+    /// Returns the timing test pattern with the beeps that mark it, which needs no device.
+    ///
+    /// The same as `test` for the video and the audio specifier.
+    #[cfg(feature = "pattern")]
+    #[must_use]
+    pub fn test() -> Self {
+        Self::new(VideoSourceSpec::Test(TestPattern::Timing))
+            .with_audio(AudioSourceSpec::Test(TestTone::Beeps))
+    }
+
+    /// Returns the default camera with the default microphone.
+    ///
+    /// The same as `cam` for the video and `mic` for the audio specifier.
+    #[cfg(feature = "capture")]
+    #[must_use]
+    pub fn camera() -> Self {
+        Self::new(VideoSourceSpec::Camera(None)).with_audio(AudioSourceSpec::Microphone(None))
+    }
+
+    /// Returns the main display, and leaves the audio as it is.
+    ///
+    /// The same as `screen` for the video specifier. It opens what
+    /// [`screen_source`](crate::screen_source) names: in a Wayland session
+    /// with the `pipewire` feature, the desktop portal's dialog, where the
+    /// user picks a screen.
+    #[cfg(feature = "capture")]
+    #[must_use]
+    pub fn screen() -> Self {
+        Self::new(VideoSourceSpec::Display(None))
+    }
+
     /// Returns this spec with `audio` as the audio source.
     #[must_use]
     pub fn with_audio(mut self, audio: AudioSourceSpec) -> Self {
@@ -967,6 +998,28 @@ mod tests {
             let spec: AudioSourceSpec = spec.parse().unwrap();
             assert!(spec.open().await.unwrap().is_some(), "{spec}");
         }
+    }
+
+    /// The test preset is `test` for both the video and the audio.
+    #[cfg(feature = "pattern")]
+    #[test]
+    fn the_test_preset_is_the_test_specifiers() {
+        let spec = MediaSpec::test();
+        assert_eq!(spec.video, "test".parse().unwrap());
+        assert_eq!(spec.audio, Some("test".parse().unwrap()));
+        assert!(!spec.reencode);
+    }
+
+    /// The camera preset adds the microphone, and the screen preset keeps the audio.
+    #[cfg(feature = "capture")]
+    #[test]
+    fn the_device_presets_are_their_specifiers() {
+        let camera = MediaSpec::camera();
+        assert_eq!(camera.video, "cam".parse().unwrap());
+        assert_eq!(camera.audio, Some("mic".parse().unwrap()));
+        let screen = MediaSpec::screen();
+        assert_eq!(screen.video, "screen".parse().unwrap());
+        assert_eq!(screen.audio, None);
     }
 
     #[test]

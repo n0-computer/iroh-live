@@ -68,8 +68,7 @@ use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
     media::{
-        AudioSource, FileEnd, LocalBroadcast, VideoEncoding, VideoRendition, VideoSource, audio,
-        audio_encoding,
+        AudioSource, FileEnd, LocalBroadcast, VideoEncoding, VideoSource, audio, audio_encoding,
     },
 };
 
@@ -92,7 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         VideoSource::camera(None).await?
     };
-    broadcast.set_video(source, VideoEncoding::single(VideoRendition::new("video")))?;
+    broadcast.set_video(source, VideoEncoding::default())?;
 
     match audio_file {
         Some(path) => {
@@ -112,8 +111,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`VideoRendition::new("video")` encodes at the source's size. For a ladder, a
-bitrate or a keyframe interval, see [Tune quality and latency](tune.md).
+`VideoEncoding::default()` is one rendition at the source's size. For a
+ladder, a bitrate or a keyframe interval, see
+[Tune quality and latency](tune.md).
 
 ### Opening a device
 
@@ -165,6 +165,8 @@ feeds it.
   `file:clip.mp4:loop`, parse into `spec::VideoSourceSpec` and
   `spec::AudioSourceSpec`. A `MediaSpec` pairs a video with its audio, and
   `LocalBroadcast::set_spec` opens both and publishes them in one call.
+  `MediaSpec::test()`, `MediaSpec::camera()` and `MediaSpec::screen()` name
+  the common pairs.
 
 ## Where to go next
 

@@ -54,6 +54,13 @@ impl MediaEncoding {
     }
 }
 
+impl Default for MediaEncoding {
+    /// Returns the default [`VideoEncoding`], with the audio encoding picked by the source.
+    fn default() -> Self {
+        Self::new(VideoEncoding::default())
+    }
+}
+
 impl From<VideoEncoding> for MediaEncoding {
     fn from(video: VideoEncoding) -> Self {
         Self::new(video)
@@ -85,7 +92,41 @@ enum Audio {
 }
 
 impl LocalBroadcast {
-    /// Opens the sources `spec` names and publishes them, replacing what they replace.
+    /// Opens the sources `spec` names with default options and publishes them.
+    ///
+    /// The same as [`set_spec_with`](Self::set_spec_with) with the default
+    /// [`VideoOpenOptions`]. See there for what opens and what it replaces.
+    ///
+    /// # Errors
+    ///
+    /// As [`set_spec_with`](Self::set_spec_with).
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// use moq_ext_publisher::{LocalBroadcast, MediaEncoding};
+    /// use moq_ext_sources::spec::MediaSpec;
+    ///
+    /// let broadcast = LocalBroadcast::new();
+    /// broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn set_spec(
+        &self,
+        spec: &MediaSpec,
+        encoding: impl Into<MediaEncoding>,
+    ) -> Result<(), Error> {
+        let options = VideoOpenOptions::default();
+        self.set_spec_with(spec, &options, encoding).await
+    }
+
+    /// Opens the sources `spec` names with `options` and publishes them.
     ///
     /// The video opens with `options` and its raw pictures encode into
     /// `encoding.video`. A `file:` video goes out as it is stored, its H.264
@@ -134,11 +175,12 @@ impl LocalBroadcast {
     /// let spec = MediaSpec::new("test:bounce".parse()?)
     ///     .with_audio(AudioSourceSpec::Test(TestTone::Beeps));
     /// let encoding = VideoEncoding::single(VideoRendition::p360());
-    /// broadcast.set_spec(&spec, &VideoOpenOptions::default(), encoding).await?;
+    /// let options = VideoOpenOptions::default().with_size(moq_video::Size::new(640, 360));
+    /// broadcast.set_spec_with(&spec, &options, encoding).await?;
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn set_spec(
+    pub async fn set_spec_with(
         &self,
         spec: &MediaSpec,
         options: &VideoOpenOptions,
