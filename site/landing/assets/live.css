@@ -1,0 +1,56 @@
+/* iroh.live on top of iroh.computer's styles: the accent, the wordmark, and
+   the sections that only this site has. */
+:root{--accent:#ff8f8a;--accent-solid:#ff7a73;--accent-text:#1a0f0f;--subtle:#3a2424}
+:root[data-theme=light]{--accent:#d0342c;--accent-solid:#d0342c;--accent-text:#fff;--subtle:#f6e1de}
+
+.live-wordmark{gap:10px;font-size:24px;font-weight:500;letter-spacing:-.04em;color:var(--fg)}
+.live-wordmark:hover{color:var(--fg)}
+.live-wordmark img,.site-footer .live-wordmark img{width:30px;height:30px;border-radius:7px}
+.live-wordmark em{font-style:normal;color:var(--accent)}
+
+.home-page .hero h1 em{font-style:normal;color:var(--accent)}
+
+.product-section{border-block:1px solid var(--line);background:var(--panel)}
+.product-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+.product-grid>a{display:flex;flex-direction:column;gap:14px;padding:44px 34px 40px;border-left:1px solid var(--line)}
+.product-grid>a:first-child{border-left:0;padding-left:0}
+.product-grid>a:last-child{padding-right:0}
+.product-grid>a:hover{color:var(--fg)}
+.product-grid .product-kind{font:11px var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--accent)}
+.product-grid h3{font-size:26px;letter-spacing:-.035em;line-height:1.2;margin:0}
+.product-grid p{font-size:14px;line-height:1.8;color:var(--muted);margin:0}
+.product-grid .text-link{margin-top:auto;padding-top:10px;font-size:13px;color:var(--fg)}
+.product-grid>a:hover .text-link{color:var(--accent)}
+
+.stat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--line);border-left:1px solid var(--line);margin-top:10px}
+.stat-grid>div{padding:30px 26px 34px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.stat-grid strong{display:block;font-size:clamp(34px,3.6vw,52px);font-weight:500;line-height:1.1;letter-spacing:-.05em;color:var(--accent)}
+.stat-grid h3{font-size:17px;letter-spacing:-.02em;margin:18px 0 8px}
+.stat-grid p{font-size:13px;line-height:1.8;color:var(--muted);margin:0}
+.stat-note{margin-top:22px;font-size:13px;color:var(--muted)}
+.stat-note a{color:var(--fg);text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--line)}
+
+.platform-grid small{display:block;font:10px var(--mono);color:var(--quiet);margin-top:-10px}
+.use-mark{display:block;font:22px var(--mono);color:var(--accent);margin-bottom:18px}
+
+@media(max-width:900px){
+  .product-grid{grid-template-columns:1fr}
+  .product-grid>a,.product-grid>a:first-child,.product-grid>a:last-child{border-left:0;border-top:1px solid var(--line);padding:30px 0}
+  .product-grid>a:first-child{border-top:0}
+  .stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:520px){.stat-grid{grid-template-columns:1fr}}
+
+.home-page .code-section{padding-top:96px}
+
+/* Added in the iroh-live repo: the documentation entry points, by reader. */
+.docs-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.docs-grid>a{display:flex;flex-direction:column;gap:12px;padding:26px 26px 28px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.docs-grid>a:hover{border-color:var(--accent);color:var(--fg)}
+.docs-grid .product-kind{font-size:20px;letter-spacing:-.03em;color:var(--fg)}
+.docs-grid>a:hover .product-kind{color:var(--accent)}
+.docs-grid p{font-size:14px;line-height:1.75;color:var(--muted)}
+.docs-grid code,.product-grid code,.open-content code{font:.9em var(--mono)}
+.home-page .docs-section{padding-top:0}
+@media(max-width:900px){.docs-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.docs-grid{grid-template-columns:1fr}}

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Builds the documentation site into site/build/:
-#   build/index.html   the landing page
-#   build/book/        the mdBook built from docs/
+# Builds the site into site/build/:
+#   build/index.html   the front page, with its assets in build/assets/
+#   build/docs/        the docs, built by mdBook from docs/
 #   build/api/         the rustdoc of the library crates
 #
 # Usage: site/build.sh [--no-api] [--serve [PORT]]
 #   --no-api  skips the rustdoc, which needs the system libraries of a full
 #             build and takes a few minutes the first time.
 #   --serve   also serves build/ on http://127.0.0.1:PORT (default 3000).
-# For live reload while editing pages, `mdbook serve site` serves the
-# book alone.
+# For live reload while editing pages, `mdbook serve site` serves the docs
+# alone.
 #
 # DOCS_SITE_CARGO overrides the cargo command, for a wrapper that limits
 # concurrent builds.
@@ -36,8 +36,11 @@ done
 
 rm -rf "$out"
 mdbook build "$here"
-cp "$here/landing/index.html" "$out/index.html"
-cp "$here/theme/logo.svg" "$out/logo.svg"
+# The front page, with the Rust programs of the library quickstart filled in.
+python3 "$here/landing/snippets.py" "$here/landing/index.html" > "$out/index.html"
+mkdir -p "$out/assets"
+cp -r "$here/landing/assets/." "$out/assets/"
+cp "$here/theme/favicon.svg" "$out/assets/favicon.svg"
 
 if [[ "$api" == 1 ]]; then
     # The library crates only: the CLI is a binary, and the demos are apps.

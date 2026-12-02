@@ -1,18 +1,18 @@
 # mdBook configuration for the iroh-live documentation site.
 #
 # The Markdown lives in `../docs` and stays the single source: this directory
-# only adds the theme, the landing page and the build glue. `build.sh` builds
-# the book into `build/book/` and puts the landing page at `build/`.
+# only adds the theme, the front page and the build glue. `build.sh` builds
+# the docs into `build/docs/` and puts the front page at `build/`.
 
 [book]
-title = "iroh-live"
+title = "iroh-live docs"
 description = "Live audio and video between devices over iroh, peer to peer."
 authors = ["n0 contributors"]
 language = "en"
 src = "../docs"
 
 [build]
-build-dir = "build/book"
+build-dir = "build/docs"
 create-missing = false
 
 [preprocessor.repo-links]
@@ -26,12 +26,16 @@ git-repository-url = "https://github.com/n0-computer/iroh-live"
 git-repository-icon = "fab-github"
 # `{path}` is relative to this directory (`../docs/...`); URLs resolve the
 # `..`, so the link opens `docs/<page>.md`.
-edit-url-template = "https://github.com/n0-computer/iroh-live/edit/main/docs-site/{path}"
-site-url = "/iroh-live/book/"
+edit-url-template = "https://github.com/n0-computer/iroh-live/edit/main/site/{path}"
+site-url = "/iroh-live/docs/"
 additional-css = ["theme/iroh-live.css"]
 additional-js = ["theme/iroh-live.js"]
 no-section-label = true
 smart-punctuation = true
+
+# The print page would repeat every page; the site has search instead.
+[output.html.print]
+enable = false
 
 [output.html.search]
 enable = true

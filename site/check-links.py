@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the links between pages of the built site.
 
-Walks every HTML file under the given directory (default: docs-site/build)
+Walks every HTML file under the given directory (default: site/build)
 and reports relative links whose file is missing, or whose `#fragment` names
 no id in the target page. External URLs are not fetched. Exits non-zero when
 a link is broken. The rustdoc pages under `api/` are only checked as link

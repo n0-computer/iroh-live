@@ -4,7 +4,7 @@
 The pages link to examples and crate directories with relative paths such as
 `../../iroh-live/examples/moq_only.rs`. Those work when reading the Markdown
 on GitHub, but the site only contains `docs/`, so this rewrites every relative
-link whose target resolves outside the book source, or to a Markdown file
+link whose target resolves outside the docs source, or to a Markdown file
 that is not a chapter (such as `SUMMARY.md`), to a GitHub URL. Links to
 chapters, absolute URLs and anchors are left alone.
 
@@ -22,7 +22,7 @@ import sys
 REPO = "https://github.com/n0-computer/iroh-live"
 BRANCH = "main"
 DOCS_DIR = "docs"
-# Where the Pages workflow publishes the site. The book is at `book/`.
+# Where the Pages workflow publishes the site. The docs are at `docs/`.
 SITE = "https://n0-computer.github.io/iroh-live/"
 
 # Inline links `](target)` and reference definitions `[label]: target`.
@@ -33,7 +33,7 @@ FENCE = re.compile(r"^(```|~~~)", re.MULTILINE)
 
 def rewrite_target(target, chapter_dir, chapters):
     if target.startswith(SITE):
-        # The chapter's page is at `book/<chapter_dir>/`, one level below the site root.
+        # The chapter's page is at `docs/<chapter_dir>/`, one level below the site root.
         depth = len([p for p in chapter_dir.split("/") if p]) + 1
         return "../" * depth + target[len(SITE):]
     if re.match(r"^[a-z][a-z0-9+.-]*:", target) or target.startswith(("#", "/")):
