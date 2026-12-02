@@ -239,8 +239,14 @@ workspace = false
 command = "cargo"
 args = ["run", "--locked", "--quiet", "-p", "iroh-live-site", "--", "build", "--no-api", "--serve", "3000"]
 
-[tasks.site-check]
-description = "Check the Markdown links and the hand-written reference."
+# ci.yml's `docs` job runs the same commands without cargo-make.
+[tasks.docs-check]
+description = "Run every docs check: the links and reference, the Rust samples and the shell commands."
 workspace = false
-command = "cargo"
-args = ["run", "--locked", "--quiet", "-p", "iroh-live-site", "--", "check"]
+script = '''
+set -e
+cargo run --locked --quiet -p iroh-live-site -- check
+cargo test --locked --doc -p iroh-live-doc-tests
+cargo test --locked -p iroh-live-cli --bin irl doc_commands
+cargo test --locked -p iroh-live-relay --test doc_commands
+'''

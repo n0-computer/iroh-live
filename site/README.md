@@ -33,7 +33,7 @@ cargo install --locked mdbook@0.5.2
 cargo make site               # build into site/build and check it
 cargo make site-no-api        # the same without the API docs, in seconds
 cargo make site-serve         # build without the API docs, serve on http://127.0.0.1:3000/
-cargo make site-check         # check the Markdown links and the hand-written reference
+cargo make docs-check         # every docs check, see docs/internals/contributing.md
 ```
 
 The tasks run the `site` binary of [`tool/`](tool):
