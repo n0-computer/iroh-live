@@ -7,45 +7,89 @@ source and read the same on GitHub; nothing here changes them.
 ```text
 site/
   book.toml                 mdBook configuration, with `src = "../docs"`
+  theme/index.hbs           the docs page: header, sidebar, page, "On this page", pagination
+  theme/header.hbs          the site header with its tabs, on every page
+  theme/site.css            fonts, colour and size tokens, header styles: shared by all pages
   theme/iroh-live.css       the docs theme: palette, layout, sidebar, code, tables, callouts
-  theme/iroh-live.js        the site header, breadcrumb, "On this page", pagination, footer
+  theme/iroh-live.js        the theme toggle, the search dialog, the current heading
   theme/head.hbs            sets the theme before the page renders
-  theme/fonts/fonts.css     Space Grotesk and IBM Plex Mono (in landing/assets/fonts/) for the docs
-  theme/favicon.svg         the logo, also the favicon
+  theme/favicon.svg         the favicon; the header draws the logo inline
   landing/index.html        the front page, ported from the iroh.live site
-  landing/assets/           its CSS, script and platform logos
-  landing/snippets.py       fills the front page's code window from the library quickstart
+  landing/assets/           its CSS, script, fonts and platform logos
   api-index.html            the index of the API docs, copied to build/api/
-  preprocessors/repo-links.py   points links that leave docs/ at GitHub
-  build.sh                  builds build/: the front page, build/docs/ and build/api/
-  check-links.py            checks the links between built pages
+  vercel.json               clean URLs on Vercel, copied to build/
+  tool/                     the `site` tool: build, serve, checks, mdBook preprocessor
 ```
 
 ## Build and serve
 
-The tools are [mdBook](https://rust-lang.github.io/mdBook/) 0.5, the `python3`
-that every Linux and macOS machine has, and for the API docs the Rust
-toolchain with the system libraries and `npm` that a full build needs (see
-[Install](../docs/getting-started/install.md)):
+The tools are [mdBook](https://rust-lang.github.io/mdBook/) 0.5 and the Rust
+toolchain. The API docs also need the system libraries and `npm` of a full
+build (see [Install](../docs/getting-started/install.md)):
 
 ```sh
 cargo install --locked mdbook@0.5.2
-cargo make site               # build into site/build and check links
+cargo make site               # build into site/build and check it
 cargo make site-no-api        # the same without the API docs, in seconds
-cargo make site-serve         # build and serve on http://127.0.0.1:3000/
+cargo make site-serve         # build without the API docs, serve on http://127.0.0.1:3000/
+cargo make site-check         # check the Markdown links and the hand-written reference
 ```
 
-`site/build.sh [--no-api] [--serve [PORT]]` does the same without
-cargo-make. The front page is at `/`, the docs at `/docs/` and the API docs
-at `/api/`. The API docs are `cargo doc --workspace --all-features --no-deps`
-over the library crates, without the CLI and the demos. rustdoc writes no
-index page for a workspace, so `api-index.html` is that page. While editing pages,
-`mdbook serve site` serves the docs alone with live reload, without the
-header's logo and the front page.
+The tasks run the `site` binary of [`tool/`](tool):
 
-The [Docs site workflow](../.github/workflows/docs-site.yml) builds the site
-and deploys it to GitHub Pages. It runs only when started by hand from the
-Actions tab, and Pages has to be set to deploy from GitHub Actions.
+```sh
+cargo run -p iroh-live-site -- build [--no-api] [--base /preview/pr42/] [--serve [PORT]]
+cargo run -p iroh-live-site -- serve [--port 3000] [--base /] [--dir site/build]
+cargo run -p iroh-live-site -- check           # check-md and check-docs
+cargo run -p iroh-live-site -- check-html      # the built site, also run by build
+```
+
+`build` writes the whole site to `site/build/`: the front page at the root,
+the docs in `docs/` and the API docs in `api/`. It ends with `check-html`,
+which fails on a broken link or anchor, on an internal link that still ends
+in `.html`, and on the word "book" in visible text.
+
+The base path is the URL path the site is served under, such as `/iroh-live/`
+on GitHub Pages or `/iroh-live/preview/pr42/` for a preview. `--base` or the
+`SITE_BASE` variable sets it, and the default is `/`. Every link on the site is
+relative, so only the 404 pages and `site-url` in mdBook use it. `serve`
+takes the same `--base` and serves the site below it.
+
+While editing pages, `mdbook serve site` serves the docs alone with live
+reload. It runs the preprocessor through `cargo run`. It has no clean URLs,
+no front page and no `site.css`, so the header and fonts are unstyled; use
+`site build --no-api --serve` to see a page as it ships.
+
+`theme/site.css` is the one set of design tokens: the light and dark
+palette (on `data-theme` of `<html>`), the fonts, the radii and the header
+height. `build` copies it to `build/assets/site.css`, and the front page,
+the docs template and `api-index.html` link it before their own styles.
+
+## Clean URLs
+
+After mdBook, `build` rewrites every internal link in the docs, the front
+page and `api/index.html` to drop `.html`: `guides/publish.html` becomes
+`guides/publish`, and `index.html` becomes its directory. It does the same in
+the sidebar script and in the search index, and patches the sidebar script
+so that it still marks the current page. rustdoc's own pages keep their
+links. GitHub Pages serves `guides/publish.html` at `/guides/publish`,
+Vercel does with `cleanUrls` in [`vercel.json`](vercel.json), and so does
+`site serve`.
+
+## API docs
+
+The API docs are two `cargo doc --no-deps` runs: first the moq git
+dependencies that the library API names, then the library crates of the
+workspace with `--all-features`. rustdoc links to a sibling crate's local
+pages only if they exist when it starts, so the order matters. Types from
+crates.io link to docs.rs through cargo's unstable `-Zrustdoc-map`,
+which `build` turns on with `RUSTC_BOOTSTRAP=1` for these commands only (see
+`plans/site/7-api-docs-links.md`). `SITE_CARGO` replaces the `cargo`
+command, for a wrapper that limits concurrent builds. rustdoc writes no index
+page for a workspace, so `api-index.html` is that page.
+
+The [site workflow](../.github/workflows/site.yml) builds the site and
+deploys it to GitHub Pages, with a preview per pull request.
 
 ## Why mdBook with a theme
 
@@ -60,39 +104,43 @@ add:
   keep updated, and its own content conventions.
 
 mdBook is one Rust binary with built-in search, a light and dark theme,
-syntax highlighting and edit links. The theme keeps mdBook's stock
-templates, so an mdBook upgrade does not need a template merge: the CSS
-restyles mdBook's markup, and `theme/iroh-live.js` adds the site header and
-the docs layout at load time, hiding mdBook's menu bar and arrows. If an
-upgrade renames a CSS variable, a class or an element id, the fix is in
-those two files. The header is written three times, in
-`landing/index.html`, `api-index.html` and `theme/iroh-live.js`; change them
-together.
+syntax highlighting and edit links. The theme replaces mdBook's page
+template with `theme/index.hbs`, which keeps the element ids that mdBook's
+scripts look up (the sidebar, the search, a hidden theme list and menu bar),
+so `book.js`, `toc.js` and the search work unchanged. Merge it with mdBook's
+`index.hbs` when you upgrade mdBook (`mdbook init --theme` writes the stock
+copy). The template renders the header, the sidebar and the titled previous
+and next links. mdBook gives a template no section or heading data, so
+`site build` fills the rest from `SUMMARY.md` and the rendered page: the
+current tab, the breadcrumb, the section above the title, "On this page",
+and the language label of each code block.
+
+The header is `theme/header.hbs`. mdBook renders it into the docs, and
+`site build` puts it into `landing/index.html` and `api-index.html` in place
+of their `<!-- site-header -->` marker, without the parts between
+`<!-- docs-only -->` comments. The tabs link to a section's directory, or to
+its first chapter in `SUMMARY.md` when it has no index page. A docs page
+under `guides/` or `reference/` marks that tab, any other docs page marks
+Docs.
 
 Callouts are GitHub alerts, which mdBook 0.5 renders and GitHub shows too:
-`> [!NOTE]`, `> [!WARNING]` and `> [!CAUTION]` (the docs design's Note,
-Warning and Danger). A plain blockquote is a quote.
+`> [!NOTE]`, `> [!TIP]`, `> [!WARNING]` and `> [!CAUTION]`. A plain
+blockquote is a quote.
 
 The front page is plain HTML, CSS and a small script, ported from the
 iroh.live Dioxus site, and shares the theme choice with the docs through
 the `mdbook-theme` key in local storage. Its Rust programs are the two in
-the library quickstart, which the guide doctests compile; `build.sh` copies
-them in with `landing/snippets.py`.
-
-No page uses mermaid, so the ASCII diagrams stay as they are.
-
-## Links to the API docs
-
-A page links to the API docs by their published URL, such as
-`https://n0-computer.github.io/iroh-live/api/iroh_live/`, so the link also
-works on GitHub. The `repo-links` preprocessor turns those URLs into relative
-links in the built docs, and `check-links.py` checks them like any other
-link. It skips them when the site was built with `--no-api`.
+the Rust quickstart, which `iroh-live-doc-tests` compiles; `build` copies
+them in for each `<!-- snippet: PAGE N -->` marker.
 
 ## Links that leave the docs
 
 Some pages link to examples or crate directories with relative paths such as
 `../../iroh-live/examples/moq_only.rs`, which work on GitHub but point
-nowhere on the site. The `repo-links` preprocessor rewrites those, and links
-to Markdown files that are not chapters (such as `SUMMARY.md`), to GitHub
-URLs on `main`.
+nowhere on the site. The preprocessor (`site preprocess`) rewrites those,
+and links to Markdown files that are not chapters (such as `SUMMARY.md`), to
+GitHub URLs on `main`. A page links to the API docs by their published URL,
+such as `https://n0-computer.github.io/iroh-live/api/iroh_live/`, so the
+link also works on GitHub. The preprocessor turns those URLs into relative
+links, which `check-html` checks like any other link. It skips them when the
+site was built with `--no-api`.

@@ -1,0 +1,32 @@
+<header class="site-header">
+  <div class="nav-inner">
+    <a class="wordmark" href="{{ path_to_root }}../" aria-label="iroh.live home"><svg class="site-logo" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect class="tile" width="64" height="64" rx="14"/><circle cx="32" cy="32" r="7" fill="currentColor"/><g stroke="currentColor" stroke-width="5" stroke-linecap="round"><path d="M21.5 21.5a15 15 0 0 0 0 21" opacity=".8"/><path d="M42.5 21.5a15 15 0 0 1 0 21" opacity=".8"/><path d="M15 15.5a24 24 0 0 0 0 33" opacity=".45"/><path d="M49 15.5a24 24 0 0 1 0 33" opacity=".45"/></g></svg><span>iroh<em>.live</em></span></a>
+    <nav class="site-tabs" aria-label="Sections">
+      <a class="tab" data-tab="docs" href="{{ path_to_root }}">Docs</a>
+      <a class="tab" data-tab="guides" href="{{ path_to_root }}guides/">Guides</a>
+      <a class="tab" data-tab="reference" href="{{ path_to_root }}reference/">Reference</a>
+      <a class="tab" data-tab="api" href="{{ path_to_root }}../api/">API</a>
+    </nav>
+    <div class="nav-actions">
+      <!-- docs-only -->
+      <button id="mdbook-search-toggle" class="search-trigger" type="button" title="Search (/)" aria-label="Search the docs" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z"/></svg><span>Search docs…</span><kbd>/</kbd></button>
+      <!-- /docs-only -->
+      <a class="icon-button github-link" href="https://github.com/n0-computer/iroh-live" aria-label="iroh-live on GitHub"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1 .1-1.5-.5-2 3-.3 6-1.5 6-6a5 5 0 0 0-1.3-3.5 4.5 4.5 0 0 0-.1-3.5s-1.1-.4-3.6 1.3a12 12 0 0 0-6.5 0C6.5 2.6 5.4 3 5.4 3a4.5 4.5 0 0 0-.1 3.5A5 5 0 0 0 4 10c0 4.5 3 5.7 6 6-.6.5-.6 1.5-.6 2v4"/></svg></a>
+      <button class="icon-button theme-toggle" type="button" title="Switch color theme" aria-label="Switch color theme"><span class="theme-dark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v1m0 16v1M3 12h1m16 0h1M5.6 5.6l.7.7m11.4 11.4.7.7M5.6 18.4l.7-.7M17.7 6.3l.7-.7M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/></svg></span><span class="theme-light"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14A8.6 8.6 0 0 1 10 3.5 8.6 8.6 0 1 0 20.5 14Z"/></svg></span></button>
+      <a class="nav-cta" href="{{ path_to_root }}getting-started/cli-quickstart.html">Get started</a>
+      <!-- docs-only -->
+      <label id="mdbook-sidebar-toggle" class="icon-button docs-menu" for="mdbook-sidebar-toggle-anchor" title="Pages" aria-label="Toggle the list of pages" aria-controls="mdbook-sidebar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v16H4zM9 4v16"/></svg></label>
+      <!-- /docs-only -->
+      <details class="mobile-nav">
+        <summary class="icon-button" aria-label="Open navigation"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></summary>
+        <nav class="nav-menu" aria-label="Sections">
+          <a class="tab" data-tab="docs" href="{{ path_to_root }}">Docs</a>
+          <a class="tab" data-tab="guides" href="{{ path_to_root }}guides/">Guides</a>
+          <a class="tab" data-tab="reference" href="{{ path_to_root }}reference/">Reference</a>
+          <a class="tab" data-tab="api" href="{{ path_to_root }}../api/">API</a>
+          <a href="https://github.com/n0-computer/iroh-live">GitHub ↗</a>
+        </nav>
+      </details>
+    </div>
+  </div>
+</header>

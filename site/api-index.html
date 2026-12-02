@@ -17,49 +17,14 @@
     document.documentElement.dataset.theme = light ? "light" : "dark";
   })();
 </script>
+<link rel="stylesheet" href="../assets/site.css">
 <style>
-  /* build.sh copies this page to build/api/index.html. The palette, type
-     and header follow the docs theme (theme/iroh-live.css). */
-  @font-face { font-family: Space; src: url("../assets/fonts/space-grotesk.ttf") format("truetype"); font-weight: 300 700; font-display: swap; }
-  @font-face { font-family: Plex; src: url("../assets/fonts/ibm-plex-mono.ttf") format("truetype"); font-display: swap; }
-  :root {
-    --bg: #111113; --panel: #19181d; --fg: #eeebf2; --body: #ddd; --muted: #b9b6c2; --quiet: #aaa5b4;
-    --line: #2c2933; --accent: #ff8f8a; --accent-text: #1a0f0f; --subtle: #2e1f1f; --header: rgba(17, 17, 19, .94);
-    --mono: Plex, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    --pad: 56px;
-    color-scheme: dark;
-  }
-  :root[data-theme="light"] {
-    --bg: #fff; --panel: #f6f6f8; --fg: #111827; --body: #374151; --muted: #4b5563; --quiet: #626977;
-    --line: #dedbe3; --accent: #d0342c; --accent-text: #fff; --subtle: #fae8e6; --header: rgba(255, 255, 255, .95);
-    color-scheme: light;
-  }
+  /* `site build` copies this page to build/api/index.html, with the header.
+     The fonts, palette and header styles come from site.css. */
   * { box-sizing: border-box; }
   body { margin: 0; font: 16px/1.75 var(--sans); background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; }
   a { color: inherit; text-decoration: none; transition: color .18s, background .18s, border-color .18s; }
   a:hover { color: var(--accent); }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-  ::selection { background: var(--accent); color: var(--bg); }
-  button { font: inherit; color: inherit; background: none; cursor: pointer; }
-
-  .site-header { position: sticky; top: 0; z-index: 30; background: var(--header); backdrop-filter: blur(18px); border-bottom: 1px solid var(--line); font-family: Space, Arial, sans-serif; line-height: 1.6; }
-  .nav-inner { width: calc(100% - 2 * var(--pad)); max-width: 1328px; margin: auto; height: 86px; display: flex; align-items: center; gap: 40px; }
-  .wordmark { display: inline-flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 500; letter-spacing: -.04em; color: var(--fg); }
-  .wordmark:hover { color: var(--fg); }
-  .wordmark img { width: 30px; height: 30px; border-radius: 7px; display: block; }
-  .wordmark em { font-style: normal; color: var(--accent); }
-  .desktop-nav { display: flex; align-items: center; gap: 30px; margin-left: auto; font-size: 13px; color: var(--muted); }
-  .desktop-nav > a { padding: 25px 0; }
-  .desktop-nav > a[aria-current="page"] { color: var(--fg); box-shadow: inset 0 -2px var(--accent); }
-  .nav-actions { display: flex; align-items: center; gap: 12px; margin-left: 16px; }
-  .icon-button { border: 0; padding: 5px; display: flex; align-items: center; justify-content: center; min-width: 28px; height: 34px; color: var(--muted); }
-  .icon-button:hover { color: var(--accent); }
-  .nav-cta { display: inline-flex; margin-left: 8px; padding: 12px 20px; border: 1px solid var(--fg); border-radius: 5px; background: var(--fg); color: var(--bg); font-size: 12px; white-space: nowrap; }
-  .nav-cta:hover { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-  .theme-light { display: none; }
-  [data-theme="light"] .theme-dark { display: none; }
-  [data-theme="light"] .theme-light { display: inline; }
 
   main { max-width: 800px; margin: 0 auto; padding: 39px 24px 56px; }
   .breadcrumb { display: flex; gap: 8px; margin-bottom: 28px; font-size: 13px; color: var(--quiet); }
@@ -72,7 +37,7 @@
   .lead code, .crates span code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 2px 5px; color: var(--fg); }
 
   .crates { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-  .crates a { display: block; height: 100%; padding: 20px 22px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); }
+  .crates a { display: block; height: 100%; padding: 20px 22px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); }
   .crates a:hover { border-color: var(--accent); background: var(--panel); color: inherit; }
   .crates strong { display: block; margin-bottom: 6px; font: 600 15px/1.5 var(--mono); color: var(--fg); }
   .crates a:hover strong { color: var(--accent); }
@@ -82,37 +47,14 @@
   .page-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 50px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 12px; color: var(--quiet); }
   .page-footer div { display: flex; gap: 14px; }
 
-  @media (max-width: 1150px) { :root { --pad: 32px; } .nav-inner { gap: 20px; } .desktop-nav { gap: 22px; } .nav-actions { gap: 7px; margin-left: 0; } }
-  @media (max-width: 900px) { .nav-inner { height: 75px; } .github-link { display: none; } }
   @media (max-width: 720px) {
-    :root { --pad: 20px; }
-    .nav-inner { height: 70px; gap: 15px; }
-    .desktop-nav > a:nth-child(-n+2), .nav-cta { display: none; }
     .crates { grid-template-columns: 1fr; }
     h1 { font-size: 32px; }
   }
 </style>
 </head>
 <body>
-<header class="site-header">
-  <div class="nav-inner">
-    <a class="wordmark" href="../" aria-label="iroh.live home"><img src="../assets/favicon.svg" alt="" width="30" height="30"><span>iroh<em>.live</em></span></a>
-    <nav class="desktop-nav" aria-label="Main navigation">
-      <a href="../#how-it-works">How it works</a>
-      <a href="../#use-cases">Use cases</a>
-      <a href="../docs/introduction.html">Docs</a>
-      <a href="index.html" aria-current="page">API docs</a>
-    </nav>
-    <div class="nav-actions">
-      <a class="icon-button github-link" href="https://github.com/n0-computer/iroh-live" aria-label="iroh-live on GitHub"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1 .1-1.5-.5-2 3-.3 6-1.5 6-6a5 5 0 0 0-1.3-3.5 4.5 4.5 0 0 0-.1-3.5s-1.1-.4-3.6 1.3a12 12 0 0 0-6.5 0C6.5 2.6 5.4 3 5.4 3a4.5 4.5 0 0 0-.1 3.5A5 5 0 0 0 4 10c0 4.5 3 5.7 6 6-.6.5-.6 1.5-.6 2v4"/></svg></a>
-      <button class="icon-button theme-toggle" id="theme" type="button" title="Switch color theme" aria-label="Switch color theme">
-        <span class="theme-dark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v1m0 16v1M3 12h1m16 0h1M5.6 5.6l.7.7m11.4 11.4.7.7M5.6 18.4l.7-.7M17.7 6.3l.7-.7M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z"/></svg></span>
-        <span class="theme-light"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14A8.6 8.6 0 0 1 10 3.5 8.6 8.6 0 1 0 20.5 14Z"/></svg></span>
-      </button>
-      <a class="nav-cta" href="../docs/getting-started/cli-quickstart.html">Get started</a>
-    </div>
-  </div>
-</header>
+<!-- site-header -->
 <main>
   <nav class="breadcrumb" aria-label="Breadcrumb"><a href="../docs/introduction.html">Docs</a><span>/</span><span>API docs</span></nav>
   <p class="eyebrow">Reference</p>
@@ -137,7 +79,7 @@
   <footer class="page-footer"><span>iroh-live API docs</span><div><a href="../docs/introduction.html">Docs</a><a href="https://github.com/n0-computer/iroh-live">GitHub</a></div></footer>
 </main>
 <script>
-  document.getElementById("theme").addEventListener("click", function () {
+  document.querySelector(".site-header .theme-toggle").addEventListener("click", function () {
     var dark = document.documentElement.dataset.theme !== "dark";
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     try { localStorage.setItem("mdbook-theme", dark ? "coal" : "light"); } catch (e) {}

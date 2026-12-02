@@ -222,27 +222,25 @@ if [ "$1" = "--" ]; then shift; fi
 # -- Documentation site ------------------------------------------------
 
 [tasks.site]
-description = "Build the site, with the API docs, into site/build and check its links."
+description = "Build the site, with the API docs, into site/build and check it. SITE_BASE sets the base path."
 workspace = false
-script_runner = "@shell"
-script = '''
-"${CARGO_MAKE_WORKING_DIRECTORY}/site/build.sh"
-python3 "${CARGO_MAKE_WORKING_DIRECTORY}/site/check-links.py"
-'''
+command = "cargo"
+args = ["run", "--locked", "--quiet", "-p", "iroh-live-site", "--", "build"]
 
 [tasks.site-no-api]
-description = "Build the site without the API docs, which is quicker, and check its links."
+description = "Build the site without the API docs, which is quicker, and check it."
 workspace = false
-script_runner = "@shell"
-script = '''
-"${CARGO_MAKE_WORKING_DIRECTORY}/site/build.sh" --no-api
-python3 "${CARGO_MAKE_WORKING_DIRECTORY}/site/check-links.py"
-'''
+command = "cargo"
+args = ["run", "--locked", "--quiet", "-p", "iroh-live-site", "--", "build", "--no-api"]
 
 [tasks.site-serve]
-description = "Build the site and serve it on http://127.0.0.1:3000/."
+description = "Build the site without the API docs and serve it on http://127.0.0.1:3000/."
 workspace = false
-script_runner = "@shell"
-script = '''
-"${CARGO_MAKE_WORKING_DIRECTORY}/site/build.sh" --serve 3000
-'''
+command = "cargo"
+args = ["run", "--locked", "--quiet", "-p", "iroh-live-site", "--", "build", "--no-api", "--serve", "3000"]
+
+[tasks.site-check]
+description = "Check the Markdown links and the hand-written reference."
+workspace = false
+command = "cargo"
+args = ["run", "--locked", "--quiet", "-p", "iroh-live-site", "--", "check"]
