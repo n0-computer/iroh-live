@@ -100,7 +100,7 @@ let player = subscription.remote_broadcast().play(PlayerConfig::default())?;
 let mut frames = player.video_frames();
 ```
 
-The [library quickstart](getting-started/library-quickstart.md) has both
+The [first program](getting-started/library-quickstart.md) has both
 sides as complete programs. A `Player` now owns decoding, rendition switches,
 adaptation, A/V sync and stats, where the old code handed out one track per
 medium.
@@ -156,10 +156,10 @@ Names from development versions between the two releases:
 | `Live`, `LiveBuilder`, `BoundNode` | `EndpointConfig`, `Node`, and your own `Router` |
 | `Calls::events` | `Calls::ringing()` |
 | Room chat in the rooms crate | A broadcast with a JSON track, as `irl room` does |
-| `GrantFn`, `Admission`, `Session::set_grant` | A `Policy`, see [Control access](how-to/control-access.md) |
+| `GrantFn`, `Admission`, `Session::set_grant` | A `Policy`, see [Control access](guides/control-access.md) |
 | `Node::accept` | `Node::accepted()` |
 | `RelayOffer`, `Transit` | Nothing. A node serves only its own publications |
-| `RemoteBroadcast::record` | `RemoteBroadcast::mux_source` with a moq-mux export, see [Record](how-to/record.md) |
+| `RemoteBroadcast::record` | `RemoteBroadcast::mux_source` with a moq-mux export, see [Record](guides/record.md) |
 | `moq_transport_iroh::{MoqPreset, Congestion}` | `iroh_live_node::{MoqPreset, Congestion}`, also in `iroh_live` |
 | `PlayerConfig::record_arrivals`, `with_recorded_arrivals` | Nothing. The decoder reports each picture's arrival, so `FrameTiming::arrived` is always filled |
 

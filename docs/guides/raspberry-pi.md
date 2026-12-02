@@ -6,6 +6,12 @@ publishes a Pi camera. `demos/pi-zero` adds a QR code on an e-paper display and
 a player that draws with GLES2, in a window or straight to HDMI. All of them
 are tested on a Pi Zero 2 W and a Pi 4.
 
+## In short
+
+```sh
+irl publish --video rpicam    # the Pi camera, encoded by the Pi's hardware
+```
+
 ## Capture is rpicam-vid
 
 On Raspberry Pi OS, the CSI camera is only reachable through libcamera.

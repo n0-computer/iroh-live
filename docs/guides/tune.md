@@ -4,6 +4,26 @@ Quality and latency are set on both sides. The publisher decides which
 renditions exist and how they are encoded. Each player decides how much to
 buffer and which rendition to play.
 
+## In short
+
+```sh
+irl publish --renditions 360p,720p --keyframe-interval 1
+irl watch <TICKET> --latency smooth
+```
+
+```rust,no_run
+# use std::time::Duration;
+# use iroh_live::media::{Delay, PlayerConfig, VideoEncoding, VideoRendition};
+// The publisher offers two renditions.
+let ladder = VideoEncoding::ladder([VideoRendition::p360(), VideoRendition::p720()]);
+// The player holds each frame longer, for Wi-Fi or mobile links.
+let config = PlayerConfig::default().with_latency(Delay {
+    min: Some(Duration::from_millis(400)),
+    max: Some(Duration::from_millis(600)),
+});
+# drop((ladder, config));
+```
+
 ## Choose a starting point
 
 | Use | Publisher | Player |

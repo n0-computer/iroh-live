@@ -1,46 +1,54 @@
 # Summary
 
 [Introduction](introduction.md)
+[What you can build](use-cases.md)
 
-# Getting started
+# Start here
 
-- [Install](getting-started/install.md)
-- [Quickstart: CLI](getting-started/cli-quickstart.md)
-- [Quickstart: library](getting-started/library-quickstart.md)
+- [Quickstart: live video in two minutes](getting-started/cli-quickstart.md)
+- [Your first program](getting-started/library-quickstart.md)
 - [Tutorial: a video call app](getting-started/call-app.md)
+- [Do I need a relay?](getting-started/choose.md)
+- [Install and build](getting-started/install.md)
 
 # Guides
 
-- [Build an app](how-to/index.md)
-  - [Publish a camera, screen or file](how-to/publish.md)
-  - [Watch a broadcast and render it](how-to/watch.md)
-  - [Make a one-to-one call](how-to/call.md)
-  - [Run a room](how-to/rooms.md)
-  - [Record a broadcast](how-to/record.md)
-  - [Tune quality and latency](how-to/tune.md)
-  - [Control access](how-to/control-access.md)
-  - [Use tokens](how-to/tokens.md)
-  - [Publish through a relay](how-to/publish-through-relay.md)
-  - [Publish at your own path](how-to/custom-paths.md)
-  - [Send data without media](how-to/data.md)
-- [Run the iroh-live relay](how-to/run-relay.md)
-  - [Serve browsers](how-to/browsers.md)
-- [Platforms](how-to/platforms.md)
-  - [Use iroh-live on Android](how-to/android.md)
-  - [Publish from a Raspberry Pi](how-to/raspberry-pi.md)
+- [Media]()
+  - [Publish a camera, screen or file](guides/publish.md)
+  - [Stream audio without video](guides/audio.md)
+  - [Watch a broadcast and render it](guides/watch.md)
+  - [Record a broadcast](guides/record.md)
+  - [Tune quality and latency](guides/tune.md)
+- [Calls and rooms]()
+  - [Make a one-to-one call](guides/call.md)
+  - [Run a room](guides/rooms.md)
+  - [Send data without media](guides/data.md)
+- [Relays and browsers]()
+  - [Run the iroh-live relay](guides/run-relay.md)
+  - [Serve browsers](guides/browsers.md)
+  - [Publish through a relay](guides/publish-through-relay.md)
+- [Access and identity]()
+  - [Control access](guides/control-access.md)
+  - [Use tokens](guides/tokens.md)
+  - [Publish at your own path](guides/custom-paths.md)
+- [Platforms]()
+  - [Use iroh-live on Android](guides/android.md)
+  - [Publish from a Raspberry Pi](guides/raspberry-pi.md)
+- [Sample apps](samples.md)
 
 # Concepts
 
 - [How it fits together](concepts/overview.md)
-- [Nodes, sessions and routes](concepts/nodes.md)
 - [Broadcasts, tracks and renditions](concepts/broadcasts.md)
+- [Nodes, sessions and routes](concepts/nodes.md)
 - [Paths, layouts and tickets](concepts/paths.md)
-- [Access control](concepts/access.md)
 - [Relays](concepts/relays.md)
+- [Access control](concepts/access.md)
 - [Calls and rooms](concepts/calls-and-rooms.md)
 
 # Reference
 
+- [Crates and API docs](reference/crates.md)
 - [`irl` CLI reference](reference/cli.md)
 - [Relay flags and endpoints](reference/relay.md)
 - [Cargo features](reference/features.md)
@@ -49,7 +57,6 @@
 - [Ticket formats](reference/tickets.md)
 - [Player settings](reference/player.md)
 - [Platform support](reference/platforms.md)
-- [Crates and API docs](reference/crates.md)
 - [Glossary](glossary.md)
 
 # Internals

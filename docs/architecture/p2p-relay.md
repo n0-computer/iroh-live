@@ -35,7 +35,7 @@ instead. The relay decides a client once, and closes its session when the
 authorization expires, so the client redials with a fresh token. Browsers go
 through moq-relay's admissions, which the relay answers with
 `browser_grant` or the browser's JWT. The [relay reference](../reference/relay.md)
-lists the flags, and [Run the iroh-live relay](../how-to/run-relay.md) covers
+lists the flags, and [Run the iroh-live relay](../guides/run-relay.md) covers
 deployment.
 
 ## Pull on demand
@@ -70,5 +70,5 @@ closes its session with that publisher.
 
 A publisher reaches a relay through a relay link, which
 [the transport page](transport.md#relay-links) describes.
-[Publish through a relay](../how-to/publish-through-relay.md) has the
+[Publish through a relay](../guides/publish-through-relay.md) has the
 workflow.

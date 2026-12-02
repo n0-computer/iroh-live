@@ -145,7 +145,7 @@ One decision per session runs at a time, and at most 16 run at once. A
 trigger that arrives during a decision makes the node ask once more
 afterwards, so no change is lost. A `reauthorize` call also re-decides every
 session whose first decision was still running, so no session keeps rights
-from before the call. [Control access](../how-to/control-access.md) describes
+from before the call. [Control access](../guides/control-access.md) describes
 the policies from the application's side.
 
 ## Link measurements

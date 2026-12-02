@@ -32,7 +32,7 @@ to show.
   loses access to the others' room broadcasts at once.
 - A member that vanishes without leaving stays listed until its lease runs
   out, about two minutes after its last renewal (see
-  [Run a room](../how-to/rooms.md)). If this node had a direct session with
+  [Run a room](../guides/rooms.md)). If this node had a direct session with
   the member, the member turns `Disconnected` when the last session closes,
   which is sooner.
 - Every member that shows every other member subscribes to all of them. There
@@ -43,5 +43,5 @@ Rooms live in the `iroh-live-rooms` crate, behind the `rooms` feature of
 
 ## Where to go next
 
-- [Make a one-to-one call](../how-to/call.md)
-- [Run a room](../how-to/rooms.md)
+- [Make a one-to-one call](../guides/call.md)
+- [Run a room](../guides/rooms.md)

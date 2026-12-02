@@ -5,6 +5,19 @@ Nothing requires them to be video, so a node can carry control messages,
 telemetry or application state over the same sessions, routes and access
 rules as its media.
 
+## In short
+
+```rust,no_run
+# use iroh_live::{Audience, Node};
+# fn run(node: &Node, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+// A latest-value JSON track. A late reader gets the newest value at once.
+let (publication, latency) = node.publish_value::<u64>(path, Audience::Granted, "latency")?;
+latency.update(&120)?;
+# drop(publication);
+# Ok(())
+# }
+```
+
 ## A control channel
 
 This program publishes a broadcast with one track that ticks every second.

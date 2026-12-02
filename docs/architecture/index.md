@@ -1,7 +1,7 @@
 # Internals overview
 
 These pages are for contributors, and for anyone who debugs the pipeline.
-They name files and internal types, which the rest of the book avoids. The
+They name files and internal types, which the rest of the docs avoid. The
 [concepts](../concepts/overview.md) explain the model an application sees,
 and these pages assume it.
 
@@ -21,7 +21,7 @@ repository holds the layer that joins them.
 | `moq-ext-publisher`, `moq-ext-sources` | [Publishing](publish.md) |
 | `moq-ext-player` | [Subscribing](subscribe.md), [Playout and A/V sync](playout.md) |
 | `moq-ext-adaptive` | [Adaptive rendition switching](adaptive.md) |
-| `moq-ext-json` | [Send data without media](../how-to/data.md#latest-value-state) |
+| `moq-ext-json` | [Send data without media](../guides/data.md#latest-value-state) |
 | `moq-ext-egui` | [Instrumentation and tests](devtools.md) |
 | `iroh-live-relay` | [Peer-to-peer and the relay](p2p-relay.md) |
 | `iroh-live-cli` | [`irl` CLI reference](../reference/cli.md) |

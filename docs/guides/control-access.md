@@ -9,6 +9,22 @@ The types are in `iroh_live::node::policy`. The
 [access reference](../reference/access.md) lists every policy, event and
 limit.
 
+## In short
+
+```rust,no_run
+# use std::collections::BTreeSet;
+# use iroh::EndpointId;
+# use iroh_live::{NodeConfig, layout::LiveLayout, node::policy::Policy};
+# fn run(contacts: BTreeSet<EndpointId>) {
+// Admits only contacts, each with the live layout's grant.
+let policy = LiveLayout::default()
+    .policy()
+    .filter(move |request| contacts.contains(request.peer()));
+let config = NodeConfig::default().with_policy(policy);
+# drop(config);
+# }
+```
+
 ## An open LAN node
 
 On a network you trust, let every peer publish and read anything:

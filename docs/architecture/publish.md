@@ -294,7 +294,7 @@ on every stream at once instead of racing to catch up. The content resumes
 where it stopped.
 
 The passthrough trade-offs are in
-[Publish a file](../how-to/publish.md#publish-a-file). `MediaFile::video`
+[Publish a file](../guides/publish.md#publish-a-file). `MediaFile::video`
 and `MediaFile::audio` decode with moq-video's and moq-audio's decoders into
 raw sources, which `set_video` and `set_audio` encode like a camera.
 Decoded pictures stay in the decoder's memory, at the file's size, and the
@@ -302,13 +302,13 @@ renditions scale them. The decode path puts pictures back into
 presentation order, since moq-video's VideoToolbox backend returns them in
 decode order.
 
-See [Publish from a Raspberry Pi](../how-to/raspberry-pi.md) for `rpicam_h264`.
+See [Publish from a Raspberry Pi](../guides/raspberry-pi.md) for `rpicam_h264`.
 
 ## Catalog and clock
 
 The catalog is hang's, written by `moq_mux::catalog::Producer` with no
 extension, so any hang player reads it. Rooms carry display names in their own
-announcements (see [Run a room](../how-to/rooms.md)).
+announcements (see [Run a room](../guides/rooms.md)).
 
 A `LocalBroadcast` holds one `moq_mux::Clock`. Both slots stamp their media
 from it, and the catalog advertises its wall-clock mapping. Each source's

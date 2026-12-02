@@ -20,7 +20,7 @@ let config = PlayerConfig::default()
 | `decoder`, `with_decoder` | `decode::Backend::Auto` | Which video decoder opens |
 | `adaptation`, `with_adaptation` | see below | Thresholds and timers of automatic choice |
 
-[Tune quality and latency](../how-to/tune.md) shows them in use.
+[Tune quality and latency](../guides/tune.md) shows them in use.
 
 ## Rendition modes
 

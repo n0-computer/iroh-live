@@ -121,9 +121,9 @@ unpublishes it, and dropping a player stops its decoders.
 
 ## Where to go next
 
-- [Quickstart: library](../getting-started/library-quickstart.md) has
+- [Your first program](../getting-started/library-quickstart.md) has
   complete programs.
-- [Send data without media](../how-to/data.md#without-the-media-crates) shows
+- [Send data without media](../guides/data.md#without-the-media-crates) shows
   `serving_link` in a program.
 - [The node and its transport](../architecture/transport.md) covers the route
   table, costs and announcements in depth.

@@ -6,6 +6,21 @@ session. For anything else, use `Node::publish` and `Node::subscribe`
 directly. [Paths, layouts and tickets](../concepts/paths.md) explains the
 idea.
 
+## In short
+
+```rust,no_run
+# use iroh::EndpointId;
+# use iroh_live::{Audience, Node, media::LocalBroadcast};
+# fn run(node: &Node, other: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
+// A path of your own, visible to `other` only.
+let path = format!("stage/{}/main", node.id());
+let publication = node.publish(&path, Audience::peers([other]))?;
+let broadcast = LocalBroadcast::new_in(publication.broadcast().clone())?;
+# drop((publication, broadcast));
+# Ok(())
+# }
+```
+
 ## The program
 
 `Node::publish(path, audience)` takes any path and any audience, and

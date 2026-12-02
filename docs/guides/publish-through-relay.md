@@ -4,6 +4,24 @@ A publisher that viewers cannot reach directly pushes its broadcasts to an
 iroh-live relay over a relay link. Viewers then read them from the relay.
 [Relays](../concepts/relays.md) explains when this helps.
 
+## In short
+
+```sh
+irl publish --relay <RELAY_ENDPOINT_ID>
+```
+
+```rust,no_run
+# use iroh::EndpointId;
+# use iroh_live::{Node, RelayConfig, layout::LiveLayout, media::LocalBroadcast};
+# fn run(node: &Node, layout: &LiveLayout, relay: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
+// Pushes the node's publications to the relay, and redials when it drops.
+let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
+let broadcast: LocalBroadcast = layout.publish(node, "pattern")?;
+# drop((link, broadcast));
+# Ok(())
+# }
+```
+
 ## With `irl`
 
 ```sh

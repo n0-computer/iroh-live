@@ -1,8 +1,27 @@
 # Publish a camera, screen or file
 
 This page publishes a capture device or a file, first with `irl`, then from
-Rust. The [library quickstart](../getting-started/library-quickstart.md)
+Rust. The [first program](../getting-started/library-quickstart.md)
 covers the generated test sources.
+
+## In short
+
+```sh
+irl publish                   # the default camera and microphone
+irl publish --video screen
+```
+
+```rust,no_run
+# use iroh_live::{Node, layout::LiveLayout, media::{LocalBroadcast, VideoEncoding, VideoRendition, VideoSource}};
+# async fn run(node: &Node, layout: &LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
+// Published while `broadcast` lives.
+let broadcast: LocalBroadcast = layout.publish(node, "hello")?;
+let camera = VideoSource::camera(None).await?;
+broadcast.set_video(camera, VideoEncoding::single(VideoRendition::new("video")))?;
+println!("{}", layout.ticket(node.id(), "hello")?);
+# Ok(())
+# }
+```
 
 ## With `irl`
 

@@ -44,13 +44,13 @@ and watches it for changes. `RemoteBroadcast::catalog()` returns it.
 ## Not only media
 
 A broadcast can carry tracks of any bytes, next to the media or without it.
-[Send data without media](../how-to/data.md) shows a control channel and a
+[Send data without media](../guides/data.md) shows a control channel and a
 latest-value JSON track.
 
 ## Where to go next
 
-- [Publish a camera, screen or file](../how-to/publish.md)
-- [Tune quality and latency](../how-to/tune.md) sets the ladder.
+- [Publish a camera, screen or file](../guides/publish.md)
+- [Tune quality and latency](../guides/tune.md) sets the ladder.
 - Upstream, [moq-lite](https://doc.moq.dev/concept/layer/moq-lite) explains
   the publish and subscribe model.
 - [Publishing](../architecture/publish.md) covers the encoder side in depth.

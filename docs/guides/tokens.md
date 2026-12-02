@@ -4,6 +4,23 @@ A token lets a peer prove rights that its endpoint id alone does not give. A
 node verifies it with a `Verify` policy, and a relay with `--auth-key`.
 [Access control](../concepts/access.md) explains where tokens fit.
 
+## In short
+
+```sh
+cargo run -p iroh-live-relay -- --auth-key keys.jwk   # a relay that verifies JWTs
+```
+
+```rust,no_run
+# use iroh::EndpointId;
+# use iroh_live::{Node, RelayConfig};
+# fn run(node: &Node, relay: EndpointId, token: &str) -> Result<(), Box<dyn std::error::Error>> {
+// Presents the token to the relay on every dial.
+let link = node.attach_relay(RelayConfig::iroh(relay).with_token(token.parse()?))?;
+# drop(link);
+# Ok(())
+# }
+```
+
 ## Verify tokens on a node
 
 `Verify` lets a token decide. With a token, the verifier decides, and a token

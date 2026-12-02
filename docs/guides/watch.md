@@ -1,8 +1,29 @@
 # Watch a broadcast and render it
 
 This page plays a broadcast with sound and draws its frames. The
-[library quickstart](../getting-started/library-quickstart.md) has the
+[first program](../getting-started/library-quickstart.md) has the
 complete viewer program that this page builds on.
+
+## In short
+
+```sh
+irl watch <TICKET>
+```
+
+```rust,no_run
+# use iroh_live::{BroadcastTicket, Node, media::{AudioMode, PlayerConfig, SubscriptionExt, audio::playback::Engine}};
+# async fn run(node: &Node, ticket: &BroadcastTicket) -> Result<(), Box<dyn std::error::Error>> {
+let subscription = node.subscribe_ticket(ticket).await?;
+let speaker = Engine::open(Default::default()).await?;
+let config = PlayerConfig::default().with_audio(AudioMode::Play(speaker));
+let player = subscription.remote_broadcast().play(config)?;
+let mut frames = player.video_frames();
+while let Some(frame) = frames.next().await {
+    println!("frame {}", frame.size());
+}
+# Ok(())
+# }
+```
 
 ## With `irl`
 

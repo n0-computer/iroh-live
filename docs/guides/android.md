@@ -8,6 +8,13 @@ To try it without building, install `iroh-live-demo-arm64-v8a.apk` from the
 [rolling release](https://github.com/n0-computer/iroh-live/releases/tag/rolling-release).
 To build it yourself, follow the sections below.
 
+## In short
+
+```sh
+cd demos/android
+cargo make install     # builds the app and installs it on the connected phone
+```
+
 ## Where the pieces live
 
 The MediaCodec encoder and decoder are in `moq-video`. Automatic backend

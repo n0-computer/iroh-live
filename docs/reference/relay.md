@@ -1,7 +1,7 @@
 # Relay flags and endpoints
 
 `iroh-live-relay` is the iroh-live relay server. [Relays](../concepts/relays.md)
-explains what it does, and [Run the iroh-live relay](../how-to/run-relay.md)
+explains what it does, and [Run the iroh-live relay](../guides/run-relay.md)
 how to deploy it.
 
 ```sh

@@ -86,7 +86,7 @@ Capture and encoding:
 |---|---|
 | `--video <SPEC>` | Video source (default: `cam`) |
 | `--audio <SPEC>` | Audio source (default: `mic`, or the audio of a `file:` video, which in `irl call` replaces the microphone) |
-| `--reencode` | Decode a `file:` video and encode it like a camera. Without it the file's H.264 and AAC go out as they are, see [Publish a file](../how-to/publish.md#publish-a-file). Every encoding flag below turns it on, as does `--preview`. For the file's own audio, so do `--audio-codec` and `--audio-bitrate` |
+| `--reencode` | Decode a `file:` video and encode it like a camera. Without it the file's H.264 and AAC go out as they are, see [Publish a file](../guides/publish.md#publish-a-file). Every encoding flag below turns it on, as does `--preview`. For the file's own audio, so do `--audio-codec` and `--audio-bitrate` |
 | `--no-reencode` | Publish a `file:` video as it is, and fail if an encoding flag or `--preview` is given or the file is not H.264 or AAC |
 | `--test-source` | Publish `--video test --audio test`, overriding both flags |
 | `--codec <CODEC>` | `h264` (default) or `h265`. H.265 needs a hardware encoder |
@@ -198,7 +198,7 @@ to switch between adaptive and fixed renditions.
 A backend passed to `--decoder` is the only one tried. The window's decoder
 combo box changes the decoder during playback, in the same way as a rendition
 switch. On a Raspberry Pi 4, `auto` picks the V4L2 hardware decoder, which adds
-latency. See [Publish from a Raspberry Pi](../how-to/raspberry-pi.md#watching-on-a-pi-4-name-the-decoder).
+latency. See [Publish from a Raspberry Pi](../guides/raspberry-pi.md#watching-on-a-pi-4-name-the-decoder).
 
 `--latency` sets how long the player holds each frame before it shows it, and
 how far behind it may fall before it skips ahead.
@@ -258,7 +258,7 @@ time.
 
 A tile disappears when its broadcast closes or its session drops. It comes
 back if the member still lists the broadcast. A member who publishes
-nothing gets no tile. See [Rooms](../how-to/rooms.md).
+nothing gets no tile. See [Rooms](../guides/rooms.md).
 
 ## `irl record`
 

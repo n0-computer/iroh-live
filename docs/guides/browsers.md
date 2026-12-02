@@ -6,6 +6,13 @@ a connection. The iroh-live relay speaks WebTransport to browsers and iroh to
 nodes, and moves broadcasts between them. [Relays](../concepts/relays.md)
 explains the model.
 
+## In short
+
+```sh
+cargo run -p iroh-live-relay -- --open-pulls   # a relay on this machine
+irl publish                                     # then open http://localhost:4443/?name=<TICKET>
+```
+
 ## Watch a broadcast in a browser
 
 The relay can *pull* a broadcast by its ticket: it dials the publisher over

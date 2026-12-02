@@ -4,6 +4,25 @@ A room holds several members over a gossip topic. Each member publishes into
 the room and plays the others. [Calls and
 rooms](../concepts/calls-and-rooms.md) explains the model.
 
+## In short
+
+```sh
+irl room --display-name alice
+irl room --display-name bob <TICKET>
+```
+
+```rust,no_run
+# use iroh_live::{RoomsNode, media::{LocalBroadcast, RoomExt}, rooms::RoomTicket};
+# async fn run(live: &RoomsNode) -> Result<(), Box<dyn std::error::Error>> {
+let room = live.rooms.join(&RoomTicket::generate(), Some("ada".into())).await?;
+println!("room ticket: {}", room.ticket());
+// The members read it. Fill it with sources as in any broadcast.
+let broadcast: LocalBroadcast = room.publish("cam")?;
+# drop(broadcast);
+# Ok(())
+# }
+```
+
 ## With `irl`
 
 ```sh
@@ -14,6 +33,10 @@ irl room --display-name bob <TICKET>    # joins it
 The window shows the others in a grid and has a chat panel. Pass on the
 ticket that the newest window prints. That ticket lists the newest member as
 a bootstrap member.
+
+> [!WARNING]
+> A room ticket is a secret. Anyone who has it can join the room and watch its
+> members, so share it only with the people you invite.
 
 ## From Rust
 

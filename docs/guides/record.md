@@ -3,6 +3,35 @@
 This page writes a broadcast to a file without decoding it: the encoded
 frames go straight into the container.
 
+## In short
+
+```sh
+irl record <TICKET> -o clip.mp4 --duration 10
+```
+
+```rust,no_run
+# use iroh_live::{BroadcastTicket, Node, media::SubscriptionExt};
+# use moq_mux::{catalog::Stream as _, container::fmp4, select};
+# use tokio::io::AsyncWriteExt as _;
+# async fn run(node: &Node, ticket: &BroadcastTicket) -> Result<(), Box<dyn std::error::Error>> {
+let subscription = node.subscribe_ticket(ticket).await?;
+let broadcast = subscription.remote_broadcast();
+let source = broadcast.mux_source().await?;
+let selection = select::Broadcast::default()
+    .video(select::Video::default())
+    .audio(select::Audio::default());
+let catalog = moq_mux::catalog::Consumer::<()>::new(&source.broadcast(), Default::default())
+    .await?
+    .select(selection);
+let mut export = fmp4::Export::new(source, catalog);
+let mut file = tokio::fs::File::create("recording.mp4").await?;
+while let Some(chunk) = export.next().await? {
+    file.write_all(&chunk).await?;
+}
+# Ok(())
+# }
+```
+
 ## With `irl`
 
 ```sh

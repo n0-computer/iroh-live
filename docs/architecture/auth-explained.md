@@ -13,7 +13,7 @@ the dial to the close. On the way it shows where each piece of the
 `Audience` comes into play.
 
 The [access reference](../reference/access.md) lists every policy, default and
-limit, and [Control access](../how-to/control-access.md) has recipes. This
+limit, and [Control access](../guides/control-access.md) has recipes. This
 page explains why the pieces have the shape they have.
 
 ## Identity comes for free

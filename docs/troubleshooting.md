@@ -21,8 +21,7 @@ with `RUST_LOG=info`, or with a filter from
 
 ### The ticket changes on every run
 
-Set `IROH_SECRET` to a fixed key, see
-[Keep the same ticket](getting-started/cli-quickstart.md#keep-the-same-ticket).
+Set [`IROH_SECRET`](reference/environment.md#iroh_secret) to a fixed key.
 In Rust, bind with `EndpointConfig::from_env()`, not
 `EndpointConfig::default()`.
 
@@ -38,7 +37,7 @@ The policy of this node or the other one refused the peer. A filter, such as
 a contact list, covers both directions, so it also stops this node from
 dialing a stranger. `NodeConfig::default()` lets peers publish nothing, so a
 peer that publishes into it, such as a caller, needs `LiveLayout::config()`.
-See [Control access](how-to/control-access.md).
+See [Control access](guides/control-access.md).
 
 ## Picture and sound
 
@@ -53,7 +52,7 @@ waits for a keyframe as well.
 
 `PlayerConfig::default()` does not subscribe to audio. Use
 `PlayerConfig::default().with_audio(AudioMode::Play(engine))`, which needs the `playback` feature. See
-[Watch a broadcast](how-to/watch.md#play-the-audio).
+[Watch a broadcast](guides/watch.md#play-the-audio).
 
 ### The camera is busy, or opens and delivers nothing
 
@@ -61,7 +60,7 @@ waits for a keyframe as well.
   exclusively. Close the other application, or use a build with the
   `pipewire` feature, where several applications share PipeWire's camera.
 - On a Raspberry Pi, `/dev/video0` is the raw sensor and never delivers a
-  picture. Use `--video rpicam`, see [Raspberry Pi](how-to/raspberry-pi.md).
+  picture. Use `--video rpicam`, see [Raspberry Pi](guides/raspberry-pi.md).
 - `irl devices` lists what this machine can open.
 
 ### Screen capture shows a dialog every time, or fails on Wayland
@@ -96,7 +95,7 @@ Use `auto` to fall back to software.
 - Through an iroh relay, every packet takes an extra round trip. `RUST_LOG`
   with `iroh_live_node::link=trace` shows whether the path is relayed.
 
-[Tune quality and latency](how-to/tune.md) covers the settings.
+[Tune quality and latency](guides/tune.md) covers the settings.
 
 ## Browsers
 
@@ -104,7 +103,7 @@ Use `auto` to fall back to software.
 
 Open the relay over `http://`, not `https://`. The page pins the relay's
 self-signed certificate, which only works from an `http:` page. See
-[Serve browsers](how-to/browsers.md).
+[Serve browsers](guides/browsers.md).
 
 ### The browser connects, then fails with a 404 on `ws://`
 
@@ -123,7 +122,7 @@ pulls nothing. See [Relay reference](reference/relay.md#pulls).
 `irl watch` takes a ticket, which names a publisher, not a relay. A broadcast
 that only exists on the relay, such as one a browser published, needs a node
 that attaches to the relay and subscribes with `Reach::Relays`. See
-[Publish through a relay](how-to/publish-through-relay.md#reading-from-a-relay).
+[Publish through a relay](guides/publish-through-relay.md#reading-from-a-relay).
 
 ## Building
 

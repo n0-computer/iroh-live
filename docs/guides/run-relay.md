@@ -1,8 +1,15 @@
 # Run the iroh-live relay
 
 This page runs `iroh-live-relay` for others to use. For a first try on one
-machine, the [CLI quickstart](../getting-started/cli-quickstart.md#open-it-in-a-browser)
+machine, the [two-minute quickstart](../getting-started/cli-quickstart.md#open-it-in-a-browser)
 is enough. The [relay reference](../reference/relay.md) lists every flag.
+
+## In short
+
+```sh
+cargo build --release -p iroh-live-relay
+./target/release/iroh-live-relay
+```
 
 ## Start it
 

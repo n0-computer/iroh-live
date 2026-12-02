@@ -4,6 +4,27 @@ A call is two broadcasts: each side publishes its own to the other peer only,
 and plays the other's. [Calls and rooms](../concepts/calls-and-rooms.md)
 explains the convention.
 
+## In short
+
+```sh
+irl call             # prints this side's ticket and waits
+irl call <TICKET>    # on the other machine
+```
+
+```rust,no_run
+# use iroh_live::{Node, calls::Calls, layout::LiveLayout, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
+# async fn run(node: &Node, layout: &LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
+// `broadcast` is this side, which only the peer in a call reads.
+let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(node, layout)?;
+println!("call me: {}", calls.ticket());
+let peer = calls.next_ring().await.ok_or("the call service ended")?;
+let call = calls.answer(peer).await?;
+let player = call.subscription().remote_broadcast().play(PlayerConfig::default())?;
+# drop((broadcast, player));
+# Ok(())
+# }
+```
+
 ## With `irl`
 
 ```sh
