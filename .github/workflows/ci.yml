@@ -19,8 +19,37 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request that changes only docs/, site/, plans/ or a Markdown file
+  # at the root skips the jobs below. site.yml checks those changes, with
+  # the doctests and the CLI test. The jobs are skipped by `if:` rather than
+  # by a `paths-ignore` on the workflow, since a skipped job still reports a
+  # check and a workflow that never starts reports none. A push to main
+  # always runs everything.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: .github/scripts/code-changed.sh
+
   check-linux:
     name: Linux
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,24 +137,10 @@ jobs:
       # The guide list, the moq rev and the feature list in the docs.
       - run: python3 scripts/check-docs.py
 
-  docs-site:
-    name: Docs site
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
-        with:
-          tool: mdbook@0.5.2
-      # The book and the landing page, without the API docs, which the
-      # Linux job's `cargo doc` step already builds.
-      - run: docs-site/build.sh --no-api
-      - run: python3 docs-site/check-links.py
-
   check-macos:
     name: macOS
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -158,6 +173,8 @@ jobs:
   # empty library. The APK itself is built by release.yml.
   check-android:
     name: Android
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
       ABI: arm64-v8a
@@ -193,7 +210,8 @@ jobs:
   e2e-browser:
     name: Playwright E2E
     runs-on: ubuntu-latest
-    needs: check-linux
+    needs: [changes, check-linux]
+    if: needs.changes.outputs.code == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -245,3 +263,24 @@ jobs:
         with:
           name: playwright-results
           path: tests/e2e-browser/test-results/
+
+  # The one check to require in a branch rule. It passes when every job above
+  # passed or was skipped, so adding or renaming a job never touches the rule.
+  ci-ok:
+    name: CI ok
+    if: always()
+    needs: [changes, check-linux, check-macos, check-android, e2e-browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Fail if a job failed or was cancelled
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) echo "::error::a CI job ended with $result"; exit 1 ;;
+            esac
+          done
