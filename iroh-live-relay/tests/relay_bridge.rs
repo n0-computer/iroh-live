@@ -17,11 +17,11 @@ use iroh_live_node::{
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{
-    Config, Relay,
+    Access, AccessMode, Config, Relay,
     pull::{Client, Limits, Pulls},
 };
 use moq_auth::{Algorithm, Claims, Key, KeySet};
-use moq_ext_access::policy::{Chain, DEFAULT_MOUNT, MoqCapability};
+use moq_ext_access::policy::{Chain, Closed, DEFAULT_MOUNT, MoqCapability, Policy, Verify};
 use moq_net::origin;
 use moq_relay::cluster::Cluster;
 use n0_future::task::AbortOnDropHandle;
@@ -41,6 +41,8 @@ struct TestRelay {
     iroh_id: iroh::EndpointId,
     /// The file the browser admission reads its JWT keys from, if it verifies JWTs.
     keys_file: Option<KeysFile>,
+    /// The access state of an iroh-live relay, `None` for one that admits anyone.
+    access: Option<Access>,
 }
 
 /// A JWT key file in the temp dir, removed on drop.
@@ -227,6 +229,7 @@ impl TestRelay {
             .spawn();
         let cluster = relay.cluster().clone();
         let noq_addr = relay.quic_addr();
+        let access = relay.access().clone();
         let relay_task = AbortOnDropHandle::new(tokio::spawn(async move {
             relay.run().await.expect("relay failed");
         }));
@@ -237,6 +240,7 @@ impl TestRelay {
             noq_addr,
             iroh_id,
             keys_file,
+            access: Some(access),
         }
     }
 
@@ -276,7 +280,13 @@ impl TestRelay {
             noq_addr,
             iroh_id,
             keys_file: None,
+            access: None,
         }
+    }
+
+    /// Returns the access state of an iroh-live relay.
+    fn access(&self) -> &Access {
+        self.access.as_ref().expect("an iroh-live relay")
     }
 
     /// Returns the URL that pins the relay's certificate through its fingerprint.
@@ -2722,6 +2732,152 @@ async fn a_key_file_change_closes_sessions_whose_token_no_longer_verifies() {
     retracted(&mut updates, "tokens/cam").await;
     status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
     holder.shutdown().await;
+}
+
+/// A device may address the last link of its chain to the relay, and only the device may present it.
+#[tokio::test]
+async fn a_chain_addressed_to_the_relay_admits_its_signer() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let relay = TestRelay::start_config(principal_config(&team), None).await;
+    let (device_endpoint, device) = relay_node().await;
+    let _cam = publish_at(&device, "tokens/cam");
+    let capability = MoqCapability::new().with_publish(prefix("tokens"));
+    let now = std::time::SystemTime::now();
+    let to_relay = Chain::issue(
+        team.as_signing_key(),
+        device.id().as_verifying_key(),
+        &capability,
+        DEFAULT_MOUNT,
+        now + Duration::from_secs(3600),
+    )
+    .delegate(
+        device_endpoint.secret_key().as_signing_key(),
+        relay.iroh_id.as_verifying_key(),
+        now + Duration::from_secs(60),
+    )
+    .expect("the device holds the chain")
+    .to_token();
+    let _link = attach_with_token(&device, &relay, Some(to_relay.clone()));
+    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+
+    let (_endpoint, thief) = relay_node().await;
+    let link = attach_with_token(&thief, &relay, Some(to_relay));
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    device.shutdown().await;
+    thief.shutdown().await;
+}
+
+/// A revocation file in the temp dir, empty at first and removed on drop.
+struct RevokedFile(std::path::PathBuf);
+
+impl RevokedFile {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "iroh-live-relay-test-revoked-{}",
+            iroh::SecretKey::generate().public()
+        ));
+        std::fs::write(&path, "").expect("writes the file");
+        Self(path)
+    }
+
+    /// Adds the first link of `token`'s chain, as an operator revoking it would.
+    fn revoke_first_link(&self, token: &str) {
+        let chain: Chain = token.parse().expect("a chain");
+        let link = chain.link_string(0).expect("a first link");
+        std::fs::write(&self.0, format!("{link}\n")).expect("writes the file");
+    }
+}
+
+impl Drop for RevokedFile {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).ok();
+    }
+}
+
+/// A link revoked while the relay runs closes a session that a custom policy over the relay's tokens admitted.
+#[tokio::test]
+async fn a_revocation_closes_a_session_a_custom_policy_admitted() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let revoked = RevokedFile::new();
+    let mut config = principal_config(&team);
+    config.rcan_revoked = Some(revoked.0.clone());
+    let relay = TestRelay::start_config(config, None).await;
+    let tokens = relay.access().tokens().expect("a principal is set");
+    relay
+        .access()
+        .set_iroh_policy(Verify::new(tokens))
+        .expect("a private relay");
+
+    let (_endpoint, device) = relay_node().await;
+    let _cam = publish_at(&device, "tokens/cam");
+    let capability = MoqCapability::new().with_publish(prefix("tokens"));
+    let chain = delegated_chain(&team, device.id(), capability, Duration::from_secs(600));
+    let mut updates = relay.cluster.origin.consume().announced();
+    let link = attach_with_token(&device, &relay, Some(chain.clone()));
+    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+
+    revoked.revoke_first_link(&chain);
+    retracted(&mut updates, "tokens/cam").await;
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    device.shutdown().await;
+}
+
+/// Returns the config of an open relay that takes a custom iroh policy.
+fn open_for_a_custom_policy() -> Config {
+    let mut config = Config::default();
+    config.access = Some(AccessMode::Open);
+    config
+}
+
+/// A session that a filter admitted closes once the filter refuses it and the relay decides again.
+#[tokio::test]
+async fn reauthorize_all_closes_a_session_the_filter_now_refuses() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::start_config(open_for_a_custom_policy(), None).await;
+    let (_endpoint, client) = relay_node().await;
+    let contacts = Arc::new(std::sync::RwLock::new(BTreeSet::from([client.id()])));
+    let allowed = contacts.clone();
+    let access = relay.access();
+    access
+        .set_iroh_policy(
+            access
+                .default_iroh_policy()
+                .filter(move |request| allowed.read().expect("poisoned").contains(request.peer())),
+        )
+        .expect("an open relay, stated");
+
+    let (own, _own) = publish_own(&client, "cam");
+    let mut updates = relay.cluster.origin.consume().announced();
+    let link = attach_with_token(&client, &relay, None);
+    routed(&relay.cluster.origin.consume(), &own).await;
+
+    contacts.write().expect("poisoned").clear();
+    access.reauthorize_all();
+    retracted(&mut updates, &own).await;
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    client.shutdown().await;
+}
+
+/// A new iroh policy decides the live sessions again, and closes those it refuses.
+#[tokio::test]
+async fn a_new_iroh_policy_closes_the_sessions_it_refuses() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::start_config(open_for_a_custom_policy(), None).await;
+    let (_endpoint, client) = relay_node().await;
+    let (own, _own) = publish_own(&client, "cam");
+    let mut updates = relay.cluster.origin.consume().announced();
+    let link = attach_with_token(&client, &relay, None);
+    routed(&relay.cluster.origin.consume(), &own).await;
+
+    relay
+        .access()
+        .set_iroh_policy(Closed)
+        .expect("an open relay, stated");
+    retracted(&mut updates, &own).await;
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    client.shutdown().await;
 }
 
 /// A session with a token lasts at most `--max-session`, and the client gets back in with the same token.
