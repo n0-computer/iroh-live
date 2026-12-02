@@ -52,7 +52,7 @@ jobs:
           toolchain: stable
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
-          tool: mdbook@0.5.2
+          tool: cargo-make,mdbook@0.5.2
       # Only the full build compiles the library crates, which need the cache
       # and the system libraries.
       - if: env.FULL == 'true'
@@ -65,12 +65,13 @@ jobs:
         if: env.FULL == 'true'
         run: .github/scripts/install-system-deps.sh
       # Builds into site/build and checks its links. A preview is not indexed.
+      # The tasks pass --locked to cargo.
       - name: Build the site
         run: |
           if [[ "$FULL" == true ]]; then
-            cargo run --locked -p iroh-live-site -- build
+            cargo make site
           else
-            SITE_PREVIEW=1 cargo run --locked -p iroh-live-site -- build --no-api
+            SITE_PREVIEW=1 cargo make site-no-api
           fi
       - name: Upload the site
         if: >-
