@@ -1,10 +1,15 @@
+/* The hero illustration: one scene of a laptop, a media relay and three
+   viewers. `data-step` on `.peer-explorer` cycles through "direct", "fanout"
+   and "turns" (landing.js), and the `peer-*-only` classes mark what each step
+   shows. Without motion the scene stays on "turns" and adds the direct route. */
+
 .peer-explorer {
     margin: 0 0 0 12px;
     align-self: center;
     min-width: 0;
-    --peer-local: var(--green);
-    --peer-local-route: var(--blue);
     --peer-route: var(--accent);
+    --peer-second: var(--blue);
+    --peer-viewer: var(--green);
 }
 
 .peer-scene {
@@ -12,62 +17,6 @@
     width: 100%;
     aspect-ratio: 3 / 2;
     isolation: isolate;
-    background-image: radial-gradient(var(--line) .75px, transparent .75px);
-    background-size: 20px 20px;
-}
-
-.peer-neighborhood {
-    position: absolute;
-    border: 1px dashed color-mix(in srgb, var(--muted) 45%, transparent);
-    border-radius: 12px;
-    background: color-mix(in srgb, var(--panel) 75%, transparent);
-    padding: 13px 15px;
-    transition: left .7s, top .7s, width .7s, height .7s, border-color .7s;
-}
-
-.peer-neighborhood > span {
-    position: absolute;
-    top: -9px;
-    left: 10px;
-    padding-inline: 5px;
-    background: var(--bg);
-    font: .75rem/1.4 var(--display);
-    letter-spacing: .025em;
-    color: var(--muted);
-    white-space: nowrap;
-}
-
-.peer-neighborhood > small {
-    display: block;
-    font-size: .8125rem;
-    color: var(--fg);
-}
-
-.peer-neighborhood-home {
-    left: 7%;
-    top: 8%;
-    width: 42%;
-    height: 54%;
-}
-
-.peer-neighborhood-away {
-    left: 60%;
-    top: 46%;
-    width: 37%;
-    height: 46%;
-}
-
-.peer-distance-note {
-    position: absolute;
-    left: 64%;
-    top: 13%;
-    color: var(--muted);
-    font-size: .875rem;
-    line-height: 1.7;
-}
-
-.peer-distance-note > span {
-    display: block;
 }
 
 .peer-routes {
@@ -79,94 +28,81 @@
 }
 
 .peer-route {
-    stroke-width: 1.5;
+    stroke: var(--peer-route);
+    stroke-width: 2;
     vector-effect: non-scaling-stroke;
-    transition: opacity .25s, stroke .25s;
-}
-
-.peer-route-local {
-    stroke: var(--peer-local);
-}
-
-.peer-route-ble {
-    stroke: var(--peer-local-route);
-}
-
-.peer-route-direct {
-    stroke: var(--peer-route);
-    stroke-width: 2;
-}
-
-.peer-route-laptop {
-    stroke: var(--peer-route);
-    stroke-width: 2;
-}
-
-.peer-packet-laptop {
-    fill: var(--peer-route);
-}
-
-.peer-laptop-path-label {
-    position: absolute;
-    left: 40%;
-    top: 12%;
-    padding: 2px 5px;
-    background: var(--bg);
-    color: var(--peer-route);
-    font: .625rem/1.5 var(--display);
-}
-
-.peer-route-relay {
-    stroke: var(--peer-route);
-    stroke-dasharray: 5 6;
-    opacity: .2;
 }
 
 .peer-packet {
-    animation: peer-travel 4s linear infinite;
+    fill: var(--peer-route);
     offset-rotate: 0deg;
+    --dur: 3.2s;
+    animation: peer-travel var(--dur) linear infinite;
+    animation-delay: calc(var(--p, 0) * var(--dur) * -1);
+}
+
+.peer-packet-direct {
+    --dur: 4s;
+}
+
+.peer-packet-second {
+    fill: var(--peer-second);
 }
 
 .peer-explorer[data-playing=false] .peer-packet {
     animation-play-state: paused;
 }
 
-.peer-packet-local {
-    fill: var(--peer-local);
-    animation-duration: 3.5s;
+/* Steps. Routes and devices of other steps fade, their packets and labels
+   disappear. */
+.peer-direct-only,
+.peer-fanout-only,
+.peer-turns-only {
+    transition: opacity .6s;
 }
 
-.peer-packet-ble {
-    fill: var(--peer-local-route);
+.peer-explorer:not([data-step=direct]) .peer-route.peer-direct-only,
+.peer-explorer[data-step=direct] .peer-route.peer-fanout-only {
+    opacity: .14;
 }
 
-.peer-packet-direct,
-.peer-packet-relay {
-    fill: var(--peer-route);
+.peer-explorer[data-step=direct] .peer-device.peer-fanout-only,
+.peer-explorer[data-step=direct] .peer-relay.peer-fanout-only {
+    opacity: .35;
 }
 
-.peer-packet-relay {
+.peer-explorer:not([data-step=direct]) :is(.peer-packet, .peer-route-label).peer-direct-only,
+.peer-explorer[data-step=direct] .peer-packet.peer-fanout-only,
+.peer-explorer:not([data-step=turns]) .peer-turns-only {
     opacity: 0;
 }
 
-.peer-local-label {
+.peer-route-label {
     position: absolute;
     transform: translate(-50%, -50%);
-    padding: 1px 4px;
-    background: var(--panel);
-    color: var(--peer-local-route);
+    padding: 1px 5px;
+    background: var(--bg);
+    color: var(--peer-route);
     font: .75rem/1.4 var(--display);
+    text-align: center;
+    white-space: nowrap;
 }
 
-.peer-local-label-ble {
-    left: 28%;
-    top: 37%;
+.peer-route-label-direct {
+    left: 45%;
+    top: 18.125%;
 }
 
-.peer-local-label-lan {
-    left: 81%;
-    top: 55%;
-    color: var(--peer-local);
+.peer-route-label-turns {
+    left: 33.3333%;
+    top: 38%;
+    color: var(--peer-second);
+}
+
+.peer-route-label > small {
+    display: block;
+    font-size: .6875rem;
+    color: var(--muted);
 }
 
 .peer-device {
@@ -178,22 +114,20 @@
 }
 
 .peer-device > span {
-    position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
     width: 34px;
     height: 34px;
     background: var(--bg);
-    color: var(--peer-local);
-    border: 1px solid var(--peer-local);
+    color: var(--peer-route);
+    border: 1px solid var(--peer-route);
     border-radius: 50%;
     font: .8125rem/1 var(--display);
     box-shadow: 0 0 0 5px var(--panel);
 }
 
 .peer-device > strong {
-    display: block;
     position: absolute;
     left: 50%;
     top: 41px;
@@ -205,62 +139,66 @@
     white-space: nowrap;
 }
 
+.peer-viewer > span {
+    color: var(--peer-viewer);
+    border-color: var(--peer-viewer);
+}
+
+/* Viewers stand in a column, so their names sit to the right. */
+.peer-viewer > strong {
+    left: calc(100% + 8px);
+    top: 50%;
+    transform: translateY(-50%);
+}
+
 .peer-laptop {
-    left: 20%;
-    top: 31.25%;
+    left: 16.6667%;
+    top: 50%;
 }
 
 .peer-phone {
-    left: 36.6667%;
-    top: 48.75%;
-    transition: left .7s, top .7s;
+    left: 78.3333%;
+    top: 20%;
 }
 
-.peer-remote-tablet {
-    left: 70.8333%;
-    top: 60%;
+.peer-browser-1 {
+    left: 78.3333%;
+    top: 50%;
 }
 
-.peer-tablet {
-    left: 86.6667%;
-    top: 77.5%;
-}
-
-.peer-phone > span,
-.peer-remote-tablet > span {
-    border-color: var(--peer-route);
-    color: var(--peer-route);
+.peer-browser-2 {
+    left: 78.3333%;
+    top: 80%;
 }
 
 .peer-relay {
     position: absolute;
-    left: 45.8333%;
-    top: 83.75%;
+    left: 50%;
+    top: 50%;
     transform: translate(-50%, -50%);
     text-align: center;
-    opacity: .38;
-    transition: opacity .25s;
 }
 
 .peer-relay > span {
     display: grid;
     place-items: center;
-    width: 32px;
-    height: 32px;
-    border: 1px dashed var(--accent);
+    width: 34px;
+    height: 34px;
+    border: 1px solid var(--peer-route);
     background: var(--bg);
-    color: var(--accent);
+    color: var(--peer-route);
     font: .8125rem/1 var(--display);
+    box-shadow: 0 0 0 5px var(--panel);
 }
 
 .peer-relay > small {
-    display: block;
     position: absolute;
-    top: 38px;
+    top: 41px;
     left: 50%;
     transform: translateX(-50%);
-    font: .75rem/1.4 var(--display);
-    color: var(--muted);
+    font: .875rem/1.4 var(--display);
+    color: var(--fg);
+    white-space: nowrap;
 }
 
 .peer-path-label {
@@ -269,24 +207,6 @@
     white-space: nowrap;
     font: .75rem/1.5 var(--display);
     color: var(--accent);
-}
-
-.peer-explorer[data-path=relay] .peer-route-direct {
-    opacity: .12;
-}
-
-.peer-explorer[data-path=relay] .peer-route-relay {
-    opacity: 1;
-    stroke-width: 2;
-}
-
-.peer-explorer[data-path=relay] .peer-packet-direct {
-    opacity: 0;
-}
-
-.peer-explorer[data-path=relay] .peer-packet-relay,
-.peer-explorer[data-path=relay] .peer-relay {
-    opacity: 1;
 }
 
 .peer-explorer-controls {
@@ -328,41 +248,6 @@
     outline-offset: 3px;
 }
 
-.peer-wifi-only {
-    transition: opacity .5s;
-}
-
-.peer-explorer:not([data-network=wifi]) .peer-wifi-only {
-    opacity: 0;
-}
-
-.peer-neighborhood-cellular {
-    left: 13%;
-    top: 60%;
-    width: 24%;
-    height: 29%;
-    opacity: 0;
-    transition: opacity .7s;
-    border-color: var(--accent);
-}
-
-.peer-explorer[data-network=cellular] .peer-neighborhood-cellular {
-    opacity: 1;
-}
-
-.peer-explorer[data-network=cellular] .peer-neighborhood-home {
-    height: 45%;
-}
-
-.peer-explorer[data-network=cellular] .peer-phone {
-    left: 25%;
-    top: 70%;
-}
-
-.peer-explorer[data-network=cellular] .peer-route-direct {
-    opacity: 0;
-}
-
 @keyframes peer-travel {
     from {
         offset-distance: 0%;
@@ -381,12 +266,6 @@
 @media (max-width: 1150px) {
     .peer-explorer {
         margin-left: 0;
-    }
-    .peer-neighborhood {
-        padding: 10px;
-    }
-    .peer-neighborhood > small {
-        font-size: .75rem;
     }
 }
 
@@ -411,103 +290,48 @@
         max-width: 600px;
         margin: 35px 0 15px;
     }
-    .peer-scene {
-        aspect-ratio: 3 / 2.25;
-    }
-    .peer-routes {
-        height: 88.8889%;
-        top: 5.5556%;
-    }
-    .peer-neighborhood-home {
-        top: 12.6667%;
-        height: 54%;
-    }
-    .peer-explorer[data-network=cellular] .peer-neighborhood-home {
-        height: 40%;
-    }
-    .peer-neighborhood-cellular {
-        top: 59%;
-        height: 30%;
-    }
-    .peer-explorer[data-network=cellular] .peer-phone {
-        top: 67.7778%;
-    }
-    .peer-neighborhood-away {
-        top: 46.4444%;
-        height: 44%;
-    }
-    .peer-laptop {
-        top: 33.3333%;
-    }
-    .peer-phone {
-        top: 48.8889%;
-    }
-    .peer-remote-tablet {
-        top: 58.8889%;
-    }
-    .peer-tablet {
-        top: 74.4444%;
-    }
-    .peer-local-label-ble {
-        top: 38.4444%;
-    }
-    .peer-local-label-lan {
-        top: 54.4444%;
-    }
-    .peer-relay {
-        top: 80%;
-    }
-    .peer-neighborhood {
-        padding: 9px;
-        border-radius: 8px;
-    }
-    .peer-neighborhood > span {
-        left: 6px;
-        font-size: .75rem;
-        letter-spacing: -.045em;
-    }
-    .peer-neighborhood > small {
-        display: none;
-    }
-    .peer-distance-note {
-        left: 58%;
-        top: 12%;
-        font-size: .8125rem;
-    }
     .peer-device,
-    .peer-device > span {
+    .peer-device > span,
+    .peer-relay > span {
         width: 28px;
         height: 28px;
     }
-    .peer-device > strong {
+    .peer-device > strong,
+    .peer-relay > small {
         top: 34px;
         font-size: .8125rem;
     }
+    .peer-viewer > strong {
+        top: 50%;
+    }
+    .peer-route-label {
+        font-size: .6875rem;
+    }
 }
 
+/* Without motion the scene holds the last step and shows the direct route
+   with it, so one still picture carries all three ideas. */
 @media (prefers-reduced-motion: reduce) {
     .peer-packet {
         animation: none;
-        offset-distance: 55%;
+        offset-distance: calc(var(--p, 0) * 100%);
     }
-    .peer-packet[style*="-2.8s"] {
-        offset-distance: 80%;
+    .peer-explorer:not([data-step=direct]) :is(.peer-route, .peer-packet, .peer-route-label).peer-direct-only {
+        opacity: 1;
+    }
+    .peer-direct-only,
+    .peer-fanout-only,
+    .peer-turns-only {
+        transition: none;
+    }
+    .peer-explorer-controls {
+        display: none;
     }
 }
 
 @media print {
-    .peer-explorer-controls {
-        display: none;
-    }
+    .peer-explorer-controls,
     .peer-packet {
         display: none;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .peer-neighborhood,
-    .peer-phone,
-    .peer-wifi-only {
-        transition: none;
     }
 }

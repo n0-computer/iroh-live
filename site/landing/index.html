@@ -33,38 +33,40 @@
       <p class="hero-footnote"><span class="status-dot"></span>Open source SDK. Hosted media relays in private preview.</p>
     </div>
 
-    <figure class="peer-explorer" data-path="direct" data-network="wifi" data-playing="false" aria-label="A connection that adapts as networks change">
-      <div class="peer-scene" role="img" aria-label="The laptop and phone each connect directly to the remote tablet. Wi-Fi links the nearby devices, and LAN links the tablets.">
-        <div class="peer-neighborhood peer-neighborhood-home"><span>Same room</span></div>
-        <div class="peer-neighborhood peer-neighborhood-cellular"><span>Cellular</span></div>
-        <div class="peer-neighborhood peer-neighborhood-away"></div>
-        <div class="peer-distance-note"><span>Across the hall.</span><span>Across time zones.</span></div>
+    <figure class="peer-explorer" data-step="turns" data-playing="false" aria-label="How iroh.live carries media">
+      <div class="peer-scene" role="img" aria-label="The laptop sends its stream once to a media relay, which fans it out to the phone and two browsers. On the link to the media relay, two streams take turns, a planned change. The laptop and phone can also stream to each other directly.">
         <svg class="peer-routes" viewBox="0 0 600 400" fill="none" aria-hidden="true">
-          <path class="peer-route peer-route-local peer-route-ble peer-wifi-only" d="M120 125 C120 175 160 195 220 195"/>
-          <path class="peer-route peer-route-local" d="M425 240 C480 240 520 260 520 310"/>
-          <path class="peer-route peer-route-laptop" d="M120 125 C220 25 365 30 425 240"/>
-          <path class="peer-route peer-route-direct" d="M220 195 C290 85 380 110 425 240"/>
-          <path class="peer-route peer-route-relay" data-relay-route d="M220 195 C200 260 215 335 275 335 C350 335 405 320 425 240"/>
-          <circle class="peer-packet peer-packet-local peer-packet-ble peer-wifi-only" r="3" style="offset-path: path('M120 125 C120 175 160 195 220 195'); animation-delay: 0s;"/>
-          <circle class="peer-packet peer-packet-local" r="3" style="offset-path: path('M425 240 C480 240 520 260 520 310'); animation-delay: -1.2s;"/>
-          <circle class="peer-packet peer-packet-laptop" r="3" style="offset-path: path('M120 125 C220 25 365 30 425 240'); animation-delay: -1.5s;"/>
-          <circle class="peer-packet peer-packet-direct" r="3" style="offset-path: path('M220 195 C290 85 380 110 425 240'); animation-delay: -.8s;"/>
-          <circle class="peer-packet peer-packet-direct" r="3" style="offset-path: path('M220 195 C290 85 380 110 425 240'); animation-delay: -2.8s;"/>
-          <circle class="peer-packet peer-packet-relay" data-relay-route r="3" style="offset-path: path('M220 195 C200 260 215 335 275 335 C350 335 405 320 425 240'); animation-delay: -.8s;"/>
-          <circle class="peer-packet peer-packet-relay" data-relay-route r="3" style="offset-path: path('M220 195 C200 260 215 335 275 335 C350 335 405 320 425 240'); animation-delay: -2.8s;"/>
+          <path class="peer-route peer-route-direct peer-direct-only" d="M100 200 C170 60 360 40 470 80"/>
+          <path class="peer-route peer-route-fan peer-fanout-only" d="M100 200 L300 200"/>
+          <path class="peer-route peer-route-fan peer-fanout-only" d="M300 200 C370 200 390 80 470 80"/>
+          <path class="peer-route peer-route-fan peer-fanout-only" d="M300 200 L470 200"/>
+          <path class="peer-route peer-route-fan peer-fanout-only" d="M300 200 C370 200 390 320 470 320"/>
+          <circle class="peer-packet peer-packet-direct peer-direct-only" r="3" style="offset-path: path('M100 200 C170 60 360 40 470 80'); --p: 0;"/>
+          <circle class="peer-packet peer-packet-direct peer-direct-only" r="3" style="offset-path: path('M100 200 C170 60 360 40 470 80'); --p: 0.5;"/>
+          <circle class="peer-packet peer-packet-direct peer-direct-only" r="3" style="offset-path: path('M470 80 C360 40 170 60 100 200'); --p: 0.25;"/>
+          <circle class="peer-packet peer-packet-direct peer-direct-only" r="3" style="offset-path: path('M470 80 C360 40 170 60 100 200'); --p: 0.75;"/>
+          <circle class="peer-packet peer-packet-fan peer-fanout-only" r="3" style="offset-path: path('M100 200 L300 200'); --p: 0;"/>
+          <circle class="peer-packet peer-packet-fan peer-fanout-only" r="3" style="offset-path: path('M100 200 L300 200'); --p: 0.5;"/>
+          <circle class="peer-packet peer-packet-second peer-turns-only" r="3" style="offset-path: path('M100 200 L300 200'); --p: 0.25;"/>
+          <circle class="peer-packet peer-packet-second peer-turns-only" r="3" style="offset-path: path('M100 200 L300 200'); --p: 0.75;"/>
+          <circle class="peer-packet peer-packet-fan peer-fanout-only" r="3" style="offset-path: path('M300 200 C370 200 390 80 470 80'); --p: 0.1;"/>
+          <circle class="peer-packet peer-packet-fan peer-fanout-only" r="3" style="offset-path: path('M300 200 C370 200 390 80 470 80'); --p: 0.6;"/>
+          <circle class="peer-packet peer-packet-fan peer-fanout-only" r="3" style="offset-path: path('M300 200 L470 200'); --p: 0.35;"/>
+          <circle class="peer-packet peer-packet-fan peer-fanout-only" r="3" style="offset-path: path('M300 200 L470 200'); --p: 0.85;"/>
+          <circle class="peer-packet peer-packet-fan peer-fanout-only" r="3" style="offset-path: path('M300 200 C370 200 390 320 470 320'); --p: 0.2;"/>
+          <circle class="peer-packet peer-packet-fan peer-fanout-only" r="3" style="offset-path: path('M300 200 C370 200 390 320 470 320'); --p: 0.7;"/>
         </svg>
-        <div class="peer-local-label peer-local-label-ble peer-wifi-only">Wi-Fi</div>
-        <div class="peer-local-label peer-local-label-lan">LAN</div>
-        <div class="peer-laptop-path-label">Direct</div>
+        <div class="peer-route-label peer-route-label-direct peer-direct-only">Direct</div>
+        <div class="peer-route-label peer-route-label-turns peer-turns-only">Streams take turns<small>planned</small></div>
         <div class="peer-device peer-laptop"><span>A</span><strong>Laptop</strong></div>
-        <div class="peer-device peer-phone"><span>B</span><strong>Phone</strong></div>
-        <div class="peer-device peer-remote-tablet"><span>C</span><strong>Tablet</strong></div>
-        <div class="peer-device peer-tablet"><span>D</span><strong>Tablet</strong></div>
-        <div class="peer-relay"><span>R</span><small>iroh relay</small></div>
+        <div class="peer-relay peer-fanout-only"><span>M</span><small>media relay</small></div>
+        <div class="peer-device peer-viewer peer-phone"><span>B</span><strong>Phone</strong></div>
+        <div class="peer-device peer-viewer peer-browser peer-browser-1 peer-fanout-only"><span>C</span><strong>Browser</strong></div>
+        <div class="peer-device peer-viewer peer-browser peer-browser-2 peer-fanout-only"><span>D</span><strong>Browser</strong></div>
       </div>
       <div class="peer-explorer-controls">
-        <div class="peer-path-label">Direct · encrypted</div>
-        <button type="button" aria-label="Pause automatic network switching" aria-pressed="true">
+        <div class="peer-path-label">Planned · streams take turns</div>
+        <button type="button" aria-label="Pause the animation" aria-pressed="true">
           <svg viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M3 1l8 5-8 5z"/></svg><span>Play</span>
         </button>
       </div>
