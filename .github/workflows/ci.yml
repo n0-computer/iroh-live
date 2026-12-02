@@ -175,6 +175,35 @@ jobs:
       - run: cargo clippy --locked --workspace --exclude pi-zero-demo --all-targets --all-features -- -D warnings
       - run: cargo nextest run --locked --workspace --exclude pi-zero-demo
 
+  # The release builds `irl` for Windows, and no other job compiles for it.
+  # This checks the CLI with the release's features, as release.yml builds it.
+  check-windows:
+    name: Windows
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      # aws-lc-sys assembles its x86_64 primitives with NASM, which the Windows
+      # image does not carry.
+      - name: Install system deps
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
+
+      - run: cargo check --locked -p iroh-live-cli
+
   # The JNI crate only compiles for Android, so the host jobs above see an
   # empty library. The APK itself is built by release.yml.
   check-android:
