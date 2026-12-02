@@ -62,6 +62,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    env:
+      # The nightly that `cargo make format-check` runs on, for its unstable options.
+      FMT_TOOLCHAIN: nightly-2026-11-07
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,10 +72,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
-          components: rustfmt, clippy
+          components: clippy
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
-          tool: nextest
+          tool: nextest,cargo-make
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
@@ -139,7 +142,9 @@ jobs:
       - run: cargo doc --locked --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo fmt --check
+      - name: Install nightly rustfmt
+        run: rustup toolchain install "$FMT_TOOLCHAIN" --profile minimal --component rustfmt
+      - run: RUSTUP_TOOLCHAIN="$FMT_TOOLCHAIN" cargo make format-check
       # Checks Markdown links and anchors, and the moq rev and feature list in docs.
       - run: cargo run --locked -p iroh-live-site -- check
 
