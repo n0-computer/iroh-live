@@ -27,6 +27,11 @@ env:
 permissions:
   contents: read
 
+# One release at a time; a newer push replaces a queued one, so the rolling release ends at the latest main.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build ${{ matrix.name }}
