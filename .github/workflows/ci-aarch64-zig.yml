@@ -10,8 +10,18 @@ name: CI (aarch64, zigbuild)
 # every other target.
 
 on:
+  # The same paths as ci.yml: a docs-only pull request skips this build.
   pull_request:
     branches: [main]
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!plans/**'
+      - '!site/**'
+      - 'site/tool/**'
+      - '!.github/vercel/**'
+      - '!.github/workflows/site.yml'
+      - '!**/*.md'
   push:
     branches: [main]
 
@@ -28,34 +38,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Skips the build for a pull request that changes only Markdown, docs/,
-  # site/ or plans/, as ci.yml does. A job skipped by `if:` still reports
-  # its check.
-  changes:
-    name: Changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      code: ${{ steps.changes.outputs.code }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - id: changes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-        run: .github/scripts/code-changed.sh
-
   zigbuild:
     name: aarch64 zigbuild
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
     permissions:
       contents: read
     runs-on: ubuntu-latest

@@ -6,8 +6,7 @@
 # sticky comment with its URL. Fork pull requests get no secrets and no preview.
 #
 # The build job runs the pull request's code without secrets. Only the deploy
-# job holds the Vercel secrets, and it runs no code from the checkout. The
-# docs checks live in ci.yml, whose `ci-ok` is the required check.
+# job holds the Vercel secrets, and it runs no code from the checkout.
 name: Site
 
 on:
@@ -18,6 +17,7 @@ on:
     paths:
       - 'docs/**'
       - 'site/**'
+      - '**/*.md'
       - '.github/workflows/site.yml'
       - '.github/vercel/**'
   workflow_dispatch:
@@ -83,6 +83,57 @@ jobs:
           name: site
           path: site/build
           retention-days: 1
+
+  # `cargo make docs-check` for a pull request that changes Markdown or docs/
+  # but no code. ci.yml skips such a pull request and runs these checks on any
+  # other, so the cases below mirror its paths filter.
+  docs:
+    name: Docs
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # Two commits: the merge commit's first parent is the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check what the pull request changes
+        id: changes
+        run: |
+          set -euo pipefail
+          code=false docs=false
+          while IFS= read -r file; do
+            case "$file" in
+              *.md | docs/*) docs=true ;;
+              site/tool/*) code=true ;;
+              site/* | plans/* | .github/vercel/* | .github/workflows/site.yml) ;;
+              *) code=true ;;
+            esac
+          done < <(git diff --name-only --no-renames HEAD^1 HEAD)
+          echo "code=$code docs=$docs"
+          if [[ "$docs" == true && "$code" == false ]]; then run=true; else run=false; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - if: steps.changes.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - if: steps.changes.outputs.run == 'true'
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-make
+      # The full build's cache, restored only.
+      - if: steps.changes.outputs.run == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: site-api
+          save-if: false
+      - name: Install system deps
+        if: steps.changes.outputs.run == 'true'
+        run: .github/scripts/install-system-deps.sh
+      # The task passes --locked to cargo.
+      - if: steps.changes.outputs.run == 'true'
+        run: cargo make docs-check
 
   deploy:
     name: Deploy

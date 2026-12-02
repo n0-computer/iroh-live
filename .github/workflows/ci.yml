@@ -7,7 +7,18 @@ name: CI
 on:
   push:
     branches: [main]
+  # A pull request that changes only Markdown, docs/, plans/ or the site
+  # skips CI. site.yml runs the docs checks for it. The site tool is code.
   pull_request:
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!plans/**'
+      - '!site/**'
+      - 'site/tool/**'
+      - '!.github/vercel/**'
+      - '!.github/workflows/site.yml'
+      - '!**/*.md'
 
 env:
   CARGO_TERM_COLOR: always
@@ -25,36 +36,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A pull request that changes only Markdown, docs/, site/ or plans/ skips
-  # the jobs below and runs `docs` instead. `if:` skips them rather than a
-  # `paths-ignore`, since a skipped job still reports its check and a
-  # workflow that never starts reports none. A push to main runs everything.
-  changes:
-    name: Changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      code: ${{ steps.changes.outputs.code }}
-      docs: ${{ steps.changes.outputs.docs }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - id: changes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-        run: .github/scripts/code-changed.sh
-
   check-linux:
     name: Linux
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,48 +123,8 @@ jobs:
       # command tests.
       - run: cargo run --locked -p iroh-live-site -- check
 
-  # The docs checks of check-linux, for a pull request that skips it. The
-  # site check always runs, and `cargo make docs-check` adds the Rust samples
-  # and the shell commands when a Markdown file changed. Pushes to main run
-  # it too, so that its cache stays warm.
-  docs:
-    name: Docs
-    needs: changes
-    if: needs.changes.outputs.code != 'true' || github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      SAMPLES: ${{ needs.changes.outputs.docs }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-      # Only pushes to main save, so that pull requests do not evict main's
-      # caches.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: docs
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: env.SAMPLES != 'true'
-        run: cargo run --locked -p iroh-live-site -- check
-      - name: Install system deps
-        if: env.SAMPLES == 'true'
-        run: .github/scripts/install-system-deps.sh
-      - if: env.SAMPLES == 'true'
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
-        with:
-          tool: cargo-make
-      # Includes the site check. The task passes --locked to cargo.
-      - if: env.SAMPLES == 'true'
-        run: cargo make docs-check
-
   check-macos:
     name: macOS
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -214,8 +157,6 @@ jobs:
   # empty library. The APK itself is built by release.yml.
   check-android:
     name: Android
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
       ABI: arm64-v8a
@@ -251,8 +192,7 @@ jobs:
   e2e-browser:
     name: Playwright E2E
     runs-on: ubuntu-latest
-    needs: [changes, check-linux]
-    if: needs.changes.outputs.code == 'true'
+    needs: check-linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -301,24 +241,3 @@ jobs:
         with:
           name: playwright-results
           path: tests/e2e-browser/test-results/
-
-  # The one check to require in a branch rule. It passes when every job above
-  # passed or was skipped, so adding or renaming a job never touches the rule.
-  ci-ok:
-    name: CI ok
-    if: always()
-    needs: [changes, check-linux, check-macos, check-android, e2e-browser, docs]
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    steps:
-      - name: Fail if a job failed or was cancelled
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "results: $RESULTS"
-          for result in $RESULTS; do
-            case "$result" in
-              success | skipped) ;;
-              *) echo "::error::a CI job ended with $result"; exit 1 ;;
-            esac
-          done
