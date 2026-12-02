@@ -36,7 +36,7 @@ irl publish --video file:talk.mp4 --reencode --renditions 720p,360p
 irl publish --video none --audio file:music.mp3:loop
 ```
 
-The [CLI reference](../reference/cli.md#sources) lists every source, and
+The [`irl` reference](../reference/cli.md#sources) lists every source, and
 [Publish from a Raspberry Pi](../advanced/raspberry-pi.md) covers the Pi camera. The next
 section explains the two ways to publish a file.
 
@@ -179,7 +179,7 @@ feeds it.
 `media::spec` parses the specifiers in the program above, such as `cam:2`,
 `screen` or `test:gradient`, so a flag or a config file of your own names
 sources the same way as `irl`. The
-[CLI reference](../reference/cli.md#sources) lists them.
+[`irl` reference](../reference/cli.md#sources) lists them.
 `VideoOpenOptions` sets the size and frame rate to ask for, and
 `LocalBroadcast::set_spec_with` takes them. `VideoSourceSpec::open` opens one
 source, and `VideoSwitch::open_spec` opens one behind a switch, for a source

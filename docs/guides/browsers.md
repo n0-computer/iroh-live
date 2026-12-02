@@ -87,4 +87,4 @@ npm run build  # bundle for embedding, then rebuild the relay
 ## Where to go next
 
 - [Run a media relay](run-relay.md) before you expose a media relay.
-- [Media relay flags](../reference/cli.md#the-media-relay-iroh-live-relay) lists the flags.
+- The [`iroh-live-relay` reference](../reference/relay.md) lists the media relay's flags.

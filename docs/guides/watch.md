@@ -34,7 +34,7 @@ irl watch <TICKET> --latency smooth   # more buffer for Wi-Fi or mobile links
 ```
 
 The window shows the stats overlay along its bottom edge, and has controls to
-pin a rendition or change the decoder. The [CLI reference](../reference/cli.md#irl-watch)
+pin a rendition or change the decoder. The [`irl` reference](../reference/cli.md#irl-watch)
 lists every flag.
 
 ## Play the audio

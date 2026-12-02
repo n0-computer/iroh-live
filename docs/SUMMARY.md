@@ -32,7 +32,8 @@
 
 # Reference
 
-- [CLI reference](reference/cli.md)
+- [`irl` reference](reference/cli.md)
+- [`iroh-live-relay` reference](reference/relay.md)
 - [Crates and features](reference/features.md)
 - [Platform support](reference/platforms.md)
 - [Glossary](reference/glossary.md)

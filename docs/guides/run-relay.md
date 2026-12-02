@@ -2,7 +2,7 @@
 
 This page runs `iroh-live-relay` for others to use. For a first try on one
 machine, the [Watch in a browser](browsers.md) guide
-is enough. The [media relay flags](../reference/cli.md#the-media-relay-iroh-live-relay) lists every flag.
+is enough. The [`iroh-live-relay` reference](../reference/relay.md) lists every flag.
 
 ## In short
 

@@ -35,7 +35,7 @@ let config = PlayerConfig::default().with_latency(Delay {
 
 ## On the publisher
 
-`irl publish` takes these flags, and the [CLI reference](../reference/cli.md#flags)
+`irl publish` takes these flags, and the [`irl` reference](../reference/cli.md#flags)
 has the details:
 
 - `--renditions <LIST>` sets the ladder. A rendition is `<height>p`,
@@ -82,7 +82,7 @@ The player holds each frame for a short time before it shows it, so it can
 absorb jitter and keep audio and video in step. `--latency` sets how long,
 and how far behind it may fall before it skips ahead to the live edge.
 `realtime` suits conversations, `balanced` is the default, and `smooth` suits
-Wi-Fi or mobile links. The [CLI reference](../reference/cli.md#irl-watch) lists
+Wi-Fi or mobile links. The [`irl` reference](../reference/cli.md#irl-watch) lists
 the values.
 
 The hold rises above the minimum when the catalog or the measured audio

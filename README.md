@@ -51,7 +51,7 @@ The [docs in `docs/`](docs/introduction.md) start from what you want to do:
   the guides, starting at [Publish a camera, screen or file](docs/guides/publish.md).
   [What you can build](docs/introduction.md#what-can-i-use-it-for) lists recipes.
 - **Run a media relay:** [Run a media relay](docs/guides/run-relay.md) and
-  the [media relay flags](docs/reference/cli.md#the-media-relay-iroh-live-relay).
+  the [media relay flags](docs/reference/relay.md).
 - **Work on iroh-live:** [Contributing](docs/internals/contributing.md) and the
   [internals overview](docs/internals/contributing.md#where-each-crate-is-explained).
 

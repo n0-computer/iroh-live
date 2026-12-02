@@ -101,7 +101,7 @@ fn attach_with_token(
 `--auth-key <PATH>` makes the media relay verify JWTs signed with a key in the file.
 A session without a token keeps the default rules, so the media relay stays
 readable by anyone. See [Run a media relay](../guides/run-relay.md) and the
-[media relay flags](../reference/cli.md#media-relay-access).
+[media relay's access rules](../reference/relay.md#access).
 
 ## Where to go next
 

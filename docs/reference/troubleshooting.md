@@ -115,7 +115,7 @@ work.
 
 The media relay pulls a ticket only for a session whose JWT grants reading its
 path, or for any session with `--open-pulls`. A media relay started with neither
-pulls nothing. See [Pulls](cli.md#pulls).
+pulls nothing. See [Pulls](relay.md#pulls).
 
 ### `irl watch` cannot play a broadcast that is on the media relay
 

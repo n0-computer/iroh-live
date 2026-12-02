@@ -27,8 +27,8 @@ This page points a contributor at the rest. Issues go in the
 | `moq-ext-adaptive` | [Adaptive rendition switching](adaptive.md) |
 | `moq-ext-json` | [Send data without media](../advanced/data.md#latest-value-state) |
 | `moq-ext-egui` | [Instrumentation and tests](devtools.md) |
-| `iroh-live-relay` | [Peer-to-peer and the media relay](p2p-relay.md) |
-| `iroh-live-cli` | [CLI reference](../reference/cli.md) |
+| `iroh-live-relay` | [Peer-to-peer and the media relay](p2p-relay.md), [`iroh-live-relay` reference](../reference/relay.md) |
+| `iroh-live-cli` | [`irl` reference](../reference/cli.md) |
 
 [Crates and features](../reference/features.md) says what each crate holds.
 
@@ -75,9 +75,9 @@ Rules that keep the pages consistent:
   [Hosted media relays](../hosted/relays.md), says so in a callout at its top. Move a fact out of a plan into a
   guide once a reader can run it.
 - A fact lives in one page, and other pages link to it. The latency modes
-  live in the [CLI reference](../reference/cli.md#irl-watch), the adaptation
+  live in the [`irl` reference](../reference/cli.md#irl-watch), the adaptation
   defaults in [Adaptive rendition switching](adaptive.md#configuration),
-  `IROH_SECRET` in the [CLI reference](../reference/cli.md#iroh_secret),
+  `IROH_SECRET` in the [`irl` reference](../reference/cli.md#iroh_secret),
   the feature list in [Crates and features](../reference/features.md), and the
   cross-compile steps in
   [Publish from a Raspberry Pi](../advanced/raspberry-pi.md#cross-compiling).
@@ -125,5 +125,5 @@ and anchor in the repository's Markdown, that every moq rev in the docs
 matches the root `Cargo.toml`, and that every Cargo feature is in
 [Cargo features](../reference/features.md). The last builds the site, with
 the API docs, and checks the links between its pages. Tests in
-`iroh-live-cli` also check that the [`irl` CLI reference](../reference/cli.md)
+`iroh-live-cli` also check that the [`irl` reference](../reference/cli.md)
 names every flag, and that every `irl` command in a shell block parses.

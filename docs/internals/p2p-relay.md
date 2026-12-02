@@ -34,7 +34,7 @@ read the whole cluster and publish only at paths that name it. With
 instead. The media relay decides a client once, and closes its session when the
 authorization expires, so the client redials with a fresh token. Browsers go
 through moq-relay's admissions, which the media relay answers with
-`browser_grant` or the browser's JWT. The [media relay flags](../reference/cli.md#the-media-relay-iroh-live-relay)
+`browser_grant` or the browser's JWT. The [`iroh-live-relay` reference](../reference/relay.md)
 lists the flags, and [Run a media relay](../guides/run-relay.md) covers
 deployment.
 

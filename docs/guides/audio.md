@@ -59,7 +59,7 @@ irl publish --video none --audio file:music.mp3:loop
 ```
 
 `irl` reads WAV, MP3 and MP4 files. On macOS, `--audio system` publishes
-everything the machine plays. The [CLI reference](../reference/cli.md#sources)
+everything the machine plays. The [`irl` reference](../reference/cli.md#sources)
 lists every audio source.
 
 ## Publish from Rust

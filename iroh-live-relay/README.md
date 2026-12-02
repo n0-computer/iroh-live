@@ -28,7 +28,7 @@ media relay.
 
 - [Watch in a browser](../docs/guides/browsers.md): watching and publishing from a
   browser, browser support, and the web client in `web/`.
-- [Media relay flags](../docs/reference/cli.md#the-media-relay-iroh-live-relay): flags, access rules, pulls,
+- [Media relay flags](../docs/reference/relay.md): flags, access rules, pulls,
   ports, HTTP endpoints and the key file.
 - [Peer-to-peer and the media relay](../docs/internals/p2p-relay.md): how pulls
   start, share and end their upstream sessions.

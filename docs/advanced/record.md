@@ -43,7 +43,7 @@ The extension picks the container: `.mp4`, `.m4v` and `.m4s` are fragmented
 MP4, and `.mkv` and `.webm` are Matroska. Without `--rendition`, the file has
 one video track per rendition. Both containers are fragmented, so a recording
 that was interrupted plays up to the last fragment written. The
-[CLI reference](../reference/cli.md#irl-record) lists every flag.
+[`irl` reference](../reference/cli.md#irl-record) lists every flag.
 
 To record several broadcasts from one endpoint, use `irl run` with a `record`
 key, see [`irl run`](../reference/cli.md#irl-run).

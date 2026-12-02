@@ -63,5 +63,5 @@ you expose one.
 - [Run a media relay](../guides/run-relay.md) sets one up for others to use.
 - [Nodes, sessions and routes](../advanced/nodes.md#routes-and-relay-links)
   explains relay links from the node's side.
-- The [CLI reference](../reference/cli.md#the-media-relay-iroh-live-relay)
+- The [`iroh-live-relay` reference](../reference/relay.md)
   lists the media relay's flags.

@@ -85,4 +85,4 @@ keeps the key, and so the ticket.
   [Android demo](../advanced/android.md) scans the one `irl publish` prints.
 - The [Rust quickstart](library-quickstart.md) writes the same publisher and
   viewer as programs.
-- Every command and flag is in the [CLI reference](../reference/cli.md).
+- Every command and flag is in the [`irl` reference](../reference/cli.md).
