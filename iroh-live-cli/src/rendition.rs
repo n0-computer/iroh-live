@@ -100,7 +100,7 @@ struct UnmetRate {
 
 /// One rung of `--renditions`, as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Rung {
+pub(crate) struct Rung {
     /// The catalog name for this rendition.
     name: String,
     /// The encoded size, or `None` for the source's own resolution.
@@ -187,7 +187,7 @@ fn rungs(spec: &VideoSourceSpec, args: &CaptureArgs) -> Result<Vec<Rung>> {
 }
 
 /// Parses one rung: `[<name>:]<geometry>[@<fps>]`.
-fn rung(spec: &str) -> Result<Rung> {
+pub(crate) fn rung(spec: &str) -> Result<Rung> {
     // Splitting on the first `@` makes `a@b@60` fail on `b@60` instead of
     // accepting `a@b` as a name.
     let (geometry, framerate) = match spec.split_once('@') {

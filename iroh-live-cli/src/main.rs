@@ -6,6 +6,8 @@ mod args;
 mod backend;
 mod call;
 mod devices;
+#[cfg(test)]
+mod doc_commands;
 mod playback;
 mod publish;
 mod record;
