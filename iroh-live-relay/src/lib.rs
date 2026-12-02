@@ -79,9 +79,11 @@
 //! let contacts = Arc::new(RwLock::new(BTreeSet::<EndpointId>::new()));
 //! let allowed = contacts.clone();
 //! let access = relay.access().clone();
-//! access.set_iroh_policy(access.default_iroh_policy().filter(move |request| {
-//!     allowed.read().expect("poisoned").contains(request.peer())
-//! }))?;
+//! access.set_iroh_policy(
+//!     access
+//!         .default_iroh_policy()
+//!         .filter(move |request| allowed.read().expect("poisoned").contains(request.peer())),
+//! )?;
 //!
 //! let routes = relay
 //!     .web_routes()
@@ -501,7 +503,6 @@ pub(crate) fn relay_error(err: anyhow::Error) -> Error {
 /// path. With `pulls` set it holds a pull of the broadcast while it runs, if
 /// the pulls let it, as [`Pulls::with_open_pulls`](pull::Pulls::with_open_pulls) says, and their
 /// [`Limits`](pull::Limits) have room. A session that may not pull is refused.
-///
 pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, policy: BrowserPolicy) {
     let mut held = JoinSet::new();
     loop {

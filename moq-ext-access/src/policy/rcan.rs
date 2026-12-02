@@ -246,8 +246,7 @@ pub trait Revocations: fmt::Debug + Send + Sync + 'static {
 /// let token = chain.to_token();
 ///
 /// // The node that shares alice's space verifies it:
-/// let verifier =
-///     RcanVerifier::new(alice.verifying_key()).with_root("spaces/alice".parse()?);
+/// let verifier = RcanVerifier::new(alice.verifying_key()).with_root("spaces/alice".parse()?);
 /// # drop((token, verifier));
 /// # Ok::<_, moq_net::InvalidPrefix>(())
 /// ```
@@ -442,7 +441,13 @@ where
 /// let camera = SigningKey::from_bytes(&[3; 32]);
 /// let member = MoqCapability::new().with_subscribe(moq_net::Prefix::all());
 /// let in_days = |days: u64| SystemTime::now() + Duration::from_secs(days * 24 * 3600);
-/// let to_alice = Chain::issue(&team, alice.verifying_key(), &member, DEFAULT_MOUNT, in_days(30));
+/// let to_alice = Chain::issue(
+///     &team,
+///     alice.verifying_key(),
+///     &member,
+///     DEFAULT_MOUNT,
+///     in_days(30),
+/// );
 /// // Alice hands the same grant on to her camera, for a day.
 /// let to_camera = to_alice
 ///     .delegate(&alice, camera.verifying_key(), in_days(1))
