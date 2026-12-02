@@ -157,14 +157,16 @@ fn code_ranges(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Returns the Rust code blocks of a Markdown page, in order.
-fn rust_blocks(text: &str) -> Vec<String> {
+/// Returns the code blocks of a Markdown page in `lang`, in order. A block
+/// counts if the first word of its info string is `lang`, such as `rust` in
+/// `rust,no_run`.
+fn code_blocks(text: &str, lang: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut current: Option<String> = None;
     for event in parser(text) {
         match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang)))
-                if lang.starts_with("rust") =>
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info)))
+                if info.split([',', ' ']).next() == Some(lang) =>
             {
                 current = Some(String::new())
             }
@@ -180,26 +182,28 @@ fn rust_blocks(text: &str) -> Vec<String> {
     blocks
 }
 
-/// Replaces each `<!-- snippet: PAGE N -->` in `html` with the N-th (1-based)
-/// Rust block of `docs/PAGE`, without the lines that rustdoc hides, escaped.
+/// Replaces each `<!-- snippet: PAGE N [LANG] -->` in `html` with the N-th
+/// (1-based) code block in LANG (default `rust`) of `docs/PAGE`, escaped.
 ///
-/// The guide doctests compile those blocks, so the front page shows code that builds.
+/// Rust blocks lose the lines that rustdoc hides. The doc-tests crate
+/// compiles the Rust blocks and the `irl` parse test checks the shell
+/// blocks, so the front page shows code that works.
 pub(crate) fn fill_snippets(html: &str, docs: &Path) -> Result<String> {
-    let marker = Regex::new(r"<!-- snippet: (\S+) (\d+) -->").unwrap();
+    let marker = Regex::new(r"<!-- snippet: (\S+) (\d+)(?: (\w+))? -->").unwrap();
     let mut out = String::new();
     let mut last = 0;
     for caps in marker.captures_iter(html) {
         let (page, n) = (&caps[1], caps[2].parse::<usize>()?);
+        let lang = caps.get(3).map_or("rust", |m| m.as_str());
         let source =
             fs::read_to_string(docs.join(page)).with_context(|| format!("reading docs/{page}"))?;
-        let blocks = rust_blocks(&source);
+        let blocks = code_blocks(&source, lang);
         let Some(block) = n.checked_sub(1).and_then(|i| blocks.get(i)) else {
-            bail!("docs/{page} has {} Rust blocks, not {n}", blocks.len());
+            bail!("docs/{page} has {} `{lang}` blocks, not {n}", blocks.len());
         };
-        let code: Vec<&str> = block
-            .lines()
-            .filter(|l| l.trim() != "#" && !l.trim_start().starts_with("# "))
-            .collect();
+        let hidden =
+            |l: &&str| lang == "rust" && (l.trim() == "#" || l.trim_start().starts_with("# "));
+        let code: Vec<&str> = block.lines().filter(|l| !hidden(l)).collect();
         let whole = caps.get(0).unwrap();
         out.push_str(&html[last..whole.start()]);
         out.push_str(

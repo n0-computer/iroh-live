@@ -6,10 +6,6 @@
 <meta name="theme-color" content="#111113">
 <title>iroh.live — Live media that takes the direct path</title>
 <meta name="description" content="Real-time audio and video over iroh and Media over QUIC. Peers connect directly, and relays carry the rest.">
-<meta property="og:title" content="iroh.live — Live media that takes the direct path">
-<meta property="og:description" content="Real-time audio and video over iroh and Media over QUIC. Peers connect directly, and relays carry the rest.">
-<meta property="og:site_name" content="iroh.live">
-<meta property="og:type" content="website">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <script>
   // The docs store the theme under mdBook's key, so the choice carries over.
@@ -158,21 +154,11 @@
           <button role="tab" id="code-tab-2" aria-controls="code-panel-2" aria-selected="false" tabindex="-1">Watch</button>
         </div>
         <div class="code-title mono"><span class="code-label">terminal</span><button type="button" class="code-copy-button">Copy</button></div>
-        <!-- The Rust programs are generated at build time from the compiled
-             doctests in docs/getting-started/library-quickstart.md (see
-             landing/snippets.py). Change them there. -->
-        <pre id="code-panel-0" role="tabpanel" aria-labelledby="code-tab-0" tabindex="0" data-label="terminal" data-language="shell"><code># Publish the camera and microphone. Prints a ticket.
-irl publish
-
-# On another machine, anywhere
-irl watch &lt;TICKET&gt;
-
-# No camera? Publish a test pattern
-irl publish --test-source
-
-# A call between two machines
-irl call
-irl call &lt;TICKET&gt;</code></pre>
+        <!-- The code window is filled at build time from the docs, so that the
+             programs compile and the commands parse: the CLI tab from
+             docs/front-page.md, the Rust tabs from the doctests in
+             docs/getting-started/library-quickstart.md. Change them there. -->
+        <pre id="code-panel-0" role="tabpanel" aria-labelledby="code-tab-0" tabindex="0" data-label="terminal" data-language="shell"><code><!-- snippet: front-page.md 1 sh --></code></pre>
         <pre id="code-panel-1" role="tabpanel" aria-labelledby="code-tab-1" tabindex="0" data-label="publish.rs" data-language="rust" hidden><code><!-- snippet: getting-started/library-quickstart.md 1 --></code></pre>
         <pre id="code-panel-2" role="tabpanel" aria-labelledby="code-tab-2" tabindex="0" data-label="watch.rs" data-language="rust" hidden><code><!-- snippet: getting-started/library-quickstart.md 2 --></code></pre>
         <div class="code-status"><span><i class="status-dot"></i>Compiled against iroh-live main.</span><span>UTF-8</span></div>
