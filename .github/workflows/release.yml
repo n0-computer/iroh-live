@@ -2,10 +2,10 @@
 # targets plus the Android demo APK, then re-points the `rolling-release` tag at
 # the new commit and replaces the assets attached to it.
 #
-# Pull requests do not run this workflow. On a pull request that changes code,
-# ci.yml compiles the Rust side of every target below, so only the Gradle half
-# of the APK goes unchecked until main. To try a change to this pipeline before
-# it merges, run it by hand on the branch: it builds, and only main publishes.
+# Pull requests do not run this workflow. ci.yml compiles the Rust code for
+# Linux x86_64, macOS, Windows and Android; the aarch64 cross build and the
+# APK's Gradle half are first built here, on main. To try a change to this
+# pipeline before it merges, run it by hand on the branch: only main publishes.
 #
 # Every build uses the CLI's default features, which are all of them: the
 # Linux-only backends (NVENC/NVDEC, VAAPI, the V4L2 memory-to-memory codecs,
