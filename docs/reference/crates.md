@@ -5,6 +5,18 @@ Most applications depend on `iroh-live` alone. It re-exports the node as
 `iroh_live::moq_net`, the value-track writer as `iroh_live::ValueWriter`, and
 the rooms crate as `iroh_live::rooms` behind the `rooms` feature.
 
+```text
+  irl (CLI)          your application           iroh-live-relay
+       \                    |                    /      (browsers)
+        +------------ iroh-live (facade) -------+
+           |                |                  |
+    media: moq-ext-*    iroh-live-node     iroh-live-rooms
+    (publisher, player,  (routes, access,   (gossip rooms)
+     sources, adaptive)   relay links)
+           |                |
+    moq-video, moq-audio  moq-transport-iroh -- iroh
+```
+
 | Crate | What it is | Depends on iroh |
 |---|---|---|
 | [`iroh-live`](../../iroh-live) | The facade: `Calls`, `SubscriptionExt`, `RoomExt`, `RoomsNode`, and the re-exports of the crates below | yes |

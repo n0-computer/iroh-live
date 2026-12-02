@@ -1,4 +1,9 @@
-# Quickstart: library
+# Your first program
+
+> [!NOTE]
+> iroh-live is pre-release, and these docs track its `main` branch. The
+> programs on this page compile against `main`, through the git dependency
+> below.
 
 This page builds two programs: a publisher that prints a ticket, and a viewer
 that plays it. They are the canonical examples, and the other pages build on
@@ -105,7 +110,7 @@ another one. `irl watch <TICKET>` plays the same ticket in a window.
 
 `PlayerConfig::default()` does not subscribe to audio. To hear it, use
 `with_audio(AudioMode::Play(engine))` with a `playback::Engine`, which the
-`full` feature includes, as [Watch a broadcast](../how-to/watch.md) shows.
+`full` feature includes, as [Watch a broadcast](../guides/watch.md) shows.
 
 ## Keep the same ticket across restarts
 
@@ -128,10 +133,10 @@ keeps one in a file.
 - For a complete call app with a window, a camera and echo cancellation,
   follow the [call tutorial](call-app.md).
 - To publish a camera, a screen or a file, see
-  [Publish](../how-to/publish.md).
-- To draw the frames, see [Watch a broadcast](../how-to/watch.md).
-- For calls and rooms, see [Make a one-to-one call](../how-to/call.md) and
-  [Run a room](../how-to/rooms.md).
-- To reach browsers, see [Serve browsers](../how-to/browsers.md).
+  [Publish](../guides/publish.md).
+- To draw the frames, see [Watch a broadcast](../guides/watch.md).
+- For calls and rooms, see [Make a one-to-one call](../guides/call.md) and
+  [Run a room](../guides/rooms.md).
+- To reach browsers, see [Serve browsers](../guides/browsers.md).
 - To learn what a node, a path and a route are, start at
   [How it fits together](../concepts/overview.md).

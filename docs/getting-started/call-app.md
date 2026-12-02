@@ -3,7 +3,7 @@
 This tutorial builds a desktop video call in one program: a window with the
 peer's video and a preview of your camera, the microphone with echo
 cancellation, the speaker, and buttons to answer and hang up. It builds on
-the [library quickstart](library-quickstart.md), which explains the node and
+the [first program](library-quickstart.md), which explains the node and
 the router.
 
 ## Add the dependencies
@@ -302,12 +302,12 @@ reach the GPU without a copy on Linux.
 
 ## Where to go next
 
-- [Make a one-to-one call](../how-to/call.md) covers the call convention and
+- [Make a one-to-one call](../guides/call.md) covers the call convention and
   access control for calls.
 - For more than two people, a room replaces `Calls`: each member publishes
   one broadcast to the room and plays the others'. See
-  [Run a room](../how-to/rooms.md).
-- [Publish a camera, screen or file](../how-to/publish.md) picks other
+  [Run a room](../guides/rooms.md).
+- [Publish a camera, screen or file](../guides/publish.md) picks other
   cameras, the screen, or a source by name.
-- [Watch a broadcast and render it](../how-to/watch.md) adds the stats
+- [Watch a broadcast and render it](../guides/watch.md) adds the stats
   overlay and other toolkits.
