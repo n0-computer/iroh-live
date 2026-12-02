@@ -144,12 +144,12 @@ jobs:
           # The default features are crypto-aws-lc-rs alone.
           refuse default 'ring'
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: cargo nextest run --locked --workspace
+      - run: cargo nextest run --locked --profile ci --workspace
       # The workspace run is on the default aws-lc-rs, so the node's tests
       # run again on rind, through the workspace's [patch.crates-io].
-      - run: cargo nextest run --locked -p iroh-live-node --no-default-features --features crypto-rind
+      - run: cargo nextest run --locked --profile ci -p iroh-live-node --no-default-features --features crypto-rind
       # The qlog test needs its feature, which the workspace run leaves off.
-      - run: cargo nextest run --locked -p iroh-live-node --features qlog --test qlog
+      - run: cargo nextest run --locked --profile ci -p iroh-live-node --features qlog --test qlog
       # nextest does not run doctests. Via iroh-live-doc-tests, this also
       # compiles the samples in docs/ and the READMEs.
       - run: cargo test --doc --locked --workspace --all-features
@@ -192,7 +192,7 @@ jobs:
       - run: cargo check --locked -p iroh-live --lib --no-default-features --features player
       - run: cargo check --locked -p iroh-live --lib --no-default-features --features publisher
       - run: cargo clippy --locked --workspace --exclude pi-zero-demo --all-targets --all-features -- -D warnings
-      - run: cargo nextest run --locked --workspace --exclude pi-zero-demo
+      - run: cargo nextest run --locked --profile ci --workspace --exclude pi-zero-demo
 
   # The release builds `irl` for Windows, and no other job compiles for it.
   # This checks the CLI with the release's features, as release.yml builds it.
