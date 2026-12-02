@@ -151,7 +151,7 @@ impl FromStr for RcanPrincipal {
 /// Built by [`Config::iroh_tokens`](crate::Config::iroh_tokens), which
 /// applies the config's token settings. Wrap it in a
 /// [`Verify`](moq_ext_access::policy::Verify) to use it as a policy.
-#[derive(Debug, Clone)]
+#[derive(derive_more::Debug, Clone)]
 pub struct IrohTokens {
     keys: Option<KeyFile>,
     /// Whether a verified JWT also lets the client publish at its own paths.
@@ -169,6 +169,7 @@ pub struct IrohTokens {
     /// The relay's endpoint id, which a client may address the last link of its chain to.
     relay_id: Arc<OnceLock<EndpointId>>,
     /// The chains decoded last, by their token, so the decisions about one session decode it once.
+    #[debug(skip)]
     decoded: Arc<Mutex<Decoded>>,
 }
 
@@ -380,7 +381,7 @@ pub(crate) fn check_lifetime(expires: SystemTime, max: Duration) -> Result<(), S
     let left = expires
         .duration_since(SystemTime::now())
         .unwrap_or_default();
-    if left > max + Duration::from_secs(1) {
+    if left > max.saturating_add(Duration::from_secs(1)) {
         return Err(format!(
             "the token is valid for another {}, longer than this relay's --max-token-lifetime \
              of {}",
@@ -658,6 +659,14 @@ mod tests {
             .verify(&chain, &request(&device))
             .expect_err("a reader may not pull");
         assert_eq!(verifier.decoded.lock().unwrap().len(), 1);
+        let debug = format!("{verifier:?}");
+        assert!(!debug.contains(&chain), "the cached token leaks: {debug}");
+    }
+
+    /// A limit past the clock's range admits any expiry, without overflowing.
+    #[test]
+    fn the_longest_lifetime_limit_does_not_overflow() {
+        check_lifetime(in_hours(24), Duration::MAX).expect("within the limit");
     }
 
     /// A chain's pull needs `read` and `use`, and a JWT pulls only with `--auth-key-pulls`.

@@ -643,8 +643,11 @@ async fn browser_session_grant(
     if let (Some(expires), Some(max)) = (grant.expires, policy.max_lifetime) {
         tokens::check_lifetime(expires.into(), max).map_err(forbidden)?;
     }
-    if let Some(bound) = policy.max_session {
-        let latest = std::time::SystemTime::now() + bound;
+    // A bound past the clock's range is no bound.
+    let latest = policy
+        .max_session
+        .and_then(|bound| std::time::SystemTime::now().checked_add(bound));
+    if let Some(latest) = latest {
         let expires = grant
             .expires
             .map(std::time::SystemTime::from)

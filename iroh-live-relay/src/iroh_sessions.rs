@@ -276,8 +276,11 @@ impl IrohSessions {
         let mut recheck = Vec::new();
         let mut bounded = false;
         if token.is_some() {
-            if let Some(bound) = self.max_session {
-                let latest = std::time::SystemTime::now() + bound;
+            // A bound past the clock's range is no bound.
+            let latest = self
+                .max_session
+                .and_then(|bound| std::time::SystemTime::now().checked_add(bound));
+            if let Some(latest) = latest {
                 bounded = authorization.expires.is_none_or(|expires| latest < expires);
                 if bounded {
                     authorization.expires = Some(latest);
