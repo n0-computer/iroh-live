@@ -1,27 +1,18 @@
 //! `site build`: mdBook, the front page, the API docs and the post-build step.
 
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
     process::Command,
 };
 
 use anyhow::{Context, Result, ensure};
+use fs_err as fs;
 
 use crate::{
     html, layout, markdown,
     seo::{self, Site},
 };
-
-/// Workspace members that are not libraries a reader codes against.
-const NOT_API: &[&str] = &[
-    "iroh-live-cli",
-    "iroh-live-android",
-    "gles-yuv",
-    "pi-zero-demo",
-    "iroh-live-site",
-    "iroh-live-doc-tests",
-];
 
 /// The git dependencies that the public API names. rustdoc links to them
 /// only if their docs are built into the same directory.
@@ -97,9 +88,10 @@ pub(crate) fn run(root: &Path, site: &Site, base: &str) -> Result<PathBuf> {
 /// Runs `cargo doc` over the library crates and the git dependencies they
 /// expose, and copies the output to `dest`.
 ///
-/// `-Zrustdoc-map` links types from crates.io dependencies to docs.rs. It is
-/// unstable, so `RUSTC_BOOTSTRAP=1` enables it on stable for this one command.
-/// See `plans/site/7-api-docs-links.md`.
+/// The library crates are the workspace members that are published, which
+/// leaves out the CLI, the demos and the tools. `-Zrustdoc-map` links types
+/// from crates.io dependencies to docs.rs. It is unstable, so
+/// `RUSTC_BOOTSTRAP=1` enables it on stable for this one command.
 fn api_docs(root: &Path, dest: &Path) -> Result<()> {
     let output = Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
@@ -128,7 +120,9 @@ fn api_docs(root: &Path, dest: &Path) -> Result<()> {
                     .flatten()
                     .any(|k| k == "lib")
             });
-            lib && !NOT_API.contains(&p["name"].as_str().unwrap_or_default())
+            // `publish = false` shows as an empty registry list.
+            let published = p["publish"].as_array().is_none_or(|r| !r.is_empty());
+            lib && published
         })
         .filter_map(|p| p["name"].as_str())
         .collect();
@@ -166,6 +160,7 @@ fn cargo_doc(root: &Path, packages: &[&str], all_features: bool) -> Result<()> {
     Ok(())
 }
 
+/// Copies the directory `from` and its contents to `to`.
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     for entry in walkdir::WalkDir::new(from) {
         let entry = entry?;
@@ -173,8 +168,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
         if entry.file_type().is_dir() {
             fs::create_dir_all(&dest)?;
         } else {
-            fs::copy(entry.path(), &dest)
-                .with_context(|| format!("copying {}", entry.path().display()))?;
+            fs::copy(entry.path(), &dest)?;
         }
     }
     Ok(())

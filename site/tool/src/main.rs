@@ -57,12 +57,8 @@ enum Command {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
-    /// Runs `check-md` and `check-docs` over the repository.
+    /// Checks the Markdown links and the hand-written reference in the repository.
     Check,
-    /// Checks the relative links and anchors in every Markdown file.
-    CheckMd { root: Option<PathBuf> },
-    /// Checks that the docs name the pinned moq rev and every Cargo feature.
-    CheckDocs { root: Option<PathBuf> },
     /// Checks the links, anchors and visible text of a built site.
     CheckHtml { dir: Option<PathBuf> },
     /// Runs as the mdBook preprocessor that `site/book.toml` names.
@@ -70,8 +66,6 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         args: Vec<String>,
     },
-    /// Prints a page with its `<!-- snippet: PAGE N -->` markers filled in.
-    Snippets { page: PathBuf },
 }
 
 fn main() -> Result<()> {
@@ -101,18 +95,12 @@ fn main() -> Result<()> {
             md?;
             docs?;
         }
-        Command::CheckMd { root: dir } => markdown::check_md(&dir.unwrap_or(root))?,
-        Command::CheckDocs { root: dir } => check_docs::run(&dir.unwrap_or(root))?,
         Command::CheckHtml { dir } => html::check(&dir.unwrap_or_else(|| root.join("site/build")))?,
         Command::Preprocess { args } => {
             // mdBook asks `preprocess supports <renderer>` first. This one supports all.
             if args.first().map(String::as_str) != Some("supports") {
                 markdown::preprocess()?;
             }
-        }
-        Command::Snippets { page } => {
-            let text = std::fs::read_to_string(&page)?;
-            print!("{}", markdown::fill_snippets(&text, &root.join("docs"))?);
         }
     }
     Ok(())

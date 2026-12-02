@@ -7,9 +7,10 @@
 //! paragraph. A preview build, such as one for a pull request, is marked
 //! `noindex`.
 
-use std::{fmt::Write as _, fs, path::Path};
+use std::{fmt::Write as _, path::Path};
 
 use anyhow::Result;
+use fs_err as fs;
 use regex::Regex;
 
 /// Where the site is published, and what this build is.
@@ -24,7 +25,7 @@ pub(crate) struct Site {
 }
 
 impl Site {
-    /// Returns the site for the production root `url` (SITE_URL).
+    /// Returns the site for the production root `url`.
     ///
     /// A `preview` build gets `noindex` and a `robots.txt` that disallows all.
     pub(crate) fn new(url: &str, preview: bool, api: bool) -> Self {
@@ -53,6 +54,7 @@ pub(crate) fn clean_path(rel: &str) -> String {
     }
 }
 
+/// Escapes `text` for a double-quoted HTML attribute.
 fn attr(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('"', "&quot;")
@@ -89,7 +91,7 @@ fn shorten(text: &str) -> String {
         }
         out.push_str(word);
     }
-    format!("{}…", out.trim_end_matches([',', ';', ':', '.']))
+    format!("{}\u{2026}", out.trim_end_matches([',', ';', ':', '.']))
 }
 
 /// Returns the description of a page: its `<!-- description: ... -->`

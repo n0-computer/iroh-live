@@ -5,9 +5,10 @@
 //! `theme/index.hbs` leaves `<!-- irl:... -->` markers for them, and
 //! `theme/header.hbs` is the one copy of the header.
 
-use std::{fs, path::Path};
+use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
+use fs_err as fs;
 use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use regex::{Captures, Regex};
 
@@ -24,7 +25,7 @@ pub(crate) struct Chapter {
 
 /// Reads the chapters of `docs/SUMMARY.md` in order.
 pub(crate) fn summary(docs: &Path) -> Result<Vec<Chapter>> {
-    let text = fs::read_to_string(docs.join("SUMMARY.md")).context("reading docs/SUMMARY.md")?;
+    let text = fs::read_to_string(docs.join("SUMMARY.md"))?;
     let mut chapters = Vec::new();
     let mut part: Option<String> = None;
     let mut title_seen = false;
@@ -87,6 +88,7 @@ pub(crate) fn first_page(chapters: &[Chapter]) -> Option<String> {
     chapters.first().map(|c| c.path.replace(".md", ".html"))
 }
 
+/// Escapes `text` for an HTML text node.
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")

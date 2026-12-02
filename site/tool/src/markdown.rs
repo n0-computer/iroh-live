@@ -2,28 +2,20 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs, io,
+    io,
     ops::Range,
     path::{Path, PathBuf},
+    process::Command,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
+use fs_err as fs;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
-/// Directories that hold no docs: build output, dependencies and agent notes.
-const SKIP_DIRS: &[&str] = &[
-    "target",
-    "node_modules",
-    "plans",
-    ".git",
-    "build",
-    ".gradle",
-    "dist",
-];
-
 const REPO: &str = "https://github.com/n0-computer/iroh-live";
 
+/// Returns a Markdown parser with the extensions that GitHub and mdBook share.
 fn parser(text: &str) -> Parser<'_> {
     Parser::new_ext(
         text,
@@ -31,19 +23,38 @@ fn parser(text: &str) -> Parser<'_> {
     )
 }
 
-/// Returns every Markdown file under `root`, outside [`SKIP_DIRS`], sorted.
-pub(crate) fn markdown_files(root: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = walkdir::WalkDir::new(root)
-        .into_iter()
-        .filter_entry(|e| {
-            e.depth() == 0 || !SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref())
-        })
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "md"))
-        .map(|e| e.into_path())
+/// Returns every Markdown file under `root` that git tracks or does not ignore, sorted.
+///
+/// The ignore rules leave out build output, dependencies and local notes.
+pub(crate) fn markdown_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let output = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .args(["--", "*.md"])
+        .current_dir(root)
+        .output()
+        .context("running git ls-files")?;
+    ensure!(
+        output.status.success(),
+        "git ls-files failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut files: Vec<PathBuf> = output
+        .stdout
+        .split(|&b| b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| root.join(String::from_utf8_lossy(name).as_ref()))
+        // A tracked file that was deleted in the worktree is still listed.
+        .filter(|path| path.is_file())
         .collect();
     files.sort();
-    files
+    files.dedup();
+    Ok(files)
 }
 
 /// Returns true if `url` starts with a scheme such as `https:` or `mailto:`.
@@ -101,7 +112,7 @@ fn anchors(text: &str) -> HashSet<String> {
 pub(crate) fn check_md(root: &Path) -> Result<()> {
     let mut cache: HashMap<PathBuf, HashSet<String>> = HashMap::new();
     let (mut checked, mut broken) = (0, 0);
-    for path in markdown_files(root) {
+    for path in markdown_files(root)? {
         let text = fs::read_to_string(&path)?;
         for (event, range) in parser(&text).into_offset_iter() {
             let (Event::Start(Tag::Link { dest_url, .. })
@@ -114,10 +125,9 @@ pub(crate) fn check_md(root: &Path) -> Result<()> {
             }
             checked += 1;
             let (file, anchor) = dest_url.split_once('#').unwrap_or((&dest_url, ""));
-            let linked = if file.is_empty() {
-                path.clone()
-            } else {
-                path.parent().unwrap().join(file)
+            let linked = match path.parent() {
+                Some(dir) if !file.is_empty() => dir.join(file),
+                _ => path.clone(),
             };
             let line = text[..range.start].matches('\n').count() + 1;
             let at = format!(
@@ -193,8 +203,7 @@ pub(crate) fn fill_snippets(html: &str, docs: &Path) -> Result<String> {
     for caps in marker.captures_iter(html) {
         let (page, n) = (&caps[1], caps[2].parse::<usize>()?);
         let lang = caps.get(3).map_or("rust", |m| m.as_str());
-        let source =
-            fs::read_to_string(docs.join(page)).with_context(|| format!("reading docs/{page}"))?;
+        let source = fs::read_to_string(docs.join(page))?;
         let blocks = code_blocks(&source, lang);
         let Some(block) = n.checked_sub(1).and_then(|i| blocks.get(i)) else {
             bail!("docs/{page} has {} `{lang}` blocks, not {n}", blocks.len());
@@ -218,7 +227,7 @@ pub(crate) fn fill_snippets(html: &str, docs: &Path) -> Result<String> {
 }
 
 /// Resolves `.` and `..` in a slash-separated path, keeping `..` that leave the root.
-fn normpath(path: &str) -> String {
+pub(crate) fn normpath(path: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for seg in path.split('/') {
         match seg {

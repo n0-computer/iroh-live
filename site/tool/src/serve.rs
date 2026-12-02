@@ -1,8 +1,6 @@
-//! `site serve`: a small static server that resolves clean URLs like GitHub
-//! Pages and Vercel do.
+//! `site serve`: a small static server that resolves clean URLs as Vercel does.
 
 use std::{
-    fs,
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     path::{Component, Path},
@@ -10,8 +8,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use fs_err as fs;
 
-use crate::html::resolve;
+use crate::html::{percent_decode, resolve};
 
 /// Serves `dir` on 127.0.0.1:`port` under the URL path `base`, until killed.
 pub(crate) fn run(dir: &Path, port: u16, base: &str) -> Result<()> {
@@ -36,6 +35,7 @@ pub(crate) fn run(dir: &Path, port: u16, base: &str) -> Result<()> {
     Ok(())
 }
 
+/// Answers one request on `stream` with a file of `dir`, a redirect or the 404 page.
 fn respond(mut stream: TcpStream, dir: &Path, base: &str) -> Result<()> {
     let mut reader = BufReader::new(&stream);
     let mut request = String::new();
@@ -91,28 +91,7 @@ fn respond(mut stream: TcpStream, dir: &Path, base: &str) -> Result<()> {
     Ok(())
 }
 
-fn percent_decode(s: &str) -> String {
-    let mut out = Vec::new();
-    let mut bytes = s.bytes();
-    while let Some(b) = bytes.next() {
-        if b == b'%' {
-            let hex: Vec<u8> = bytes.by_ref().take(2).collect();
-            if let Some(v) = std::str::from_utf8(&hex)
-                .ok()
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-            {
-                out.push(v);
-                continue;
-            }
-            out.push(b);
-            out.extend(hex);
-        } else {
-            out.push(b);
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
+/// Returns the `Content-Type` of a file by its extension.
 fn content_type(path: &Path) -> &'static str {
     match path
         .extension()

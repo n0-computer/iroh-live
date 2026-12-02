@@ -41,7 +41,7 @@ The tasks run the `site` binary of [`tool/`](tool):
 ```sh
 cargo run -p iroh-live-site -- build [--no-api] [--preview] [--base PATH] [--serve [PORT]]
 cargo run -p iroh-live-site -- serve [--port 3000] [--base /] [--dir site/build]
-cargo run -p iroh-live-site -- check           # check-md and check-docs
+cargo run -p iroh-live-site -- check           # the Markdown links and the hand-written reference
 cargo run -p iroh-live-site -- check-html      # the built site, also run by build
 ```
 
@@ -98,11 +98,12 @@ links. Vercel serves `guides/publish.html` at `/guides/publish` with
 
 The API docs are two `cargo doc --no-deps` runs: first the moq git
 dependencies that the library API names, then the library crates of the
-workspace with `--all-features`. rustdoc links to a sibling crate's local
+workspace with `--all-features`. The library crates are the published
+members of the workspace. rustdoc links to a sibling crate's local
 pages only if they exist when it starts, so the order matters. Types from
 crates.io link to docs.rs through cargo's unstable `-Zrustdoc-map`,
-which `build` turns on with `RUSTC_BOOTSTRAP=1` for these commands only (see
-`plans/site/7-api-docs-links.md`). `SITE_CARGO` replaces the `cargo`
+which `build` turns on with `RUSTC_BOOTSTRAP=1` for these commands only.
+`SITE_CARGO` replaces the `cargo`
 command, for a wrapper that limits concurrent builds. rustdoc writes no index
 page for a workspace, so `api-index.html` is that page.
 

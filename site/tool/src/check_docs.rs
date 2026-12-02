@@ -9,9 +9,10 @@
 //! are checked by a unit test in `iroh-live-cli`, since clap is the source
 //! of truth there.
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, path::Path};
 
 use anyhow::{Result, bail};
+use fs_err as fs;
 use regex::Regex;
 
 use crate::markdown::markdown_files;
@@ -30,6 +31,7 @@ pub(crate) fn run(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Returns a problem for every moq rev in the Markdown that differs from the pinned one.
 fn check_moq_rev(root: &Path) -> Result<Vec<String>> {
     let moq_rev = Regex::new(r#"github\.com/moq-dev/moq"[^\n]*?rev\s*=\s*"([0-9a-f]+)""#).unwrap();
     let pinned_rev = Regex::new(r"pinned to rev `([0-9a-f]+)`").unwrap();
@@ -44,7 +46,7 @@ fn check_moq_rev(root: &Path) -> Result<Vec<String>> {
         ]);
     };
     let mut errors = Vec::new();
-    for md in markdown_files(root) {
+    for md in markdown_files(root)? {
         let text = fs::read_to_string(&md)?;
         for caps in moq_rev
             .captures_iter(&text)
@@ -62,6 +64,7 @@ fn check_moq_rev(root: &Path) -> Result<Vec<String>> {
     Ok(errors)
 }
 
+/// Returns a problem for every Cargo feature missing from the feature reference.
 fn check_features(root: &Path) -> Result<Vec<String>> {
     let doc = fs::read_to_string(root.join("docs/reference/features.md"))?;
     let mut errors = Vec::new();

@@ -2,21 +2,22 @@
 //!
 //! The post-build step gives the site clean URLs: every internal link drops
 //! `.html`, and a link to `index.html` names its directory. Vercel (with
-//! `cleanUrls`) serves `foo.html` at `/foo`, and `site serve` does the same. rustdoc's pages under `api/` keep their own links, only the
+//! `cleanUrls`) serves `foo.html` at `/foo`, and `site serve` does the same.
+//! rustdoc's pages under `api/` keep their own links. Only the
 //! `api/index.html` page is ours.
 
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use fs_err as fs;
 use regex::Regex;
 
 use crate::{
     layout::{self, Chapter},
-    markdown::has_scheme,
+    markdown::{has_scheme, normpath},
     seo::{self, Site},
 };
 
@@ -54,18 +55,9 @@ fn clean_url(url: &str) -> Option<String> {
         Some(parent) if parent.is_empty() || parent.ends_with('/') => (parent, true),
         _ => (path, dir),
     };
-    let mut segments: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "." | "" => {}
-            ".." if segments.last().is_some_and(|s| *s != "..") => {
-                segments.pop();
-            }
-            s => segments.push(s),
-        }
-    }
+    let segments = normpath(path);
     let absolute = if path.starts_with('/') { "/" } else { "" };
-    let mut clean = format!("{absolute}{}", segments.join("/"));
+    let mut clean = format!("{absolute}{segments}");
     if dir && !segments.is_empty() {
         clean.push('/');
     }
@@ -75,6 +67,7 @@ fn clean_url(url: &str) -> Option<String> {
     Some(format!("{clean}{rest}"))
 }
 
+/// Matches an `href` attribute, with the URL as the second group.
 fn href_regex() -> Regex {
     Regex::new(r#"(\shref=")([^"]*)(")"#).unwrap()
 }
@@ -103,6 +96,7 @@ fn rewrite_hrefs(text: &str, rel: &str, site: &Site) -> String {
         .into_owned()
 }
 
+/// Cleans every `href` in `text`, as [`clean_url`] does.
 fn clean_hrefs(text: &str) -> String {
     href_regex()
         .replace_all(text, |c: &regex::Captures<'_>| {
@@ -208,6 +202,7 @@ struct Page {
     links: Vec<String>,
 }
 
+/// Collects the ids and the link targets of a page.
 fn parse(text: &str) -> Page {
     let id = Regex::new(r#"\s(?:id|name)="([^"]*)""#).unwrap();
     let tag = Regex::new(r#"<(?:a|img|link|script)\s[^>]*>"#).unwrap();
@@ -222,7 +217,8 @@ fn parse(text: &str) -> Page {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+/// Decodes the `%XX` escapes of a URL path, leaving malformed ones as they are.
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
