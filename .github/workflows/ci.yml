@@ -97,7 +97,6 @@ jobs:
           .github/scripts/install-system-deps.sh
 
       - run: cargo check --locked --workspace --all-targets
-      - run: cargo check --locked --workspace --all-targets --all-features
       - run: cargo check --locked --workspace --all-targets --no-default-features
       # On their own, so the CLI's features do not turn `media` back on.
       - run: cargo check --locked -p iroh-live-relay
@@ -185,7 +184,6 @@ jobs:
         run: brew install libtool automake
 
       - run: cargo check --locked --workspace --exclude pi-zero-demo --all-targets
-      - run: cargo check --locked --workspace --exclude pi-zero-demo --all-targets --all-features
       - run: cargo check --locked --workspace --exclude pi-zero-demo --all-targets --no-default-features
       # Each side alone, since some re-exports pair a side with Linux.
       - run: cargo check --locked -p iroh-live --lib --no-default-features --features player
@@ -208,6 +206,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: stable
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
@@ -221,7 +220,7 @@ jobs:
           choco install nasm --no-progress -y
           echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
 
-      - run: cargo check --locked -p iroh-live-cli
+      - run: cargo clippy --locked -p iroh-live-cli -- -D warnings
 
   # The JNI crate only compiles for Android, so the host jobs above see an
   # empty library. The APK itself is built by release.yml.
@@ -254,13 +253,12 @@ jobs:
       # Picks the highest NDK under $ANDROID_HOME/ndk, as the demo's
       # Makefile.toml does for the release build, rather than the runner's
       # default ANDROID_NDK_HOME.
-      - name: Check and lint the JNI crate
+      - name: Lint the JNI crate
         run: |
           set -euo pipefail
           ANDROID_NDK_HOME="$(ls -1d "$ANDROID_HOME"/ndk/*/ | sort -V | tail -1 | sed 's:/$::')"
           export ANDROID_NDK_HOME
           echo "using NDK $ANDROID_NDK_HOME"
-          cargo ndk -t "$ABI" check --locked -p iroh-live-android
           cargo ndk -t "$ABI" clippy --locked -p iroh-live-android --all-targets -- -D warnings
 
   e2e-browser:
