@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Installs the system libraries that a full Linux build of the workspace
-# needs. ci.yml and site.yml run it. release.yml keeps its own list, which
-# adds JACK.
+# Installs the system libraries for a full Linux workspace build.
+# release.yml keeps its own list, which adds JACK.
 set -euo pipefail
 
 sudo apt-get update

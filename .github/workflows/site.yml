@@ -1,19 +1,12 @@
-# Builds the site and deploys it to Vercel.
-#
-# main (on push or manual dispatch) builds with the API docs and deploys to
-# production. A pull request builds without the API docs, linking /api/ to
-# production, and a branch of this repository also gets a preview and one
-# sticky comment with its URL. Fork pull requests get no secrets and no preview.
-#
-# The build job runs the pull request's code without secrets. Only the deploy
-# job holds the Vercel secrets, and it runs no code from the checkout.
+# Deploys main to production and same-repo pull requests to a preview.
+# Only the deploy job holds secrets, and it runs no code from the checkout.
 name: Site
 
 on:
   push:
     branches: [main]
   pull_request:
-    # Not Cargo.toml or Cargo.lock: ci.yml's clippy run compiles the site tool on those.
+    # Not Cargo.*: ci.yml's clippy run compiles the site tool on those.
     paths:
       - 'docs/**'
       - 'site/**'
@@ -31,8 +24,7 @@ env:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its previous run. Runs on main queue,
-# so a production deploy is never cut off.
+# Cancels stale pull request runs. Main runs queue, so no deploy is cut off.
 concurrency:
   group: site-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -52,8 +44,7 @@ jobs:
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
           tool: cargo-make,mdbook@0.5.2
-      # Only the full build compiles the library crates, which need the cache
-      # and the system libraries.
+      # Only the full build compiles the library crates.
       - if: env.FULL == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -63,8 +54,7 @@ jobs:
       - name: Install system deps
         if: env.FULL == 'true'
         run: .github/scripts/install-system-deps.sh
-      # Builds into site/build and checks its links. A preview is not indexed.
-      # The tasks pass --locked to cargo.
+      # SITE_PREVIEW keeps a preview out of search indexes. The tasks pass --locked.
       - name: Build the site
         run: |
           if [[ "$FULL" == true ]]; then
@@ -84,17 +74,14 @@ jobs:
           path: site/build
           retention-days: 1
 
-  # `cargo make docs-check` for a pull request that changes Markdown or docs/
-  # but no code. ci.yml skips such a pull request and runs these checks on any
-  # other, so the cases below mirror its paths filter. Keep them in sync with
-  # the paths lists in ci.yml and ci-aarch64-zig.yml.
+  # Checks the docs of a docs-only pull request, which ci.yml skips.
   docs:
     name: Docs
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      # Two commits: the merge commit's first parent is the base branch.
+      # Depth 2: the merge commit's first parent is the base branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -103,7 +90,7 @@ jobs:
         id: changes
         run: |
           set -euo pipefail
-          # True if ci.yml runs for this file (mirrors its paths filter).
+          # True if ci.yml runs for this file. Keep in sync with ci.yml and ci-aarch64-zig.yml.
           is_code() {
             case "$1" in
               *.md) return 1 ;;
@@ -162,10 +149,8 @@ jobs:
           name: site
           path: ${{ runner.temp }}/vercel/public
 
-      # `vercel build` compiles `cleanUrls` into the Build Output API layout.
-      # The staged vercel.json keeps only the routing keys of the site's own,
-      # so a pull request cannot set a build command, and its commands do
-      # nothing. `trailingSlash` stays unset: it breaks rustdoc's links.
+      # Keeps only the routing keys, so a pull request cannot set build commands.
+      # `trailingSlash` stays unset: it breaks rustdoc's links.
       - name: Stage the site
         working-directory: ${{ runner.temp }}/vercel
         run: |
@@ -179,16 +164,15 @@ jobs:
             <<< "$config" > vercel.json
           cat vercel.json
 
-      # Only the Vercel CLI's lockfile. A pull request from a fork never gets
-      # here, and a branch of this repository could edit this file anyway.
+      # Only the Vercel CLI's lockfile. Forks never reach this job, and a
+      # same-repo branch could edit this workflow anyway.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: /.github/vercel/
           sparse-checkout-cone-mode: false
 
-      # Installed from the lockfile, before the secrets are in any step's
-      # environment. The CLI needs no install scripts, so none run.
+      # Runs before any step has the secrets. The CLI needs no install scripts.
       - name: Install the Vercel CLI
         working-directory: .github/vercel
         run: |
@@ -196,8 +180,8 @@ jobs:
           npm ci --ignore-scripts --no-fund --no-audit
           echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
 
-      # `--archive=tgz` uploads one file: more than 15000 files fail. The
-      # deployment URL is the last line that `vercel deploy` prints.
+      # `--archive=tgz` uploads one file: more than 15000 files fail.
+      # The deployment URL is the last line that `vercel deploy` prints.
       - name: Deploy
         id: deploy
         working-directory: ${{ runner.temp }}/vercel
@@ -225,8 +209,7 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Deployed to $url ($environment)" >> "$GITHUB_STEP_SUMMARY"
 
-  # One comment per pull request, found by its marker and edited in place.
-  # Only this job's token may write to the pull request.
+  # One sticky comment, found by its marker. Only this job may write to the PR.
   comment:
     name: Comment
     needs: deploy

@@ -7,10 +7,8 @@ name: CI
 on:
   push:
     branches: [main]
-  # A pull request that changes only Markdown, docs/, plans/ or the site
-  # skips CI. site.yml runs the docs checks for it. The site tool is code.
-  # When you change this list, change the same list in ci-aarch64-zig.yml
-  # and the `case` in site.yml's docs job to match.
+  # Docs-only pull requests skip CI, and site.yml checks them. site/tool is code.
+  # Keep in sync with ci-aarch64-zig.yml and the `case` in site.yml's docs job.
   pull_request:
     paths:
       - '**'
@@ -31,8 +29,7 @@ env:
 permissions:
   contents: read
 
-# One run per pull request: a new push cancels the run of the previous one.
-# Runs on main queue.
+# Cancels stale pull request runs. Main runs queue.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -112,17 +109,14 @@ jobs:
       - run: cargo nextest run --locked -p iroh-live-node --no-default-features --features crypto-rind
       # The qlog test needs its feature, which the workspace run leaves off.
       - run: cargo nextest run --locked -p iroh-live-node --features qlog --test qlog
-      # nextest does not run doctests. The workspace includes
-      # iroh-live-doc-tests, so this also compiles the samples in docs/ and
-      # the READMEs.
+      # nextest does not run doctests. Via iroh-live-doc-tests, this also
+      # compiles the samples in docs/ and the READMEs.
       - run: cargo test --doc --locked --workspace --all-features
       - run: cargo doc --locked --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo fmt --check
-      # Every relative link and anchor in the Markdown, and the moq rev and
-      # the feature list in the docs. The nextest run above includes the doc
-      # command tests.
+      # Checks Markdown links and anchors, and the moq rev and feature list in docs.
       - run: cargo run --locked -p iroh-live-site -- check
 
   check-macos:

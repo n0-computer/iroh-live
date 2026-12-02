@@ -29,9 +29,7 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-patch"]
-  # The e2e-browser project and the site's Vercel CLI have committed
-  # lockfiles. The relay's web lockfile is gitignored, so dependabot cannot
-  # track it.
+  # The relay's web lockfile is gitignored, so dependabot cannot track it.
   - package-ecosystem: npm
     directory: /.github/vercel
     cooldown:
