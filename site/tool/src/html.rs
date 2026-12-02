@@ -18,6 +18,7 @@ use regex::Regex;
 use crate::{
     layout::{self, Chapter},
     markdown::has_scheme,
+    seo::{self, Site},
 };
 
 /// mdBook's sidebar script resolves the current page to `index.html` and
@@ -79,6 +80,30 @@ fn href_regex() -> Regex {
     Regex::new(r#"(\shref=")([^"]*)(")"#).unwrap()
 }
 
+/// Cleans the links of the page at `rel` (relative to the site root). A build
+/// without the API docs points its links into `api/` at the production site.
+fn rewrite_hrefs(text: &str, rel: &str, site: &Site) -> String {
+    let dir = rel.rsplit_once('/').map_or("", |(dir, _)| dir);
+    href_regex()
+        .replace_all(text, |c: &regex::Captures<'_>| {
+            let Some(mut url) = clean_url(&c[2]) else {
+                return c[0].to_string();
+            };
+            if !site.api && !url.starts_with('/') {
+                let joined = if dir.is_empty() {
+                    Some(url.clone())
+                } else {
+                    clean_url(&format!("{dir}/{url}"))
+                };
+                if let Some(path) = joined.filter(|p| p.starts_with("api/")) {
+                    url = format!("{}{path}", site.url);
+                }
+            }
+            format!("{}{url}{}", &c[1], &c[3])
+        })
+        .into_owned()
+}
+
 fn clean_hrefs(text: &str) -> String {
     href_regex()
         .replace_all(text, |c: &regex::Captures<'_>| {
@@ -107,7 +132,9 @@ fn is_rustdoc(rel: &Path) -> bool {
 
 /// Fills in the parts of each page that `layout` renders, and rewrites the
 /// built site in `out` to clean URLs.
-pub(crate) fn post_build(out: &Path, chapters: &[Chapter]) -> Result<()> {
+pub(crate) fn post_build(out: &Path, chapters: &[Chapter], site: &Site) -> Result<()> {
+    // The front page, then every docs page, by clean path.
+    let mut sitemap = vec![String::new()];
     for rel in html_files(out).into_iter().filter(|r| !is_rustdoc(r)) {
         let path = out.join(&rel);
         let rel = rel.to_string_lossy().replace('\\', "/");
@@ -115,8 +142,19 @@ pub(crate) fn post_build(out: &Path, chapters: &[Chapter]) -> Result<()> {
         if let Some(page) = rel.strip_prefix("docs/") {
             text = layout::docs_page(&text, page, chapters);
         }
-        fs::write(&path, clean_hrefs(&text))?;
+        // mdBook's docs/index.html is a copy of the first chapter.
+        let canonical = match layout::first_page(chapters) {
+            Some(first) if rel == "docs/index.html" => seo::clean_path(&format!("docs/{first}")),
+            _ => seo::clean_path(&rel),
+        };
+        let special = ["404.html", "toc.html", "print.html", "docs/index.html"];
+        if rel.starts_with("docs/") && !special.iter().any(|s| rel.ends_with(s)) {
+            sitemap.push(canonical.clone());
+        }
+        let text = seo::head(&text, &rel, &canonical, site);
+        fs::write(&path, rewrite_hrefs(&text, &rel, site))?;
     }
+    seo::sitemap(out, &sitemap, site)?;
     let docs = out.join("docs");
     let mut patched = (false, false);
     for entry in fs::read_dir(&docs)? {
@@ -261,6 +299,9 @@ pub(crate) fn check(dir: &Path) -> Result<()> {
         "{} does not exist; run `site build` first",
         dir.display()
     );
+    for file in ["sitemap.xml", "robots.txt", "assets/site.css"] {
+        ensure!(dir.join(file).is_file(), "the built site has no {file}");
+    }
     let api = dir.join("api");
     let has_api = api.is_dir();
     let files = html_files(dir);
@@ -279,8 +320,17 @@ pub(crate) fn check(dir: &Path) -> Result<()> {
         if matches!(name.as_ref(), "print.html" | "404.html" | "toc.html") {
             continue;
         }
-        if let Some(found) = visible_book(&fs::read_to_string(&path)?) {
+        let text = fs::read_to_string(&path)?;
+        if let Some(found) = visible_book(&text) {
             problems.push(format!("{}: visible \"book\": {found}", rel.display()));
+        }
+        if !text.contains(r#"<link rel="canonical""#)
+            || !text.contains(r#"<meta property="og:description""#)
+        {
+            problems.push(format!(
+                "{}: no canonical link or Open Graph tags",
+                rel.display()
+            ));
         }
         for link in &pages[&path].links {
             if link.starts_with("//") || has_scheme(link) {

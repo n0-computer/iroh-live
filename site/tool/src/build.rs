@@ -8,7 +8,10 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::{html, layout, markdown};
+use crate::{
+    html, layout, markdown,
+    seo::{self, Site},
+};
 
 /// Workspace members that are not libraries a reader codes against.
 const NOT_API: &[&str] = &[
@@ -36,16 +39,16 @@ const GIT_DEPS: &[&str] = &[
 /// `base` is the URL path the site is served under, with a leading and a
 /// trailing slash. Only the 404 pages use absolute URLs, every other link is
 /// relative.
-pub(crate) fn run(root: &Path, api: bool, base: &str) -> Result<PathBuf> {
-    let site = root.join("site");
-    let out = site.join("build");
+pub(crate) fn run(root: &Path, site: &Site, base: &str) -> Result<PathBuf> {
+    let src = root.join("site");
+    let out = src.join("build");
     if out.exists() {
         fs::remove_dir_all(&out)?;
     }
     let exe = env::current_exe()?;
     let status = Command::new("mdbook")
         .arg("build")
-        .arg(&site)
+        .arg(&src)
         .env("MDBOOK_OUTPUT__HTML__SITE_URL", format!("{base}docs/"))
         // The installed binary, in place of the `cargo run` that book.toml names.
         .env(
@@ -58,33 +61,34 @@ pub(crate) fn run(root: &Path, api: bool, base: &str) -> Result<PathBuf> {
 
     // The front page, with the shared header and the Rust programs of the
     // library quickstart filled in.
-    let landing = fs::read_to_string(site.join("landing/index.html"))?;
-    let landing = layout::insert_header(&landing, &layout::header(&site, "docs/")?)
+    let landing = fs::read_to_string(src.join("landing/index.html"))?;
+    let landing = layout::insert_header(&landing, &layout::header(&src, "docs/")?)
         .context("landing/index.html")?;
     fs::write(
         out.join("index.html"),
         markdown::fill_snippets(&landing, &root.join("docs"))?,
     )?;
-    copy_dir(&site.join("landing/assets"), &out.join("assets"))?;
+    copy_dir(&src.join("landing/assets"), &out.join("assets"))?;
     fs::copy(
-        site.join("theme/favicon.svg"),
+        src.join("theme/favicon.svg"),
         out.join("assets/favicon.svg"),
     )?;
-    fs::copy(site.join("theme/site.css"), out.join("assets/site.css"))?;
-    if api {
+    fs::copy(src.join("theme/site.css"), out.join("assets/site.css"))?;
+    fs::copy(src.join("theme/og-image.png"), out.join(seo::IMAGE))?;
+    if site.api {
         api_docs(root, &out.join("api"))?;
-        let index = fs::read_to_string(site.join("api-index.html"))?;
-        let index = layout::insert_header(&index, &layout::header(&site, "../docs/")?)
+        let index = fs::read_to_string(src.join("api-index.html"))?;
+        let index = layout::insert_header(&index, &layout::header(&src, "../docs/")?)
             .context("api-index.html")?;
         fs::write(out.join("api/index.html"), index)?;
     }
-    html::post_build(&out, &layout::summary(&root.join("docs"))?)?;
+    html::post_build(&out, &layout::summary(&root.join("docs"))?, site)?;
     // GitHub Pages serves the root 404.html for every missing path. mdBook's
     // copy sets `<base>` to the docs, so its links work from any URL.
     fs::copy(out.join("docs/404.html"), out.join("404.html"))?;
     // GitHub Pages would otherwise run Jekyll over the output.
     fs::write(out.join(".nojekyll"), "")?;
-    fs::copy(site.join("vercel.json"), out.join("vercel.json"))?;
+    fs::copy(src.join("vercel.json"), out.join("vercel.json"))?;
     println!("site written to {} (base path {base})", out.display());
     html::check(&out)?;
     Ok(out)

@@ -14,6 +14,7 @@ mod check_docs;
 mod html;
 mod layout;
 mod markdown;
+mod seo;
 mod serve;
 
 #[derive(Debug, Parser)]
@@ -33,6 +34,11 @@ enum Command {
         /// Sets the URL path that the site is served under, such as `/preview/pr42/`.
         #[arg(long, env = "SITE_BASE", default_value = "/")]
         base: String,
+        /// Sets the production root URL, for canonical links, the sitemap and
+        /// the API links of a build without API docs. A build whose base path
+        /// differs from this URL's path is a preview and gets `noindex`.
+        #[arg(long, env = "SITE_URL", default_value = "https://iroh.live/")]
+        site_url: String,
         /// Serves the site after the build, on PORT (default 3000).
         #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "3000")]
         serve: Option<u16>,
@@ -71,10 +77,12 @@ fn main() -> Result<()> {
         Command::Build {
             no_api,
             base,
+            site_url,
             serve,
         } => {
             let base = normalize_base(&base);
-            let out = build::run(&root, !no_api, &base)?;
+            let site = seo::Site::new(&site_url, &base, !no_api);
+            let out = build::run(&root, &site, &base)?;
             if let Some(port) = serve {
                 serve::run(&out, port, &base)?;
             }

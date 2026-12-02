@@ -82,6 +82,11 @@ pub(crate) fn summary(docs: &Path) -> Result<Vec<Chapter>> {
     Ok(chapters)
 }
 
+/// Returns the first chapter's page as `.html`, relative to `docs/`.
+pub(crate) fn first_page(chapters: &[Chapter]) -> Option<String> {
+    chapters.first().map(|c| c.path.replace(".md", ".html"))
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")

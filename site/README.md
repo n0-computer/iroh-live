@@ -14,6 +14,7 @@ site/
   theme/iroh-live.js        the theme toggle, the search dialog, the current heading
   theme/head.hbs            sets the theme before the page renders
   theme/favicon.svg         the favicon; the header draws the logo inline
+  theme/og-image.png        the image of link previews (1200x630)
   landing/index.html        the front page, ported from the iroh.live site
   landing/assets/           its CSS, script, fonts and platform logos
   api-index.html            the index of the API docs, copied to build/api/
@@ -55,6 +56,14 @@ on GitHub Pages or `/iroh-live/preview/pr42/` for a preview. `--base` or the
 relative, so only the 404 pages and `site-url` in mdBook use it. `serve`
 takes the same `--base` and serves the site below it.
 
+`--site-url` or `SITE_URL` (default `https://iroh.live/`) is the production
+root URL, with its path, such as `https://n0-computer.github.io/iroh-live/`.
+Canonical links, link previews and `sitemap.xml` use it. A build whose base
+path differs from the path of `SITE_URL` is a preview: every page gets
+`noindex` and `robots.txt` disallows all. A build with `--no-api` points
+its links into `api/` at `SITE_URL`, so a preview without API docs has no
+broken links.
+
 While editing pages, `mdbook serve site` serves the docs alone with live
 reload. It runs the preprocessor through `cargo run`. It has no clean URLs,
 no front page and no `site.css`, so the header and fonts are unstyled; use
@@ -64,6 +73,15 @@ no front page and no `site.css`, so the header and fonts are unstyled; use
 palette (on `data-theme` of `<html>`), the fonts, the radii and the header
 height. `build` copies it to `build/assets/site.css`, and the front page,
 the docs template and `api-index.html` link it before their own styles.
+
+## Metadata
+
+Every page gets a canonical link, a description, and Open Graph and Twitter
+tags with `og-image.png`. A docs page's description is its first paragraph,
+shortened to about 160 characters. A page can set its own with an HTML
+comment, which GitHub does not show: `<!-- description: ... -->`.
+`sitemap.xml` lists the front page and the docs pages by clean URL, without
+the API docs, and `robots.txt` points at it.
 
 ## Clean URLs
 
@@ -129,9 +147,12 @@ blockquote is a quote.
 
 The front page is plain HTML, CSS and a small script, ported from the
 iroh.live Dioxus site, and shares the theme choice with the docs through
-the `mdbook-theme` key in local storage. Its Rust programs are the two in
-the Rust quickstart, which `iroh-live-doc-tests` compiles; `build` copies
-them in for each `<!-- snippet: PAGE N -->` marker.
+the `mdbook-theme` key in local storage. Its code window comes from the docs: the CLI tab from
+[`docs/front-page.md`](../docs/front-page.md), whose commands the `irl`
+parse test checks, and the Rust tabs from the Rust quickstart, which
+`iroh-live-doc-tests` compiles. `build` fills each
+`<!-- snippet: PAGE N [LANG] -->` marker with the N-th block in LANG
+(default `rust`) of that page.
 
 ## Links that leave the docs
 
