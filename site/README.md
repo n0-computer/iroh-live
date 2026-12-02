@@ -108,9 +108,10 @@ page for a workspace, so `api-index.html` is that page.
 
 The [site workflow](../.github/workflows/site.yml) builds the site and
 deploys it to Vercel: `main` with the API docs to production, and each pull
-request as a preview built with `SITE_PREVIEW=1 build --no-api`. A pull
-request that changes Markdown or `docs/` but no code skips CI, so this
-workflow runs `cargo make docs-check` for it.
+request as a preview built with `SITE_PREVIEW=1 build --no-api`. The
+[docs workflow](../.github/workflows/docs.yml) runs `cargo make docs-check`
+on every pull request that changes Markdown or `docs/`. CI also runs it when
+code changes.
 
 ## Why mdBook with a theme
 

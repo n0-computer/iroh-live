@@ -10,7 +10,6 @@ on:
     paths:
       - 'docs/**'
       - 'site/**'
-      - '**/*.md'
       - '.github/workflows/site.yml'
       - '.github/vercel/**'
   workflow_dispatch:
@@ -73,61 +72,6 @@ jobs:
           name: site
           path: site/build
           retention-days: 1
-
-  # Checks the docs of a docs-only pull request, which ci.yml skips.
-  docs:
-    name: Docs
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      # Depth 2: the merge commit's first parent is the base branch.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Check what the pull request changes
-        id: changes
-        run: |
-          set -euo pipefail
-          # True if ci.yml runs for this file. Keep in sync with ci.yml and ci-aarch64-zig.yml.
-          is_code() {
-            case "$1" in
-              *.md) return 1 ;;
-              site/tool/*) return 0 ;;
-              docs/* | plans/* | site/* | .github/vercel/* | .github/workflows/site.yml) return 1 ;;
-              *) return 0 ;;
-            esac
-          }
-          mapfile -t files < <(git diff --name-only --no-renames HEAD^1 HEAD)
-          docs=false code=false
-          for f in "${files[@]}"; do
-            [[ $f == *.md || $f == docs/* ]] && docs=true
-            is_code "$f" && code=true
-          done
-          # ci.yml runs the docs checks whenever code changed.
-          echo "docs=$docs code=$code"
-          if $docs && ! $code; then echo run=true; else echo run=false; fi >> "$GITHUB_OUTPUT"
-      - if: steps.changes.outputs.run == 'true'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-      - if: steps.changes.outputs.run == 'true'
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
-        with:
-          tool: cargo-make
-      # The full build's cache, restored only.
-      - if: steps.changes.outputs.run == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: site-api
-          save-if: false
-      - name: Install system deps
-        if: steps.changes.outputs.run == 'true'
-        run: .github/scripts/install-system-deps.sh
-      # The task passes --locked to cargo.
-      - if: steps.changes.outputs.run == 'true'
-        run: cargo make docs-check
 
   deploy:
     name: Deploy

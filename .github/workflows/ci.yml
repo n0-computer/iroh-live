@@ -7,8 +7,7 @@ name: CI
 on:
   push:
     branches: [main]
-  # Docs-only pull requests skip CI, and site.yml checks them. site/tool is code.
-  # Keep in sync with ci-aarch64-zig.yml and the `case` in site.yml's docs job.
+  # Docs-only pull requests skip CI, and docs.yml checks them. site/tool is code.
   pull_request:
     paths:
       - '**'

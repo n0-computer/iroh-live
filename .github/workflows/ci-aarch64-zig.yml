@@ -10,7 +10,7 @@ name: CI (aarch64, zigbuild)
 # every other target.
 
 on:
-  # Same paths as ci.yml. Keep in sync with it and the `case` in site.yml's docs job.
+  # Same paths as ci.yml.
   pull_request:
     branches: [main]
     paths:
