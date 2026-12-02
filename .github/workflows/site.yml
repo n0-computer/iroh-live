@@ -1,20 +1,22 @@
-# Builds the site (front page, docs and API docs) and uploads it as an
-# artifact. site-deploy.yml assembles the artifacts into one GitHub Pages
-# deploy when this workflow completes.
+# Builds the site and uploads it as an artifact. site-deploy.yml assembles
+# the artifacts into one GitHub Pages deploy when this workflow completes.
+# This file only builds, so that a switch to another host replaces only the
+# deploy workflow.
 #
-# - A push to main uploads `site-main`, which becomes the root of the site.
-#   The API docs change with the code, so every push to main builds.
-# - A pull request from a branch of this repository uploads `site-pr-<N>`,
-#   built for the base path preview/pr<N>/. Pull requests from forks get the
-#   build and the checks but no artifact and so no preview.
+# - A push to main builds the full site, with the API docs, and uploads
+#   `site-main`, which becomes the root of the site. The API docs change with
+#   the code, so every push to main builds.
+# - A pull request builds the site without the API docs, which needs no
+#   system libraries and no cache. A pull request from a branch of this
+#   repository uploads `site-pr-<N>`, built for the base path preview/pr<N>/.
+#   Its links to /api/ go to production. Pull requests from forks get the
+#   build but no artifact and so no preview.
 # - Closing a pull request runs only the `closed` job, so that site-deploy.yml
 #   runs again and leaves the closed preview out.
-# - A pull request runs every Rust sample the docs show: the doctests, which
-#   cover the guide programs and the crate READMEs, and the CLI unit tests,
-#   which parse every `irl` command in docs/.
 #
-# The pull request trigger is path-filtered, so this workflow must not become
-# a required check. ci.yml carries the required `ci-ok` check.
+# ci.yml checks the docs: the links, the reference and the Rust and `irl`
+# samples. The pull request trigger is path-filtered, so this workflow must
+# not become a required check. ci.yml carries the required `ci-ok` check.
 name: Site
 
 on:
@@ -25,18 +27,14 @@ on:
     paths:
       - 'docs/**'
       - 'site/**'
-      - '*.md'
-      - '**/README.md'
-      - 'iroh-live/src/lib.rs'
-      - 'iroh-live-cli/src/**'
-      - 'scripts/check-*.py'
-      - 'Makefile.toml'
       - '.github/workflows/site.yml'
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Only the full build has the API docs.
+  FULL: ${{ github.event_name != 'pull_request' }}
 
 permissions:
   contents: read
@@ -48,49 +46,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The Markdown links and the hand-written reference. ci.yml runs these too,
-  # but it skips pull requests that change only the docs.
-  check:
-    name: Check docs
-    if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: cargo run --locked -p iroh-live-site -- check
-
-  samples:
-    name: Doc samples
-    if: github.event_name != 'push' && github.event.action != 'closed'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-on-failure: true
-          key: site-samples
-      # The same packages as ci.yml, for --all-features.
-      - name: Install system deps
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libpipewire-0.3-dev libclang-dev \
-            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
-            libva-dev nasm
-      # The guide programs (the `pages!` list in iroh-live/src/lib.rs) and the
-      # crate READMEs are doctests.
-      - run: cargo test --doc --locked --workspace --all-features
-      # The unit tests of the CLI parse every `irl` command in docs/ and
-      # check docs/reference/cli.md against the clap types.
-      - run: cargo test --locked -p iroh-live-cli --all-features --bins
-
   build:
     name: Build
     if: github.event.action != 'closed'
@@ -108,14 +63,19 @@ jobs:
           toolchain: stable
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
-          tool: mdbook@0.5.2,cargo-make
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          tool: mdbook@0.5.2
+      # The API docs build every library crate with all features, which the
+      # cache and the system libraries are for. Without them the build
+      # compiles only the site tool, in well under a minute. Only main
+      # builds them, so only main saves the cache.
+      - if: env.FULL == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-on-failure: true
-          key: site-build
-      # The API docs build every library crate with all features. The relay's
-      # build script needs npm, which the runner image has.
+          shared-key: site-api
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The relay's build script needs npm, which the runner image has.
       - name: Install system deps
+        if: env.FULL == 'true'
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends \
             libasound2-dev libpipewire-0.3-dev libclang-dev \
@@ -145,7 +105,13 @@ jobs:
           echo "SITE_BASE=$path" >> "$GITHUB_ENV"
           echo "site base: $path"
       # Builds into site/build and checks the links of the built HTML.
-      - run: cargo make site
+      - name: Build the site
+        run: |
+          if [[ "$FULL" == true ]]; then
+            cargo run --locked -p iroh-live-site -- build
+          else
+            cargo run --locked -p iroh-live-site -- build --no-api
+          fi
       # site-deploy.yml takes the newest unexpired artifact of each name. A
       # preview whose artifact expired drops out until its next push, and
       # production needs a push to main within 90 days.
