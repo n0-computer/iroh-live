@@ -111,6 +111,13 @@ jobs:
       - name: Build irl
         run: cargo build --locked --profile release-dist -p iroh-live-cli --target ${{ matrix.target }}
 
+      # Each target here is native to its runner, so the binary runs.
+      - name: Smoke-test the binary
+        shell: bash
+        env:
+          BIN: target/${{ matrix.target }}/release-dist/${{ matrix.bin }}
+        run: '"$BIN" --version'
+
       - name: Stage the binary
         shell: bash
         run: cp "target/${{ matrix.target }}/release-dist/${{ matrix.bin }}" "${{ matrix.asset }}"
