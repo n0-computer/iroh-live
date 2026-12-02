@@ -59,7 +59,7 @@ let mut frames = player.video_frames();
 # }
 ```
 
-The [library quickstart](../docs/getting-started/library-quickstart.md) has
+The [Rust quickstart](../docs/getting-started/library-quickstart.md) has
 both sides as complete programs, with their imports.
 
 ## Examples

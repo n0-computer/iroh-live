@@ -29,9 +29,8 @@ irl watch <TICKET>
 
 Without a camera, `irl publish --test-source` publishes a test pattern and a
 beeping tone. To open the stream in a browser, run the iroh-live relay and
-open `http://localhost:4443/?name=<TICKET>`, as the
-[CLI quickstart](docs/guides/browsers.md)
-shows.
+open `http://localhost:4443/?name=<TICKET>`, as
+[Watch in a browser](docs/guides/browsers.md) shows.
 
 ## Using iroh-live in Rust
 
@@ -40,17 +39,17 @@ shows.
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full"] }
 ```
 
-The [library quickstart](docs/getting-started/library-quickstart.md) has a
+The [Rust quickstart](docs/getting-started/library-quickstart.md) has a
 complete publisher and viewer.
 
 ## Documentation
 
-The [book in `docs/`](docs/introduction.md) starts from what you want to do:
+The [docs in `docs/`](docs/introduction.md) start from what you want to do:
 
-- **Build an app:** the [CLI quickstart](docs/getting-started/cli-quickstart.md),
-  the [library quickstart](docs/getting-started/library-quickstart.md), the
-  [call tutorial](docs/advanced/call-app.md), then the
-  [guides](docs/advanced/use-cases.md).
+- **Build an app:** the [Quickstart](docs/getting-started/cli-quickstart.md)
+  and the [Rust quickstart](docs/getting-started/library-quickstart.md), then
+  the guides, starting at [Publish a camera, screen or file](docs/guides/publish.md).
+  [What you can build](docs/advanced/use-cases.md) lists recipes.
 - **Run a relay:** [Run the iroh-live relay](docs/advanced/run-relay.md) and
   the [relay reference](docs/reference/relay.md).
 - **Work on iroh-live:** [Contributing](docs/internals/contributing.md) and the

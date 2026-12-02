@@ -26,7 +26,7 @@ relay.
 
 ## Documentation
 
-- [Serve browsers](../docs/guides/browsers.md): watching and publishing from a
+- [Watch in a browser](../docs/guides/browsers.md): watching and publishing from a
   browser, browser support, and the web client in `web/`.
 - [Relay reference](../docs/reference/relay.md): flags, access rules, pulls,
   ports, HTTP endpoints and the key file.

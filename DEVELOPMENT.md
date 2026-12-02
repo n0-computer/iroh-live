@@ -1,12 +1,12 @@
 # Development guide
 
-[README.md](README.md) has the quick start. The book in
-[docs/](docs/SUMMARY.md) has the guides, the reference and the architecture,
+[README.md](README.md) has the quick start. The pages in
+[docs/](docs/SUMMARY.md) have the guides, the reference and the internals,
 and the crate docs describe the main types.
 
 Codecs, capture, decoding, and the wgpu renderer live upstream in `moq-video`
 and `moq-audio`. See
-[docs/architecture/index.md](docs/internals/index.md#upstream-media).
+[docs/internals/index.md](docs/internals/index.md#upstream-media).
 
 ## Build and test
 
@@ -33,12 +33,13 @@ Run `cargo make check-all` before you commit code. The `--no-default-features`
 run is where feature-gated mistakes show up. The browser suite needs
 `npm ci` and `npx playwright install chromium` in `tests/e2e-browser` once.
 
-For docs, run `cargo test --doc -p iroh-live --all-features`, which compiles
-the guide's Rust programs, `python3 scripts/check-links.py` and
-`python3 scripts/check-docs.py`. `cargo make site` builds the
+For docs, run `cargo test --doc -p iroh-live-doc-tests`, which compiles
+every Rust block in `docs/` and the crate READMEs, and
+`cargo run -p iroh-live-site -- check`, which checks the links and the
+hand-written reference. `cargo make site` builds the
 documentation site with the API docs, see
 [site/README.md](site/README.md). See
-[docs/contributing.md](docs/internals/contributing.md) for the docs rules.
+[docs/internals/contributing.md](docs/internals/contributing.md) for the docs rules.
 
 A test that has to see a rendition switch within its timeout shortens the
 timers in `PlayerConfig::adaptation`, as the patchbay suite does.
@@ -86,7 +87,7 @@ latest-wins slot, PCM through a bounded fan-out.
 `moq_video::decode::Consumer::read` is not cancel safe. Never poll it from a
 `select!` arm. Each video decoder has a task that reads it in a plain loop and
 forwards over a bounded channel. See
-[docs/architecture/subscribe.md](docs/internals/subscribe.md).
+[docs/internals/subscribe.md](docs/internals/subscribe.md).
 
 Networking, adaptation, and rooms run as tokio tasks. Audio output is a cpal
 callback on a real-time thread that `moq_audio::playback::Engine` owns.
@@ -94,7 +95,7 @@ callback on a real-time thread that `moq_audio::playback::Engine` owns.
 ## Conventions
 
 The runtime conventions are in
-[the architecture overview](docs/internals/index.md#conventions). For code
+[the internals overview](docs/internals/index.md#conventions). For code
 and prose:
 
 - `tracing` with structured fields. Use `throttled-tracing` for anything that
@@ -111,4 +112,4 @@ bitrate, which is a ceiling for the encoder rather than what it sends.
 `Adaptation::fit_ratio` (1.25) covers that gap. It was measured with openh264,
 VA-API, and one patchbay lab only. Loss on a subscriber is measured over its
 own packets, which are mostly acknowledgements. See
-[docs/architecture/adaptive.md](docs/internals/adaptive.md).
+[docs/internals/adaptive.md](docs/internals/adaptive.md).

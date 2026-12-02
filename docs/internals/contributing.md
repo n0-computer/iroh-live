@@ -57,28 +57,31 @@ Rules that keep the pages consistent:
 
 ## Code in the docs
 
-`rust` blocks in the getting-started, guide and advanced pages and in
-[Player settings](../reference/player.md) are compiled as doctests of
-`iroh-live`, through the `guide` module at the end of `iroh-live/src/lib.rs`.
-A new page with Rust code goes into its `pages!` list. Hide setup lines with
-`#`, mark a program `rust,no_run`, and mark a fragment that cannot compile on
-its own `rust,ignore`. Blocks in the other pages are not compiled, so link to
-the API docs instead of pasting a signature.
+Every `rust` block in every page of `docs/` and in every crate README
+compiles as a doctest of the `iroh-live-doc-tests` crate. Its build script
+finds the pages by itself, so a new page needs no registration. The crate's
+dev-dependencies turn on the features that the pages use.
+
+- A `rust` block compiles and runs. Mark a complete program `rust,no_run`,
+  since most programs open devices or wait for peers.
+- Hide setup lines, such as imports and a wrapping function, with a leading
+  `# `. They compile, and the reader does not see them. A short excerpt with
+  hidden setup is better than an uncompiled one.
+- Mark a fragment that cannot compile on its own `rust,ignore`. Use `text`
+  for output, diagrams, and anything that is not Rust.
 
 Run these checks before you commit docs:
 
 ```sh
-cargo test --doc -p iroh-live --all-features
-python3 scripts/check-links.py
-python3 scripts/check-docs.py
+cargo test --doc -p iroh-live-doc-tests
+cargo run -p iroh-live-site -- check
 cargo make site
 ```
 
-The first compiles the guide programs. The second checks every relative
-link and anchor in the repository's Markdown. The third checks that each
-page with a `rust,no_run` block is in the `pages!` list, that every moq rev
-in the docs matches the root `Cargo.toml`, and that every Cargo feature is
-in [Cargo features](../reference/features.md). The last builds the site, with
-the API docs, and checks the links between its pages. A test in
-`iroh-live-cli` also checks that the [`irl` CLI reference](../reference/cli.md)
-names every flag.
+The first compiles every Rust block. The second checks every relative link
+and anchor in the repository's Markdown, that every moq rev in the docs
+matches the root `Cargo.toml`, and that every Cargo feature is in
+[Cargo features](../reference/features.md). The last builds the site, with
+the API docs, and checks the links between its pages. Tests in
+`iroh-live-cli` also check that the [`irl` CLI reference](../reference/cli.md)
+names every flag, and that every `irl` command in a shell block parses.
