@@ -73,6 +73,7 @@ jobs:
         with:
           cache-on-failure: true
           key: release-${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The same list ci.yml builds against, so a pull request that passes there
       # has the headers it needs here.
@@ -136,6 +137,7 @@ jobs:
         with:
           cache-on-failure: true
           key: release-linux-aarch64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install dpkg-deb (for sysroot creation)
         run: |
@@ -202,6 +204,7 @@ jobs:
         with:
           cache-on-failure: true
           key: release-android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Gradle
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

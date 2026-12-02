@@ -82,6 +82,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install system deps
         run: |
@@ -170,6 +171,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install system deps
         run: brew install libtool automake
@@ -201,6 +203,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # aws-lc-sys assembles its x86_64 primitives with NASM, which the Windows
       # image does not carry.
@@ -237,6 +240,7 @@ jobs:
         with:
           cache-on-failure: true
           key: check-android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Picks the highest NDK under $ANDROID_HOME/ndk, as the demo's
       # Makefile.toml does for the release build, rather than the runner's
@@ -264,6 +268,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install system deps
         run: |
