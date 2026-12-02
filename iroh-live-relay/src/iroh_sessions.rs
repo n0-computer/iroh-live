@@ -107,11 +107,9 @@ impl IrohSessions {
 
     /// Returns this handler with `policy` deciding who may pull without open pulls.
     ///
-    /// The relay asks it about the session's peer and token at the path of the
-    /// ticket's broadcast, and the session may pull if the authorization's
-    /// subscribe half covers that path. The relay's own pull policy puts
-    /// there what a token lets its holder pull, not what it reads. Without one, no session pulls unless the pulls are
-    /// open. It should require a token, as a
+    /// It is asked at the ticket's path, and the session may pull if the
+    /// grant's subscribe half covers that path. Without one, no session pulls
+    /// unless the pulls are open. It should require a token, as a
     /// [`Verify`](moq_ext_access::policy::Verify) without a fallback does,
     /// since an open policy would let every session pull.
     #[must_use]
@@ -122,12 +120,9 @@ impl IrohSessions {
 
     /// Returns this handler with the policies, the session bound and the watched files of `policies`.
     ///
-    /// A session that presented a token lasts at most
-    /// [`max_session`](crate::Config::max_session). When the key file or the
-    /// revocation file changes, which the handler checks once a second, every
-    /// live session that presented a token is decided again, and closed if
-    /// its grant changed or its token no longer verifies. Call it within a
-    /// tokio runtime, which runs the check.
+    /// When the key file or the revocation file changes, every live session
+    /// with a token is decided again. Call it within a tokio runtime, which
+    /// checks the files once a second.
     #[doc(hidden)]
     #[must_use]
     pub fn with_policies(mut self, policies: &crate::Policies) -> Self {
@@ -272,7 +267,6 @@ impl IrohSessions {
                 return Err(AcceptError::from_err(rejection));
             }
         };
-        // A session with a token is bounded, and decided again when the keys change.
         let mut recheck = Vec::new();
         let mut bounded = false;
         if token.is_some() {
@@ -384,12 +378,11 @@ impl IrohSessions {
 
     /// Decides a session that names `ticket`, which the relay pulls for it.
     ///
-    /// Two decisions. The session's own rights are decided at the path it
-    /// dialed, as any session's are, and a rejection there only leaves it
-    /// without them. Whether it reads the ticket's broadcast is decided at the
-    /// ticket's path, which must admit the session, and only its subscribe
-    /// half counts. Returns the session's authorization, whether it reads the
-    /// ticket, and each decision that admitted it with its request.
+    /// The session's own rights are decided at the path it dialed, where a
+    /// rejection only leaves it without them. Whether it reads the ticket is
+    /// decided at the ticket's path, which must admit the session. Returns
+    /// the authorization, whether it reads the ticket, and each decision that
+    /// admitted it.
     async fn decide_ticket(
         &self,
         peer: EndpointId,
@@ -427,10 +420,8 @@ impl IrohSessions {
 
     /// Starts the pull of `ticket`, which the session named as `name`.
     ///
-    /// Without [open pulls](Pulls::with_open_pulls) the pull policy decides,
-    /// at the ticket's path with the session's `token`, and its grant's
-    /// subscribe half must cover that path. With them the session must read the ticket's path,
-    /// which `reads_ticket` says.
+    /// Without [open pulls](Pulls::with_open_pulls) the pull policy decides at
+    /// the ticket's path. With them, reading the path is enough.
     async fn start_pull(
         &self,
         peer: EndpointId,
@@ -470,10 +461,9 @@ impl IrohSessions {
 
     /// Runs an admitted session until it ends, its authorization expires, or the relay shuts down.
     ///
-    /// When the key file changes, the decisions in `recheck` are made again,
-    /// and the session closes if one is rejected or its grant changed. A
-    /// `bounded` session expires at the relay's `--max-session` bound before
-    /// its token does, so the relay then asks the client to reconnect.
+    /// When the key file changes, the decisions in `recheck` are made again.
+    /// A `bounded` session reaches `--max-session` before its token expires,
+    /// so the relay then asks the client to reconnect.
     async fn run(
         &self,
         session: moq_net::Session,
@@ -548,8 +538,6 @@ impl IrohSessions {
 
 impl IrohSessions {
     /// Makes the decisions in `recheck` again, and returns how to end the session if one changed.
-    ///
-    /// See [`ending_for`] for how a changed decision ends the session.
     async fn decide_again(&self, recheck: &[Decided]) -> Option<Ending> {
         for decided in recheck {
             let decision = moq_ext_access::policy::decide_within(
@@ -602,26 +590,17 @@ fn request_of(request: &PeerRequest) -> SessionRequest {
 /// How the relay ends a session that it no longer serves as it admitted it.
 #[derive(Debug)]
 enum Ending {
-    /// Closes the session with this code.
-    ///
-    /// A client takes [`Expired`](moq_net::Error::Expired) and
-    /// [`Unauthorized`](moq_net::Error::Unauthorized) as a refusal of its token.
+    /// Closes the session with this code, which a client takes as a refusal of its token.
     Close(moq_net::Error),
     /// Sends a GOAWAY, so the client dials a new session with the same token.
-    ///
-    /// The old session serves until the new one is up, or until
-    /// [`DRAIN_DEADLINE`].
     Reconnect,
 }
 
 /// Returns how to end a session admitted with `admitted`, given the decision made again now.
 ///
-/// A rejection closes the session with the rejection's code, which the
-/// client takes as a refusal of its token. A token that still verifies is
-/// never a refusal: a changed grant, wider or narrower, asks the client to
-/// reconnect, and its new session gets the new grant. A narrower grant thus
-/// keeps serving the admitted one until the new session is up, at most
-/// [`DRAIN_DEADLINE`]. An unchanged grant keeps the session.
+/// A rejection closes the session. A token that still verifies is never a
+/// refusal: a changed grant, wider or narrower, asks the client to reconnect.
+/// A narrower grant thus serves for at most [`DRAIN_DEADLINE`] more.
 fn ending_for(decision: &policy::Decision, admitted: &Grant) -> Option<Ending> {
     match decision {
         Err(rejection) => Some(Ending::Close(rejection.code().clone())),

@@ -1,9 +1,7 @@
 //! A token verifier for rcan capability chains, bound to the peer's key.
 //!
-//! A chain is a sequence of rcan delegations in format version 2. Each link
-//! carries a capability in the resource form, see [`MoqCapability`]: verbs
-//! over byte ranges of resource names, where the moq path `P` is the resource
-//! `<mount>/P/`.
+//! A chain is a sequence of rcan delegations in format version 2, each
+//! carrying a capability in the resource form, see [`MoqCapability`].
 
 use std::{
     borrow::Borrow,
@@ -35,15 +33,13 @@ pub const MAX_LINK_BYTES: usize = 2 * 1024;
 /// The moq path `live/alice` is the resource `moq/live/alice/`.
 pub const DEFAULT_MOUNT: &str = "moq";
 
-/// The prefix of a capability chain token.
-///
-/// The `2` names rcan's delegation format version 2, which this crate reads.
+/// The prefix of a capability chain token, named after rcan's format version 2.
 const CHAIN_PREFIX: &str = "rcan2:";
 
 /// The prefix of a chain token in rcan's version-1 format, which this crate refuses.
 const V1_PREFIX: &str = "rcan1:";
 
-/// The most bytes an encoded chain may take: the link count and [`MAX_LINKS`] links with their lengths.
+/// The most bytes an encoded chain may take.
 const MAX_CHAIN_BYTES: usize = 1 + MAX_LINKS * (2 + MAX_LINK_BYTES);
 
 /// An error from building or decoding a [`Chain`].
@@ -89,7 +85,6 @@ pub enum ChainError {
 }
 
 impl ChainError {
-    /// Returns a [`ChainError::Malformed`] with `reason`.
     fn malformed(reason: impl fmt::Display) -> Self {
         Self::Malformed {
             reason: reason.to_string(),
@@ -106,15 +101,12 @@ impl From<ChainError> for Rejection {
 
 /// What a holder may publish, subscribe to and have a node pull, as a chain link carries it.
 ///
-/// A builder over the resource form: each prefix `P` becomes the resource
-/// `<mount>/P/`, the empty prefix the resource `<mount>/`. Subscribing is the
-/// `read` verb, publishing `write`, and pulling `use`. A node pulls a ticket
-/// for a holder only where it has `read` and `use` together, so a pull prefix
-/// counts only where a subscribe prefix covers it too. Prefixes are absolute
-/// paths. Build one with [`new`](Self::new) and the `with_*` methods.
-///
-/// The resource `<mount>/P` without the trailing `/` names a single key, which
-/// is no moq path, so a grant in that form grants nothing on a moq node.
+/// Each absolute prefix `P` becomes the resource `<mount>/P/`. Subscribing is
+/// the `read` verb, publishing `write`, and pulling `use`. A node pulls only
+/// where `read` and `use` hold together, since a pull makes it dial an
+/// endpoint the holder chose, so a pull prefix counts only where a subscribe
+/// prefix covers it. A resource without the trailing `/` names a single key,
+/// which grants nothing on a moq node.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MoqCapability {
@@ -157,7 +149,7 @@ impl MoqCapability {
 
     /// Returns this capability with `pull` as the paths the holder may have a node pull under.
     ///
-    /// A pull also needs subscribing to the path, see the type's docs.
+    /// A pull also needs subscribing to the path.
     #[must_use]
     pub fn with_pull(mut self, pull: impl Into<Prefixes>) -> Self {
         self.pull = pull.into();
@@ -189,8 +181,6 @@ impl MoqCapability {
     }
 
     /// Returns what `cap` grants on the moq paths under `mount`.
-    ///
-    /// A pull needs `read` and `use` together.
     fn from_resource(cap: &ResourceCap, mount: &str) -> Self {
         Self {
             subscribe: cap.moq_prefixes(mount, Verb::Read),
@@ -210,38 +200,25 @@ impl MoqCapability {
     }
 }
 
-/// Revoked chain links, read synchronously on each decision.
+/// Revoked chain links, which a [`RcanVerifier`] asks about on every decision.
 ///
-/// A [`RcanVerifier`] with revocations refuses a chain that holds a revoked
-/// link. Keep the set in memory and fill it from elsewhere, such as a
-/// background task that follows a revocation list: the verifier asks on every
-/// decision, so `is_revoked` must not block.
+/// The verifier asks synchronously, so `is_revoked` must not block: keep the
+/// set in memory and fill it from elsewhere.
 pub trait Revocations: fmt::Debug + Send + Sync + 'static {
     /// Returns `true` if the link with this encoding is revoked.
     ///
-    /// The encoding is rcan's, of one link, as [`Chain::link_string`] spells
-    /// it in base32.
+    /// The encoding is rcan's, which [`Chain::link_string`] spells in base32.
     fn is_revoked(&self, link: &[u8]) -> bool;
 }
 
 /// A [`TokenVerifier`] of rcan capability chains that a principal issued.
 ///
-/// The principal is the key whose space the verifier shares, such as a
-/// node's own key or an app's account key. A chain starts with a link the
-/// principal issued, and each later link delegates it on, up to [`MAX_LINKS`]
-/// links. The chain grants the meet of its links: what every link grants.
-/// A later link that names more than the links before it grants no more.
-///
-/// The chain is bound to the peer that presents it, as the transport
-/// authenticated it, in one of two forms. Either its last link names the
-/// peer, or, with [`with_service`](Self::with_service), the peer signed its
-/// last link and addressed it to the service's key, such as a relay's
-/// endpoint id. Either way a stolen chain is useless without the peer's key.
-///
-/// A valid chain admits the peer with the moq grant of its meet, under the
-/// verifier's mount and within its root. The authorization expires with the
-/// earliest link: rcan names the last second a link is valid, so the
-/// authorization expires one second after it.
+/// A chain starts with a link the principal issued, and grants the meet of
+/// its links, so a later link never widens it. The chain is bound to the
+/// peer the transport authenticated: its last link names the peer, or, with
+/// [`with_service`](Self::with_service), the peer signed its last link to
+/// the service's key. Either way a stolen chain is useless without the
+/// peer's key. The authorization expires with the earliest link.
 ///
 /// The peer id must borrow as its 32-byte ed25519 public key, as iroh's
 /// `EndpointId` does.
@@ -296,10 +273,7 @@ impl RcanVerifier {
         }
     }
 
-    /// Returns this verifier limited to the paths under `root`.
-    ///
-    /// A chain's grant is intersected with `root`, so a chain that grants
-    /// paths outside it gets only the paths inside it.
+    /// Returns this verifier limited to the paths under `root`, which every grant is intersected with.
     #[must_use]
     pub fn with_root(mut self, root: Prefix) -> Self {
         self.root = root;
@@ -307,20 +281,15 @@ impl RcanVerifier {
     }
 
     /// Returns this verifier reading moq resources under `mount` instead of [`DEFAULT_MOUNT`].
-    ///
-    /// Two nodes that trust the same principal under different mounts accept
-    /// different chains.
     #[must_use]
     pub fn with_mount(mut self, mount: impl Into<String>) -> Self {
         self.mount = mount.into();
         self
     }
 
-    /// Returns this verifier also accepting chains that the peer addressed to `service`.
+    /// Returns this verifier also accepting chains whose last link the peer signed to `service`.
     ///
-    /// Such a chain's last link names `service`, such as this node's own
-    /// key, and the peer signed it. The peer can then present a short-lived
-    /// link that only this service accepts.
+    /// The peer can then present a short-lived link that only this service accepts.
     #[must_use]
     pub fn with_service(mut self, service: VerifyingKey) -> Self {
         self.service = Some(service);
@@ -342,15 +311,9 @@ impl RcanVerifier {
 
     /// Verifies `chain` as presented by `holder`, and returns what it authorizes.
     ///
-    /// The holder is the key the chain is bound to, such as the peer of a
-    /// session. Any id that borrows as a 32-byte ed25519 public key works, as
-    /// iroh's `EndpointId` and `PublicKey` do. A chain that grants nothing
-    /// under the verifier's mount and root is a rejection.
-    ///
-    /// This is [`TokenVerifier::verify`] for a chain that is decoded already,
-    /// with the request's peer as the holder, so a caller that picks a
-    /// verifier by the chain's [`principal`](Chain::principal) decodes the
-    /// token once.
+    /// This is [`TokenVerifier::verify`] for a chain decoded already, so a
+    /// caller that picks a verifier by [`Chain::principal`] decodes it once.
+    /// A chain that grants nothing under the mount and root is a rejection.
     pub fn verify_chain<H>(&self, chain: &Chain, holder: &H) -> Decision
     where
         H: Borrow<[u8; 32]>,
@@ -371,10 +334,8 @@ impl RcanVerifier {
 
     /// Verifies `chain` as [`verify_chain`](Self::verify_chain) does, for a pull.
     ///
-    /// The authorization's subscribe half holds the paths the holder may have
-    /// a node pull a ticket under, where the chain grants `read` and `use`
-    /// together, and its publish half is empty. A chain that allows no pull
-    /// is a rejection.
+    /// The grant's subscribe half holds the paths where the chain grants
+    /// `read` and `use` together, and its publish half is empty.
     pub fn verify_pull<H>(&self, chain: &Chain, holder: &H) -> Decision
     where
         H: Borrow<[u8; 32]>,
@@ -438,9 +399,6 @@ impl RcanVerifier {
     }
 
     /// Returns the key the chain is invoked as when `peer` presents it.
-    ///
-    /// The last link names the peer, or, with a service, names the service
-    /// and was signed by the peer.
     fn invoker(&self, chain: &Chain, peer: &VerifyingKey) -> Result<VerifyingKey, Rejection> {
         let holder = chain.holder();
         if holder == *peer {
@@ -466,14 +424,10 @@ where
 
 /// A capability chain, from the principal that issued it to the key that holds it.
 ///
-/// The first link is the principal's, and each later link delegates on what
-/// the chain grants, the same or narrower. A chain is never empty. Decoding
-/// checks the shape of the chain and every signature, but not expiry or who
-/// presents it: a [`RcanVerifier`] that trusts the principal checks those.
-///
-/// A peer presents it as a token, from [`to_token`](Self::to_token). The
-/// binary form, from [`to_bytes`](Self::to_bytes), is the postcard sequence
-/// of the encoded links, as a chain file holds it.
+/// Decoding checks the shape of the chain and every signature, but not
+/// expiry or who presents it: a [`RcanVerifier`] checks those. A peer
+/// presents it as a [`to_token`](Self::to_token), and a chain file holds
+/// its [`to_bytes`](Self::to_bytes).
 ///
 /// # Examples
 ///
@@ -701,18 +655,12 @@ impl Chain {
 
     /// Decodes the binary form, within the size limits.
     ///
-    /// The link count, the link sizes, the version of each link, and that
-    /// the links follow each other from one principal are checked before any
-    /// signature.
+    /// The limits, the link versions and that the links follow each other
+    /// from one principal are checked before any signature.
     ///
     /// # Errors
     ///
-    /// Fails with [`ChainError::Empty`], [`ChainError::TooManyLinks`] or
-    /// [`ChainError::TooLarge`] if the chain is outside the limits, with
-    /// [`ChainError::Version1`] for a link in rcan's version-1 format, with
-    /// [`ChainError::Broken`] if the links do not follow each other, with
-    /// [`ChainError::BadSignature`] if a signature does not verify, and with
-    /// [`ChainError::Malformed`] if a link or its capability does not decode.
+    /// Fails with the [`ChainError`] that names the first problem.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChainError> {
         let raw = checked_links(bytes)?;
         let mut links = Vec::with_capacity(raw.len());
@@ -729,9 +677,8 @@ impl Chain {
 
     /// Returns the key that issued the first link of `token`, before checking any signature.
     ///
-    /// It checks what [`from_bytes`](Self::from_bytes) checks before the
-    /// signatures, so a verifier can refuse a chain from a principal it does
-    /// not trust without verifying one.
+    /// A verifier can so refuse a chain from a principal it does not trust
+    /// without verifying a signature.
     ///
     /// # Errors
     ///
@@ -743,10 +690,7 @@ impl Chain {
             .map_err(|_| ChainError::malformed("the first issuer is not an ed25519 key"))
     }
 
-    /// Reports whether `token` has the form of a chain, without decoding it.
-    ///
-    /// A token that starts with `rcan2:` is a chain, and so is one with
-    /// `rcan1:`, which decoding refuses as [`ChainError::Version1`].
+    /// Reports whether `token` starts like a chain, `rcan1:` included, without decoding it.
     #[must_use]
     pub fn is_chain(token: &str) -> bool {
         token.starts_with(CHAIN_PREFIX) || token.starts_with(V1_PREFIX)
@@ -777,10 +721,7 @@ impl fmt::Display for Chain {
 impl FromStr for Chain {
     type Err = ChainError;
 
-    /// Decodes a token from [`to_token`](Chain::to_token), within the size limits.
-    ///
-    /// The token's base32 may be in either case. See
-    /// [`from_bytes`](Chain::from_bytes) for what decoding checks.
+    /// Decodes a token from [`to_token`](Chain::to_token), in either case, as [`from_bytes`](Chain::from_bytes) does.
     fn from_str(token: &str) -> Result<Self, Self::Err> {
         Self::from_bytes(&token_bytes(token)?)
     }
@@ -811,10 +752,6 @@ struct Header {
 }
 
 /// Splits the binary form of a chain into its links, and checks their shape before any signature.
-///
-/// Refuses more than [`MAX_LINKS`] links before reading one, a link over
-/// [`MAX_LINK_BYTES`], trailing bytes, a link in another format version, and
-/// links that do not follow each other from the first issuer.
 fn checked_links(bytes: &[u8]) -> Result<Vec<&[u8]>, ChainError> {
     let mut rest = bytes;
     let count = take_varint(&mut rest)?;
@@ -935,8 +872,6 @@ fn link_expiry(at: SystemTime) -> Expires {
 }
 
 /// Returns when a link with `expires` stops being valid, one second after the last it names.
-///
-/// A time beyond the clock's range is never.
 fn expiry_time(expires: &Expires) -> Option<SystemTime> {
     match expires {
         Expires::Never => None,

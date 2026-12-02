@@ -15,15 +15,11 @@ use crate::Error;
 
 /// The links an operator revoked, as `--rcan-revoked` names them.
 ///
-/// The file holds one link per line, as the lowercase base32 of its encoding,
-/// which `irl rcan revoke` prints. Blank lines and lines that start with `#`
-/// are skipped, and a line that is no base32 is skipped with a warning. A
-/// verifier asks [`is_revoked`](Revocations::is_revoked) on each decision and
-/// gets the set as last read, without touching the file. The relay reads the
-/// file again once a second through [`refresh`](Self::refresh), and decides
-/// its live iroh sessions again when the set changed. A file that cannot be
-/// read later keeps the set last read, so removing it revokes nothing new and
-/// restores nothing.
+/// The file holds one link per line in base32, as `irl rcan revoke` prints
+/// it, and `#` comments. [`is_revoked`](Revocations::is_revoked) answers
+/// from memory, and [`refresh`](Self::refresh) reads the file again. A file
+/// that cannot be read keeps the set last read, so removing it restores
+/// nothing.
 #[derive(Debug, Clone)]
 pub(crate) struct RevocationFile {
     path: PathBuf,
@@ -34,10 +30,6 @@ pub(crate) struct RevocationFile {
 
 impl RevocationFile {
     /// Reads the revoked links in `path`.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`Error::AccessConfig`] if the file cannot be read.
     pub(crate) fn load(path: impl Into<PathBuf>) -> Result<Self, Error> {
         let path = path.into();
         let links = read(&path).map_err(|err| {
@@ -59,9 +51,8 @@ impl RevocationFile {
 
     /// Reads the file again, and tells the receivers of [`changes`](Self::changes) if the set changed.
     ///
-    /// The file is small, so it is read in full each time rather than
-    /// compared by its modification time, which misses a rewrite within one
-    /// tick of the file system's clock.
+    /// The file is read in full each time, since a modification time misses
+    /// a rewrite within one tick of the file system's clock.
     pub(crate) fn refresh(&self) {
         let links = match read(&self.path) {
             Ok(links) => links,
@@ -94,7 +85,7 @@ fn read(path: &Path) -> std::io::Result<HashSet<Vec<u8>>> {
     Ok(parse(&std::fs::read_to_string(path)?, path))
 }
 
-/// Parses the lines of a revocation file, skipping blank lines, comments and lines that are no base32.
+/// Parses the lines of a revocation file, skipping blank lines, comments and invalid lines.
 fn parse(text: &str, path: &Path) -> HashSet<Vec<u8>> {
     text.lines()
         .map(str::trim)

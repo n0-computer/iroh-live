@@ -22,10 +22,8 @@ use crate::{Config, Error, iroh_sessions::own_paths, keys::KeyFile};
 
 /// A key whose rcan capability chains the relay accepts, and the root that limits them.
 ///
-/// The flag form is `KEY[@ROOT]`, as `--rcan-principal` takes it: the key in
-/// endpoint id form, and a literal path without `*` or `**`. Without a root,
-/// the principal's chains may grant anything on the relay. With one, a
-/// chain's grant is limited to the paths at or below it.
+/// The flag form is `KEY[@ROOT]`, as `--rcan-principal` takes it. A root
+/// limits a chain's grant to the paths at or below it.
 ///
 /// # Examples
 ///
@@ -59,8 +57,7 @@ impl RcanPrincipal {
 
     /// Returns this principal with its chains' grants limited to the paths at or below `root`.
     ///
-    /// The relay refuses to start with a root that holds a wildcard or is
-    /// not a valid path.
+    /// The relay refuses to start with a root that is no literal path.
     #[must_use]
     pub fn with_root(mut self, root: impl Into<String>) -> Self {
         self.root = root.into();
@@ -144,22 +141,17 @@ impl TryFrom<String> for RcanPrincipal {
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
-/// A token that starts with `rcan2:` is a capability chain. The relay reads
-/// its first issuer before any signature and asks only the principals with
-/// that key, so a chain from no principal costs no signature check. The
-/// first principal that accepts it decides. Any other token is a JWT, which
-/// the key file checks. A token of a kind the relay has no verifier for is a
+/// A token that starts with `rcan2:` is a capability chain. Its first issuer
+/// is read before any signature, so a chain from no principal costs no
+/// signature check, and the first principal that accepts it decides. Any
+/// other token is a JWT. A token the relay has no verifier for is a
 /// rejection, so a client cannot get the anonymous rules by sending one.
 ///
-/// Every token must expire, unless `--allow-unexpiring-tokens` is set, and
-/// for a chain that holds for every link. A token valid for longer than
-/// `--max-token-lifetime` is refused. A chain may also be bound to the relay
-/// itself, once [`set_relay_id`](Self::set_relay_id) names the relay's
-/// endpoint id: its last link names the relay, and the client signed it.
+/// Every token, and every link of a chain, must expire within
+/// `--max-token-lifetime`, unless `--allow-unexpiring-tokens` is set.
 ///
-/// Built by [`Config::iroh_tokens`](crate::Config::iroh_tokens), which
-/// applies the config's token settings. Wrap it in a
-/// [`Verify`](moq_ext_access::policy::Verify) to use it as a policy.
+/// Built by [`Config::iroh_tokens`](crate::Config::iroh_tokens). Wrap it in
+/// a [`Verify`](moq_ext_access::policy::Verify) to use it as a policy.
 #[derive(derive_more::Debug, Clone)]
 pub struct IrohTokens {
     keys: Option<KeyFile>,
@@ -167,13 +159,10 @@ pub struct IrohTokens {
     keys_own_paths: bool,
     /// The principals' verifiers, by the principal's key.
     principals: BTreeMap<[u8; 32], Vec<Principal>>,
-    /// Whether a token that never expires is accepted.
     allow_unexpiring: bool,
-    /// The longest a token may stay valid from the time it is presented.
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
     pulls: bool,
-    /// Whether a JWT may make the relay pull, where it reads the ticket's path.
     jwt_pulls: bool,
     /// The relay's endpoint id, which a client may address the last link of its chain to.
     relay_id: Arc<OnceLock<EndpointId>>,
@@ -198,11 +187,6 @@ struct Principal {
 
 impl IrohTokens {
     /// Creates a verifier of JWTs with `keys`, and of chains that the config's principals issued.
-    ///
-    /// With `--auth-own-paths`, a verified JWT, and a chain from a principal
-    /// at the relay root, also lets the client publish at its own paths. A
-    /// principal rooted below the relay root never adds them. A chain that
-    /// holds a link `revoked` lists is refused.
     pub(crate) fn new(
         keys: Option<KeyFile>,
         revoked: Option<Arc<dyn Revocations>>,
@@ -246,11 +230,9 @@ impl IrohTokens {
 
     /// Returns this verifier deciding pulls instead of sessions.
     ///
-    /// Its grant's subscribe half holds the paths a token lets its holder
-    /// have the relay pull a ticket under: where a chain grants `read` and
-    /// `use` together, and, with `--auth-key-pulls`, what a JWT reads. A JWT
-    /// is refused without it. The clone shares the relay id and the decoded
-    /// chains with this one.
+    /// Its grant's subscribe half holds where the token may pull: where a
+    /// chain grants `read` and `use`, and, with `--auth-key-pulls`, what a
+    /// JWT reads. The clone shares the relay id and the decoded chains.
     pub(crate) fn for_pulls(&self) -> Self {
         Self {
             pulls: true,
@@ -260,8 +242,8 @@ impl IrohTokens {
 
     /// Accepts chains whose last link the client addressed to `id`, the relay's endpoint id.
     ///
-    /// The client must have signed that link. Every clone of this verifier
-    /// sees it, and only the first call counts.
+    /// The client must have signed that link. Every clone sees it, and only
+    /// the first call counts.
     pub fn set_relay_id(&self, id: EndpointId) {
         self.relay_id.set(id).ok();
     }
@@ -347,8 +329,7 @@ impl IrohTokens {
 
     /// Decodes `token`, or returns the chain decoded from it before.
     ///
-    /// A session that names a ticket is decided up to three times with one
-    /// token, and only the first decodes it and checks its signatures.
+    /// A session that names a ticket is decided up to three times with one token.
     fn decode(&self, token: &str) -> Result<Arc<Chain>, ChainError> {
         if let Some((_, chain)) = self
             .decoded
@@ -384,8 +365,8 @@ impl IrohTokens {
 
 /// Refuses an expiry further than `max` from now, as `--max-token-lifetime` does.
 ///
-/// A chain's expiry is one second after the last second its earliest link
-/// names, so one second of slack keeps a chain signed for exactly `max` valid.
+/// One second of slack keeps a chain signed for exactly `max` valid, since
+/// its expiry is one second after the last second its link names.
 pub(crate) fn check_lifetime(expires: SystemTime, max: Duration) -> Result<(), String> {
     let left = expires
         .duration_since(SystemTime::now())

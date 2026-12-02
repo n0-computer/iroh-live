@@ -20,7 +20,7 @@
 //!
 //! Every pull dials an iroh endpoint the session chose, so admission into
 //! pulls is bounded. [`Pulls::with_open_pulls`] says which sessions may pull
-//! at all: by default only one whose token grants reading the ticket's path. [`Limits`]
+//! at all: by default only one whose token grants pulling. [`Limits`]
 //! caps the pulls the relay holds at once, the pulls one [`Client`] holds, and
 //! how fast one client starts new dials. A session names one broadcast in its
 //! path, so it holds at most one pull.
@@ -391,18 +391,9 @@ impl Pulls {
 
     /// Sets whether any session the relay admits to read a ticket's path may pull it, as `--open-pulls` does.
     ///
-    /// Off by default: then only a session whose token grants reading the
-    /// ticket's path pulls. The relay verifies the token as it does for the
-    /// session itself, but at the path of the ticket's broadcast and without
-    /// the public prefixes. A JWT and an rcan chain count alike. Without
-    /// `--auth-key` or `--rcan-principal` no token verifies, so nobody pulls.
-    ///
-    /// On an open relay, open pulls let every session pull, so anyone who
-    /// reaches the relay can make it dial any iroh endpoint, within the
-    /// [`Limits`]. On a private relay they let the token holders who read
-    /// the path pull, and the sessions without a token whose public prefixes
-    /// reach it. Use them for local and development relays, or for a private
-    /// relay whose public area holds no `live/` or `rooms/` paths.
+    /// Off by default: then only a token that grants pulling the ticket's
+    /// path does. On an open relay, open pulls let anyone who reaches the
+    /// relay make it dial any iroh endpoint, within the [`Limits`].
     ///
     /// [`admit`](crate::admit) and [`IrohSessions`](crate::IrohSessions)
     /// check it before they start a pull. [`pull`](Self::pull) and
@@ -414,8 +405,6 @@ impl Pulls {
     }
 
     /// Reports whether any session that reads a ticket's path may pull it.
-    ///
-    /// See [`with_open_pulls`](Self::with_open_pulls).
     #[must_use]
     pub fn open_pulls(&self) -> bool {
         self.open_pulls

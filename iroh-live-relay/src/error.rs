@@ -86,8 +86,6 @@ pub enum Error {
         source: Arc<moq_auth::Error>,
     },
     /// The access configuration contradicts itself, or would admit nobody.
-    ///
-    /// The message names the setting and the fix.
     #[error("{message}")]
     AccessConfig { message: String },
     /// The `--config` file could not be read, or holds an unknown key or an invalid value.

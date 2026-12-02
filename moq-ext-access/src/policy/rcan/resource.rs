@@ -17,15 +17,12 @@
 //! and `*` is every key. `read,write:moq/live/` is the boundaries
 //! `(moq/live/, read|write)` and `(moq/live0, nothing)`.
 //!
-//! Decoding refuses another version, unknown verb or admin bits, more than
+//! Decoding refuses another version, unknown bits, more than
 //! [`MAX_BOUNDARIES`] boundaries, keys over [`MAX_KEY_LEN`] bytes, keys out of
-//! order, two neighbours with the same verbs, and a first boundary that grants
-//! nothing, so every capability has exactly one encoding.
+//! order, two neighbours with the same verbs, and a leading boundary that
+//! grants nothing, so every capability has one boundary list.
 //!
-//! A moq path `P` is the resource `<mount>/P/`: `read` lets the holder
-//! subscribe under `P`, `write` publish under it, and `use` together with
-//! `read` have a node pull a ticket under it. The admin byte and the other
-//! verbs mean nothing to a moq node.
+//! A moq path `P` is the resource `<mount>/P/`.
 
 use std::{
     cmp::Ordering,
@@ -348,9 +345,7 @@ impl ResourceCap {
         })
     }
 
-    /// Returns the maximal key intervals where every verb of `mask` holds.
-    ///
-    /// Each is a start key and an exclusive end, `None` for the end of the keyspace.
+    /// Returns the maximal key intervals where every verb of `mask` holds, with exclusive ends.
     fn intervals(&self, mask: Verbs) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
         let mut out = Vec::new();
         let mut start: Option<&[u8]> = None;
@@ -373,10 +368,9 @@ impl ResourceCap {
 
     /// Returns the moq prefixes under `mount` where every verb of `mask` holds.
     ///
-    /// A key interval that holds all of `<mount>/` grants every path. One
-    /// that starts at `<mount>/P/` and holds all of it grants the prefix `P`.
-    /// Any other interval grants nothing, so a range that is no clean subtree
-    /// maps to less than it covers, never to more.
+    /// An interval maps to `P` only if it starts at `<mount>/P/` and covers
+    /// that whole subtree, or to every path if it covers `<mount>/`. Any other
+    /// range maps to less than it covers, never to more.
     pub(crate) fn moq_prefixes(&self, mount: &str, mask: impl Into<Verbs>) -> Prefixes {
         self.intervals(mask.into())
             .iter()
@@ -384,15 +378,11 @@ impl ResourceCap {
             .collect()
     }
 
-    /// Returns each grant in the text form, such as `read,write:moq/live/`.
+    /// Returns each grant in the text form, with whether it names a moq path under `mount`.
     ///
-    /// Each verb's maximal key intervals are spelled once, and intervals that
-    /// several verbs share are joined, so `read:moq/live/` together with
-    /// `read,write:moq/live/alice/` spells as `read:moq/live/` and
-    /// `write:moq/live/alice/`, which grant the same. Each grant comes with
-    /// whether it names a moq path under `mount`. One that does not, such as
-    /// a grant over another mount or over a single key without a trailing
-    /// `/`, grants nothing on a moq node.
+    /// Each verb's maximal intervals are spelled once, so `read:moq/live/`
+    /// with `read,write:moq/live/alice/` spells as `read:moq/live/` and
+    /// `write:moq/live/alice/`.
     pub(crate) fn spell(&self, mount: &str) -> Vec<(String, bool)> {
         let mut grants: BTreeMap<(Vec<u8>, Option<Vec<u8>>), Verbs> = BTreeMap::new();
         for verb in Verb::iter() {
@@ -423,11 +413,7 @@ fn canonical(values: impl Iterator<Item = (Vec<u8>, Verbs)>) -> Vec<Boundary> {
     out
 }
 
-/// Returns the first key after every key that starts with `prefix`.
-///
-/// Increments the last byte below `0xFF` and drops the `0xFF`s after it.
-/// Returns `None` when no key follows them all, for an empty prefix or one of
-/// `0xFF`s only.
+/// Returns the first key after every key that starts with `prefix`, or `None` if none does.
 fn successor(prefix: &[u8]) -> Option<Vec<u8>> {
     let mut out = prefix.to_vec();
     while let Some(last) = out.last_mut() {
@@ -450,8 +436,6 @@ pub(crate) fn moq_resource(mount: &str, prefix: &Prefix) -> Vec<u8> {
 }
 
 /// Returns the moq prefix the keys from `start` up to `end` grant under `mount`, if any.
-///
-/// See [`ResourceCap::moq_prefixes`].
 fn moq_prefix(mount: &str, start: &[u8], end: Option<&[u8]>) -> Option<Prefix> {
     // The interval holds the whole subtree of `key` if it starts at or
     // before `key` and ends at or after the key that follows the subtree.
@@ -472,10 +456,9 @@ fn moq_prefix(mount: &str, start: &[u8], end: Option<&[u8]>) -> Option<Prefix> {
     (!prefix.is_empty() && holds_subtree(start)).then_some(prefix)
 }
 
-/// Spells the keys from `from` up to `to` as a resource, or as a range when no resource names exactly them.
+/// Spells the keys from `from` up to `to` as a resource, or as a range if no resource fits.
 fn spell_resource(from: &[u8], to: Option<&[u8]>) -> String {
-    // A chain comes from anyone, so a control character is escaped rather
-    // than reaching a terminal.
+    // A chain comes from anyone, so control characters never reach a terminal.
     let text = |bytes: &[u8]| {
         let mut out = String::new();
         for c in String::from_utf8_lossy(bytes).chars() {
@@ -524,7 +507,7 @@ mod tests {
         ResourceCap::decode(bytes).ok()
     }
 
-    /// Decodes the canonical-or-not boundaries at version 1 without admin verbs.
+    /// Decodes these boundaries, canonical or not, without admin verbs.
     fn decode_boundaries(boundaries: &[(&[u8], u8)]) -> Option<ResourceCap> {
         decode(&wire(VERSION, 0, boundaries))
     }
@@ -666,7 +649,7 @@ mod tests {
         );
     }
 
-    /// Each verb keeps its bit of the shared layout, and a set spells and parses as the text form.
+    /// Each verb keeps its bit of the shared layout.
     #[test]
     fn verbs_keep_their_bits_and_text() {
         let bits: Vec<(String, u8)> = Verb::iter()
@@ -692,7 +675,6 @@ mod tests {
         assert_eq!(set.iter().collect::<Vec<_>>(), [Verb::Read, Verb::Use]);
     }
 
-    /// A control character in a resource is spelled escaped.
     #[test]
     fn a_control_character_is_spelled_escaped() {
         let cap = ResourceCap::prefix(b"moq/a\x1b[2J/", Verb::Read);
@@ -777,7 +759,6 @@ mod tests {
         assert!(invalid.moq_prefixes("moq", Verb::Read).is_empty());
     }
 
-    /// Pulls need `read` and `use` together.
     #[test]
     fn the_pull_verb_needs_read_too() {
         let mut cap = ResourceCap::prefix(b"moq/live/", Verb::Read);

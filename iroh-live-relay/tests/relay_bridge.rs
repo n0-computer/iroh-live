@@ -139,12 +139,9 @@ impl TestRelay {
     /// Starts a relay with the given options.
     ///
     /// With `shipped`, the relay decides sessions as `iroh_live_relay::run`
-    /// does, from a [`Config`] that verifies JWTs with `keys` if set, and is
-    /// open otherwise. Without it, the relay lets anyone publish anywhere.
-    /// With `pulls`, the shipped admission pulls the tickets sessions name,
-    /// for the sessions it lets, with open pulls if it is `true`. With `port`, QUIC and the web listener bind
-    /// that port, else QUIC binds any. The relay's iroh endpoint id is the
-    /// one of `secret_key`.
+    /// does, verifying JWTs with `keys` if set. Without it, anyone publishes
+    /// anywhere. `pulls` enables pulls, open ones if `true`, and `port` binds
+    /// QUIC and the web listener to that port.
     async fn start_with(
         shipped: bool,
         pulls: Option<bool>,
@@ -166,10 +163,7 @@ impl TestRelay {
         Self::start_from(Some(config), pulls, None, None, iroh::SecretKey::generate()).await
     }
 
-    /// Starts a relay as [`start_config`](Self::start_config) does, with HTTP.
-    ///
-    /// The relay serves moq-relay's HTTP routes, such as `/announced`, at
-    /// [`http_url`](Self::http_url).
+    /// Starts a relay as [`start_config`](Self::start_config) does, serving HTTP at [`http_url`](Self::http_url).
     async fn start_config_http(config: Config) -> Self {
         Self::start_from(
             Some(config),

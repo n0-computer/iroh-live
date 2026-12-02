@@ -54,8 +54,8 @@ pub(crate) struct TransportArgs {
 
     /// Binds with the stored key of this name, in `<config dir>/iroh-live/secret_keys`.
     ///
-    /// The key is created on first use. An rcan chain names the endpoint id
-    /// that presents it, so a node that presents one binds with that key.
+    /// The key is created on first use. A node that presents an rcan chain
+    /// binds with the key the chain names.
     #[arg(long, value_name = "NAME")]
     pub(crate) key: Option<String>,
 }
@@ -91,9 +91,7 @@ impl std::str::FromStr for SecretString {
 impl TransportArgs {
     /// Returns the token to present to the relay, from --relay-token, its file, or its variable.
     ///
-    /// The flags win over the variable, so a variable exported for every
-    /// command neither conflicts with --relay-token-file nor counts without
-    /// --relay.
+    /// The flags win over the variable, which counts only with --relay.
     pub(crate) fn relay_token(&self) -> Result<Option<moq_net::auth::Token>> {
         self.relay_token_from(std::env::var(RELAY_TOKEN_VAR).ok())
     }
@@ -610,8 +608,7 @@ pub(crate) enum RcanCommand {
 pub(crate) struct RcanGrantArgs {
     /// A path prefix the holder may subscribe under. Repeatable.
     ///
-    /// A prefix covers its path and every path beneath it. In the chain it
-    /// is the resource `<mount>/<prefix>/` with the `read` verb.
+    /// In the chain it is the resource `<mount>/<prefix>/` with the `read` verb.
     #[arg(long, value_name = "PREFIX")]
     pub(crate) subscribe: Vec<moq_net::Prefix>,
 
@@ -623,8 +620,7 @@ pub(crate) struct RcanGrantArgs {
 
     /// Lets the holder have a relay pull tickets under its --subscribe prefixes.
     ///
-    /// A pull makes the relay dial the ticket's publisher, so it is a right
-    /// of its own: the `use` verb next to `read` on the same resources.
+    /// In the chain it is the `use` verb next to `read` on the same resources.
     #[arg(long)]
     pub(crate) pull: bool,
 
@@ -716,8 +712,7 @@ pub(crate) struct RcanRevokeArgs {
 
     /// The link to revoke, counting from 1 as `irl rcan inspect` does.
     ///
-    /// Revoking a link refuses every chain that holds it, including the
-    /// chains delegated on from it.
+    /// Every chain delegated on from the link is refused too.
     #[arg(long, value_name = "N")]
     pub(crate) link: usize,
 }

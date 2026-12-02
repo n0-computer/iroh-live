@@ -8,31 +8,20 @@
 //! paths that name its endpoint id ([`relay_policy`]), and a browser only
 //! under `anon/`. Use it on your own machine or a trusted network.
 //!
-//! Any `--auth-*` or `--rcan-*` flag makes the relay *private*. A session that
-//! presents a valid token gets what the token grants, for at most
-//! `--max-session`. A session without a token gets exactly the
-//! `--auth-public*` prefixes, the relay's public area, and is refused when
-//! there are none. A presented token that does not verify is refused, never
-//! narrowed to the public area. Browsers present JWTs, which moq-auth's
-//! reference policy verifies with `--auth-key`, or an auth server decides
-//! under `--auth-url`. iroh clients present a JWT, which the relay verifies with
-//! the same key file, or an rcan capability chain from a
-//! `--rcan-principal`, as [`IrohTokens`] does. JWTs suit browsers, and chains
-//! suit iroh clients: a chain is bound to the client's endpoint id, while a
-//! JWT works for whoever holds it. Every token must expire within
-//! `--max-token-lifetime`. The key file and the `--rcan-revoked` list are read
-//! again when they change, and the live iroh sessions are decided again then.
+//! Any `--auth-*` or `--rcan-*` flag makes the relay *private*. A session with
+//! a valid token gets what the token grants, for at most `--max-session`. A
+//! session without a token gets the `--auth-public*` prefixes, or is refused.
+//! A token that does not verify is refused, never narrowed to the public area.
+//! Browsers present JWTs, checked with `--auth-key` or by an `--auth-url`
+//! server. iroh clients present a JWT or an rcan chain from a
+//! `--rcan-principal`, see [`IrohTokens`]. A chain is bound to the client's
+//! endpoint id, while a JWT works for whoever holds it.
 //!
-//! A session that names a broadcast ticket gets it pulled, see [`pull`]: the
-//! relay dials the ticket's publisher over iroh. Since that makes the relay
-//! dial an endpoint the client chose, pulling is a right of its own: a chain
-//! must grant `read` and `use` on the ticket's path, and a JWT that reads the
-//! path pulls only with `--auth-key-pulls`. `--open-pulls` lets any session
-//! that the relay admits to read the ticket's path pull, which on an open
-//! relay is every session. Either way the pulls are capped in total and per
-//! client, and each client's new dials are rate limited ([`pull::Limits`]).
-//!
-//! The relay prints its access at startup, one line per kind of session.
+//! A session that names a broadcast ticket gets it pulled, see [`pull`]. That
+//! makes the relay dial an endpoint the client chose, so pulling is a right of
+//! its own: a chain needs `read` and `use` on the ticket's path, and a JWT
+//! pulls only with `--auth-key-pulls`. `--open-pulls` lets any session that
+//! may read the path pull. Pulls are capped and rate limited ([`pull::Limits`]).
 //!
 //! Another CLI can embed the media relay by flattening [`Config`] into its arguments.
 //!
@@ -125,10 +114,9 @@ static WEB_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 pub struct Config {
     /// Reads settings from this TOML file, below the flags on the command line.
     ///
-    /// Each key is a flag's name with `_` for `-`, such as `auth_key` or
-    /// `rcan_principal`, and an unknown key is an error. A flag on the
-    /// command line replaces the file's value, a list included. Applied by
-    /// [`Config::merge_file`].
+    /// Each key is a flag's name with `_` for `-`, and an unknown key is an
+    /// error. A flag on the command line replaces the file's value, a list
+    /// included. Applied by [`Config::merge_file`].
     #[arg(long = "config", value_name = "PATH")]
     #[serde(skip)]
     pub config_file: Option<PathBuf>,
@@ -145,18 +133,11 @@ pub struct Config {
 
     /// Verifies JWTs with the keys in this file, and makes the relay private.
     ///
-    /// A session with a valid token gets what its claims grant, and one with
-    /// an invalid token is refused. A session without a token gets the
-    /// --auth-public prefixes, or is refused without them. Browsers and iroh
-    /// clients both present JWTs, though a JWT is a bearer token: prefer
-    /// --rcan-principal chains for iroh clients, which bind to their key. A
-    /// token grants what it states and no more: see --auth-own-paths. A JWT
-    /// makes the relay pull a ticket only with --auth-key-pulls.
-    ///
-    /// The file holds a JWK or a JWK set, as `moq auth` writes them. The relay
-    /// reads it again when it changes. New sessions see the change at once,
-    /// live iroh sessions within a second, and browser sessions when their
-    /// token or --max-session expires.
+    /// The file holds a JWK or a JWK set, as `moq auth` writes them. A JWT is
+    /// a bearer token, so prefer --rcan-principal chains for iroh clients.
+    /// The relay reads the file again when it changes: live iroh sessions see
+    /// the change within a second, browser sessions when their token or
+    /// --max-session expires.
     #[arg(long, value_name = "PATH")]
     pub auth_key: Option<PathBuf>,
 
@@ -169,12 +150,9 @@ pub struct Config {
 
     /// Lets sessions without a token publish and subscribe under these prefixes, and makes the relay private.
     ///
-    /// The relay's public area, for browsers and iroh clients alike. A prefix
-    /// covers its path and every path beneath it, and the empty prefix `""`
-    /// covers every path. A wildcard such as `anon/**` is refused. Prefixes
-    /// are rooted at `/`, as moq-relay reads them. A publish prefix may not
-    /// reach `live/<id>/...` or `rooms/<id>/...`, whose paths name an iroh
-    /// publisher.
+    /// A prefix covers its path and every path beneath it, and `""` covers
+    /// every path. Wildcards are refused. A publish prefix may not reach
+    /// `live/<id>/...` or `rooms/<id>/...`, whose paths name an iroh publisher.
     #[arg(long, value_name = "PREFIX", value_delimiter = ',')]
     pub auth_public: Vec<Prefix>,
 
@@ -188,96 +166,77 @@ pub struct Config {
 
     /// Lets iroh clients without a token publish at their own paths, and makes the relay private.
     ///
-    /// Their own paths are `live/<id>/...` and `rooms/<id>/...`, the paths that
-    /// name their endpoint id. They read only what the --auth-public prefixes
-    /// allow. Browsers have no endpoint id, so they gain nothing. Anyone can
+    /// Their own paths are `live/<id>/...` and `rooms/<id>/...`. Anyone can
     /// make a new endpoint id, so this lets anyone publish.
     #[arg(long)]
     pub auth_public_own_paths: bool,
 
     /// Lets iroh clients with a verified token also publish at their own paths, and makes the relay private.
     ///
-    /// Applies to JWTs and to the chains of an --rcan-principal at the relay
-    /// root, not to a principal limited to a root below it. Without it, a
-    /// token grants exactly what it states, so a subscribe-only token
-    /// publishes nothing.
+    /// Applies to JWTs and to principals at the relay root. Without it, a
+    /// token grants exactly what it states.
     #[arg(long)]
     pub auth_own_paths: bool,
 
     /// Accepts rcan capability chains that this key issued, from iroh clients, and makes the relay private.
     ///
-    /// The value is `KEY[@ROOT]`: the principal's public key in endpoint id
-    /// form, as `irl key` prints it, and optionally a root, a literal path
-    /// without * or **, that limits what its chains grant. Repeat the flag
-    /// for more principals. Browsers cannot present chains.
-    ///
-    /// A chain grants the moq path `P` as the resource `<mount>/P/`, see
-    /// --rcan-mount: `read` subscribes, `write` publishes, and `read` with
-    /// `use` lets the client have the relay pull a ticket. The chain's last
-    /// link names the client, or the client signed it to the relay's
-    /// endpoint id. The chain grants what all its links grant together.
+    /// `KEY` is the principal's key as `irl key` prints it, and `ROOT` an
+    /// optional literal path that limits what its chains grant. Repeatable.
+    /// A chain grants the moq path `P` as the resource `<mount>/P/`: `read`
+    /// subscribes, `write` publishes, and `read` with `use` pulls.
     #[arg(long = "rcan-principal", value_name = "KEY[@ROOT]")]
     #[serde(rename = "rcan_principal")]
     pub rcan_principals: Vec<RcanPrincipal>,
 
     /// The first segment of the resources in rcan chains.
     ///
-    /// The moq path `live/alice` is the resource `moq/live/alice/` under the
-    /// default mount. Two relays that trust the same principal under
-    /// different mounts accept different chains.
+    /// Two relays that trust the same principal under different mounts
+    /// accept different chains.
     #[arg(long, value_name = "NAME", default_value = moq_ext_access::policy::DEFAULT_MOUNT)]
     pub rcan_mount: String,
 
     /// Refuses rcan chains that hold a link this file lists.
     ///
-    /// One link per line, as `irl rcan revoke` prints it. Blank lines and
-    /// lines starting with `#` are skipped. The relay reads the file again
-    /// every second, and closes the live sessions of chains with a newly
-    /// listed link.
+    /// One link per line, as `irl rcan revoke` prints it, and `#` comments.
+    /// The relay reads it every second and closes the sessions it now refuses.
     #[arg(long, value_name = "PATH")]
     pub rcan_revoked: Option<PathBuf>,
 
     /// Refuses tokens that stay valid for longer than this, JWTs and rcan chains alike.
     ///
-    /// Measured from when the token is presented. It bounds how long a leaked
-    /// token keeps working, since the relay can revoke a JWT only by its key.
+    /// Measured from when the token is presented. It bounds a leaked token,
+    /// since the relay can revoke a JWT only by its key.
     #[arg(long, value_name = "DURATION", default_value = "30d", value_parser = humantime::parse_duration)]
     #[serde(deserialize_with = "duration")]
     pub max_token_lifetime: Duration,
 
     /// Lets a JWT that reads a ticket's path make the relay pull the ticket.
     ///
-    /// Without it, JWTs never make the relay pull, since their claims cannot
-    /// tell reading from pulling. rcan chains need the `use` verb instead.
+    /// A JWT's claims cannot tell reading from pulling, so without this flag
+    /// JWTs never pull. rcan chains need the `use` verb instead.
     #[arg(long, requires = "auth_key")]
     pub auth_key_pulls: bool,
 
     /// Bounds how long a session admitted with a token lasts.
     ///
-    /// The session ends at the earlier of its token's expiry and this bound.
-    /// At this bound the relay sends a GOAWAY, and an iroh client dials a
-    /// new session with the same token, which is no refusal.
+    /// At this bound the relay sends a GOAWAY, and an iroh client dials a new
+    /// session with the same token.
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
     #[serde(deserialize_with = "duration")]
     pub max_session: Duration,
 
     /// Accepts tokens that never expire: JWTs without `exp`, and chains with a link that never expires.
     ///
-    /// A private relay refuses them by default, since --max-session is then
-    /// the only bound on a leaked token. A token that does expire still
-    /// keeps to --max-token-lifetime.
+    /// Refused by default, since --max-session is then the only bound on a
+    /// leaked token.
     #[arg(long)]
     pub allow_unexpiring_tokens: bool,
 
     /// Lets every session the relay admits to read a ticket's path pull it.
     ///
-    /// A session that names a broadcast ticket makes the relay dial the
-    /// ticket's iroh endpoint. Without this flag, only a session whose token
-    /// grants pulling the ticket's path may do that. With it, any session
-    /// the relay admits to read the path may: every session on an open relay,
-    /// and on a private one also the sessions that the --auth-public
-    /// prefixes let read it. Meant for local and development use, or for a
-    /// private relay whose public area holds no pullable paths.
+    /// A pull makes the relay dial an endpoint the client chose. Without this
+    /// flag only a token that grants pulling may do that. With it, on an open
+    /// relay anyone may. Meant for local and development use.
     #[arg(long)]
     pub open_pulls: bool,
 
@@ -290,20 +249,16 @@ pub struct Config {
 
     /// The access mode, or `None` to infer it from the other settings.
     ///
-    /// Inferred, any auth setting means [`AccessMode::Private`] and none
-    /// means [`AccessMode::Open`]. [`AccessMode::Open`] with an auth setting
-    /// is refused, and so is an [`iroh_policy`](Self::iroh_policy) without
-    /// auth settings, unless this names the mode.
+    /// An [`iroh_policy`](Self::iroh_policy) without auth settings needs it.
     #[arg(skip)]
     #[serde(skip)]
     pub access: Option<AccessMode>,
 
     /// Decides the sessions of iroh clients, instead of the relay's own rules.
     ///
-    /// It replaces the key file, the principals and the public prefixes for
-    /// iroh sessions, so it must refuse the clients it should. Compose it
-    /// from [`Config::iroh_tokens`] to keep the relay's token verification.
-    /// The key file and the principals still decide pulls.
+    /// It must refuse the clients it should. Compose it from
+    /// [`Config::iroh_tokens`] to keep the relay's token checks. The key file
+    /// and the principals still decide pulls.
     #[arg(skip)]
     #[serde(skip)]
     pub iroh_policy: Option<Arc<dyn DynPolicy<EndpointId>>>,
@@ -320,9 +275,7 @@ impl Default for Config {
     }
 }
 
-/// Copies the settings of a config file into a config, except those the command line set.
-///
-/// Also lists the settings, so a test can check that the file covers every flag.
+/// Defines the merge of a config file's settings, and lists them for a test.
 macro_rules! file_settings {
     ($($field:ident),* $(,)?) => {
         /// The fields a config file sets, by their clap ids.
@@ -365,16 +318,14 @@ file_settings!(
 impl Config {
     /// Fills in the settings of [`config_file`](Self::config_file) that the command line did not set.
     ///
-    /// `matches` is the command line this config was parsed from, with
-    /// [`Config`] flattened into it or not. Without a config file the config
-    /// comes back unchanged. [`run`] refuses a config whose file was not
-    /// merged.
+    /// `matches` is the command line this config was parsed from, which tells
+    /// the flags given from the defaults. [`run`] refuses a config whose file
+    /// was not merged.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::ConfigFile`] if the file cannot be read, holds an
-    /// unknown key or an invalid value, or sets `auth_url` next to public
-    /// prefixes, which the command line refuses too.
+    /// Fails if the file cannot be read or parsed, or sets `auth_url` next to
+    /// public prefixes, which the command line refuses too.
     pub fn merge_file(mut self, matches: &ArgMatches) -> Result<Self, Error> {
         let Some(path) = self.config_file.take() else {
             return Ok(self);
@@ -421,12 +372,8 @@ fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duratio
 ///
 /// # Errors
 ///
-/// Fails with [`Error::AccessConfig`] if the access settings contradict
-/// each other, before it binds anything. Fails with [`Error::NoDataDir`] or
-/// [`Error::Identity`] if the relay's identity cannot be loaded,
-/// [`Error::Bind`] if the iroh endpoint cannot bind, [`Error::Keys`] if the
-/// JWT keys cannot be read, and [`Error::Relay`] if the moq relay cannot
-/// start or one of its listeners fails.
+/// Fails with [`Error::AccessConfig`] if the access settings contradict each
+/// other, before it binds anything.
 pub async fn run(config: Config) -> Result<(), Error> {
     // moq-relay builds its TLS configs on the process default, and moq
     // installs rind there if nothing is installed. Install the selected
@@ -678,10 +625,9 @@ pub async fn admit(mut admissions: Admissions, pulls: Option<pull::Pulls>, polic
 
 /// Checks that a browser session may pull `ticket`.
 ///
-/// With [open pulls](pull::Pulls::with_open_pulls) the session must be
-/// admitted to read the ticket's path, which `reads_ticket` says. Without
-/// them the session's token, verified without the public prefixes, must
-/// grant reading the path.
+/// With [open pulls](pull::Pulls::with_open_pulls) reading the path is
+/// enough. Without them the token alone, without the public prefixes, must
+/// grant reading it.
 async fn may_pull(
     pulls: &pull::Pulls,
     policy: &BrowserPolicy,

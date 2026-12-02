@@ -1,10 +1,7 @@
 //! `irl rcan`: mints, delegates, inspects and revokes rcan capability chains.
 //!
 //! A relay with `--rcan-principal <KEY>` admits iroh clients that present a
-//! chain the key issued. `irl rcan mint` issues one with the principal's
-//! stored key, `irl rcan delegate` passes one on with the key its last link
-//! names, and both print the token or write the binary chain file. The
-//! library side is [`Chain`].
+//! chain the key issued. The library side is [`Chain`].
 
 use std::{
     io::Read,
@@ -256,9 +253,6 @@ fn public_key(key: &[u8; 32]) -> Result<PublicKey> {
 }
 
 /// Returns the root of `--principal`, refused where the relay refuses `--rcan-principal`.
-///
-/// Keeps to the relay's checks, so `irl rcan inspect` does not report a
-/// grant from a principal the relay would refuse to start with.
 fn principal_root(principal: &str, root: &str) -> Result<Prefix> {
     let root = root.trim_matches('/');
     let why = if root.contains('*') {
@@ -329,9 +323,7 @@ fn is_binary(bytes: &[u8]) -> bool {
         .is_some_and(|first| first.is_ascii_control() && !first.is_ascii_whitespace())
 }
 
-/// Formats `prefixes` as a comma-separated list, or "nothing".
-///
-/// The empty prefix, which covers every path, reads as "everything".
+/// Formats `prefixes` as a comma-separated list, with "everything" for the empty prefix.
 fn prefixes(prefixes: &Prefixes) -> String {
     if prefixes.is_empty() {
         return "nothing".to_owned();

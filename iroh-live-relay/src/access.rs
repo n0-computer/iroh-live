@@ -1,9 +1,4 @@
 //! The relay's access modes, and the policies it decides sessions with.
-//!
-//! The mode follows from the config: any `--auth-*` or `--rcan-*` flag makes
-//! the relay private, and with none it is open. [`Config::policies`] checks
-//! the config and builds what [`run`](crate::run) and the tests decide
-//! sessions with.
 
 use std::{sync::Arc, time::Duration};
 
@@ -22,35 +17,22 @@ use crate::{
 };
 
 /// Whether a relay admits sessions without a token to everything, or only to its public area.
-///
-/// The relay infers it from the other settings unless
-/// [`Config::access`](crate::Config::access) names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AccessMode {
-    /// Every session reads every broadcast.
+    /// Every session reads every broadcast, and verifies no tokens.
     ///
-    /// Browsers publish under [`ANON`](crate::ANON), and iroh clients
-    /// publish at their own paths, the paths that name their endpoint id. The
-    /// relay verifies no tokens.
+    /// Browsers publish under [`ANON`](crate::ANON), and iroh clients at
+    /// their own paths.
     Open,
-    /// Token holders get what their token grants.
-    ///
-    /// Sessions without a token get the `--auth-public*` prefixes, which may
-    /// be nothing, and then the relay refuses them.
+    /// Token holders get what their token grants, others the `--auth-public*` prefixes.
     Private,
 }
 
 /// The roots of the paths that name an iroh publisher, `live/<id>/...` and `rooms/<id>/...`.
-///
-/// Anonymous sessions must not publish beneath them, and a relay pulls
-/// tickets only at paths beneath them.
 const OWNED_ROOTS: [&str; 2] = ["live", "rooms"];
 
 /// Reports whether `prefix` covers a path beneath one of the [`OWNED_ROOTS`].
-///
-/// A prefix covers such a path when it lies beneath a root, such as
-/// `live/<id>`, or when a root lies beneath it, as with `live` or `""`.
 fn reaches_owned(prefix: &Prefix) -> bool {
     OWNED_ROOTS.iter().any(|root| prefix.overlaps(root))
 }
@@ -60,7 +42,6 @@ fn reaches_owned(prefix: &Prefix) -> bool {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Policies {
-    /// The mode, given or inferred.
     pub(crate) access: AccessMode,
     /// Decides browser sessions in [`admit`](crate::admit), or `None` when `--auth-url` does.
     pub browsers: Option<BrowserPolicy>,
@@ -76,7 +57,7 @@ pub struct Policies {
     pub(crate) revoked: Option<RevocationFile>,
     /// The longest a session admitted with a token lasts.
     pub(crate) max_session: Duration,
-    /// The lines that describe the access at startup.
+    /// The startup lines that describe the access.
     pub(crate) summary: Vec<String>,
     /// What the operator should know about the access at startup.
     pub(crate) warnings: Vec<String>,
@@ -88,7 +69,7 @@ pub struct Policies {
 pub struct BrowserPolicy {
     /// moq-auth's reference policy, or `None` to give every session [`browser_grant`](crate::browser_grant).
     pub(crate) reference: Option<serve::Policy>,
-    /// The same keys without a public rule, so only a token passes, with `--auth-key-pulls`. For pulls.
+    /// Decides pulls with `--auth-key-pulls`: the same keys without a public rule, so only a token passes.
     pub(crate) tokens: Option<serve::Policy>,
     /// The longest a session admitted with a token lasts.
     pub(crate) max_session: Option<Duration>,
@@ -124,12 +105,13 @@ impl Policies {
 impl Config {
     /// Returns the access mode: [`Config::access`](crate::Config::access), or the one the other settings imply.
     ///
+    /// Any auth setting implies [`AccessMode::Private`], and none
+    /// [`AccessMode::Open`].
+    ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] if the mode contradicts the other
-    /// settings: [`AccessMode::Open`] with auth settings, or an
-    /// [`iroh_policy`](crate::Config::iroh_policy) without auth settings and
-    /// without an explicit mode.
+    /// Fails if the mode contradicts the other settings, such as
+    /// [`AccessMode::Open`] with auth settings.
     pub fn access_mode(&self) -> Result<AccessMode, Error> {
         let flags = self.auth_flags();
         match self.access {
@@ -151,13 +133,7 @@ impl Config {
 
     /// Returns the relay's token verifier for iroh clients, or `None` without a key or a principal.
     ///
-    /// It verifies JWTs with [`auth_key`](Self::auth_key) and capability
-    /// chains with [`rcan_principals`](Self::rcan_principals), and applies
-    /// [`auth_own_paths`](Self::auth_own_paths),
-    /// [`allow_unexpiring_tokens`](Self::allow_unexpiring_tokens),
-    /// [`max_token_lifetime`](Self::max_token_lifetime),
-    /// [`rcan_mount`](Self::rcan_mount) and
-    /// [`rcan_revoked`](Self::rcan_revoked). Call
+    /// It applies the config's token settings. Call
     /// [`IrohTokens::set_relay_id`] to accept chains that clients address to
     /// the relay. An embedder that sets [`iroh_policy`](Self::iroh_policy)
     /// composes it in:
@@ -183,9 +159,8 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::Keys`] if the key file cannot be read, and with
-    /// [`Error::AccessConfig`] if a principal's root or the mount is invalid,
-    /// or the revocation file cannot be read.
+    /// Fails if the key file or the revocation file cannot be read, or a
+    /// principal's root or the mount is invalid.
     pub fn iroh_tokens(&self) -> Result<Option<IrohTokens>, Error> {
         let keys = self.auth_key.clone().map(KeyFile::load).transpose()?;
         let revoked = self
@@ -223,14 +198,13 @@ impl Config {
 
     /// Checks the config and returns the policies the relay decides sessions with.
     ///
-    /// [`run`](crate::run) calls it before it loads its identity or binds
-    /// anything, so a mistake fails without touching the network.
+    /// [`run`](crate::run) calls it before it binds anything, so a mistake
+    /// fails without touching the network.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] if the settings contradict each
-    /// other or would admit no reader, and with [`Error::Keys`] if the key
-    /// file cannot be read.
+    /// Fails if the settings contradict each other or would admit no reader,
+    /// or a file cannot be read.
     #[doc(hidden)]
     pub fn policies(&self) -> Result<Policies, Error> {
         let access = self.access_mode()?;

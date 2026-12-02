@@ -16,18 +16,11 @@ use crate::Error;
 
 /// A [`TokenVerifier`] of JWTs with the keys in a file, read again when the file changes.
 ///
-/// The file holds a JWK or a JWK set, as `--auth-key` takes it. Before each
-/// token the verifier compares the file's modification time and size with
-/// the ones it last read, as moq-auth's reference policy does for browsers,
-/// so a rotated or revoked key takes effect for the next session without a
-/// restart. A file that is gone rejects every token until it is back, and the
-/// relay closes the sessions its keys admitted. A file that is there but no
-/// longer parses, as it is while an editor rewrites it, rejects new tokens
-/// but leaves live sessions alone: they keep the keys last read until the
-/// file parses again. The relay also checks the file once a second, and
-/// decides its live iroh sessions again when it changed.
-///
-/// Wrap it in a [`Verify`](moq_ext_access::policy::Verify) to use it as a policy.
+/// Before each token the verifier compares the file's modification time and
+/// size with the ones it last read, as moq-auth's reference policy does. A
+/// file that is gone rejects every token, and the relay closes the sessions
+/// its keys admitted. A file that no longer parses, as while an editor
+/// rewrites it, rejects new tokens but leaves live sessions alone.
 #[derive(Debug, Clone)]
 pub(crate) struct KeyFile {
     path: PathBuf,
@@ -85,7 +78,7 @@ impl KeyFile {
 
     /// Reads the file again if it changed since the verifier last read it.
     pub(crate) fn refresh(&self) {
-        // A rejection here is logged by `current`, and the next token gets it too.
+        // `current` logs a failure.
         self.current().ok();
     }
 
@@ -130,11 +123,9 @@ impl KeyFile {
                 Ok(verifier)
             }
             Err(err) => {
-                // A file caught mid-rewrite does not parse for a moment. Live
-                // sessions keep the keys last read, so that moment does not
-                // close them; new tokens wait until the file parses again.
-                // Revoking every token takes removing the file or writing a
-                // set without the key.
+                // A file caught mid-rewrite does not parse for a moment, which
+                // must not close live sessions. Revoking every token takes
+                // removing the file or writing a set without the key.
                 warn!(
                     path = %self.path.display(),
                     error = format_args!("{err:#}"),
