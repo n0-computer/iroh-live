@@ -18,10 +18,15 @@ env:
 permissions:
   contents: read
 
+# One run per pull request: a new push cancels the run of the previous one.
+# Runs on main queue.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  # A pull request that changes only docs/, site/, plans/ or a Markdown file
-  # at the root skips the jobs below. site.yml checks those changes, with
-  # the doctests and the CLI test. The jobs are skipped by `if:` rather than
+  # A pull request that changes only Markdown, docs/, site/ or plans/ skips
+  # the jobs below and runs `docs` instead. The jobs are skipped by `if:` rather than
   # by a `paths-ignore` on the workflow, since a skipped job still reports a
   # check and a workflow that never starts reports none. A push to main
   # always runs everything.
@@ -34,6 +39,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      docs: ${{ steps.changes.outputs.docs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -125,17 +131,58 @@ jobs:
       - run: cargo nextest run --locked -p iroh-live-node --no-default-features --features crypto-rind
       # The qlog test needs its feature, which the workspace run leaves off.
       - run: cargo nextest run --locked -p iroh-live-node --features qlog --test qlog
-      # nextest does not run doctests.
+      # nextest does not run doctests. The workspace includes
+      # iroh-live-doc-tests, so this also compiles the samples in docs/ and
+      # the READMEs.
       - run: cargo test --doc --locked --workspace --all-features
       - run: cargo doc --locked --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo fmt --check
-      # Every relative link and anchor in the Markdown. The guide's Rust
-      # programs compile in the doctest step above.
-      - run: python3 scripts/check-links.py
-      # The guide list, the moq rev and the feature list in the docs.
-      - run: python3 scripts/check-docs.py
+      # Every relative link and anchor in the Markdown, and the moq rev and
+      # the feature list in the docs. The nextest run above includes the CLI
+      # tests that parse every `irl` command in docs/.
+      - run: cargo run --locked -p iroh-live-site -- check
+
+  # The docs checks of check-linux, for a pull request that skips it. The
+  # site check always runs. The samples compile only when a Markdown file
+  # changed: the doctests of iroh-live-doc-tests cover docs/ and the READMEs,
+  # and the CLI unit tests parse every `irl` command in docs/ and check
+  # docs/reference/cli.md. Pushes to main run it too, so that its cache stays
+  # warm for pull requests.
+  docs:
+    name: Docs
+    needs: changes
+    if: needs.changes.outputs.code != 'true' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SAMPLES: ${{ needs.changes.outputs.docs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      # Only pushes to main save, so that pull requests do not evict main's
+      # caches.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: docs
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo run --locked -p iroh-live-site -- check
+      - name: Install system deps
+        if: env.SAMPLES == 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libpipewire-0.3-dev libclang-dev \
+            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
+            libva-dev nasm
+      - if: env.SAMPLES == 'true'
+        run: cargo test --doc --locked -p iroh-live-doc-tests
+      - if: env.SAMPLES == 'true'
+        run: cargo test --locked -p iroh-live-cli --bin irl
 
   check-macos:
     name: macOS
@@ -269,7 +316,7 @@ jobs:
   ci-ok:
     name: CI ok
     if: always()
-    needs: [changes, check-linux, check-macos, check-android, e2e-browser]
+    needs: [changes, check-linux, check-macos, check-android, e2e-browser, docs]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
