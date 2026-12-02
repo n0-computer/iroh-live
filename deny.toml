@@ -24,7 +24,16 @@ allow = [
 
 [advisories]
 yanked = "deny"
-ignore = []
+ignore = [
+    # All "unmaintained" advisories on transitive crates, none a vulnerability.
+    { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill, via heapless 0.7 in postcard (iroh, iroh-gossip); no replacement upstream yet" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono, via netwatch in iroh; no replacement upstream yet" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime, via humantime-serde in moq-tokio; no replacement upstream yet" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser, via ab_glyph in winit's sctk-adwaita; no replacement upstream yet" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names, via zbus 5 in ashpd (moq-video screen capture); goes away with zbus 6" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant, via zbus 5 in ashpd (moq-video screen capture); goes away with zbus 6" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, via zbus 5 in ashpd (moq-video screen capture); goes away with zbus 6" },
+]
 
 [sources]
 allow-git = [
