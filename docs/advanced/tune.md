@@ -74,7 +74,25 @@ fn ladder() -> VideoEncoding {
 
 `VideoRendition::p360()` is 640x360 at 500 kbit/s, and `p720()` is 1280x720
 at 1.8 Mbit/s. A rendition's frame rate follows the source unless `rate` is
-set.
+set. `LocalBroadcast::set_spec` takes a ladder in place of
+`MediaEncoding::default()`.
+
+Each audio group carries 100 ms by default. Shorter groups lose less audio
+when a packet is lost and let a viewer join a little closer to live. Longer
+groups mean fewer streams at a media relay. This sets one Opus frame per
+group:
+
+```rust,no_run
+# use std::time::Duration;
+# use iroh_live::media::{AudioSource, LocalBroadcast, audio_encoding};
+# fn run(broadcast: &LocalBroadcast, microphone: AudioSource) -> Result<(), Box<dyn std::error::Error>> {
+broadcast.set_audio(
+    microphone,
+    audio_encoding::voice().with_group_span(Duration::from_millis(20)),
+)?;
+# Ok(())
+# }
+```
 
 ## On the player
 
@@ -122,9 +140,21 @@ fn pin(player: &Player) {
 ## See what happens
 
 The stats overlay of `irl watch` shows the rendition, the frame rate, the
-decode time, the latency, and the link's round trip and loss. `Player::stats()`
-returns the same values. To see why the player switched, turn on its logs,
-as [`RUST_LOG`](../reference/cli.md#rust_log) shows.
+decode time, the latency, and the link's round trip and loss. To see why the
+player switched, turn on its logs, as
+[`RUST_LOG`](../reference/cli.md#rust_log) shows. A program reads the same
+values from the player:
+
+- `Player::stats()` returns the frame rate, decode time, latency and the
+  link's round trip and loss, cheap enough for every redraw. Its `audio.rms`
+  is the level of the last 100 ms of audio, also in `AudioMode::Decode`, for
+  a level meter or a speaking indicator.
+- `Player::status()` returns a watcher of the rendition on screen, the
+  decoder, and the reason the last switch failed.
+- `Player::video_timing(frame.timestamp)` returns a picture's `FrameTiming`:
+  when its data arrived, when it left the decoder and when it was presented.
+  `decode_time()` and `queued()` are the spans between them.
+- `RemoteBroadcast::closed()` resolves when the broadcast ends.
 
 ## Where to go next
 

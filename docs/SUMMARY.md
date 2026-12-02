@@ -45,6 +45,8 @@
 - [Media]()
   - [Record a broadcast](advanced/record.md)
   - [Tune quality and latency](advanced/tune.md)
+  - [Open and switch sources](advanced/sources.md)
+  - [Draw video frames](advanced/render.md)
   - [Send data without media](advanced/data.md)
   - [Publish at your own path](advanced/custom-paths.md)
 - [Access]()
