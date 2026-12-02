@@ -19,6 +19,7 @@ on:
       - 'docs/**'
       - 'site/**'
       - '.github/workflows/site.yml'
+      - '.github/vercel/**'
   workflow_dispatch:
 
 env:
@@ -26,7 +27,6 @@ env:
   CARGO_INCREMENTAL: 0
   # Only the full build has the API docs.
   FULL: ${{ github.event_name != 'pull_request' }}
-  VERCEL_CLI: vercel@65.16.0
 
 permissions:
   contents: read
@@ -121,9 +121,22 @@ jobs:
             <<< "$config" > vercel.json
           cat vercel.json
 
-      # Installed before the secrets are in any step's environment.
+      # Only the Vercel CLI's lockfile. A pull request from a fork never gets
+      # here, and a branch of this repository could edit this file anyway.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: /.github/vercel/
+          sparse-checkout-cone-mode: false
+
+      # Installed from the lockfile, before the secrets are in any step's
+      # environment. The CLI needs no install scripts, so none run.
       - name: Install the Vercel CLI
-        run: npm install --global --no-fund --no-audit "$VERCEL_CLI"
+        working-directory: .github/vercel
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-fund --no-audit
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
 
       # `--archive=tgz` uploads one file: more than 15000 files fail. The
       # deployment URL is the last line that `vercel deploy` prints.
