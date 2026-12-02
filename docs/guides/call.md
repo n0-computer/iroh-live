@@ -54,10 +54,7 @@ use iroh_live::{
     BroadcastTicket, EndpointConfig, Node,
     calls::Calls,
     layout::LiveLayout,
-    media::{
-        AudioSource, LocalBroadcast, PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition,
-        VideoSource, audio::Layout, audio_encoding, video,
-    },
+    media::{LocalBroadcast, MediaEncoding, PlayerConfig, SubscriptionExt, spec::MediaSpec},
 };
 
 #[tokio::main]
@@ -69,15 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &layout)?;
-    let rate = video::FrameRate::new(30, 1).expect("a valid rate");
-    broadcast.set_video(
-        VideoSource::test_pattern(video::Size::new(640, 360), rate)?,
-        VideoEncoding::single(VideoRendition::p360()),
-    )?;
-    broadcast.set_audio(
-        AudioSource::test_pattern(Layout::Mono)?,
-        audio_encoding::voice(),
-    )?;
+    broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
 
     let call = match std::env::args().nth(1) {
         Some(ticket) => {

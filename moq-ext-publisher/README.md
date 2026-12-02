@@ -30,7 +30,10 @@ broadcast.set_audio(
 # }
 ```
 
-The source is opened once and every rendition gets its own encoder. A rendition
+`set_spec` opens the sources a `MediaSpec` names and publishes them in one
+call, such as `MediaSpec::camera()` with `MediaEncoding::default()`, one
+rendition at the camera's size. The source is opened once and every rendition
+gets its own encoder. A rendition
 encodes only while someone watches it. `status()` says which renditions are
 encoding and with which backend, and `stats()` reports each encoder. A
 hardware encoder that fails falls back to software once. A microphone that

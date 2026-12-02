@@ -48,17 +48,15 @@ router accepts both the node's sessions and the rooms' gossip.
 at once, and then shuts the node and the router down. A room stops with its
 last `Room` handle and tells nobody, so keep one until the shutdown.
 
-This program creates a room, prints its ticket, publishes a test pattern, and
-plays the first broadcast another member announces. Pass a ticket to join
-instead.
+This program creates a room, prints its ticket, publishes the test pattern
+with its beeps, and plays the first broadcast another member announces. Pass
+a ticket to join instead.
 
 ```rust,no_run
 use iroh::Watcher;
 use iroh_live::{
     EndpointConfig, RoomsNode,
-    media::{
-        LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoRendition, VideoSource, video,
-    },
+    media::{LocalBroadcast, MediaEncoding, PlayerConfig, RoomExt, spec::MediaSpec},
     rooms::RoomTicket,
 };
 
@@ -74,11 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("room ticket: {}", room.ticket());
 
     let broadcast: LocalBroadcast = room.publish("cam")?;
-    let rate = video::FrameRate::new(30, 1).expect("a valid rate");
-    broadcast.set_video(
-        VideoSource::test_pattern(video::Size::new(640, 360), rate)?,
-        VideoEncoding::single(VideoRendition::p360()),
-    )?;
+    broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
 
     let mut state = room.state();
     let (peer, name) = loop {

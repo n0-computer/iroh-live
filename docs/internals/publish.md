@@ -107,7 +107,9 @@ sets whichever of the two a `MediaFile` has.
 `set_spec` sits on top of the setters. It takes a `MediaSpec` from
 moq-ext-sources, a video specifier and an optional audio specifier, opens
 every source before it sets any, and then calls `set_video` or
-`set_encoded_video`, and `set_audio` or `set_encoded_audio`. A `file:` video
+`set_encoded_video`, and `set_audio` or `set_encoded_audio`. `set_spec_with`
+does the same with `VideoOpenOptions` for the size, the frame rate and a held
+file. A `file:` video
 passes through unless the spec asks to re-encode it, and brings its own
 audio unless the spec names another. An audio source of the same file, or
 of the file `VideoOpenOptions::with_file` holds, shares the file's clock.
@@ -132,7 +134,9 @@ the oldest frames and counts them in its stats.
 ## Simulcast
 
 `set_video(source, encoding)` takes a `VideoEncoding`. `VideoEncoding::single`
-publishes one rendition and `VideoEncoding::ladder` several. A
+publishes one rendition and `VideoEncoding::ladder` several.
+`VideoEncoding::default()` is one rendition named `video` at the source's
+size and rate. A
 `VideoRendition` has these parts:
 
 - `name`, its track name;

@@ -39,10 +39,7 @@ use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     Audience, EndpointConfig, Node, Reach,
     layout::{self, Layout, LiveLayout},
-    media::{
-        LocalBroadcast, PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource,
-        video,
-    },
+    media::{LocalBroadcast, MediaEncoding, PlayerConfig, SubscriptionExt, spec::MediaSpec},
     moq_net::{Prefix, Prefixes},
 };
 
@@ -83,11 +80,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let audience = Audience::peers([other]);
             let publication = node.publish(&format!("stage/{me}/main"), audience)?;
             let broadcast = LocalBroadcast::new_in(publication.broadcast().clone())?;
-            let rate = video::FrameRate::new(30, 1).expect("a valid rate");
-            broadcast.set_video(
-                VideoSource::test_pattern(video::Size::new(640, 360), rate)?,
-                VideoEncoding::single(VideoRendition::p360()),
-            )?;
+            broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
             tokio::signal::ctrl_c().await?;
         }
         _ => {

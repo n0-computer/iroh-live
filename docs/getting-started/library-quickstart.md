@@ -61,15 +61,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The broadcast is at the path `live/<endpoint id>/hello`, and the ticket names
-that path. `MediaEncoding::default()` is one rendition at the source's size,
-and a rendition encodes only while a viewer subscribes to it. `MediaSpec::camera()`
-publishes the camera and the microphone instead, with the `capture` feature.
+that path. `MediaEncoding::default()` encodes one rendition at the source's
+size, and only while a viewer subscribes to it. `MediaSpec::camera()` publishes
+the camera and the microphone instead.
 
 ## Watch
 
-The viewer resolves the ticket, dials the publisher, and starts a player. The
-player picks a rendition as the link allows. This one prints the size of
-each decoded frame:
+The viewer resolves the ticket, dials the publisher, and starts a player. For
+a broadcast with several renditions, the player picks the one the link can
+carry. This viewer prints the size of each decoded frame:
 
 ```rust,no_run
 use std::time::Duration;

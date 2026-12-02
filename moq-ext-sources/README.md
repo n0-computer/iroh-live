@@ -59,8 +59,9 @@ let source = spec.open(&VideoOpenOptions::default()).await?;
 ```
 
 `MediaSpec` pairs a video specifier with the audio that goes with it, and
-moq-ext-publisher's `LocalBroadcast::set_spec` opens and publishes one in a
-single call, a `file:` video with its own audio.
+`MediaSpec::test()`, `MediaSpec::camera()` and `MediaSpec::screen()` name the
+common pairs. moq-ext-publisher's `LocalBroadcast::set_spec` opens and
+publishes one in a single call, a `file:` video with its own audio.
 
 With the `serde` feature, the specifiers read from and write to a config file
 as the same strings.

@@ -12,12 +12,11 @@ irl publish --video screen
 ```
 
 ```rust,no_run
-# use iroh_live::{Node, layout::LiveLayout, media::{LocalBroadcast, VideoEncoding, VideoRendition, VideoSource}};
+# use iroh_live::{Node, layout::LiveLayout, media::{LocalBroadcast, MediaEncoding, spec::MediaSpec}};
 # async fn run(node: &Node, layout: &LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
 // Published while `broadcast` lives.
 let broadcast: LocalBroadcast = layout.publish(node, "hello")?;
-let camera = VideoSource::camera(None).await?;
-broadcast.set_video(camera, VideoEncoding::single(VideoRendition::new("video")))?;
+broadcast.set_spec(&MediaSpec::camera(), MediaEncoding::default()).await?;
 println!("{}", layout.ticket(node.id(), "hello")?);
 # Ok(())
 # }
@@ -77,10 +76,11 @@ clock, so audio and video stay in sync and loop together.
 
 ## From Rust
 
-This program publishes the camera, or the screen with `screen` as its first
-argument. A second argument names a WAV, MP3 or MP4 file whose audio plays
-instead of the microphone. It needs the `capture` and `file` features, and
-`file` is not part of `full`: `features = ["full", "file"]`.
+This program takes the same source specifiers as `irl publish --video` and
+`--audio`, and publishes the camera and the microphone without arguments.
+`screen file:music.mp3:loop` publishes the screen with the audio of a WAV, MP3
+or MP4 file. It needs the `capture` and `file` features, and `file` is not
+part of `full`: `features = ["full", "file"]`.
 
 ```rust,no_run
 use iroh::protocol::Router;
@@ -88,15 +88,16 @@ use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
     media::{
-        AudioSource, FileEnd, LocalBroadcast, VideoEncoding, VideoSource, audio, audio_encoding,
+        LocalBroadcast, MediaEncoding,
+        spec::{AudioSourceSpec, MediaSpec, VideoSourceSpec},
     },
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let screen = args.next().as_deref() == Some("screen");
-    let audio_file = args.next();
+    let video: VideoSourceSpec = args.next().as_deref().unwrap_or("cam").parse()?;
+    let audio: AudioSourceSpec = args.next().as_deref().unwrap_or("mic").parse()?;
 
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let layout = LiveLayout::default();
@@ -104,25 +105,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = node.mount(Router::builder(endpoint)).spawn();
     let broadcast: LocalBroadcast = layout.publish(&node, "hello")?;
 
-    // Fails if the device cannot be opened. On Wayland the screen needs the
+    // Fails if a device cannot be opened. On Wayland the screen needs the
     // `pipewire` feature, and the user picks it in the desktop portal.
-    let source = if screen {
-        VideoSource::screen().await?
-    } else {
-        VideoSource::camera(None).await?
-    };
-    broadcast.set_video(source, VideoEncoding::default())?;
-
-    match audio_file {
-        Some(path) => {
-            let file = AudioSource::file(path, FileEnd::Restart).await?;
-            broadcast.set_audio(file, audio_encoding::music())?;
-        }
-        None => {
-            let microphone = AudioSource::microphone(audio::capture::Config::default()).await?;
-            broadcast.set_audio(microphone, audio_encoding::voice())?;
-        }
-    }
+    let spec = MediaSpec::new(video).with_audio(audio);
+    broadcast.set_spec(&spec, MediaEncoding::default()).await?;
     println!("{}", layout.ticket(node.id(), "hello")?);
 
     tokio::signal::ctrl_c().await?;
@@ -131,11 +117,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`VideoEncoding::default()` is one rendition at the source's size. For a
+`MediaEncoding::default()` encodes one rendition at the source's size, with
+the voice preset for a microphone and the music preset for other audio. For a
 ladder, a bitrate or a keyframe interval, see
-[Tune quality and latency](../advanced/tune.md).
+[Tune quality and latency](../advanced/tune.md). `MediaSpec::test()`,
+`MediaSpec::camera()` and `MediaSpec::screen()` name the common sources
+without a specifier.
 
 ### Opening a device
+
+`set_spec` covers the common sources. To open one yourself, for a device
+config of your own, pass the source to `set_video` or `set_audio` with its
+encoding:
+
+```rust,no_run
+# use iroh_live::media::{AudioSource, LocalBroadcast, VideoEncoding, VideoSource, audio, audio_encoding};
+# async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
+broadcast.set_video(VideoSource::screen().await?, VideoEncoding::default())?;
+let microphone = AudioSource::microphone(audio::capture::Config::default()).await?;
+broadcast.set_audio(microphone, audio_encoding::voice())?;
+# Ok(())
+# }
+```
 
 `VideoSource::camera` and `VideoSource::screen` open a camera or the main
 screen at its default mode. `VideoSource::capture` takes a full
@@ -173,13 +176,14 @@ feeds it.
 
 ### Sources by name
 
-`media::spec` parses the source specifiers that `irl publish --video` and
-`--audio` take, such as `cam:2`, `screen` or `test:gradient`, so a flag or a
-config file of your own names sources the same way. The
+`media::spec` parses the specifiers in the program above, such as `cam:2`,
+`screen` or `test:gradient`, so a flag or a config file of your own names
+sources the same way as `irl`. The
 [CLI reference](../reference/cli.md#sources) lists them.
-`VideoSourceSpec::open` opens one, with `VideoOpenOptions` for the size and
-frame rate to ask for, and `VideoSwitch::open_spec` opens one behind a
-switch, for a source picker:
+`VideoOpenOptions` sets the size and frame rate to ask for, and
+`LocalBroadcast::set_spec_with` takes them. `VideoSourceSpec::open` opens one
+source, and `VideoSwitch::open_spec` opens one behind a switch, for a source
+picker:
 
 ```rust,no_run
 use iroh_live::media::{
@@ -209,12 +213,6 @@ fn pick(switch: &VideoSwitch, choice: &str) -> Result<(), Box<dyn std::error::Er
   [Publish a file](#publish-a-file).
 - `rpicam_h264` publishes the Raspberry Pi camera's own H.264, see
   [Publish from a Raspberry Pi](../advanced/raspberry-pi.md).
-- The source specifiers of `irl`, such as `cam:2`, `screen` or
-  `file:clip.mp4:loop`, parse into `spec::VideoSourceSpec` and
-  `spec::AudioSourceSpec`. A `MediaSpec` pairs a video with its audio, and
-  `LocalBroadcast::set_spec` opens both and publishes them in one call.
-  `MediaSpec::test()`, `MediaSpec::camera()` and `MediaSpec::screen()` name
-  the common pairs.
 
 ## Where to go next
 

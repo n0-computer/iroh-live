@@ -31,7 +31,7 @@ Publish the camera and the microphone, and share the ticket:
 ```rust,no_run
 # use iroh::protocol::Router;
 # use iroh_live::{EndpointConfig, Node, layout::LiveLayout};
-# use iroh_live::media::{LocalBroadcast, VideoEncoding, VideoRendition, VideoSource};
+# use iroh_live::media::{LocalBroadcast, MediaEncoding, spec::MediaSpec};
 # async fn publish() -> Result<(), Box<dyn std::error::Error>> {
 let layout = LiveLayout::default();
 let endpoint = EndpointConfig::from_env()?.bind().await?;
