@@ -18,7 +18,7 @@ release on GitHub:
 | `irl-linux-x86_64` | Linux x86-64, glibc 2.39 or newer (Ubuntu 24.04) |
 | `irl-linux-aarch64` | Linux aarch64, glibc 2.36 or newer (Raspberry Pi OS Bookworm) |
 | `irl-macos-aarch64` | macOS 14 or newer on Apple silicon |
-| `irl-windows-x86_64.exe` | Windows 10 or newer, x86-64. Never tested |
+| `irl-windows-x86_64.exe` | Windows 10 or newer, x86-64 |
 | `iroh-live-demo-arm64-v8a.apk` | The Android demo app |
 
 `SHA256SUMS` lists the checksums. The tag moves with every push, so the

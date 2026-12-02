@@ -13,10 +13,10 @@ encode, decode, render, and zero-copy, and
 |---|---|
 | Linux, Intel and AMD | Main development target. Tested on Intel Meteor Lake |
 | Linux, NVIDIA | NVENC and NVDEC behind the `nvidia` feature. Not tested here |
-| macOS | Built in CI and by hand. Lightly tested |
+| macOS | Built in CI and for release. Tested |
 | Android | Tested on a handset: two-way audio and video with a Linux desktop |
 | Raspberry Pi | Tested on a Pi Zero 2 W and a Pi 4 |
-| Windows | Built for release. Not tested here |
+| Windows | Built for release. Tested |
 | iOS | Upstream has AVFoundation and VideoToolbox. Never built here |
 
 CI checks and tests Linux and macOS, checks and lints the Android demo's JNI

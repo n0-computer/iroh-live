@@ -83,8 +83,8 @@ iroh-live is an early preview, and its API changes often.
 - It depends on the unreleased `main` branch of moq, pinned by git rev, so it
   is not on crates.io. [Install](getting-started/install.md#use-the-library)
   has the dependency line.
-- Linux is the main target. macOS and Android are tested lightly, and Windows
-  has never been run. See [Platform support](reference/platforms.md).
+- Linux is the main target, and macOS, Windows and Android are tested too.
+  See [Platform support](reference/platforms.md).
 - The media relay lets anyone read every broadcast on it by default. See
   [Run a media relay](guides/run-relay.md).
 - There is no recording service, no telephony, and no prebuilt call
