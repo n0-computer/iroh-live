@@ -256,9 +256,8 @@ pub struct Config {
 
     /// Decides the sessions of iroh clients, instead of the relay's own rules.
     ///
-    /// It must refuse the clients it should. Compose it from
-    /// [`Config::iroh_tokens`] to keep the relay's token checks. The key file
-    /// and the principals still decide pulls.
+    /// It must refuse the clients it should. The key file and the principals
+    /// still decide pulls.
     #[arg(skip)]
     #[serde(skip)]
     pub iroh_policy: Option<Arc<dyn DynPolicy<EndpointId>>>,
@@ -385,7 +384,8 @@ pub async fn run(config: Config) -> Result<(), Error> {
             message: "not read yet; call Config::merge_file with the command line first".to_owned(),
         }));
     }
-    let policies = config.policies()?;
+    // Settings that fail, fail before anything binds.
+    config.checked_access()?;
     let secret_key = secret_key()?;
     // mDNS finds a ticket's publisher on this machine or LAN at once, where
     // pkarr and DNS take seconds and need internet. `Announce`, since clients
@@ -401,25 +401,13 @@ pub async fn run(config: Config) -> Result<(), Error> {
             })
         })?;
     info!(endpoint_id = %iroh_endpoint.id(), "iroh endpoint bound");
-    policies.set_relay_id(iroh_endpoint.id());
+    let policies = config.policies(iroh_endpoint.id())?;
     println!("iroh endpoint: {}", iroh_endpoint.id());
     for line in &policies.summary {
         println!("{line}");
     }
     info!(access = ?policies.access, summary = %policies.summary.join("\n"), "access");
-    let mut warnings = policies.warnings.clone();
-    if config
-        .rcan_principals
-        .iter()
-        .any(|principal| principal.key() == iroh_endpoint.id())
-    {
-        warnings.push(
-            "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
-             relay's data directory; use a key kept apart from any node"
-                .to_owned(),
-        );
-    }
-    for warning in &warnings {
+    for warning in &policies.warnings {
         warn!("{warning}");
         println!("warning: {warning}");
     }

@@ -238,7 +238,7 @@ impl TestRelay {
         // in through a handler: the shipped admission, or one that admits all.
         let (iroh_router, admit_task) = if let Some(config) = config {
             // The composition `iroh_live_relay::run` uses.
-            let policies = config.policies().expect("a valid access config");
+            let policies = config.policies(iroh_id).expect("a valid access config");
             let pulls = pulls.map(|open| {
                 iroh_live_relay::pull::Pulls::new(iroh.clone(), cluster.clone())
                     .with_linger(PULL_LINGER)

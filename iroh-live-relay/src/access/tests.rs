@@ -48,13 +48,24 @@ impl Drop for KeysFile {
     }
 }
 
+/// Loads the policies of `config` for a relay with a fresh endpoint id.
+trait LoadPolicies {
+    fn load_policies(&self) -> Result<Policies, Error>;
+}
+
+impl LoadPolicies for Config {
+    fn load_policies(&self) -> Result<Policies, Error> {
+        Policies::load(self, iroh::SecretKey::generate().public())
+    }
+}
+
 fn principal() -> String {
     iroh::SecretKey::generate().public().to_string()
 }
 
 /// Returns the message of the access error `config` fails with.
 fn refused(config: &Config) -> String {
-    match config.policies() {
+    match config.load_policies() {
         Err(Error::AccessConfig { message, .. }) => message,
         Err(other) => panic!("not an access error: {other:#}"),
         Ok(policies) => panic!("accepted as {:?}", policies.access),
@@ -126,7 +137,7 @@ fn an_iroh_policy_needs_auth_settings_or_an_explicit_mode() {
     custom.iroh_policy = Some(Arc::new(relay_policy()));
     assert!(refused(&custom).contains("Config::iroh_policy"));
     custom.access = Some(AccessMode::Open);
-    let policies = custom.policies().expect("open, stated");
+    let policies = custom.load_policies().expect("open, stated");
     assert_eq!(policies.access, AccessMode::Open);
     assert!(
         policies
@@ -136,7 +147,7 @@ fn an_iroh_policy_needs_auth_settings_or_an_explicit_mode() {
     );
     custom.access = Some(AccessMode::Private);
     let policies = custom
-        .policies()
+        .load_policies()
         .expect("private with a custom iroh policy");
     assert!(
         policies.summary.iter().any(|line| line.contains("refused")),
@@ -154,13 +165,13 @@ fn a_public_publish_prefix_cannot_reach_iroh_paths() {
         }
     }
     parse(&["--auth-public", "demo"])
-        .policies()
+        .load_policies()
         .expect("outside live/ and rooms/");
     parse(&["--auth-public", "livestream"])
-        .policies()
+        .load_policies()
         .expect("a prefix ends at a segment");
     parse(&["--auth-public-subscribe", ""])
-        .policies()
+        .load_policies()
         .expect("reading is fine");
 }
 
@@ -211,20 +222,20 @@ fn anonymous_iroh(policies: &Policies) -> Option<iroh_live_node::Grant> {
 
 #[test]
 fn the_modes_compose_the_iroh_policy() {
-    let open = parse(&[]).policies().expect("open");
+    let open = parse(&[]).load_policies().expect("open");
     let grant = anonymous_iroh(&open).expect("an open relay admits anyone");
     assert!(grant.allows_subscribe("live/someone/cam"));
     assert!(open.pull_tokens.is_none());
 
     let key = principal();
     let private = parse(&["--rcan-principal", &key])
-        .policies()
+        .load_policies()
         .expect("private");
     assert!(anonymous_iroh(&private).is_none());
     assert!(private.pull_tokens.is_some());
 
     let area = parse(&["--rcan-principal", &key, "--auth-public", "demo"])
-        .policies()
+        .load_policies()
         .expect("a public area");
     let grant = anonymous_iroh(&area).expect("the public area admits anyone");
     assert!(grant.allows_subscribe("demo/stage") && grant.allows_publish("demo/stage"));
@@ -233,7 +244,7 @@ fn the_modes_compose_the_iroh_policy() {
 
 #[test]
 fn the_startup_line_names_the_mode_and_its_cause() {
-    let open = parse(&[]).policies().expect("open");
+    let open = parse(&[]).load_policies().expect("open");
     assert!(open.summary[0].starts_with("access: open"));
     assert!(
         open.warnings
@@ -253,7 +264,7 @@ fn the_startup_line_names_the_mode_and_its_cause() {
         "--bind",
         "127.0.0.1:0",
     ])
-    .policies()
+    .load_policies()
     .expect("private");
     let text = private.summary.join("\n");
     assert!(
@@ -271,7 +282,7 @@ fn the_startup_line_names_the_mode_and_its_cause() {
     assert!(private.warnings.is_empty(), "{:?}", private.warnings);
 
     let anywhere = parse(&["--auth-key", keys.arg()])
-        .policies()
+        .load_policies()
         .expect("private");
     assert!(
         anywhere
@@ -293,7 +304,7 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
         "",
         "--open-pulls",
     ])
-    .policies()
+    .load_policies()
     .expect("private");
     assert!(
         reads_live
@@ -311,7 +322,7 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
         "live/someone/cams/hd",
         "--open-pulls",
     ])
-    .policies()
+    .load_policies()
     .expect("private");
     assert!(
         deep.warnings
@@ -327,7 +338,7 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
         "demo",
         "--open-pulls",
     ])
-    .policies()
+    .load_policies()
     .expect("private");
     assert!(
         !demo_only
@@ -342,7 +353,7 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
 #[test]
 fn an_auth_url_without_an_iroh_verifier_warns() {
     let policies = parse(&["--auth-url", "https://auth.example"])
-        .policies()
+        .load_policies()
         .expect("private");
     assert!(policies.browsers.is_none());
     assert!(
@@ -356,7 +367,7 @@ fn an_auth_url_without_an_iroh_verifier_warns() {
 #[test]
 fn the_startup_line_hides_the_auth_servers_secret() {
     let policies = parse(&["--auth-url", "https://relay:hunter2@auth.example/"])
-        .policies()
+        .load_policies()
         .expect("private");
     let text = policies.summary.join("\n");
     assert!(text.contains("https://auth.example/"), "{text}");
@@ -410,7 +421,13 @@ fn the_chain_and_lifetime_settings_are_checked() {
 fn the_startup_line_says_who_may_pull() {
     let keys = KeysFile::new();
     let key = principal();
-    let text = |args: &[&str]| parse(args).policies().expect("private").summary.join("\n");
+    let text = |args: &[&str]| {
+        parse(args)
+            .load_policies()
+            .expect("private")
+            .summary
+            .join("\n")
+    };
     let chains = text(&["--rcan-principal", &key, "--auth-key", keys.arg()]);
     assert!(
         chains.contains("pulls: sessions with a chain that grants read and use"),
@@ -428,7 +445,7 @@ fn the_startup_line_says_who_may_pull() {
     );
 
     // A browser's JWT pulls only with the flag.
-    let browsers = |args: &[&str]| parse(args).policies().expect("private").browsers;
+    let browsers = |args: &[&str]| parse(args).load_policies().expect("private").browsers;
     let without = browsers(&["--auth-key", keys.arg()]).expect("browsers");
     assert!(without.tokens.is_none());
     let with = browsers(&["--auth-key", keys.arg(), "--auth-key-pulls"]).expect("browsers");

@@ -1,11 +1,10 @@
 //! The relay's token verifier for iroh clients: JWTs and rcan capability chains.
 
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, VecDeque},
     fmt,
     str::FromStr,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -150,8 +149,10 @@ impl TryFrom<String> for RcanPrincipal {
 /// Every token, and every link of a chain, must expire within
 /// `--max-token-lifetime`, unless `--allow-unexpiring-tokens` is set.
 ///
-/// Built by [`Config::iroh_tokens`](crate::Config::iroh_tokens). Wrap it in
-/// a [`Verify`](moq_ext_access::policy::Verify) to use it as a policy.
+/// A client may address the last link of its chain to the relay's endpoint
+/// id, if it signed that link. The relay builds one verifier, see
+/// [`Access::tokens`](crate::Access::tokens). Wrap it in a
+/// [`Verify`](moq_ext_access::policy::Verify) to use it as a policy.
 #[derive(derive_more::Debug, Clone)]
 pub struct IrohTokens {
     keys: Option<KeyFile>,
@@ -164,8 +165,6 @@ pub struct IrohTokens {
     /// Whether this verifier decides pulls rather than sessions.
     pulls: bool,
     jwt_pulls: bool,
-    /// The relay's endpoint id, which a client may address the last link of its chain to.
-    relay_id: Arc<OnceLock<EndpointId>>,
     /// The chains decoded last, by their token, so the decisions about one session decode it once.
     #[debug(skip)]
     decoded: Arc<Mutex<Decoded>>,
@@ -187,10 +186,13 @@ struct Principal {
 
 impl IrohTokens {
     /// Creates a verifier of JWTs with `keys`, and of chains that the config's principals issued.
+    ///
+    /// A chain may end at `relay_id`, the relay's endpoint id.
     pub(crate) fn new(
         keys: Option<KeyFile>,
         revoked: Option<Arc<dyn Revocations>>,
         config: &Config,
+        relay_id: EndpointId,
     ) -> Result<Self, Error> {
         let mount = config.checked_mount()?;
         let mut by_key: BTreeMap<[u8; 32], Vec<Principal>> = BTreeMap::new();
@@ -203,7 +205,8 @@ impl IrohTokens {
             })?;
             let mut verifier = RcanVerifier::new(principal.key.as_verifying_key())
                 .with_root(root)
-                .with_mount(mount.clone());
+                .with_mount(mount.clone())
+                .with_service(relay_id.as_verifying_key());
             if let Some(revoked) = &revoked {
                 verifier = verifier.with_revocations(revoked.clone());
             }
@@ -223,7 +226,6 @@ impl IrohTokens {
             max_lifetime: config.max_token_lifetime,
             pulls: false,
             jwt_pulls: config.auth_key_pulls,
-            relay_id: Arc::new(OnceLock::new()),
             decoded: Arc::new(Mutex::new(VecDeque::with_capacity(DECODED))),
         })
     }
@@ -232,20 +234,12 @@ impl IrohTokens {
     ///
     /// Its grant's subscribe half holds where the token may pull: where a
     /// chain grants `read` and `use`, and, with `--auth-key-pulls`, what a
-    /// JWT reads. The clone shares the relay id and the decoded chains.
+    /// JWT reads. The clone shares the decoded chains.
     pub(crate) fn for_pulls(&self) -> Self {
         Self {
             pulls: true,
             ..self.clone()
         }
-    }
-
-    /// Accepts chains whose last link the client addressed to `id`, the relay's endpoint id.
-    ///
-    /// The client must have signed that link. Every clone sees it, and only
-    /// the first call counts.
-    pub fn set_relay_id(&self, id: EndpointId) {
-        self.relay_id.set(id).ok();
     }
 
     /// Verifies a JWT with the key file, and reports whether it adds the client's own paths.
@@ -290,18 +284,9 @@ impl IrohTokens {
                  --allow-unexpiring-tokens",
             ));
         }
-        let relay_id = self.relay_id.get();
         let (mut expired, mut last) = (None, None);
         for principal in candidates {
-            let verifier = match relay_id {
-                Some(id) => Cow::Owned(
-                    principal
-                        .verifier
-                        .clone()
-                        .with_service(id.as_verifying_key()),
-                ),
-                None => Cow::Borrowed(&principal.verifier),
-            };
+            let verifier = &principal.verifier;
             let decision = if self.pulls {
                 verifier.verify_pull(&chain, request.peer())
             } else {
@@ -448,8 +433,14 @@ mod tests {
         }
     }
 
+    /// The endpoint id of the relay the verifiers in these tests run on.
+    fn relay() -> SecretKey {
+        key(7)
+    }
+
     fn tokens(principals: &[RcanPrincipal], own_paths: bool) -> IrohTokens {
-        IrohTokens::new(None, None, &config(principals, own_paths)).expect("valid principals")
+        IrohTokens::new(None, None, &config(principals, own_paths), relay().public())
+            .expect("valid principals")
     }
 
     #[test]
@@ -615,7 +606,7 @@ mod tests {
         };
         let mut limited = config(&principals, false);
         limited.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
-        let verifier = IrohTokens::new(None, None, &limited).expect("valid");
+        let verifier = IrohTokens::new(None, None, &limited, relay().public()).expect("valid");
         verifier
             .verify(&chain_until(in_hours(7 * 24)), &request(&device))
             .expect("exactly the limit");
@@ -697,8 +688,13 @@ mod tests {
         let jwt = keys.sign(&claims).expect("signed");
         let mut config = config(&[], false);
         config.auth_key = Some(path.clone());
-        let without = IrohTokens::new(Some(KeyFile::load(&path).expect("keys")), None, &config)
-            .expect("valid");
+        let without = IrohTokens::new(
+            Some(KeyFile::load(&path).expect("keys")),
+            None,
+            &config,
+            relay().public(),
+        )
+        .expect("valid");
         without
             .verify(&jwt, &request(&device))
             .expect("a JWT admits a session");
@@ -711,8 +707,13 @@ mod tests {
             "{rejection}"
         );
         config.auth_key_pulls = true;
-        let with = IrohTokens::new(Some(KeyFile::load(&path).expect("keys")), None, &config)
-            .expect("valid");
+        let with = IrohTokens::new(
+            Some(KeyFile::load(&path).expect("keys")),
+            None,
+            &config,
+            relay().public(),
+        )
+        .expect("valid");
         let pulls = with
             .for_pulls()
             .verify(&jwt, &request(&device))
@@ -722,29 +723,31 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
-    /// With the relay's id set, a client may address the last link of its chain to the relay.
+    /// A client may address the last link of its chain to the relay, and to no other endpoint.
     #[test]
     fn a_chain_may_end_at_the_relay() {
-        let (team, alice, relay) = (key(1), key(2), key(7));
+        let (team, alice) = (key(1), key(2));
         let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
-        let gate = Chain::issue(
-            team.as_signing_key(),
-            alice.public().as_verifying_key(),
-            &MoqCapability::new().with_subscribe(Prefix::all()),
-            DEFAULT_MOUNT,
-            in_hours(1),
-        )
-        .delegate(
-            alice.as_signing_key(),
-            relay.public().as_verifying_key(),
-            SystemTime::now() + Duration::from_secs(60),
-        )
-        .expect("alice holds the chain")
-        .to_token();
+        let gate_to = |audience: &SecretKey| {
+            Chain::issue(
+                team.as_signing_key(),
+                alice.public().as_verifying_key(),
+                &MoqCapability::new().with_subscribe(Prefix::all()),
+                DEFAULT_MOUNT,
+                in_hours(1),
+            )
+            .delegate(
+                alice.as_signing_key(),
+                audience.public().as_verifying_key(),
+                SystemTime::now() + Duration::from_secs(60),
+            )
+            .expect("alice holds the chain")
+            .to_token()
+        };
+        let gate = gate_to(&relay());
         verifier
-            .verify(&gate, &request(&alice))
-            .expect_err("the relay's id is not set");
-        verifier.set_relay_id(relay.public());
+            .verify(&gate_to(&key(8)), &request(&alice))
+            .expect_err("addressed to another endpoint");
         verifier
             .verify(&gate, &request(&alice))
             .expect("addressed to the relay");
@@ -782,6 +785,7 @@ mod tests {
             None,
             Some(Arc::new(revoked)),
             &config(&[RcanPrincipal::new(team.public())], false),
+            relay().public(),
         )
         .expect("valid");
         let rejection = verifier

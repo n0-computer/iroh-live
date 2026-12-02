@@ -24,7 +24,6 @@ use iroh_live_rooms::RoomsLayout;
 use moq_net::{Prefix, Prefixes};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
-use n0_future::task::AbortOnDropHandle;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span, warn};
@@ -39,9 +38,6 @@ const CLOSE_GRACE: Duration = Duration::from_secs(1);
 /// The client dials its new session meanwhile, so its broadcasts move over
 /// without a gap.
 const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
-
-/// How often the relay checks its JWT key file and its revocation file for changes.
-const FILE_CHECK: Duration = Duration::from_secs(1);
 
 /// The protocol handler that accepts iroh clients' MoQ sessions into the cluster.
 ///
@@ -60,9 +56,9 @@ pub struct IrohSessions {
     max_session: Option<Duration>,
     /// Changes when the JWT key file or the revocation file does, which decides the token sessions again.
     key_changes: Option<watch::Receiver<u64>>,
-    /// Checks the files for changes while any clone of the handler lives.
+    /// The policies' files, checked for changes while any clone of the handler lives.
     #[debug(skip)]
-    _key_watch: Option<Arc<AbortOnDropHandle<()>>>,
+    _policies: Option<crate::Policies>,
     /// Cancelled when the router shuts down, which closes every session.
     shutdown: CancellationToken,
 }
@@ -87,7 +83,7 @@ impl IrohSessions {
             pull_policy: None,
             max_session: None,
             key_changes: None,
-            _key_watch: None,
+            _policies: None,
             shutdown: CancellationToken::new(),
         }
     }
@@ -121,62 +117,15 @@ impl IrohSessions {
     /// Returns this handler with the policies, the session bound and the watched files of `policies`.
     ///
     /// When the key file or the revocation file changes, every live session
-    /// with a token is decided again. Call it within a tokio runtime, which
-    /// checks the files once a second.
+    /// with a token is decided again.
     #[doc(hidden)]
     #[must_use]
     pub fn with_policies(mut self, policies: &crate::Policies) -> Self {
         self.policy = policies.iroh.clone();
         self.pull_policy.clone_from(&policies.pull_tokens);
         self.max_session = Some(policies.max_session);
-        let keys = policies.key_file.clone();
-        let revoked = policies.revoked.clone();
-        if keys.is_none() && revoked.is_none() {
-            return self;
-        }
-        let changes = watch::Sender::new(0u64);
-        self.key_changes = Some(changes.subscribe());
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => {
-                let watch = runtime.spawn(async move {
-                    // A key change the verifier notices between two checks
-                    // reaches the sessions at the next check.
-                    let mut key_changes = keys.as_ref().map(crate::keys::KeyFile::changes);
-                    let mut revoked_changes = revoked
-                        .as_ref()
-                        .map(crate::revoked::RevocationFile::changes);
-                    let mut interval = tokio::time::interval(FILE_CHECK);
-                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                    loop {
-                        interval.tick().await;
-                        if let Some(keys) = &keys {
-                            keys.refresh();
-                        }
-                        if let Some(revoked) = &revoked {
-                            revoked.refresh();
-                        }
-                        let mut changed = false;
-                        for receiver in [key_changes.as_mut(), revoked_changes.as_mut()]
-                            .into_iter()
-                            .flatten()
-                        {
-                            if receiver.has_changed().unwrap_or(false) {
-                                receiver.mark_unchanged();
-                                changed = true;
-                            }
-                        }
-                        if changed {
-                            changes.send_modify(|count| *count += 1);
-                        }
-                    }
-                });
-                self._key_watch = Some(Arc::new(AbortOnDropHandle::new(watch)));
-            }
-            Err(_) => warn!(
-                "no tokio runtime: the key file is read again only when a token arrives, and the \
-                 revocation file never"
-            ),
-        }
+        self.key_changes = Some(policies.changes());
+        self._policies = Some(policies.clone());
         self
     }
 

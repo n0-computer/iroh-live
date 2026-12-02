@@ -8,6 +8,9 @@ use moq_auth::{Permissions, serve};
 use moq_ext_access::policy::{Revocations, Verify};
 use moq_net::{Prefix, Prefixes};
 use n0_error::e;
+use n0_future::task::AbortOnDropHandle;
+use tokio::sync::watch;
+use tracing::warn;
 
 use crate::{
     Config, Error, IrohTokens,
@@ -29,6 +32,9 @@ pub enum AccessMode {
     Private,
 }
 
+/// How often the relay checks its JWT key file and its revocation file for changes.
+const FILE_CHECK: Duration = Duration::from_secs(1);
+
 /// The roots of the paths that name an iroh publisher, `live/<id>/...` and `rooms/<id>/...`.
 const OWNED_ROOTS: [&str; 2] = ["live", "rooms"];
 
@@ -38,8 +44,11 @@ fn reaches_owned(prefix: &Prefix) -> bool {
 }
 
 /// The policies a relay decides its sessions with, built by [`Config::policies`].
+///
+/// It is the one owner of the key file, the revocation file and the token
+/// verifier. Clones share them, and the task that reads the files again.
 #[doc(hidden)]
-#[derive(Debug, Clone)]
+#[derive(derive_more::Debug, Clone)]
 #[non_exhaustive]
 pub struct Policies {
     pub(crate) access: AccessMode,
@@ -49,18 +58,21 @@ pub struct Policies {
     pub(crate) iroh: Arc<dyn DynPolicy<EndpointId>>,
     /// Decides which iroh clients may pull without [open pulls](crate::pull::Pulls::with_open_pulls).
     pub(crate) pull_tokens: Option<Arc<dyn DynPolicy<EndpointId>>>,
-    /// The relay's own token verifier, which learns the relay's endpoint id once it is bound.
-    pub(crate) tokens: Option<IrohTokens>,
-    /// The key file iroh clients' JWTs are verified with, watched for changes.
-    pub(crate) key_file: Option<KeyFile>,
-    /// The revoked chain links, watched for changes.
-    pub(crate) revoked: Option<RevocationFile>,
+    /// The key file iroh clients' JWTs are verified with.
+    key_file: Option<KeyFile>,
+    /// The revoked chain links.
+    revoked: Option<RevocationFile>,
     /// The longest a session admitted with a token lasts.
     pub(crate) max_session: Duration,
     /// The startup lines that describe the access.
     pub(crate) summary: Vec<String>,
     /// What the operator should know about the access at startup.
     pub(crate) warnings: Vec<String>,
+    /// Counts the changes that decide the live sessions again.
+    changes: Arc<watch::Sender<u64>>,
+    /// Reads the files once a second while any clone lives.
+    #[debug(skip)]
+    file_check: Option<Arc<AbortOnDropHandle<()>>>,
 }
 
 /// How [`admit`](crate::admit) decides a browser session.
@@ -94,11 +106,150 @@ impl BrowserPolicy {
 }
 
 impl Policies {
-    /// Lets the relay's token verifier accept chains that a client addressed to `id`, the relay's endpoint id.
-    pub(crate) fn set_relay_id(&self, id: EndpointId) {
-        if let Some(tokens) = &self.tokens {
-            tokens.set_relay_id(id);
+    /// Checks `config`, reads its files, and builds the policies of the relay at `relay_id`.
+    ///
+    /// It does not check the files for changes, see [`check_files`](Self::check_files).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the settings contradict each other or would admit no reader,
+    /// or a file cannot be read.
+    pub(crate) fn load(config: &Config, relay_id: EndpointId) -> Result<Self, Error> {
+        let access = config.checked_access()?;
+        let key_file = config.auth_key.clone().map(KeyFile::load).transpose()?;
+        let revoked = config
+            .rcan_revoked
+            .clone()
+            .map(RevocationFile::load)
+            .transpose()?;
+        // From the same read as the iroh verifier, so both start with one version of the file.
+        let key_source = key_file.as_ref().map(KeyFile::source);
+        let tokens = if config.verifies_tokens() {
+            let revoked = revoked
+                .clone()
+                .map(|file| Arc::new(file) as Arc<dyn Revocations>);
+            Some(IrohTokens::new(
+                key_file.clone(),
+                revoked,
+                config,
+                relay_id,
+            )?)
+        } else {
+            None
+        };
+        let anonymous = config.anonymous();
+
+        let browsers = match (config.auth_url.is_some(), access) {
+            (true, _) => None,
+            (false, AccessMode::Open) => Some(BrowserPolicy::open()),
+            (false, AccessMode::Private) => {
+                let mut reference = serve::Policy::default();
+                reference.keys.clone_from(&key_source);
+                reference.public = anonymous.clone();
+                // A JWT makes the relay pull only with the operator's consent.
+                let tokens = key_source
+                    .clone()
+                    .filter(|_| config.auth_key_pulls)
+                    .map(|keys| {
+                        let mut tokens = serve::Policy::default();
+                        tokens.keys = Some(keys);
+                        tokens
+                    });
+                Some(BrowserPolicy {
+                    reference: Some(reference),
+                    tokens,
+                    max_session: Some(config.max_session),
+                    allow_unexpiring: config.allow_unexpiring_tokens,
+                    max_lifetime: Some(config.max_token_lifetime),
+                })
+            }
+        };
+        let iroh: Arc<dyn DynPolicy<EndpointId>> = match (&config.iroh_policy, access, &tokens) {
+            (Some(policy), _, _) => policy.clone(),
+            (None, AccessMode::Open, _) => Arc::new(relay_policy()),
+            (None, AccessMode::Private, Some(tokens)) => Arc::new(
+                Verify::new(tokens.clone())
+                    .with_fallback(anonymous_policy(&anonymous, config.auth_public_own_paths)),
+            ),
+            (None, AccessMode::Private, None) => {
+                anonymous_policy(&anonymous, config.auth_public_own_paths)
+            }
+        };
+        // No fallback: a pull needs a token.
+        let pull_tokens = tokens.as_ref().map(|tokens| {
+            Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
+        });
+        let (summary, warnings) = config.describe(access, &anonymous, relay_id);
+        Ok(Self {
+            access,
+            browsers,
+            iroh,
+            pull_tokens,
+            key_file,
+            revoked,
+            max_session: config.max_session,
+            summary,
+            warnings,
+            changes: Arc::new(watch::Sender::new(0)),
+            file_check: None,
+        })
+    }
+
+    /// Reads the key file and the revocation file once a second, and counts their changes.
+    ///
+    /// Without a tokio runtime it warns and checks nothing.
+    pub(crate) fn check_files(&mut self) {
+        if self.key_file.is_none() && self.revoked.is_none() {
+            return;
         }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            warn!(
+                "no tokio runtime: the key file is read again only when a token arrives, and the \
+                 revocation file never"
+            );
+            return;
+        };
+        let (keys, revoked, changes) = (
+            self.key_file.clone(),
+            self.revoked.clone(),
+            self.changes.clone(),
+        );
+        let task = runtime.spawn(async move {
+            // A key change the verifier notices between two checks reaches
+            // the sessions at the next check.
+            let mut key_changes = keys.as_ref().map(KeyFile::changes);
+            let mut revoked_changes = revoked.as_ref().map(RevocationFile::changes);
+            let mut interval = tokio::time::interval(FILE_CHECK);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                if let Some(keys) = &keys {
+                    keys.refresh();
+                }
+                if let Some(revoked) = &revoked {
+                    revoked.refresh();
+                }
+                let mut changed = false;
+                for receiver in [key_changes.as_mut(), revoked_changes.as_mut()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if receiver.has_changed().unwrap_or(false) {
+                        receiver.mark_unchanged();
+                        changed = true;
+                    }
+                }
+                if changed {
+                    changes.send_modify(|count| *count += 1);
+                }
+            }
+        });
+        self.file_check = Some(Arc::new(AbortOnDropHandle::new(task)));
+    }
+
+    /// Returns a receiver that sees a new value whenever the live sessions should be decided again.
+    pub(crate) fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 }
 
@@ -131,59 +282,6 @@ impl Config {
         }
     }
 
-    /// Returns the relay's token verifier for iroh clients, or `None` without a key or a principal.
-    ///
-    /// It applies the config's token settings. Call
-    /// [`IrohTokens::set_relay_id`] to accept chains that clients address to
-    /// the relay. An embedder that sets [`iroh_policy`](Self::iroh_policy)
-    /// composes it in:
-    ///
-    /// ```no_run
-    /// # fn run() -> Result<(), iroh_live_relay::Error> {
-    /// use std::sync::Arc;
-    ///
-    /// use iroh_live_relay::{Config, relay_policy};
-    /// use moq_ext_access::policy::{Policy, Verify};
-    ///
-    /// let contacts = std::collections::BTreeSet::<iroh::EndpointId>::new();
-    /// let mut config = Config::default();
-    /// config.auth_key = Some("public.jwk".into());
-    /// let tokens = config.iroh_tokens()?.expect("a key is set");
-    /// config.iroh_policy = Some(Arc::new(
-    ///     Verify::new(tokens)
-    ///         .with_fallback(relay_policy().filter(move |r| contacts.contains(r.peer()))),
-    /// ));
-    /// # Ok(())
-    /// # }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Fails if the key file or the revocation file cannot be read, or a
-    /// principal's root or the mount is invalid.
-    pub fn iroh_tokens(&self) -> Result<Option<IrohTokens>, Error> {
-        let keys = self.auth_key.clone().map(KeyFile::load).transpose()?;
-        let revoked = self
-            .rcan_revoked
-            .clone()
-            .map(RevocationFile::load)
-            .transpose()?;
-        self.tokens_with(keys, revoked)
-    }
-
-    /// Returns the token verifier over `keys`, `revoked` and the principals, or `None` with neither.
-    fn tokens_with(
-        &self,
-        keys: Option<KeyFile>,
-        revoked: Option<RevocationFile>,
-    ) -> Result<Option<IrohTokens>, Error> {
-        if keys.is_none() && self.rcan_principals.is_empty() {
-            return Ok(None);
-        }
-        let revoked = revoked.map(|file| Arc::new(file) as Arc<dyn Revocations>);
-        IrohTokens::new(keys, revoked, self).map(Some)
-    }
-
     /// Returns the mount of chain resources, or why it is no valid mount.
     pub(crate) fn checked_mount(&self) -> Result<String, Error> {
         match self.rcan_mount.parse::<Prefix>() {
@@ -196,83 +294,26 @@ impl Config {
         }
     }
 
-    /// Checks the config and returns the policies the relay decides sessions with.
+    /// Checks the config and returns the policies of the relay at `relay_id`.
     ///
-    /// [`run`](crate::run) calls it before it binds anything, so a mistake
-    /// fails without touching the network.
+    /// It reads the files once a second within a tokio runtime.
     ///
     /// # Errors
     ///
     /// Fails if the settings contradict each other or would admit no reader,
     /// or a file cannot be read.
     #[doc(hidden)]
-    pub fn policies(&self) -> Result<Policies, Error> {
+    pub fn policies(&self, relay_id: EndpointId) -> Result<Policies, Error> {
+        let mut policies = Policies::load(self, relay_id)?;
+        policies.check_files();
+        Ok(policies)
+    }
+
+    /// Returns the access mode, after refusing settings that contradict each other or would admit no reader.
+    pub(crate) fn checked_access(&self) -> Result<AccessMode, Error> {
         let access = self.access_mode()?;
         self.validate(access)?;
-        let key_file = self.auth_key.clone().map(KeyFile::load).transpose()?;
-        let revoked = self
-            .rcan_revoked
-            .clone()
-            .map(RevocationFile::load)
-            .transpose()?;
-        // From the same read as the iroh verifier, so both start with one version of the file.
-        let key_source = key_file.as_ref().map(KeyFile::source);
-        let tokens = self.tokens_with(key_file.clone(), revoked.clone())?;
-        let anonymous = self.anonymous();
-
-        let browsers = match (self.auth_url.is_some(), access) {
-            (true, _) => None,
-            (false, AccessMode::Open) => Some(BrowserPolicy::open()),
-            (false, AccessMode::Private) => {
-                let mut reference = serve::Policy::default();
-                reference.keys.clone_from(&key_source);
-                reference.public = anonymous.clone();
-                // A JWT makes the relay pull only with the operator's consent.
-                let tokens = key_source
-                    .clone()
-                    .filter(|_| self.auth_key_pulls)
-                    .map(|keys| {
-                        let mut tokens = serve::Policy::default();
-                        tokens.keys = Some(keys);
-                        tokens
-                    });
-                Some(BrowserPolicy {
-                    reference: Some(reference),
-                    tokens,
-                    max_session: Some(self.max_session),
-                    allow_unexpiring: self.allow_unexpiring_tokens,
-                    max_lifetime: Some(self.max_token_lifetime),
-                })
-            }
-        };
-        let iroh: Arc<dyn DynPolicy<EndpointId>> = match (&self.iroh_policy, access, &tokens) {
-            (Some(policy), _, _) => policy.clone(),
-            (None, AccessMode::Open, _) => Arc::new(relay_policy()),
-            (None, AccessMode::Private, Some(tokens)) => Arc::new(
-                Verify::new(tokens.clone())
-                    .with_fallback(anonymous_policy(&anonymous, self.auth_public_own_paths)),
-            ),
-            (None, AccessMode::Private, None) => {
-                anonymous_policy(&anonymous, self.auth_public_own_paths)
-            }
-        };
-        // No fallback: a pull needs a token.
-        let pull_tokens = tokens.as_ref().map(|tokens| {
-            Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
-        });
-        let (summary, warnings) = self.describe(access, tokens.is_some(), &anonymous);
-        Ok(Policies {
-            access,
-            browsers,
-            iroh,
-            pull_tokens,
-            tokens,
-            key_file,
-            revoked,
-            max_session: self.max_session,
-            summary,
-            warnings,
-        })
+        Ok(access)
     }
 
     /// Returns the names of the auth settings this config sets, which make a relay private.
@@ -401,15 +442,27 @@ impl Config {
         Ok(())
     }
 
-    /// Returns the startup lines that describe the access, and the warnings.
+    /// Returns the startup lines that describe the access of the relay at `relay_id`, and the warnings.
     fn describe(
         &self,
         access: AccessMode,
-        verifies_tokens: bool,
         anonymous: &Permissions,
+        relay_id: EndpointId,
     ) -> (Vec<String>, Vec<String>) {
+        let verifies_tokens = self.verifies_tokens();
         let mut lines = Vec::new();
         let mut warnings = Vec::new();
+        if self
+            .rcan_principals
+            .iter()
+            .any(|principal| principal.key() == relay_id)
+        {
+            warnings.push(
+                "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
+                 relay's data directory; use a key kept apart from any node"
+                    .to_owned(),
+            );
+        }
         let custom = "iroh clients: custom policy, not checked by the relay";
         match access {
             AccessMode::Open => {
