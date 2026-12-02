@@ -1,30 +1,13 @@
 # Builds the site and deploys it to Vercel.
 #
-# - A push to main builds the full site, with the API docs, and deploys it to
-#   production. The API docs change with the code, so every push to main
-#   builds.
-# - A pull request builds the site without the API docs, which needs no
-#   system libraries and no cache. Its links to /api/ go to production. A
-#   pull request from a branch of this repository deploys a preview and gets
-#   one comment with its URL, edited in place on later deploys. Pull requests
-#   from forks get the build but no secrets and so no preview.
+# main (on push or manual dispatch) builds with the API docs and deploys to
+# production. A pull request builds without the API docs, linking /api/ to
+# production, and a branch of this repository also gets a preview and one
+# sticky comment with its URL. Fork pull requests get no secrets and no preview.
 #
-# The build job runs the code of the pull request without secrets and with a
-# read-only token. It hands the built site to the deploy job as an artifact.
-# The deploy job holds the Vercel secrets and runs no code from the checkout,
-# and only the comment job may write to the pull request. Anyone who can push
-# a branch here can edit this file anyway, so a deploy in the pull request's
-# own run gives away nothing that workflow_run would protect. workflow_run
-# would also run only from the default branch, so a pull request that changes
-# the deploy could not preview it.
-#
-# Every build is for the base path /, since Vercel serves each deployment at
-# the root of its own URL. The Vercel project has no Git connection. It needs
-# the repository secrets VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID.
-#
-# ci.yml checks the docs: the links, the reference and the Rust and `irl`
-# samples. The pull request trigger is path-filtered, so this workflow must
-# not become a required check. ci.yml carries the required `ci-ok` check.
+# The build job runs the pull request's code without secrets. Only the deploy
+# job holds the Vercel secrets, and it runs no code from the checkout. The
+# docs checks live in ci.yml, whose `ci-ok` is the required check.
 name: Site
 
 on:
@@ -34,6 +17,8 @@ on:
     paths:
       - 'docs/**'
       - 'site/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
       - '.github/workflows/site.yml'
   workflow_dispatch:
 
@@ -42,15 +27,13 @@ env:
   CARGO_INCREMENTAL: 0
   # Only the full build has the API docs.
   FULL: ${{ github.event_name != 'pull_request' }}
-  # Pinned, and at least two weeks old when pinned.
   VERCEL_CLI: vercel@65.16.0
 
 permissions:
   contents: read
 
-# One run per pull request: a new push cancels the run of the previous push,
-# its deploy included. Runs on main queue, and a newer one replaces a queued
-# one, so production deploys are never cut off.
+# A new push to a pull request cancels its previous run. Runs on main queue,
+# so a production deploy is never cut off.
 concurrency:
   group: site-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -70,25 +53,18 @@ jobs:
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
           tool: mdbook@0.5.2
-      # The API docs build every library crate with all features, which the
-      # cache and the system libraries are for. Without them the build
-      # compiles only the site tool, in well under a minute. Only main
-      # builds them, so only main saves the cache.
+      # Only the full build compiles the library crates, which need the cache
+      # and the system libraries.
       - if: env.FULL == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: site-api
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The relay's build script needs npm, which the runner image has.
+      # The media relay's build script also needs npm, which the runner has.
       - name: Install system deps
         if: env.FULL == 'true'
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libpipewire-0.3-dev libclang-dev \
-            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
-            libva-dev nasm
-      # Builds into site/build and checks the links of the built HTML. A
-      # pull request build is a preview, which search engines must not index.
+        run: .github/scripts/install-system-deps.sh
+      # Builds into site/build and checks its links. A preview is not indexed.
       - name: Build the site
         run: |
           if [[ "$FULL" == true ]]; then
@@ -96,17 +72,16 @@ jobs:
           else
             SITE_PREVIEW=1 cargo run --locked -p iroh-live-site -- build --no-api
           fi
-      # Only the deploy job of this run reads the artifact.
       - name: Upload the site
         if: >-
-          (github.event_name == 'push' && github.ref == 'refs/heads/main')
+          ((github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+           && github.ref == 'refs/heads/main')
           || (github.event_name == 'pull_request'
               && github.event.pull_request.head.repo.full_name == github.repository)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: site
           path: site/build
-          include-hidden-files: true
           retention-days: 1
 
   deploy:
@@ -114,10 +89,11 @@ jobs:
     needs: build
     # Dependabot's pull requests get no repository secrets.
     if: >-
-      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+       && github.ref == 'refs/heads/main')
       || (github.event_name == 'pull_request'
           && github.event.pull_request.head.repo.full_name == github.repository
-          && github.actor != 'dependabot[bot]')
+          && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -128,31 +104,29 @@ jobs:
           name: site
           path: ${{ runner.temp }}/vercel/public
 
-      # `vercel build` turns a static directory and its vercel.json into the
-      # Build Output API layout in .vercel/output. It compiles `cleanUrls`
-      # into routes and file overrides, which a hand-written config.json would
-      # have to reproduce for every page. The staging directory holds the
-      # site as public/ and a vercel.json whose build and install commands do
-      # nothing, so `vercel build` copies the site and runs nothing. From the
-      # site's own vercel.json it keeps only the routing keys, so a pull
-      # request cannot set a command there. `trailingSlash` stays unset,
-      # because it breaks the relative links of rustdoc.
+      # `vercel build` compiles `cleanUrls` into the Build Output API layout.
+      # The staged vercel.json keeps only the routing keys of the site's own,
+      # so a pull request cannot set a build command, and its commands do
+      # nothing. `trailingSlash` stays unset: it breaks rustdoc's links.
       - name: Stage the site
         working-directory: ${{ runner.temp }}/vercel
         run: |
           set -euo pipefail
           config='{}'
           if [[ -f public/vercel.json ]]; then config="$(cat public/vercel.json)"; fi
-          rm -f public/vercel.json public/.nojekyll
+          rm -f public/vercel.json
           jq '{cleanUrls, redirects, rewrites, headers}
               | with_entries(select(.value != null))
               + {framework: null, buildCommand: "true", installCommand: "true", outputDirectory: "public"}' \
             <<< "$config" > vercel.json
           cat vercel.json
 
-      # `--archive=tgz` uploads one file, since a deployment of more than
-      # 15000 files fails otherwise. The URL of the deployment is the last
-      # line that `vercel deploy` prints.
+      # Installed before the secrets are in any step's environment.
+      - name: Install the Vercel CLI
+        run: npm install --global --no-fund --no-audit "$VERCEL_CLI"
+
+      # `--archive=tgz` uploads one file: more than 15000 files fail. The
+      # deployment URL is the last line that `vercel deploy` prints.
       - name: Deploy
         id: deploy
         working-directory: ${{ runner.temp }}/vercel
@@ -172,7 +146,6 @@ jobs:
           else
             environment=production prod=(--prod)
           fi
-          npm install --global --no-fund --no-audit "$VERCEL_CLI"
           vercel pull --yes --environment="$environment" --token="$VERCEL_TOKEN"
           vercel build "${prod[@]}" --token="$VERCEL_TOKEN"
           vercel deploy --prebuilt --archive=tgz "${prod[@]}" --token="$VERCEL_TOKEN" | tee deploy.log
@@ -181,9 +154,8 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "Deployed to $url ($environment)" >> "$GITHUB_STEP_SUMMARY"
 
-  # One comment per pull request, found by its marker and edited in place. A
-  # job of its own, so that only this job's token can write to the pull
-  # request.
+  # One comment per pull request, found by its marker and edited in place.
+  # Only this job's token may write to the pull request.
   comment:
     name: Comment
     needs: deploy

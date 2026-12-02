@@ -26,10 +26,9 @@ concurrency:
 
 jobs:
   # A pull request that changes only Markdown, docs/, site/ or plans/ skips
-  # the jobs below and runs `docs` instead. The jobs are skipped by `if:` rather than
-  # by a `paths-ignore` on the workflow, since a skipped job still reports a
-  # check and a workflow that never starts reports none. A push to main
-  # always runs everything.
+  # the jobs below and runs `docs` instead. `if:` skips them rather than a
+  # `paths-ignore`, since a skipped job still reports its check and a
+  # workflow that never starts reports none. A push to main runs everything.
   changes:
     name: Changes
     runs-on: ubuntu-latest
@@ -75,10 +74,7 @@ jobs:
       - name: Install system deps
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libpipewire-0.3-dev libclang-dev \
-            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
-            libva-dev nasm
+          .github/scripts/install-system-deps.sh
 
       - run: cargo check --locked --workspace --all-targets
       - run: cargo check --locked --workspace --all-targets --all-features
@@ -140,16 +136,15 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - run: cargo fmt --check
       # Every relative link and anchor in the Markdown, and the moq rev and
-      # the feature list in the docs. The nextest run above includes the CLI
-      # tests that parse every `irl` command in docs/.
+      # the feature list in the docs. The nextest run above includes the doc
+      # command tests.
       - run: cargo run --locked -p iroh-live-site -- check
 
   # The docs checks of check-linux, for a pull request that skips it. The
-  # site check always runs. The samples compile only when a Markdown file
-  # changed: the doctests of iroh-live-doc-tests cover docs/ and the READMEs,
-  # and the CLI unit tests parse every `irl` command in docs/ and check
-  # docs/reference/cli.md. Pushes to main run it too, so that its cache stays
-  # warm for pull requests.
+  # site check always runs. The samples run only when a Markdown file
+  # changed: the doctests of iroh-live-doc-tests compile the Rust blocks, and
+  # the doc command tests of the CLI and the media relay check every shell
+  # command. Pushes to main run it too, so that its cache stays warm.
   docs:
     name: Docs
     needs: changes
@@ -174,15 +169,13 @@ jobs:
       - run: cargo run --locked -p iroh-live-site -- check
       - name: Install system deps
         if: env.SAMPLES == 'true'
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libpipewire-0.3-dev libclang-dev \
-            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
-            libva-dev nasm
+        run: .github/scripts/install-system-deps.sh
       - if: env.SAMPLES == 'true'
         run: cargo test --doc --locked -p iroh-live-doc-tests
       - if: env.SAMPLES == 'true'
         run: cargo test --locked -p iroh-live-cli --bin irl
+      - if: env.SAMPLES == 'true'
+        run: cargo test --locked -p iroh-live-relay --test doc_commands
 
   check-macos:
     name: macOS
@@ -273,10 +266,7 @@ jobs:
       - name: Install system deps
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libpipewire-0.3-dev libclang-dev \
-            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
-            libva-dev nasm
+          .github/scripts/install-system-deps.sh
 
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
