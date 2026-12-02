@@ -5,7 +5,7 @@ This directory builds the iroh-live documentation site from the Markdown in
 GitHub; nothing here changes them.
 
 ```text
-docs-site/
+site/
   book.toml                 mdBook configuration, with `src = "../docs"`
   theme/iroh-live.css       palette, typography, code blocks, sidebar
   theme/iroh-live.js        sidebar wordmark, "Dark" label, edit link
@@ -27,17 +27,17 @@ toolchain with the system libraries and `npm` that a full build needs (see
 
 ```sh
 cargo install --locked mdbook@0.5.2
-cargo make docs-site          # build into docs-site/build and check links
-cargo make docs-site-book     # the same without the API docs, in seconds
-cargo make docs-site-serve    # build and serve on http://127.0.0.1:3000/
+cargo make site               # build into site/build and check links
+cargo make site-no-api        # the same without the API docs, in seconds
+cargo make site-serve         # build and serve on http://127.0.0.1:3000/
 ```
 
-`docs-site/build.sh [--no-api] [--serve [PORT]]` does the same without
+`site/build.sh [--no-api] [--serve [PORT]]` does the same without
 cargo-make. The landing page is at `/`, the book at `/book/` and the API docs
 at `/api/`. The API docs are `cargo doc --workspace --all-features --no-deps`
 over the library crates, without the CLI and the demos. rustdoc writes no
 index page for a workspace, so `api-index.html` is that page. While editing pages,
-`mdbook serve docs-site` serves the book alone with live reload.
+`mdbook serve site` serves the book alone with live reload.
 
 The [Docs site workflow](../.github/workflows/docs-site.yml) builds the site
 and deploys it to GitHub Pages. It runs only when started by hand from the

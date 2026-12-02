@@ -10,7 +10,7 @@ This page points a contributor at the rest. Issues go in the
   page that explains how it works inside.
 - [Instrumentation and tests](architecture/devtools.md) explains the test
   layers and the debug overlay.
-- [docs-site/README.md](../docs-site/README.md) builds the documentation
+- [site/README.md](../site/README.md) builds the documentation
   site, with the API docs, and serves it locally.
 
 ## The docs
@@ -61,7 +61,7 @@ Run these checks before you commit docs:
 cargo test --doc -p iroh-live --all-features
 python3 scripts/check-links.py
 python3 scripts/check-docs.py
-cargo make docs-site
+cargo make site
 ```
 
 The first compiles the guide programs. The second checks every relative

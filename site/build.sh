@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Builds the documentation site into docs-site/build/:
+# Builds the documentation site into site/build/:
 #   build/index.html   the landing page
 #   build/book/        the mdBook built from docs/
 #   build/api/         the rustdoc of the library crates
 #
-# Usage: docs-site/build.sh [--no-api] [--serve [PORT]]
+# Usage: site/build.sh [--no-api] [--serve [PORT]]
 #   --no-api  skips the rustdoc, which needs the system libraries of a full
 #             build and takes a few minutes the first time.
 #   --serve   also serves build/ on http://127.0.0.1:PORT (default 3000).
-# For live reload while editing pages, `mdbook serve docs-site` serves the
+# For live reload while editing pages, `mdbook serve site` serves the
 # book alone.
 #
 # DOCS_SITE_CARGO overrides the cargo command, for a wrapper that limits

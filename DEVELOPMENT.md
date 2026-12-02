@@ -35,9 +35,9 @@ run is where feature-gated mistakes show up. The browser suite needs
 
 For docs, run `cargo test --doc -p iroh-live --all-features`, which compiles
 the guide's Rust programs, `python3 scripts/check-links.py` and
-`python3 scripts/check-docs.py`. `cargo make docs-site` builds the
+`python3 scripts/check-docs.py`. `cargo make site` builds the
 documentation site with the API docs, see
-[docs-site/README.md](docs-site/README.md). See
+[site/README.md](site/README.md). See
 [docs/contributing.md](docs/contributing.md) for the docs rules.
 
 A test that has to see a rendition switch within its timeout shortens the

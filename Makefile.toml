@@ -221,28 +221,28 @@ if [ "$1" = "--" ]; then shift; fi
 
 # -- Documentation site ------------------------------------------------
 
-[tasks.docs-site]
-description = "Build the documentation site, with the API docs, into docs-site/build and check its links."
+[tasks.site]
+description = "Build the site, with the API docs, into site/build and check its links."
 workspace = false
 script_runner = "@shell"
 script = '''
-"${CARGO_MAKE_WORKING_DIRECTORY}/docs-site/build.sh"
-python3 "${CARGO_MAKE_WORKING_DIRECTORY}/docs-site/check-links.py"
+"${CARGO_MAKE_WORKING_DIRECTORY}/site/build.sh"
+python3 "${CARGO_MAKE_WORKING_DIRECTORY}/site/check-links.py"
 '''
 
-[tasks.docs-site-book]
-description = "Build the documentation site without the API docs, which is quicker, and check its links."
+[tasks.site-no-api]
+description = "Build the site without the API docs, which is quicker, and check its links."
 workspace = false
 script_runner = "@shell"
 script = '''
-"${CARGO_MAKE_WORKING_DIRECTORY}/docs-site/build.sh" --no-api
-python3 "${CARGO_MAKE_WORKING_DIRECTORY}/docs-site/check-links.py"
+"${CARGO_MAKE_WORKING_DIRECTORY}/site/build.sh" --no-api
+python3 "${CARGO_MAKE_WORKING_DIRECTORY}/site/check-links.py"
 '''
 
-[tasks.docs-site-serve]
-description = "Build the documentation site and serve it on http://127.0.0.1:3000/."
+[tasks.site-serve]
+description = "Build the site and serve it on http://127.0.0.1:3000/."
 workspace = false
 script_runner = "@shell"
 script = '''
-"${CARGO_MAKE_WORKING_DIRECTORY}/docs-site/build.sh" --serve 3000
+"${CARGO_MAKE_WORKING_DIRECTORY}/site/build.sh" --serve 3000
 '''
