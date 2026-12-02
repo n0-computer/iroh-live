@@ -21,7 +21,7 @@
 //! Every pull dials an iroh endpoint the session chose, so admission into
 //! pulls is bounded. [`Pulls::with_open_pulls`] says which sessions may pull
 //! at all: by default only one whose token grants pulling. [`Limits`]
-//! caps the pulls the relay holds at once, the pulls one [`Client`] holds, and
+//! caps the pulls the media relay holds at once, the pulls one [`Client`] holds, and
 //! how fast one client starts new dials. A session names one broadcast in its
 //! path, so it holds at most one pull.
 //!
@@ -63,7 +63,7 @@ const RESOLVE_BACKOFF_MAX: Duration = Duration::from_secs(8);
 /// How many times in a row resolving again may fail before the pull retires.
 const MAX_RESOLVES: u32 = 5;
 
-/// Bounds on the pulls a relay holds and starts.
+/// Bounds on the pulls a media relay holds and starts.
 ///
 /// `#[non_exhaustive]`, so start from [`Limits::default`] and set the fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

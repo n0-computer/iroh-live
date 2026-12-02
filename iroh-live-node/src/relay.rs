@@ -46,7 +46,7 @@ use crate::{
 /// exists.
 const RELAY_COST: u64 = 10;
 
-/// How to attach to a relay.
+/// How to attach to a media relay.
 ///
 /// Its `Debug` output and the link's logs show [`url`](Self::url) without its
 /// query and fragment, which may hold a token.
@@ -401,7 +401,7 @@ fn redacted(url: &Url) -> Url {
     url
 }
 
-/// Returns the endpoint id an `iroh://` relay URL names, or `None` for another scheme.
+/// Returns the endpoint id an `iroh://` media relay URL names, or `None` for another scheme.
 fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
     match url.scheme() {
         "iroh" => url

@@ -90,7 +90,7 @@ turns on no side and applies to whichever side is on.
 | `v4l2` | The V4L2 memory-to-memory H.264 codec of ARM SoCs, such as a Pi 4 | no side | Linux |
 | `rooms` | `iroh_live::rooms`, the `iroh-live-rooms` crate, and `RoomsNode` | | all |
 | `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs | | all |
-| `rcan` | `policy::RcanVerifier`, which verifies rcan capability chains | | all |
+| `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |
 
 Without `player` or `publisher`, `iroh-live` is the node, tickets, layouts

@@ -85,7 +85,8 @@ iroh-live is an early preview, and its API changes often.
   has the dependency line.
 - Linux is the main target, and macOS, Windows and Android are tested too.
   See [Platform support](reference/platforms.md).
-- The media relay lets anyone read every broadcast on it by default. See
+- The media relay is open by default: anyone who reaches it reads every
+  broadcast on it. `--auth-key` or `--rcan-principal` makes it private. See
   [Run a media relay](guides/run-relay.md).
 - There is no recording service, no telephony, and no prebuilt call
   interface. [Record a broadcast](advanced/record.md) writes files in your own

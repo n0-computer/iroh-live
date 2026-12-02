@@ -113,9 +113,20 @@ work.
 
 ### The media relay refuses a ticket
 
-The media relay pulls a ticket only for a session whose JWT grants reading its
-path, or for any session with `--open-pulls`. A media relay started with neither
-pulls nothing. See [Pulls](relay.md#pulls).
+The media relay pulls a ticket only for a session whose token lets it pull
+the ticket's path: a chain with `read` and `use` on it, from `irl rcan mint
+--pull`, or a JWT that reads it on a media relay with `--auth-key-pulls`.
+With `--open-pulls` it pulls for any session it admits to read the path. A
+media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
+See [Pulls](relay.md#pulls).
+
+### `irl publish` says the media relay refused this node
+
+The media relay is private, and does not accept the token, or there is none.
+Pass a token with `--relay-token-file`: a JWT signed with the media relay's
+key, or an rcan chain from one of its principals. A chain also needs `--key`
+with the key its last link names. An expired token needs a fresh one. The
+media relay's startup line lists what it accepts.
 
 ### `irl watch` cannot play a broadcast that is on the media relay
 
@@ -152,4 +163,6 @@ dependencies cannot be published. See
   acknowledgements, so its loss figure is rough.
 - Windows builds have never been run.
 - No node forwards another node's broadcasts. Only a media relay does.
-- A media relay cannot revoke an rcan chain or a JWT before it expires.
+- A media relay cannot revoke a JWT before it expires, except by removing its
+  key, and revokes an rcan chain only through its operator's
+  `--rcan-revoked` file.

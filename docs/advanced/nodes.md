@@ -80,11 +80,15 @@ the same table at a higher cost than a direct session, so a direct route wins
 while it exists.
 
 - The media relay sees every publication with the `Granted` audience, and
-  never a `Peers` one.
+  never a `Peers` one. A media relay that *pulls* a broadcast dials the
+  publisher as an ordinary peer, though, so never put a media relay's
+  endpoint id in a `Peers` set.
 - By default the media relay's routes join the node's route table, so the
   node can subscribe to broadcasts on it. A node that only publishes sets
   `RelayConfig::with_consume(false)`.
 - A relay link presents tokens on every dial, from `RelayConfig::tokens`.
+  An `iroh://` link reports `RelayStatus::Refused` when the media relay
+  refuses them, and keeps redialing.
 
 [iroh relays and media relays](../concepts/relays.md) explains iroh relays and media relays.
 

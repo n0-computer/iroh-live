@@ -26,11 +26,23 @@ struct Cli {
 fn every_relay_command_in_the_docs_parses() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let (mut parsed, mut failures) = (0, Vec::new());
+    let key = iroh::SecretKey::generate().public().to_string();
     for page in scan::shell_lines(&root) {
         for words in page.commands.iter().flatten() {
             let Some((scan::Program::Relay, args)) = scan::program_args(words) else {
                 continue;
             };
+            // A placeholder for a public key, as `irl key` prints it.
+            let args: Vec<String> = args
+                .into_iter()
+                .map(|arg| {
+                    if arg.starts_with('<') && arg.ends_with("_KEY>") {
+                        key.clone()
+                    } else {
+                        arg
+                    }
+                })
+                .collect();
             match Cli::try_parse_from(&args) {
                 Ok(_) => parsed += 1,
                 Err(err) => failures.push(format!(

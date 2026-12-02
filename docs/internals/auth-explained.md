@@ -373,14 +373,57 @@ Two verifiers ship behind features:
 
 | | `JwtVerifier` (`jwt`) | `RcanVerifier` (`rcan`) |
 |---|---|---|
-| Token | a JWT, as moq-relay reads it | an `rcan1:` capability chain |
-| Checked against | a moq-auth `KeySet` | a principal's ed25519 key and a root path |
-| Grant | the claims' prefixes, rooted at the requested path | the last link's `MoqCapability`, within the verifier's root |
-| Expiry | the `exp` claim | one second after the earliest link's `valid_until` |
-| Bound to the peer | no: whoever holds it may use it | yes: the last link must name the peer's endpoint id |
+| Token | a JWT, as moq-relay reads it | an `rcan2:` capability chain |
+| Checked against | a moq-auth `KeySet` | a principal's ed25519 key, a mount and a root path |
+| Grant | the claims' prefixes, rooted at the requested path | what every link grants, on the moq paths under the mount, within the verifier's root |
+| Expiry | the `exp` claim | one second after the last second the earliest link names |
+| Bound to the peer | no: whoever holds it may use it | yes: the last link names the peer's endpoint id, or the peer signed it to the verifier's service key |
 
-An rcan chain may have up to 8 links of at most 2 KiB each. Each link may
-narrow the capability it delegates, never widen it.
+An rcan chain may have up to 8 links of at most 2 KiB each, and grants the
+meet of its links: a later link that names more grants no more. The link
+count, sizes, versions and the links' issuers and owners are read before any
+signature is verified.
+
+### Capability chains
+
+A chain is a sequence of rcan delegations in rcan's format version 2, from
+the principal's link to the holder's. Its binary form is a postcard
+sequence: the link count as a varint, then each link's encoding as a varint
+length and the bytes. Its token is `rcan2:` followed by the lowercase,
+unpadded base32 of the binary form. Chains in the `rcan1:` format of earlier
+releases are refused.
+
+Each link carries its capability in the resource form, which grants verbs
+over byte ranges of resource names:
+
+```text
+capability = version:u8 (= 1) || admin:u8 || varint(n) || n * boundary
+boundary   = varint(len) || at[len] || verbs:u8
+verbs      = read 1, list 2, write 4, destroy 8, use 16, configure 32
+```
+
+A boundary says that from the key `at` up to the next boundary the holder
+has `verbs`. Keys strictly increase, two neighbours never have the same
+verbs, the first boundary grants something, and there are at most 64
+boundaries of at most 512 bytes each. Unknown bits and another version are
+refused. In the text form, `read,write:moq/live/` grants `read` and `write`
+over every key that starts with `moq/live/`, `read:moq/live/alice` over that
+single key, and `all:*` every verb over every key.
+
+A moq node reads the resources under its mount, `moq` by default. The moq
+path `P` is the resource `<mount>/P/`, and the empty path the resource
+`<mount>/`:
+
+| Verbs on `<mount>/P/` | The holder may |
+|---|---|
+| `read` | subscribe under `P` |
+| `write` | publish under `P` |
+| `read` and `use` | have a node pull a ticket under `P` |
+
+A range that holds the whole subtree of `<mount>/P/` grants `P`. A resource
+without the trailing `/` names one key, and grants nothing on a moq node.
+Neither do a range that is no whole subtree, other verbs, or the admin byte,
+so a chain may carry grants for other services alongside.
 
 ### How a token travels
 
@@ -501,35 +544,58 @@ on every dial. `RelayLink::tokens()` returns moq-net's `auth::Tokens`, whose
 
 **`iroh-live-relay` itself.** It has two doors.
 
-- *iroh clients* come in through `IrohSessions`, which knows their endpoint
-  id. It decides each session with a policy, by default `relay_policy()`:
-  read the whole media relay, and publish under `live/<id>/` and
-  `rooms/<id>/`. With `--auth-key`, the policy becomes a `Verify` over the key file,
-`KeyFile`, with `relay_policy()` as its fallback. `KeyFile` reads the file
-again when its modification time or size changes, as moq-auth's reference
-policy does for browsers. The
-  media relay decides a client once. When the authorization expires, it closes the
-  session, and the client's relay link redials with the tokens set on it last.
-- *Browsers* come in through moq-relay's server. Without auth flags, the media relay
-  answers each admission with `browser_grant(path)`: read anything, and
-  publish under the prefix `anon/` (`iroh_live_relay::ANON`), reduced to the
-  dialed path. That keeps a browser out of `live/` and `rooms/`, whose paths
-  name an iroh publisher.
-  With `--auth-key`, moq-auth's reference policy (`moq_auth::serve::Policy`)
-  decides them, with the same public rule for a session without a token. A
-  valid JWT grants what its claims say, and the policy reads the key file
-  again when it changes, so a rotated key takes effect without a restart. With
-  `--auth-url` or `--auth-public`, moq-relay's own auth decides.
+The media relay is open without auth flags, and private with any `--auth-*`
+or `--rcan-*` flag. `Relay::bind` builds the media relay's `Access` from the
+flags. It is the one owner of both doors' rules, the key file, the
+revocations and the token verifier.
 
-When a session names a broadcast ticket, the media relay *pulls* the broadcast,
-but only if the session may. A browser's JWT, checked with the `--auth-key`
-keys and no public rule, or an iroh client's token, checked by a `Verify`
-with no fallback, has to grant reading the ticket's path. `--open-pulls`
-lets any session pull, and a media relay with neither pulls nothing. The media relay's
-pull node runs with `Open(Grant::nothing())`, so no publisher may announce
-anything by default. Each pull holds a `PathClaim` for the ticket's path, and
-the node's layout, `(LiveLayout, RoomsLayout)`, checks that the ticket's peer
-owns it. A ticket for a path the peer does not own fails with `NotOwner`.
+- *iroh clients* come in through the media relay's iroh session handler,
+  which knows their endpoint id. On an open media relay it decides each
+  session with `relay_policy()`: read the whole media relay, and publish
+  under `live/<id>/` and `rooms/<id>/`. On a private one the policy is a
+  `Verify` over `IrohTokens`, with the public prefixes as its fallback, or a
+  refusal without them. `IrohTokens` sends a JWT to `KeyFile`, and an
+  `rcan2:` chain to the principal whose key issued its first link, read
+  before any signature. Every token must expire within
+  `--max-token-lifetime`. A chain may also end at the media relay's own
+  endpoint id, in a link the client signed.
+- `KeyFile` reads the file again when its modification time or size
+  changes, and the media relay then decides every live session again. An
+  embedder's policy from `Access::set_iroh_policy` replaces the default one,
+  and setting it decides the live sessions again too.
+- A session lasts at most `--max-session`. At that bound, and after a key
+  change that changes the grant of a token that still verifies, the media
+  relay sends a GOAWAY. The client's relay link dials a new session while
+  the old one serves, and reports no refusal. When the token itself expires,
+  the media relay closes the session as expired, and the link redials with
+  the tokens set on it last.
+- *Browsers* come in through moq-relay's server. On an open media relay,
+  each admission gets `browser_grant(path)`: read anything, and publish
+  under the prefix `anon/` (`iroh_live_relay::ANON`), reduced to the dialed
+  path. That keeps a browser out of `live/` and `rooms/`, whose paths name
+  an iroh publisher. On a private media relay, moq-auth's reference policy
+  (`moq_auth::serve::Policy`) decides them, with `--auth-key` and the public
+  prefixes. A valid JWT grants what its claims say, and the policy reads the
+  key file again when it changes. With `--auth-url`, moq-relay's own auth
+  decides browsers.
+- A browser cannot present an rcan chain. A chain's last link must name the
+  key that presents it, and only iroh's handshake proves which key a client
+  holds. A browser reaches the media relay over WebTransport, with no client
+  key, so a chain from a browser would be a bearer token with extra steps.
+
+When a session names a broadcast ticket, the media relay *pulls* the
+broadcast, but only if the session may. Pulling is a right of its own, since
+it makes the media relay dial an endpoint the client chose. An iroh client's
+chain, checked by a `Verify` with no fallback, has to grant `read` and `use`
+on the ticket's path. A JWT has no pull right in its claims, so it pulls
+only under `--auth-key-pulls`, and then wherever it reads. For browsers it
+is checked with the `--auth-key` keys and no public rule. `--open-pulls`
+lets any session pull that the media relay admits to read the ticket's
+path, and a media relay with neither pulls nothing. The pull node runs with
+`Open(Grant::nothing())`, so no publisher may announce anything by default.
+Each pull holds a `PathClaim` for the ticket's path, and the node's layout,
+`(LiveLayout, RoomsLayout)`, checks that the ticket's peer owns it. A ticket
+for a path the peer does not own fails with `NotOwner`.
 
 ## What isn't there yet
 
@@ -542,10 +608,13 @@ first hop. Options include forwarding only `Granted` publications on links
 that declare themselves forwarders, rcan capabilities to serve a path to a
 set, and end-to-end encryption.
 
-**Revocation of rcan chains.** A chain stays valid until its earliest link
-expires. Nothing revokes a link early. A policy can keep its own deny list
-around `Verify`, with `.filter`, and call `Node::reauthorize` when the list
-changes. Short-lived links bound the damage meanwhile.
+**Signed revocation of rcan chains.** A chain stays valid until its earliest
+link expires, unless the verifier's `Revocations` set lists one of its
+links. The media relay fills that set from its `--rcan-revoked` file,
+which the operator writes, and an embedder may fill it from any source.
+Revocation statements signed by a link's issuer, which a holder could
+publish without the operator, are not read yet. Short-lived links and
+`--max-token-lifetime` bound the damage meanwhile.
 
 ## Cheat sheet
 

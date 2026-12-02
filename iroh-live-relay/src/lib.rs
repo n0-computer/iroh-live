@@ -142,7 +142,7 @@ pub use self::{
 /// The bundled web viewer, embedded at build time.
 static WEB_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 
-/// Configuration for the relay server, as clap arguments.
+/// Configuration for the media relay server, as clap arguments.
 ///
 /// Any `--auth-*` or `--rcan-*` flag makes the relay private, see the crate
 /// docs. Start from [`Config::default`], which holds the command line's
@@ -822,9 +822,9 @@ mod tests {
         );
     }
 
-    /// Returns the first TOML example of the how-to page on running a relay.
+    /// Returns the first TOML example of the guide on running a media relay.
     fn documented_config() -> String {
-        let page = include_str!("../../docs/how-to/run-relay.md");
+        let page = include_str!("../../docs/guides/run-relay.md");
         let (_, rest) = page.split_once("```toml\n").expect("a TOML example");
         let (example, _) = rest.split_once("```").expect("a closed block");
         example.to_owned()

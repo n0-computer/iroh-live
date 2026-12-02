@@ -24,25 +24,32 @@ connection, not an endpoint, so there is no hole punching and no way to accept
 a connection. `iroh-live-relay` runs a `moq_relay::Cluster` behind a
 WebTransport listener and an iroh endpoint, so a broadcast that arrives over
 one is reachable from the other. Browsers come in through moq-tokio's server,
-and iroh clients through `IrohSessions` (`src/iroh_sessions.rs`).
+and iroh clients through the media relay's own iroh session handler
+(`src/iroh_sessions.rs`), which `Relay::mount` adds to the endpoint's router.
 
-`IrohSessions` accepts iroh sessions itself, so iroh has authenticated each
+The handler accepts iroh sessions itself, so iroh has authenticated each
 client's endpoint id. It decides each client with a policy, as a node does,
-after the client's MoQ SETUP. The default, `relay_policy()`, lets a client
-read the whole cluster and publish only at paths that name it. With
-`--auth-key`, a client that presents a valid JWT gets what the token grants
-instead. The media relay decides a client once, and closes its session when the
-authorization expires, so the client redials with a fresh token. Browsers go
-through moq-relay's admissions, which the media relay answers with
-`browser_grant` or the browser's JWT. The [`iroh-live-relay` reference](../reference/relay.md)
-lists the flags, and [Run a media relay](../guides/run-relay.md) covers
+after the client's MoQ SETUP. On an open media relay, `relay_policy()` lets
+a client read the whole cluster and publish only at paths that name it. A
+private media relay, with any `--auth-*` or `--rcan-*` flag, gives a client
+with a valid JWT or rcan chain what the token grants, and a client without
+one the public prefixes or nothing. The media relay closes a session when
+its authorization expires, and decides live sessions again when the key
+file, the revocations or the policy change, so the client redials with a
+fresh token. Browsers go through moq-relay's admissions, which the media
+relay answers with `browser_grant` or the browser's JWT. The
+[`iroh-live-relay` reference](../reference/relay.md) lists the flags, and
+[Run a media relay](../guides/run-relay.md) covers
 deployment.
 
 ## Pull on demand
 
-The media relay does not need to know a publisher in advance. When a session asks for
-a name that parses as a `BroadcastTicket`, and its token allows the pull or the
-media relay runs with `--open-pulls`, the media relay subscribes to the ticket's broadcast
+The media relay does not need to know a publisher in advance. A session may
+ask for a name that parses as a `BroadcastTicket`. If its token allows the
+pull, with a chain that grants `read` and `use` on the ticket's path or a JWT
+under `--auth-key-pulls`, or the media relay runs with `--open-pulls` and
+admits the session to read the path, the media relay subscribes to the
+ticket's broadcast
 through a node of its own (`src/pull.rs`). `pull::Limits` caps the pulls in
 total and per client, and rate-limits each client's new dials. That node uses the
 cluster origin as its route table (`NodeConfig::table`), so the publisher's

@@ -1,7 +1,7 @@
 //! Sessions from iroh clients, decided by a policy on their endpoint id.
 //!
 //! moq-tokio's server has no iroh backend, and an iroh session's auth request
-//! would carry no peer identity anyway. So the relay accepts iroh sessions
+//! would carry no peer identity anyway. So the media relay accepts iroh sessions
 //! itself with [`IrohSessions`], and asks a [`Policy`] about each. On an open
 //! relay, [`relay_policy`] lets each client publish only at its own paths, the
 //! paths that name it: `live/<its id>/...` and `rooms/<its id>/...`.
@@ -350,7 +350,7 @@ impl IrohSessions {
         Ok(Some((pull, name.to_owned())))
     }
 
-    /// Runs an admitted session until it ends, its authorization expires, or the relay shuts down.
+    /// Runs an admitted session until it ends, its authorization expires, or the media relay shuts down.
     ///
     /// When the access changes, the decisions in `recheck` are made again.
     /// A `bounded` session reaches `--max-session` before its token expires,

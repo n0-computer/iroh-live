@@ -24,6 +24,7 @@ These docs use each term below in one meaning only.
 | Member | A node in a room. Not "participant". See [Calls and rooms](../guides/calls-and-rooms.md#rooms) |
 | MoQ | Media over QUIC, the publish and subscribe protocol iroh-live speaks |
 | Node | The iroh-live state on one endpoint: route table, publications, sessions, policy |
+| Own paths | The paths that name a peer's endpoint id, `live/<id>/...` and `rooms/<id>/...`, where the layouts let it publish |
 | Path | The name of a broadcast, such as `live/<endpoint id>/hello` |
 | Pattern | A path with wildcards, `*` for one segment and `**` for the rest, as moq-auth writes token claims. iroh-live reads `foo/**` as the prefix `foo`, and refuses a claim with any other wildcard. Grants take prefixes |
 | Player | Decodes a subscribed broadcast, picks a rendition, and keeps audio and video in step |

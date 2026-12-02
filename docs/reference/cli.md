@@ -1,7 +1,8 @@
 # `irl` reference
 
-The `irl` binary is in the `iroh-live-cli` crate. It has seven commands:
-`devices`, `publish`, `watch`, `call`, `room`, `record`, and `run`.
+The `irl` binary is in the `iroh-live-cli` crate. It has nine commands:
+`devices`, `publish`, `key`, `rcan`, `watch`, `call`, `room`, `record`, and
+`run`.
 
 Every feature is on by default, and the Linux-only ones compile to nothing on
 macOS and Windows. The [features reference](features.md#iroh-live-cli) lists
@@ -106,6 +107,9 @@ Transport:
 |---|---|
 | `--name <NAME>` | Broadcast name, as the ticket carries it (default: `hello`) |
 | `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay |
+| `--relay-token-file <PATH>` | Present the token in this file to `--relay`: a JWT or an rcan chain |
+| `--relay-token <TOKEN>` | Present this token to `--relay`. Prefer the file or the `IRL_RELAY_TOKEN` variable, since other users can read a command line. The variable counts only with `--relay` and without either flag |
+| `--key <NAME>` | Bind with the stored key of this name, created on first use. A node that presents an rcan chain binds with the key the chain names |
 | `--no-serve` | Accept no incoming sessions and print no ticket. Only useful with `--relay` |
 | `--no-qr` | Do not print the QR code |
 
@@ -125,9 +129,11 @@ encoder opens. [Platform support](platforms.md) says which platform has which.
 drops. Every broadcast of the node with the `Granted` audience goes to the
 media relay. The link only publishes: it does not add the media relay's routes to this
 node's route table. The command prints the path at which viewers find the
-broadcast on the media relay. Use a media relay that keeps each publisher to its own
-paths, as [`iroh-live-relay`](relay.md) does. On one where anyone may publish anywhere, a
-viewer can be served a forgery.
+broadcast on the media relay. Use a media relay that keeps each publisher to
+its own paths, as [`iroh-live-relay`](relay.md) does. On one where anyone may
+publish anywhere, a viewer can be served a forgery. When a private media
+relay refuses the token, or the lack of one, the command prints why and exits
+with status 1.
 
 `--preview` draws the frames that go to the encoders, so it decodes nothing.
 `--video rpicam` cannot be previewed, because its frames arrive encoded. A
@@ -161,6 +167,69 @@ INFO capture frame rate requested. The device runs at the nearest rate it suppor
 `origin` is `--fps`, `--renditions`, `--fps, capping the ladder`, `default`, or
 `device`. Each rung logs the rate the device delivers on its
 `publishing video rendition` line.
+
+## `irl key`
+
+```text
+irl key <NAME>
+```
+
+Prints the public key of the stored key `NAME`, which is also the endpoint id
+of a node bound with it. The key lives in
+`<config dir>/iroh-live/secret_keys/<NAME>.key`, readable by this user only,
+and is created on first use. `irl run` takes the same names in
+`secret_key_name`, and `irl publish --key` binds with one.
+
+## `irl rcan`
+
+`irl rcan` mints, delegates, inspects and revokes the rcan capability chains
+that a media relay's `--rcan-principal` accepts. See
+[Use tokens](../advanced/tokens.md#on-the-media-relay).
+
+```text
+irl rcan mint --key <NAME> --to <KEY> [--subscribe <PREFIX>]... [--publish <PREFIX>]... \
+  [--all] [--pull] [--mount <NAME>] [--ttl <DURATION>] [--out <PATH>]
+irl rcan delegate --key <NAME> --chain <PATH> --to <KEY> [--subscribe <PREFIX>]... \
+  [--publish <PREFIX>]... [--pull] [--mount <NAME>] [--ttl <DURATION>] [--out <PATH>]
+irl rcan inspect <PATH> [--principal <KEY[@ROOT]>] [--peer <ID>] [--mount <NAME>]
+irl rcan revoke <PATH> --link <N>
+```
+
+`mint` issues a new chain, signed with the principal's stored key `--key`, to
+the key `--to`. It needs `--subscribe`, `--publish` or `--all`, which grants
+both everywhere. Prefixes are absolute paths, and the empty prefix `''`
+covers every path. `--pull` lets the holder have a media relay pull tickets
+under its `--subscribe` prefixes. In the chain, each prefix `P` is the resource
+`<mount>/P/`, with `read` for subscribing, `write` for publishing and `use`
+for pulling. `--mount` names the first segment, as the media relay's
+`--rcan-mount` does (default: `moq`).
+
+`delegate` adds a link to the chain in `--chain`, a file or `-` for standard
+input, signed with the stored key its last link names. Without `--subscribe`
+or `--publish` the new link passes on the chain's whole grant, and `--pull`
+alone is refused. With them it grants exactly what they name, and the command
+refuses a grant wider than the chain's and notes on stderr each right of the
+chain that the link drops.
+
+Both print the chain as an `rcan2:` token, or write its binary form to
+`--out`. `--ttl` is how long the new link is valid (default: `1h`). A media
+relay refuses a chain valid for longer than its `--max-token-lifetime`, 30
+days by default. Every
+command that reads a chain, `irl publish --relay-token-file` too, takes
+either form.
+
+`inspect` prints each link: its issuer, its audience, its expiry, and its
+grants in the text form, such as `read:moq/live/` or `write:moq/live/alice/`.
+It then prints the grant of the whole chain under the mount, which is what
+every link grants, and the grants a media relay ignores because they name no
+moq path. With `--principal`, it also prints the grant, pulls and expiry that
+a media relay with that principal computes for `--peer`, by default the key
+the last link names, or why the media relay refuses it.
+
+`revoke` prints link `--link` of the chain, counting from 1 as `inspect`
+does, as a line for the media relay's `--rcan-revoked` file. The media relay
+then refuses every chain that holds that link, including the chains delegated
+on from it.
 
 ## `irl watch`
 
@@ -419,6 +488,7 @@ that `irl` writes. The media relay's variables are in the
 | Variable | Read by | Effect |
 |---|---|---|
 | `IROH_SECRET` | `irl`, `EndpointConfig::from_env()`, the examples and demos | The endpoint's secret key. Keeps the endpoint id, and so the tickets, across restarts |
+| `IRL_RELAY_TOKEN` | `irl publish --relay` | The token to present to the media relay, unless `--relay-token` or `--relay-token-file` gives one |
 | `RUST_LOG` | `irl`, `iroh-live-relay`, the examples | The log filter, see below |
 
 ### `IROH_SECRET`
@@ -471,7 +541,7 @@ Linux.
 
 | File | Written by | Holds |
 |---|---|---|
-| `<config dir>/iroh-live/secret_keys/<name>.key` | `irl run` with `secret_key_name` | A stored secret key, made on first use |
+| `<config dir>/iroh-live/secret_keys/<name>.key` | `irl key`, `irl publish --key`, `irl rcan`, and `irl run` with `secret_key_name` | A stored secret key, made on first use |
 | `<config dir>/iroh-live/portal/screen.token`, `window.token` | `irl publish --video screen` or `window` on Linux | The desktop portal's restore token, so a later run can skip the picker |
 
 On Unix, each file is readable by its user only.
