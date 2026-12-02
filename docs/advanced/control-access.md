@@ -197,5 +197,5 @@ To let a token decide, with JWTs or rcan chains, see [Use tokens](tokens.md).
 - [Access reference](../reference/access.md) lists the defaults, events,
   limits and errors.
 - [Use tokens](tokens.md) for JWTs, rcan chains and relay links.
-- [Authorization and audiences, explained](../architecture/auth-explained.md)
+- [Authorization and audiences, explained](../internals/auth-explained.md)
   walks through one session.

@@ -31,10 +31,10 @@ behavior.
 - **The moq dependency.** The workspace builds against moq's unreleased `main`
   branch, pinned by git rev, instead of a patched fork of the crates.io
   releases. iroh-live is a git dependency, see
-  [Install](getting-started/install.md#use-the-library).
+  [Install](../getting-started/install.md#use-the-library).
 - **Features.** `iroh-live`'s only default feature is `crypto-aws-lc-rs`,
   the crypto backend. Ask for `full`, or pick from the
-  [features reference](reference/features.md). `media` is now
+  [features reference](features.md). `media` is now
   `player` and `publisher` together, and each device feature turns on only
   its own side:
 
@@ -100,7 +100,7 @@ let player = subscription.remote_broadcast().play(PlayerConfig::default())?;
 let mut frames = player.video_frames();
 ```
 
-The [first program](getting-started/library-quickstart.md) has both
+The [Rust quickstart](../getting-started/library-quickstart.md) has both
 sides as complete programs. A `Player` now owns decoding, rendition switches,
 adaptation, A/V sync and stats, where the old code handed out one track per
 medium.
@@ -156,10 +156,10 @@ Names from development versions between the two releases:
 | `Live`, `LiveBuilder`, `BoundNode` | `EndpointConfig`, `Node`, and your own `Router` |
 | `Calls::events` | `Calls::ringing()` |
 | Room chat in the rooms crate | A broadcast with a JSON track, as `irl room` does |
-| `GrantFn`, `Admission`, `Session::set_grant` | A `Policy`, see [Control access](guides/control-access.md) |
+| `GrantFn`, `Admission`, `Session::set_grant` | A `Policy`, see [Control access](../advanced/control-access.md) |
 | `Node::accept` | `Node::accepted()` |
 | `RelayOffer`, `Transit` | Nothing. A node serves only its own publications |
-| `RemoteBroadcast::record` | `RemoteBroadcast::mux_source` with a moq-mux export, see [Record](guides/record.md) |
+| `RemoteBroadcast::record` | `RemoteBroadcast::mux_source` with a moq-mux export, see [Record](../advanced/record.md) |
 | `moq_transport_iroh::{MoqPreset, Congestion}` | `iroh_live_node::{MoqPreset, Congestion}`, also in `iroh_live` |
 | `PlayerConfig::record_arrivals`, `with_recorded_arrivals` | Nothing. The decoder reports each picture's arrival, so `FrameTiming::arrived` is always filled |
 
@@ -182,7 +182,7 @@ Names from development versions between the two releases:
 - **Access.** `NodeConfig::default()` lets every peer read and publish nothing.
   `LiveLayout::config()` lets each peer publish under its own id. A policy
   also decides the peers this node dials, so a policy that rejects a peer
-  stops this node from dialing it. See [Access control](concepts/access.md).
+  stops this node from dialing it. See [Access control](../concepts/access.md).
 - **Routes.** One route table takes every direct session and relay link. A
   subscription moves between a direct route and a relay route without ending.
 - **Latency.** `PlayerConfig::latency` takes moq-mux's media `Delay`,
@@ -201,7 +201,7 @@ Names from development versions between the two releases:
   `with_group_span(Duration::from_millis(20))` on the encoding.
 - **The relay.** It pulls tickets only for sessions whose token allows it, or
   with `--open-pulls`. Under `--auth-key`, browsers are decided by moq-auth's
-  reference policy. See the [relay reference](reference/relay.md).
+  reference policy. See the [relay reference](relay.md).
 - **Value tracks.** `Node::publish_value` and `LocalBroadcast::value_track`
   return a `ValueWriter<T>`. `update(&value)` stamps the value with the time
   it is made and keeps the stamps increasing, so remove any

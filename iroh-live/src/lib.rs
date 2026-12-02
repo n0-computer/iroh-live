@@ -279,19 +279,19 @@ mod guide {
         watch => "guides/watch.md",
         call => "guides/call.md",
         rooms => "guides/rooms.md",
-        custom_paths => "guides/custom-paths.md",
+        custom_paths => "advanced/custom-paths.md",
         publish_through_relay => "guides/publish-through-relay.md",
-        data => "guides/data.md",
-        record => "guides/record.md",
-        tune => "guides/tune.md",
-        control_access => "guides/control-access.md",
-        tokens => "guides/tokens.md",
-        concepts_nodes => "concepts/nodes.md",
-        concepts_paths => "concepts/paths.md",
+        data => "advanced/data.md",
+        record => "advanced/record.md",
+        tune => "advanced/tune.md",
+        control_access => "advanced/control-access.md",
+        tokens => "advanced/tokens.md",
+        concepts_nodes => "advanced/nodes.md",
+        concepts_paths => "advanced/paths.md",
         reference_player => "reference/player.md",
         // The tutorial cancels the speaker's echo.
         #[cfg(feature = "aec")]
-        call_app => "getting-started/call-app.md",
+        call_app => "advanced/call-app.md",
     }
 }
 

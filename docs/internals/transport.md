@@ -13,7 +13,7 @@ page](https://doc.moq.dev/concept/layer/iroh) upstream.
 
 `iroh-live-node` has no path layout of its own. `Node::publish` takes a full
 path, and the crates above bring their layouts, as
-[Paths, layouts and tickets](../concepts/paths.md) describes. A broadcast has
+[Paths, layouts and tickets](../advanced/paths.md) describes. A broadcast has
 the same path over every link, which lets the route table hold several routes
 to it.
 
@@ -145,7 +145,7 @@ One decision per session runs at a time, and at most 16 run at once. A
 trigger that arrives during a decision makes the node ask once more
 afterwards, so no change is lost. A `reauthorize` call also re-decides every
 session whose first decision was still running, so no session keeps rights
-from before the call. [Control access](../guides/control-access.md) describes
+from before the call. [Control access](../advanced/control-access.md) describes
 the policies from the application's side.
 
 ## Link measurements

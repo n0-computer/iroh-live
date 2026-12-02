@@ -20,7 +20,7 @@ let config = PlayerConfig::default()
 | `decoder`, `with_decoder` | `decode::Backend::Auto` | Which video decoder opens |
 | `adaptation`, `with_adaptation` | see below | Thresholds and timers of automatic choice |
 
-[Tune quality and latency](../guides/tune.md) shows them in use.
+[Tune quality and latency](../advanced/tune.md) shows them in use.
 
 ## Rendition modes
 
@@ -44,7 +44,7 @@ let config = PlayerConfig::default()
 The playout clock holds each frame for at least `min`, and longer when the
 catalog's `delay` or the measured audio jitter asks for more. `play` and
 `set_latency` refuse a `min` above `max`. `Player::set_latency` changes a
-running player without a gap. [Playout and A/V sync](../architecture/playout.md)
+running player without a gap. [Playout and A/V sync](../internals/playout.md)
 explains the clock.
 
 ## Audio modes
@@ -82,7 +82,7 @@ same names, for a flag or a config file of your own, and converts into a
 | `upgrade_hold_max` | 120 s | The longest hold before a step up |
 | `tick` | 200 ms | How often the network is read |
 
-[Adaptive rendition switching](../architecture/adaptive.md) explains each one.
+[Adaptive rendition switching](../internals/adaptive.md) explains each one.
 
 ## Status and statistics
 
@@ -94,5 +94,5 @@ same names, for a flag or a config file of your own, and converts into a
 - `Player::timeline()` returns the last few hundred frames of each medium,
   with when each left its decoder and when it was presented.
 
-[Instrumentation and tests](../architecture/devtools.md) describes the stats
+[Instrumentation and tests](../internals/devtools.md) describes the stats
 and the overlay that draws them.

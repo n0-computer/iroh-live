@@ -31,7 +31,7 @@ feature on by default. The Linux-only ones (`nvidia`, `vaapi`, `v4l2`,
 ## Browsers
 
 Browsers watch and publish through an [iroh-live relay](../concepts/relays.md),
-and need WebTransport. [Serve browsers](../guides/browsers.md) sets one up.
+and need WebTransport. [Watch in a browser](../guides/browsers.md) sets one up.
 
 | Browser | State |
 |---|---|
@@ -74,7 +74,7 @@ encodes and decodes, and the renderer imports decoded pictures through
 MediaCodec encode and decode are in moq-video. The app pushes CameraX frames
 through `VideoSource::push`, and
 the demo crate's `renderer` module draws decoded `AHardwareBuffer` frames as
-an EGL external texture without a copy. See [Use iroh-live on Android](../guides/android.md).
+an EGL external texture without a copy. See [Use iroh-live on Android](../advanced/android.md).
 
 ## Raspberry Pi
 
@@ -88,7 +88,7 @@ Both run on a Pi 4. When probing picks the wrong device node, the `v4l2`
 field of moq-video's encoder and decoder configs names one explicitly.
 
 The Pi Zero has no Vulkan, so the Pi demo draws with its own GLES2 renderer.
-See [Publish from a Raspberry Pi](../guides/raspberry-pi.md).
+See [Publish from a Raspberry Pi](../advanced/raspberry-pi.md).
 
 ## Codec backends
 

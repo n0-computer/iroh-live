@@ -112,6 +112,6 @@ late a group may be before the export skips it.
 
 ## Where to go next
 
-- [Watch a broadcast and render it](watch.md)
+- [Watch a broadcast and render it](../guides/watch.md)
 - The [moq-mux docs](https://doc.moq.dev/lib/rs/crate/moq-mux) describe the
   containers.

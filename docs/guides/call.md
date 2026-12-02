@@ -1,7 +1,7 @@
 # Make a one-to-one call
 
 A call is two broadcasts: each side publishes its own to the other peer only,
-and plays the other's. [Calls and rooms](../concepts/calls-and-rooms.md)
+and plays the other's. [Calls and rooms](calls-and-rooms.md)
 explains the convention.
 
 ## In short
@@ -105,7 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The program uses test sources. Swap in a camera and a microphone as in
 [Publish a camera, screen or file](publish.md), or follow the
-[call tutorial](../getting-started/call-app.md), which adds a window, the
+[call tutorial](../advanced/call-app.md), which adds a window, the
 speaker and echo cancellation.
 
 ## Answering
@@ -123,9 +123,9 @@ call.
 
 Each node's policy must let the other publish its `call` path, as
 `LiveLayout::config()` does. A filter on it, such as a contact list, keeps
-strangers from ringing: see [Control access](control-access.md#contacts-only).
+strangers from ringing: see [Control access](../advanced/control-access.md#contacts-only).
 
 ## Where to go next
 
 - [Run a room](rooms.md) for more than two people.
-- [Use iroh-live on Android](android.md) uses the same convention, so a phone can call `irl call`.
+- [Use iroh-live on Android](../advanced/android.md) uses the same convention, so a phone can call `irl call`.

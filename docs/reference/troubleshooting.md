@@ -2,7 +2,7 @@
 
 Each entry starts from what you see. For more detail, run the command again
 with `RUST_LOG=info`, or with a filter from
-[Environment variables](reference/environment.md#rust_log).
+[Environment variables](environment.md#rust_log).
 
 ## Connecting
 
@@ -21,7 +21,7 @@ with `RUST_LOG=info`, or with a filter from
 
 ### The ticket changes on every run
 
-Set [`IROH_SECRET`](reference/environment.md#iroh_secret) to a fixed key.
+Set [`IROH_SECRET`](environment.md#iroh_secret) to a fixed key.
 In Rust, bind with `EndpointConfig::from_env()`, not
 `EndpointConfig::default()`.
 
@@ -29,7 +29,7 @@ In Rust, bind with `EndpointConfig::from_env()`, not
 
 The node is neither mounted on a router nor attached to a relay, so nobody can
 dial it. Mount it with `node.mount(Router::builder(endpoint)).spawn()`, and
-keep the router alive. See [Nodes and endpoints](concepts/nodes.md#mounting-the-node).
+keep the router alive. See [Nodes and endpoints](../advanced/nodes.md#mounting-the-node).
 
 ### A peer is rejected, or a dial fails with `Rejected`
 
@@ -37,7 +37,7 @@ The policy of this node or the other one refused the peer. A filter, such as
 a contact list, covers both directions, so it also stops this node from
 dialing a stranger. `NodeConfig::default()` lets peers publish nothing, so a
 peer that publishes into it, such as a caller, needs `LiveLayout::config()`.
-See [Control access](guides/control-access.md).
+See [Control access](../advanced/control-access.md).
 
 ## Picture and sound
 
@@ -52,7 +52,7 @@ waits for a keyframe as well.
 
 `PlayerConfig::default()` does not subscribe to audio. Use
 `PlayerConfig::default().with_audio(AudioMode::Play(engine))`, which needs the `playback` feature. See
-[Watch a broadcast](guides/watch.md#play-the-audio).
+[Watch a broadcast](../guides/watch.md#play-the-audio).
 
 ### The camera is busy, or opens and delivers nothing
 
@@ -60,7 +60,7 @@ waits for a keyframe as well.
   exclusively. Close the other application, or use a build with the
   `pipewire` feature, where several applications share PipeWire's camera.
 - On a Raspberry Pi, `/dev/video0` is the raw sensor and never delivers a
-  picture. Use `--video rpicam`, see [Raspberry Pi](guides/raspberry-pi.md).
+  picture. Use `--video rpicam`, see [Raspberry Pi](../advanced/raspberry-pi.md).
 - `irl devices` lists what this machine can open.
 
 ### Screen capture shows a dialog every time, or fails on Wayland
@@ -74,7 +74,7 @@ that keeps grants, the next run shares the same screen without asking.
 There is no software decoder for H.265 or AV1, and no software encoder for
 H.265. They need a hardware backend, such as VA-API, NVIDIA or VideoToolbox.
 Use H.264, the default, where no hardware backend exists. See
-[Platform support](reference/platforms.md).
+[Platform support](platforms.md).
 
 ### A named encoder or decoder fails instead of falling back
 
@@ -95,7 +95,7 @@ Use `auto` to fall back to software.
 - Through an iroh relay, every packet takes an extra round trip. `RUST_LOG`
   with `iroh_live_node::link=trace` shows whether the path is relayed.
 
-[Tune quality and latency](guides/tune.md) covers the settings.
+[Tune quality and latency](../advanced/tune.md) covers the settings.
 
 ## Browsers
 
@@ -103,7 +103,7 @@ Use `auto` to fall back to software.
 
 Open the relay over `http://`, not `https://`. The page pins the relay's
 self-signed certificate, which only works from an `http:` page. See
-[Serve browsers](guides/browsers.md).
+[Watch in a browser](../guides/browsers.md).
 
 ### The browser connects, then fails with a 404 on `ws://`
 
@@ -115,32 +115,32 @@ work.
 
 The relay pulls a ticket only for a session whose JWT grants reading its
 path, or for any session with `--open-pulls`. A relay started with neither
-pulls nothing. See [Relay reference](reference/relay.md#pulls).
+pulls nothing. See [Relay reference](relay.md#pulls).
 
 ### `irl watch` cannot play a broadcast that is on the relay
 
 `irl watch` takes a ticket, which names a publisher, not a relay. A broadcast
 that only exists on the relay, such as one a browser published, needs a node
 that attaches to the relay and subscribes with `Reach::Relays`. See
-[Publish through a relay](guides/publish-through-relay.md#reading-from-a-relay).
+[Publish through a relay](../guides/publish-through-relay.md#reading-from-a-relay).
 
 ## Building
 
 ### The build fails on Linux with a missing library
 
-Install the system libraries in [Install](getting-started/install.md#build-irl-from-source).
+Install the system libraries in [Install](../getting-started/install.md#build-irl-from-source).
 A library build without `capture`, `pipewire` and `render` needs none of them.
 
 ### Types from moq do not match
 
 Your crate builds a moq crate from another rev than iroh-live does. Use the
-same git rev, see [Install](getting-started/install.md#use-the-library).
+same git rev, see [Install](../getting-started/install.md#use-the-library).
 
 ### Why is iroh-live not on crates.io?
 
 It depends on moq's unreleased `main` branch, and a crate with git
 dependencies cannot be published. See
-[Install](getting-started/install.md#use-the-library).
+[Install](../getting-started/install.md#use-the-library).
 
 ## Known gaps
 

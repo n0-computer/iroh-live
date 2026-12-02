@@ -1,4 +1,4 @@
-# How it fits together
+# How it works
 
 A *node* publishes broadcasts at paths and subscribes to other nodes'
 broadcasts. Every connection a node holds, direct or through a relay, feeds
@@ -26,19 +26,19 @@ one route table, and a subscription reads whichever route serves its path.
 ## The pieces
 
 - The **endpoint** is iroh's. Its key is the node's identity, and the public
-  half is the *endpoint id*. See [Nodes, sessions and routes](nodes.md).
+  half is the *endpoint id*. See [Nodes, sessions and routes](../advanced/nodes.md).
 - A **broadcast** is a set of tracks that one node publishes: video
   renditions, audio, and any data. See
-  [Broadcasts, tracks and renditions](broadcasts.md).
+  [Broadcasts, tracks and renditions](../advanced/broadcasts.md).
 - A **path** names a broadcast, such as `live/<endpoint id>/hello`. A
-  *layout* is the rule for choosing paths. See [Paths, layouts and tickets](paths.md).
+  *layout* is the rule for choosing paths. See [Paths, layouts and tickets](../advanced/paths.md).
 - A **session** is a MoQ connection with one peer. A **relay link** is a
   session with a relay that the node keeps open. Both feed the **route
-  table**. See [Nodes, sessions and routes](nodes.md#routes-and-relay-links).
+  table**. See [Nodes, sessions and routes](../advanced/nodes.md#routes-and-relay-links).
 - The **policy** decides which peers may connect, and what each may read and
   publish. See [Access control](access.md).
 - A **ticket** is a string that names a publisher and a path, for a viewer to
-  paste or scan. See [Paths, layouts and tickets](paths.md#broadcast-tickets).
+  paste or scan. See [Paths, layouts and tickets](../advanced/paths.md#broadcast-tickets).
 
 ## Publishing
 
@@ -61,7 +61,7 @@ the application names.
 
 When the route changes, for example from a relay to a direct session, the
 subscription moves with it and does not end (see
-[Nodes, sessions and routes](nodes.md#switching-routes)). The player measures
+[Nodes, sessions and routes](../advanced/nodes.md#switching-routes)). The player measures
 the link that serves it, and picks a rendition to match.
 
 ## Why it is fast
@@ -75,7 +75,7 @@ the link that serves it, and picks a rendition to match.
 
 ## Where to go next
 
-- [Your first program](../getting-started/library-quickstart.md) shows both
+- [Rust quickstart](../getting-started/library-quickstart.md) shows both
   sides as programs.
-- [The node and its transport](../architecture/transport.md) explains the
+- [The node and its transport](../internals/transport.md) explains the
   route table in depth.

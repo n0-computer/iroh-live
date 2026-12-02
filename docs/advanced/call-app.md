@@ -3,7 +3,7 @@
 This tutorial builds a desktop video call in one program: a window with the
 peer's video and a preview of your camera, the microphone with echo
 cancellation, the speaker, and buttons to answer and hang up. It builds on
-the [first program](library-quickstart.md), which explains the node and
+the [Rust quickstart](../getting-started/library-quickstart.md), which explains the node and
 the router.
 
 ## Add the dependencies

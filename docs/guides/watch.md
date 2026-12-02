@@ -1,7 +1,7 @@
 # Watch a broadcast and render it
 
 This page plays a broadcast with sound and draws its frames. The
-[first program](../getting-started/library-quickstart.md) has the
+[Rust quickstart](../getting-started/library-quickstart.md) has the
 complete viewer program that this page builds on.
 
 ## In short
@@ -124,7 +124,7 @@ device leaves out a DMA-BUF import the adapter offers.
 `overlay::DebugOverlay` draws the stats bar that `irl watch` shows. An egui
 update cannot await, so `Pending::spawn` runs a future such as a dial on the
 runtime, and the window asks `poll()` on each frame until the result is
-there. The [call tutorial](../getting-started/call-app.md) puts these
+there. The [call tutorial](../advanced/call-app.md) puts these
 together.
 
 ### Other toolkits
@@ -132,7 +132,7 @@ together.
 A toolkit that shares a wgpu device can draw the renderer's texture directly.
 Otherwise, `moq_video::Surface::to_rgba` converts a frame to RGBA8 pixels on
 the CPU. No library crate has a GLES renderer. The Pi demo has one in
-`demos/pi-zero/src/gles.rs`, see [Publish from a Raspberry Pi](raspberry-pi.md).
+`demos/pi-zero/src/gles.rs`, see [Publish from a Raspberry Pi](../advanced/raspberry-pi.md).
 
 ## Follow the player
 
@@ -149,6 +149,6 @@ the CPU. No library crate has a GLES renderer. The Pi demo has one in
 
 ## Where to go next
 
-- [Tune quality and latency](tune.md) pins a rendition and sets the latency.
-- [Subscribing](../architecture/subscribe.md) explains decoding and
+- [Tune quality and latency](../advanced/tune.md) pins a rendition and sets the latency.
+- [Subscribing](../internals/subscribe.md) explains decoding and
   rendition switches.

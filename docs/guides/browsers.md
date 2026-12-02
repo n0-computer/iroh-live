@@ -1,4 +1,4 @@
-# Serve browsers
+# Watch in a browser
 
 A browser cannot dial an iroh endpoint: WebTransport gives a page a QUIC
 connection but no endpoint, so there is no hole punching and no way to accept
@@ -39,7 +39,7 @@ received a record that exceeded the maximum permissible length".
 A relay reachable by others should not use `--open-pulls`, since it lets
 anyone make the relay dial any endpoint. Start it with `--auth-key` instead,
 and give viewers a JWT that grants reading the ticket's path, in the URL as
-`?jwt=<token>`. See [Run the iroh-live relay](run-relay.md).
+`?jwt=<token>`. See [Run the iroh-live relay](../advanced/run-relay.md).
 
 ## Push instead of pull
 
@@ -86,5 +86,5 @@ npm run build  # bundle for embedding, then rebuild the relay
 
 ## Where to go next
 
-- [Run the iroh-live relay](run-relay.md) before you expose a relay.
+- [Run the iroh-live relay](../advanced/run-relay.md) before you expose a relay.
 - [Relay reference](../reference/relay.md) lists the flags.

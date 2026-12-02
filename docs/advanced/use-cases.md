@@ -12,10 +12,10 @@ phone anywhere watches it. Both sides connect directly, with no server.
 irl publish --video cam
 ```
 
-The [Android demo](../demos/android) scans the QR code that `irl publish`
-prints. [Publish a camera, screen or file](guides/publish.md) opens the
-camera in Rust, and [Use iroh-live on Android](guides/android.md) explains
-the app. Set [`IROH_SECRET`](reference/environment.md#iroh_secret) so that
+The [Android demo](../../demos/android) scans the QR code that `irl publish`
+prints. [Publish a camera, screen or file](../guides/publish.md) opens the
+camera in Rust, and [Use iroh-live on Android](android.md) explains
+the app. Set [`IROH_SECRET`](../reference/environment.md#iroh_secret) so that
 the ticket stays the same across restarts.
 
 ## A one-to-one call app
@@ -27,8 +27,8 @@ and plays the other.
 irl call
 ```
 
-The [video call tutorial](getting-started/call-app.md) builds a desktop call
-app with a window and echo cancellation. [Make a one-to-one call](guides/call.md)
+The [video call tutorial](call-app.md) builds a desktop call
+app with a window and echo cancellation. [Make a one-to-one call](../guides/call.md)
 covers ringing, answering and hanging up.
 
 ## A small room
@@ -41,7 +41,7 @@ see each other.
 irl room --display-name alice
 ```
 
-[Run a room](guides/rooms.md) has the program. Every member sends to every
+[Run a room](../guides/rooms.md) has the program. Every member sends to every
 other member, so a room stays small.
 
 ## A stream to many viewers and browsers
@@ -53,9 +53,9 @@ iroh-live relay. The publisher sends once, and the relay serves everyone.
 irl publish --relay <RELAY_ENDPOINT_ID>
 ```
 
-[Do I need a relay?](getting-started/choose.md) explains when you need one.
-[Run the iroh-live relay](guides/run-relay.md), [Serve browsers](guides/browsers.md)
-and [Publish through a relay](guides/publish-through-relay.md) set it up.
+[Relays](../concepts/relays.md#do-i-need-one) explains when you need one.
+[Run the iroh-live relay](run-relay.md), [Watch in a browser](../guides/browsers.md)
+and [Publish through a relay](../guides/publish-through-relay.md) set it up.
 
 ## A fleet of Raspberry Pis
 
@@ -66,9 +66,9 @@ room or a script watches them.
 irl publish --video rpicam
 ```
 
-[Publish from a Raspberry Pi](guides/raspberry-pi.md) covers the camera, the
-hardware codecs and cross-compiling. The [Pi Zero demo](../demos/pi-zero)
-shows the ticket on an e-paper display. [Control access](guides/control-access.md)
+[Publish from a Raspberry Pi](raspberry-pi.md) covers the camera, the
+hardware codecs and cross-compiling. The [Pi Zero demo](../../demos/pi-zero)
+shows the ticket on an e-paper display. [Control access](control-access.md)
 limits who may watch.
 
 ## Audio alone
@@ -80,11 +80,11 @@ machine without a display.
 irl publish --video none
 ```
 
-[Stream audio without video](guides/audio.md) covers the CLI and Rust.
+[Stream audio](../guides/audio.md) covers the CLI and Rust.
 
 ## Where to go next
 
 - [Sample apps](samples.md) lists every program in the repository that you
   can run.
-- [How it fits together](concepts/overview.md) explains the model behind the
+- [How it works](../concepts/how-it-works.md) explains the model behind the
   recipes.

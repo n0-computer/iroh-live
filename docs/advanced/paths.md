@@ -47,7 +47,7 @@ owns is owned by that peer or by no one. A grant covers a whole subtree, so a
 peer allowed to publish at its own path may publish beneath it too. Keep the
 owner in a leading segment, as `live/<peer>/...` does, not a trailing one.
 The agreement matters for [ticket claims](../reference/access.md#ticket-claims).
-[Publish at your own path](../guides/custom-paths.md) is a complete program.
+[Publish at your own path](custom-paths.md) is a complete program.
 
 A grant is a set of path prefixes. A prefix such as `stage/<id>` covers its
 own path and every path beneath it, the empty prefix covers every path, and a
@@ -95,7 +95,7 @@ read its broadcasts. Share it only with the people you invite.
 
 ## Where to go next
 
-- [Access control](access.md) explains how a layout becomes a policy.
+- [Access control](../concepts/access.md) explains how a layout becomes a policy.
 - [Ticket formats](../reference/tickets.md) gives the string forms and the
   limits on ticket claims.
-- [Calls and rooms](calls-and-rooms.md)
+- [Calls and rooms](../guides/calls-and-rooms.md)

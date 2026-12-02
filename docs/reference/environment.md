@@ -73,4 +73,4 @@ Linux, and `<data dir>` its data directory, such as `~/.local/share`.
 On Unix, each file is readable by its user only.
 
 On Android, the demo sends the same logs to logcat, see
-[Use iroh-live on Android](../guides/android.md#debugging).
+[Use iroh-live on Android](../advanced/android.md#debugging).

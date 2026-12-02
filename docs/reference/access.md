@@ -3,7 +3,7 @@
 The access types live in `moq-ext-access`, and `iroh_live::node::policy`
 re-exports them with the peer type fixed to `EndpointId`.
 [Access control](../concepts/access.md) explains the model, and
-[Control access](../guides/control-access.md) has recipes.
+[Control access](../advanced/control-access.md) has recipes.
 
 ## Defaults
 

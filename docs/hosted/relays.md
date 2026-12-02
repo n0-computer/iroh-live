@@ -1,4 +1,4 @@
-# Hosted relays (preview)
+# Hosted relays
 
 > [!WARNING]
 > Hosted relays are being built. This page describes the plan for the
@@ -15,7 +15,7 @@ application on the open source SDK, and we operate the servers.
 | You need | With the SDK alone | With hosted relays |
 |---|---|---|
 | A stream between two devices | Works, directly over iroh | The same. No relay is involved |
-| Viewers in browsers | You [run a relay](guides/run-relay.md). It works on a network you control | We run relays that browsers on the internet can reach |
+| Viewers in browsers | You [run a relay](../advanced/run-relay.md). It works on a network you control | We run relays that browsers on the internet can reach |
 | A large audience | Limited by the publisher's uplink | The publisher sends once, and the relay serves every viewer |
 | Private streams | You write the policy and issue the tokens | Only people you give a token to can read or publish |
 
@@ -24,14 +24,14 @@ application on the open source SDK, and we operate the servers.
 1. We give you access to a *project*. A project owns its broadcasts and its
    keys.
 2. Your publishers push broadcasts to a hosted relay, as in
-   [Publish through a relay](guides/publish-through-relay.md). The relay
+   [Publish through a relay](../guides/publish-through-relay.md). The relay
    accepts them because they present a token from your project.
 3. Your backend gives each viewer a token that says which broadcasts the
    viewer may watch, and for how long.
 4. Viewers read the broadcasts from the relay, in a browser or with the SDK.
 
 The relay checks every token, and your backend decides who gets one.
-[Access control](concepts/access.md#tokens) explains tokens. The relay that
+[Access control](../concepts/access.md#tokens) explains tokens. The relay that
 refuses everyone without a token is not in the open source relay yet. Today
 the iroh-live relay lets anyone read every broadcast on it by default.
 
@@ -48,13 +48,13 @@ The preview is by invitation. If you are in it, your contact at n0.computer
 sends you what you need to connect. To ask for access, talk to the
 [n0.computer](https://n0.computer) team.
 
-Until then, start with the [two-minute quickstart](getting-started/cli-quickstart.md).
+Until then, start with the [Quickstart](../getting-started/cli-quickstart.md).
 An application built on the SDK needs only a relay's endpoint id and a token
 to move to hosted relays.
 
 ## Where to go next
 
-- [Relays](concepts/relays.md) explains what an iroh-live relay does and what
+- [Relays](../concepts/relays.md) explains what an iroh-live relay does and what
   it can see.
-- [Publish through a relay](guides/publish-through-relay.md) pushes
+- [Publish through a relay](../guides/publish-through-relay.md) pushes
   broadcasts to a relay you run.

@@ -302,7 +302,7 @@ renditions scale them. The decode path puts pictures back into
 presentation order, since moq-video's VideoToolbox backend returns them in
 decode order.
 
-See [Publish from a Raspberry Pi](../guides/raspberry-pi.md) for `rpicam_h264`.
+See [Publish from a Raspberry Pi](../advanced/raspberry-pi.md) for `rpicam_h264`.
 
 ## Catalog and clock
 

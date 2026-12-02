@@ -2,7 +2,7 @@
 
 A room holds several members over a gossip topic. Each member publishes into
 the room and plays the others. [Calls and
-rooms](../concepts/calls-and-rooms.md) explains the model.
+rooms](calls-and-rooms.md) explains the model.
 
 ## In short
 

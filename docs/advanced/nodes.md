@@ -25,7 +25,7 @@ relays and address lookup, with BBR3 congestion control and the crypto
 provider the `crypto-*` features pick (see
 [Cargo features](../reference/features.md#crypto-backend)). BBR3 estimates
 the path's bandwidth, which the player uses to pick a rendition (see
-[Adaptive rendition switching](../architecture/adaptive.md#signals)). The
+[Adaptive rendition switching](../internals/adaptive.md#signals)). The
 preset adds mDNS, so peers on one network find each other without internet
 access. To set other iroh options, `EndpointConfig::apply(builder)` adds the
 same settings to your own `iroh::endpoint::Builder`. Make your own settings
@@ -59,7 +59,7 @@ reach it, and the node logs a warning when it publishes.
 A *session* is a MoQ connection with one peer, which is another node or a
 relay. A node opens a session when it dials a peer, or accepts one when a
 peer dials it. Each session carries the peer's announcements into the node's
-*route table*, within what the node's [policy](access.md) lets that peer
+*route table*, within what the node's [policy](../concepts/access.md) lets that peer
 publish. In the other direction, the session offers the peer the node's own
 publications that the peer may see.
 
@@ -76,7 +76,7 @@ A *relay link* is a session with a relay that the node keeps open.
 `Node::attach_relay` creates one, and it redials with backoff when the
 session drops. The relay's routes enter the same table at a higher cost than
 a direct session, so a direct route wins while it exists. See
-[Relays](relays.md).
+[Relays](../concepts/relays.md).
 
 ## Reach
 
@@ -102,7 +102,7 @@ subscription moves to the new instance.
 
 A subscription ends only when no route serves the path. The node asks the
 route table again 100 ms after a route goes, and the player gives up after
-three seconds without one (see [Subscribing](../architecture/subscribe.md)).
+three seconds without one (see [Subscribing](../internals/subscribe.md)).
 
 `Subscription::serving_link()` returns the link that serves a subscription
 now, with its round trip and loss. The *serving link* is also what the player
@@ -121,9 +121,9 @@ unpublishes it, and dropping a player stops its decoders.
 
 ## Where to go next
 
-- [Your first program](../getting-started/library-quickstart.md) has
+- [Rust quickstart](../getting-started/library-quickstart.md) has
   complete programs.
-- [Send data without media](../guides/data.md#without-the-media-crates) shows
+- [Send data without media](data.md#without-the-media-crates) shows
   `serving_link` in a program.
-- [The node and its transport](../architecture/transport.md) covers the route
+- [The node and its transport](../internals/transport.md) covers the route
   table, costs and announcements in depth.

@@ -1,4 +1,4 @@
-# Your first program
+# Rust quickstart
 
 > [!NOTE]
 > iroh-live is pre-release, and these docs track its `main` branch. The
@@ -131,12 +131,12 @@ keeps one in a file.
 ## Where to go next
 
 - For a complete call app with a window, a camera and echo cancellation,
-  follow the [call tutorial](call-app.md).
+  follow the [call tutorial](../advanced/call-app.md).
 - To publish a camera, a screen or a file, see
   [Publish](../guides/publish.md).
 - To draw the frames, see [Watch a broadcast](../guides/watch.md).
 - For calls and rooms, see [Make a one-to-one call](../guides/call.md) and
   [Run a room](../guides/rooms.md).
-- To reach browsers, see [Serve browsers](../guides/browsers.md).
+- To reach browsers, see [Watch in a browser](../guides/browsers.md).
 - To learn what a node, a path and a route are, start at
-  [How it fits together](../concepts/overview.md).
+  [How it works](../concepts/how-it-works.md).

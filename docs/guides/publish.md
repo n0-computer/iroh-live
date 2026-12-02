@@ -1,7 +1,7 @@
 # Publish a camera, screen or file
 
 This page publishes a capture device or a file, first with `irl`, then from
-Rust. The [first program](../getting-started/library-quickstart.md)
+Rust. The [Rust quickstart](../getting-started/library-quickstart.md)
 covers the generated test sources.
 
 ## In short
@@ -38,7 +38,7 @@ irl publish --video none --audio file:music.mp3:loop
 ```
 
 The [CLI reference](../reference/cli.md#sources) lists every source, and
-[Publish from a Raspberry Pi](raspberry-pi.md) covers the Pi camera. The next
+[Publish from a Raspberry Pi](../advanced/raspberry-pi.md) covers the Pi camera. The next
 section explains the two ways to publish a file.
 
 ## Publish a file
@@ -133,7 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `VideoEncoding::default()` is one rendition at the source's size. For a
 ladder, a bitrate or a keyframe interval, see
-[Tune quality and latency](tune.md).
+[Tune quality and latency](../advanced/tune.md).
 
 ### Opening a device
 
@@ -208,7 +208,7 @@ fn pick(switch: &VideoSwitch, choice: &str) -> Result<(), Box<dyn std::error::Er
 - `MediaFile` publishes an MP4 file as it is or decodes it, see
   [Publish a file](#publish-a-file).
 - `rpicam_h264` publishes the Raspberry Pi camera's own H.264, see
-  [Publish from a Raspberry Pi](raspberry-pi.md).
+  [Publish from a Raspberry Pi](../advanced/raspberry-pi.md).
 - The source specifiers of `irl`, such as `cam:2`, `screen` or
   `file:clip.mp4:loop`, parse into `spec::VideoSourceSpec` and
   `spec::AudioSourceSpec`. A `MediaSpec` pairs a video with its audio, and
@@ -219,5 +219,5 @@ fn pick(switch: &VideoSwitch, choice: &str) -> Result<(), Box<dyn std::error::Er
 ## Where to go next
 
 - [Watch a broadcast and render it](watch.md)
-- [Record a broadcast](record.md)
-- [Publishing](../architecture/publish.md) explains the encoder side.
+- [Record a broadcast](../advanced/record.md)
+- [Publishing](../internals/publish.md) explains the encoder side.

@@ -30,7 +30,7 @@ irl watch <TICKET>
 Without a camera, `irl publish --test-source` publishes a test pattern and a
 beeping tone. To open the stream in a browser, run the iroh-live relay and
 open `http://localhost:4443/?name=<TICKET>`, as the
-[CLI quickstart](docs/getting-started/cli-quickstart.md#open-it-in-a-browser)
+[CLI quickstart](docs/guides/browsers.md)
 shows.
 
 ## Using iroh-live in Rust
@@ -49,12 +49,12 @@ The [book in `docs/`](docs/introduction.md) starts from what you want to do:
 
 - **Build an app:** the [CLI quickstart](docs/getting-started/cli-quickstart.md),
   the [library quickstart](docs/getting-started/library-quickstart.md), the
-  [call tutorial](docs/getting-started/call-app.md), then the
-  [guides](docs/how-to/index.md).
-- **Run a relay:** [Run the iroh-live relay](docs/how-to/run-relay.md) and
+  [call tutorial](docs/advanced/call-app.md), then the
+  [guides](docs/advanced/use-cases.md).
+- **Run a relay:** [Run the iroh-live relay](docs/advanced/run-relay.md) and
   the [relay reference](docs/reference/relay.md).
-- **Work on iroh-live:** [Contributing](docs/contributing.md) and the
-  [internals overview](docs/architecture/index.md).
+- **Work on iroh-live:** [Contributing](docs/internals/contributing.md) and the
+  [internals overview](docs/internals/index.md).
 
 The [API docs](docs/reference/crates.md#api-docs) cover each crate's types.
 
@@ -75,7 +75,7 @@ The [API docs](docs/reference/crates.md#api-docs) cover each crate's types.
 ## Contributing
 
 [DEVELOPMENT.md](DEVELOPMENT.md) covers the build, the tests and the
-conventions, and [Contributing](docs/contributing.md) the docs. Issues go in
+conventions, and [Contributing](docs/internals/contributing.md) the docs. Issues go in
 the [tracker](https://github.com/n0-computer/iroh-live/issues).
 
 ## License

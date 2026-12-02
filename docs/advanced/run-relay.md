@@ -1,7 +1,7 @@
 # Run the iroh-live relay
 
 This page runs `iroh-live-relay` for others to use. For a first try on one
-machine, the [two-minute quickstart](../getting-started/cli-quickstart.md#open-it-in-a-browser)
+machine, the [Watch in a browser](../guides/browsers.md) guide
 is enough. The [relay reference](../reference/relay.md) lists every flag.
 
 ## In short
@@ -100,6 +100,6 @@ Before you expose a relay:
 
 ## Where to go next
 
-- [Serve browsers](browsers.md)
-- [Publish through a relay](publish-through-relay.md)
-- [Peer-to-peer and the relay](../architecture/p2p-relay.md) explains pulls.
+- [Watch in a browser](../guides/browsers.md)
+- [Publish through a relay](../guides/publish-through-relay.md)
+- [Peer-to-peer and the relay](../internals/p2p-relay.md) explains pulls.

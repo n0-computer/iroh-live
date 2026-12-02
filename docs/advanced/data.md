@@ -139,7 +139,7 @@ returns an `n0_error::Result`.
 and also returns a `ValueWriter`. Create it in the fill closure of
 `Node::publish_with`, so it exists before anyone can ask for it. In a room,
 `Room::publish_value` publishes the track to the members and
-`Room::read_values` reads it from each of them, as [Rooms](rooms.md)
+`Room::read_values` reads it from each of them, as [Rooms](../guides/rooms.md)
 describes. `iroh_live::json` re-exports moq-json for other typed JSON
 tracks.
 
@@ -217,6 +217,6 @@ moves to another link, the subscription follows it.
 
 ## Where to go next
 
-- [The node and its transport](../architecture/transport.md) explains the
+- [The node and its transport](../internals/transport.md) explains the
   node in depth.
-- [Broadcasts, tracks and renditions](../concepts/broadcasts.md)
+- [Broadcasts, tracks and renditions](broadcasts.md)

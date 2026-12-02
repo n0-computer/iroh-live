@@ -1,7 +1,20 @@
 # Calls and rooms
 
-A call and a room are both conventions over broadcasts. Neither adds a new
-kind of connection.
+A call connects two devices in both directions, and a room connects several.
+Both run directly between the devices, with no server in the middle. They are
+conventions over broadcasts, and neither adds a new kind of connection.
+
+## In short
+
+```sh
+irl call                             # prints this side's ticket and waits
+irl call <TICKET>                    # on the other machine
+irl room --display-name alice        # opens a room and prints its ticket
+irl room --display-name bob <TICKET> # joins it
+```
+
+[Make a one-to-one call](call.md) and [Run a room](rooms.md) have the Rust
+programs. The rest of this page explains how both work.
 
 ## Calls
 
@@ -32,7 +45,7 @@ to show.
   loses access to the others' room broadcasts at once.
 - A member that vanishes without leaving stays listed until its lease runs
   out, about two minutes after its last renewal (see
-  [Run a room](../guides/rooms.md)). If this node had a direct session with
+  [Run a room](rooms.md)). If this node had a direct session with
   the member, the member turns `Disconnected` when the last session closes,
   which is sooner.
 - Every member that shows every other member subscribes to all of them. There
@@ -43,5 +56,5 @@ Rooms live in the `iroh-live-rooms` crate, behind the `rooms` feature of
 
 ## Where to go next
 
-- [Make a one-to-one call](../guides/call.md)
-- [Run a room](../guides/rooms.md)
+- [Make a one-to-one call](call.md)
+- [Run a room](rooms.md)

@@ -59,7 +59,7 @@ supports two kinds:
   without the device's secret key. Only nodes can present one.
 
 A node checks tokens with a policy that you set in code. The iroh-live relay
-checks JWTs against a key file. [Use tokens](../guides/tokens.md) shows both.
+checks JWTs against a key file. [Use tokens](../advanced/tokens.md) shows both.
 
 ## The trust model
 
@@ -77,9 +77,9 @@ checks JWTs against a key file. [Use tokens](../guides/tokens.md) shows both.
 
 ## Where to go next
 
-- [Control access](../guides/control-access.md) has recipes: an open LAN,
+- [Control access](../advanced/control-access.md) has recipes: an open LAN,
   contacts only, asking the user, and tokens.
 - [Access reference](../reference/access.md) lists the policies, events,
   limits and errors.
-- [Authorization and audiences, explained](../architecture/auth-explained.md)
+- [Authorization and audiences, explained](../internals/auth-explained.md)
   walks through one session's life.

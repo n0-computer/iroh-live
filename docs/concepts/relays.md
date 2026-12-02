@@ -6,8 +6,25 @@ apart, and the rest of these docs always name which one they mean.
 | Name | What it is | Who runs it | Can it read the media? |
 |---|---|---|---|
 | *iroh relay* | Forwards encrypted QUIC packets between two endpoints that cannot reach each other directly. Knows nothing about media | n0 runs public ones, and iroh uses them by default | No |
-| *iroh-live relay* | The `iroh-live-relay` server. A MoQ relay that reads broadcasts over iroh and serves them to many viewers, browsers included | You. n0 plans hosted relays, in private preview | Yes |
+| *iroh-live relay* | The `iroh-live-relay` server. A MoQ relay that reads broadcasts over iroh and serves them to many viewers, browsers included | You, or n0 with [hosted relays](../hosted/relays.md) in preview | Yes |
 | *relay link* | A node's open session with a MoQ relay, from `Node::attach_relay` | Your node | The relay at its other end can |
+
+## Do I need one?
+
+Usually not. Two devices that run iroh-live connect to each other directly,
+and you run no server. Only the iroh-live relay is ever yours to run:
+
+| Your setup | What you need |
+|---|---|
+| Native apps or `irl` on both sides, a few viewers | Nothing. The publisher serves each viewer directly |
+| Peers behind strict NATs or firewalls | An iroh relay, which iroh uses on its own when no direct path exists |
+| Viewers in browsers | The iroh-live relay. A browser connects to it over WebTransport |
+| More viewers than the publisher's uplink can serve | The iroh-live relay. The publisher sends each broadcast to it once, and the relay serves every viewer |
+
+A node serves each of its viewers itself, so its uplink sets the limit: the
+uplink divided by the bitrate of the rendition that the viewers pick. Calls
+and rooms never go through an iroh-live relay: each member sends to the
+others directly.
 
 ## iroh relays
 
@@ -32,7 +49,7 @@ both from one MoQ relay cluster. It gets a broadcast in one of two ways:
 Either way, many viewers share one upstream session to the publisher.
 
 By default the iroh-live relay lets anyone read every broadcast on it. See
-[Run the iroh-live relay](../guides/run-relay.md) before you expose one.
+[Run the iroh-live relay](../advanced/run-relay.md) before you expose one.
 
 ## Relay links
 
@@ -56,8 +73,12 @@ own paths.
 
 ## Where to go next
 
-- [Serve browsers](../guides/browsers.md) and
+- [Watch in a browser](../guides/browsers.md) and
   [Publish through a relay](../guides/publish-through-relay.md) are the tasks.
+- [Run the iroh-live relay](../advanced/run-relay.md) sets up a relay for
+  others to use.
+- [Hosted relays](../hosted/relays.md) describes the relays that n0 plans to
+  run for you.
 - [Relay reference](../reference/relay.md) lists the server's flags.
-- [Peer-to-peer and the relay](../architecture/p2p-relay.md) explains how
+- [Peer-to-peer and the relay](../internals/p2p-relay.md) explains how
   pulls start, share and end.

@@ -2,7 +2,7 @@
 
 These pages are for contributors, and for anyone who debugs the pipeline.
 They name files and internal types, which the rest of the docs avoid. The
-[concepts](../concepts/overview.md) explain the model an application sees,
+[concepts](../concepts/how-it-works.md) explain the model an application sees,
 and these pages assume it.
 
 iroh-live sits between two things it does not own: iroh for connectivity and
@@ -21,7 +21,7 @@ repository holds the layer that joins them.
 | `moq-ext-publisher`, `moq-ext-sources` | [Publishing](publish.md) |
 | `moq-ext-player` | [Subscribing](subscribe.md), [Playout and A/V sync](playout.md) |
 | `moq-ext-adaptive` | [Adaptive rendition switching](adaptive.md) |
-| `moq-ext-json` | [Send data without media](../guides/data.md#latest-value-state) |
+| `moq-ext-json` | [Send data without media](../advanced/data.md#latest-value-state) |
 | `moq-ext-egui` | [Instrumentation and tests](devtools.md) |
 | `iroh-live-relay` | [Peer-to-peer and the relay](p2p-relay.md) |
 | `iroh-live-cli` | [`irl` CLI reference](../reference/cli.md) |
@@ -76,8 +76,8 @@ takes what it is given. The `moq-ext-*` crates add three things on top.
 `iroh-live` holds `Calls` and the re-exports, and it is the only crate that
 joins the media crates to the node. `LiveLayout` and `EndpointConfig` live in
 `iroh-live-node`, so a service without media, such as `iroh-live-relay`, uses
-them without the facade. [Nodes, sessions and routes](../concepts/nodes.md)
-and [Paths, layouts and tickets](../concepts/paths.md) describe how an
+them without the facade. [Nodes, sessions and routes](../advanced/nodes.md)
+and [Paths, layouts and tickets](../advanced/paths.md) describe how an
 application uses it.
 
 `subscription.remote_broadcast()`, from the extension trait

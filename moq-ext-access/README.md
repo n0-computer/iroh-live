@@ -33,7 +33,7 @@ let policy = policy::Open(Grant::subscribe_only())
 
 [`iroh-live-node`](../iroh-live-node) asks a node's policy on every session and
 enforces the grants on every live session. [Access
-control](../docs/guides/control-access.md) covers the model.
+control](../docs/advanced/control-access.md) covers the model.
 
 ## Features
 

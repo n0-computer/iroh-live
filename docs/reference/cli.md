@@ -198,7 +198,7 @@ to switch between adaptive and fixed renditions.
 A backend passed to `--decoder` is the only one tried. The window's decoder
 combo box changes the decoder during playback, in the same way as a rendition
 switch. On a Raspberry Pi 4, `auto` picks the V4L2 hardware decoder, which adds
-latency. See [Publish from a Raspberry Pi](../guides/raspberry-pi.md#watching-on-a-pi-4-name-the-decoder).
+latency. See [Publish from a Raspberry Pi](../advanced/raspberry-pi.md#watching-on-a-pi-4-name-the-decoder).
 
 `--latency` sets how long the player holds each frame before it shows it, and
 how far behind it may fall before it skips ahead.

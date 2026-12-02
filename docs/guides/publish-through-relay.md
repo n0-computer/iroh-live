@@ -34,7 +34,7 @@ broadcast on the relay, `live/<publisher id>/<name>`. With `--no-serve` it
 accepts no direct viewers and prints no ticket.
 
 A relay that only browsers read needs no push: it can pull a broadcast by its
-ticket, see [Serve browsers](browsers.md).
+ticket, see [Watch in a browser](browsers.md).
 
 ## From Rust
 
@@ -83,7 +83,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `RelayLink::status()` watches whether the link is connected. A relay started
 with `--auth-key` accepts a JWT, which the link presents through
-`RelayConfig::with_token`. See [Use tokens](tokens.md#tokens-for-a-relay-link).
+`RelayConfig::with_token`. See [Use tokens](../advanced/tokens.md#tokens-for-a-relay-link).
 
 ## Reading from a relay
 
@@ -113,5 +113,5 @@ since its tickets name a publisher, not a relay.
 
 ## Where to go next
 
-- [Run the iroh-live relay](run-relay.md)
-- [Serve browsers](browsers.md)
+- [Run the iroh-live relay](../advanced/run-relay.md)
+- [Watch in a browser](browsers.md)

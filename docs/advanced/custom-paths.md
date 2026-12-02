@@ -3,7 +3,7 @@
 This page publishes at a path of your own choosing, to a chosen set of peers.
 `LiveLayout` publishes at `live/<endpoint id>/<name>` to every granted
 session. For anything else, use `Node::publish` and `Node::subscribe`
-directly. [Paths, layouts and tickets](../concepts/paths.md) explains the
+directly. [Paths, layouts and tickets](paths.md) explains the
 idea.
 
 ## In short
@@ -121,6 +121,6 @@ it publishes under the live layout to another audience.
 
 ## Where to go next
 
-- [Paths, layouts and tickets](../concepts/paths.md) explains the `Layout`
+- [Paths, layouts and tickets](paths.md) explains the `Layout`
   trait.
 - [Access reference](../reference/access.md) lists the audiences.

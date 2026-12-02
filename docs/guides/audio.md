@@ -1,4 +1,4 @@
-# Stream audio without video
+# Stream audio
 
 A broadcast does not need video. Audio alone suits a voice channel, an
 intercom, a radio stream, or a microphone on a device without a camera. It
@@ -67,7 +67,7 @@ lists every audio source.
 A broadcast that never gets a video source carries audio alone. This program
 publishes the default microphone as `voice` and prints the ticket. With a
 file path as its argument, it publishes that file instead. The programs on
-this page start from the [first program](../getting-started/library-quickstart.md),
+this page start from the [Rust quickstart](../getting-started/library-quickstart.md),
 but `AudioSource::file` needs the `file` feature, which `full` leaves out:
 `features = ["full", "file"]`.
 

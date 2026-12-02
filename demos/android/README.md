@@ -86,6 +86,6 @@ sending the peer's audio back to it.
 ## Status
 
 Tested on a device, with two-way video and audio between Android and a Linux
-desktop. See [docs/guides/android.md](../../docs/guides/android.md) for how the
+desktop. See [docs/guides/android.md](../../docs/advanced/android.md) for how the
 pieces fit together, and [docs/reference/platforms.md](../../docs/reference/platforms.md) for the
 support matrix.

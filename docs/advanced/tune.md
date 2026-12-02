@@ -128,6 +128,6 @@ as [Environment variables](../reference/environment.md#rust_log) shows.
 
 ## Where to go next
 
-- [Adaptive rendition switching](../architecture/adaptive.md) explains how a
+- [Adaptive rendition switching](../internals/adaptive.md) explains how a
   player picks a rendition.
-- [Playout and A/V sync](../architecture/playout.md) explains the hold.
+- [Playout and A/V sync](../internals/playout.md) explains the hold.

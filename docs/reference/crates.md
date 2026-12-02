@@ -34,7 +34,7 @@ the rooms crate as `iroh_live::rooms` behind the `rooms` feature.
 | [`iroh-live-relay`](../../iroh-live-relay) | The iroh-live relay server | yes |
 
 The `moq-ext-*` crates have no iroh dependency, so each could move into moq
-upstream. [The architecture overview](../architecture/index.md) explains how
+upstream. [The architecture overview](../internals/index.md) explains how
 they fit together.
 
 Capture, codecs and rendering come from moq's
