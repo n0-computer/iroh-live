@@ -119,9 +119,9 @@ cargo make docs-check
 cargo make site-no-api
 ```
 
-`docs-check` runs the site tool's `check`, the doctests of
-`iroh-live-doc-tests` and the doc command tests of `iroh-live-cli` and
-`iroh-live-relay`. Together they check:
+`docs-check` runs the site tool's `check`, the docs tests of `irl`, the doc
+command test of `iroh-live-relay` and the doctests of `iroh-live-doc-tests`.
+Together they check:
 
 - every relative link and anchor in the repository's Markdown,
 - that every moq rev in the docs matches the root `Cargo.toml`, and that

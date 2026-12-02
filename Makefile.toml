@@ -239,14 +239,15 @@ workspace = false
 command = "cargo"
 args = ["run", "--locked", "--quiet", "-p", "iroh-live-site", "--", "build", "--no-api", "--serve", "3000"]
 
-# ci.yml's `docs` job runs the same commands without cargo-make.
+# Cheapest first, so a broken link fails in a second. Each command keeps its
+# own feature set cached, so a warm run takes a few seconds.
 [tasks.docs-check]
-description = "Run every docs check: the links and reference, the Rust samples and the shell commands."
+description = "Run every docs check: the links and reference, the shell commands and the Rust samples."
 workspace = false
 script = '''
 set -e
 cargo run --locked --quiet -p iroh-live-site -- check
-cargo test --locked --doc -p iroh-live-doc-tests
-cargo test --locked -p iroh-live-cli --bin irl doc_commands
+cargo test --locked -p iroh-live-cli --bin irl -- doc_commands the_cli_reference_names_every_flag
 cargo test --locked -p iroh-live-relay --test doc_commands
+cargo test --locked --doc -p iroh-live-doc-tests
 '''

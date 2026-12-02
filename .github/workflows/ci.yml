@@ -141,10 +141,9 @@ jobs:
       - run: cargo run --locked -p iroh-live-site -- check
 
   # The docs checks of check-linux, for a pull request that skips it. The
-  # site check always runs. The samples run only when a Markdown file
-  # changed: the doctests of iroh-live-doc-tests compile the Rust blocks, and
-  # the doc command tests of the CLI and the media relay check every shell
-  # command. Pushes to main run it too, so that its cache stays warm.
+  # site check always runs, and `cargo make docs-check` adds the Rust samples
+  # and the shell commands when a Markdown file changed. Pushes to main run
+  # it too, so that its cache stays warm.
   docs:
     name: Docs
     needs: changes
@@ -166,16 +165,18 @@ jobs:
         with:
           shared-key: docs
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo run --locked -p iroh-live-site -- check
+      - if: env.SAMPLES != 'true'
+        run: cargo run --locked -p iroh-live-site -- check
       - name: Install system deps
         if: env.SAMPLES == 'true'
         run: .github/scripts/install-system-deps.sh
       - if: env.SAMPLES == 'true'
-        run: cargo test --doc --locked -p iroh-live-doc-tests
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-make
+      # Includes the site check. The task passes --locked to cargo.
       - if: env.SAMPLES == 'true'
-        run: cargo test --locked -p iroh-live-cli --bin irl
-      - if: env.SAMPLES == 'true'
-        run: cargo test --locked -p iroh-live-relay --test doc_commands
+        run: cargo make docs-check
 
   check-macos:
     name: macOS
