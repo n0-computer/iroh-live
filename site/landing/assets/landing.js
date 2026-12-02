@@ -70,17 +70,18 @@
 
   // The hero illustration cycles through three steps on one scene: the laptop
   // and phone stream directly, then the laptop fans out through a media relay,
-  // then two streams take turns on its link. With reduced motion it stays on
-  // the markup's last step. It waits while the tab is hidden and can be paused.
+  // then one copy reaches the phone's network and the phone forwards it to the
+  // tablet. With reduced motion the scene shows all three at once. It waits
+  // while the tab is hidden and can be paused.
   const explorer = document.querySelector(".peer-explorer");
   if (explorer) {
     const STEPS = [
       { ms: 5000, step: "direct", label: "Direct · peer to peer",
-        scene: "The laptop and phone stream to each other directly, peer to peer. The media relay and two browsers wait aside." },
+        scene: "The laptop and phone stream to each other directly, peer to peer. The media relay, tablet and browser wait aside." },
       { ms: 5000, step: "fanout", label: "Fan-out · media relay",
-        scene: "The laptop sends its stream once to a media relay, which fans it out to the phone and two browsers." },
-      { ms: 6000, step: "turns", label: "Planned · streams take turns",
-        scene: "The laptop sends two streams to the media relay, and they take turns on the link, a planned change. The media relay fans them out to the phone and two browsers." },
+        scene: "The laptop sends its stream once to a media relay, which fans it out to the phone, a tablet and a browser." },
+      { ms: 6000, step: "site", label: "Planned · one copy per network",
+        scene: "In a planned change, the phone and tablet share a network. One copy of the laptop's stream reaches the phone, and the phone forwards it to the tablet." },
     ];
     const scene = explorer.querySelector(".peer-scene");
     const pathLabel = explorer.querySelector(".peer-path-label");

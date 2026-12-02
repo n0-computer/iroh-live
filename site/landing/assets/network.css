@@ -1,14 +1,15 @@
 /* The hero illustration: one scene of a laptop, a media relay and three
    viewers. `data-step` on `.peer-explorer` cycles through "direct", "fanout"
-   and "turns" (landing.js), and the `peer-*-only` classes mark what each step
-   shows. Without motion the scene stays on "turns" and adds the direct route. */
+   and "site" (landing.js). An element with `data-in` belongs to the steps it
+   lists, and fades or hides in the others. Elements without it stay. Without
+   motion the scene shows every step at once. */
 
 .peer-explorer {
     margin: 0 0 0 12px;
     align-self: center;
     min-width: 0;
     --peer-route: var(--accent);
-    --peer-second: var(--blue);
+    --peer-lan: var(--green);
     --peer-viewer: var(--green);
 }
 
@@ -41,40 +42,63 @@
     animation-delay: calc(var(--p, 0) * var(--dur) * -1);
 }
 
-.peer-packet-direct {
-    --dur: 4s;
+.peer-route-lan {
+    stroke: var(--peer-lan);
+    stroke-width: 1.5;
 }
 
-.peer-packet-second {
-    fill: var(--peer-second);
+.peer-packet-lan {
+    fill: var(--peer-lan);
 }
 
 .peer-explorer[data-playing=false] .peer-packet {
     animation-play-state: paused;
 }
 
-/* Steps. Routes and devices of other steps fade, their packets and labels
-   disappear. */
-.peer-direct-only,
-.peer-fanout-only,
-.peer-turns-only {
-    transition: opacity .6s;
+/* Steps. Elements of other steps disappear, and their routes and devices
+   fade. With reduced motion none of this applies, so every step shows. */
+@media (prefers-reduced-motion: no-preference) {
+    [data-in] {
+        transition: opacity .6s;
+    }
+    .peer-explorer[data-step=direct] [data-in]:not([data-in~=direct]),
+    .peer-explorer[data-step=fanout] [data-in]:not([data-in~=fanout]),
+    .peer-explorer[data-step=site] [data-in]:not([data-in~=site]) {
+        opacity: 0;
+    }
+    .peer-explorer[data-step=direct] :is(.peer-device, .peer-relay)[data-in]:not([data-in~=direct]),
+    .peer-explorer[data-step=fanout] :is(.peer-device, .peer-relay)[data-in]:not([data-in~=fanout]),
+    .peer-explorer[data-step=site] :is(.peer-device, .peer-relay)[data-in]:not([data-in~=site]) {
+        opacity: .3;
+    }
+    .peer-explorer[data-step=direct] .peer-route:not([data-in~=direct]),
+    .peer-explorer[data-step=fanout] .peer-route:not([data-in~=fanout]),
+    .peer-explorer[data-step=site] .peer-route:not([data-in~=site]) {
+        opacity: .14;
+    }
 }
 
-.peer-explorer:not([data-step=direct]) .peer-route.peer-direct-only,
-.peer-explorer[data-step=direct] .peer-route.peer-fanout-only {
-    opacity: .14;
+/* The phone and tablet's shared network, for the "site" step. */
+.peer-network {
+    position: absolute;
+    left: 70%;
+    top: 9%;
+    width: 28.5%;
+    height: 56%;
+    border: 1px dashed color-mix(in srgb, var(--peer-lan) 70%, transparent);
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--panel) 75%, transparent);
 }
 
-.peer-explorer[data-step=direct] .peer-device.peer-fanout-only,
-.peer-explorer[data-step=direct] .peer-relay.peer-fanout-only {
-    opacity: .35;
-}
-
-.peer-explorer:not([data-step=direct]) :is(.peer-packet, .peer-route-label).peer-direct-only,
-.peer-explorer[data-step=direct] .peer-packet.peer-fanout-only,
-.peer-explorer:not([data-step=turns]) .peer-turns-only {
-    opacity: 0;
+.peer-network > span {
+    position: absolute;
+    top: -9px;
+    left: 10px;
+    padding-inline: 5px;
+    background: var(--bg);
+    font: .75rem/1.4 var(--display);
+    color: var(--peer-lan);
+    white-space: nowrap;
 }
 
 .peer-route-label {
@@ -93,10 +117,9 @@
     top: 18.125%;
 }
 
-.peer-route-label-turns {
-    left: 33.3333%;
-    top: 38%;
-    color: var(--peer-second);
+.peer-route-label-site {
+    left: 45%;
+    top: 18.125%;
 }
 
 .peer-route-label > small {
@@ -161,12 +184,12 @@
     top: 20%;
 }
 
-.peer-browser-1 {
+.peer-tablet {
     left: 78.3333%;
     top: 50%;
 }
 
-.peer-browser-2 {
+.peer-browser {
     left: 78.3333%;
     top: 80%;
 }
@@ -309,20 +332,15 @@
     }
 }
 
-/* Without motion the scene holds the last step and shows the direct route
-   with it, so one still picture carries all three ideas. */
+/* Without motion one still picture shows all three steps. The label of the
+   last step replaces "Direct", which sits in the same place. */
 @media (prefers-reduced-motion: reduce) {
     .peer-packet {
         animation: none;
         offset-distance: calc(var(--p, 0) * 100%);
     }
-    .peer-explorer:not([data-step=direct]) :is(.peer-route, .peer-packet, .peer-route-label).peer-direct-only {
-        opacity: 1;
-    }
-    .peer-direct-only,
-    .peer-fanout-only,
-    .peer-turns-only {
-        transition: none;
+    .peer-route-label-direct {
+        display: none;
     }
     .peer-explorer-controls {
         display: none;
