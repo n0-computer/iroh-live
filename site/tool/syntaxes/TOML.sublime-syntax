@@ -1,0 +1,65 @@
+%YAML 1.2
+---
+# A small TOML grammar for the site's code blocks. syntect's default syntax
+# set has no TOML. This covers what the docs show: comments, table headers,
+# keys, strings, numbers, booleans, arrays and inline tables.
+name: TOML
+file_extensions: [toml]
+scope: source.toml
+
+contexts:
+  main:
+    - include: comments
+    - match: '^\s*(\[\[?)([^\]]*)(\]\]?)'
+      captures:
+        1: punctuation.definition.table.toml
+        2: entity.name.section.toml
+        3: punctuation.definition.table.toml
+    - match: '([A-Za-z0-9_.-]+|"[^"]*")\s*(=)'
+      captures:
+        1: variable.other.key.toml
+        2: keyword.operator.assignment.toml
+    - include: values
+
+  values:
+    - include: comments
+    - match: '"""'
+      scope: punctuation.definition.string.begin.toml
+      push:
+        - meta_scope: string.quoted.triple.toml
+        - match: '"""'
+          scope: punctuation.definition.string.end.toml
+          pop: true
+    - match: '"'
+      scope: punctuation.definition.string.begin.toml
+      push:
+        - meta_scope: string.quoted.double.toml
+        - match: '\\.'
+          scope: constant.character.escape.toml
+        - match: '"'
+          scope: punctuation.definition.string.end.toml
+          pop: true
+    - match: "'[^']*'"
+      scope: string.quoted.single.toml
+    - match: '\b(true|false)\b'
+      scope: constant.language.boolean.toml
+    - match: '[+-]?\b[0-9][0-9_]*(\.[0-9_]+)?([eE][+-]?[0-9_]+)?\b'
+      scope: constant.numeric.toml
+    - match: '\{'
+      push:
+        - match: '\}'
+          pop: true
+        - match: '([A-Za-z0-9_.-]+|"[^"]*")\s*(=)'
+          captures:
+            1: variable.other.key.toml
+            2: keyword.operator.assignment.toml
+        - include: values
+    - match: '\['
+      push:
+        - match: '\]'
+          pop: true
+        - include: values
+
+  comments:
+    - match: '#.*$'
+      scope: comment.line.number-sign.toml

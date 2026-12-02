@@ -209,22 +209,13 @@
 
 /* -- Syntax ----------------------------------------------------------------- */
 
-/* One set of colours for the front page's highlighter (`.syntax-*`) and
-   mdBook's highlight.js (`.hljs-*`). The `.hljs` prefix outranks mdBook's
-   own highlight stylesheets, which it still loads. highlight.js 10, which
-   mdBook bundles, marks a definition's name as `.hljs-function .hljs-title`
-   or `.hljs-class .hljs-title`, a macro call as `built_in` and a lifetime
-   as `symbol`; newer versions use `title.function_` and `title.class_`. */
-.hljs { color: var(--code-fg); background: none; }
-.syntax-comment, .hljs .hljs-comment, .hljs .hljs-quote { color: var(--code-comment); font-style: italic; }
-.syntax-keyword, .hljs .hljs-keyword, .hljs .hljs-selector-tag, .hljs .hljs-doctag { color: var(--code-keyword); }
-.syntax-string, .hljs .hljs-string, .hljs .hljs-regexp, .hljs .hljs-addition, .hljs .hljs-attribute { color: var(--code-string); }
-.syntax-number, .hljs .hljs-number, .hljs .hljs-literal { color: var(--code-number); }
-.syntax-function, .hljs .hljs-title, .hljs .hljs-title.function_, .hljs .hljs-section, .hljs .hljs-link { color: var(--code-function); }
-.syntax-type, .hljs .hljs-type, .hljs .hljs-title.class_, .hljs .hljs-class .hljs-title, .hljs .hljs-selector-class { color: var(--code-type); }
-.syntax-macro, .hljs .hljs-built_in, .hljs .hljs-meta, .hljs .hljs-selector-id { color: var(--code-macro); }
-.syntax-lifetime, .hljs .hljs-symbol, .hljs .hljs-variable, .hljs .hljs-template-variable, .hljs .hljs-attr,
-.hljs .hljs-name, .hljs .hljs-tag, .hljs .hljs-property, .hljs .hljs-bullet, .hljs .hljs-deletion { color: var(--code-variable); }
-.hljs .hljs-params, .hljs .hljs-punctuation, .hljs .hljs-operator { color: var(--code-fg); }
-.hljs .hljs-emphasis { font-style: italic; }
-.hljs .hljs-strong { font-weight: bold; }
+/* `site build` highlights every code block and gives each token one of
+   these classes (see tool/src/highlight.rs). */
+.sx-comment { color: var(--code-comment); font-style: italic; }
+.sx-keyword { color: var(--code-keyword); }
+.sx-string { color: var(--code-string); }
+.sx-number { color: var(--code-number); }
+.sx-type { color: var(--code-type); }
+.sx-function { color: var(--code-function); }
+.sx-macro { color: var(--code-macro); }
+.sx-lifetime { color: var(--code-variable); }

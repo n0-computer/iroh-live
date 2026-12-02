@@ -6,8 +6,8 @@
     const html = document.documentElement;
 
     // Theme: the header's toggle picks mdBook's light or coal theme through
-    // its (hidden) theme list, so book.js stores the choice and switches the
-    // highlight stylesheet. head.hbs mirrors the theme as `data-theme`.
+    // its (hidden) theme list, so book.js stores the choice. head.hbs mirrors
+    // the theme as `data-theme`, which the code colours follow.
     const isDark = () => !html.classList.contains("light") && !html.classList.contains("rust");
     const syncTheme = () => { html.dataset.theme = isDark() ? "dark" : "light"; };
     new MutationObserver(syncTheme).observe(html, { attributes: true, attributeFilter: ["class"] });

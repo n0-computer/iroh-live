@@ -1,5 +1,6 @@
 // The front page's behaviour, ported from the iroh.live Dioxus site: the theme
-// toggle, the header menu, the code window and the network illustration.
+// toggle, the header menu, the code window's tabs and the network
+// illustration. `site build` highlights the code.
 (function () {
   "use strict";
   const root = document.documentElement;
@@ -28,96 +29,12 @@
     if (e.key === "Escape") menus().forEach(menu => { menu.open = false; });
   });
 
-  // Token colouring for the code window. A lexer, not a parser: the text is
-  // kept as it is, and only wrapped in spans.
-  const KEYWORDS = {
-    rust: ["use", "pub", "fn", "async", "await", "let", "mut", "move", "if", "else", "match", "for", "in",
-      "return", "struct", "impl", "trait", "enum", "const", "static", "as", "self", "true", "false",
-      "where", "dyn", "ref", "loop", "while", "break", "continue", "crate", "super", "mod", "type", "unsafe"],
-    shell: [],
-  };
-  function tokenize(line, language, state) {
-    const tokens = [];
-    let offset = 0;
-    while (offset < line.length) {
-      const rest = line.slice(offset);
-      const first = rest[0];
-      let length, cls = "";
-      if (state.block) {
-        const end = rest.indexOf("*/");
-        if (end >= 0) { state.block = false; length = end + 2; } else { length = rest.length; }
-        cls = "syntax-comment";
-      } else if ((language === "shell" && first === "#") || (language !== "shell" && rest.startsWith("//"))) {
-        length = rest.length; cls = "syntax-comment";
-      } else if (language !== "shell" && rest.startsWith("/*")) {
-        const end = rest.indexOf("*/", 2);
-        if (end >= 0) { length = end + 2; } else { state.block = true; length = rest.length; }
-        cls = "syntax-comment";
-      } else if (first === '"' || (language === "shell" && first === "'")) {
-        let escaped = false;
-        length = rest.length;
-        for (let i = 1; i < rest.length; i++) {
-          if (escaped) escaped = false;
-          else if (rest[i] === "\\") escaped = true;
-          else if (rest[i] === first) { length = i + 1; break; }
-        }
-        cls = "syntax-string";
-      } else if (language === "rust" && /^'[A-Za-z_]\w*(?!')/.test(rest)) {
-        // A lifetime, such as 'static. A char literal ends with a quote.
-        length = rest.match(/^'[A-Za-z_]\w*/)[0].length; cls = "syntax-lifetime";
-      } else if (/[0-9]/.test(first)) {
-        length = rest.match(/^[0-9A-Za-z._]+/)[0].length; cls = "syntax-number";
-      } else if (/[A-Za-z_]/.test(first)) {
-        const word = rest.match(/^[A-Za-z0-9_]+/)[0];
-        length = word.length;
-        if ((KEYWORDS[language] || []).includes(word)) cls = "syntax-keyword";
-        else if (language === "rust" && rest[length] === "!") { length += 1; cls = "syntax-macro"; }
-        else if (/[A-Z]/.test(first)) cls = "syntax-type";
-        else if (/^\s*\(/.test(rest.slice(length))) cls = "syntax-function";
-      } else {
-        length = 1;
-      }
-      tokens.push([line.slice(offset, offset + length), cls]);
-      offset += length;
-    }
-    return tokens;
-  }
-  function highlight(pre) {
-    const code = pre.querySelector("code");
-    const text = code.textContent.replace(/^\n+|\s+$/g, "");
-    pre.dataset.source = text;
-    const state = { block: false };
-    code.textContent = "";
-    text.split("\n").forEach((line, index) => {
-      const row = document.createElement("span");
-      row.className = "code-line";
-      const number = document.createElement("span");
-      number.className = "line-number";
-      number.setAttribute("aria-hidden", "true");
-      number.textContent = String(index + 1).padStart(2, "0");
-      const body = document.createElement("span");
-      for (const [part, cls] of tokenize(line, pre.dataset.language, state)) {
-        if (cls) {
-          const span = document.createElement("span");
-          span.className = cls;
-          span.textContent = part;
-          body.append(span);
-        } else {
-          body.append(part);
-        }
-      }
-      row.append(number, body);
-      code.append(row);
-    });
-  }
-
   const codeWindow = document.querySelector(".code-window");
   if (codeWindow) {
     const tabs = [...codeWindow.querySelectorAll('[role="tab"]')];
     const panels = [...codeWindow.querySelectorAll('[role="tabpanel"]')];
     const label = codeWindow.querySelector(".code-label");
     const copy = codeWindow.querySelector(".code-copy-button");
-    panels.forEach(highlight);
     let active = 0;
     function select(index, focus) {
       active = index;
@@ -141,7 +58,9 @@
     });
     copy.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(panels[active].dataset.source);
+        // `site build` writes each line as a row after its line number.
+        const rows = panels[active].querySelectorAll(".code-line > span:last-child");
+        await navigator.clipboard.writeText([...rows].map(row => row.textContent).join("\n"));
         copy.textContent = "Copied ✓";
       } catch (_) {
         copy.textContent = "Select code to copy";

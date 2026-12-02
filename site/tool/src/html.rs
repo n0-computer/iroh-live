@@ -16,6 +16,7 @@ use fs_err as fs;
 use regex::Regex;
 
 use crate::{
+    highlight,
     layout::{self, Chapter},
     markdown::{has_scheme, normpath},
     seo::{self, Site},
@@ -133,7 +134,7 @@ pub(crate) fn post_build(out: &Path, chapters: &[Chapter], site: &Site) -> Resul
         let rel = rel.to_string_lossy().replace('\\', "/");
         let mut text = layout::tabs(&fs::read_to_string(&path)?, &rel, out, chapters);
         if let Some(page) = rel.strip_prefix("docs/") {
-            text = layout::docs_page(&text, page, chapters);
+            text = layout::docs_page(&highlight::docs_page(&text), page, chapters);
         }
         // mdBook's docs/index.html is a copy of the first chapter.
         let canonical = match layout::first_page(chapters) {

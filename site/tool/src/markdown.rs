@@ -13,6 +13,8 @@ use fs_err as fs;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
+use crate::highlight;
+
 /// Returns a Markdown parser with the extensions that GitHub and mdBook share.
 fn parser(text: &str) -> Parser<'_> {
     Parser::new_ext(
@@ -189,10 +191,11 @@ fn code_blocks(text: &str, lang: &str) -> Vec<String> {
 }
 
 /// Replaces each `<!-- snippet: PAGE N [LANG] -->` in `html` with the N-th
-/// (1-based) code block in LANG (default `rust`) of `docs/PAGE`, escaped.
+/// (1-based) code block in LANG (default `rust`) of `docs/PAGE`, as the
+/// highlighted, numbered rows of the code window.
 ///
 /// Rust blocks lose the lines that rustdoc hides. The doc-tests crate
-/// compiles the Rust blocks and the `irl` parse test checks the shell
+/// compiles the Rust blocks and the doc command tests check the shell
 /// blocks, so the front page shows code that works.
 pub(crate) fn fill_snippets(html: &str, docs: &Path) -> Result<String> {
     let marker = Regex::new(r"<!-- snippet: (\S+) (\d+)(?: (\w+))? -->").unwrap();
@@ -211,13 +214,7 @@ pub(crate) fn fill_snippets(html: &str, docs: &Path) -> Result<String> {
         let code: Vec<&str> = block.lines().filter(|l| !hidden(l)).collect();
         let whole = caps.get(0).unwrap();
         out.push_str(&html[last..whole.start()]);
-        out.push_str(
-            &code
-                .join("\n")
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;"),
-        );
+        out.push_str(&highlight::numbered_rows(&code.join("\n"), lang));
         last = whole.end();
     }
     out.push_str(&html[last..]);

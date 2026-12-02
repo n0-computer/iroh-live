@@ -122,8 +122,8 @@ add:
   toolchain, a `package.json` with a few hundred transitive dependencies to
   keep updated, and its own content conventions.
 
-mdBook is one Rust binary with built-in search, a light and dark theme,
-syntax highlighting and edit links. The theme replaces mdBook's page
+mdBook is one Rust binary with built-in search, a light and dark theme
+and edit links. The theme replaces mdBook's page
 template with `theme/index.hbs`, which keeps the element ids that mdBook's
 scripts look up (the sidebar, the search, a hidden theme list and menu bar),
 so `book.js`, `toc.js` and the search work unchanged. Merge it with mdBook's
@@ -133,6 +133,13 @@ and next links. mdBook gives a template no section or heading data, so
 `site build` fills the rest from `SUMMARY.md` and the rendered page: the
 current tab, the breadcrumb, the section above the title, "On this page",
 and the language label of each code block.
+
+`site build` also highlights every code block, in the docs and on the front
+page, with [syntect](https://docs.rs/syntect) (`tool/src/highlight.rs`). Each
+token gets one class, such as `sx-keyword`, which `theme/site.css` colours
+with One Dark or One Light. mdBook's highlight.js is replaced by a stub in
+`theme/index.hbs`. syntect has no TOML grammar, so a small one lives in
+`tool/syntaxes/`.
 
 The header is `theme/header.hbs`. mdBook renders it into the docs, and
 `site build` puts it into `landing/index.html` and `api-index.html` in place

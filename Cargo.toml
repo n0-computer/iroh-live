@@ -24,6 +24,18 @@ resolver = "2"
 [profile.release]
 debug = true
 
+# The site tool highlights every code block with syntect, whose syntax
+# loading and regexes run several times slower unoptimized. regex-automata
+# also speeds up the tool's own regexes.
+[profile.dev.package.syntect]
+opt-level = 3
+[profile.dev.package.fancy-regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.bincode]
+opt-level = 3
+
 [profile.release-dist]
 inherits = "release"
 debug = false

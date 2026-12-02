@@ -22,9 +22,11 @@
         <link rel="stylesheet" href="{{ resource "css/variables.css" }}">
         <link rel="stylesheet" href="{{ resource "css/general.css" }}">
         <link rel="stylesheet" href="{{ resource "css/chrome.css" }}">
-        <link rel="stylesheet" id="mdbook-highlight-css" href="{{ resource "highlight.css" }}">
-        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="{{ resource "tomorrow-night.css" }}">
-        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="{{ resource "ayu-highlight.css" }}">
+        <!-- `site build` highlights the code. book.js switches these three
+             by id with the theme, so they stay as empty elements. -->
+        <style id="mdbook-highlight-css"></style>
+        <style id="mdbook-tomorrow-night-css"></style>
+        <style id="mdbook-ayu-highlight-css"></style>
         <!-- The site's fonts, tokens and header, shared with the other pages. -->
         <link rel="stylesheet" href="{{ path_to_root }}../assets/site.css">
         {{#each additional_css}}
@@ -172,7 +174,8 @@
     <script src="{{ resource "searcher.js" }}"></script>
     {{/if}}
     <script src="{{ resource "clipboard.min.js" }}"></script>
-    <script src="{{ resource "highlight.js" }}"></script>
+    <!-- book.js calls highlight.js, which `site build` replaces: a stub. -->
+    <script>var hljs = { configure: function () {}, highlightBlock: function () {} };</script>
     <script src="{{ resource "book.js" }}"></script>
     {{#each additional_js}}
     <script src="{{ resource this }}"></script>

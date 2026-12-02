@@ -11,6 +11,7 @@ use clap::{Parser, Subcommand};
 
 mod build;
 mod check_docs;
+mod highlight;
 mod html;
 mod layout;
 mod markdown;
