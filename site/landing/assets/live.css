@@ -93,38 +93,40 @@
     color: var(--accent);
 }
 
+/* Four columns, each under its own rule: a short figure in the accent, the
+   phrase it starts, and a sentence of detail. */
 .stat-grid {
     display: grid;
     grid-template-columns: repeat(4,minmax(0,1fr));
-    border-top: 1px solid var(--line);
-    border-left: 1px solid var(--line);
+    gap: 36px;
     margin-top: 10px;
 }
 
 .stat-grid>div {
-    padding: 30px 26px 34px;
-    border-right: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
+    padding-top: 22px;
+    border-top: 1px solid var(--line);
 }
 
 .stat-grid strong {
     display: block;
-    font-size: clamp(34px,3.6vw,52px);
+    font-size: 26px;
     font-weight: 500;
-    line-height: 1.1;
-    letter-spacing: -.05em;
+    line-height: 1.2;
+    letter-spacing: -.03em;
     color: var(--accent);
 }
 
 .stat-grid h3 {
     font-size: 17px;
-    letter-spacing: -.02em;
-    margin: 18px 0 8px;
+    font-weight: 500;
+    line-height: 1.4;
+    letter-spacing: -.01em;
+    margin: 4px 0 12px;
 }
 
 .stat-grid p {
-    font-size: 13px;
-    line-height: 1.8;
+    font-size: 14px;
+    line-height: 1.75;
     color: var(--muted);
     margin: 0;
 }
@@ -151,9 +153,14 @@
 
 .use-mark {
     display: block;
-    font: 22px var(--mono);
     color: var(--accent);
     margin-bottom: 18px;
+}
+
+.use-mark svg {
+    display: block;
+    width: 26px;
+    height: 26px;
 }
 
 @media(max-width:900px) {
@@ -172,6 +179,7 @@
     }
     .stat-grid {
         grid-template-columns: repeat(2,minmax(0,1fr));
+        gap: 28px 32px;
     }
 }
 
