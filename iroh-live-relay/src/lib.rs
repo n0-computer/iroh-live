@@ -23,9 +23,10 @@
 //! pulls only with `--auth-key-pulls`. `--open-pulls` lets any session that
 //! may read the path pull. Pulls are capped and rate limited ([`pull::Limits`]).
 //!
-//! Another CLI can embed the media relay by flattening [`Config`] into its arguments.
-//!
 //! # Examples
+//!
+//! The relay binary is [`run`] behind a command line, which another CLI gets
+//! by flattening [`Config`] into its arguments:
 //!
 //! ```no_run
 //! use clap::{CommandFactory, FromArgMatches, Parser};
@@ -44,26 +45,63 @@
 //! # }
 //! ```
 //!
-//! An embedder that builds the config in code starts from the defaults:
+//! An application that embeds the relay owns the endpoint and its router.
+//! [`Relay::bind`] binds the browser listeners, [`Relay::mount`] adds the
+//! relay to the router next to the application's own protocols, and
+//! [`Relay::run`] serves. This relay admits only the iroh clients in a
+//! contact list, under its own rules, and serves one more HTTP route:
 //!
 //! ```no_run
+//! # use iroh::{endpoint::Connection, protocol::{AcceptError, ProtocolHandler}};
+//! # #[derive(Debug, Clone)]
+//! # struct Echo;
+//! # impl ProtocolHandler for Echo {
+//! #     async fn accept(&self, _connection: Connection) -> Result<(), AcceptError> {
+//! #         Ok(())
+//! #     }
+//! # }
 //! # async fn main_(team: iroh::PublicKey) -> Result<(), iroh_live_relay::Error> {
-//! use iroh_live_relay::{Config, RcanPrincipal};
+//! use std::{
+//!     collections::BTreeSet,
+//!     sync::{Arc, RwLock},
+//! };
+//!
+//! use iroh::{EndpointId, protocol::Router};
+//! use iroh_live_node::policy::Policy;
+//! use iroh_live_relay::{Config, RcanPrincipal, Relay};
 //!
 //! let mut config = Config::default();
-//! config.auth_key = Some("public.jwk".into());
-//! config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
 //! config.rcan_principals = vec![RcanPrincipal::new(team)];
-//! iroh_live_relay::run(config).await
+//! config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
+//! let endpoint = iroh_live_relay::bind_endpoint().await?;
+//! let relay = Relay::bind(config, endpoint.clone()).await?;
+//!
+//! let contacts = Arc::new(RwLock::new(BTreeSet::<EndpointId>::new()));
+//! let allowed = contacts.clone();
+//! let access = relay.access().clone();
+//! access.set_iroh_policy(access.default_iroh_policy().filter(move |request| {
+//!     allowed.read().expect("poisoned").contains(request.peer())
+//! }))?;
+//!
+//! let routes = relay
+//!     .web_routes()
+//!     .route("/hello", axum::routing::get(|| async { "hello" }));
+//! let relay = relay.with_web(routes);
+//! let router = relay
+//!     .mount(Router::builder(endpoint))
+//!     .accept(b"example/echo/0".to_vec(), Echo)
+//!     .spawn();
+//! let serving = tokio::spawn(relay.run());
+//!
+//! // The contacts changed: the relay closes the sessions the filter now refuses.
+//! contacts.write().expect("poisoned").clear();
+//! access.reauthorize_all();
+//!
+//! serving.await.expect("the relay task")?;
+//! router.shutdown().await.ok();
+//! # Ok(())
 //! # }
 //! ```
-//!
-//! [`run`] returns once a drain started by SIGINT or SIGTERM ends, after
-//! closing its listeners. Dropping its future stops the listeners and the
-//! accepted connections. The tasks that dial and hold a pull end with the
-//! last clone of their [`Pulls`](pull::Pulls): a linger window after
-//! the last session that named the ticket, or later while a dial or a resolve
-//! is in flight.
 
 #![forbid(unsafe_code)]
 
