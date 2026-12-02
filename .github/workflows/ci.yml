@@ -17,6 +17,9 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   CARGO_INCREMENTAL: 0
+  # Line tables keep backtraces readable at a fraction of the target size.
+  # site.yml sets the same env, so the docs job's cache key matches it.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 # Default to read-only; jobs that need more grant it explicitly.
 permissions:

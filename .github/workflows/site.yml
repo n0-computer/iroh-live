@@ -15,7 +15,11 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # rust-cache hashes CARGO* and RUST* vars into its key, so these match
+  # ci.yml, whose docs job restores this workflow's cache.
+  RUST_BACKTRACE: 1
   CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # Only the full build has the API docs.
   FULL: ${{ github.event_name != 'pull_request' }}
 
