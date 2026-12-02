@@ -18,7 +18,7 @@ use iroh::{
 use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
     layout::{self, LiveLayout},
-    policy::{self, Authorization, Closed, DynPolicy, Event, PeerRequest, Policy},
+    policy::{self, Authorization, DynPolicy, Event, PeerRequest, Policy},
 };
 use iroh_live_rooms::RoomsLayout;
 use moq_net::{Prefix, Prefixes};
@@ -28,7 +28,10 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span, warn};
 
-use crate::pull::{Client, PullGuard, Pulls};
+use crate::{
+    Access,
+    pull::{Client, PullGuard, Pulls},
+};
 
 /// How long a closing session gets to tell its peer when the media relay shuts down.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
@@ -41,99 +44,44 @@ const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The protocol handler that accepts iroh clients' MoQ sessions into the cluster.
 ///
-/// Mount it on a router with [`mount`](Self::mount).
+/// It decides each session with the relay's [`Access`]. A rejection closes
+/// the session with the rejection's code. An authorization's grant bounds
+/// what the client publishes into the cluster and what it reads from it,
+/// and the session closes when the authorization expires.
 #[derive(Clone, derive_more::Debug)]
-pub struct IrohSessions {
+pub(crate) struct IrohSessions {
     #[debug(skip)]
     cluster: Cluster,
-    /// Pulls the broadcasts that sessions name by ticket, if enabled.
-    pulls: Option<Pulls>,
-    /// Decides who may hold a session, and what it may publish and read.
-    policy: Arc<dyn DynPolicy<EndpointId>>,
-    /// Decides who may pull without open pulls, asked at the ticket's path.
-    pull_policy: Option<Arc<dyn DynPolicy<EndpointId>>>,
-    /// The longest a session admitted with a token lasts.
-    max_session: Option<Duration>,
-    /// Changes when the JWT key file or the revocation file does, which decides the token sessions again.
-    key_changes: Option<watch::Receiver<u64>>,
-    /// The policies' files, checked for changes while any clone of the handler lives.
-    #[debug(skip)]
-    _policies: Option<crate::Policies>,
-    /// Cancelled when the router shuts down, which closes every session.
+    /// Pulls the broadcasts that sessions name by ticket.
+    pulls: Pulls,
+    access: Access,
+    /// Cancelled when the router shuts down or the relay stops, which closes every session.
     shutdown: CancellationToken,
 }
 
 impl IrohSessions {
-    /// Creates the handler for `cluster`, which refuses every session until it gets a policy.
+    /// Creates the handler for `cluster`, which decides sessions with `access`.
     ///
-    /// Set the policies with [`with_policies`](Self::with_policies), as the
-    /// relay does, or with [`with_policy`](Self::with_policy).
-    ///
-    /// With `pulls` set, a session that names a ticket in its path pulls the
-    /// ticket's broadcast, as a browser's does, if the pulls let it: see
-    /// [`with_pull_policy`](Self::with_pull_policy). A session that may not
-    /// pull, or would exceed the pulls' [`Limits`](crate::pull::Limits), is
-    /// refused.
-    #[must_use]
-    pub fn new(cluster: Cluster, pulls: Option<Pulls>) -> Self {
+    /// A session that names a ticket in its path pulls the ticket's
+    /// broadcast, as a browser's does, if `pulls` let it. A session that may
+    /// not pull, or would exceed the pulls' [`Limits`](crate::pull::Limits),
+    /// is refused.
+    pub(crate) fn new(cluster: Cluster, pulls: Pulls, access: Access) -> Self {
         Self {
             cluster,
             pulls,
-            policy: Arc::new(Closed),
-            pull_policy: None,
-            max_session: None,
-            key_changes: None,
-            _policies: None,
+            access,
             shutdown: CancellationToken::new(),
         }
     }
 
-    /// Returns this handler with `policy` deciding sessions.
-    ///
-    /// The media relay asks it after a client's MoQ SETUP. A rejection closes the
-    /// session with the rejection's code. An authorization's grant bounds
-    /// what the client publishes into the cluster and what it reads from it,
-    /// and the session closes when the authorization expires. A client whose
-    /// session closed reconnects.
-    #[must_use]
-    pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
-        self.policy = Arc::new(policy);
-        self
-    }
-
-    /// Returns this handler with `policy` deciding who may pull without open pulls.
-    ///
-    /// It is asked at the ticket's path, and the session may pull if the
-    /// grant's subscribe half covers that path. Without one, no session pulls
-    /// unless the pulls are open. It should require a token, as a
-    /// [`Verify`](moq_ext_access::policy::Verify) without a fallback does,
-    /// since an open policy would let every session pull.
-    #[must_use]
-    pub fn with_pull_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
-        self.pull_policy = Some(Arc::new(policy));
-        self
-    }
-
-    /// Returns this handler with the policies, the session bound and the watched files of `policies`.
-    ///
-    /// When the key file or the revocation file changes, every live session
-    /// with a token is decided again.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_policies(mut self, policies: &crate::Policies) -> Self {
-        self.policy = policies.iroh.clone();
-        self.pull_policy.clone_from(&policies.pull_tokens);
-        self.max_session = Some(policies.max_session);
-        self.key_changes = Some(policies.changes());
-        self._policies = Some(policies.clone());
-        self
+    /// Closes every session, as a router shutdown does.
+    pub(crate) fn close(&self) {
+        self.shutdown.cancel();
     }
 
     /// Mounts this handler on `router` under every ALPN in [`moq_transport_iroh::alpns`].
-    ///
-    /// The caller may add its own protocols, and spawns the router.
-    #[must_use]
-    pub fn mount(self, mut router: RouterBuilder) -> RouterBuilder {
+    pub(crate) fn mount(self, mut router: RouterBuilder) -> RouterBuilder {
         for alpn in moq_transport_iroh::alpns() {
             router = router.accept(alpn, self.clone());
         }
@@ -185,15 +133,12 @@ impl IrohSessions {
         // A ticket the relay pulls for the session, read under `name`.
         let ticket = name
             .as_deref()
-            .filter(|_| self.pulls.is_some())
             .and_then(|name| name.parse::<BroadcastTicket>().ok());
         let dialed = PeerRequest::new(peer, session.clone(), Event::Connect);
         // Marked seen before the decision, so a key change during it is not
         // missed, and one before it does not decide the session again at once.
-        let mut key_changes = self.key_changes.clone();
-        if let Some(changes) = key_changes.as_mut() {
-            changes.mark_unchanged();
-        }
+        let mut key_changes = self.access.changes();
+        key_changes.mark_unchanged();
         let admitted = match &ticket {
             None => self.decide(&dialed).await.map(|authorization| {
                 let recheck = (authorization.grant.clone(), dialed.clone());
@@ -220,9 +165,7 @@ impl IrohSessions {
         let mut bounded = false;
         if token.is_some() {
             // A bound past the clock's range is no bound.
-            let latest = self
-                .max_session
-                .and_then(|bound| std::time::SystemTime::now().checked_add(bound));
+            let latest = std::time::SystemTime::now().checked_add(self.access.max_session);
             if let Some(latest) = latest {
                 bounded = authorization.expires.is_none_or(|expires| latest < expires);
                 if bounded {
@@ -322,7 +265,7 @@ impl IrohSessions {
 
     /// Asks the session policy about `request` within the decide timeout.
     async fn decide(&self, request: &PeerRequest) -> policy::Decision {
-        moq_ext_access::policy::decide_within(&*self.policy, request, DECIDE_TIMEOUT).await
+        moq_ext_access::policy::decide_within(&*self.access.iroh, request, DECIDE_TIMEOUT).await
     }
 
     /// Decides a session that names `ticket`, which the relay pulls for it.
@@ -379,9 +322,7 @@ impl IrohSessions {
         ticket: &BroadcastTicket,
         reads_ticket: bool,
     ) -> Result<Option<(PullGuard, String)>, crate::Error> {
-        let Some(pulls) = self.pulls.as_ref() else {
-            return Ok(None);
-        };
+        let pulls = &self.pulls;
         let denied = || {
             e!(crate::Error::PullDenied {
                 path: ticket.path().clone()
@@ -392,7 +333,7 @@ impl IrohSessions {
                 return Err(denied());
             }
         } else {
-            let policy = self.pull_policy.as_deref().ok_or_else(denied)?;
+            let policy = self.access.pull_tokens.as_deref().ok_or_else(denied)?;
             let request = PeerRequest::new(
                 peer,
                 ticket_request(ticket, token.as_deref()),
@@ -420,13 +361,13 @@ impl IrohSessions {
         authorization: &Authorization,
         bounded: bool,
         recheck: &[Decided],
-        key_changes: Option<watch::Receiver<u64>>,
+        key_changes: watch::Receiver<u64>,
     ) {
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
         let expiry = expiry(authorization);
         tokio::pin!(expiry);
-        let mut key_changes = key_changes.filter(|_| !recheck.is_empty());
+        let mut key_changes = (!recheck.is_empty()).then_some(key_changes);
         let ending = loop {
             let changed = async {
                 match key_changes.as_mut() {
@@ -490,7 +431,7 @@ impl IrohSessions {
     async fn decide_again(&self, recheck: &[Decided]) -> Option<Ending> {
         for decided in recheck {
             let decision = moq_ext_access::policy::decide_within(
-                &*self.policy,
+                &*self.access.iroh,
                 &decided.request,
                 DECIDE_TIMEOUT,
             )
@@ -575,7 +516,7 @@ struct Admitted {
     /// The decisions to make again when the key file changes, empty without a token.
     recheck: Vec<Decided>,
     /// Sees the key changes since the session was decided.
-    key_changes: Option<watch::Receiver<u64>>,
+    key_changes: watch::Receiver<u64>,
     /// The pull of the ticket the session named, with that name.
     pull: Option<(PullGuard, String)>,
 }

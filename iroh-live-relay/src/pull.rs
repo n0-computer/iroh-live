@@ -25,8 +25,9 @@
 //! how fast one client starts new dials. A session names one broadcast in its
 //! path, so it holds at most one pull.
 //!
-//! [`run`](crate::run) sets this up. The module is public for a binary that
-//! embeds the media relay, and for the tests.
+//! A [`Relay`](crate::Relay) sets this up, with the limits of
+//! [`Config::pull_limits`](crate::Config::pull_limits). The module is public
+//! for a binary that pulls without the relay, and for the tests.
 
 use std::{
     collections::HashMap,
@@ -47,9 +48,6 @@ use tokio::{sync::watch, task::JoinSet, time::Instant};
 use tracing::{debug, info, warn};
 
 use crate::Error;
-
-/// Default for [`Pulls::with_linger`].
-const DEFAULT_LINGER: Duration = Duration::from_secs(10);
 
 /// How long to wait for the publisher's broadcast to resolve.
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -88,6 +86,11 @@ pub struct Limits {
     ///
     /// Defaults to five seconds.
     pub dial_interval: Duration,
+    /// How long a pull that no session holds stays connected.
+    ///
+    /// Defaults to ten seconds, long enough for a page reload to reuse the
+    /// connection.
+    pub linger: Duration,
 }
 
 impl Default for Limits {
@@ -97,6 +100,7 @@ impl Default for Limits {
             per_client: 16,
             dial_burst: 8,
             dial_interval: Duration::from_secs(5),
+            linger: Duration::from_secs(10),
         }
     }
 }
@@ -257,8 +261,6 @@ pub struct Pulls {
 struct Shared {
     /// The node that dials publishers.
     node: Node,
-    /// How long a pull without sessions stays connected.
-    linger: Duration,
     /// Live or dialing pulls, by local broadcast name.
     ///
     /// Claims and retirements happen under this lock, so an entry found here
@@ -378,7 +380,6 @@ impl Pulls {
         Self {
             shared: Shared {
                 node: Node::new(endpoint, config),
-                linger: DEFAULT_LINGER,
                 pulls: Arc::new(Mutex::new(HashMap::new())),
                 publishers: Arc::new(Mutex::new(HashMap::new())),
                 limits: Limits::default(),
@@ -395,8 +396,8 @@ impl Pulls {
     /// path does. On an open relay, open pulls let anyone who reaches the
     /// relay make it dial any iroh endpoint, within the [`Limits`].
     ///
-    /// [`admit`](crate::admit) and [`IrohSessions`](crate::IrohSessions)
-    /// check it before they start a pull. [`pull`](Self::pull) and
+    /// A [`Relay`](crate::Relay) checks it before it starts a pull for a
+    /// session. [`pull`](Self::pull) and
     /// [`start`](Self::start) do not.
     #[must_use]
     pub fn with_open_pulls(mut self, open: bool) -> Self {
@@ -414,16 +415,6 @@ impl Pulls {
     #[must_use]
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.shared.limits = limits;
-        self
-    }
-
-    /// Sets how long an unused pull stays connected.
-    ///
-    /// Defaults to ten seconds, long enough for a page reload to reuse the
-    /// connection.
-    #[must_use]
-    pub fn with_linger(mut self, linger: Duration) -> Self {
-        self.shared.linger = linger;
         self
     }
 
@@ -707,7 +698,7 @@ impl Shared {
             }
 
             // Quiet for now. Wait out the linger, then confirm under the lock.
-            tokio::time::sleep(self.linger).await;
+            tokio::time::sleep(self.limits.linger).await;
 
             let mut pulls = self.pulls.lock().expect("poisoned");
             if pull.is_held() {

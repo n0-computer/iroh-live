@@ -1,4 +1,4 @@
-//! The relay's access modes, and the policies it decides sessions with.
+//! The relay's access modes, and the access state it decides sessions with.
 
 use std::{sync::Arc, time::Duration};
 
@@ -43,17 +43,18 @@ fn reaches_owned(prefix: &Prefix) -> bool {
     OWNED_ROOTS.iter().any(|root| prefix.overlaps(root))
 }
 
-/// The policies a relay decides its sessions with, built by [`Config::policies`].
+/// The access state of a [`Relay`](crate::Relay): its mode, token verifier and watched files.
 ///
-/// It is the one owner of the key file, the revocation file and the token
-/// verifier. Clones share them, and the task that reads the files again.
-#[doc(hidden)]
+/// Each relay builds one, from its [`Config`] and its endpoint id, and
+/// [`Relay::access`](crate::Relay::access) returns it. It owns the JWT key
+/// file and the revocation file, reads both again once a second, and has
+/// the live iroh sessions decided again when either changes. Clones are
+/// cheap and share all of it.
 #[derive(derive_more::Debug, Clone)]
-#[non_exhaustive]
-pub struct Policies {
-    pub(crate) access: AccessMode,
+pub struct Access {
+    mode: AccessMode,
     /// Decides browser sessions in [`admit`](crate::admit), or `None` when `--auth-url` does.
-    pub browsers: Option<BrowserPolicy>,
+    pub(crate) browsers: Option<BrowserPolicy>,
     /// Decides iroh client sessions.
     pub(crate) iroh: Arc<dyn DynPolicy<EndpointId>>,
     /// Decides which iroh clients may pull without [open pulls](crate::pull::Pulls::with_open_pulls).
@@ -65,9 +66,9 @@ pub struct Policies {
     /// The longest a session admitted with a token lasts.
     pub(crate) max_session: Duration,
     /// The startup lines that describe the access.
-    pub(crate) summary: Vec<String>,
+    summary: Vec<String>,
     /// What the operator should know about the access at startup.
-    pub(crate) warnings: Vec<String>,
+    warnings: Vec<String>,
     /// Counts the changes that decide the live sessions again.
     changes: Arc<watch::Sender<u64>>,
     /// Reads the files once a second while any clone lives.
@@ -76,9 +77,8 @@ pub struct Policies {
 }
 
 /// How [`admit`](crate::admit) decides a browser session.
-#[doc(hidden)]
 #[derive(Debug, Clone)]
-pub struct BrowserPolicy {
+pub(crate) struct BrowserPolicy {
     /// moq-auth's reference policy, or `None` to give every session [`browser_grant`](crate::browser_grant).
     pub(crate) reference: Option<serve::Policy>,
     /// Decides pulls with `--auth-key-pulls`: the same keys without a public rule, so only a token passes.
@@ -93,8 +93,7 @@ pub struct BrowserPolicy {
 
 impl BrowserPolicy {
     /// Returns the policy of an open relay: every session gets [`browser_grant`](crate::browser_grant).
-    #[must_use]
-    pub fn open() -> Self {
+    fn open() -> Self {
         Self {
             reference: None,
             tokens: None,
@@ -105,8 +104,26 @@ impl BrowserPolicy {
     }
 }
 
-impl Policies {
-    /// Checks `config`, reads its files, and builds the policies of the relay at `relay_id`.
+impl Access {
+    /// Returns the access mode.
+    #[must_use]
+    pub fn mode(&self) -> AccessMode {
+        self.mode
+    }
+
+    /// Returns the startup lines that describe the access.
+    #[must_use]
+    pub fn summary(&self) -> &[String] {
+        &self.summary
+    }
+
+    /// Returns what the operator should know about the access, such as that it is open.
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// Checks `config`, reads its files, and builds the access state of the relay at `relay_id`.
     ///
     /// It does not check the files for changes, see [`check_files`](Self::check_files).
     ///
@@ -181,7 +198,7 @@ impl Policies {
         });
         let (summary, warnings) = config.describe(access, &anonymous, relay_id);
         Ok(Self {
-            access,
+            mode: access,
             browsers,
             iroh,
             pull_tokens,
@@ -292,21 +309,6 @@ impl Config {
                 self.rcan_mount
             ))),
         }
-    }
-
-    /// Checks the config and returns the policies of the relay at `relay_id`.
-    ///
-    /// It reads the files once a second within a tokio runtime.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the settings contradict each other or would admit no reader,
-    /// or a file cannot be read.
-    #[doc(hidden)]
-    pub fn policies(&self, relay_id: EndpointId) -> Result<Policies, Error> {
-        let mut policies = Policies::load(self, relay_id)?;
-        policies.check_files();
-        Ok(policies)
     }
 
     /// Returns the access mode, after refusing settings that contradict each other or would admit no reader.

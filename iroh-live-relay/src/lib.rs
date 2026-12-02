@@ -69,11 +69,11 @@
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
-use axum::{extract::Path, response::IntoResponse, routing::get};
+use axum::response::IntoResponse;
 use clap::{ArgMatches, Args, FromArgMatches, parser::ValueSource};
 use include_dir::{Dir, include_dir};
-use iroh::{EndpointId, SecretKey, protocol::Router};
-use iroh_live_node::{BroadcastTicket, EndpointConfig, Mdns, policy::DynPolicy};
+use iroh::{EndpointId, protocol::Router};
+use iroh_live_node::{BroadcastTicket, policy::DynPolicy};
 use moq_auth::{KeySet, lease, serve};
 use moq_ext_access::policy::Chain;
 use moq_net::Prefix;
@@ -88,15 +88,16 @@ mod error;
 mod iroh_sessions;
 mod keys;
 pub mod pull;
+mod relay;
 mod revoked;
 mod tokens;
 
-#[doc(hidden)]
-pub use self::access::{BrowserPolicy, Policies};
+use self::access::BrowserPolicy;
 pub use self::{
-    access::AccessMode,
+    access::{Access, AccessMode},
     error::Error,
-    iroh_sessions::{ANON, IrohSessions, browser_grant, relay_policy},
+    iroh_sessions::{ANON, browser_grant, relay_policy},
+    relay::{Relay, ShutdownTrigger, bind_endpoint},
     tokens::{IrohTokens, RcanPrincipal},
 };
 
@@ -360,115 +361,60 @@ fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duratio
     humantime::parse_duration(&text).map_err(serde::de::Error::custom)
 }
 
-/// Runs the relay server until a shutdown signal or an error.
+impl Config {
+    /// Refuses a config whose file was not merged, or whose access settings contradict each other.
+    fn check(&self) -> Result<(), Error> {
+        if let Some(path) = &self.config_file {
+            return Err(e!(Error::ConfigFile {
+                path: path.clone(),
+                message: "not read yet; call Config::merge_file with the command line first"
+                    .to_owned(),
+            }));
+        }
+        self.checked_access()?;
+        Ok(())
+    }
+}
+
+/// Runs a relay with `config` on the [default endpoint](bind_endpoint), as the CLI does.
 ///
-/// The first SIGINT or SIGTERM drains the browser sessions, and a second one
-/// ends the media relay at once. It runs iroh and moq-relay on
-/// [`iroh_live_node::crypto_provider`], the backend the `crypto-*` features
-/// select, or on a provider the process installed before. The relay prints
-/// its endpoint id, its access and the addresses it listens at to stdout, for
-/// an operator and for the browser tests.
+/// It is [`Relay::bind`], [`Relay::mount`] on a router of its own, and
+/// [`Relay::run`], with signals. It prints the relay's endpoint id, its
+/// access and the addresses it listens at to stdout, for an operator and for
+/// the browser tests.
 ///
 /// # Errors
 ///
 /// Fails with [`Error::AccessConfig`] if the access settings contradict each
-/// other, before it binds anything.
+/// other, before it binds anything, and as [`bind_endpoint`] and
+/// [`Relay::bind`] do.
 pub async fn run(config: Config) -> Result<(), Error> {
-    // moq-relay builds its TLS configs on the process default, and moq
-    // installs rind there if nothing is installed. Install the selected
-    // backend before any of them.
-    iroh_live_node::crypto_provider();
-    if let Some(path) = &config.config_file {
-        return Err(e!(Error::ConfigFile {
-            path: path.clone(),
-            message: "not read yet; call Config::merge_file with the command line first".to_owned(),
-        }));
+    config.check()?;
+    let endpoint = bind_endpoint().await?;
+    let relay = Relay::bind(config, endpoint.clone()).await?;
+    print_startup(&relay);
+    let router = relay.mount(Router::builder(endpoint)).spawn();
+    let result = relay.run().await;
+    if let Err(err) = router.shutdown().await {
+        warn!(error = %err, "the iroh router did not shut down cleanly");
     }
-    // Settings that fail, fail before anything binds.
-    config.checked_access()?;
-    let secret_key = secret_key()?;
-    // mDNS finds a ticket's publisher on this machine or LAN at once, where
-    // pkarr and DNS take seconds and need internet. `Announce`, since clients
-    // reach the relay by endpoint id.
-    let iroh_endpoint = EndpointConfig::default()
-        .with_secret_key(secret_key)
-        .with_mdns(Mdns::Announce)
-        .bind()
-        .await
-        .map_err(|source| {
-            e!(Error::Bind {
-                source: Arc::new(source)
-            })
-        })?;
-    info!(endpoint_id = %iroh_endpoint.id(), "iroh endpoint bound");
-    let policies = config.policies(iroh_endpoint.id())?;
-    println!("iroh endpoint: {}", iroh_endpoint.id());
-    for line in &policies.summary {
+    result
+}
+
+/// Prints the relay's endpoint id, access and listeners to stdout.
+fn print_startup(relay: &Relay) {
+    let access = relay.access();
+    println!("iroh endpoint: {}", relay.endpoint_id());
+    for line in access.summary() {
         println!("{line}");
     }
-    info!(access = ?policies.access, summary = %policies.summary.join("\n"), "access");
-    for warning in &policies.warnings {
+    info!(access = ?access.mode(), summary = %access.summary().join("\n"), "access");
+    for warning in access.warnings() {
         warn!("{warning}");
         println!("warning: {warning}");
     }
-
-    let mut relay_config = moq_relay::Config::default();
-    // The public prefixes stay with the relay's own `admit`, which applies
-    // them to browsers and iroh clients alike.
-    relay_config.auth.url = config.auth_url.clone();
-    // HTTP shares the QUIC port unless told otherwise. On port 0 moq-relay
-    // would draw a separate port for each, and the page, which dials the port
-    // it was served from, would find no QUIC listener there.
-    let (quic_bind, http_bind) = match config.http_bind {
-        Some(http_bind) => (config.bind, http_bind),
-        None => {
-            let bind = shared_port(config.bind).map_err(|err| {
-                relay_error(
-                    anyhow::Error::new(err).context("no port is free for both QUIC and HTTP"),
-                )
-            })?;
-            (bind, bind)
-        }
-    };
-    relay_config.listen.bind = Some(moq_tokio::listen::Bind::Addr(quic_bind));
-    // Self-signed TLS. No ACME yet.
-    relay_config.listen.tls.generate = vec!["localhost".to_string()];
-    relay_config.web.http.listen = Some(http_bind);
-    // The viewer serves `/` and every other path, which the WebSocket
-    // fallback would take.
-    relay_config.web.ws = false;
-    let mut relay = moq_relay::Relay::load(relay_config)
-        .await
-        .map_err(relay_error)?;
-    let pulls = pull::Pulls::new(iroh_endpoint.clone(), relay.cluster().clone())
-        .with_open_pulls(config.open_pulls)
-        .with_limits(config.pull_limits);
-    // Without an auth server, `admit` decides every browser session.
-    let _admit_task =
-        match (relay.admissions(), policies.browsers.clone()) {
-            (Some(admissions), Some(browsers)) => Some(AbortOnDropHandle::new(tokio::spawn(
-                admit(admissions, Some(pulls.clone()), browsers),
-            ))),
-            _ => {
-                info!("the auth server decides browser sessions, which pull no tickets");
-                None
-            }
-        };
-    // Not moq-relay's iroh listener: `IrohSessions` accepts iroh clients,
-    // since it knows who they are.
-    let iroh_sessions =
-        IrohSessions::new(relay.cluster().clone(), Some(pulls)).with_policies(&policies);
-    let iroh_router = iroh_sessions.mount(Router::builder(iroh_endpoint)).spawn();
-
-    let quic_port = relay
-        .quic_addr()
-        .ok_or_else(|| relay_error(anyhow::anyhow!("the QUIC listener is not bound")))?
-        .port();
-    let http_port = relay
-        .web_addrs()
-        .http
-        .ok_or_else(|| relay_error(anyhow::anyhow!("the HTTP listener is not bound")))?
-        .port();
+    let quic_port = relay.quic_addr().port();
+    let http_port = relay.http_addr().port();
     // The e2e test fixtures parse this line.
     println!("http port: {http_port}");
     // Plain `http`: the page pins the QUIC certificate's fingerprint from
@@ -480,21 +426,6 @@ pub async fn run(config: Config) -> Result<(), Error> {
         println!("  WebTransport on UDP {quic_port}, web viewer on TCP {http_port}");
     }
     println!("  needs a browser with WebTransport: Chromium, or Firefox 153+");
-
-    // moq-relay's routes serve `/certificate.sha256` and apply CORS to GETs.
-    let routes = relay
-        .web()
-        .routes()
-        .route("/", get(|| async { serve_embedded_file("index.html") }))
-        .route(
-            "/{*path}",
-            get(|Path(path): Path<String>| async move { serve_embedded_file(&path) }),
-        );
-    let result = relay.with_web(routes).run().await.map_err(relay_error);
-    if let Err(err) = iroh_router.shutdown().await {
-        warn!(error = %err, "the iroh router did not shut down cleanly");
-    }
-    result
 }
 
 /// Returns `bind` with a port that is free over both UDP and TCP, when `bind` asks for any port.
@@ -502,7 +433,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
 /// The probe sockets close before moq-relay binds the port, so another
 /// process can take it in between, and the media relay then fails to start rather
 /// than serve QUIC and HTTP on different ports.
-fn shared_port(bind: SocketAddr) -> std::io::Result<SocketAddr> {
+pub(crate) fn shared_port(bind: SocketAddr) -> std::io::Result<SocketAddr> {
     if bind.port() != 0 {
         return Ok(bind);
     }
@@ -519,7 +450,7 @@ fn shared_port(bind: SocketAddr) -> std::io::Result<SocketAddr> {
 }
 
 /// Wraps an error of moq-relay, which reports anyhow errors.
-fn relay_error(err: anyhow::Error) -> Error {
+pub(crate) fn relay_error(err: anyhow::Error) -> Error {
     e!(Error::Relay {
         source: Arc::new(AnyError::from_anyhow(err)),
     })
@@ -539,11 +470,7 @@ fn relay_error(err: anyhow::Error) -> Error {
 /// the pulls let it, as [`Pulls::with_open_pulls`](pull::Pulls::with_open_pulls) says, and their
 /// [`Limits`](pull::Limits) have room. A session that may not pull is refused.
 ///
-/// [`run`] calls it with the policy from [`Config::policies`]. It is public
-/// for a binary that embeds the relay with a moq-relay of its own, and for
-/// the tests.
-#[doc(hidden)]
-pub async fn admit(mut admissions: Admissions, pulls: Option<pull::Pulls>, policy: BrowserPolicy) {
+pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, policy: BrowserPolicy) {
     let mut held = JoinSet::new();
     loop {
         let admission = tokio::select! {
@@ -584,12 +511,12 @@ pub async fn admit(mut admissions: Admissions, pulls: Option<pull::Pulls>, polic
             .insert(String::new(), ticket.path().to_string());
         debug!(path = %admission.request.path, "admitting a ticket's session");
         // An attached admission verifies a token for a session already held.
-        let Some(pulls) = pulls.as_ref().filter(|_| !admission.attached()) else {
+        if admission.attached() {
             admission.grant(lease::Consumer::fixed(grant));
             continue;
-        };
+        }
         let request = &admission.request;
-        let pull = match may_pull(pulls, &policy, reads_ticket, request, &ticket).await {
+        let pull = match may_pull(&pulls, &policy, reads_ticket, request, &ticket).await {
             Ok(()) => pulls.start(pull::Client::from_addr(request.remote), &name, &ticket),
             Err(err) => Err(err),
         };
@@ -761,30 +688,8 @@ pub(crate) fn hold_pull(
     }))
 }
 
-/// Loads the media relay's iroh identity, generating and storing one on first run.
-///
-/// Every ticket through this media relay names its endpoint id, so a file that does
-/// not hold a key is an error, and never a reason to make a new identity.
-fn secret_key() -> Result<SecretKey, Error> {
-    let dir = match std::env::var_os("IROH_LIVE_RELAY_DATA") {
-        Some(dir) => PathBuf::from(dir),
-        None => dirs::data_dir()
-            .ok_or_else(|| e!(Error::NoDataDir))?
-            .join("iroh-live-relay"),
-    };
-    let path = dir.join("iroh_secret_key");
-    std::fs::create_dir_all(&dir)
-        .and_then(|()| iroh_live_node::load_or_create_secret_key(&path))
-        .map_err(|source| {
-            e!(Error::Identity {
-                path,
-                source: Arc::new(source)
-            })
-        })
-}
-
 /// Serves a file of the embedded web viewer, or a 404.
-fn serve_embedded_file(path: &str) -> axum::response::Response {
+pub(crate) fn serve_embedded_file(path: &str) -> axum::response::Response {
     let mime = mime_from_path(path);
     match WEB_DIR.get_file(path) {
         Some(file) => (
@@ -815,6 +720,7 @@ fn mime_from_path(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
+    use iroh::SecretKey;
     use moq_net::Prefix;
 
     use super::*;

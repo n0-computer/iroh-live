@@ -16,7 +16,10 @@ use iroh_live_node::{
     Audience, Error, LinkKind, Reach, Refusal, RelayConfig, RelayStatus,
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
-use iroh_live_relay::{Config, pull::Client};
+use iroh_live_relay::{
+    Config, Relay,
+    pull::{Client, Limits, Pulls},
+};
 use moq_auth::{Algorithm, Claims, Key, KeySet};
 use moq_ext_access::policy::{Chain, DEFAULT_MOUNT, MoqCapability};
 use moq_net::origin;
@@ -31,8 +34,6 @@ use tracing::{debug, info};
 struct TestRelay {
     /// Runs moq-relay: its listener, cluster and sessions.
     _relay_task: AbortOnDropHandle<()>,
-    /// Answers the shipped relay's admissions.
-    _admit_task: Option<AbortOnDropHandle<()>>,
     /// Accepts iroh clients.
     _iroh_router: iroh::protocol::Router,
     cluster: Cluster,
@@ -191,9 +192,10 @@ impl TestRelay {
         .await
     }
 
-    /// Starts a relay with the policies of `config`, or one that admits anyone without it.
+    /// Starts a relay with `config`, or one that admits anyone without it.
     ///
-    /// `keys_file` is held for the relay's lifetime, for a test to rotate.
+    /// `pulls` sets `--open-pulls`. `keys_file` is held for the relay's
+    /// lifetime, for a test to rotate.
     async fn start_from(
         config: Option<Config>,
         pulls: Option<bool>,
@@ -201,81 +203,79 @@ impl TestRelay {
         keys_file: Option<KeysFile>,
         secret_key: iroh::SecretKey,
     ) -> Self {
-        let alpns = moq_transport_iroh::alpns()
-            .into_iter()
-            .map(<[u8]>::to_vec)
-            .collect();
-
-        let iroh = iroh::Endpoint::builder(iroh_live_node::MinimalPreset)
+        let endpoint = iroh::Endpoint::builder(iroh_live_node::MinimalPreset)
             .address_lookup(lookup().clone())
             .secret_key(secret_key)
-            .alpns(alpns)
             .bind()
             .await
             .expect("bind relay iroh");
-
-        lookup().add_endpoint_info(iroh.addr());
-        let iroh_id = iroh.id();
-
-        let mut relay_config = moq_relay::Config::default();
+        lookup().add_endpoint_info(endpoint.addr());
+        let iroh_id = endpoint.id();
         let bind = std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port.unwrap_or(0)));
-        relay_config.listen.bind = Some(moq_tokio::listen::Bind::Addr(bind));
-        if port.is_some() {
-            relay_config.web.http.listen = Some(bind);
-        }
-        relay_config.listen.tls.generate = vec!["localhost".into()];
-        if config.is_none() {
-            relay_config.auth.public = vec![moq_net::Prefix::all()];
-        }
-        let mut relay = moq_relay::Relay::load(relay_config)
-            .await
-            .expect("load relay")
-            .with_signals(false);
-        let cluster = relay.cluster().clone();
-        let noq_addr = relay.quic_addr().expect("a quic listener");
-
-        // moq-tokio's server has no iroh backend, so iroh clients always come
-        // in through a handler: the shipped admission, or one that admits all.
-        let (iroh_router, admit_task) = if let Some(config) = config {
-            // The composition `iroh_live_relay::run` uses.
-            let policies = config.policies(iroh_id).expect("a valid access config");
-            let pulls = pulls.map(|open| {
-                iroh_live_relay::pull::Pulls::new(iroh.clone(), cluster.clone())
-                    .with_linger(PULL_LINGER)
-                    .with_open_pulls(open)
-            });
-            let admissions = relay.admissions().expect("no auth source configured");
-            let admit_task = AbortOnDropHandle::new(tokio::spawn(iroh_live_relay::admit(
-                admissions,
-                pulls.clone(),
-                policies.browsers.clone().expect("no auth server"),
-            )));
-            let router = iroh_live_relay::IrohSessions::new(cluster.clone(), pulls)
-                .with_policies(&policies)
-                .mount(iroh::protocol::Router::builder(iroh))
-                .spawn();
-            (router, Some(admit_task))
-        } else {
-            let mut router = iroh::protocol::Router::builder(iroh);
-            for alpn in moq_transport_iroh::alpns() {
-                router = router.accept(alpn, OpenSessions(cluster.clone()));
-            }
-            (router.spawn(), None)
+        let Some(mut config) = config else {
+            return Self::start_open(endpoint, bind, port.is_some()).await;
         };
-        let ready = relay.ready();
+        config.bind = bind;
+        config.open_pulls = pulls == Some(true);
+        config.pull_limits = lingering();
+        let relay = Relay::bind(config, endpoint.clone())
+            .await
+            .expect("a valid relay config")
+            .with_signals(false);
+        let iroh_router = relay
+            .mount(iroh::protocol::Router::builder(endpoint))
+            .spawn();
+        let cluster = relay.cluster().clone();
+        let noq_addr = relay.quic_addr();
         let relay_task = AbortOnDropHandle::new(tokio::spawn(async move {
             relay.run().await.expect("relay failed");
         }));
-        ready.wait().await.expect("relay ready");
-
         Self {
             _relay_task: relay_task,
-            _admit_task: admit_task,
             _iroh_router: iroh_router,
             cluster,
             noq_addr,
             iroh_id,
             keys_file,
+        }
+    }
+
+    /// Starts a moq-relay on `bind` that lets anyone publish anywhere, with iroh clients on `endpoint`.
+    ///
+    /// With `http`, it also serves its certificate's fingerprint on `bind`.
+    async fn start_open(endpoint: iroh::Endpoint, bind: std::net::SocketAddr, http: bool) -> Self {
+        let iroh_id = endpoint.id();
+        let mut relay_config = moq_relay::Config::default();
+        relay_config.listen.bind = Some(moq_tokio::listen::Bind::Addr(bind));
+        if http {
+            relay_config.web.http.listen = Some(bind);
+        }
+        relay_config.listen.tls.generate = vec!["localhost".into()];
+        relay_config.auth.public = vec![moq_net::Prefix::all()];
+        let relay = moq_relay::Relay::load(relay_config)
+            .await
+            .expect("load relay")
+            .with_signals(false);
+        let cluster = relay.cluster().clone();
+        let noq_addr = relay.quic_addr().expect("a quic listener");
+        // moq-tokio's server has no iroh backend, so iroh clients come in
+        // through a handler.
+        let mut router = iroh::protocol::Router::builder(endpoint);
+        for alpn in moq_transport_iroh::alpns() {
+            router = router.accept(alpn, OpenSessions(cluster.clone()));
+        }
+        let ready = relay.ready();
+        let relay_task = AbortOnDropHandle::new(tokio::spawn(async move {
+            relay.run().await.expect("relay failed");
+        }));
+        ready.wait().await.expect("relay ready");
+        Self {
+            _relay_task: relay_task,
+            _iroh_router: router.spawn(),
+            cluster,
+            noq_addr,
+            iroh_id,
+            keys_file: None,
         }
     }
 
@@ -597,22 +597,12 @@ async fn publish_into(relay: &TestRelay, end: End) -> (String, Box<dyn std::any:
 #[tokio::test]
 async fn pull_remote_broadcast_via_ticket() {
     let _ = tracing_subscriber::fmt::try_init();
-    // Shipped, since its admission mounts the ticket a browser dials.
-    let relay = TestRelay::start_shipped().await;
+    let relay = TestRelay::start_pulling().await;
     let (publisher, broadcast, ticket) = start_publisher("remote-stream").await;
-
-    let local_name = ticket.to_string();
-    let pulls = iroh_live_relay::pull::Pulls::new(endpoint().await, relay.cluster.clone())
-        .with_linger(PULL_LINGER);
-    let guard = step(
-        "pull timeout",
-        pulls.pull(Client::Unknown, &local_name, &ticket),
-    )
-    .await
-    .expect("pull");
 
     // Subscriber: noq, standing in for a browser, which dials the ticket as
     // its path and watches the broadcast at its root.
+    let local_name = ticket.to_string();
     let sub_origin = moq_tokio::origin::spawn();
     let mut url = relay.url();
     url.set_path(&local_name);
@@ -629,7 +619,6 @@ async fn pull_remote_broadcast_via_ticket() {
     info!("pull mode test: received catalog from pulled broadcast");
 
     drop(_sub_session);
-    drop(guard);
     drop(broadcast);
     publisher.shutdown().await;
 }
@@ -709,6 +698,13 @@ fn trusting() -> iroh_live::NodeConfig {
     ))
 }
 
+/// Returns the default pull limits with a linger of [`PULL_LINGER`].
+fn lingering() -> Limits {
+    let mut limits = Limits::default();
+    limits.linger = PULL_LINGER;
+    limits
+}
+
 /// How long an unwatched pull lingers in these tests.
 const PULL_LINGER: Duration = Duration::from_millis(200);
 
@@ -785,8 +781,7 @@ async fn a_pull_is_announced_under_the_name_that_was_asked_for() {
         .expect("a ticket serializes with its scheme");
     assert_ne!(bare, canonical);
 
-    let pulls = iroh_live_relay::pull::Pulls::new(endpoint().await, relay.cluster.clone())
-        .with_linger(PULL_LINGER);
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone()).with_limits(lingering());
 
     let guard = step("pull timeout", pulls.pull(Client::Unknown, &bare, &ticket))
         .await
@@ -811,8 +806,7 @@ async fn pull_retires_an_unwatched_session() {
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls =
-        iroh_live_relay::pull::Pulls::new(pull_ep, relay.cluster.clone()).with_linger(PULL_LINGER);
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone()).with_limits(lingering());
 
     let guard = step(
         "pull timeout",
@@ -864,8 +858,7 @@ async fn a_pull_survives_the_publisher_republishing() {
     let (publisher, broadcast, ticket) = start_publisher("republished").await;
     let local_name = ticket.to_string();
 
-    let pulls = iroh_live_relay::pull::Pulls::new(endpoint().await, relay.cluster.clone())
-        .with_linger(PULL_LINGER);
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone()).with_limits(lingering());
     let guard = step(
         "pull timeout",
         pulls.pull(Client::Unknown, &local_name, &ticket),
@@ -1530,8 +1523,7 @@ async fn a_publisher_session_outlives_all_but_its_last_pull() {
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls =
-        iroh_live_relay::pull::Pulls::new(pull_ep, relay.cluster.clone()).with_linger(PULL_LINGER);
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone()).with_limits(lingering());
     let first_guard = step(
         "pull timeout",
         pulls.pull(Client::Unknown, &first_name, &first),
@@ -1608,8 +1600,7 @@ async fn a_pull_keeps_the_publishers_other_broadcasts_out() {
     // Every path the cluster announces, from before the dial on.
     let cluster = relay.cluster.origin.consume();
     let mut announced = cluster.announced();
-    let pulls = iroh_live_relay::pull::Pulls::new(endpoint().await, relay.cluster.clone())
-        .with_linger(PULL_LINGER);
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone()).with_limits(lingering());
     let guard = step(
         "pull timeout",
         pulls.pull(Client::Unknown, &wanted.to_string(), &wanted),
