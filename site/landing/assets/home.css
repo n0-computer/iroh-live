@@ -1,23 +1,23 @@
-/* Shared high-contrast palette for the alternating section backgrounds. */
+/* The dark red bands take the band tokens from site.css in both themes. */
 
 .home-page .platform-section,
 .home-page .open-section,
 .home-page .closing {
-    --bg: #111113;
-    --panel: #1a191e;
-    --fg: #f8f1f0;
-    --muted: #cbbcba;
-    --quiet: #cbbcba;
-    --accent: #ffb0ab;
-    --accent-solid: #ac91ff;
-    --accent-text: #141019;
-    --line: #5c3a3d;
-    --subtle: #292032;
+    --bg: var(--band-bg);
+    --panel: var(--band-panel);
+    --fg: var(--band-fg);
+    --muted: var(--band-muted);
+    --quiet: var(--band-muted);
+    --accent: var(--band-accent);
+    --accent-solid: var(--band-accent-solid);
+    --accent-text: var(--band-accent-text);
+    --line: var(--band-line);
+    --subtle: var(--band-subtle);
+    background: var(--bg);
     color: var(--fg);
 }
 
 .home-page .platform-section {
-    background: #3b1d20;
     padding-block: 64px;
 }
 
@@ -53,7 +53,7 @@
 .home-page .platform-grid > div {
     border: 1px solid var(--line);
     border-radius: 10px;
-    background: #291b3e;
+    background: var(--panel);
     padding-block: 32px;
 }
 
@@ -76,7 +76,6 @@
 
 .home-page .open-section {
     display: block;
-    background: #3b1d20;
     color: var(--fg);
     border: 0;
     border-radius: 0;
@@ -123,7 +122,6 @@
 }
 
 .home-page .closing {
-    background: #3b1d20;
     color: var(--fg);
     border: 0;
     border-radius: 8px;
@@ -132,7 +130,7 @@
 }
 
 .home-page .closing-star {
-    color: #b5605c;
+    color: var(--line);
 }
 
 .home-page .button {
@@ -357,49 +355,12 @@
 }
 
 .home-page .code-window pre {
-    color: var(--fg);
+    color: var(--code-fg);
 }
 
-.home-page .syntax-keyword {
-    color: #ffb0ab;
-}
-
-.home-page .syntax-string {
-    color: #add6ad;
-}
-
-.home-page .syntax-number {
-    color: #edc68e;
-}
-
-.home-page .syntax-type {
-    color: #e5c182;
-}
-
-.home-page .syntax-function {
-    color: #8cc8f4;
-}
-
-.home-page .syntax-comment {
-    color: var(--quiet);
-}
-
-:root[data-theme="light"] .home-page .syntax-keyword {
-    color: #6946c9;
-}
-
-:root[data-theme="light"] .home-page .syntax-string {
-    color: #39734a;
-}
-
-:root[data-theme="light"] .home-page .syntax-number {
-    color: #985427;
-}
-
-:root[data-theme="light"] .home-page .syntax-type {
-    color: #87541e;
-}
-
-:root[data-theme="light"] .home-page .syntax-function {
-    color: #266ca8;
-}
+.home-page .syntax-keyword { color: var(--code-keyword); }
+.home-page .syntax-string { color: var(--code-string); }
+.home-page .syntax-number { color: var(--code-number); }
+.home-page .syntax-type { color: var(--code-type); }
+.home-page .syntax-function { color: var(--code-function); }
+.home-page .syntax-comment { color: var(--code-comment); }

@@ -3,12 +3,8 @@
     align-self: center;
     min-width: 0;
     --peer-local: var(--green);
-    --peer-local-route: #6aaeff;
+    --peer-local-route: var(--blue);
     --peer-route: var(--accent);
-}
-
-:root[data-theme=light] .peer-explorer {
-    --peer-local-route: #246bc2;
 }
 
 .peer-scene {

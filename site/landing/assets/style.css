@@ -544,14 +544,15 @@ summary:hover {
     border-radius: 4px;
     overflow: hidden;
     min-width: 0;
-    background: var(--panel);
+    background: var(--code-bg);
+    color: var(--code-fg);
 }
 
 .code-tabs {
     display: flex;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--code-line);
     overflow-x: auto;
-    background: var(--bg);
+    background: var(--code-bg);
 }
 
 .code-tabs button {
@@ -559,28 +560,31 @@ summary:hover {
     font: 10px var(--mono);
     border: 0;
     border-bottom: 2px solid transparent;
-    color: var(--quiet);
+    background: none;
+    color: var(--code-muted);
     flex: 1;
 }
 
 .code-tabs button.active {
-    border-bottom-color: var(--accent);
-    color: var(--accent);
-    background: var(--subtle);
+    border-bottom-color: var(--code-keyword);
+    color: var(--code-bright);
+    background: var(--code-line);
 }
 
 .code-title {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    color: var(--quiet);
+    color: var(--code-muted);
     font-size: 10px;
     padding: 13px 19px;
 }
 
 .code-title button {
     font: 9px var(--mono);
-    border: 1px solid var(--line);
+    background: none;
+    color: var(--code-muted);
+    border: 1px solid var(--code-line);
     padding: 4px 7px;
     border-radius: 2px;
 }
@@ -591,7 +595,7 @@ summary:hover {
     padding: 10px 0 26px;
     min-height: 352px;
     font: 11px/1.9 var(--mono);
-    color: var(--accent);
+    color: var(--code-fg);
     tab-size: 2;
 }
 
@@ -603,7 +607,7 @@ summary:hover {
 .line-number {
     padding-inline: 18px;
     min-width: 50px;
-    color: var(--quiet);
+    color: var(--code-comment);
     user-select: none;
 }
 
@@ -613,9 +617,9 @@ summary:hover {
 
 .code-status {
     padding: 12px 19px;
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--code-line);
     font-size: 7px;
-    color: var(--quiet);
+    color: var(--code-muted);
     display: flex;
     justify-content: space-between;
     gap: 10px;

@@ -4,7 +4,10 @@
    each page links it before its own styles.
 
    The theme is the `data-theme` attribute on <html>, "light" or "dark".
-   head.hbs and the front page set it before the page renders. */
+   head.hbs and the front page set it before the page renders.
+
+   Every colour on the site is a token here. Page styles use the tokens and
+   define no colours of their own. */
 
 /* -- Fonts ------------------------------------------------------------------ */
 
@@ -35,6 +38,8 @@
     --accent-text: #1a0f0f;
     --subtle: #2e1f1f;
     --green: #b2d99c;
+    --yellow: #d7ac55;
+    --blue: #6aaeff;
     --header: rgba(17, 17, 19, .94);
     --logo-tile: #232127;
     color-scheme: dark;
@@ -52,6 +57,8 @@
     --accent-text: #fff;
     --subtle: #fae8e6;
     --green: #497343;
+    --yellow: #8a6116;
+    --blue: #246bc2;
     --header: rgba(255, 255, 255, .95);
     --logo-tile: #fbeceb;
     color-scheme: light;
@@ -60,10 +67,33 @@
     --display: Space, Arial, sans-serif;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     --mono: Plex, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    /* Code blocks are dark in both themes (base16 ocean). */
+    --shadow: rgba(0, 0, 0, .33);
+    --scrim: rgba(0, 0, 0, .45);
+    /* Code blocks are dark in both themes: base16 ocean, with the dark
+       theme's accent for keywords. */
     --code-bg: #1b2b34;
     --code-fg: #c0c5ce;
+    --code-bright: #eff1f5;
+    --code-muted: #a7adba;
     --code-line: #3b4650;
+    --code-comment: #65737e;
+    --code-keyword: #ff8f8a;
+    --code-string: #a3be8c;
+    --code-number: #d08770;
+    --code-type: #ebcb8b;
+    --code-function: #8fa1b3;
+    --code-variable: #bf616a;
+    --code-property: #96b5b4;
+    /* The front page's dark red bands, the same in both themes. */
+    --band-bg: #3b1d20;
+    --band-panel: #2d1517;
+    --band-fg: #f8f1f0;
+    --band-muted: #cbbcba;
+    --band-line: #5c3a3d;
+    --band-accent: #ffb0ab;
+    --band-accent-solid: #ff8f8a;
+    --band-accent-text: #1a0f0f;
+    --band-subtle: #4a2629;
     --radius-sm: 4px;
     --radius: 6px;
     --radius-lg: 8px;
@@ -135,7 +165,7 @@
 .site-header .nav-menu {
     position: absolute; top: calc(100% + 12px); right: 0; min-width: 200px; padding: 8px;
     display: flex; flex-direction: column;
-    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: 0 12px 40px #0003;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: 0 12px 40px var(--shadow);
 }
 .site-header .nav-menu a { padding: 9px 12px; font-size: 14px; }
 .site-header .nav-menu a:hover { background: var(--subtle); }

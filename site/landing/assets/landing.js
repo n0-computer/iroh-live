@@ -8,8 +8,6 @@
   function setTheme(mode) {
     root.dataset.theme = mode;
     try { localStorage.setItem("mdbook-theme", mode === "dark" ? "coal" : "light"); } catch (_) {}
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = mode === "dark" ? "#111113" : "#f4f3ee";
   }
   document.querySelectorAll(".theme-toggle").forEach(button => {
     button.addEventListener("click", () => setTheme(root.dataset.theme === "dark" ? "light" : "dark"));
