@@ -1,0 +1,116 @@
+# Builds the site in GitHub Actions and uploads it to Vercel with
+# `vercel deploy --prebuilt`. Disabled: it runs only when started by hand from
+# the Actions tab, and fails at once until the secrets below exist.
+#
+# To turn it on, someone with access to the n0 Vercel team:
+#
+# 1. Creates a Vercel project for the site with the framework preset "Other"
+#    and turns off its git integration, since this workflow builds.
+# 2. Creates a Vercel access token for the team.
+# 3. Adds three repository secrets:
+#      VERCEL_TOKEN       the access token
+#      VERCEL_ORG_ID      the team id ("orgId" in .vercel/project.json after
+#                         `vercel link`)
+#      VERCEL_PROJECT_ID  the project id ("projectId" in the same file)
+# 4. Adds the `push` and `pull_request` triggers below, in the shape of
+#    site.yml. A pull request from a fork gets no secrets and so no preview.
+#
+# The site is built for the base path /. Redirects and headers come from
+# site/vercel.json if it exists.
+name: Site (Vercel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      production:
+        description: Deploy to production rather than as a preview
+        type: boolean
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Pinned, and at least two weeks old when pinned.
+  VERCEL_CLI: vercel@65.16.0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-vercel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Require the Vercel secrets
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          if [[ -z "$VERCEL_TOKEN" || -z "$VERCEL_ORG_ID" || -z "$VERCEL_PROJECT_ID" ]]; then
+            echo "::error::VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID must be set, see the top of site-vercel.yml"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: mdbook@0.5.2,cargo-make
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          key: site-build
+      - name: Install system deps
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libpipewire-0.3-dev libclang-dev \
+            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
+            libva-dev nasm
+      - run: cargo make site
+        env:
+          SITE_BASE: /
+
+      # `vercel build` turns a static directory and its vercel.json into the
+      # Build Output API layout in .vercel/output. The staging directory holds
+      # the built site as public/ and a vercel.json whose build and install
+      # commands do nothing, so `vercel build` copies the site and does not
+      # build it again.
+      - name: Stage the build for Vercel
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/vercel"
+          mkdir -p "$stage"
+          cp -r site/build "$stage/public"
+          config='{}'
+          if [[ -f site/vercel.json ]]; then config="$(cat site/vercel.json)"; fi
+          jq '. + {framework: null, buildCommand: "true", installCommand: "true", outputDirectory: "public"}' \
+            <<< "$config" > "$stage/vercel.json"
+          echo "STAGE=$stage" >> "$GITHUB_ENV"
+      - name: Deploy
+        working-directory: ${{ env.STAGE }}
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          PRODUCTION: ${{ inputs.production }}
+        run: |
+          set -euo pipefail
+          if [[ "$PRODUCTION" == true ]]; then
+            environment=production prod=(--prod)
+          else
+            environment=preview prod=()
+          fi
+          npx --yes "$VERCEL_CLI" pull --yes --environment="$environment" --token="$VERCEL_TOKEN"
+          npx --yes "$VERCEL_CLI" build "${prod[@]}" --token="$VERCEL_TOKEN"
+          url="$(npx --yes "$VERCEL_CLI" deploy --prebuilt "${prod[@]}" --token="$VERCEL_TOKEN")"
+          echo "deployed to $url"
+          echo "Deployed to $url" >> "$GITHUB_STEP_SUMMARY"

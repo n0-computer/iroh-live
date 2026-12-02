@@ -1,0 +1,179 @@
+# Builds the site (front page, docs and API docs) and uploads it as an
+# artifact. site-deploy.yml assembles the artifacts into one GitHub Pages
+# deploy when this workflow completes.
+#
+# - A push to main uploads `site-main`, which becomes the root of the site.
+#   The API docs change with the code, so every push to main builds.
+# - A pull request from a branch of this repository uploads `site-pr-<N>`,
+#   built for the base path preview/pr<N>/. Pull requests from forks get the
+#   build and the checks but no artifact and so no preview.
+# - Closing a pull request runs only the `closed` job, so that site-deploy.yml
+#   runs again and leaves the closed preview out.
+# - A pull request runs every Rust sample the docs show: the doctests, which
+#   cover the guide programs and the crate READMEs, and the CLI unit tests,
+#   which parse every `irl` command in docs/.
+#
+# The pull request trigger is path-filtered, so this workflow must not become
+# a required check. ci.yml carries the required `ci-ok` check.
+name: Site
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - 'docs/**'
+      - 'site/**'
+      - '*.md'
+      - '**/README.md'
+      - 'iroh-live/src/lib.rs'
+      - 'iroh-live-cli/src/**'
+      - 'scripts/check-*.py'
+      - 'Makefile.toml'
+      - '.github/workflows/site.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+permissions:
+  contents: read
+
+# One run per pull request: a new push or the close cancels the run of the
+# previous push. Runs on main queue, and a newer one replaces a queued one.
+concurrency:
+  group: site-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The Markdown links and the hand-written reference. ci.yml runs these too,
+  # but it skips pull requests that change only the docs.
+  check:
+    name: Check docs
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo run --locked -p iroh-live-site -- check
+
+  samples:
+    name: Doc samples
+    if: github.event_name != 'push' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          key: site-samples
+      # The same packages as ci.yml, for --all-features.
+      - name: Install system deps
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libpipewire-0.3-dev libclang-dev \
+            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
+            libva-dev nasm
+      # The guide programs (the `pages!` list in iroh-live/src/lib.rs) and the
+      # crate READMEs are doctests.
+      - run: cargo test --doc --locked --workspace --all-features
+      # The unit tests of the CLI parse every `irl` command in docs/ and
+      # check docs/reference/cli.md against the clap types.
+      - run: cargo test --locked -p iroh-live-cli --all-features --bins
+
+  build:
+    name: Build
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: mdbook@0.5.2,cargo-make
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          key: site-build
+      # The API docs build every library crate with all features. The relay's
+      # build script needs npm, which the runner image has.
+      - name: Install system deps
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            libasound2-dev libpipewire-0.3-dev libclang-dev \
+            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
+            libva-dev nasm
+      # The Pages URL is https://<owner>.github.io/<repo>/ until a custom
+      # domain is set, so the base path is read from the Pages API. Before
+      # Pages is enabled the API fails, and the github.io URL is assumed.
+      - name: Compute the base path
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          url="$(gh api "repos/$REPO/pages" --jq .html_url 2>/dev/null || true)"
+          if [[ -z "$url" ]]; then
+            url="https://${OWNER,,}.github.io/$REPO_NAME/"
+          fi
+          url="${url%/}/"
+          path="/${url#https://*/}"
+          if [[ -n "$PR" ]]; then
+            path="${path}preview/pr$PR/"
+          fi
+          echo "SITE_BASE=$path" >> "$GITHUB_ENV"
+          echo "site base: $path"
+      # Builds into site/build and checks the links of the built HTML.
+      - run: cargo make site
+      # site-deploy.yml takes the newest unexpired artifact of each name. A
+      # preview whose artifact expired drops out until its next push, and
+      # production needs a push to main within 90 days.
+      - name: Upload production
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-main
+          path: site/build
+          include-hidden-files: true
+          retention-days: 90
+      - name: Upload preview
+        if: >-
+          github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-pr-${{ github.event.pull_request.number }}
+          path: site/build
+          include-hidden-files: true
+          retention-days: 30
+
+  # Gives site-deploy.yml a successful run to react to when a pull request
+  # closes, so that it deploys the site without that preview.
+  closed:
+    name: Closed
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "pull request closed, site-deploy.yml drops its preview"

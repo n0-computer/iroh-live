@@ -1,0 +1,96 @@
+# Deploys the site to GitHub Pages whenever site.yml completes. Pages must be
+# set to "GitHub Actions" as its source.
+#
+# A Pages deploy replaces the whole site, so every run assembles the full
+# tree from the newest artifacts of site.yml:
+#
+#   /                 site-main, built from main
+#   /preview/pr<N>/   site-pr-<N>, for each open pull request from a branch of
+#                     this repository that has one
+#
+# A closed pull request is no longer open, so the next run leaves its preview
+# out. site.yml runs on the close for this reason. After the deploy, each
+# previewed pull request gets one comment with its link, edited in place on
+# later deploys.
+#
+# workflow_run runs this file from the default branch, with the token and
+# environments of the default branch, also for runs that a pull request
+# started. That is what lets a pull request deploy to the `github-pages`
+# environment, which only main may use. This job never checks out or runs
+# code from a pull request. It downloads artifacts and unpacks them, and
+# site-pages.sh only takes artifacts that a run on a branch of this
+# repository uploaded.
+name: Site deploy
+
+on: # zizmor: ignore[dangerous-triggers] see the comment above
+  workflow_run: # zizmor: ignore[dangerous-triggers] runs no code from the triggering run, see above
+    workflows: [Site]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+# Every run reassembles everything, so only the newest queued run matters. A
+# run in progress is left to finish, so that a deploy is never cut off.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.head_repository.full_name == github.repository
+        && github.event.workflow_run.actor.login != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+      pull-requests: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      # The default branch, not the triggering run's commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Assemble production and the previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/site-pages.sh assemble "$RUNNER_TEMP/pages" "$RUNNER_TEMP/previews.txt"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/pages
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+      - name: Comment on the pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          base="${PAGES_URL%/}/"
+          while read -r number sha; do
+            .github/scripts/site-pages.sh comment "$number" \
+              "Site preview: ${base}preview/pr$number/ (built from $sha)"
+          done < "$RUNNER_TEMP/previews.txt"
+          # A run for a closed pull request: say that its preview is gone, on
+          # the comment that announced it.
+          if [[ "$EVENT" == pull_request ]]; then
+            closed="$(gh pr list --repo "$GITHUB_REPOSITORY" --state closed \
+              --head "$HEAD_BRANCH" --limit 20 --json number --jq '.[].number')"
+            for number in $closed; do
+              .github/scripts/site-pages.sh comment "$number" \
+                "The site preview was removed when this pull request closed." --existing
+            done
+          fi
