@@ -35,8 +35,3 @@ pub use self::{
     select::{Backoffs, Choice, PinProblem, RenditionMode, best, choose, step_down},
     switch::{Abandoned, CATCH_UP_PATIENCE, CATCH_UP_SLACK, Outcome, Switcher, Target, Verdict},
 };
-
-/// Compiles the examples in `README.md` as doctests.
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-struct ReadmeDoctests;

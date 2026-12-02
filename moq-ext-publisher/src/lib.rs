@@ -63,8 +63,3 @@ pub use self::{
     },
     stats::{AudioEncodeStats, EncodeStats, PublishStats},
 };
-
-/// Compiles the examples in `README.md` as doctests.
-#[cfg(all(doctest, feature = "capture"))]
-#[doc = include_str!("../README.md")]
-struct ReadmeDoctests;

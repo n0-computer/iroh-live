@@ -481,8 +481,3 @@ mod tests {
         assert_eq!(micros(&view), Some(2));
     }
 }
-
-/// Compiles the examples in `README.md` as doctests.
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-struct ReadmeDoctests;

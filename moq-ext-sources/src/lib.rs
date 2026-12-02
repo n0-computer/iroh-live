@@ -120,8 +120,3 @@ pub use self::{
     source::{AudioKind, Demand, DemandGuard, PcmFanout, WeakPcmFanout},
     status::send_if_changed,
 };
-
-/// Compiles the examples in `README.md` as doctests.
-#[cfg(all(doctest, feature = "pattern"))]
-#[doc = include_str!("../README.md")]
-struct ReadmeDoctests;

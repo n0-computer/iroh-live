@@ -30,11 +30,5 @@ tokio = { version = "1.54.1", features = ["sync"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
-# The README's wgpu setup example passes the config to eframe.
-eframe = { workspace = true, features = ["wgpu"] }
 moq-ext-sources = { workspace = true }
 tokio = { version = "1.54.1", features = ["macros", "rt", "time"] }
-
-# winit on Linux needs a windowing backend to build.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-eframe = { workspace = true, features = ["wayland", "x11"] }

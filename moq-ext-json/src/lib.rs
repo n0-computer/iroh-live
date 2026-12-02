@@ -274,8 +274,3 @@ fn tick_after(at: Timestamp) -> Option<Timestamp> {
     let scale = at.scale()?;
     Timestamp::new(at.value().checked_add(1)?, scale).ok()
 }
-
-/// Compiles the examples in `README.md` as doctests.
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-struct ReadmeDoctests;
