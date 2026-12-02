@@ -11,10 +11,11 @@ its own in-process.
 `LocalBroadcast` has one video slot and one audio slot. You open a source
 (from `moq-ext-sources`) and hand it to the broadcast with an encoding:
 
-```rust
+```rust,no_run
 use moq_ext_publisher::{LocalBroadcast, VideoEncoding, VideoRendition, audio_encoding};
 use moq_ext_sources::{AudioSource, VideoSource};
 
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let broadcast = LocalBroadcast::new();
 let camera = VideoSource::capture(moq_video::capture::Config::default()).await?;
 broadcast.set_video(
@@ -25,6 +26,8 @@ broadcast.set_audio(
     AudioSource::tone(440.0, moq_audio::Layout::Mono)?,
     audio_encoding::voice(),
 )?;
+# Ok(())
+# }
 ```
 
 The source is opened once and every rendition gets its own encoder. A rendition

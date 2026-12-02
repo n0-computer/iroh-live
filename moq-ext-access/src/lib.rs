@@ -670,3 +670,8 @@ mod tests {
         );
     }
 }
+
+/// Compiles the examples in `README.md` as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

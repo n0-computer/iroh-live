@@ -21,14 +21,17 @@ which is built on this crate.
 - `ALPN`, `alpns()`, `HANDSHAKE_TIMEOUT`: the protocol identifiers to mount a
   handler under, newest MoQ version first.
 
-```rust
+```rust,no_run
 use moq_transport_iroh::Transport;
 
+# async fn run(endpoint: iroh::Endpoint, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 // `endpoint` is a bound `iroh::Endpoint`.
 let transport = Transport::connect(&endpoint, peer).await?;
 let (session, driver) = moq_net::Client::new()
     .connect(moq_net::time::Instant::now(), transport)
     .await?;
+# Ok(())
+# }
 ```
 
 `send_group` returns a `SendGroup`, which packs moq-net's group priority and

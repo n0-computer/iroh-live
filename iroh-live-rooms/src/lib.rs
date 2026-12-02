@@ -93,3 +93,8 @@ pub use self::{
     rooms::{ALPN, Error, Rooms},
     ticket::RoomTicket,
 };
+
+/// Compiles the examples in `README.md` as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

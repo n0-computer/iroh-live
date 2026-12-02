@@ -28,11 +28,12 @@ use moq_ext_access::{Grant, policy::{self, Policy}};
 // Every peer may read and publish nothing, except mallory, who may not connect.
 let policy = policy::Open(Grant::subscribe_only())
     .filter(|request: &policy::PeerRequest<String>| request.peer() != "mallory");
+# drop(policy);
 ```
 
 [`iroh-live-node`](../iroh-live-node) asks a node's policy on every session and
 enforces the grants on every live session. [Access
-control](../docs/how-to/control-access.md) covers the model.
+control](../docs/guides/control-access.md) covers the model.
 
 ## Features
 

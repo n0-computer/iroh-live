@@ -41,7 +41,7 @@ tracing = "0.1.44"
 iroh-live-node = { workspace = true, features = ["test-util"] }
 # The source-switch helpers that the in-process switch tests use too.
 moq-ext-player = { workspace = true, features = ["test-util"] }
-# The recording program in docs/how-to/record.md.
+# The recording program in docs/guides/record.md.
 moq-mux = { workspace = true }
 # The window of the call tutorial in docs/getting-started/call-app.md.
 eframe = { workspace = true, features = ["default_fonts", "wgpu"] }

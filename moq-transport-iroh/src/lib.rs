@@ -67,3 +67,8 @@ pub const ALPN: &[u8] = moq_net::ALPNS[0].as_bytes();
 pub fn alpns() -> Vec<&'static [u8]> {
     moq_net::ALPNS.iter().map(|alpn| alpn.as_bytes()).collect()
 }
+
+/// Compiles the examples in `README.md` as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

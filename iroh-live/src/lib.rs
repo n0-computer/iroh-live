@@ -294,3 +294,8 @@ mod guide {
         call_app => "getting-started/call-app.md",
     }
 }
+
+/// Compiles the examples in `README.md` as doctests.
+#[cfg(all(doctest, feature = "capture", feature = "player"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

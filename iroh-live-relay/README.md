@@ -21,12 +21,12 @@ relay on your own machine only.
 By default, anyone may connect and read every broadcast on the relay.
 `--auth-key` changes what sessions with a valid JWT may do, and takes
 nothing from sessions without one. Read
-[Run the iroh-live relay](../docs/how-to/run-relay.md) before you expose a
+[Run the iroh-live relay](../docs/guides/run-relay.md) before you expose a
 relay.
 
 ## Documentation
 
-- [Serve browsers](../docs/how-to/browsers.md): watching and publishing from a
+- [Serve browsers](../docs/guides/browsers.md): watching and publishing from a
   browser, browser support, and the web client in `web/`.
 - [Relay reference](../docs/reference/relay.md): flags, access rules, pulls,
   ports, HTTP endpoints and the key file.

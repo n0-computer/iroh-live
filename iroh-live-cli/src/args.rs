@@ -89,7 +89,7 @@ pub(crate) struct CaptureArgs {
     ///
     /// Without it, the file's H.264 and AAC are published as they are.
     /// Every flag that only an encoder acts on turns it on, and so does
-    /// `--preview`. docs/how-to/publish.md compares the two.
+    /// `--preview`. docs/guides/publish.md compares the two.
     #[arg(long)]
     pub(crate) reencode: bool,
 

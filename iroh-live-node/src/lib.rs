@@ -147,3 +147,8 @@ pub use self::{
     ticket::BroadcastTicket,
     value::ValueReader,
 };
+
+/// Compiles the examples in `README.md` as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

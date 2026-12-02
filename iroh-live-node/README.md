@@ -23,9 +23,10 @@ visibility. For a single plain MoQ session without a route table, use
 For media, use
 [`iroh-live`](../iroh-live), which re-exports this crate as `iroh_live::node`.
 
-```rust
+```rust,no_run
 use iroh_live_node::{Audience, Node, NodeConfig, MoqPreset, Reach};
 
+# async fn run(peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 let endpoint = iroh::Endpoint::bind(MoqPreset).await?;
 let node = Node::new(endpoint.clone(), NodeConfig::default());
 
@@ -40,6 +41,8 @@ let track = publication.broadcast().create_track("video", None).ok_or("the track
 // Resolve a peer's broadcast, dialing the peer if no route exists yet.
 let subscription = node.subscribe("demo/camera", Reach::Both(peer)).await?;
 let consumer = subscription.broadcast();
+# Ok(())
+# }
 ```
 
 ## Who sees what
@@ -78,7 +81,7 @@ request waits in the queue until the application admits or rejects the
 answers. `policy::Verify` lets a token decide, with JWT and rcan verifiers
 behind features.
 
-[Access control](../docs/how-to/control-access.md) covers the policies, tokens and the
+[Access control](../docs/guides/control-access.md) covers the policies, tokens and the
 trust model.
 
 ## Relays
