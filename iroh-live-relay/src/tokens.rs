@@ -151,7 +151,7 @@ impl TryFrom<String> for RcanPrincipal {
 ///
 /// A client may address the last link of its chain to the relay's endpoint
 /// id, if it signed that link. The relay builds one verifier, see
-/// [`Access`](crate::Access). Wrap it in a
+/// [`Access::tokens`](crate::Access::tokens). Wrap it in a
 /// [`Verify`](moq_ext_access::policy::Verify) to use it as a policy.
 #[derive(derive_more::Debug, Clone)]
 pub struct IrohTokens {

@@ -72,8 +72,8 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use axum::response::IntoResponse;
 use clap::{ArgMatches, Args, FromArgMatches, parser::ValueSource};
 use include_dir::{Dir, include_dir};
-use iroh::{EndpointId, protocol::Router};
-use iroh_live_node::{BroadcastTicket, policy::DynPolicy};
+use iroh::protocol::Router;
+use iroh_live_node::BroadcastTicket;
 use moq_auth::{KeySet, lease, serve};
 use moq_ext_access::policy::Chain;
 use moq_net::Prefix;
@@ -250,18 +250,12 @@ pub struct Config {
 
     /// The access mode, or `None` to infer it from the other settings.
     ///
-    /// An [`iroh_policy`](Self::iroh_policy) without auth settings needs it.
+    /// A relay without auth settings that gets a custom iroh policy needs
+    /// it, see [`Access::set_iroh_policy`]. A private mode set here admits
+    /// nobody until that policy does.
     #[arg(skip)]
     #[serde(skip)]
     pub access: Option<AccessMode>,
-
-    /// Decides the sessions of iroh clients, instead of the relay's own rules.
-    ///
-    /// It must refuse the clients it should. The key file and the principals
-    /// still decide pulls.
-    #[arg(skip)]
-    #[serde(skip)]
-    pub iroh_policy: Option<Arc<dyn DynPolicy<EndpointId>>>,
 }
 
 impl Default for Config {

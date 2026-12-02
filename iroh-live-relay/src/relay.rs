@@ -154,7 +154,10 @@ impl Relay {
         self.endpoint_id
     }
 
-    /// Returns the relay's access state.
+    /// Returns the relay's access state, which sets the policy for iroh clients.
+    ///
+    /// A clone outlives [`run`](Self::run), so it can replace the policy or
+    /// have the sessions decided again while the relay serves.
     #[must_use]
     pub fn access(&self) -> &Access {
         &self.access

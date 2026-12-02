@@ -44,7 +44,8 @@ const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The protocol handler that accepts iroh clients' MoQ sessions into the cluster.
 ///
-/// It decides each session with the relay's [`Access`]. A rejection closes
+/// It decides each session with the relay's [`Access::set_iroh_policy`], by
+/// default [`Access::default_iroh_policy`]. A rejection closes
 /// the session with the rejection's code. An authorization's grant bounds
 /// what the client publishes into the cluster and what it reads from it,
 /// and the session closes when the authorization expires.
@@ -96,7 +97,7 @@ impl IrohSessions {
             authorization,
             bounded,
             recheck,
-            key_changes,
+            access_changes,
             pull,
         } = self.admit(connection).await?;
         // Held while the session runs.
@@ -107,7 +108,7 @@ impl IrohSessions {
             &authorization,
             bounded,
             &recheck,
-            key_changes,
+            access_changes,
         )
         .await;
         Ok(())
@@ -135,10 +136,10 @@ impl IrohSessions {
             .as_deref()
             .and_then(|name| name.parse::<BroadcastTicket>().ok());
         let dialed = PeerRequest::new(peer, session.clone(), Event::Connect);
-        // Marked seen before the decision, so a key change during it is not
+        // Marked seen before the decision, so a change during it is not
         // missed, and one before it does not decide the session again at once.
-        let mut key_changes = self.access.changes();
-        key_changes.mark_unchanged();
+        let mut access_changes = self.access.changes();
+        access_changes.mark_unchanged();
         let admitted = match &ticket {
             None => self.decide(&dialed).await.map(|authorization| {
                 let recheck = (authorization.grant.clone(), dialed.clone());
@@ -161,7 +162,6 @@ impl IrohSessions {
                 return Err(AcceptError::from_err(rejection));
             }
         };
-        let mut recheck = Vec::new();
         let mut bounded = false;
         if token.is_some() {
             // A bound past the clock's range is no bound.
@@ -172,18 +172,18 @@ impl IrohSessions {
                     authorization.expires = Some(latest);
                 }
             }
-            recheck = decided
-                .into_iter()
-                .map(|(grant, request)| Decided {
-                    request: PeerRequest::new(
-                        *request.peer(),
-                        request_of(&request),
-                        Event::Reauthorize,
-                    ),
-                    grant,
-                })
-                .collect();
         }
+        let recheck = decided
+            .into_iter()
+            .map(|(grant, request)| Decided {
+                request: PeerRequest::new(
+                    *request.peer(),
+                    request_of(&request),
+                    Event::Reauthorize,
+                ),
+                grant,
+            })
+            .collect();
         let pull = match &ticket {
             Some(ticket) => {
                 self.start_pull(
@@ -258,14 +258,15 @@ impl IrohSessions {
             authorization,
             bounded,
             recheck,
-            key_changes,
+            access_changes,
             pull,
         })
     }
 
     /// Asks the session policy about `request` within the decide timeout.
     async fn decide(&self, request: &PeerRequest) -> policy::Decision {
-        moq_ext_access::policy::decide_within(&*self.access.iroh, request, DECIDE_TIMEOUT).await
+        moq_ext_access::policy::decide_within(&*self.access.iroh_policy(), request, DECIDE_TIMEOUT)
+            .await
     }
 
     /// Decides a session that names `ticket`, which the relay pulls for it.
@@ -351,7 +352,7 @@ impl IrohSessions {
 
     /// Runs an admitted session until it ends, its authorization expires, or the relay shuts down.
     ///
-    /// When the key file changes, the decisions in `recheck` are made again.
+    /// When the access changes, the decisions in `recheck` are made again.
     /// A `bounded` session reaches `--max-session` before its token expires,
     /// so the relay then asks the client to reconnect.
     async fn run(
@@ -361,16 +362,16 @@ impl IrohSessions {
         authorization: &Authorization,
         bounded: bool,
         recheck: &[Decided],
-        key_changes: watch::Receiver<u64>,
+        access_changes: watch::Receiver<u64>,
     ) {
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
         let expiry = expiry(authorization);
         tokio::pin!(expiry);
-        let mut key_changes = (!recheck.is_empty()).then_some(key_changes);
+        let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
         let ending = loop {
             let changed = async {
-                match key_changes.as_mut() {
+                match access_changes.as_mut() {
                     Some(changes) => changes.changed().await.is_ok(),
                     None => std::future::pending().await,
                 }
@@ -391,7 +392,7 @@ impl IrohSessions {
                 }
                 live = changed => {
                     if !live {
-                        key_changes = None;
+                        access_changes = None;
                         continue;
                     }
                     if let Some(ending) = self.decide_again(recheck).await {
@@ -430,26 +431,21 @@ impl IrohSessions {
     /// Makes the decisions in `recheck` again, and returns how to end the session if one changed.
     async fn decide_again(&self, recheck: &[Decided]) -> Option<Ending> {
         for decided in recheck {
-            let decision = moq_ext_access::policy::decide_within(
-                &*self.access.iroh,
-                &decided.request,
-                DECIDE_TIMEOUT,
-            )
-            .await;
+            let decision = self.decide(&decided.request).await;
             match (&decision, ending_for(&decision, &decided.grant)) {
-                (_, None) => debug!("the key file changed, and the token still verifies"),
+                (_, None) => debug!("the access changed, and the session's grant did not"),
                 (Err(rejection), Some(ending)) => {
                     info!(
                         reason = rejection.reason(),
                         code = %rejection.code(),
-                        "the key file changed and the token no longer verifies, closing the session",
+                        "the access changed and the policy now rejects the session, closing it",
                     );
                     return Some(ending);
                 }
                 (Ok(authorization), Some(ending)) => {
                     info!(
                         grant = ?authorization.grant,
-                        "the key file changed the token's grant, asking the client to reconnect",
+                        "the access changed the session's grant, asking the client to reconnect",
                     );
                     return Some(ending);
                 }
@@ -499,7 +495,7 @@ fn ending_for(decision: &policy::Decision, admitted: &Grant) -> Option<Ending> {
     }
 }
 
-/// A decision about a live session, as the relay makes it again when the key file changes.
+/// A decision about a live session, as the relay makes it again when the access changes.
 struct Decided {
     request: PeerRequest,
     /// The grant the decision gave when the session was admitted.
@@ -513,10 +509,10 @@ struct Admitted {
     authorization: Authorization,
     /// Whether the session expires at the relay's max-session bound, before its token does.
     bounded: bool,
-    /// The decisions to make again when the key file changes, empty without a token.
+    /// The decisions to make again when the access changes.
     recheck: Vec<Decided>,
-    /// Sees the key changes since the session was decided.
-    key_changes: watch::Receiver<u64>,
+    /// Sees the access changes since the session was decided.
+    access_changes: watch::Receiver<u64>,
     /// The pull of the ticket the session named, with that name.
     pull: Option<(PullGuard, String)>,
 }

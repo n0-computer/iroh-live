@@ -1,16 +1,19 @@
 //! The relay's access modes, and the access state it decides sessions with.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 
 use iroh::EndpointId;
-use iroh_live_node::policy::DynPolicy;
+use iroh_live_node::policy::{DynPolicy, Policy};
 use moq_auth::{Permissions, serve};
 use moq_ext_access::policy::{Revocations, Verify};
 use moq_net::{Prefix, Prefixes};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::sync::watch;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::{
     Config, Error, IrohTokens,
@@ -53,10 +56,18 @@ fn reaches_owned(prefix: &Prefix) -> bool {
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
+    /// Whether [`Config::access`] set the mode, rather than the other settings.
+    mode_is_explicit: bool,
     /// Decides browser sessions in [`admit`](crate::admit), or `None` when `--auth-url` does.
     pub(crate) browsers: Option<BrowserPolicy>,
-    /// Decides iroh client sessions.
-    pub(crate) iroh: Arc<dyn DynPolicy<EndpointId>>,
+    /// The relay's token verifier for iroh clients.
+    tokens: Option<IrohTokens>,
+    /// Decides iroh clients without a token.
+    anonymous: Arc<dyn DynPolicy<EndpointId>>,
+    /// Decides iroh clients unless the relay got another policy.
+    default_iroh: Arc<dyn DynPolicy<EndpointId>>,
+    /// Decides iroh clients now: the default, or the one [`set_iroh_policy`](Self::set_iroh_policy) set.
+    iroh: Arc<RwLock<Arc<dyn DynPolicy<EndpointId>>>>,
     /// Decides which iroh clients may pull without [open pulls](crate::pull::Pulls::with_open_pulls).
     pub(crate) pull_tokens: Option<Arc<dyn DynPolicy<EndpointId>>>,
     /// The key file iroh clients' JWTs are verified with.
@@ -109,6 +120,83 @@ impl Access {
     #[must_use]
     pub fn mode(&self) -> AccessMode {
         self.mode
+    }
+
+    /// Returns the relay's token verifier for iroh clients, or `None` without a key file or a principal.
+    ///
+    /// Every clone shares the relay's key file and revocations.
+    #[must_use]
+    pub fn tokens(&self) -> Option<IrohTokens> {
+        self.tokens.clone()
+    }
+
+    /// Returns the policy for iroh clients without a token.
+    ///
+    /// On an open relay it is [`relay_policy`], and on a private one it
+    /// grants the `--auth-public*` prefixes, or refuses.
+    #[must_use]
+    pub fn anonymous_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
+        self.anonymous.clone()
+    }
+
+    /// Returns the relay's default policy for iroh clients.
+    ///
+    /// A client with a token gets what [`tokens`](Self::tokens) verifies, and
+    /// one without a token gets the [`anonymous_policy`](Self::anonymous_policy).
+    #[must_use]
+    pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
+        self.default_iroh.clone()
+    }
+
+    /// Replaces the policy that decides iroh client sessions, and decides the live sessions again.
+    ///
+    /// The relay starts with the [`default_iroh_policy`](Self::default_iroh_policy).
+    /// Compose the new policy from this access state to keep the relay's
+    /// token checks, since its verifier is the one the relay keeps current.
+    /// The policy must refuse the clients it should. The relay's tokens still
+    /// decide pulls.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::AccessConfig`] on a relay that is open because its
+    /// config has no auth settings, unless [`Config::access`] says
+    /// [`AccessMode::Open`]. Browsers would read every broadcast there,
+    /// whatever the policy.
+    pub fn set_iroh_policy(&self, policy: impl Policy<EndpointId>) -> Result<(), Error> {
+        if self.mode == AccessMode::Open && !self.mode_is_explicit {
+            return Err(config_error(
+                "a custom iroh policy on a relay without auth settings would serve browsers every \
+                 broadcast; set Config::access to AccessMode::Open to mean that, or to \
+                 AccessMode::Private to refuse browsers without a token",
+            ));
+        }
+        info!("the relay decides iroh clients with a custom policy");
+        *self.iroh.write().expect("poisoned") = Arc::new(policy);
+        self.reauthorize_all();
+        Ok(())
+    }
+
+    /// Decides every live iroh session again, with the relay's current policy.
+    ///
+    /// Call it when the state a policy reads changes, such as a set of
+    /// contacts. A session the policy now refuses closes, and one whose grant
+    /// changed is asked to reconnect.
+    pub fn reauthorize_all(&self) {
+        self.changes.send_modify(|count| *count += 1);
+    }
+
+    /// Reads the key file and the revocation file now, and decides the live iroh sessions again.
+    ///
+    /// The relay does this once a second on its own. Call it to apply a
+    /// change at once, such as on SIGHUP.
+    pub fn reload(&self) {
+        if let Some(keys) = &self.key_file {
+            keys.refresh();
+        }
+        if let Some(revoked) = &self.revoked {
+            revoked.refresh();
+        }
+        self.reauthorize_all();
     }
 
     /// Returns the startup lines that describe the access.
@@ -181,16 +269,15 @@ impl Access {
                 })
             }
         };
-        let iroh: Arc<dyn DynPolicy<EndpointId>> = match (&config.iroh_policy, access, &tokens) {
-            (Some(policy), _, _) => policy.clone(),
-            (None, AccessMode::Open, _) => Arc::new(relay_policy()),
-            (None, AccessMode::Private, Some(tokens)) => Arc::new(
-                Verify::new(tokens.clone())
-                    .with_fallback(anonymous_policy(&anonymous, config.auth_public_own_paths)),
-            ),
-            (None, AccessMode::Private, None) => {
-                anonymous_policy(&anonymous, config.auth_public_own_paths)
+        let anonymous_iroh = match access {
+            AccessMode::Open => Arc::new(relay_policy()),
+            AccessMode::Private => anonymous_policy(&anonymous, config.auth_public_own_paths),
+        };
+        let default_iroh: Arc<dyn DynPolicy<EndpointId>> = match &tokens {
+            Some(tokens) => {
+                Arc::new(Verify::new(tokens.clone()).with_fallback(anonymous_iroh.clone()))
             }
+            None => anonymous_iroh.clone(),
         };
         // No fallback: a pull needs a token.
         let pull_tokens = tokens.as_ref().map(|tokens| {
@@ -199,8 +286,12 @@ impl Access {
         let (summary, warnings) = config.describe(access, &anonymous, relay_id);
         Ok(Self {
             mode: access,
+            mode_is_explicit: config.access.is_some(),
             browsers,
-            iroh,
+            tokens,
+            anonymous: anonymous_iroh,
+            iroh: Arc::new(RwLock::new(default_iroh.clone())),
+            default_iroh,
             pull_tokens,
             key_file,
             revoked,
@@ -268,6 +359,11 @@ impl Access {
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
+
+    /// Returns the policy that decides iroh client sessions now.
+    pub(crate) fn iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
+        self.iroh.read().expect("poisoned").clone()
+    }
 }
 
 impl Config {
@@ -289,11 +385,6 @@ impl Config {
                 flags.join(", ")
             ))),
             Some(access) => Ok(access),
-            None if flags.is_empty() && self.iroh_policy.is_some() => Err(config_error(
-                "Config::iroh_policy is set without auth settings, which would serve browsers \
-                 every broadcast; set Config::access to AccessMode::Open to mean that, or to \
-                 AccessMode::Private to refuse browsers without a token",
-            )),
             None if flags.is_empty() => Ok(AccessMode::Open),
             None => Ok(AccessMode::Private),
         }
@@ -428,9 +519,9 @@ impl Config {
         }
         let admits_a_reader = self.verifies_tokens()
             || self.auth_url.is_some()
-            || self.iroh_policy.is_some()
             || !self.anonymous().subscribe.is_empty();
-        if access == AccessMode::Private && !admits_a_reader {
+        // A private mode set in code may wait for a custom iroh policy.
+        if access == AccessMode::Private && self.access.is_none() && !admits_a_reader {
             let why = if self.auth_public_own_paths {
                 "--auth-public-own-paths admits publishers only"
             } else {
@@ -465,7 +556,6 @@ impl Config {
                     .to_owned(),
             );
         }
-        let custom = "iroh clients: custom policy, not checked by the relay";
         match access {
             AccessMode::Open => {
                 let from = match self.access {
@@ -477,14 +567,9 @@ impl Config {
                     "  browsers: subscribe everything, publish under {}/",
                     crate::ANON
                 ));
-                if self.iroh_policy.is_some() {
-                    lines.push(format!("  {custom}"));
-                } else {
-                    lines.push(
-                        "  iroh clients: subscribe everything, publish at their own paths"
-                            .to_owned(),
-                    );
-                }
+                lines.push(
+                    "  iroh clients: subscribe everything, publish at their own paths".to_owned(),
+                );
                 warnings.push(
                     "access is open: anyone who reaches the relay over WebTransport, or knows its \
                      endpoint id, reads every broadcast on it; pass --auth-key <PATH> to restrict it"
@@ -503,24 +588,17 @@ impl Config {
                     (true, true) => "read nothing, publish at their own paths".to_owned(),
                     (true, false) => format!("{browsers}, and publish at their own paths"),
                 };
-                match (&self.auth_url, &self.iroh_policy) {
-                    (Some(url), _) => lines.push(format!(
+                match &self.auth_url {
+                    Some(url) => lines.push(format!(
                         "  browsers: decided by the auth server at {}",
                         without_credentials(url)
                     )),
-                    (None, Some(_)) => {
-                        lines.push(format!("  browsers without a token: {browsers}"));
-                    }
-                    (None, None) if browsers == iroh => lines.push(format!(
+                    None if browsers == iroh => lines.push(format!(
                         "  without a token: browsers and iroh clients {browsers}"
                     )),
-                    (None, None) => {
-                        lines.push(format!("  browsers without a token: {browsers}"));
-                    }
+                    None => lines.push(format!("  browsers without a token: {browsers}")),
                 }
-                if self.iroh_policy.is_some() {
-                    lines.push(format!("  {custom}"));
-                } else if self.auth_url.is_some() || browsers != iroh {
+                if self.auth_url.is_some() || browsers != iroh {
                     lines.push(format!("  iroh clients without a token: {iroh}"));
                 }
                 if let Some(path) = &self.auth_key {
@@ -564,7 +642,7 @@ impl Config {
                         format_duration(self.max_token_lifetime)
                     ));
                 }
-                if self.auth_url.is_some() && !verifies_tokens && self.iroh_policy.is_none() {
+                if self.auth_url.is_some() && !verifies_tokens {
                     warnings.push(
                         "iroh clients without a public prefix are refused, since --auth-url \
                          decides browsers only; add --auth-key <PATH> or --rcan-principal <KEY> \

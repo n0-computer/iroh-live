@@ -117,9 +117,6 @@ fn a_contradictory_access_config_is_refused() {
 
     let message = refused(&parse(&["--auth-public-own-paths"]));
     assert!(message.contains("publishers only"), "{message}");
-    let mut nothing = parse(&[]);
-    nothing.access = Some(AccessMode::Private);
-    assert!(refused(&nothing).contains("every reader"));
     let message = refused(&parse(&["--auth-public-publish", "demo"]));
     assert!(message.contains("every reader"), "{message}");
 
@@ -132,27 +129,28 @@ fn a_contradictory_access_config_is_refused() {
 }
 
 #[test]
-fn an_iroh_policy_needs_auth_settings_or_an_explicit_mode() {
+fn a_custom_iroh_policy_needs_auth_settings_or_an_explicit_mode() {
     let mut custom = parse(&[]);
-    custom.iroh_policy = Some(Arc::new(relay_policy()));
-    assert!(refused(&custom).contains("Config::iroh_policy"));
+    let err = custom
+        .load_access()
+        .expect("open, inferred")
+        .set_iroh_policy(relay_policy())
+        .expect_err("browsers would read everything");
+    assert!(err.to_string().contains("Config::access"), "{err}");
     custom.access = Some(AccessMode::Open);
     let access = custom.load_access().expect("open, stated");
-    assert_eq!(access.mode, AccessMode::Open);
-    assert!(
-        access
-            .summary
-            .iter()
-            .any(|line| line.contains("custom policy"))
-    );
+    assert_eq!(access.mode(), AccessMode::Open);
+    access
+        .set_iroh_policy(relay_policy())
+        .expect("open, stated");
+    // A private mode set in code admits nobody until a custom policy does.
     custom.access = Some(AccessMode::Private);
-    let access = custom
-        .load_access()
-        .expect("private with a custom iroh policy");
+    let access = custom.load_access().expect("private, stated");
+    access.set_iroh_policy(relay_policy()).expect("private");
     assert!(
-        access.summary.iter().any(|line| line.contains("refused")),
+        access.summary().iter().any(|line| line.contains("refused")),
         "{:?}",
-        access.summary
+        access.summary()
     );
 }
 
@@ -215,7 +213,7 @@ fn a_zero_max_session_is_refused() {
 fn anonymous_iroh(access: &Access) -> Option<iroh_live_node::Grant> {
     let peer = iroh::SecretKey::generate().public();
     let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-    n0_future::future::block_on(DynPolicy::decide(&*access.iroh, &request))
+    n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
         .ok()
         .map(|authorization| authorization.grant)
 }
