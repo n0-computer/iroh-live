@@ -4800,6 +4800,7 @@ dependencies = [
  "postcard",
  "rcan",
  "serde",
+ "strum",
  "tokio",
  "url",
 ]

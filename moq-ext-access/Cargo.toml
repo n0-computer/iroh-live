@@ -25,6 +25,8 @@ postcard = { version = "1.2.0", default-features = false, features = ["use-std"]
 # Capability chains in rcan's delegation format version 2.
 rcan = { workspace = true, optional = true }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
+# The verbs of the resource form, and their names in its text form.
+strum = { workspace = true, optional = true }
 url = "2.5.9"
 
 [features]
@@ -37,6 +39,7 @@ rcan = [
     "dep:ed25519-dalek",
     "dep:postcard",
     "dep:serde",
+    "dep:strum",
 ]
 
 [dev-dependencies]

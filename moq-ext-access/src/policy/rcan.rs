@@ -18,7 +18,7 @@ use moq_net::{Prefix, Prefixes};
 use n0_error::stack_error;
 use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
-use self::resource::{READ, ResourceCap, USE, WRITE, moq_resource};
+use self::resource::{ResourceCap, Verb, moq_resource};
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
 use crate::{Grant, PeerId};
 
@@ -177,9 +177,9 @@ impl MoqCapability {
     fn to_resource(&self, mount: &str) -> ResourceCap {
         let mut cap = ResourceCap::default();
         for (prefixes, verb) in [
-            (&self.subscribe, READ),
-            (&self.publish, WRITE),
-            (&self.pull, USE),
+            (&self.subscribe, Verb::Read),
+            (&self.publish, Verb::Write),
+            (&self.pull, Verb::Use),
         ] {
             for prefix in prefixes {
                 cap.grant_prefix(&moq_resource(mount, prefix), verb);
@@ -193,9 +193,9 @@ impl MoqCapability {
     /// A pull needs `read` and `use` together.
     fn from_resource(cap: &ResourceCap, mount: &str) -> Self {
         Self {
-            subscribe: cap.moq_prefixes(mount, READ),
-            publish: cap.moq_prefixes(mount, WRITE),
-            pull: cap.moq_prefixes(mount, READ | USE),
+            subscribe: cap.moq_prefixes(mount, Verb::Read),
+            publish: cap.moq_prefixes(mount, Verb::Write),
+            pull: cap.moq_prefixes(mount, Verb::Read | Verb::Use),
         }
     }
 

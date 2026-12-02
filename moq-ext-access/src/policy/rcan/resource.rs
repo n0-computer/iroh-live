@@ -7,7 +7,7 @@
 //! ```text
 //! capability = version:u8 (= 1) || admin:u8 || varint(n) || n * boundary
 //! boundary   = varint(len) || at[len] || verbs:u8
-//! verbs      = read 1, list 2, write 4, destroy 8, use 16, configure 32
+//! verbs      = read 1, list 2, write 4, destroy 8, use 16, configure 32, see Verb
 //! ```
 //!
 //! Varints are postcard's. A boundary says that from the key `at` up to the
@@ -27,10 +27,17 @@
 //! `read` have a node pull a ticket under it. The admin byte and the other
 //! verbs mean nothing to a moq node.
 
-use std::cmp::Ordering;
+use std::{
+    cmp::Ordering,
+    collections::BTreeMap,
+    fmt,
+    ops::{BitAnd, BitOr},
+    str::FromStr,
+};
 
 use moq_net::{Prefix, Prefixes};
 use serde::{Deserialize, Serialize};
+use strum::{Display, EnumIter, EnumString, IntoEnumIterator};
 
 /// The version of the byte layout this module reads and writes.
 pub(crate) const VERSION: u8 = 1;
@@ -41,32 +48,132 @@ pub(crate) const MAX_BOUNDARIES: usize = 64;
 /// The longest key an encoded boundary may carry, in bytes.
 pub(crate) const MAX_KEY_LEN: usize = 512;
 
-/// The verb to read a resource, which lets a moq holder subscribe.
-pub(crate) const READ: u8 = 1;
-/// The verb to list resources.
-pub(crate) const LIST: u8 = 1 << 1;
-/// The verb to write a resource, which lets a moq holder publish.
-pub(crate) const WRITE: u8 = 1 << 2;
-/// The verb to destroy a resource.
-const DESTROY: u8 = 1 << 3;
-/// The verb to have a service act with a resource, which lets a moq holder have a node pull.
-pub(crate) const USE: u8 = 1 << 4;
-/// The verb to configure a resource.
-const CONFIGURE: u8 = 1 << 5;
-/// Every verb bit the layout defines.
-const ALL_VERBS: u8 = (1 << 6) - 1;
 /// Every admin bit the layout defines.
 const ALL_ADMIN: u8 = (1 << 6) - 1;
 
-/// The verbs in the order the text form spells them.
-const VERB_NAMES: [(u8, &str); 6] = [
-    (READ, "read"),
-    (LIST, "list"),
-    (WRITE, "write"),
-    (DESTROY, "destroy"),
-    (USE, "use"),
-    (CONFIGURE, "configure"),
-];
+/// A verb of the resource form, with the bit it sets in a boundary.
+///
+/// A moq node acts on `read`, `write` and `use`. It still decodes and spells
+/// the others, so a chain that carries them round-trips and shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, Display, EnumString)]
+#[strum(serialize_all = "lowercase")]
+#[repr(u8)]
+pub(crate) enum Verb {
+    /// Reads a resource, which lets a moq holder subscribe.
+    Read = 1,
+    /// Lists resources, which a moq node ignores.
+    List = 1 << 1,
+    /// Writes a resource, which lets a moq holder publish.
+    Write = 1 << 2,
+    /// Destroys a resource, which a moq node ignores.
+    Destroy = 1 << 3,
+    /// Has a service act with a resource, which with `read` lets a moq holder have a node pull.
+    Use = 1 << 4,
+    /// Configures a resource, which a moq node ignores.
+    Configure = 1 << 5,
+}
+
+/// A set of [`Verb`]s, stored as their bits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Verbs(u8);
+
+impl Verbs {
+    /// Every verb the layout defines.
+    const ALL: Self = Self((1 << 6) - 1);
+
+    /// Returns the set with these bits, or `None` if a bit names no verb.
+    fn from_bits(bits: u8) -> Option<Self> {
+        (bits & !Self::ALL.0 == 0).then_some(Self(bits))
+    }
+
+    /// Returns the bits of the set, as a boundary stores them.
+    pub(crate) fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Reports whether the set holds every verb of `other`.
+    pub(crate) fn contains(self, other: impl Into<Self>) -> bool {
+        let other = other.into();
+        self.0 & other.0 == other.0
+    }
+
+    /// Adds `verb` to the set.
+    pub(crate) fn insert(&mut self, verb: Verb) {
+        self.0 |= verb as u8;
+    }
+
+    /// Reports whether the set holds no verb.
+    fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns the verbs of the set, in the order of their bits.
+    pub(crate) fn iter(self) -> impl Iterator<Item = Verb> {
+        Verb::iter().filter(move |verb| self.contains(*verb))
+    }
+}
+
+impl From<Verb> for Verbs {
+    fn from(verb: Verb) -> Self {
+        Self(verb as u8)
+    }
+}
+
+impl<T: Into<Self>> BitOr<T> for Verbs {
+    type Output = Self;
+
+    fn bitor(self, other: T) -> Self {
+        Self(self.0 | other.into().0)
+    }
+}
+
+impl<T: Into<Verbs>> BitOr<T> for Verb {
+    type Output = Verbs;
+
+    fn bitor(self, other: T) -> Verbs {
+        Verbs::from(self) | other
+    }
+}
+
+impl BitAnd for Verbs {
+    type Output = Self;
+
+    fn bitand(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
+impl fmt::Display for Verbs {
+    /// Spells the set as the text form does: `all`, or the verbs joined by commas.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == Self::ALL {
+            return f.write_str("all");
+        }
+        for (nth, verb) in self.iter().enumerate() {
+            if nth > 0 {
+                f.write_str(",")?;
+            }
+            write!(f, "{verb}")?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for Verbs {
+    type Err = strum::ParseError;
+
+    /// Parses the text form: `all`, or verbs joined by commas.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text == "all" {
+            return Ok(Self::ALL);
+        }
+        text.split(',')
+            .try_fold(Self::default(), |mut verbs, name| {
+                verbs.insert(name.parse()?);
+                Ok(verbs)
+            })
+    }
+}
 
 /// A capability in the resource form, always canonical.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +189,7 @@ pub(crate) struct ResourceCap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Boundary {
     at: Vec<u8>,
-    verbs: u8,
+    verbs: Verbs,
 }
 
 /// The byte layout of a [`ResourceCap`], as postcard writes a tuple struct.
@@ -94,7 +201,7 @@ impl From<ResourceCap> for Wire {
         let boundaries = cap
             .boundaries
             .into_iter()
-            .map(|boundary| (boundary.at, boundary.verbs))
+            .map(|boundary| (boundary.at, boundary.verbs.bits()))
             .collect();
         Self(VERSION, cap.admin, boundaries)
     }
@@ -113,33 +220,27 @@ impl TryFrom<Wire> for ResourceCap {
         if boundaries.len() > MAX_BOUNDARIES {
             return Err("too many boundaries");
         }
-        let mut previous: Option<&(Vec<u8>, u8)> = None;
-        for boundary in &boundaries {
-            let (at, verbs) = boundary;
+        let mut checked: Vec<Boundary> = Vec::with_capacity(boundaries.len());
+        for (at, verbs) in boundaries {
             if at.len() > MAX_KEY_LEN {
                 return Err("boundary key too long");
             }
-            if verbs & !ALL_VERBS != 0 {
-                return Err("unknown verb bit");
-            }
-            match previous {
-                None if *verbs == 0 => return Err("leading boundary grants nothing"),
-                Some((before, _)) if at <= before => {
+            let verbs = Verbs::from_bits(verbs).ok_or("unknown verb bit")?;
+            match checked.last() {
+                None if verbs.is_empty() => return Err("leading boundary grants nothing"),
+                Some(before) if at <= before.at => {
                     return Err("boundaries are not strictly increasing");
                 }
-                Some((_, before)) if before == verbs => {
+                Some(before) if before.verbs == verbs => {
                     return Err("adjacent boundaries share their verbs");
                 }
                 _ => {}
             }
-            previous = Some(boundary);
+            checked.push(Boundary { at, verbs });
         }
         Ok(Self {
             admin,
-            boundaries: boundaries
-                .into_iter()
-                .map(|(at, verbs)| Boundary { at, verbs })
-                .collect(),
+            boundaries: checked,
         })
     }
 }
@@ -155,15 +256,16 @@ impl ResourceCap {
     ///
     /// The empty prefix is every key.
     #[cfg(test)]
-    pub(crate) fn prefix(prefix: &[u8], verbs: u8) -> Self {
+    pub(crate) fn prefix(prefix: &[u8], verbs: impl Into<Verbs>) -> Self {
         let mut cap = Self::default();
         cap.grant_prefix(prefix, verbs);
         cap
     }
 
     /// Adds `verbs` over every key starting with `prefix`, on top of what the capability grants.
-    pub(crate) fn grant_prefix(&mut self, prefix: &[u8], verbs: u8) {
-        if verbs == 0 {
+    pub(crate) fn grant_prefix(&mut self, prefix: &[u8], verbs: impl Into<Verbs>) {
+        let verbs = verbs.into();
+        if verbs.is_empty() {
             return;
         }
         let mut mask = vec![Boundary {
@@ -171,7 +273,10 @@ impl ResourceCap {
             verbs,
         }];
         if let Some(end) = successor(prefix) {
-            mask.push(Boundary { at: end, verbs: 0 });
+            mask.push(Boundary {
+                at: end,
+                verbs: Verbs::default(),
+            });
         }
         *self = self.join(&Self {
             admin: 0,
@@ -182,7 +287,7 @@ impl ResourceCap {
     /// Reports whether this capability grants everything `other` does.
     pub(crate) fn permits(&self, other: &Self) -> bool {
         self.admin & other.admin == other.admin
-            && self.zip(other).all(|(_, have, need)| have & need == need)
+            && self.zip(other).all(|(_, have, need)| have.contains(need))
     }
 
     /// Returns what both this capability and `other` grant.
@@ -202,10 +307,10 @@ impl ResourceCap {
     }
 
     /// Walks the boundaries of both sides in key order, with the verbs each side has from there.
-    fn zip<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = (Vec<u8>, u8, u8)> + 'a {
+    fn zip<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = (Vec<u8>, Verbs, Verbs)> + 'a {
         let (a, b) = (&self.boundaries, &other.boundaries);
         let (mut i, mut j) = (0, 0);
-        let (mut left, mut right) = (0, 0);
+        let (mut left, mut right) = (Verbs::default(), Verbs::default());
         std::iter::from_fn(move || {
             let at = match (a.get(i), b.get(j)) {
                 (None, None) => return None,
@@ -246,11 +351,11 @@ impl ResourceCap {
     /// Returns the maximal key intervals where every verb of `mask` holds.
     ///
     /// Each is a start key and an exclusive end, `None` for the end of the keyspace.
-    fn intervals(&self, mask: u8) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
+    fn intervals(&self, mask: Verbs) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
         let mut out = Vec::new();
         let mut start: Option<&[u8]> = None;
         for boundary in &self.boundaries {
-            let holds = boundary.verbs & mask == mask;
+            let holds = boundary.verbs.contains(mask);
             match (start, holds) {
                 (None, true) => start = Some(&boundary.at),
                 (Some(from), false) => {
@@ -272,8 +377,8 @@ impl ResourceCap {
     /// that starts at `<mount>/P/` and holds all of it grants the prefix `P`.
     /// Any other interval grants nothing, so a range that is no clean subtree
     /// maps to less than it covers, never to more.
-    pub(crate) fn moq_prefixes(&self, mount: &str, mask: u8) -> Prefixes {
-        self.intervals(mask)
+    pub(crate) fn moq_prefixes(&self, mount: &str, mask: impl Into<Verbs>) -> Prefixes {
+        self.intervals(mask.into())
             .iter()
             .filter_map(|(start, end)| moq_prefix(mount, start, end.as_deref()))
             .collect()
@@ -289,21 +394,16 @@ impl ResourceCap {
     /// a grant over another mount or over a single key without a trailing
     /// `/`, grants nothing on a moq node.
     pub(crate) fn spell(&self, mount: &str) -> Vec<(String, bool)> {
-        let mut grants: std::collections::BTreeMap<(Vec<u8>, Option<Vec<u8>>), u8> =
-            std::collections::BTreeMap::new();
-        for (bit, _) in VERB_NAMES {
-            for interval in self.intervals(bit) {
-                *grants.entry(interval).or_default() |= bit;
+        let mut grants: BTreeMap<(Vec<u8>, Option<Vec<u8>>), Verbs> = BTreeMap::new();
+        for verb in Verb::iter() {
+            for interval in self.intervals(verb.into()) {
+                grants.entry(interval).or_default().insert(verb);
             }
         }
         grants
             .into_iter()
             .map(|((start, end), verbs)| {
-                let text = format!(
-                    "{}:{}",
-                    spell_verbs(verbs),
-                    spell_resource(&start, end.as_deref())
-                );
+                let text = format!("{verbs}:{}", spell_resource(&start, end.as_deref()));
                 (text, moq_prefix(mount, &start, end.as_deref()).is_some())
             })
             .collect()
@@ -311,11 +411,11 @@ impl ResourceCap {
 }
 
 /// Returns the canonical boundaries for `values`, whose keys strictly increase.
-fn canonical(values: impl Iterator<Item = (Vec<u8>, u8)>) -> Vec<Boundary> {
+fn canonical(values: impl Iterator<Item = (Vec<u8>, Verbs)>) -> Vec<Boundary> {
     let mut out: Vec<Boundary> = Vec::new();
     for (at, verbs) in values {
         match out.last() {
-            None if verbs == 0 => continue,
+            None if verbs.is_empty() => continue,
             Some(previous) if previous.verbs == verbs => continue,
             _ => out.push(Boundary { at, verbs }),
         }
@@ -370,19 +470,6 @@ fn moq_prefix(mount: &str, start: &[u8], end: Option<&[u8]>) -> Option<Prefix> {
     let path = start.strip_prefix(root.as_bytes())?.strip_suffix(b"/")?;
     let prefix: Prefix = std::str::from_utf8(path).ok()?.parse().ok()?;
     (!prefix.is_empty() && holds_subtree(start)).then_some(prefix)
-}
-
-/// Spells `verbs` as the text form does: `all`, or their names joined by commas.
-fn spell_verbs(verbs: u8) -> String {
-    if verbs == ALL_VERBS {
-        return "all".to_owned();
-    }
-    VERB_NAMES
-        .iter()
-        .filter(|(bit, _)| verbs & bit != 0)
-        .map(|(_, name)| *name)
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// Spells the keys from `from` up to `to` as a resource, or as a range when no resource names exactly them.
@@ -452,7 +539,7 @@ mod tests {
     /// The layout is the shared one: version, admin, then each boundary's key and verbs.
     #[test]
     fn golden_layout() {
-        let mut cap = ResourceCap::prefix(b"kv/", READ | LIST);
+        let mut cap = ResourceCap::prefix(b"kv/", Verb::Read | Verb::List);
         cap.admin = 0x01;
         let bytes = encode(&cap);
         assert_eq!(
@@ -468,7 +555,7 @@ mod tests {
     /// A moq grant of `read,write:moq/live/alice/` has the bytes another tool writes for it.
     #[test]
     fn golden_moq_grant() {
-        let cap = ResourceCap::prefix(b"moq/live/alice/", READ | WRITE);
+        let cap = ResourceCap::prefix(b"moq/live/alice/", Verb::Read | Verb::Write);
         let mut expected = vec![1, 0, 2, 15];
         expected.extend_from_slice(b"moq/live/alice/");
         expected.extend_from_slice(&[0x05, 15]);
@@ -539,11 +626,14 @@ mod tests {
 
     #[test]
     fn a_meet_grants_what_both_grant() {
-        let mut team = ResourceCap::prefix(b"moq/live/", READ);
-        team.grant_prefix(b"moq/live/alice/", READ | WRITE);
-        let camera = ResourceCap::prefix(b"moq/live/alice/cam/", WRITE);
+        let mut team = ResourceCap::prefix(b"moq/live/", Verb::Read);
+        team.grant_prefix(b"moq/live/alice/", Verb::Read | Verb::Write);
+        let camera = ResourceCap::prefix(b"moq/live/alice/cam/", Verb::Write);
         let meet = team.meet(&camera);
-        assert_eq!(meet, ResourceCap::prefix(b"moq/live/alice/cam/", WRITE));
+        assert_eq!(
+            meet,
+            ResourceCap::prefix(b"moq/live/alice/cam/", Verb::Write)
+        );
         assert!(team.permits(&meet) && camera.permits(&meet));
         assert!(!camera.permits(&team));
         // A meet decodes as itself, so a link can carry it.
@@ -553,9 +643,9 @@ mod tests {
 
     #[test]
     fn a_grant_spells_as_the_text_form() {
-        let mut cap = ResourceCap::prefix(b"moq/live/", READ);
-        cap.grant_prefix(b"moq/live/alice/", READ | WRITE);
-        cap.grant_prefix(b"secret/app/", READ | LIST);
+        let mut cap = ResourceCap::prefix(b"moq/live/", Verb::Read);
+        cap.grant_prefix(b"moq/live/alice/", Verb::Read | Verb::Write);
+        cap.grant_prefix(b"secret/app/", Verb::Read | Verb::List);
         assert_eq!(
             cap.spell("moq"),
             [
@@ -565,20 +655,47 @@ mod tests {
             ]
         );
         assert_eq!(
-            ResourceCap::prefix(b"", ALL_VERBS).spell("moq"),
+            ResourceCap::prefix(b"", Verbs::ALL).spell("moq"),
             [("all:*".to_owned(), true)]
         );
-        let odd = decode_boundaries(&[(b"moq/a/", READ), (b"moq/c/", 0)]).expect("canonical");
+        let odd =
+            decode_boundaries(&[(b"moq/a/", Verb::Read as u8), (b"moq/c/", 0)]).expect("canonical");
         assert_eq!(
             odd.spell("moq"),
             [("read:[moq/a/, moq/c/)".to_owned(), true)]
         );
     }
 
+    /// Each verb keeps its bit of the shared layout, and a set spells and parses as the text form.
+    #[test]
+    fn verbs_keep_their_bits_and_text() {
+        let bits: Vec<(String, u8)> = Verb::iter()
+            .map(|verb| (verb.to_string(), verb as u8))
+            .collect();
+        let expected = [
+            ("read", 1),
+            ("list", 2),
+            ("write", 4),
+            ("destroy", 8),
+            ("use", 16),
+            ("configure", 32),
+        ]
+        .map(|(name, bit)| (name.to_owned(), bit));
+        assert_eq!(bits, expected);
+        let set = Verb::Read | Verb::Use;
+        assert_eq!(set.to_string(), "read,use");
+        assert_eq!("read,use".parse::<Verbs>().ok(), Some(set));
+        assert_eq!("all".parse::<Verbs>().ok(), Some(Verbs::ALL));
+        assert_eq!(Verbs::ALL.to_string(), "all");
+        assert!("read,own".parse::<Verbs>().is_err());
+        assert!(set.contains(Verb::Use) && !set.contains(Verb::Read | Verb::Write));
+        assert_eq!(set.iter().collect::<Vec<_>>(), [Verb::Read, Verb::Use]);
+    }
+
     /// A control character in a resource is spelled escaped.
     #[test]
     fn a_control_character_is_spelled_escaped() {
-        let cap = ResourceCap::prefix(b"moq/a\x1b[2J/", READ);
+        let cap = ResourceCap::prefix(b"moq/a\x1b[2J/", Verb::Read);
         assert_eq!(
             cap.spell("moq"),
             [("read:moq/a\\u{1b}[2J/".to_owned(), true)]
@@ -588,23 +705,32 @@ mod tests {
     #[test]
     fn a_subtree_under_the_mount_maps_to_its_prefix() {
         let prefixes = |cap: &ResourceCap, mask| cap.moq_prefixes("moq", mask);
-        let mut cap = ResourceCap::prefix(b"moq/live/", READ);
-        cap.grant_prefix(b"moq/live/alice/", READ | WRITE);
-        assert_eq!(prefixes(&cap, READ), Prefixes::from(prefix("live")));
-        assert_eq!(prefixes(&cap, WRITE), Prefixes::from(prefix("live/alice")));
+        let mut cap = ResourceCap::prefix(b"moq/live/", Verb::Read);
+        cap.grant_prefix(b"moq/live/alice/", Verb::Read | Verb::Write);
+        assert_eq!(prefixes(&cap, Verb::Read), Prefixes::from(prefix("live")));
+        assert_eq!(
+            prefixes(&cap, Verb::Write),
+            Prefixes::from(prefix("live/alice"))
+        );
         // The mount itself, and every key, are every path.
         assert_eq!(
-            prefixes(&ResourceCap::prefix(b"moq/", READ), READ),
+            prefixes(&ResourceCap::prefix(b"moq/", Verb::Read), Verb::Read),
             Prefixes::all()
         );
         assert_eq!(
-            prefixes(&ResourceCap::prefix(b"", READ), READ),
+            prefixes(&ResourceCap::prefix(b"", Verb::Read), Verb::Read),
             Prefixes::all()
         );
         // Another mount grants nothing here.
-        assert!(prefixes(&ResourceCap::prefix(b"moq-eu/live/", READ), READ).is_empty());
+        assert!(
+            prefixes(
+                &ResourceCap::prefix(b"moq-eu/live/", Verb::Read),
+                Verb::Read
+            )
+            .is_empty()
+        );
         assert_eq!(
-            ResourceCap::prefix(b"moq-eu/live/", READ).moq_prefixes("moq-eu", READ),
+            ResourceCap::prefix(b"moq-eu/live/", Verb::Read).moq_prefixes("moq-eu", Verb::Read),
             Prefixes::from(prefix("live"))
         );
     }
@@ -612,19 +738,22 @@ mod tests {
     /// A grant without the trailing slash names one key, which is no moq path.
     #[test]
     fn a_grant_without_the_trailing_slash_grants_nothing() {
-        let cap = ResourceCap::prefix(b"moq/live/alice", READ | WRITE);
-        assert!(cap.moq_prefixes("moq", READ).is_empty());
-        let single = decode_boundaries(&[(b"moq/live/alice", READ), (b"moq/live/alice\0", 0)])
-            .expect("canonical");
-        assert!(single.moq_prefixes("moq", READ).is_empty());
+        let cap = ResourceCap::prefix(b"moq/live/alice", Verb::Read | Verb::Write);
+        assert!(cap.moq_prefixes("moq", Verb::Read).is_empty());
+        let single = decode_boundaries(&[
+            (b"moq/live/alice", Verb::Read as u8),
+            (b"moq/live/alice\0", 0),
+        ])
+        .expect("canonical");
+        assert!(single.moq_prefixes("moq", Verb::Read).is_empty());
         assert_eq!(
             single.spell("moq"),
             [("read:moq/live/alice".to_owned(), false)]
         );
         // Nor does a prefix `moq/live/alice` reach `moq/live/alicea/`.
         assert!(
-            !ResourceCap::prefix(b"moq/live/alice/", READ)
-                .moq_prefixes("moq", READ)
+            !ResourceCap::prefix(b"moq/live/alice/", Verb::Read)
+                .moq_prefixes("moq", Verb::Read)
                 .matches("live/alicea")
         );
     }
@@ -632,24 +761,30 @@ mod tests {
     /// A range that is no clean subtree maps to less than it covers, never to more.
     #[test]
     fn an_odd_range_maps_to_less() {
-        let range = decode_boundaries(&[(b"moq/a/", READ), (b"moq/c/", 0)]).expect("canonical");
-        assert_eq!(range.moq_prefixes("moq", READ), Prefixes::from(prefix("a")));
-        let partial = decode_boundaries(&[(b"moq/a/", READ), (b"moq/a/m", 0)]).expect("canonical");
-        assert!(partial.moq_prefixes("moq", READ).is_empty());
-        let before = decode_boundaries(&[(b"", READ), (b"moq/b", 0)]).expect("canonical");
-        assert!(before.moq_prefixes("moq", READ).is_empty());
-        let invalid = ResourceCap::prefix(b"moq/a//b/", READ);
-        assert!(invalid.moq_prefixes("moq", READ).is_empty());
+        let range =
+            decode_boundaries(&[(b"moq/a/", Verb::Read as u8), (b"moq/c/", 0)]).expect("canonical");
+        assert_eq!(
+            range.moq_prefixes("moq", Verb::Read),
+            Prefixes::from(prefix("a"))
+        );
+        let partial = decode_boundaries(&[(b"moq/a/", Verb::Read as u8), (b"moq/a/m", 0)])
+            .expect("canonical");
+        assert!(partial.moq_prefixes("moq", Verb::Read).is_empty());
+        let before =
+            decode_boundaries(&[(b"", Verb::Read as u8), (b"moq/b", 0)]).expect("canonical");
+        assert!(before.moq_prefixes("moq", Verb::Read).is_empty());
+        let invalid = ResourceCap::prefix(b"moq/a//b/", Verb::Read);
+        assert!(invalid.moq_prefixes("moq", Verb::Read).is_empty());
     }
 
     /// Pulls need `read` and `use` together.
     #[test]
     fn the_pull_verb_needs_read_too() {
-        let mut cap = ResourceCap::prefix(b"moq/live/", READ);
-        cap.grant_prefix(b"moq/live/alice/", READ | USE);
-        cap.grant_prefix(b"moq/other/", USE);
+        let mut cap = ResourceCap::prefix(b"moq/live/", Verb::Read);
+        cap.grant_prefix(b"moq/live/alice/", Verb::Read | Verb::Use);
+        cap.grant_prefix(b"moq/other/", Verb::Use);
         assert_eq!(
-            cap.moq_prefixes("moq", READ | USE),
+            cap.moq_prefixes("moq", Verb::Read | Verb::Use),
             Prefixes::from(prefix("live/alice"))
         );
     }
