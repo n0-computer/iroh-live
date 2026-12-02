@@ -42,6 +42,20 @@
     --blue: #6aaeff;
     --header: rgba(17, 17, 19, .94);
     --logo-tile: #232127;
+    /* Code: One Dark, with its lighter comment grey (mono-2). */
+    --code-bg: #282c34;
+    --code-fg: #abb2bf;
+    --code-bright: #d7dae0;
+    --code-muted: #9da5b4;
+    --code-line: #3e4451;
+    --code-comment: #828997;
+    --code-keyword: #c678dd;
+    --code-string: #98c379;
+    --code-number: #d19a66;
+    --code-type: #e5c07b;
+    --code-function: #61afef;
+    --code-macro: #56b6c2;
+    --code-variable: #e06c75;
     color-scheme: dark;
 }
 :root[data-theme="light"] {
@@ -61,6 +75,21 @@
     --blue: #246bc2;
     --header: rgba(255, 255, 255, .95);
     --logo-tile: #fbeceb;
+    /* Code: One Light. The comment grey is its mono-2, and green, yellow,
+       blue, cyan and red are darkened to 4.5:1 on the background. */
+    --code-bg: #fafafa;
+    --code-fg: #383a42;
+    --code-bright: #202227;
+    --code-muted: #696c77;
+    --code-line: #e5e5e6;
+    --code-comment: #696c77;
+    --code-keyword: #a626a4;
+    --code-string: #40803f;
+    --code-number: #986801;
+    --code-type: #9b6a01;
+    --code-function: #2d6af1;
+    --code-macro: #017baf;
+    --code-variable: #da3020;
     color-scheme: light;
 }
 :root {
@@ -69,21 +98,6 @@
     --mono: Plex, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --shadow: rgba(0, 0, 0, .33);
     --scrim: rgba(0, 0, 0, .45);
-    /* Code blocks are dark in both themes: base16 ocean, with the dark
-       theme's accent for keywords. */
-    --code-bg: #1b2b34;
-    --code-fg: #c0c5ce;
-    --code-bright: #eff1f5;
-    --code-muted: #a7adba;
-    --code-line: #3b4650;
-    --code-comment: #65737e;
-    --code-keyword: #ff8f8a;
-    --code-string: #a3be8c;
-    --code-number: #d08770;
-    --code-type: #ebcb8b;
-    --code-function: #8fa1b3;
-    --code-variable: #bf616a;
-    --code-property: #96b5b4;
     /* The front page's dark red bands, the same in both themes. */
     --band-bg: #3b1d20;
     --band-panel: #2d1517;
@@ -192,3 +206,25 @@
 @media print {
     .site-header { display: none; }
 }
+
+/* -- Syntax ----------------------------------------------------------------- */
+
+/* One set of colours for the front page's highlighter (`.syntax-*`) and
+   mdBook's highlight.js (`.hljs-*`). The `.hljs` prefix outranks mdBook's
+   own highlight stylesheets, which it still loads. highlight.js 10, which
+   mdBook bundles, marks a definition's name as `.hljs-function .hljs-title`
+   or `.hljs-class .hljs-title`, a macro call as `built_in` and a lifetime
+   as `symbol`; newer versions use `title.function_` and `title.class_`. */
+.hljs { color: var(--code-fg); background: none; }
+.syntax-comment, .hljs .hljs-comment, .hljs .hljs-quote { color: var(--code-comment); font-style: italic; }
+.syntax-keyword, .hljs .hljs-keyword, .hljs .hljs-selector-tag, .hljs .hljs-doctag { color: var(--code-keyword); }
+.syntax-string, .hljs .hljs-string, .hljs .hljs-regexp, .hljs .hljs-addition, .hljs .hljs-attribute { color: var(--code-string); }
+.syntax-number, .hljs .hljs-number, .hljs .hljs-literal { color: var(--code-number); }
+.syntax-function, .hljs .hljs-title, .hljs .hljs-title.function_, .hljs .hljs-section, .hljs .hljs-link { color: var(--code-function); }
+.syntax-type, .hljs .hljs-type, .hljs .hljs-title.class_, .hljs .hljs-class .hljs-title, .hljs .hljs-selector-class { color: var(--code-type); }
+.syntax-macro, .hljs .hljs-built_in, .hljs .hljs-meta, .hljs .hljs-selector-id { color: var(--code-macro); }
+.syntax-lifetime, .hljs .hljs-symbol, .hljs .hljs-variable, .hljs .hljs-template-variable, .hljs .hljs-attr,
+.hljs .hljs-name, .hljs .hljs-tag, .hljs .hljs-property, .hljs .hljs-bullet, .hljs .hljs-deletion { color: var(--code-variable); }
+.hljs .hljs-params, .hljs .hljs-punctuation, .hljs .hljs-operator { color: var(--code-fg); }
+.hljs .hljs-emphasis { font-style: italic; }
+.hljs .hljs-strong { font-weight: bold; }

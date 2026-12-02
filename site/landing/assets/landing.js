@@ -32,7 +32,8 @@
   // kept as it is, and only wrapped in spans.
   const KEYWORDS = {
     rust: ["use", "pub", "fn", "async", "await", "let", "mut", "move", "if", "else", "match", "for", "in",
-      "return", "struct", "impl", "trait", "enum", "const", "static", "as", "self", "true", "false"],
+      "return", "struct", "impl", "trait", "enum", "const", "static", "as", "self", "true", "false",
+      "where", "dyn", "ref", "loop", "while", "break", "continue", "crate", "super", "mod", "type", "unsafe"],
     shell: [],
   };
   function tokenize(line, language, state) {
@@ -61,14 +62,18 @@
           else if (rest[i] === first) { length = i + 1; break; }
         }
         cls = "syntax-string";
+      } else if (language === "rust" && /^'[A-Za-z_]\w*(?!')/.test(rest)) {
+        // A lifetime, such as 'static. A char literal ends with a quote.
+        length = rest.match(/^'[A-Za-z_]\w*/)[0].length; cls = "syntax-lifetime";
       } else if (/[0-9]/.test(first)) {
         length = rest.match(/^[0-9A-Za-z._]+/)[0].length; cls = "syntax-number";
       } else if (/[A-Za-z_]/.test(first)) {
         const word = rest.match(/^[A-Za-z0-9_]+/)[0];
         length = word.length;
         if ((KEYWORDS[language] || []).includes(word)) cls = "syntax-keyword";
+        else if (language === "rust" && rest[length] === "!") { length += 1; cls = "syntax-macro"; }
         else if (/[A-Z]/.test(first)) cls = "syntax-type";
-        else if (/^\s*[(!]/.test(rest.slice(length))) cls = "syntax-function";
+        else if (/^\s*\(/.test(rest.slice(length))) cls = "syntax-function";
       } else {
         length = 1;
       }

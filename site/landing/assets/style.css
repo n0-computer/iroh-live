@@ -566,7 +566,7 @@ summary:hover {
 }
 
 .code-tabs button.active {
-    border-bottom-color: var(--code-keyword);
+    border-bottom-color: var(--accent);
     color: var(--code-bright);
     background: var(--code-line);
 }

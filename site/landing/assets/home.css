@@ -358,9 +358,3 @@
     color: var(--code-fg);
 }
 
-.home-page .syntax-keyword { color: var(--code-keyword); }
-.home-page .syntax-string { color: var(--code-string); }
-.home-page .syntax-number { color: var(--code-number); }
-.home-page .syntax-type { color: var(--code-type); }
-.home-page .syntax-function { color: var(--code-function); }
-.home-page .syntax-comment { color: var(--code-comment); }

@@ -188,8 +188,7 @@ body {
 }
 #mdbook-content main a > code { color: inherit; }
 
-/* Code blocks: a dark block in both themes with a label bar, as in the
-   docs design (base16 ocean). */
+/* Code blocks: a block in the code colours of the current theme, with a label bar. */
 #mdbook-content main pre {
     position: relative;
     margin: 24px 0; padding: 0;
@@ -217,24 +216,13 @@ body {
     background: var(--code-bg); color: var(--code-fg);
     font: 12px/1.5 var(--mono); cursor: pointer;
 }
-#mdbook-content main pre > .buttons button:hover { border-color: var(--code-keyword); color: var(--code-bright); }
+#mdbook-content main pre > .buttons button:hover { border-color: var(--accent); color: var(--code-bright); }
 #mdbook-content main pre > .buttons button.clip-button::before { display: none; }
 #mdbook-content main pre > .buttons button.clip-button::after { content: "Copy"; }
 #mdbook-content main pre > .buttons button.clip-button.tooltipped::after { content: none; }
 #mdbook-content main pre > .buttons .tooltiptext { position: static; visibility: visible; display: inline; font-style: normal; background: none; color: inherit; padding: 0; width: auto; }
 #mdbook-content main pre > .buttons .tooltiptext::after { display: none; }
 #mdbook-content main pre > .buttons .tooltiptext:empty { display: none; }
-.hljs { color: var(--code-fg); background: none; }
-.hljs-comment, .hljs-quote, .hljs-meta { color: var(--code-comment); }
-.hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-name, .hljs-tag { color: var(--code-keyword); }
-.hljs-string, .hljs-title.class_.inherited__, .hljs-addition, .hljs-regexp { color: var(--code-string); }
-.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet { color: var(--code-number); }
-.hljs-type, .hljs-title.class_, .hljs-class .hljs-title { color: var(--code-type); }
-.hljs-title, .hljs-title.function_, .hljs-section, .hljs-function .hljs-title { color: var(--code-function); }
-.hljs-variable, .hljs-template-variable, .hljs-attr, .hljs-attribute, .hljs-params, .hljs-link, .hljs-deletion { color: var(--code-variable); }
-.hljs-selector-id, .hljs-selector-class, .hljs-property { color: var(--code-property); }
-.hljs-emphasis { font-style: italic; }
-.hljs-strong { font-weight: bold; }
 /* rustdoc's hidden doctest lines. */
 #mdbook-content main pre .boring { opacity: .5; }
 
