@@ -6,7 +6,8 @@ mod args;
 mod backend;
 mod call;
 mod devices;
-#[cfg(test)]
+// The docs assume Linux-only sources such as `rpicam`, so their commands are checked on Linux.
+#[cfg(all(test, target_os = "linux"))]
 mod doc_commands;
 mod playback;
 mod publish;

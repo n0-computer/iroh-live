@@ -4,6 +4,9 @@
 //! leaves these to this test, which links the relay's [`Config`]. Both share
 //! the scan by including its file.
 
+// The docs assume Linux-only sources such as `rpicam`, so their commands are checked on Linux.
+#![cfg(target_os = "linux")]
+
 use std::path::Path;
 
 use clap::Parser;
