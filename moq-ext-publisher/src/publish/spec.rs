@@ -113,7 +113,9 @@ impl LocalBroadcast {
     /// use moq_ext_sources::spec::MediaSpec;
     ///
     /// let broadcast = LocalBroadcast::new();
-    /// broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
+    /// broadcast
+    ///     .set_spec(&MediaSpec::test(), MediaEncoding::default())
+    ///     .await?;
     /// # Ok(())
     /// # }
     /// ```
@@ -172,8 +174,8 @@ impl LocalBroadcast {
     /// use moq_ext_sources::spec::{AudioSourceSpec, MediaSpec, TestTone, VideoOpenOptions};
     ///
     /// let broadcast = LocalBroadcast::new();
-    /// let spec = MediaSpec::new("test:bounce".parse()?)
-    ///     .with_audio(AudioSourceSpec::Test(TestTone::Beeps));
+    /// let spec =
+    ///     MediaSpec::new("test:bounce".parse()?).with_audio(AudioSourceSpec::Test(TestTone::Beeps));
     /// let encoding = VideoEncoding::single(VideoRendition::p360());
     /// let options = VideoOpenOptions::default().with_size(moq_video::Size::new(640, 360));
     /// broadcast.set_spec_with(&spec, &options, encoding).await?;

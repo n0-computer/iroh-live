@@ -16,7 +16,10 @@
 //!
 //! // Publish a broadcast this process writes, created in the route table.
 //! let publication = node.publish("demo/studio", Audience::Granted)?;
-//! let _track = publication.broadcast().create_track("video", None).ok_or("the track exists")?;
+//! let _track = publication
+//!     .broadcast()
+//!     .create_track("video", None)
+//!     .ok_or("the track exists")?;
 //!
 //! // Resolve a peer's broadcast, dialing the peer if no route exists yet.
 //! let subscription = node.subscribe("demo/camera", Reach::Both(peer)).await?;

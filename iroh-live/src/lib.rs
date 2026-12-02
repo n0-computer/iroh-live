@@ -195,10 +195,6 @@ pub mod media {
 pub use iroh_live_node as node;
 /// The moq-net this crate builds against.
 pub use iroh_live_node::moq_net;
-// A type that a top-level item's method takes or returns is top-level too,
-// so a caller never has to guess which path holds it.
-#[cfg(feature = "rooms")]
-pub use self::rooms_node::RoomsNode;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
@@ -248,3 +244,7 @@ pub use iroh_live_rooms as rooms;
 pub use moq_json as json;
 
 pub use self::error::Error;
+// A type that a top-level item's method takes or returns is top-level too,
+// so a caller never has to guess which path holds it.
+#[cfg(feature = "rooms")]
+pub use self::rooms_node::RoomsNode;

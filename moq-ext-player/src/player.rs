@@ -590,7 +590,11 @@ impl Player {
     /// loop {
     ///     tick.tick().await;
     ///     for (frame, timing) in backlog.take() {
-    ///         println!("{:?}: in the decoder for {:?}", frame.timestamp, timing.decode_time());
+    ///         println!(
+    ///             "{:?}: in the decoder for {:?}",
+    ///             frame.timestamp,
+    ///             timing.decode_time()
+    ///         );
     ///     }
     /// }
     /// # }
