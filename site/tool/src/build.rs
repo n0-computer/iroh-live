@@ -55,8 +55,7 @@ pub(crate) fn run(root: &Path, site: &Site, base: &str) -> Result<PathBuf> {
     // The front page, with the shared header and the Rust programs of the
     // library quickstart filled in.
     let landing = fs::read_to_string(src.join("landing/index.html"))?;
-    let landing = layout::insert_header(&landing, &layout::header(&src, "docs/")?)
-        .context("landing/index.html")?;
+    let landing = layout::outside_page(&src, &landing, "docs/").context("landing/index.html")?;
     fs::write(
         out.join("index.html"),
         markdown::fill_snippets(&landing, &root.join("docs"))?,
@@ -71,8 +70,7 @@ pub(crate) fn run(root: &Path, site: &Site, base: &str) -> Result<PathBuf> {
     if site.api {
         api_docs(root, &out.join("api"))?;
         let index = fs::read_to_string(src.join("api-index.html"))?;
-        let index = layout::insert_header(&index, &layout::header(&src, "../docs/")?)
-            .context("api-index.html")?;
+        let index = layout::outside_page(&src, &index, "../docs/").context("api-index.html")?;
         fs::write(out.join("api/index.html"), index)?;
     }
     html::post_build(&out, &layout::summary(&root.join("docs"))?, site)?;

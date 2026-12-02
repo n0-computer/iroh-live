@@ -6,16 +6,7 @@
 <title>iroh.live — Live media that takes the direct path</title>
 <meta name="description" content="Real-time audio and video over iroh and Media over QUIC. Peers connect directly, and iroh relays carry the rest.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-<script>
-  // The docs store the theme under mdBook's key, so the choice carries over.
-  (function () {
-    var saved = null;
-    try { saved = localStorage.getItem("mdbook-theme"); } catch (e) {}
-    var light = saved ? saved === "light" || saved === "rust"
-                      : matchMedia("(prefers-color-scheme: light)").matches;
-    document.documentElement.dataset.theme = light ? "light" : "dark";
-  })();
-</script>
+<!-- theme-init -->
 <link rel="stylesheet" href="assets/site.css">
 <link rel="stylesheet" href="assets/style.css">
 <link rel="stylesheet" href="assets/live.css">

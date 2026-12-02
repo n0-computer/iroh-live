@@ -89,7 +89,7 @@ pub(crate) fn first_page(chapters: &[Chapter]) -> Option<String> {
 }
 
 /// Escapes `text` for an HTML text node.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -97,7 +97,7 @@ fn escape(text: &str) -> String {
 
 /// Returns the header for a page outside the docs, whose path to the docs is
 /// `path_to_root`, without the parts that only the docs have.
-pub(crate) fn header(site: &Path, path_to_root: &str) -> Result<String> {
+fn header(site: &Path, path_to_root: &str) -> Result<String> {
     let template = fs::read_to_string(site.join("theme/header.hbs"))?;
     let docs_only = Regex::new(r"(?s)\s*<!-- docs-only -->.*?<!-- /docs-only -->").unwrap();
     Ok(docs_only
@@ -105,11 +105,22 @@ pub(crate) fn header(site: &Path, path_to_root: &str) -> Result<String> {
         .replace("{{ path_to_root }}", path_to_root))
 }
 
-/// Replaces the `<!-- site-header -->` marker in a page outside the docs.
-pub(crate) fn insert_header(page: &str, header: &str) -> Result<String> {
-    const MARKER: &str = "<!-- site-header -->";
-    anyhow::ensure!(page.contains(MARKER), "the page has no {MARKER} marker");
-    Ok(page.replacen(MARKER, header, 1))
+/// Fills the theme script and the header into a page outside the docs, whose
+/// path to the docs is `path_to_root`.
+///
+/// The `<!-- theme-init -->` marker gets `theme/head.hbs`, the same script
+/// that mdBook puts into every docs page, and `<!-- site-header -->` gets
+/// [`header`].
+pub(crate) fn outside_page(site: &Path, page: &str, path_to_root: &str) -> Result<String> {
+    let head = fs::read_to_string(site.join("theme/head.hbs"))?;
+    let page = fill_marker(page, "<!-- theme-init -->", &head)?;
+    fill_marker(&page, "<!-- site-header -->", &header(site, path_to_root)?)
+}
+
+/// Replaces the one `marker` in `page` with `content`.
+pub(crate) fn fill_marker(page: &str, marker: &str, content: &str) -> Result<String> {
+    anyhow::ensure!(page.contains(marker), "the page has no {marker} marker");
+    Ok(page.replacen(marker, content, 1))
 }
 
 /// Points each header tab at a page that exists, and marks the tab of the
