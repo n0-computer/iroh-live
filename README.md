@@ -49,11 +49,11 @@ The [docs in `docs/`](docs/introduction.md) start from what you want to do:
 - **Build an app:** the [Quickstart](docs/getting-started/cli-quickstart.md)
   and the [Rust quickstart](docs/getting-started/library-quickstart.md), then
   the guides, starting at [Publish a camera, screen or file](docs/guides/publish.md).
-  [What you can build](docs/introduction.md#what-can-i-use-it-for) lists recipes.
+  [What can I use it for?](docs/introduction.md#what-can-i-use-it-for) lists recipes.
 - **Run a media relay:** [Run a media relay](docs/guides/run-relay.md) and
   the [media relay flags](docs/reference/relay.md).
-- **Work on iroh-live:** [Contributing](docs/internals/contributing.md) and the
-  [internals overview](docs/internals/contributing.md#where-each-crate-is-explained).
+- **Work on iroh-live:** [Contributing](docs/internals/contributing.md), which
+  also lists [where each crate is explained](docs/internals/contributing.md#where-each-crate-is-explained).
 
 The [API docs](docs/reference/features.md#api-docs) cover each crate's types.
 

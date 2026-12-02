@@ -106,9 +106,9 @@ read, and no peer may publish.
 
 ```rust,ignore
 pub enum Audience<P: PeerId> {
-    /// Every session whose grant covers the path, relays included.
+    /// Every session whose grant covers the path, media relays included.
     Granted,
-    /// These peers, as the set changes. Never offered to relays.
+    /// These peers, as the set changes. Never offered to media relays.
     Peers(n0_watcher::Watchable<BTreeSet<P>>),
 }
 ```

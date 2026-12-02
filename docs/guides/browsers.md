@@ -81,7 +81,7 @@ built with Vite and embedded into the binary. To change it:
 cd iroh-live-relay/web
 npm ci
 npm run dev    # dev server with hot reload
-npm run build  # bundle for embedding, then rebuild the relay
+npm run build  # bundle for embedding, then rebuild the media relay
 ```
 
 ## Where to go next

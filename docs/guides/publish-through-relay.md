@@ -14,7 +14,7 @@ irl publish --relay <RELAY_ENDPOINT_ID>
 # use iroh::EndpointId;
 # use iroh_live::{Node, RelayConfig, layout::LiveLayout, media::LocalBroadcast};
 # fn run(node: &Node, layout: &LiveLayout, relay: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
-// Pushes the node's publications to the relay, and redials when it drops.
+// Pushes the node's publications to the media relay, and redials when it drops.
 let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
 let broadcast: LocalBroadcast = layout.publish(node, "pattern")?;
 # drop((link, broadcast));
