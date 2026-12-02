@@ -27,3 +27,8 @@ retries = 1
 [[profile.default.overrides]]
 filter = 'binary(relay_bridge)'
 retries = 1
+
+# CI runs the whole suite past the first failure, so one run reports every
+# failing test. It inherits everything else from the default profile.
+[profile.ci]
+fail-fast = false

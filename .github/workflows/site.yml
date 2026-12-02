@@ -11,12 +11,15 @@ on:
       - 'docs/**'
       - 'site/**'
       - '.github/workflows/site.yml'
-      - '.github/vercel/**'
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
+  # rust-cache hashes CARGO* and RUST* vars into its key, so these match
+  # ci.yml, whose docs job restores this workflow's cache.
+  RUST_BACKTRACE: 1
   CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # Only the full build has the API docs.
   FULL: ${{ github.event_name != 'pull_request' }}
 
@@ -113,12 +116,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: /.github/vercel/
+          sparse-checkout: /site/vercel/
           sparse-checkout-cone-mode: false
 
       # Runs before any step has the secrets. The CLI needs no install scripts.
       - name: Install the Vercel CLI
-        working-directory: .github/vercel
+        working-directory: site/vercel
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-fund --no-audit
@@ -145,9 +148,9 @@ jobs:
           else
             environment=production prod=(--prod)
           fi
-          vercel pull --yes --environment="$environment" --token="$VERCEL_TOKEN"
-          vercel build "${prod[@]}" --token="$VERCEL_TOKEN"
-          vercel deploy --prebuilt --archive=tgz "${prod[@]}" --token="$VERCEL_TOKEN" | tee deploy.log
+          vercel pull --yes --environment="$environment"
+          vercel build "${prod[@]}"
+          vercel deploy --prebuilt --archive=tgz "${prod[@]}" | tee deploy.log
           url="$(grep -Eo '^https://[^[:space:]]+' deploy.log | tail -1)"
           [[ -n "$url" ]] || { echo "::error::vercel deploy printed no URL"; exit 1; }
           echo "url=$url" >> "$GITHUB_OUTPUT"

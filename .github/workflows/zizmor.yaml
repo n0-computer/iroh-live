@@ -4,14 +4,19 @@ name: Workflow Lint
 
 on:
   pull_request:
-    paths: ['.github/workflows/**', '.github/dependabot.yml', '.pinact.yaml']
+    paths: ['.github/workflows/**', '.github/dependabot.yml', '.github/zizmor.yaml', '.pinact.yaml']
   push:
     branches: [main]
-    paths: ['.github/workflows/**', '.github/dependabot.yml', '.pinact.yaml']
+    paths: ['.github/workflows/**', '.github/dependabot.yml', '.github/zizmor.yaml', '.pinact.yaml']
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# Cancels stale pull request runs. Main runs queue.
+concurrency:
+  group: zizmor-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   zizmor:

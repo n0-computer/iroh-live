@@ -19,6 +19,7 @@ site/
   landing/assets/           its CSS, script, fonts and platform logos
   api-index.html            the index of the API docs, copied to build/api/
   vercel.json               clean URLs on Vercel, copied to build/
+  vercel/                   the deploy job's pinned Vercel CLI, updated by Dependabot
   tool/                     the `site` tool: build, serve, checks, mdBook preprocessor
 ```
 
