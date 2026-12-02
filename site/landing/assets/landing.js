@@ -154,10 +154,10 @@
     const STEPS = [
       { ms: 4500, network: "wifi", path: "direct", route: RELAY, label: "Direct · encrypted",
         scene: "The laptop and phone each connect directly to the remote tablet. BLE links the nearby devices, and LAN links the tablets." },
-      { ms: 4500, network: "cellular", path: "relay", route: CELLULAR_RELAY, label: "Via relay · encrypted",
-        scene: "The laptop stays directly connected to the remote tablet. The phone moves from Wi-Fi to cellular and connects to both the laptop and tablet through a relay." },
-      { ms: 500, network: "wifi", path: "relay", route: RELAY, label: "Via relay · encrypted",
-        scene: "The laptop stays directly connected to the tablet. The phone returns to Wi-Fi, using the encrypted relay to reach both peers until its direct connections are restored." },
+      { ms: 4500, network: "cellular", path: "relay", route: CELLULAR_RELAY, label: "Via iroh relay · encrypted",
+        scene: "The laptop stays directly connected to the remote tablet. The phone moves from Wi-Fi to cellular and connects to both the laptop and tablet through an iroh relay." },
+      { ms: 500, network: "wifi", path: "relay", route: RELAY, label: "Via iroh relay · encrypted",
+        scene: "The laptop stays directly connected to the tablet. The phone returns to Wi-Fi, using the iroh relay to reach both peers, still encrypted, until its direct connections are restored." },
     ];
     const scene = explorer.querySelector(".peer-scene");
     const pathLabel = explorer.querySelector(".peer-path-label");
