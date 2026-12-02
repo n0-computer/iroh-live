@@ -263,8 +263,9 @@ jobs:
 
   e2e-browser:
     name: Playwright E2E
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    needs: check-linux
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -286,21 +287,15 @@ jobs:
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
           tool: cargo-make
-
-      # Pre-build so compilation doesn't eat into test timeouts.
-      - name: Build relay + CLI + examples
-        run: cargo make e2e-prebuild
-      - name: Lockfile must not have moved
-        # cargo make takes no --locked; assert the lockfile instead.
-        run: git diff --exit-code Cargo.lock
-
-      - name: Build relay web assets
-        working-directory: iroh-live-relay/web
-        run: npm ci && npm run build
-
+      # Before the prebuild, whose relay build script bundles the web client with npm.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          node-version: 24
+
+      # Pre-build so compilation doesn't eat into test timeouts. The task passes --locked.
+      - name: Build relay + CLI + examples
+        run: cargo make e2e-prebuild
+
       - name: Install Playwright
         working-directory: tests/e2e-browser
         run: |
