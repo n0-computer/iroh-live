@@ -11,6 +11,7 @@ name: CI (aarch64, zigbuild)
 
 on:
   # The same paths as ci.yml: a docs-only pull request skips this build.
+  # Keep in sync with ci.yml and the `case` in site.yml's docs job.
   pull_request:
     branches: [main]
     paths:

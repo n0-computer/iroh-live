@@ -9,6 +9,8 @@ on:
     branches: [main]
   # A pull request that changes only Markdown, docs/, plans/ or the site
   # skips CI. site.yml runs the docs checks for it. The site tool is code.
+  # When you change this list, change the same list in ci-aarch64-zig.yml
+  # and the `case` in site.yml's docs job to match.
   pull_request:
     paths:
       - '**'

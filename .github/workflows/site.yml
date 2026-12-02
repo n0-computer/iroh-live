@@ -86,7 +86,8 @@ jobs:
 
   # `cargo make docs-check` for a pull request that changes Markdown or docs/
   # but no code. ci.yml skips such a pull request and runs these checks on any
-  # other, so the cases below mirror its paths filter.
+  # other, so the cases below mirror its paths filter. Keep them in sync with
+  # the paths lists in ci.yml and ci-aarch64-zig.yml.
   docs:
     name: Docs
     if: github.event_name == 'pull_request'
