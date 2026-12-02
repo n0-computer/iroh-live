@@ -38,6 +38,28 @@
             }
         });
     }
+    // The sidebar parts in FOLDED start collapsed, unless the current page is
+    // in them. Their titles toggle them. toc.js has filled the sidebar by now.
+    const FOLDED = ["Internals"];
+    document.querySelectorAll("#mdbook-sidebar li.part-title").forEach(title => {
+        const name = title.textContent.trim();
+        if (!FOLDED.includes(name)) return;
+        const items = [];
+        for (let li = title.nextElementSibling; li && !li.classList.contains("part-title"); li = li.nextElementSibling) {
+            items.push(li);
+        }
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = name;
+        title.replaceChildren(button);
+        const show = open => {
+            button.setAttribute("aria-expanded", String(open));
+            items.forEach(li => { li.hidden = !open; });
+        };
+        show(items.some(li => li.querySelector("a.active")));
+        button.addEventListener("click", () => show(button.getAttribute("aria-expanded") !== "true"));
+    });
+
     // toc.js scrolls the active sidebar entry into view, which can scroll the
     // page as well. A fresh page starts at the top.
     const nav = performance.getEntriesByType("navigation")[0];
