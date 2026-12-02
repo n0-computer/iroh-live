@@ -1,96 +1,170 @@
-# Deploys the site to GitHub Pages whenever site.yml completes. Pages must be
-# set to "GitHub Actions" as its source.
+# Deploys the site to Vercel whenever site.yml completes:
 #
-# A Pages deploy replaces the whole site, so every run assembles the full
-# tree from the newest artifacts of site.yml:
+# - `site-main`, from a run on main, becomes the production deployment.
+# - `site-pr-<N>`, from a pull request from a branch of this repository,
+#   becomes a preview deployment. The pull request gets one comment with the
+#   preview URL, edited in place on later deploys. site.yml runs only for pull
+#   requests that touch docs/ or site/, so only those get a comment.
 #
-#   /                 site-main, built from main
-#   /preview/pr<N>/   site-pr-<N>, for each open pull request from a branch of
-#                     this repository that has one
+# Pull requests from forks upload no artifact, and the `if:` below skips their
+# runs, so forks get no preview.
 #
-# A closed pull request is no longer open, so the next run leaves its preview
-# out. site.yml runs on the close for this reason. After the deploy, each
-# previewed pull request gets one comment with its link, edited in place on
-# later deploys.
+# workflow_run runs this file from the default branch, with the secrets of
+# the default branch, also for runs that a pull request started. This job
+# never checks out or runs code from the triggering run. It downloads the
+# built site, keeps only the routing keys of its vercel.json, and uploads it.
 #
-# workflow_run runs this file from the default branch, with the token and
-# environments of the default branch, also for runs that a pull request
-# started. That is what lets a pull request deploy to the `github-pages`
-# environment, which only main may use. This job never checks out or runs
-# code from a pull request. It downloads artifacts and unpacks them, and
-# site-pages.sh only takes artifacts that a run on a branch of this
-# repository uploaded.
+# The Vercel project has no Git connection. It needs the repository secrets
+# VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID.
 name: Site deploy
 
 on: # zizmor: ignore[dangerous-triggers] see the comment above
   workflow_run: # zizmor: ignore[dangerous-triggers] runs no code from the triggering run, see above
     workflows: [Site]
     types: [completed]
-  workflow_dispatch:
 
 permissions: {}
 
-# Every run reassembles everything, so only the newest queued run matters. A
-# run in progress is left to finish, so that a deploy is never cut off.
+env:
+  # Pinned, and at least two weeks old when pinned.
+  VERCEL_CLI: vercel@65.16.0
+
+# One deploy per branch at a time. A newer preview replaces an older one in
+# progress. Production deploys queue and are never cut off.
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: site-deploy-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: ${{ github.event.workflow_run.head_branch != 'main' }}
 
 jobs:
   deploy:
     name: Deploy
     if: >-
-      github.event_name == 'workflow_dispatch'
-      || (github.event.workflow_run.conclusion == 'success'
-        && github.event.workflow_run.head_repository.full_name == github.repository
-        && github.event.workflow_run.actor.login != 'dependabot[bot]')
+      github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && github.event.workflow_run.actor.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       actions: read
-      contents: read
-      pages: write
-      id-token: write
       pull-requests: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      # The default branch, not the triggering run's commit.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-      - name: Assemble production and the previews
+      # A run on main uploads `site-main`, and a pull request run uploads
+      # `site-pr-<N>`. A pull request run can change site.yml, so its artifact
+      # only counts as a preview of a pull request that the run belongs to.
+      - name: Pick the artifact
+        id: pick
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/site-pages.sh assemble "$RUNNER_TEMP/pages" "$RUNNER_TEMP/previews.txt"
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-        with:
-          path: ${{ runner.temp }}/pages
-      - id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-
-      - name: Comment on the pull requests
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           EVENT: ${{ github.event.workflow_run.event }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          base="${PAGES_URL%/}/"
-          while read -r number sha; do
-            .github/scripts/site-pages.sh comment "$number" \
-              "Site preview: ${base}preview/pr$number/ (built from $sha)"
-          done < "$RUNNER_TEMP/previews.txt"
-          # A run for a closed pull request: say that its preview is gone, on
-          # the comment that announced it.
-          if [[ "$EVENT" == pull_request ]]; then
-            closed="$(gh pr list --repo "$GITHUB_REPOSITORY" --state closed \
-              --head "$HEAD_BRANCH" --limit 20 --json number --jq '.[].number')"
-            for number in $closed; do
-              .github/scripts/site-pages.sh comment "$number" \
-                "The site preview was removed when this pull request closed." --existing
-            done
+          names="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name')"
+          if [[ "$EVENT" != pull_request ]]; then
+            if [[ "$HEAD_BRANCH" == main ]] && grep -qx site-main <<< "$names"; then
+              echo "production from run $RUN_ID"
+              printf 'artifact=site-main\npr=\n' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "no production artifact in run $RUN_ID"
+            echo "artifact=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          prs="$(jq -r '.workflow_run.pull_requests[].number' "$GITHUB_EVENT_PATH")"
+          for pr in $prs; do
+            if grep -qx "site-pr-$pr" <<< "$names"; then
+              echo "preview of #$pr from run $RUN_ID"
+              printf 'artifact=site-pr-%s\npr=%s\n' "$pr" "$pr" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "no preview artifact in run $RUN_ID"
+          echo "artifact=" >> "$GITHUB_OUTPUT"
+
+      - name: Download the site
+        if: steps.pick.outputs.artifact != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ARTIFACT: ${{ steps.pick.outputs.artifact }}
+        run: gh run download "$RUN_ID" --repo "$REPO" --name "$ARTIFACT" --dir "$RUNNER_TEMP/vercel/public"
+
+      # `vercel build` turns a static directory and its vercel.json into the
+      # Build Output API layout in .vercel/output. It compiles `cleanUrls`
+      # into routes and file overrides, which a hand-written config.json would
+      # have to reproduce for every page. The staging directory holds the
+      # site as public/ and a vercel.json whose build and install commands do
+      # nothing, so `vercel build` copies the site and runs nothing. From the
+      # site's own vercel.json it keeps only the routing keys, so the
+      # artifact cannot set a command. `trailingSlash` stays unset, because
+      # it breaks the relative links of rustdoc.
+      - name: Stage the site
+        if: steps.pick.outputs.artifact != ''
+        working-directory: ${{ runner.temp }}/vercel
+        run: |
+          set -euo pipefail
+          config='{}'
+          if [[ -f public/vercel.json ]]; then config="$(cat public/vercel.json)"; fi
+          rm -f public/vercel.json public/.nojekyll
+          jq '{cleanUrls, redirects, rewrites, headers}
+              | with_entries(select(.value != null))
+              + {framework: null, buildCommand: "true", installCommand: "true", outputDirectory: "public"}' \
+            <<< "$config" > vercel.json
+          cat vercel.json
+
+      # `--archive=tgz` uploads one file, since a deployment of more than
+      # 15000 files fails otherwise. The URL of the deployment is the last
+      # line that `vercel deploy` prints.
+      - name: Deploy
+        id: deploy
+        if: steps.pick.outputs.artifact != ''
+        working-directory: ${{ runner.temp }}/vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          PR: ${{ steps.pick.outputs.pr }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERCEL_TOKEN" || -z "$VERCEL_ORG_ID" || -z "$VERCEL_PROJECT_ID" ]]; then
+            echo "::error::VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID must be set"
+            exit 1
+          fi
+          if [[ -z "$PR" ]]; then
+            environment=production prod=(--prod)
+          else
+            environment=preview prod=()
+          fi
+          npm install --global --no-fund --no-audit "$VERCEL_CLI"
+          vercel pull --yes --environment="$environment" --token="$VERCEL_TOKEN"
+          vercel build "${prod[@]}" --token="$VERCEL_TOKEN"
+          vercel deploy --prebuilt --archive=tgz "${prod[@]}" --token="$VERCEL_TOKEN" | tee deploy.log
+          url="$(grep -Eo '^https://[^[:space:]]+' deploy.log | tail -1)"
+          [[ -n "$url" ]] || { echo "::error::vercel deploy printed no URL"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployed to $url ($environment)" >> "$GITHUB_STEP_SUMMARY"
+
+      # One comment per pull request, found by its marker and edited in place.
+      - name: Comment on the pull request
+        if: steps.pick.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pick.outputs.pr }}
+          URL: ${{ steps.deploy.outputs.url }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          marker="<!-- site-preview -->"
+          body="$marker"$'\n'"Site preview: $URL (built from $SHA)"
+          id="$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\"
+              and (.body | startswith(\"$marker\"))) | .id" | sed -n 1p)"
+          if [[ -z "$id" ]]; then
+            gh api --method POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+          else
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
           fi

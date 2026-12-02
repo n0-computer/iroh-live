@@ -29,7 +29,6 @@ docs_only() {
         site/tool/*) return 1 ;;
         docs/* | site/* | plans/*) return 0 ;;
         .github/workflows/site.yml | .github/workflows/site-deploy.yml) return 0 ;;
-        .github/workflows/site-vercel.yml | .github/scripts/site-pages.sh) return 0 ;;
     esac
     return 1
 }
