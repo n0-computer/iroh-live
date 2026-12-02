@@ -387,7 +387,19 @@ fn spell_verbs(verbs: u8) -> String {
 
 /// Spells the keys from `from` up to `to` as a resource, or as a range when no resource names exactly them.
 fn spell_resource(from: &[u8], to: Option<&[u8]>) -> String {
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    // A chain comes from anyone, so a control character is escaped rather
+    // than reaching a terminal.
+    let text = |bytes: &[u8]| {
+        let mut out = String::new();
+        for c in String::from_utf8_lossy(bytes).chars() {
+            if c.is_control() {
+                out.extend(c.escape_default());
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
     match to {
         None if from.is_empty() => "*".to_owned(),
         Some(to) if to.strip_suffix(&[0]) == Some(from) => text(from),
@@ -560,6 +572,16 @@ mod tests {
         assert_eq!(
             odd.spell("moq"),
             [("read:[moq/a/, moq/c/)".to_owned(), true)]
+        );
+    }
+
+    /// A control character in a resource is spelled escaped.
+    #[test]
+    fn a_control_character_is_spelled_escaped() {
+        let cap = ResourceCap::prefix(b"moq/a\x1b[2J/", READ);
+        assert_eq!(
+            cap.spell("moq"),
+            [("read:moq/a\\u{1b}[2J/".to_owned(), true)]
         );
     }
 
