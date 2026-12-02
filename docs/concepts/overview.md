@@ -64,9 +64,18 @@ subscription moves with it and does not end (see
 [Nodes, sessions and routes](nodes.md#switching-routes)). The player measures
 the link that serves it, and picks a rendition to match.
 
+## Why it is fast
+
+- **Each track has its own QUIC streams.** A lost video packet delays only
+  that video track, and audio keeps playing.
+- **Direct paths.** iroh connects two devices directly where it can, on a
+  local network or through NAT. No server stands between them.
+- **Old media is dropped, not queued.** A viewer that falls behind skips
+  ahead instead of drifting further from live.
+
 ## Where to go next
 
-- [Quickstart: library](../getting-started/library-quickstart.md) shows both
+- [Your first program](../getting-started/library-quickstart.md) shows both
   sides as programs.
 - [The node and its transport](../architecture/transport.md) explains the
   route table in depth.

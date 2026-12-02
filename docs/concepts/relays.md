@@ -3,11 +3,11 @@
 Three different things in iroh-live are called a relay. This page tells them
 apart, and the rest of these docs always name which one they mean.
 
-| Name | What it is | Who runs it |
-|---|---|---|
-| *iroh relay* | Forwards encrypted QUIC packets between two endpoints that cannot reach each other directly. Knows nothing about media | n0 runs public ones, and iroh uses them by default |
-| *iroh-live relay* | The `iroh-live-relay` server. A MoQ relay that reads broadcasts over iroh and serves them to many viewers, browsers included | You |
-| *relay link* | A node's open session with a MoQ relay, from `Node::attach_relay` | Your node |
+| Name | What it is | Who runs it | Can it read the media? |
+|---|---|---|---|
+| *iroh relay* | Forwards encrypted QUIC packets between two endpoints that cannot reach each other directly. Knows nothing about media | n0 runs public ones, and iroh uses them by default | No |
+| *iroh-live relay* | The `iroh-live-relay` server. A MoQ relay that reads broadcasts over iroh and serves them to many viewers, browsers included | You. n0 plans hosted relays, in private preview | Yes |
+| *relay link* | A node's open session with a MoQ relay, from `Node::attach_relay` | Your node | The relay at its other end can |
 
 ## iroh relays
 
@@ -32,7 +32,7 @@ both from one MoQ relay cluster. It gets a broadcast in one of two ways:
 Either way, many viewers share one upstream session to the publisher.
 
 By default the iroh-live relay lets anyone read every broadcast on it. See
-[Run the iroh-live relay](../how-to/run-relay.md) before you expose one.
+[Run the iroh-live relay](../guides/run-relay.md) before you expose one.
 
 ## Relay links
 
@@ -56,8 +56,8 @@ own paths.
 
 ## Where to go next
 
-- [Serve browsers](../how-to/browsers.md) and
-  [Publish through a relay](../how-to/publish-through-relay.md) are the tasks.
+- [Serve browsers](../guides/browsers.md) and
+  [Publish through a relay](../guides/publish-through-relay.md) are the tasks.
 - [Relay reference](../reference/relay.md) lists the server's flags.
 - [Peer-to-peer and the relay](../architecture/p2p-relay.md) explains how
   pulls start, share and end.

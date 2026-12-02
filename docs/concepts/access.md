@@ -46,6 +46,21 @@ narrows it for one broadcast:
 When a set, a grant or a publication changes, the node updates every session
 at once. A peer that loses a path stops reading it.
 
+## Tokens
+
+A *token* gives a peer rights that its endpoint id alone does not. iroh-live
+supports two kinds:
+
+- A *JWT* is a signed statement of the paths its holder may read and
+  publish, with an expiry time. It is a bearer token: whoever holds it may
+  use it. Browsers can present one.
+- An *rcan chain* is bound to a key. An account key grants rights to a device
+  key, and each holder can pass a narrower grant on. A copied chain is useless
+  without the device's secret key. Only nodes can present one.
+
+A node checks tokens with a policy that you set in code. The iroh-live relay
+checks JWTs against a key file. [Use tokens](../guides/tokens.md) shows both.
+
 ## The trust model
 
 - The transport proves each peer's endpoint id. Nothing else a peer sends is
@@ -62,7 +77,7 @@ at once. A peer that loses a path stops reading it.
 
 ## Where to go next
 
-- [Control access](../how-to/control-access.md) has recipes: an open LAN,
+- [Control access](../guides/control-access.md) has recipes: an open LAN,
   contacts only, asking the user, and tokens.
 - [Access reference](../reference/access.md) lists the policies, events,
   limits and errors.

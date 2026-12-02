@@ -1,7 +1,11 @@
-# Install
+# Install and build
 
-The `irl` command line tool is the quickest way to try iroh-live. The
-library is a git dependency.
+> [!NOTE]
+> iroh-live is pre-release, and these docs track its `main` branch. The `irl`
+> downloads are built from `main`, and the library is a git dependency on it:
+> `iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full"] }`.
+
+The `irl` command line tool is the quickest way to try iroh-live.
 
 ## Download `irl`
 
@@ -20,7 +24,9 @@ release on GitHub:
 `SHA256SUMS` lists the checksums. The tag moves with every push, so the
 assets are development builds. On Linux, make the binary executable with
 `chmod +x` and install the runtime libraries of the next section, without the
-`-dev` suffix where your distribution splits them.
+`-dev` suffix where your distribution splits them. On macOS, the system may
+block a downloaded binary the first time it runs. Allow it under
+**System Settings → Privacy & Security**.
 
 ## Build `irl` from source
 
@@ -48,7 +54,7 @@ cargo install --locked --path iroh-live-cli
 
 `irl` turns on every feature by default. The Linux-only ones compile to
 nothing on macOS and Windows. To cross-compile for a Raspberry Pi, see
-[Publish from a Raspberry Pi](../how-to/raspberry-pi.md#cross-compiling).
+[Publish from a Raspberry Pi](../guides/raspberry-pi.md#cross-compiling).
 
 ## Build the iroh-live relay
 
@@ -62,7 +68,7 @@ cargo install --locked --path iroh-live-relay
 ```
 
 A workspace build, such as `cargo build --workspace`, builds the relay too and
-needs `npm` as well. [Run the iroh-live relay](../how-to/run-relay.md)
+needs `npm` as well. [Run the iroh-live relay](../guides/run-relay.md)
 continues from here.
 
 ## Use the library
@@ -118,5 +124,5 @@ release](../migration.md) lists the breaking changes.
 
 ## Where to go next
 
-- [Quickstart: CLI](cli-quickstart.md)
-- [Quickstart: library](library-quickstart.md)
+- [Quickstart: live video in two minutes](cli-quickstart.md)
+- [Your first program](library-quickstart.md)

@@ -20,19 +20,23 @@ with [SUMMARY.md](SUMMARY.md) as the table of contents. Each page has one job:
 
 - `getting-started/` takes a new reader from nothing to a running program.
 - `concepts/` explains one idea, in under 150 lines.
-- `how-to/` does one task, CLI first, then a Rust program, in under 250
+- `guides/` does one task, CLI first, then a Rust program, in under 250
   lines.
 - `reference/` lists flags, defaults and limits.
 - `architecture/` explains how the crates work inside, for contributors.
 
 Rules that keep the pages consistent:
 
+- A page describes what a reader can run today on `main`. A plan, such as
+  `hosted-relays.md`, says so in a callout at its top, and stays out of
+  `SUMMARY.md` until a reader can use it. Move a fact out of a plan into a
+  guide once a reader can run it.
 - A fact lives in one page, and other pages link to it. The latency modes
   and the adaptation defaults live in [Player settings](reference/player.md),
   `IROH_SECRET` in [Environment variables and files](reference/environment.md),
   the feature list in [Cargo features](reference/features.md), and the
   cross-compile steps in
-  [Publish from a Raspberry Pi](how-to/raspberry-pi.md#cross-compiling).
+  [Publish from a Raspberry Pi](guides/raspberry-pi.md#cross-compiling).
 - The pages use the terms of the [glossary](glossary.md). Always qualify
   "relay" as an iroh relay, the iroh-live relay, a MoQ relay, or a relay
   link.
@@ -47,7 +51,7 @@ Rules that keep the pages consistent:
 
 ## Code in the docs
 
-`rust` blocks in the getting-started, how-to and concept pages and in
+`rust` blocks in the getting-started, guide and concept pages and in
 [Player settings](reference/player.md) are compiled as doctests of
 `iroh-live`, through the `guide` module at the end of `iroh-live/src/lib.rs`.
 A new page with Rust code goes into its `pages!` list. Hide setup lines with
