@@ -3657,6 +3657,7 @@ dependencies = [
  "noq-proto",
  "percent-encoding",
  "rcan",
+ "rind-rustls",
  "rustls",
  "serde",
  "tokio",

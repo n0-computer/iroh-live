@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use iroh::endpoint::{Builder, presets::Preset};
 use rustls::{
-    Side,
+    Side, SupportedCipherSuite,
     crypto::CryptoProvider,
     quic::{Keys, Version},
 };
@@ -68,14 +68,47 @@ impl Backend {
             Self::AwsLcRs => rustls::crypto::aws_lc_rs::default_provider()
                 .install_default()
                 .is_ok(),
-            // moq's own rind provider, which keeps a provider already installed.
+            // rind, which moq installs by itself if nothing is installed, with
+            // a suite first that iroh's token key can use.
             _ => {
-                let before = CryptoProvider::get_default().is_some();
-                moq_tokio::crypto::install_default();
-                !before
+                let mut provider = rind_rustls::default_provider();
+                token_key_suite_first(&mut provider);
+                provider.install_default().is_ok()
             }
         }
     }
+}
+
+/// The key length iroh hands the AEAD that seals its QUIC tokens.
+const TOKEN_KEY_LEN: usize = 32;
+
+/// Moves a TLS 1.3 suite with a 32-byte key to the front, unless one is first.
+///
+/// iroh seals and opens its QUIC Retry and address-validation tokens with the
+/// AEAD of the provider's first TLS 1.3 suite, under a 32-byte key. With a
+/// shorter key, as AES-128-GCM has, the AEAD panics on the first token an
+/// endpoint seals or opens. rind lists AES-128-GCM first on CPUs with AES
+/// instructions, ring and aws-lc-rs list AES-256-GCM first. The other suites
+/// keep their order, so AES-128-GCM stays for QUIC's Initial packets.
+///
+/// Returns whether the order changed.
+fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
+    let key_len =
+        |suite: &SupportedCipherSuite| suite.tls13().map(|tls13| tls13.aead_alg.key_len());
+    let first = provider.cipher_suites.iter().find_map(key_len);
+    if first.is_none_or(|len| len == TOKEN_KEY_LEN) {
+        return false;
+    }
+    let Some(index) = provider
+        .cipher_suites
+        .iter()
+        .position(|suite| key_len(suite) == Some(TOKEN_KEY_LEN))
+    else {
+        return false;
+    };
+    let suite = provider.cipher_suites.remove(index);
+    provider.cipher_suites.insert(0, suite);
+    true
 }
 
 /// Returns whether every QUIC suite of the provider seals packets per path.
@@ -119,6 +152,13 @@ fn seals_per_path(provider: &CryptoProvider) -> bool {
 /// `ClientConfig::builder()` installs ring when rustls has only its `ring`
 /// feature on, as through reqwest's `rustls-tls`. The first call logs a
 /// warning when the provider it finds is not the selected backend.
+///
+/// iroh seals its QUIC tokens with the first TLS 1.3 suite under a 32-byte
+/// key, so the provider lists such a suite first: rind's AES-256-GCM goes
+/// before its AES-128-GCM. When the provider installed first lists a suite
+/// with a shorter key first, as rind's default does on CPUs with AES
+/// instructions, this returns a reordered copy instead of the process
+/// default, and moq keeps the process default.
 ///
 /// [`MoqPreset`](crate::MoqPreset), [`MinimalPreset`] and
 /// [`EndpointConfig`](crate::EndpointConfig) hand it to iroh. moq's QUIC,
@@ -182,6 +222,19 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
                  workspace, or turn on crypto-ring or crypto-aws-lc-rs",
                 backend.map_or("unknown", Backend::name),
             );
+            // A provider installed first, such as rind's default that moq
+            // installs, may list a suite first that iroh's token key cannot
+            // use. rustls keeps the installed one, so iroh gets a copy.
+            let mut reordered = CryptoProvider::clone(&provider);
+            if token_key_suite_first(&mut reordered) {
+                warn!(
+                    installed = backend.map_or("unknown", Backend::name),
+                    "the installed rustls crypto provider lists a TLS 1.3 suite \
+                     with a short key first, iroh runs on a copy that lists one \
+                     with a 32-byte key first for its QUIC tokens"
+                );
+                return Arc::new(reordered);
+            }
             provider
         })
         .clone()
@@ -237,5 +290,82 @@ mod tests {
     #[test]
     fn the_provider_seals_per_path() {
         assert!(seals_per_path(&crypto_provider()));
+    }
+
+    /// Returns the provider's first TLS 1.3 suite, whose AEAD iroh's token
+    /// key uses.
+    fn first_tls13(provider: &CryptoProvider) -> &'static rustls::Tls13CipherSuite {
+        provider
+            .cipher_suites
+            .iter()
+            .find_map(|suite| suite.tls13())
+            .expect("a TLS 1.3 suite")
+    }
+
+    /// The provider's first TLS 1.3 suite takes the 32-byte key iroh seals
+    /// its QUIC tokens with, and AES-128-GCM stays for Initial packets.
+    #[test]
+    fn the_first_tls13_suite_takes_a_32_byte_key() {
+        let provider = crypto_provider();
+        assert_eq!(first_tls13(&provider).aead_alg.key_len(), TOKEN_KEY_LEN);
+        assert!(
+            provider
+                .cipher_suites
+                .iter()
+                .any(|suite| suite.suite() == rustls::CipherSuite::TLS13_AES_128_GCM_SHA256)
+        );
+    }
+
+    /// rind's AES-first order gains AES-256-GCM in front and keeps every suite.
+    #[test]
+    fn rind_lists_aes_256_gcm_first() {
+        let mut provider = CryptoProvider {
+            cipher_suites: rind_rustls::ALL_CIPHER_SUITES.to_vec(),
+            ..rind_rustls::default_provider()
+        };
+        assert_eq!(first_tls13(&provider).aead_alg.key_len(), 16);
+        assert!(token_key_suite_first(&mut provider));
+        assert_eq!(
+            provider.cipher_suites[0],
+            rind_rustls::cipher_suite::TLS13_AES_256_GCM_SHA384
+        );
+        let mut rest = rind_rustls::ALL_CIPHER_SUITES.to_vec();
+        rest.retain(|suite| *suite != rind_rustls::cipher_suite::TLS13_AES_256_GCM_SHA384);
+        assert_eq!(provider.cipher_suites[1..], rest);
+        // A second pass leaves the order as it is.
+        assert!(!token_key_suite_first(&mut provider));
+    }
+
+    /// An endpoint on the provider seals a QUIC Retry token and opens it when
+    /// the client retries.
+    #[tokio::test]
+    async fn an_endpoint_retries_a_connection() {
+        const ALPN: &[u8] = b"iroh-live-node/test/retry";
+        let server = iroh::Endpoint::builder(MinimalPreset)
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await
+            .expect("bind server");
+        let client = iroh::Endpoint::bind(MinimalPreset)
+            .await
+            .expect("bind client");
+        let accept = async {
+            let incoming = server.accept().await.expect("an incoming connection");
+            assert!(!incoming.remote_addr_validated());
+            incoming.retry().expect("a Retry");
+            let incoming = server.accept().await.expect("the retried connection");
+            assert!(incoming.remote_addr_validated());
+            incoming.accept().expect("accept").await.expect("handshake")
+        };
+        let connect = client.connect(server.addr(), ALPN);
+        let (accepted, connected) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(accept, connect)
+            })
+            .await
+            .expect("the handshake finishes in time");
+        connected.expect("connect");
+        drop(accepted);
+        tokio::join!(client.close(), server.close());
     }
 }
