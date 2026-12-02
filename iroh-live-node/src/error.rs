@@ -94,7 +94,7 @@ pub enum Error {
     NotAnnounced { path: Path },
     /// No link can serve the path.
     ///
-    /// The reach asks for relays and none is attached, or names this node as
+    /// The reach asks for media relays and none is attached, or names this node as
     /// the publisher of a path it does not publish.
     #[error("no link can reach {path}")]
     NoRoute { path: Path },
@@ -107,7 +107,7 @@ pub enum Error {
         #[error(source, std_err)]
         source: moq_net::Error,
     },
-    /// A relay URL names no relay this node can attach to.
+    /// A media relay URL names no media relay this node can attach to.
     #[error("invalid relay URL {url}: {reason}")]
     InvalidRelayUrl {
         url: Box<url::Url>,

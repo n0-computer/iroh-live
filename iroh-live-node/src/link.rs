@@ -19,7 +19,7 @@ use tracing::trace;
 pub use self::path::{NetworkPath, NetworkPathKind};
 use self::sampler::{LinkSampler, SAMPLE_INTERVAL};
 
-/// The id of one link of a node: a session or a relay.
+/// The id of one link of a node: a session or a media relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::Display)]
 #[display("link-{_0}")]
 pub struct LinkId(pub(crate) u64);

@@ -1,11 +1,11 @@
-//! Pull mode: serving a broadcast ticket's broadcast from the relay.
+//! Pull mode: serving a broadcast ticket's broadcast from the media relay.
 //!
-//! The relay's [`Node`] uses the cluster origin as its route table. When a
+//! The media relay's [`Node`] uses the cluster origin as its route table. When a
 //! session names a valid [`BroadcastTicket`], the node subscribes to the
 //! ticket's broadcast, and the publisher's session announces it straight into
 //! the cluster at its own path. The node's base grant is nothing, and each
 //! pull holds a [`PathClaim`] that lets the publisher announce the pulled path
-//! and the paths beneath it, so its other broadcasts stay out. The relay pulls only a path
+//! and the paths beneath it, so its other broadcasts stay out. The media relay pulls only a path
 //! the ticket's peer owns: its canonical `live/<peer>/<name>` path, or a room
 //! path with the peer as member. Anything else is refused with
 //! [`NotOwner`](iroh_live_node::Error::NotOwner). A session that named the
@@ -14,19 +14,19 @@
 //! A pull retires once no local session that named the ticket has held its
 //! [`PullGuard`] for the linger window. Its path then leaves the publisher's
 //! grant, which takes the broadcast out of the cluster, and when the last pull
-//! of a publisher retires, the relay closes its session with that publisher.
+//! of a publisher retires, the media relay closes its session with that publisher.
 //! An idle timer on the connection cannot stand in for the guards, since
 //! iroh's keep-alives move its counters too.
 //!
 //! Every pull dials an iroh endpoint the session chose, so admission into
 //! pulls is bounded. [`Access`] says which sessions may pull at all: by
 //! default only one whose token grants reading the ticket's path. [`Limits`]
-//! caps the pulls the relay holds at once, the pulls one [`Client`] holds, and
+//! caps the pulls the media relay holds at once, the pulls one [`Client`] holds, and
 //! how fast one client starts new dials. A session names one broadcast in its
 //! path, so it holds at most one pull.
 //!
 //! [`run`](crate::run) sets this up. The module is public for a binary that
-//! embeds the relay, and for the tests.
+//! embeds the media relay, and for the tests.
 
 use std::{
     collections::HashMap,
@@ -73,26 +73,26 @@ const MAX_RESOLVES: u32 = 5;
 pub enum Access {
     /// Only a session whose token grants reading the ticket's path.
     ///
-    /// The relay verifies the token as it does for the session itself, but at
+    /// The media relay verifies the token as it does for the session itself, but at
     /// the path of the ticket's broadcast. Without `--auth-key` no token
     /// verifies, so nobody pulls.
     #[default]
     Authorized,
     /// Any session, with or without a token.
     ///
-    /// Anyone who reaches the relay can then make it dial any iroh endpoint,
-    /// within the [`Limits`]. Use it for local and development relays, never
+    /// Anyone who reaches the media relay can then make it dial any iroh endpoint,
+    /// within the [`Limits`]. Use it for local and development media relays, never
     /// for a public one.
     Open,
 }
 
-/// Bounds on the pulls a relay holds and starts.
+/// Bounds on the pulls a media relay holds and starts.
 ///
 /// `#[non_exhaustive]`, so start from [`Limits::default`] and set the fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// The most pulls, dialing, live or lingering, the relay holds at once.
+    /// The most pulls, dialing, live or lingering, the media relay holds at once.
     ///
     /// Defaults to 256.
     pub total: usize,
@@ -207,7 +207,7 @@ impl Budget {
 /// The budgets of the clients that hold a pull or started one recently.
 type Clients = Arc<Mutex<HashMap<Client, Budget>>>;
 
-/// How many budgets the relay keeps before it forgets the idle ones.
+/// How many budgets the media relay keeps before it forgets the idle ones.
 const CLIENTS_KEPT: usize = 1024;
 
 /// Returns the layout whose paths a pull may claim: `live/` and room paths.
@@ -236,7 +236,7 @@ pub fn mounted(cluster: &Cluster, requested: &str) -> Option<Cluster> {
     }
 }
 
-/// The relay's pulls, shared by every session that names a ticket.
+/// The media relay's pulls, shared by every session that names a ticket.
 ///
 /// Cheap to clone. Each pull runs in a task that the clones own together, so
 /// dropping the last clone ends every pull.
@@ -385,7 +385,7 @@ impl Drop for PullGuard {
 }
 
 impl Pulls {
-    /// Creates the pulls of a relay, which dial over `endpoint` into `cluster`.
+    /// Creates the pulls of a media relay, which dial over `endpoint` into `cluster`.
     ///
     /// # Panics
     ///
@@ -479,7 +479,7 @@ impl Pulls {
     ///
     /// Fails with [`Error::ClientPullLimit`] if `client` already holds
     /// [`Limits::per_client`] pulls. A new dial also fails with
-    /// [`Error::PullLimit`] if the relay holds [`Limits::total`] pulls, and
+    /// [`Error::PullLimit`] if the media relay holds [`Limits::total`] pulls, and
     /// with [`Error::DialRateLimit`] if `client` has used up its dials.
     pub fn start(
         &self,
@@ -753,7 +753,7 @@ type Publishers = Arc<Mutex<HashMap<EndpointId, usize>>>;
 /// One pull's share in the session with a publisher, and the claim on its path.
 ///
 /// Dropping it takes the path out of the cluster. Dropping the last share of
-/// a publisher closes every session the relay's node has with it.
+/// a publisher closes every session the media relay's node has with it.
 struct PublisherClaim {
     publisher: EndpointId,
     /// The count this claim is part of, kept in [`Shared`].

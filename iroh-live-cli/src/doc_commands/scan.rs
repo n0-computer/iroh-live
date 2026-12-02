@@ -1,7 +1,7 @@
 //! Finds the commands in the shell blocks of the docs, the site and the READMEs.
 //!
 //! `iroh-live-relay`'s `doc_commands` test includes this file by path to parse
-//! the relay's commands, so it depends only on `std` and `shlex`.
+//! the media relay's commands, so it depends only on `std` and `shlex`.
 
 use std::path::{Path, PathBuf};
 

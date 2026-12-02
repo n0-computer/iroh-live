@@ -45,7 +45,7 @@ pub(crate) struct Hop(NonZeroU64);
 impl Hop {
     /// Returns the hop of the node with endpoint id `id`.
     ///
-    /// Derived from the id, so a relay recognizes this node's routes after a
+    /// Derived from the id, so a media relay recognizes this node's routes after a
     /// restart. The first eight bytes of an ed25519 key are already uniform.
     /// Masked below 2^53, since JavaScript clients read hop ids as numbers.
     pub(crate) fn of(id: &EndpointId) -> Self {

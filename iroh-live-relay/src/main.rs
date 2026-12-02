@@ -1,8 +1,8 @@
-//! The relay binary: [`iroh_live_relay::run`] behind a command line.
+//! The media relay binary: [`iroh_live_relay::run`] behind a command line.
 
 use clap::Parser;
 
-/// The relay's command line.
+/// The media relay's command line.
 #[derive(Parser)]
 #[command(about = "iroh-live relay: bridges iroh P2P and WebTransport/browser clients")]
 struct Cli {

@@ -60,7 +60,7 @@ pub struct RoomMember {
 ///
 /// Only direct sessions count, dialed or accepted, as [`Node::sessions`]
 /// lists them. The room's gossip connections do not count, and neither does
-/// a route through a relay. A member that had no direct session with this
+/// a route through a media relay. A member that had no direct session with this
 /// node while listed is [`Unknown`](Self::Unknown). It may be present or
 /// gone, and only its lease tells which.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

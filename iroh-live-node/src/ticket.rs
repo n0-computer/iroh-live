@@ -54,12 +54,12 @@ pub struct BroadcastTicket {
 impl BroadcastTicket {
     /// The most bytes a ticket string may have.
     ///
-    /// A relay mounts the string as one path, and moq allows 4096 bytes in one.
+    /// A media relay mounts the string as one path, and moq allows 4096 bytes in one.
     pub const MAX_LEN: usize = 4000;
 
     /// The most path segments a ticket may have.
     ///
-    /// A relay mounts the string as one more segment, and moq allows 32.
+    /// A media relay mounts the string as one more segment, and moq allows 32.
     pub const MAX_PARTS: usize = 31;
 
     /// Creates a ticket for the broadcast at `path` of `peer`.

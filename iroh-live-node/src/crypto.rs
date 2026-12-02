@@ -122,7 +122,7 @@ fn seals_per_path(provider: &CryptoProvider) -> bool {
 ///
 /// [`MoqPreset`](crate::MoqPreset), [`MinimalPreset`] and
 /// [`EndpointConfig`](crate::EndpointConfig) hand it to iroh. moq's QUIC,
-/// WebTransport and relay configs read the process default when they are
+/// WebTransport and media relay configs read the process default when they are
 /// built, and moq installs rind there if nothing is installed yet. Call this
 /// before building a moq config by hand, so the selected backend is
 /// installed before moq installs its fallback. Relay links do so before
@@ -191,7 +191,7 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
 ///
 /// It stands in for iroh's `presets::Minimal`, which exists only with one of
 /// iroh's `tls-*` features and picks its provider by those, not by this
-/// crate's. Use it for an endpoint without relays or address lookups, as in
+/// crate's. Use it for an endpoint without iroh relays or address lookups, as in
 /// tests. It sets [`crypto_provider`].
 ///
 /// ```no_run

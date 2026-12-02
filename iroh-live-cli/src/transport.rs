@@ -205,17 +205,19 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
 
 /// Advertises this node's broadcast and returns its ticket.
 ///
-/// Prints the ticket unless `--no-serve` is set, and attaches the relay if one
+/// Prints the ticket unless `--no-serve` is set, and attaches the media relay if one
 /// was named.
 pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
     let ticket = LiveLayout::default()
         .ticket(node.id(), &args.name)?
         .to_string();
     match (args.no_serve, args.relay) {
-        (true, Some(_)) => println!("not serving: subscribers reach this broadcast by relay"),
+        (true, Some(_)) => {
+            println!("not serving: subscribers reach this broadcast through the media relay")
+        }
         (true, None) => warn!(
             "--no-serve without --relay: nothing can reach this broadcast, since \
-             this node neither accepts subscribers nor pushes to a relay"
+             this node neither accepts subscribers nor pushes to a media relay"
         ),
         (false, _) => {
             println!("publishing at {ticket}");
@@ -231,16 +233,16 @@ pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
 
 /// Attaches to `relay`, redialing it if the session drops.
 ///
-/// The relay receives every public broadcast of this node. The link does not
-/// consume, or it would mirror the relay's whole namespace into the route table.
+/// The media relay receives every public broadcast of this node. The link does not
+/// consume, or it would mirror the media relay's whole namespace into the route table.
 fn attach_relay(node: &Node, relay: EndpointId, name: &str) -> Result<RelayLink> {
     let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
     let path = LiveLayout::default()
         .ticket(node.id(), name)?
         .path()
         .clone();
-    info!(relay = %relay.fmt_short(), %path, "pushing to relay");
-    println!("pushing to relay {relay}: viewers find the broadcast there at {path}");
+    info!(relay = %relay.fmt_short(), %path, "pushing to media relay");
+    println!("pushing to media relay {relay}: viewers find the broadcast there at {path}");
     Ok(link)
 }
 

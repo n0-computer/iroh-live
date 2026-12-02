@@ -1,8 +1,8 @@
-//! Relay links: staying attached to a moq relay.
+//! Relay links: staying attached to a media relay.
 //!
-//! A relay link feeds what the relay announces into the route table, tagged
-//! [`Link::Upstream`], so a route from a relay is never offered to another
-//! link. moq-tokio has no iroh transport, so `iroh://` relays are dialed
+//! A relay link feeds what the media relay announces into the route table, tagged
+//! [`Link::Upstream`], so a route from a media relay is never offered to another
+//! link. moq-tokio has no iroh transport, so `iroh://` media relays are dialed
 //! through the node's own endpoint by [`iroh_uplink`], which drives moq's
 //! connect policy, [`Reconnect`], as moq-tokio does for the other schemes.
 
@@ -46,26 +46,26 @@ use crate::{
 /// exists.
 const RELAY_COST: u64 = 10;
 
-/// How to attach to a relay.
+/// How to attach to a media relay.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RelayConfig {
-    /// The relay to dial: `iroh://<endpoint-id>/<path>` or `https://host/<path>`.
+    /// The media relay to dial: `iroh://<endpoint-id>/<path>` or `https://host/<path>`.
     ///
     /// The path and query are the ones the session requests, such as a
-    /// ticket the relay pulls. A `jwt` in the query is the connection
+    /// ticket the media relay pulls. A `jwt` in the query is the connection
     /// credential, ahead of [`tokens`](Self::tokens).
     pub url: Url,
-    /// The tokens the node presents to the relay, the first as the connection credential.
+    /// The tokens the node presents to the media relay, the first as the connection credential.
     ///
     /// Every dial presents them, in the MoQ SETUP and as `?jwt=` in the URL,
     /// since the SETUP of moq-lite-06 has no token field. Replace them on a
     /// live link through [`RelayLink::tokens`], before the old ones expire.
     pub tokens: Vec<Token>,
-    /// Whether the relay's routes enter the node's route table.
+    /// Whether the media relay's routes enter the node's route table.
     ///
-    /// A node that only publishes through the relay should turn this off.
-    /// Either way the relay is offered every publication whose audience is
+    /// A node that only publishes through the media relay should turn this off.
+    /// Either way the media relay is offered every publication whose audience is
     /// [`Granted`](crate::Audience::Granted), since a relay link's grant
     /// covers every path: publish to [`Peers`](crate::Audience::Peers) to
     /// keep a publication off it.
@@ -73,7 +73,7 @@ pub struct RelayConfig {
 }
 
 impl RelayConfig {
-    /// Creates a config for the relay at `url`, consuming what the relay routes.
+    /// Creates a config for the media relay at `url`, consuming what the media relay routes.
     #[must_use]
     pub fn new(url: Url) -> Self {
         Self {
@@ -83,7 +83,7 @@ impl RelayConfig {
         }
     }
 
-    /// Returns this config with `consume` saying whether the relay's routes enter the route table.
+    /// Returns this config with `consume` saying whether the media relay's routes enter the route table.
     ///
     /// See [`consume`](Self::consume).
     #[must_use]
@@ -92,7 +92,7 @@ impl RelayConfig {
         self
     }
 
-    /// Creates a config for the relay with endpoint id `relay`, dialed over iroh.
+    /// Creates a config for the media relay with endpoint id `relay`, dialed over iroh.
     #[must_use]
     pub fn iroh(relay: EndpointId) -> Self {
         let url = format!("iroh://{relay}/")
@@ -126,7 +126,7 @@ pub enum RelayStatus {
     /// Dialing for the first time.
     #[default]
     Connecting,
-    /// A session with the relay is up.
+    /// A session with the media relay is up.
     Connected,
     /// The session dropped, and the link redials with backoff.
     Reconnecting,
@@ -134,7 +134,7 @@ pub enum RelayStatus {
     Detached,
 }
 
-/// A relay this node stays attached to.
+/// A media relay this node stays attached to.
 ///
 /// Cheap to clone. The link stays until [`detach`](Self::detach) or the node's
 /// shutdown. Dropping the handles leaves it in place.
@@ -178,7 +178,7 @@ struct RelayInner {
 }
 
 impl RelayLink {
-    /// Returns the relay's status, as it changes.
+    /// Returns the media relay's status, as it changes.
     #[must_use]
     pub fn status(&self) -> n0_watcher::Direct<RelayStatus> {
         self.inner.status.watch()
@@ -193,16 +193,16 @@ impl RelayLink {
     /// Returns the tokens the link presents, seeded from [`RelayConfig::tokens`].
     ///
     /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial,
-    /// and a relay that refused the old ones is dialed again at once. Set new
+    /// and a media relay that refused the old ones is dialed again at once. Set new
     /// ones before the old ones expire.
     #[must_use]
     pub fn tokens(&self) -> auth::Tokens {
         self.inner.tokens.clone()
     }
 
-    /// Detaches from the relay.
+    /// Detaches from the media relay.
     ///
-    /// Closes the session, stops redialing and withdraws the relay's routes.
+    /// Closes the session, stops redialing and withdraws the media relay's routes.
     /// Idempotent. Cancellation safe: the link's task finishes the close.
     pub async fn detach(&self) {
         info!(url = %self.inner.url, "detaching relay");
@@ -286,7 +286,7 @@ impl RelayTask {
     }
 }
 
-/// Attaches `node` to a relay, for [`Node::attach_relay`].
+/// Attaches `node` to a media relay, for [`Node::attach_relay`].
 pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Error> {
     let shared = &node.shared;
     if shared.shutdown.is_cancelled() {
@@ -353,7 +353,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     })
 }
 
-/// Returns the endpoint id an `iroh://` relay URL names, or `None` for another scheme.
+/// Returns the endpoint id an `iroh://` media relay URL names, or `None` for another scheme.
 fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
     match url.scheme() {
         "iroh" => url
@@ -374,7 +374,7 @@ fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
     }
 }
 
-/// Builds the uplink to a relay, and the tokens its sessions present.
+/// Builds the uplink to a media relay, and the tokens its sessions present.
 ///
 /// A moq-tokio connection starts dialing at once and keeps its own tokens
 /// across redials. The tokens' handle is the authorization every session of
@@ -439,7 +439,7 @@ struct LinkParts {
     config: RelayConfig,
     /// The tokens the link's sessions present, and the authorization they share.
     tokens: auth::Tokens,
-    /// Where the relay's announcements go, if the link consumes them.
+    /// Where the media relay's announcements go, if the link consumes them.
     subscriber: Option<origin::Producer>,
     link: LinkId,
     latest_sample: LatestSample,
@@ -466,19 +466,19 @@ fn spawn_uplink(uplink: &Uplink, parts: LinkParts) -> tokio::task::JoinHandle<()
     }
 }
 
-/// How a relay link reaches its relay.
+/// How a relay link reaches its media relay.
 enum Uplink {
     /// A moq-tokio client connection, which redials itself once its first
     /// session is established.
     Tokio(Box<moq_tokio::Connecting>),
-    /// An iroh dial loop to the relay with endpoint id `relay`, stopped by cancelling `stop`.
+    /// An iroh dial loop to the media relay with endpoint id `relay`, stopped by cancelling `stop`.
     Iroh {
         relay: EndpointId,
         stop: CancellationToken,
     },
 }
 
-/// The first pause before redialing a relay.
+/// The first pause before redialing a media relay.
 const REDIAL_MIN: Duration = Duration::from_secs(1);
 
 /// How long a session must last to reset the redial pause to [`REDIAL_MIN`].
@@ -556,7 +556,7 @@ async fn tokio_uplink(
 /// [`REDIAL_MAX`]. An endpoint id names one node, so a GOAWAY that names no
 /// new address redials it once, which reaches a replacement started beside
 /// the draining process, and otherwise keeps the drained session until the
-/// relay closes it.
+/// media relay closes it.
 fn policy_config() -> reconnect::Config {
     let mut config = reconnect::Config::default();
     config.backoff.initial = REDIAL_MIN;
@@ -569,8 +569,8 @@ fn policy_config() -> reconnect::Config {
 /// Runs an `iroh://` relay link until it is stopped.
 ///
 /// moq's connect policy ends when its first walk reaches no session, and when
-/// the relay refuses tokens that did not change since. This starts it again
-/// after a pause instead, so the link stays attached to a relay that is down
+/// the media relay refuses tokens that did not change since. This starts it again
+/// after a pause instead, so the link stays attached to a media relay that is down
 /// at attach time. The pause doubles up to [`REDIAL_MAX`], and resets when a
 /// run established a session.
 async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToken) {
@@ -645,11 +645,11 @@ enum LinkFailure {
     Moq(moq_net::Error),
     /// moq's connect policy decided on a dial or a redirect.
     Policy(reconnect::Failure),
-    /// The relay could not be reached, or a redirect named no iroh relay.
+    /// The media relay could not be reached, or a redirect named no iroh relay.
     Dial(Error),
 }
 
-/// A session with the relay, as a dial hands it over.
+/// A session with the media relay, as a dial hands it over.
 struct Dialed {
     session: moq_net::Session,
     driver: moq_net::Driver,
@@ -788,7 +788,7 @@ impl IrohUplink {
     }
 }
 
-/// Dials the relay `attempt` names and completes the MoQ handshake.
+/// Dials the media relay `attempt` names and completes the MoQ handshake.
 async fn dial_relay(
     endpoint: iroh::Endpoint,
     client: moq_net::Client,
@@ -824,7 +824,7 @@ async fn dial_relay(
 
 /// Judges a failed MoQ handshake the way moq-tokio judges its own dials.
 ///
-/// An auth rejection is the relay's answer for every address, so it settles
+/// An auth rejection is the media relay's answer for every address, so it settles
 /// the walk. Every other failure, a protocol violation included, is a failed
 /// dial that the walk retries.
 fn handshake_verdict(err: &moq_net::Error) -> Verdict {

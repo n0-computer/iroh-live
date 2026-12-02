@@ -22,9 +22,9 @@ pub(crate) struct TransportArgs {
     #[arg(long, default_value = "hello")]
     pub(crate) name: String,
 
-    /// Also push the broadcast to this relay endpoint.
+    /// Also push the broadcast to this media relay endpoint.
     ///
-    /// Use a relay that keeps each publisher to its own paths, as
+    /// Use a media relay that keeps each publisher to its own paths, as
     /// iroh-live-relay does. Elsewhere a viewer can be served a forgery.
     #[arg(long)]
     pub(crate) relay: Option<EndpointId>,

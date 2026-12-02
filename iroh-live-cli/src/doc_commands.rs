@@ -6,7 +6,7 @@
 //!
 //! An `irl` command parses with [`Cli`]. A `cargo` command names packages,
 //! targets and features that `cargo metadata` lists, and a `cargo make` task
-//! that `Makefile.toml` defines. A relay command is left to the
+//! that `Makefile.toml` defines. A media relay command is left to the
 //! `doc_commands` test of `iroh-live-relay`, which can name its arguments. A
 //! command outside the [`UNCHECKED`] list fails, so a new kind is noticed.
 
