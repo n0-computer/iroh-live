@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Pull requests run only what their files need. Other events run all.
+  # Pull requests and pushes run what their files need. Other events run all.
   changes:
     name: Changes
     runs-on: ubuntu-latest
@@ -36,12 +36,17 @@ jobs:
       contents: read
       pull-requests: read # paths-filter lists the PR files via the API
     outputs:
-      code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code }}
+      code: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || steps.filter.outputs.code }}
       docs: ${{ steps.filter.outputs.docs }}
     steps:
+      # On a push, paths-filter diffs against the commit before it with git.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           # An exclusion is final, so site/tool stays in via the !(tool) extglob.
           predicate-quantifier: some-with-excludes

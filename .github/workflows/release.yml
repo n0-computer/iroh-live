@@ -1,6 +1,6 @@
-# Rolling release. Every push to `main` rebuilds the `irl` CLI for four desktop
-# targets plus the Android demo APK, then re-points the `rolling-release` tag at
-# the new commit and replaces the assets attached to it.
+# Rolling release. Every push to `main` that touches code rebuilds the `irl` CLI
+# for four desktop targets plus the Android demo APK, then re-points the
+# `rolling-release` tag at the new commit and replaces the assets attached to it.
 #
 # Pull requests do not run this workflow. ci.yml compiles the Rust code for
 # Linux x86_64, macOS, Windows and Android; the aarch64 cross build and the
@@ -17,6 +17,20 @@ name: Release
 on:
   push:
     branches: [main]
+    # Docs, site and lint config. All of site/ goes, as no release ships the site tool.
+    paths-ignore:
+      - 'docs/**'
+      - 'plans/**'
+      - 'site/**'
+      - '**/*.md'
+      - '.github/vercel/**'
+      - '.github/workflows/site.yml'
+      - '.github/workflows/zizmor.yaml'
+      - '.github/zizmor.yaml'
+      - '.github/dependabot.yml'
+      - '.pinact.yaml'
+      - '.githooks/**'
+      - 'LICENSE-*'
   workflow_dispatch:
 
 env:
