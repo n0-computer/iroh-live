@@ -2,6 +2,11 @@
 # targets plus the Android demo APK, then re-points the `rolling-release` tag at
 # the new commit and replaces the assets attached to it.
 #
+# Pull requests do not run this workflow. On a pull request that changes code,
+# ci.yml compiles the Rust side of every target below, so only the Gradle half
+# of the APK goes unchecked until main. To try a change to this pipeline before
+# it merges, run it by hand on the branch: it builds, and only main publishes.
+#
 # Every build uses the CLI's default features, which are all of them: the
 # Linux-only backends (NVENC/NVDEC, VAAPI, the V4L2 memory-to-memory codecs,
 # rpicam, PipeWire capture and audio) compile to nothing elsewhere, and macOS
@@ -12,13 +17,6 @@ name: Release
 on:
   push:
     branches: [main]
-  # A change to the pipeline itself has to build before it merges. Ordinary pull
-  # requests do not run these jobs.
-  pull_request:
-    paths:
-      - '.github/workflows/release.yml'
-      - 'cross/**'
-      - 'demos/android/**'
   workflow_dispatch:
 
 env:
@@ -264,7 +262,7 @@ jobs:
     name: Publish rolling release
     needs: [build, linux-aarch64, android]
     # A manual run from a feature branch still builds; only main publishes.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
