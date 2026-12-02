@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+# Cancels stale pull request runs. Main runs queue.
+concurrency:
+  group: zizmor-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   zizmor:
     timeout-minutes: 10

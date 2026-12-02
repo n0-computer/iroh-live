@@ -61,6 +61,12 @@ jobs:
               - '!site/!(tool)/**'
               - '!.github/vercel/**'
               - '!.github/workflows/site.yml'
+              - '!.github/workflows/zizmor.yaml'
+              - '!.github/zizmor.yaml'
+              - '!.github/dependabot.yml'
+              - '!.pinact.yaml'
+              - '!.githooks/**'
+              - '!LICENSE-*'
               - '!**/*.md'
             docs:
               - '**/*.md'
@@ -162,7 +168,8 @@ jobs:
     name: macOS
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: macos-latest
+    # The image the release builds on.
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
