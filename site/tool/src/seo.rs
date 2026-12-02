@@ -44,6 +44,12 @@ pub(crate) const DEFAULT_URL: &str = "https://iroh.live/";
 /// The image for link previews, copied to `assets/` by `site build`.
 pub(crate) const IMAGE: &str = "assets/og-image.png";
 
+/// Returns true for mdBook's 404 page and its no-script sidebar, which are
+/// not content pages.
+pub(crate) fn is_aux_page(rel: &str) -> bool {
+    matches!(rel.rsplit('/').next(), Some("404.html" | "toc.html"))
+}
+
 /// Returns the clean path of the page at `rel`, relative to the site root:
 /// `docs/guides/publish.html` is `docs/guides/publish`, `index.html` is ``.
 pub(crate) fn clean_path(rel: &str) -> String {
@@ -116,16 +122,11 @@ fn description(page: &str, docs: bool) -> Option<String> {
 /// at `rel`, whose canonical page is `canonical` (a clean path).
 pub(crate) fn head(page: &str, rel: &str, canonical: &str, site: &Site) -> String {
     let docs = rel.starts_with("docs/");
-    let robots = if site.noindex {
-        "\n<meta name=\"robots\" content=\"noindex\">"
-    } else {
-        ""
-    };
-    let name = rel.rsplit('/').next().unwrap_or_default();
-    if matches!(name, "404.html" | "toc.html" | "print.html") {
-        let tag = "\n<meta name=\"robots\" content=\"noindex\">";
-        return page.replacen("</head>", &format!("{tag}\n</head>"), 1);
+    const NOINDEX: &str = "\n<meta name=\"robots\" content=\"noindex\">";
+    if is_aux_page(rel) {
+        return page.replacen("</head>", &format!("{NOINDEX}\n</head>"), 1);
     }
+    let robots = if site.noindex { NOINDEX } else { "" };
     let title = Regex::new(r"(?s)<title>(.*?)</title>").unwrap();
     let title = title
         .captures(page)

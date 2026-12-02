@@ -49,7 +49,7 @@ pub(crate) fn run(root: &Path, site: &Site, base: &str) -> Result<PathBuf> {
             format!("'{}' preprocess", exe.display()),
         )
         .status()
-        .context("running mdbook; install it with `cargo install --locked mdbook@0.5.2`")?;
+        .context("running mdbook; site/README.md names the version to install")?;
     ensure!(status.success(), "mdbook build failed");
 
     // The front page, with the shared header and the Rust programs of the

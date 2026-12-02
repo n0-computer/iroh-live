@@ -13,8 +13,6 @@ use fs_err as fs;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
-const REPO: &str = "https://github.com/n0-computer/iroh-live";
-
 /// Returns a Markdown parser with the extensions that GitHub and mdBook share.
 fn parser(text: &str) -> Parser<'_> {
     Parser::new_ext(
@@ -241,14 +239,22 @@ pub(crate) fn normpath(path: &str) -> String {
     out.join("/")
 }
 
+/// The URLs that [`preprocess`] rewrites links against.
+struct Urls<'a> {
+    /// The published site, with a trailing slash.
+    site: &'a str,
+    /// The GitHub repository, without a trailing slash.
+    repo: &'a str,
+}
+
 /// Rewrites one link target of the chapter in `dir`. See [`preprocess`].
 fn rewrite_target(
     target: &str,
-    site: &str,
+    urls: &Urls<'_>,
     dir: &str,
     chapters: &HashSet<String>,
 ) -> Option<String> {
-    if let Some(rest) = target.strip_prefix(site) {
+    if let Some(rest) = target.strip_prefix(urls.site) {
         // The chapter's page is at `docs/<dir>/`, one level below the site root.
         let depth = dir.split('/').filter(|p| !p.is_empty()).count() + 1;
         return Some(format!("{}{rest}", "../".repeat(depth)));
@@ -276,11 +282,11 @@ fn rewrite_target(
         "tree"
     };
     let fragment = fragment.map(|f| format!("#{f}")).unwrap_or_default();
-    Some(format!("{REPO}/{kind}/main/{repo_path}{fragment}"))
+    Some(format!("{}/{kind}/main/{repo_path}{fragment}", urls.repo))
 }
 
 /// Rewrites the links of one chapter outside code. See [`preprocess`].
-fn rewrite_links(text: &str, site: &str, dir: &str, chapters: &HashSet<String>) -> String {
+fn rewrite_links(text: &str, urls: &Urls<'_>, dir: &str, chapters: &HashSet<String>) -> String {
     let inline = Regex::new(r"\]\(([^)\s]+)\)").unwrap();
     let refdef = Regex::new(r"(?m)^ {0,3}\[[^\]]+\]:[ \t]*(\S+)").unwrap();
     let code = code_ranges(text);
@@ -289,7 +295,7 @@ fn rewrite_links(text: &str, site: &str, dir: &str, chapters: &HashSet<String>) 
         .chain(refdef.captures_iter(text))
         .map(|c| c.get(1).unwrap())
         .filter(|m| !code.iter().any(|r| r.contains(&m.start())))
-        .filter_map(|m| Some((m.range(), rewrite_target(m.as_str(), site, dir, chapters)?)))
+        .filter_map(|m| Some((m.range(), rewrite_target(m.as_str(), urls, dir, chapters)?)))
         .collect();
     edits.sort_by_key(|(r, _)| r.start);
     let mut out = String::with_capacity(text.len());
@@ -308,14 +314,23 @@ fn rewrite_links(text: &str, site: &str, dir: &str, chapters: &HashSet<String>) 
 /// The pages link to examples and crate directories with relative paths such
 /// as `../../iroh-live/examples/moq_only.rs`, which work on GitHub but point
 /// outside the site. This rewrites every relative link that leaves `docs/`,
-/// or names a Markdown file that is not a chapter, to a GitHub URL on `main`.
+/// or names a Markdown file that is not a chapter, to a URL on `main` of the
+/// `git-repository-url` in `book.toml`.
 /// Links to the published site at `SITE_URL`, such as the API docs, become
 /// relative links, so that they work under any base path and the link checker
 /// sees them.
 pub(crate) fn preprocess() -> Result<()> {
-    let (_ctx, mut book) = mdbook_preprocessor::parse_input(io::stdin())?;
+    let (ctx, mut book) = mdbook_preprocessor::parse_input(io::stdin())?;
+    let repo: String = ctx
+        .config
+        .get("output.html.git-repository-url")?
+        .context("book.toml sets no output.html.git-repository-url")?;
     let site = std::env::var("SITE_URL").unwrap_or_else(|_| crate::seo::DEFAULT_URL.into());
     let site = format!("{}/", site.trim_end_matches('/'));
+    let urls = Urls {
+        site: &site,
+        repo: repo.trim_end_matches('/'),
+    };
     let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
     let chapters: HashSet<String> = book
         .chapters()
@@ -325,7 +340,7 @@ pub(crate) fn preprocess() -> Result<()> {
     book.for_each_chapter_mut(|chapter| {
         if let Some(path) = &chapter.path {
             let dir = path.parent().map(slash).unwrap_or_default();
-            chapter.content = rewrite_links(&chapter.content, &site, &dir, &chapters);
+            chapter.content = rewrite_links(&chapter.content, &urls, &dir, &chapters);
         }
     });
     serde_json::to_writer(io::stdout(), &book)?;
@@ -342,7 +357,11 @@ mod tests {
         let text = "[a](../../iroh-live/examples/x.rs) [b](publish.md#x) `[c](../../y.rs)`\n\
                     [api](https://iroh.live/api/iroh_live/)\n\
                     ```\n[d](../../z.rs)\n```\n[e]: ../SUMMARY.md\n";
-        let out = rewrite_links(text, "https://iroh.live/", "guides", &chapters);
+        let urls = Urls {
+            site: "https://iroh.live/",
+            repo: "https://github.com/n0-computer/iroh-live",
+        };
+        let out = rewrite_links(text, &urls, "guides", &chapters);
         assert!(out.contains(
             "[a](https://github.com/n0-computer/iroh-live/blob/main/iroh-live/examples/x.rs)"
         ));

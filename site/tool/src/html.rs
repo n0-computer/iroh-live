@@ -140,8 +140,7 @@ pub(crate) fn post_build(out: &Path, chapters: &[Chapter], site: &Site) -> Resul
             Some(first) if rel == "docs/index.html" => seo::clean_path(&format!("docs/{first}")),
             _ => seo::clean_path(&rel),
         };
-        let special = ["404.html", "toc.html", "print.html", "docs/index.html"];
-        if rel.starts_with("docs/") && !special.iter().any(|s| rel.ends_with(s)) {
+        if rel.starts_with("docs/") && rel != "docs/index.html" && !seo::is_aux_page(&rel) {
             sitemap.push(canonical.clone());
         }
         let text = seo::head(&text, &rel, &canonical, site);
@@ -310,9 +309,8 @@ pub(crate) fn check(dir: &Path) -> Result<()> {
     let mut links = 0;
     for rel in files.iter().filter(|r| !is_rustdoc(r)) {
         let path = dir.join(rel);
-        let name = rel.file_name().unwrap().to_string_lossy();
-        // 404.html uses absolute URLs below its `<base>`, toc.html is the no-script sidebar.
-        if matches!(name.as_ref(), "print.html" | "404.html" | "toc.html") {
+        // 404.html uses absolute URLs below its `<base>`.
+        if seo::is_aux_page(&rel.to_string_lossy()) {
             continue;
         }
         let text = fs::read_to_string(&path)?;
