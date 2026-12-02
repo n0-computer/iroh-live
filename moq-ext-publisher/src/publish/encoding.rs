@@ -110,6 +110,13 @@ impl VideoEncoding {
     }
 }
 
+impl Default for VideoEncoding {
+    /// Returns one rendition named `video` at the source's size and rate.
+    fn default() -> Self {
+        Self::single(VideoRendition::default())
+    }
+}
+
 /// One encoding of a broadcast's picture.
 ///
 /// The encoder settings are moq-video's own [`Config`]. Its `width`, `height`
@@ -211,6 +218,13 @@ impl VideoRendition {
         // never do the pixel work.
         config.resize.get_or_insert_with(Default::default);
         config
+    }
+}
+
+impl Default for VideoRendition {
+    /// Returns a rendition named `video` at the source's size and rate.
+    fn default() -> Self {
+        Self::new("video")
     }
 }
 
@@ -401,6 +415,22 @@ mod tests {
         assert_eq!(config.size(), moq_video::Size::new(640, 360));
         assert_eq!(config.framerate, fps(15));
         assert_eq!(config.bitrate, Some(Rate::from_kbps(500)));
+    }
+
+    #[test]
+    fn the_default_encoding_is_one_rendition_at_the_source() {
+        let encoding = VideoEncoding::default();
+        assert_eq!(encoding.renditions.len(), 1);
+        let rendition = &encoding.renditions[0];
+        assert_eq!(rendition.name, "video");
+        assert_eq!(rendition.size, None);
+        assert_eq!(rendition.rate, None);
+        assert!(!encoding.record_timestamps);
+        assert!(encoding.validate(fps(30)).is_ok());
+        let source = moq_video::Size::new(854, 480);
+        let config = rendition.encode_config(source, fps(24), None);
+        assert_eq!(config.size(), source);
+        assert_eq!(config.framerate, fps(24));
     }
 
     #[test]

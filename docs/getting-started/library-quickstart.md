@@ -23,17 +23,14 @@ tokio = { version = "1", features = ["full"] }
 
 The publisher binds an endpoint, creates a node, and mounts the node on a
 router so that viewers can connect. It then publishes a broadcast named
-`hello` with two video renditions and a test tone, and prints its ticket.
+`hello` with a test pattern and a test tone, and prints its ticket.
 
 ```rust,no_run
 use iroh::protocol::Router;
 use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
-    media::{
-        AudioSource, LocalBroadcast, VideoEncoding, VideoRendition, VideoSource,
-        audio::Layout, audio_encoding, video,
-    },
+    media::{LocalBroadcast, MediaEncoding, spec::MediaSpec},
 };
 
 #[tokio::main]
@@ -47,16 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Published while `broadcast` lives.
     let broadcast: LocalBroadcast = layout.publish(&node, "hello")?;
-    let size = video::Size::new(1280, 720);
-    let rate = video::FrameRate::new(30, 1).expect("a valid rate");
-    broadcast.set_video(
-        VideoSource::test_pattern(size, rate)?,
-        VideoEncoding::ladder([VideoRendition::p360(), VideoRendition::p720()]),
-    )?;
-    broadcast.set_audio(
-        AudioSource::test_pattern(Layout::Mono)?,
-        audio_encoding::voice(),
-    )?;
+    broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
     println!("{}", layout.ticket(node.id(), "hello")?);
 
     tokio::signal::ctrl_c().await?;
@@ -67,7 +55,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The broadcast is at the path `live/<endpoint id>/hello`, and the ticket names
-that path. A rendition encodes only while someone watches it.
+that path. `MediaEncoding::default()` is one rendition at the source's size,
+and a rendition encodes only while someone watches it. `MediaSpec::camera()`
+publishes the camera and the microphone instead, with the `capture` feature.
 
 ## Watch
 

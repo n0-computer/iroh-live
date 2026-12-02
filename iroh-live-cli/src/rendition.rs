@@ -29,9 +29,6 @@ pub(crate) const DEFAULT_FRAMERATE: u32 = 30;
 /// The PipeWire backend's ceiling. A larger number is a typo.
 const MAX_FRAMERATE: u32 = 1_000;
 
-/// The rendition name a publish without `--renditions` uses.
-const SINGLE_RENDITION: &str = "video";
-
 /// The capture frame rate a publish runs at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CaptureFramerate {
@@ -169,8 +166,9 @@ pub(crate) fn ladder(spec: &VideoSourceSpec, args: &CaptureArgs) -> Result<Ladde
 
 /// Parses `--renditions`, or returns one rung when it is empty.
 ///
-/// The one rung keeps the source's size. A file plays at its own size, so
-/// `--width` and `--height` size the rung instead.
+/// The one rung is named as [`VideoRendition::default`] and keeps the
+/// source's size. A file plays at its own size, so `--width` and `--height`
+/// size the rung instead.
 fn rungs(spec: &VideoSourceSpec, args: &CaptureArgs) -> Result<Vec<Rung>> {
     if args.renditions.is_empty() {
         let size = match (spec, args.width, args.height) {
@@ -180,7 +178,7 @@ fn rungs(spec: &VideoSourceSpec, args: &CaptureArgs) -> Result<Vec<Rung>> {
             _ => None,
         };
         return Ok(vec![Rung {
-            name: SINGLE_RENDITION.to_string(),
+            name: VideoRendition::default().name,
             size,
             framerate: None,
         }]);
@@ -602,7 +600,10 @@ mod tests {
     fn a_ladder_without_the_flag_is_one_unscaled_rendition() {
         let ladder = ladder(&TEST_SOURCE, &args(&[], None)).unwrap();
         assert_eq!(ladder.encoding.renditions.len(), 1);
-        assert_eq!(ladder.encoding.renditions[0].name, SINGLE_RENDITION);
+        assert_eq!(
+            ladder.encoding.renditions[0].name,
+            VideoRendition::default().name
+        );
         assert_eq!(ladder.encoding.renditions[0].size, None);
     }
 
