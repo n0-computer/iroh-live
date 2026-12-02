@@ -1,67 +1,67 @@
-# https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file#package-ecosystem
+# https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+#
+# All version updates of all ecosystems land in a single pull request, on the
+# schedule of the `all` group. Each ecosystem joins with `patterns: ["*"]`.
 #
 # The cooldown lets a compromised publish be noticed before we propose it. It
 # applies to version updates only -- security updates ignore it.
+#
+# Auto-rebase is off, so a conflict does not trigger a rebase and a new CI
+# run. Comment `@dependabot rebase` on the PR to rebase it by hand.
 version: 2
+multi-ecosystem-groups:
+  all:
+    schedule:
+      # Every two weeks, roughly: cron has no "every other week", so the 1st and
+      # 15th of each month.
+      interval: cron
+      cronjob: "0 8 1,15 * *"
+      timezone: "America/New_York"
 updates:
   - package-ecosystem: github-actions
     directory: /
-    groups:
-      github-actions:
-        patterns:
-          - "*"  # Group all Actions updates into a single pull request
+    multi-ecosystem-group: all
+    patterns: ["*"]
+    rebase-strategy: disabled
     cooldown:
       default-days: 7
-    schedule:
-      interval: weekly
-      day: "thursday"
-      time: "08:00"
-      timezone: "America/New_York"
   - package-ecosystem: cargo
     directory: /
+    multi-ecosystem-group: all
+    patterns: ["*"]
+    rebase-strategy: disabled
     cooldown:
       default-days: 7
-    schedule:
-      interval: weekly
-      day: "thursday"
-      time: "08:00"
-      timezone: "America/New_York"
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-patch"]
   - package-ecosystem: npm
     directory: /site/vercel
+    multi-ecosystem-group: all
+    patterns: ["*"]
+    rebase-strategy: disabled
     cooldown:
       default-days: 7
-    schedule:
-      interval: weekly
-      day: "thursday"
-      time: "08:00"
-      timezone: "America/New_York"
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-patch"]
   - package-ecosystem: npm
     directory: /tests/e2e-browser
+    multi-ecosystem-group: all
+    patterns: ["*"]
+    rebase-strategy: disabled
     cooldown:
       default-days: 7
-    schedule:
-      interval: weekly
-      day: "thursday"
-      time: "08:00"
-      timezone: "America/New_York"
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-patch"]
   - package-ecosystem: npm
     directory: /iroh-live-relay/web
+    multi-ecosystem-group: all
+    patterns: ["*"]
+    rebase-strategy: disabled
     cooldown:
       default-days: 7
-    schedule:
-      interval: weekly
-      day: "thursday"
-      time: "08:00"
-      timezone: "America/New_York"
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-patch"]
