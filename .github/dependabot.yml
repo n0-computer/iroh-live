@@ -30,7 +30,7 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-patch"]
   - package-ecosystem: npm
-    directory: /.github/vercel
+    directory: /site/vercel
     cooldown:
       default-days: 7
     schedule:

@@ -23,7 +23,6 @@ on:
       - 'plans/**'
       - 'site/**'
       - '**/*.md'
-      - '.github/vercel/**'
       - '.github/workflows/site.yml'
       - '.github/workflows/zizmor.yaml'
       - '.github/zizmor.yaml'

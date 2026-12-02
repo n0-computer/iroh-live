@@ -59,7 +59,6 @@ jobs:
               - '!site/*'
               # picomatch's !(tool) also keeps names that start with "tool".
               - '!site/!(tool)/**'
-              - '!.github/vercel/**'
               - '!.github/workflows/site.yml'
               - '!.github/workflows/zizmor.yaml'
               - '!.github/zizmor.yaml'
