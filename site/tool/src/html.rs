@@ -1,9 +1,8 @@
 //! The post-build step over the built site, and the checks of the result.
 //!
 //! The post-build step gives the site clean URLs: every internal link drops
-//! `.html`, and a link to `index.html` names its directory. GitHub Pages and
-//! Vercel (with `cleanUrls`) serve `foo.html` at `/foo`, and `site serve`
-//! does the same. rustdoc's pages under `api/` keep their own links, only the
+//! `.html`, and a link to `index.html` names its directory. Vercel (with
+//! `cleanUrls`) serves `foo.html` at `/foo`, and `site serve` does the same. rustdoc's pages under `api/` keep their own links, only the
 //! `api/index.html` page is ours.
 
 use std::{

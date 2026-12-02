@@ -39,7 +39,7 @@ cargo make site-check         # check the Markdown links and the hand-written re
 The tasks run the `site` binary of [`tool/`](tool):
 
 ```sh
-cargo run -p iroh-live-site -- build [--no-api] [--base /preview/pr42/] [--serve [PORT]]
+cargo run -p iroh-live-site -- build [--no-api] [--preview] [--base PATH] [--serve [PORT]]
 cargo run -p iroh-live-site -- serve [--port 3000] [--base /] [--dir site/build]
 cargo run -p iroh-live-site -- check           # check-md and check-docs
 cargo run -p iroh-live-site -- check-html      # the built site, also run by build
@@ -50,17 +50,18 @@ the docs in `docs/` and the API docs in `api/`. It ends with `check-html`,
 which fails on a broken link or anchor, on an internal link that still ends
 in `.html`, and on the word "book" in visible text.
 
-The base path is the URL path the site is served under, such as `/iroh-live/`
-on GitHub Pages or `/iroh-live/preview/pr42/` for a preview. `--base` or the
-`SITE_BASE` variable sets it, and the default is `/`. Every link on the site is
+The base path is the URL path the site is served under. Vercel serves
+production and every preview at `/`, so only a build hosted below a path,
+such as `/docs-test/`, needs it. `--base` or the `SITE_BASE` variable sets it,
+and the default is `/`. Every link on the site is
 relative, so only the 404 pages and `site-url` in mdBook use it. `serve`
 takes the same `--base` and serves the site below it.
 
 `--site-url` or `SITE_URL` (default `https://iroh.live/`) is the production
-root URL, with its path, such as `https://n0-computer.github.io/iroh-live/`.
-Canonical links, link previews and `sitemap.xml` use it. A build whose base
-path differs from the path of `SITE_URL` is a preview: every page gets
-`noindex` and `robots.txt` disallows all. A build with `--no-api` points
+root URL. Canonical links, link previews and `sitemap.xml` use it.
+`--preview` or `SITE_PREVIEW=1` marks a preview build, as for a pull request:
+every page gets `noindex` and `robots.txt` disallows all. A build with
+`--no-api` points
 its links into `api/` at `SITE_URL`, so a preview without API docs has no
 broken links.
 
@@ -90,9 +91,8 @@ page and `api/index.html` to drop `.html`: `guides/publish.html` becomes
 `guides/publish`, and `index.html` becomes its directory. It does the same in
 the sidebar script and in the search index, and patches the sidebar script
 so that it still marks the current page. rustdoc's own pages keep their
-links. GitHub Pages serves `guides/publish.html` at `/guides/publish`,
-Vercel does with `cleanUrls` in [`vercel.json`](vercel.json), and so does
-`site serve`.
+links. Vercel serves `guides/publish.html` at `/guides/publish` with
+`cleanUrls` in [`vercel.json`](vercel.json), and so does `site serve`.
 
 ## API docs
 
@@ -107,7 +107,8 @@ command, for a wrapper that limits concurrent builds. rustdoc writes no index
 page for a workspace, so `api-index.html` is that page.
 
 The [site workflow](../.github/workflows/site.yml) builds the site and
-deploys it to GitHub Pages, with a preview per pull request.
+deploys it to Vercel: `main` with the API docs to production, and each pull
+request as a preview built with `SITE_PREVIEW=1 build --no-api`.
 
 ## Why mdBook with a theme
 
@@ -161,7 +162,7 @@ Some pages link to examples or crate directories with relative paths such as
 nowhere on the site. The preprocessor (`site preprocess`) rewrites those,
 and links to Markdown files that are not chapters (such as `SUMMARY.md`), to
 GitHub URLs on `main`. A page links to the API docs by their published URL,
-such as `https://n0-computer.github.io/iroh-live/api/iroh_live/`, so the
+such as `https://iroh.live/api/iroh_live/`, so the
 link also works on GitHub. The preprocessor turns those URLs into relative
 links, which `check-html` checks like any other link. It skips them when the
 site was built with `--no-api`.

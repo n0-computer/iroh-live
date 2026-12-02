@@ -31,14 +31,17 @@ enum Command {
         /// Skips the API docs, which need the system libraries of a full build.
         #[arg(long)]
         no_api: bool,
-        /// Sets the URL path that the site is served under, such as `/preview/pr42/`.
+        /// Sets the URL path that the site is served under, such as `/docs-test/`.
         #[arg(long, env = "SITE_BASE", default_value = "/")]
         base: String,
         /// Sets the production root URL, for canonical links, the sitemap and
-        /// the API links of a build without API docs. A build whose base path
-        /// differs from this URL's path is a preview and gets `noindex`.
-        #[arg(long, env = "SITE_URL", default_value = "https://iroh.live/")]
+        /// the API links of a build without API docs.
+        #[arg(long, env = "SITE_URL", default_value = seo::DEFAULT_URL)]
         site_url: String,
+        /// Marks the build as a preview: every page gets `noindex` and
+        /// `robots.txt` disallows all.
+        #[arg(long, env = "SITE_PREVIEW", value_parser = clap::builder::BoolishValueParser::new())]
+        preview: bool,
         /// Serves the site after the build, on PORT (default 3000).
         #[arg(long, value_name = "PORT", num_args = 0..=1, default_missing_value = "3000")]
         serve: Option<u16>,
@@ -78,10 +81,11 @@ fn main() -> Result<()> {
             no_api,
             base,
             site_url,
+            preview,
             serve,
         } => {
             let base = normalize_base(&base);
-            let site = seo::Site::new(&site_url, &base, !no_api);
+            let site = seo::Site::new(&site_url, preview, !no_api);
             let out = build::run(&root, &site, &base)?;
             if let Some(port) = serve {
                 serve::run(&out, port, &base)?;

@@ -50,6 +50,8 @@ pub(crate) fn run(root: &Path, site: &Site, base: &str) -> Result<PathBuf> {
         .arg("build")
         .arg(&src)
         .env("MDBOOK_OUTPUT__HTML__SITE_URL", format!("{base}docs/"))
+        // For the preprocessor, which makes links to the site relative.
+        .env("SITE_URL", &site.url)
         // The installed binary, in place of the `cargo run` that book.toml names.
         .env(
             "MDBOOK_PREPROCESSOR__REPO_LINKS__COMMAND",
@@ -83,11 +85,9 @@ pub(crate) fn run(root: &Path, site: &Site, base: &str) -> Result<PathBuf> {
         fs::write(out.join("api/index.html"), index)?;
     }
     html::post_build(&out, &layout::summary(&root.join("docs"))?, site)?;
-    // GitHub Pages serves the root 404.html for every missing path. mdBook's
-    // copy sets `<base>` to the docs, so its links work from any URL.
+    // Vercel serves the root 404.html for every missing path. mdBook's copy
+    // sets `<base>` to the docs, so its links work from any URL.
     fs::copy(out.join("docs/404.html"), out.join("404.html"))?;
-    // GitHub Pages would otherwise run Jekyll over the output.
-    fs::write(out.join(".nojekyll"), "")?;
     fs::copy(src.join("vercel.json"), out.join("vercel.json"))?;
     println!("site written to {} (base path {base})", out.display());
     html::check(&out)?;

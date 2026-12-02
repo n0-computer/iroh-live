@@ -4,8 +4,8 @@
 //! Every page gets a canonical URL on the production site, a description,
 //! and Open Graph and Twitter tags. A docs page's description is its
 //! `<!-- description: ... -->` comment if it has one, or else its first
-//! paragraph. A build served under another path than production, such as a
-//! pull request preview, is marked `noindex`.
+//! paragraph. A preview build, such as one for a pull request, is marked
+//! `noindex`.
 
 use std::{fmt::Write as _, fs, path::Path};
 
@@ -24,17 +24,21 @@ pub(crate) struct Site {
 }
 
 impl Site {
-    /// Returns the site for `url` (SITE_URL), served under the path `base`.
+    /// Returns the site for the production root `url` (SITE_URL).
     ///
-    /// A build is a preview, and gets `noindex`, if `base` differs from the
-    /// path of `url`.
-    pub(crate) fn new(url: &str, base: &str, api: bool) -> Self {
+    /// A `preview` build gets `noindex` and a `robots.txt` that disallows all.
+    pub(crate) fn new(url: &str, preview: bool, api: bool) -> Self {
         let url = format!("{}/", url.trim_end_matches('/'));
-        let path = url.splitn(4, '/').nth(3).unwrap_or_default();
-        let noindex = format!("/{path}") != base;
-        Self { url, noindex, api }
+        Self {
+            url,
+            noindex: preview,
+            api,
+        }
     }
 }
+
+/// The production root URL, the default of `SITE_URL`.
+pub(crate) const DEFAULT_URL: &str = "https://iroh.live/";
 
 /// The image for link previews, copied to `assets/` by `site build`.
 pub(crate) const IMAGE: &str = "assets/og-image.png";
@@ -185,15 +189,12 @@ mod tests {
 
     #[test]
     fn previews_are_noindex() {
-        assert!(!Site::new("https://iroh.live", "/", true).noindex);
-        assert!(Site::new("https://iroh.live", "/preview/pr42/", true).noindex);
-        let pages = Site::new(
-            "https://n0-computer.github.io/iroh-live/",
-            "/iroh-live/",
-            true,
+        assert!(!Site::new("https://iroh.live", false, true).noindex);
+        assert!(Site::new("https://iroh.live/", true, true).noindex);
+        assert_eq!(
+            Site::new("https://iroh.live", false, true).url,
+            "https://iroh.live/"
         );
-        assert!(!pages.noindex);
-        assert_eq!(pages.url, "https://n0-computer.github.io/iroh-live/");
     }
 
     #[test]
