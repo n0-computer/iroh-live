@@ -52,6 +52,7 @@ pub(crate) fn run(command: &RcanCommand) -> Result {
 
 /// Prints the token of `chain`, or writes its binary form to `--out`.
 fn output(chain: &Chain, grant: &RcanGrantArgs) -> Result {
+    check_decodes(chain)?;
     match &grant.out {
         Some(path) => std::fs::write(path, chain.to_bytes())
             .map_err(|err| anyerr!("failed to write {}: {err}", path.display())),
@@ -60,6 +61,20 @@ fn output(chain: &Chain, grant: &RcanGrantArgs) -> Result {
             Ok(())
         }
     }
+}
+
+/// Refuses a chain that no verifier decodes, such as one with more prefixes than a link holds.
+fn check_decodes(chain: &Chain) -> Result {
+    Chain::from_bytes(&chain.to_bytes())
+        .map(drop)
+        .map_err(|err| anyerr!("the chain would not decode, so no relay accepts it: {err}"))
+}
+
+/// Returns the time `ttl` from now.
+fn expiry_after(ttl: Duration) -> Result<SystemTime> {
+    SystemTime::now()
+        .checked_add(ttl)
+        .ok_or_else(|| anyerr!("--ttl {} is too long", humantime::format_duration(ttl)))
 }
 
 /// Returns the chain `args` describe, issued with the principal's `key`.
@@ -81,7 +96,7 @@ fn mint(key: &iroh::SecretKey, args: &RcanMintArgs) -> Result<Chain> {
         args.to.as_verifying_key(),
         &capability,
         &args.grant.mount,
-        SystemTime::now() + args.grant.ttl,
+        expiry_after(args.grant.ttl)?,
     ))
 }
 
@@ -89,7 +104,7 @@ fn mint(key: &iroh::SecretKey, args: &RcanMintArgs) -> Result<Chain> {
 fn delegate(key: &iroh::SecretKey, args: &RcanDelegateArgs) -> Result<Chain> {
     let chain = read_chain(&args.chain)?;
     let grant = &args.grant;
-    let expires = SystemTime::now() + grant.ttl;
+    let expires = expiry_after(grant.ttl)?;
     let to = args.to.as_verifying_key();
     let narrowed = !grant.subscribe.is_empty() || !grant.publish.is_empty();
     let delegated = if narrowed {
@@ -454,6 +469,24 @@ mod tests {
         assert!(shown.contains("admits"), "{shown}");
 
         mint(&team, &mint_args(alice.public())).expect_err("grants nothing");
+    }
+
+    /// A chain with more prefixes than a link holds, or an endless TTL, is refused, not written.
+    #[test]
+    fn a_chain_no_relay_decodes_is_refused() {
+        let (team, alice) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+        let mut issue = mint_args(alice.public());
+        issue.grant.subscribe = (0..40)
+            .map(|n| format!("live/{n}").parse().expect("a prefix"))
+            .collect();
+        let chain = mint(&team, &issue).expect("minted");
+        let err = output(&chain, &issue.grant).expect_err("too many boundaries");
+        assert!(err.to_string().contains("would not decode"), "{err}");
+
+        let mut endless = mint_args(alice.public());
+        endless.all = true;
+        endless.grant.ttl = Duration::MAX;
+        mint(&team, &endless).expect_err("past the clock's range");
     }
 
     /// `--pull` adds the `use` verb on the subscribe prefixes, and a narrowed link without it drops it.
