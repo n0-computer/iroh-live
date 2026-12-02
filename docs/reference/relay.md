@@ -4,7 +4,7 @@
 explains what it does, and [Run the iroh-live relay](../advanced/run-relay.md)
 how to deploy it.
 
-```sh
+```text
 cargo run -p iroh-live-relay -- [FLAGS]
 ```
 

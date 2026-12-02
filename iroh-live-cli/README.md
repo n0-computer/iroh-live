@@ -9,7 +9,7 @@ file, and watch it from another machine with the printed ticket.
 ```sh
 cargo install --locked --path iroh-live-cli
 irl publish --test-source         # prints a ticket
-irl watch <ticket>
+irl watch <TICKET>
 ```
 
 ## Commands

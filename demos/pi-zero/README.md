@@ -16,7 +16,7 @@ goes to the terminal only.
 
 ## Commands
 
-```sh
+```text
 ./pi-zero-demo publish [--epaper] [--relay <ENDPOINT_ID>] [--name pi-zero]
                        [--width 640] [--height 360] [--fps 30] [--bitrate 500000]
 ./pi-zero-demo watch <TICKET> [--fb] [--fullscreen]
