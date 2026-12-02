@@ -69,16 +69,11 @@ jobs:
           cache-on-failure: true
           key: release-${{ matrix.name }}
 
-      # libclang is bindgen, which pipewire-sys and the V4L2 bindings need;
-      # libva headers are for moq-vaapi. Both features are Linux-only, so this
-      # list only has to serve the one Linux entry in the matrix.
+      # The same list ci.yml builds against, so a pull request that passes there
+      # has the headers it needs here.
       - name: Install system deps (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libpipewire-0.3-dev libjack-jackd2-dev libspa-0.2-dev libclang-dev \
-            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
-            libva-dev nasm
+        run: .github/scripts/install-system-deps.sh
 
       - name: Install system deps (macOS)
         if: runner.os == 'macOS'
