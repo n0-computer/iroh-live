@@ -10,7 +10,7 @@ decoder swap is the supervisor's job, described in
 ## Signals
 
 The transport-agnostic input is a function that returns a
-[`NetworkSample`](https://n0-computer.github.io/iroh-live/api/moq_ext_adaptive/struct.NetworkSample.html),
+[`NetworkSample`](https://iroh.live/api/moq_ext_adaptive/struct.NetworkSample.html),
 attached with `RemoteBroadcast::set_network`. Its API docs list every field.
 The selector reads these:
 

@@ -44,8 +44,8 @@ Capture, codecs and rendering come from moq's
 ## API docs
 
 The crates are not on crates.io yet, so docs.rs has no pages for them. The
-documentation site hosts the [API docs](https://n0-computer.github.io/iroh-live/api/), built from `main` with every
-feature on. Start at [`iroh_live`](https://n0-computer.github.io/iroh-live/api/iroh_live/). To build them from a
+documentation site hosts the [API docs](https://iroh.live/api/), built from `main` with every
+feature on. Start at [`iroh_live`](https://iroh.live/api/iroh_live/). To build them from a
 checkout:
 
 ```sh

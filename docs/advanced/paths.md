@@ -39,7 +39,7 @@ Rooms use a second layout, `RoomsLayout`, with paths
 
 The node itself takes any path. `Node::publish(path, audience)` and
 `Node::subscribe(path, reach)` apply no layout. A layout of your own
-implements the [`Layout`](https://n0-computer.github.io/iroh-live/api/moq_ext_access/trait.Layout.html) trait: `scope` returns the
+implements the [`Layout`](https://iroh.live/api/moq_ext_access/trait.Layout.html) trait: `scope` returns the
 prefixes a peer may publish under, and `owner` returns the peer that owns a
 path. The two must agree: the owner of any path in `scope(peer)` is `peer` or
 no one. Ownership must also carry down: every path beneath one that a peer
