@@ -281,8 +281,8 @@ jobs:
         with:
           # The Linux and e2e jobs share one cache: same target and toolchain.
           shared-key: linux
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Only the Linux job saves it: e2e builds a subset and finishes first.
+          save-if: false
 
       - name: Install system deps
         run: |
