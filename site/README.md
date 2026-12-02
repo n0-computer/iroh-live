@@ -135,11 +135,12 @@ current tab, the breadcrumb, the section above the title, "On this page",
 and the language label of each code block.
 
 `site build` also highlights every code block, in the docs and on the front
-page, with [syntect](https://docs.rs/syntect) (`tool/src/highlight.rs`). Each
-token gets one class, such as `sx-keyword`, which `theme/site.css` colours
-with One Dark or One Light. mdBook's highlight.js is replaced by a stub in
-`theme/index.hbs`. syntect has no TOML grammar, so a small one lives in
-`tool/syntaxes/`.
+page, with [tree-sitter](https://tree-sitter.github.io/) and the highlights
+queries that the Rust, Bash, TOML and JSON grammar crates bundle
+(`tool/src/highlight.rs`). Each token gets one class, such as `sx-function`,
+which `theme/site.css` colours with One Dark or One Light. mdBook's
+highlight.js is replaced by a stub in `theme/index.hbs`. The grammars are C,
+so building the tool needs a C compiler.
 
 The header is `theme/header.hbs`. mdBook renders it into the docs, and
 `site build` puts it into `landing/index.html` and `api-index.html` in place

@@ -75,8 +75,10 @@
     --blue: #246bc2;
     --header: rgba(255, 255, 255, .95);
     --logo-tile: #fbeceb;
-    /* Code: One Light. The comment grey is its mono-2, and green, yellow,
-       blue, cyan and red are darkened to 4.5:1 on the background. */
+    /* Code: One Light. The comment grey is its mono-2, and green, blue,
+       cyan and red are darkened to 4.5:1 on the background. Orange and
+       yellow are shifted apart in hue as well, since darkened they look
+       alike. */
     --code-bg: #fafafa;
     --code-fg: #383a42;
     --code-bright: #202227;
@@ -85,8 +87,8 @@
     --code-comment: #696c77;
     --code-keyword: #a626a4;
     --code-string: #40803f;
-    --code-number: #986801;
-    --code-type: #9b6a01;
+    --code-number: #c05000;
+    --code-type: #8a6a00;
     --code-function: #2d6af1;
     --code-macro: #017baf;
     --code-variable: #da3020;
@@ -218,4 +220,4 @@
 .sx-type { color: var(--code-type); }
 .sx-function { color: var(--code-function); }
 .sx-macro { color: var(--code-macro); }
-.sx-lifetime { color: var(--code-variable); }
+.sx-property { color: var(--code-variable); }

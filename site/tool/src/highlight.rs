@@ -1,151 +1,151 @@
-//! Syntax highlighting at build time, with syntect.
+//! Syntax highlighting at build time, with tree-sitter.
 //!
 //! Every code block of the docs and the front page goes through
-//! [`highlight`]. syntect parses it into scopes, such as
-//! `entity.name.function.rust`, and [`token_class`] maps each token's scopes
-//! to one class, such as `sx-function`. `theme/site.css` gives those classes
-//! the code colours of each theme, so no highlighter runs in the browser.
+//! [`highlight`]. tree-sitter parses it with the language's grammar, and the
+//! grammar's bundled highlights query names each token, such as `function`
+//! or `type.builtin`. [`NAMES`] maps those names to one class each, such as
+//! `sx-function`, and `theme/site.css` gives the classes the code colours of
+//! each theme, so no highlighter runs in the browser.
 
-use std::sync::LazyLock;
+use std::{collections::HashMap, sync::LazyLock};
 
 use regex::{Captures, Regex};
-use syntect::{
-    parsing::{ParseState, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet},
-    util::LinesWithEndings,
-};
+use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
-/// syntect's default syntaxes, with TOML added.
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(|| {
-    let mut builder = SyntaxSet::load_defaults_newlines().into_builder();
-    let toml = SyntaxDefinition::load_from_str(
-        include_str!("../syntaxes/TOML.sublime-syntax"),
-        true,
-        None,
-    )
-    .expect("the bundled TOML syntax parses");
-    builder.add(toml);
-    builder.build()
-});
-
-/// Maps scope prefixes to token classes.
+/// The highlight names the grammars' queries use, and the class of each.
 ///
-/// The innermost scope that matches a prefix wins, and the first matching
-/// prefix in this list.
-const TOKEN_CLASSES: &[(&str, &str)] = &[
+/// tree-sitter matches a capture to the longest listed prefix, so
+/// `comment.documentation` takes the class of `comment`. A name with an
+/// empty class stays plain text. The Rust query calls every capitalized
+/// identifier a `constructor`, such as `Ok` or a type in a `use` list, so
+/// those take the type colour.
+const NAMES: &[(&str, &str)] = &[
+    ("attribute", "macro"),
+    ("boolean", "number"),
     ("comment", "comment"),
-    ("punctuation.definition.comment", "comment"),
-    ("string", "string"),
-    ("punctuation.definition.string", "string"),
-    ("constant.other.placeholder", "macro"),
-    ("constant.character.escape", "macro"),
-    ("constant.numeric", "number"),
-    ("constant.language", "number"),
-    ("variable.parameter.option", "number"),
-    ("keyword.operator", ""),
+    ("constant", "number"),
+    ("constructor", "type"),
+    ("embedded", ""),
+    ("escape", "macro"),
+    ("function", "function"),
+    ("function.macro", "macro"),
     ("keyword", "keyword"),
-    ("storage.modifier.lifetime", "lifetime"),
-    ("storage", "keyword"),
-    ("support.macro", "macro"),
-    ("meta.annotation", "macro"),
-    ("entity.name.function", "function"),
-    ("support.function", "function"),
-    ("variable.function", "function"),
-    ("entity.name", "type"),
-    ("support.type", "type"),
-    ("variable.language", "lifetime"),
-    ("variable.other.member", "lifetime"),
-    ("variable.other.key", "lifetime"),
+    ("label", "property"),
+    ("number", "number"),
+    ("operator", ""),
+    ("property", "property"),
+    ("punctuation", ""),
+    ("string", "string"),
+    ("string.special.key", "property"),
+    ("type", "type"),
+    ("variable", ""),
+    ("variable.builtin", "property"),
 ];
 
-/// Returns the token class for a scope stack, or `""` for plain text.
-fn token_class(stack: &ScopeStack) -> &'static str {
-    for scope in stack.as_slice().iter().rev() {
-        let name = scope.build_string();
-        let found = TOKEN_CLASSES.iter().find(|(prefix, _)| {
-            name.strip_prefix(prefix)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        });
-        if let Some((_, class)) = found {
-            return class;
-        }
-    }
-    ""
-}
+/// Our additions to the Rust grammar's highlights query.
+///
+/// The bundled query marks a call to a capitalized name, such as `Ok(())`,
+/// as a function, which wins over its `constructor` rule. A tuple struct or
+/// enum variant reads better in the type colour, as editors show it.
+const RUST_EXTRA_QUERY: &str = r#"
+((call_expression function: (identifier) @constructor)
+ (#match? @constructor "^[A-Z]"))
+"#;
 
-/// Returns the syntax for a code block's language, such as `rust` or `sh`.
-fn syntax(lang: &str) -> Option<&'static SyntaxReference> {
-    let token = match lang {
-        "sh" | "shell" | "console" => "bash",
-        "html" | "hbs" => "html",
+/// The highlight configuration of each language, by code block language.
+static CONFIGS: LazyLock<HashMap<&'static str, HighlightConfiguration>> = LazyLock::new(|| {
+    let grammars = [
+        (
+            "rust",
+            tree_sitter_rust::LANGUAGE.into(),
+            [tree_sitter_rust::HIGHLIGHTS_QUERY, RUST_EXTRA_QUERY].concat(),
+        ),
+        (
+            "bash",
+            tree_sitter_bash::LANGUAGE.into(),
+            tree_sitter_bash::HIGHLIGHT_QUERY.to_string(),
+        ),
+        (
+            "toml",
+            tree_sitter_toml_ng::LANGUAGE.into(),
+            tree_sitter_toml_ng::HIGHLIGHTS_QUERY.to_string(),
+        ),
+        (
+            "json",
+            tree_sitter_json::LANGUAGE.into(),
+            tree_sitter_json::HIGHLIGHTS_QUERY.to_string(),
+        ),
+    ];
+    let names: Vec<&str> = NAMES.iter().map(|(name, _)| *name).collect();
+    grammars
+        .into_iter()
+        .map(|(lang, language, query)| {
+            let mut config = HighlightConfiguration::new(language, lang, &query, "", "")
+                .unwrap_or_else(|err| panic!("the {lang} highlights query parses: {err}"));
+            config.configure(&names);
+            (lang, config)
+        })
+        .collect()
+});
+
+/// Returns the configuration for a code block's language, such as `rust` or `sh`.
+fn config(lang: &str) -> Option<&'static HighlightConfiguration> {
+    let lang = match lang {
+        "sh" | "shell" | "console" | "bash" => "bash",
         other => other,
     };
-    SYNTAXES.find_syntax_by_token(token)
+    CONFIGS.get(lang)
 }
 
 /// Returns `code` (plain text) as highlighted HTML.
 ///
-/// A language without a syntax, such as `text`, comes back escaped only.
+/// A language without a grammar, such as `text`, comes back escaped only.
 pub(crate) fn highlight(code: &str, lang: &str) -> String {
     highlight_lines(code, lang).concat()
 }
 
 /// Returns the highlighted HTML of each line of `code`, with its newline.
 ///
-/// Each token is one flat `<span>`, so any line can be wrapped on its own.
+/// Each token is one flat `<span>` of the innermost highlight, so any line
+/// can be wrapped on its own.
 fn highlight_lines(code: &str, lang: &str) -> Vec<String> {
-    let plain = || LinesWithEndings::from(code).map(escape).collect();
-    let Some(syntax) = syntax(lang) else {
+    let plain = || code.split_inclusive('\n').map(escape).collect();
+    let Some(config) = config(lang) else {
         return plain();
     };
-    let mut state = ParseState::new(syntax);
-    let mut stack = ScopeStack::new();
-    let mut out = Vec::new();
-    for line in LinesWithEndings::from(code) {
-        // Only a broken grammar fails here: show the block plain.
-        let Ok(ops) = state.parse_line(line, &SYNTAXES) else {
-            return plain();
-        };
-        let mut html = String::new();
-        let mut at = 0;
-        for (index, op) in &ops {
-            push_token(&mut html, &line[at..*index], token_class(&stack), lang);
-            at = *index;
-            if stack.apply(op).is_err() {
-                return plain();
+    let mut highlighter = Highlighter::new();
+    let Ok(events) = highlighter.highlight(config, code.as_bytes(), None, None, |_| None) else {
+        return plain();
+    };
+    let mut lines = vec![String::new()];
+    let mut stack: Vec<&str> = Vec::new();
+    for event in events {
+        match event {
+            Ok(HighlightEvent::HighlightStart(h)) => stack.push(NAMES[h.0].1),
+            Ok(HighlightEvent::HighlightEnd) => {
+                stack.pop();
             }
+            Ok(HighlightEvent::Source { start, end }) => {
+                let class = stack.last().copied().unwrap_or("");
+                for piece in code[start..end].split_inclusive('\n') {
+                    let line = lines.last_mut().expect("one line at least");
+                    push_span(line, piece, class);
+                    if piece.ends_with('\n') {
+                        lines.push(String::new());
+                    }
+                }
+            }
+            // Only a broken grammar fails here: show the block plain.
+            Err(_) => return plain(),
         }
-        push_token(&mut html, &line[at..], token_class(&stack), lang);
-        out.push(html);
     }
-    out
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
 }
 
-/// Appends one token of the token class `class` to `html`.
-///
-/// In Rust, a plain word with a capital is a type name, which the grammar
-/// leaves unscoped in paths and generics.
-fn push_token(html: &mut String, text: &str, class: &str, lang: &str) {
-    if text.is_empty() {
-        return;
-    }
-    static TYPE_NAME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b[A-Z][A-Za-z0-9_]*\b").unwrap());
-    if class.is_empty() && lang == "rust" {
-        let mut last = 0;
-        for m in TYPE_NAME.find_iter(text) {
-            html.push_str(&escape(&text[last..m.start()]));
-            push_span(html, m.as_str(), "type");
-            last = m.end();
-        }
-        html.push_str(&escape(&text[last..]));
-    } else if class.is_empty() {
-        html.push_str(&escape(text));
-    } else {
-        push_span(html, text, class);
-    }
-}
-
-/// Appends `text` in a span of the token class `class`.
+/// Appends `text` to `html`, in a span of the class `class` unless it is empty.
 ///
 /// A trailing newline stays outside the span.
 fn push_span(html: &mut String, text: &str, class: &str) {
@@ -153,7 +153,9 @@ fn push_span(html: &mut String, text: &str, class: &str) {
         Some(body) => (body, "\n"),
         None => (text, ""),
     };
-    if !body.is_empty() {
+    if class.is_empty() || body.trim().is_empty() {
+        html.push_str(&escape(body));
+    } else {
         html.push_str(&format!(
             r#"<span class="sx-{class}">{}</span>"#,
             escape(body)
@@ -230,7 +232,7 @@ fn code_block(inner: &str, lang: &str) -> String {
     if boring.is_empty() {
         return highlight(&code, lang);
     }
-    let starts = LinesWithEndings::from(&code).scan(0, |at, line| {
+    let starts = code.split_inclusive('\n').scan(0, |at, line| {
         let start = *at;
         *at += line.len();
         Some(start)
@@ -261,6 +263,32 @@ mod tests {
         for class in ["keyword", "function", "type", "macro", "string"] {
             assert!(html.contains(&format!("sx-{class}")), "no {class}: {html}");
         }
+    }
+
+    #[test]
+    fn highlights_a_variant_call_as_a_type() {
+        let html = highlight("Ok(())\n", "rust");
+        assert!(
+            html.contains(r#"<span class="sx-type">Ok</span>"#),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn highlights_calls_by_path_and_by_method() {
+        let html = highlight("let n = Node::new(endpoint.clone());\n", "rust");
+        assert!(
+            html.contains(r#"<span class="sx-type">Node</span>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<span class="sx-function">new</span>"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<span class="sx-function">clone</span>"#),
+            "{html}"
+        );
     }
 
     #[test]
