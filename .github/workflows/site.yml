@@ -103,18 +103,24 @@ jobs:
         id: changes
         run: |
           set -euo pipefail
-          code=false docs=false
-          while IFS= read -r file; do
-            case "$file" in
-              *.md | docs/*) docs=true ;;
-              site/tool/*) code=true ;;
-              site/* | plans/* | .github/vercel/* | .github/workflows/site.yml) ;;
-              *) code=true ;;
+          # True if ci.yml runs for this file (mirrors its paths filter).
+          is_code() {
+            case "$1" in
+              *.md) return 1 ;;
+              site/tool/*) return 0 ;;
+              docs/* | plans/* | site/* | .github/vercel/* | .github/workflows/site.yml) return 1 ;;
+              *) return 0 ;;
             esac
-          done < <(git diff --name-only --no-renames HEAD^1 HEAD)
-          echo "code=$code docs=$docs"
-          if [[ "$docs" == true && "$code" == false ]]; then run=true; else run=false; fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
+          }
+          mapfile -t files < <(git diff --name-only --no-renames HEAD^1 HEAD)
+          docs=false code=false
+          for f in "${files[@]}"; do
+            [[ $f == *.md || $f == docs/* ]] && docs=true
+            is_code "$f" && code=true
+          done
+          # ci.yml runs the docs checks whenever code changed.
+          echo "docs=$docs code=$code"
+          if $docs && ! $code; then echo run=true; else echo run=false; fi >> "$GITHUB_OUTPUT"
       - if: steps.changes.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
