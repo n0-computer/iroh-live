@@ -29,7 +29,6 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-patch"]
-  # The relay's web lockfile is gitignored, so dependabot cannot track it.
   - package-ecosystem: npm
     directory: /.github/vercel
     cooldown:
@@ -44,6 +43,18 @@ updates:
         update-types: ["version-update:semver-patch"]
   - package-ecosystem: npm
     directory: /tests/e2e-browser
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: weekly
+      day: "thursday"
+      time: "08:00"
+      timezone: "America/New_York"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-patch"]
+  - package-ecosystem: npm
+    directory: /iroh-live-relay/web
     cooldown:
       default-days: 7
     schedule:

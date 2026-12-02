@@ -60,8 +60,8 @@ nothing on macOS and Windows. To cross-compile for a Raspberry Pi, see
 
 The media relay has no prebuilt binary. Its build script bundles the web viewer it
 serves to browsers, so building it also needs [Node.js](https://nodejs.org/)
-and `npm` on `PATH`. The first build runs `npm install` in
-`iroh-live-relay/web`, which downloads the viewer's dependencies.
+and `npm` on `PATH`. The first build runs `npm ci` in
+`iroh-live-relay/web`, which downloads the viewer's locked dependencies.
 
 ```sh
 cargo install --locked --path iroh-live-relay
