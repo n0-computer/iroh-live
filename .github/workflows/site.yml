@@ -144,9 +144,9 @@ jobs:
           else
             environment=production prod=(--prod)
           fi
-          vercel pull --yes --environment="$environment" --token="$VERCEL_TOKEN"
-          vercel build "${prod[@]}" --token="$VERCEL_TOKEN"
-          vercel deploy --prebuilt --archive=tgz "${prod[@]}" --token="$VERCEL_TOKEN" | tee deploy.log
+          vercel pull --yes --environment="$environment"
+          vercel build "${prod[@]}"
+          vercel deploy --prebuilt --archive=tgz "${prod[@]}" | tee deploy.log
           url="$(grep -Eo '^https://[^[:space:]]+' deploy.log | tail -1)"
           [[ -n "$url" ]] || { echo "::error::vercel deploy printed no URL"; exit 1; }
           echo "url=$url" >> "$GITHUB_OUTPUT"
