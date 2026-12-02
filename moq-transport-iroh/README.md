@@ -4,7 +4,7 @@
 connections. It turns an iroh connection into a `moq_net::Session` and knows
 nothing about nodes, routes or publications.
 
-Use it when you want plain MoQ over iroh, for example a relay that runs
+Use it when you want plain MoQ over iroh, for example a media relay that runs
 moq-net's server itself, or a client that needs no route table. For a peer that
 publishes and subscribes at paths, use [`iroh-live-node`](../iroh-live-node),
 which is built on this crate.

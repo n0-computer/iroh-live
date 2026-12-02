@@ -137,7 +137,7 @@ It reads the node's direct sessions, dialed or accepted, and has three states:
   and none is open. A new session makes the member `Connected` again.
 - `Unknown`: this node had no direct session with the member while it was
   listed. This is the case for a member that nobody subscribed to in either
-  direction, and for one reached only through a relay.
+  direction, and for one reached only through a media relay.
 
 A member whose process exits closes its sessions, so it turns `Disconnected`
 at once. A crash or a network loss closes nothing, so the session ends only

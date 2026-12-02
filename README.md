@@ -28,7 +28,7 @@ irl watch <TICKET>
 ```
 
 Without a camera, `irl publish --test-source` publishes a test pattern and a
-beeping tone. To open the stream in a browser, run the iroh-live relay and
+beeping tone. To open the stream in a browser, run the media relay and
 open `http://localhost:4443/?name=<TICKET>`, as
 [Watch in a browser](docs/guides/browsers.md) shows.
 
@@ -49,20 +49,20 @@ The [docs in `docs/`](docs/introduction.md) start from what you want to do:
 - **Build an app:** the [Quickstart](docs/getting-started/cli-quickstart.md)
   and the [Rust quickstart](docs/getting-started/library-quickstart.md), then
   the guides, starting at [Publish a camera, screen or file](docs/guides/publish.md).
-  [What you can build](docs/advanced/use-cases.md) lists recipes.
-- **Run a relay:** [Run the iroh-live relay](docs/advanced/run-relay.md) and
-  the [relay reference](docs/reference/relay.md).
+  [What you can build](docs/introduction.md#what-can-i-use-it-for) lists recipes.
+- **Run a media relay:** [Run a media relay](docs/guides/run-relay.md) and
+  the [media relay flags](docs/reference/cli.md#the-media-relay-iroh-live-relay).
 - **Work on iroh-live:** [Contributing](docs/internals/contributing.md) and the
-  [internals overview](docs/internals/index.md).
+  [internals overview](docs/internals/contributing.md#where-each-crate-is-explained).
 
-The [API docs](docs/reference/crates.md#api-docs) cover each crate's types.
+The [API docs](docs/reference/features.md#api-docs) cover each crate's types.
 
 ## Crates
 
 [`iroh-live`](iroh-live) is the library most applications need.
 [`iroh-live-cli`](iroh-live-cli) is the `irl` tool, and
-[`iroh-live-relay`](iroh-live-relay) the relay for browsers. The
-[crates reference](docs/reference/crates.md) lists the rest.
+[`iroh-live-relay`](iroh-live-relay) the media relay for browsers. The
+[crates reference](docs/reference/features.md) lists the rest.
 
 ## Demos
 

@@ -1,7 +1,7 @@
 # Use tokens
 
 A token lets a peer prove rights that its endpoint id alone does not give. A
-node verifies it with a `Verify` policy, and a relay with `--auth-key`.
+node verifies it with a `Verify` policy, and a media relay with `--auth-key`.
 [Access control](../concepts/access.md) explains where tokens fit.
 
 ## In short
@@ -96,15 +96,14 @@ fn attach_with_token(
 }
 ```
 
-## On the iroh-live relay
+## On the media relay
 
-`--auth-key <PATH>` makes the relay verify JWTs signed with a key in the file.
-A session without a token keeps the default rules, so the relay stays
-readable by anyone. See [Run the iroh-live relay](run-relay.md) and the
-[relay reference](../reference/relay.md#access-flags).
+`--auth-key <PATH>` makes the media relay verify JWTs signed with a key in the file.
+A session without a token keeps the default rules, so the media relay stays
+readable by anyone. See [Run a media relay](../guides/run-relay.md) and the
+[media relay flags](../reference/cli.md#media-relay-access).
 
 ## Where to go next
 
-- [Access reference](../reference/access.md#tokens) lists how tokens travel
-  and the verifiers' limits.
+- The [`policy` API docs](https://iroh.live/api/iroh_live_node/policy/index.html) list the verifiers and their limits.
 - [Control access](control-access.md) has the policies without tokens.

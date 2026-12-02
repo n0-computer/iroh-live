@@ -8,7 +8,7 @@ its publisher, to a viewer.
 ## Why paths name their publisher
 
 The path of a broadcast is the same on every link, direct or through a
-relay. A node therefore has to stop one peer from publishing at another
+media relay. A node therefore has to stop one peer from publishing at another
 peer's path. Otherwise a viewer could read the wrong stream. iroh-live puts
 the publisher's endpoint id into the path, and lets each peer publish only
 under its own id.
@@ -46,14 +46,15 @@ no one. Ownership must also carry down: every path beneath one that a peer
 owns is owned by that peer or by no one. A grant covers a whole subtree, so a
 peer allowed to publish at its own path may publish beneath it too. Keep the
 owner in a leading segment, as `live/<peer>/...` does, not a trailing one.
-The agreement matters for [ticket claims](../reference/access.md#ticket-claims).
+The agreement matters for [ticket claims](../concepts/access.md).
 [Publish at your own path](custom-paths.md) is a complete program.
 
 A grant is a set of path prefixes. A prefix such as `stage/<id>` covers its
 own path and every path beneath it, the empty prefix covers every path, and a
-prefix holds no wildcard. Discovery filters, which pick the announcements a
-reader looks at, take path patterns instead: `*` matches one segment and `**`
-the rest of the path, as in `live/*/hello`.
+prefix holds no wildcard. Token claims from moq-auth are written as path
+patterns instead, where `*` matches one segment and `**` the rest of the
+path. iroh-live reads `foo/**` as the prefix `foo`, and refuses a claim with
+any other wildcard, as [Use tokens](tokens.md) explains.
 
 ## Broadcast tickets
 
@@ -96,6 +97,4 @@ read its broadcasts. Share it only with the people you invite.
 ## Where to go next
 
 - [Access control](../concepts/access.md) explains how a layout becomes a policy.
-- [Ticket formats](../reference/tickets.md) gives the string forms and the
-  limits on ticket claims.
 - [Calls and rooms](../guides/calls-and-rooms.md)

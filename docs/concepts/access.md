@@ -39,9 +39,9 @@ The grant is an upper limit for every path. A publication's *audience*
 narrows it for one broadcast:
 
 - `Audience::Granted`, the default, reaches every session whose grant covers
-  the path, attached relays included.
+  the path, attached media relays included.
 - `Audience::Peers(set)` reaches only the peers in the set, and never a
-  relay. Calls and rooms use it.
+  media relay. Calls and rooms use it.
 
 When a set, a grant or a publication changes, the node updates every session
 at once. A peer that loses a path stops reading it.
@@ -58,7 +58,7 @@ supports two kinds:
   key, and each holder can pass a narrower grant on. A copied chain is useless
   without the device's secret key. Only nodes can present one.
 
-A node checks tokens with a policy that you set in code. The iroh-live relay
+A node checks tokens with a policy that you set in code. The media relay
 checks JWTs against a key file. [Use tokens](../advanced/tokens.md) shows both.
 
 ## The trust model
@@ -68,7 +68,7 @@ checks JWTs against a key file. [Use tokens](../advanced/tokens.md) shows both.
 - A peer that may publish only under its own id cannot pose as another
   publisher. The layouts keep peers to their own paths.
 - A relay link sees every `Granted` publication, and may forward it to anyone
-  the relay admits. Attach only relays that keep each publisher to its own
+  the media relay admits. Attach only media relays that keep each publisher to its own
   paths.
 - A broadcast ticket is not a secret. A room ticket is: anyone who has it
   can join and read the room.
@@ -79,7 +79,7 @@ checks JWTs against a key file. [Use tokens](../advanced/tokens.md) shows both.
 
 - [Control access](../advanced/control-access.md) has recipes: an open LAN,
   contacts only, asking the user, and tokens.
-- [Access reference](../reference/access.md) lists the policies, events,
-  limits and errors.
+- The [`policy` API docs](https://iroh.live/api/iroh_live_node/policy/index.html) list the policies, events, limits and
+  errors.
 - [Authorization and audiences, explained](../internals/auth-explained.md)
   walks through one session's life.

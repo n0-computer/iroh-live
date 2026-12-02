@@ -1,7 +1,7 @@
 # The node and its transport
 
 `iroh-live-node` is the node. It holds a node's route table, its
-publications, its sessions with peers and its links to MoQ relays. It sits on
+publications, its sessions with peers and its links to media relays. It sits on
 `moq-transport-iroh`, which turns an iroh connection into a moq-net session.
 That crate knows nothing about nodes, routes or publications.
 
@@ -22,7 +22,7 @@ to it.
 Every link announces straight into the node's route table. A route records the
 link it came from, the peer's *hop* and the link's *cost*. A hop is the id a
 node declares for itself in its announcements. The node derives its own from
-its endpoint id, so a relay recognizes its routes after a restart. A direct
+its endpoint id, so a media relay recognizes its routes after a restart. A direct
 session costs 1 and a relay link 10, and moq serves the cheapest route.
 
 Each link serves only the table's *local view*: the node's own publications,
@@ -31,7 +31,7 @@ is never offered on another, and the node carries no traffic between its
 links.
 
 An *instance* is one announcement of a broadcast by its publisher. It can
-reach the node over several routes, such as a direct session and a relay
+reach the node over several routes, such as a direct session and a media relay
 link. When the serving route dies, moq moves to another route of the same
 instance, and the broadcast does not end. When another instance takes the
 path over, moq hands it out and the subscription moves to it.
@@ -44,7 +44,7 @@ path. The player waits longer, see [Subscribing](subscribe.md).
 The node can say which link serves a path (`Subscription::session`,
 `Subscription::serving_link`), from the hop of the serving route. `None`
 means no link: the path is the node's own publication, or no route is
-announced yet. A relay that declares a hop of its own is matched to the relay
+announced yet. A media relay that declares a hop of its own is matched to the media relay
 link only while exactly one relay link feeds the table.
 
 `Session::subscribe` resolves a path over one session only, and follows only
@@ -62,14 +62,14 @@ rooms layout adds `rooms/<peer>/`.
 
 The table is shared by everything on the node, and answers a ticket without
 dialing. A peer whose grant let it announce another publisher's path could
-stand in for that publisher, so grants should name the peer. A relay is
+stand in for that publisher, so grants should name the peer. A media relay is
 trusted with every path it forwards, since forwarding other publishers'
-broadcasts is its job. Attach only relays that keep each publisher to its
+broadcasts is its job. Attach only media relays that keep each publisher to its
 own paths.
 
 `Node::subscribe(path, reach)` resolves a path in the table. If there is no
 route yet, it reaches out as `Reach` says: dial the publisher, wait for a
-relay, or both.
+media relay, or both.
 
 ## Publications and audiences
 
@@ -104,7 +104,7 @@ first announcements already keep to it.
 The grant's subscribe half lists the paths of the publications whose
 audience admits the peer, within the session's `Grant`, each as a prefix.
 The audience is `Granted` or a watched set of `Peers`. A relay link sees
-every `Granted` publication and never a `Peers` one, which a relay would
+every `Granted` publication and never a `Peers` one, which a media relay would
 forward to anyone.
 
 The node works the grants out again on these events: a publication is added
@@ -158,7 +158,7 @@ measured:
 - the round trip, and the minimum round trip over 15 s;
 - the loss rate, throughput and send rate over 2 s;
 - the peer's delivery estimate;
-- whether the path is relayed;
+- whether the path goes through an iroh relay;
 - a path generation, which a switch to another QUIC path bumps, starting the
   history over.
 
@@ -177,7 +177,7 @@ returns a `NetworkPath` summary of each open path, the selected one first.
 
 ## Relay links
 
-`Node::attach_relay(RelayConfig::new(url))` attaches to a MoQ relay at an
+`Node::attach_relay(RelayConfig::new(url))` attaches to a media relay at an
 `iroh://` or `https://` URL. `https://` links use moq-tokio's client.
 `iroh://` links dial through the node's own endpoint, since moq-tokio has no
 iroh transport.
@@ -185,21 +185,21 @@ iroh transport.
 Both run moq-net's connect policy, `moq_net::Reconnect`. It redials with
 jittered backoff, and on a GOAWAY it dials the replacement while the old
 session drains. The policy gives up when its first round of dials reaches no
-relay, or when the relay refuses tokens that have not changed since. An
+media relay, or when the media relay refuses tokens that have not changed since. An
 `iroh://` link then starts it again after a pause that doubles from 1 s to
-30 s. So the link stays attached to a relay that is down when it attaches.
+30 s. So the link stays attached to a media relay that is down when it attaches.
 `RelayLink::status()` watches its `RelayStatus`.
 
-Publications with the `Granted` audience go to the relay.
-`RelayConfig::consume` defaults to true, which feeds every route the relay
+Publications with the `Granted` audience go to the media relay.
+`RelayConfig::consume` defaults to true, which feeds every route the media relay
 knows into the node's route table. A node that only publishes through the
-relay sets `RelayConfig::with_consume(false)`.
+media relay sets `RelayConfig::with_consume(false)`.
 
 `RelayConfig::tokens` are presented on every dial: the first in the MoQ SETUP,
 and also as `?jwt=` in the URL, since moq-lite-06 has no token field in its
 SETUP. A `jwt` already in the URL wins. `RelayLink::tokens()` returns the
 link's tokens, and `Tokens::set` replaces them for the live session and every
-later dial. A relay that refused the old tokens is dialed again at once.
+later dial. A media relay that refused the old tokens is dialed again at once.
 
 `NodeConfig::table` hands the node an existing route table instead of a new
 one. `iroh-live-relay` gives its pull node the cluster origin this way, so a
@@ -208,7 +208,7 @@ it. The node still serves only the table's local view within each session's
 grant, so its peers never see the rest of the cluster.
 
 A relay link runs the same monitor over its current MoQ session.
-`Subscription::serving_link()` returns its sample while the relay serves the
+`Subscription::serving_link()` returns its sample while the media relay serves the
 subscription. `relayed` is always false there, and each reconnect starts a new
 path generation.
 
@@ -334,3 +334,35 @@ as a path that does not parse.
   paths. `iroh-live-node` re-exports them for endpoint ids.
 - `iroh-live/src/network.rs`: hands the serving link's sample to the player.
 - `moq-transport-iroh/src/`: ALPNs, the poll transport and `SendGroup`.
+
+## The facade
+
+`iroh-live` holds `Calls` and the re-exports, and it is the only crate that
+joins the media crates to the node. `LiveLayout` and `EndpointConfig` live in
+`iroh-live-node`, so a service without media, such as `iroh-live-relay`, uses
+them without the facade. [Nodes, sessions and routes](../advanced/nodes.md)
+and [Paths, layouts and tickets](../advanced/paths.md) describe how an
+application uses it.
+
+`subscription.remote_broadcast()`, from the extension trait
+`iroh_live::media::SubscriptionExt`, reads the media of a subscription
+without waiting for the catalog. It works for a subscription from a ticket, a
+room or `Node::subscribe`. The broadcast follows the path through the route
+table and carries the serving link's measurements. So `remote.play(config)`
+starts a player that adapts with nothing further to wire.
+`room.watch(peer, name)`, from `iroh_live::media::RoomExt`, does the same for
+a room member's broadcast and subscribes again while the member lists it,
+handing each new subscription to `RemoteBroadcast::from_consumers`.
+
+The facade's error is `iroh_live::Error`:
+
+- `Node` wraps an `iroh_live_node::Error`.
+- `Endpoint` wraps an `EndpointError`, which is `SecretKey` or `Bind`.
+- `Media` wraps a `moq_ext_player::Error`.
+- `Rooms` wraps an `iroh_live_rooms::Error`.
+- `Calls` wraps an `iroh_live::calls::Error`.
+
+Audiences, admission, media relays and routes belong to
+`iroh-live-node`, which the sections above describe. A call is one broadcast per side, shown
+only to the peer it rings. [Authorization and audiences,
+explained](auth-explained.md#calls) follows a call through the access model.

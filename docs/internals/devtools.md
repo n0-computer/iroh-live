@@ -96,8 +96,8 @@ members leaving. The broadcasts carry a plain data track, since
 
 `iroh-live-node/tests/` covers sessions, the node and the moq routing behavior the
 node relies on. `iroh-live-relay/tests/relay_bridge.rs` covers bridging between
-the WebTransport and iroh sides of the relay. `tests/e2e-browser/` is a
-Playwright suite that builds the relay and the CLI, serves the embedded web
+the WebTransport and iroh sides of the media relay. `tests/e2e-browser/` is a
+Playwright suite that builds the media relay and the CLI, serves the embedded web
 client, and watches a stream in Chromium.
 
 `iroh-live/tests/patchbay.rs` is the only place that impairs a link. It puts

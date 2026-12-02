@@ -19,7 +19,7 @@ The selector reads these:
 - `path_generation`, which the transport bumps when the path changes.
 
 The round trip, its minimum, the throughput, the send rate and whether the
-path is relayed are there for diagnostics.
+path goes through an iroh relay are there for diagnostics.
 
 Most fields are optional because transports measure different things, and
 `None` means unmeasured. A transport attaches its signals with
@@ -117,7 +117,7 @@ minutes. Such a step up is in effect the probe, so there is no separate one.
 Two tests in the patchbay suite cover this.
 `adaptation_follows_a_real_link` checks that the ladder climbs back on a clear
 link. `a_risen_baseline_round_trip_does_not_downgrade` checks that a longer
-path, such as a relay fallback, is not taken as a smaller one.
+path, such as a fallback through an iroh relay, is not taken as a smaller one.
 
 An automatic step down from the rendition on screen does not overlap the two
 tracks. The link cannot carry the rendition on screen, and while both share it
@@ -137,8 +137,20 @@ the loss ceiling and every timer.
 ## Configuration
 
 The thresholds and timers are `PlayerConfig::adaptation`, an `Adaptation`
-value. [Player settings](../reference/player.md#adaptation) lists its fields
-and defaults. Tests shorten the timers there.
+value. Tests shorten the timers there.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `fit_ratio` | 1.25 | Multiple of a rung's advertised bitrate the estimate has to cover |
+| `estimate_window` | 1 s | Span of the sliding maximum over the estimate |
+| `loss_step_down` | 0.10 | Loss that lowers the ceiling one rung, once held |
+| `loss_emergency` | 0.20 | Loss that drops the ceiling to the lowest rung at once |
+| `downgrade_hold` | 500 ms | How long a lower target, or step-down loss, has to hold |
+| `upgrade_hold` | 4 s | How long a higher target has to hold, and how long loss has to stay clear before the ceiling rises |
+| `post_downgrade_cooldown` | 4 s | Quiet period after a step down |
+| `trial` | 20 s | How long a step up has to play before it clears its rung's step downs |
+| `upgrade_hold_max` | 120 s | The longest hold before a step up |
+| `tick` | 200 ms | How often the network is read |
 
 `heavy_loss_moves_the_player_down_the_ladder` in `iroh-live/tests/e2e.rs`
 drives a player with its own closure as the network signals, and feeds it 25%
@@ -147,7 +159,7 @@ loss, an emergency that switches without a hold.
 ## Logs
 
 The link monitor logs every sample at TRACE as `link sample`, with the path
-generation, whether the path is relayed, the round trip and its minimum, the
+generation, whether the path goes through an iroh relay, the round trip and its minimum, the
 loss rate, throughput and the publisher's estimate. The selector logs the target
 it asks for at TRACE when it changes, and a rendition it backs off from after a
 decoder failure at INFO. The bound logs a change of path and a step down at

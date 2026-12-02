@@ -10,12 +10,12 @@ server that you have to run. It is an open source Rust library, and `irl` is
 its command line tool.
 
 ![A publisher sends a stream directly over iroh to native viewers, and through
-an iroh-live relay to browsers and large audiences.](images/stream-paths.svg)
+a media relay to browsers and large audiences.](images/stream-paths.svg)
 
 A *publisher* is a device that sends a camera, a screen, a microphone or a
 file. A *viewer* is a device that plays it. The two connect over
 [iroh](https://iroh.computer), which finds a direct path through most
-networks, so the video never passes through a server. A *relay* is optional:
+networks, so the video never passes through a server. A *media relay* is optional:
 it takes the stream once and serves it to browsers and to more viewers than
 the publisher's own uplink can carry.
 
@@ -27,9 +27,9 @@ the publisher's own uplink can carry.
 - **Build it into a Rust app.** Write the two programs of the
   [Rust quickstart](getting-started/library-quickstart.md), then pick a
   guide below.
-- **Run a relay.** [Do I need one?](concepts/relays.md#do-i-need-one)
+- **Run a media relay.** [Do I need one?](concepts/relays.md#do-i-need-one)
   answers in one table, and [Watch in a browser](guides/browsers.md) runs a
-  relay on your machine.
+  media relay on your machine.
 
 ## What can I use it for?
 
@@ -40,9 +40,8 @@ the publisher's own uplink can carry.
 - [Make calls and run small rooms](guides/calls-and-rooms.md) between
   devices.
 - [Show a stream in a browser](guides/browsers.md), or
-  [reach a large audience](guides/publish-through-relay.md), through a relay.
+  [reach a large audience](guides/publish-through-relay.md), through a media relay.
 - Send video from robots and other devices to software that reacts to it.
-  [What you can build](advanced/use-cases.md) has more recipes, and
   [Sample apps](advanced/samples.md) lists the programs you can run.
 
 ## How it works
@@ -57,7 +56,7 @@ and switches without a blank frame when the link changes. A playout clock
 keeps audio and video in step. Capture, codecs and GPU rendering come from
 moq's [moq-video and moq-audio](https://doc.moq.dev/lib/rs/).
 [How it works](concepts/how-it-works.md) explains the model, and
-[Crates and API docs](reference/crates.md) shows how the crates stack.
+[Crates and features](reference/features.md) shows how the crates stack.
 
 ## Compared with WebRTC platforms
 
@@ -66,10 +65,10 @@ stream through their media servers. iroh-live differs in three ways:
 
 - **Peers connect directly where they can.** Media between two devices does
   not pass through a server, so no server on the path adds delay or cost.
-  Relays are for browsers and large audiences.
+  Media relays are for browsers and large audiences.
 - **The SDK is open source and works without n0.** You can build and ship on
-  iroh-live alone, and [run the relay yourself](advanced/run-relay.md). The
-  n0.computer team also plans [hosted relays](hosted/relays.md), which are in
+  iroh-live alone, and [run the media relay yourself](guides/run-relay.md). The
+  n0.computer team also plans [hosted media relays](hosted/relays.md), which are in
   private preview.
 - **The transport is QUIC, not WebRTC.** Tracks do not block each other, and
   the same iroh connection can carry your application's own data.
@@ -86,18 +85,17 @@ iroh-live is an early preview, and its API changes often.
   has the dependency line.
 - Linux is the main target. macOS and Android are tested lightly, and Windows
   has never been run. See [Platform support](reference/platforms.md).
-- The iroh-live relay lets anyone read every broadcast on it by default. See
-  [Run the iroh-live relay](advanced/run-relay.md).
+- The media relay lets anyone read every broadcast on it by default. See
+  [Run a media relay](guides/run-relay.md).
 - There is no recording service, no telephony, and no prebuilt call
   interface. [Record a broadcast](advanced/record.md) writes files in your own
-  program, and the [call tutorial](advanced/call-app.md) builds a call
+  program, and the [call tutorial](guides/call-app.md) builds a call
   window.
 - Browsers need WebTransport. Chromium works, Firefox works from version 153,
   and Safari does not.
 
 ## Where to go next
 
-- [Contributing](internals/contributing.md) points at the build and test instructions,
-  and the [internals overview](internals/index.md) maps each crate to the
-  page that explains it.
+- [Contributing](internals/contributing.md) points at the build and test
+  instructions, and maps each crate to the internals page that explains it.
 - If something does not work, see [Troubleshooting](reference/troubleshooting.md).

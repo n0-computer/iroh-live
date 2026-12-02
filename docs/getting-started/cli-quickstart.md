@@ -72,13 +72,13 @@ punches through NAT where it can and forwards through an iroh relay where it
 cannot. If nothing plays, see [Troubleshooting](../reference/troubleshooting.md).
 
 Each run of `irl publish` prints a new ticket, because `irl` makes a new key
-on every start. [`IROH_SECRET`](../reference/environment.md#iroh_secret)
+on every start. [`IROH_SECRET`](../reference/cli.md#iroh_secret)
 keeps the key, and so the ticket.
 
 ## Where to go next
 
 - [Watch in a browser](../guides/browsers.md) opens the same stream in a
-  browser, through a relay on your machine.
+  browser, through a media relay on your machine.
 - [Calls and rooms](../guides/calls-and-rooms.md) connect devices in both
   directions with `irl call` and `irl room`.
 - `irl watch --scan` reads a ticket from a QR code, and the

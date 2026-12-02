@@ -9,7 +9,7 @@ Most of them print a ticket that `irl watch <TICKET>` plays.
 | Program | What it shows | Run it |
 |---|---|---|
 | [`irl`](../../iroh-live-cli) | The command line tool: publish, watch, call, room, record, and a QR code scanner. Its source covers every feature of the library | `cargo run -p iroh-live-cli -- publish`, or [download it](../getting-started/install.md#download-irl) |
-| [Video call tutorial](call-app.md) | A desktop call app in one file, with an egui window, echo cancellation, and answer and hang-up buttons | Copy the program from the page into a new crate |
+| [Video call tutorial](../guides/call-app.md) | A desktop call app in one file, with an egui window, echo cancellation, and answer and hang-up buttons | Copy the program from the page into a new crate |
 | [Android demo](../../demos/android) | Watch, publish the camera, or run a two-way call on a phone. CameraX capture, MediaCodec, and zero-copy drawing | `cargo make run-on-device` in `demos/android/`, or install the APK from the [release](../getting-started/install.md#download-irl) |
 | [Pi Zero demo](../../demos/pi-zero) | Publish a Raspberry Pi camera with the ticket on an e-paper display, or watch a stream on HDMI with GLES2 | Cross-compile with `cargo make cross-build-aarch64 -- -p pi-zero-demo --release`, see its README |
 
@@ -38,10 +38,9 @@ end-to-end tests, not a sample.
 Every guide page has a complete Rust program, and CI compiles each one. Copy
 one into a new crate with the dependencies of
 [Rust quickstart](../getting-started/library-quickstart.md#add-the-dependency).
-[What you can build](use-cases.md) lists the guides by use case.
 
 ## Where to go next
 
-- [What you can build](use-cases.md) puts these programs together into use
-  cases.
-- [Crates and API docs](../reference/crates.md) describes each crate.
+- [What can I use it for?](../introduction.md#what-can-i-use-it-for) links
+  the guide for each use case.
+- [Crates and features](../reference/features.md) describes each crate.

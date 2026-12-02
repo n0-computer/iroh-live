@@ -2,7 +2,7 @@
 
 Each entry starts from what you see. For more detail, run the command again
 with `RUST_LOG=info`, or with a filter from
-[Environment variables](environment.md#rust_log).
+[`RUST_LOG`](cli.md#rust_log).
 
 ## Connecting
 
@@ -21,13 +21,13 @@ with `RUST_LOG=info`, or with a filter from
 
 ### The ticket changes on every run
 
-Set [`IROH_SECRET`](environment.md#iroh_secret) to a fixed key.
+Set [`IROH_SECRET`](cli.md#iroh_secret) to a fixed key.
 In Rust, bind with `EndpointConfig::from_env()`, not
 `EndpointConfig::default()`.
 
 ### A Rust publisher logs that no peer can connect
 
-The node is neither mounted on a router nor attached to a relay, so nobody can
+The node is neither mounted on a router nor attached to a media relay, so nobody can
 dial it. Mount it with `node.mount(Router::builder(endpoint)).spawn()`, and
 keep the router alive. See [Nodes and endpoints](../advanced/nodes.md#mounting-the-node).
 
@@ -93,7 +93,7 @@ Use `auto` to fall back to software.
 - On a Raspberry Pi 4, the hardware decoder adds about 700 ms. Use
   `--decoder openh264`.
 - Through an iroh relay, every packet takes an extra round trip. `RUST_LOG`
-  with `iroh_live_node::link=trace` shows whether the path is relayed.
+  with `iroh_live_node::link=trace` shows whether the path goes through an iroh relay.
 
 [Tune quality and latency](../advanced/tune.md) covers the settings.
 
@@ -101,28 +101,28 @@ Use `auto` to fall back to software.
 
 ### The page does not load, or reports an SSL error
 
-Open the relay over `http://`, not `https://`. The page pins the relay's
+Open the media relay over `http://`, not `https://`. The page pins the media relay's
 self-signed certificate, which only works from an `http:` page. See
 [Watch in a browser](../guides/browsers.md).
 
 ### The browser connects, then fails with a 404 on `ws://`
 
 The browser has no usable WebTransport and fell back to WebSocket, which the
-relay does not serve. Use Chromium, or Firefox 153 or newer. Safari does not
+media relay does not serve. Use Chromium, or Firefox 153 or newer. Safari does not
 work.
 
-### The relay refuses a ticket
+### The media relay refuses a ticket
 
-The relay pulls a ticket only for a session whose JWT grants reading its
-path, or for any session with `--open-pulls`. A relay started with neither
-pulls nothing. See [Relay reference](relay.md#pulls).
+The media relay pulls a ticket only for a session whose JWT grants reading its
+path, or for any session with `--open-pulls`. A media relay started with neither
+pulls nothing. See [Pulls](cli.md#pulls).
 
-### `irl watch` cannot play a broadcast that is on the relay
+### `irl watch` cannot play a broadcast that is on the media relay
 
-`irl watch` takes a ticket, which names a publisher, not a relay. A broadcast
-that only exists on the relay, such as one a browser published, needs a node
-that attaches to the relay and subscribes with `Reach::Relays`. See
-[Publish through a relay](../guides/publish-through-relay.md#reading-from-a-relay).
+`irl watch` takes a ticket, which names a publisher, not a media relay. A broadcast
+that only exists on the media relay, such as one a browser published, needs a node
+that attaches to the media relay and subscribes with `Reach::Relays`. See
+[Publish through a media relay](../guides/publish-through-relay.md#reading-from-a-media-relay).
 
 ## Building
 
@@ -151,5 +151,5 @@ dependencies cannot be published. See
 - A subscriber measures loss over its own packets, which are mostly
   acknowledgements, so its loss figure is rough.
 - Windows builds have never been run.
-- No node forwards another node's broadcasts. Only a relay does.
-- A relay cannot revoke an rcan chain or a JWT before it expires.
+- No node forwards another node's broadcasts. Only a media relay does.
+- A media relay cannot revoke an rcan chain or a JWT before it expires.

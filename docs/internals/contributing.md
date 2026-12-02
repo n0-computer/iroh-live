@@ -6,12 +6,49 @@ This page points a contributor at the rest. Issues go in the
 - [DEVELOPMENT.md](../../DEVELOPMENT.md) covers the build, the tests, the
   commit rules, the threading and other conventions, and working against a
   local moq checkout.
-- The [internals overview](index.md) maps each crate to the
-  page that explains how it works inside.
+- [Where each crate is explained](#where-each-crate-is-explained) maps each
+  crate to the page that explains how it works inside.
 - [Instrumentation and tests](devtools.md) explains the test
   layers and the debug overlay.
 - [site/README.md](../../site/README.md) builds the documentation
   site, with the API docs, and serves it locally.
+
+## Where each crate is explained
+
+| Crate | Internals page |
+|---|---|
+| `iroh-live` | [The node and its transport](transport.md#the-facade), for the facade, its errors, and calls |
+| `iroh-live-node` | [The node and its transport](transport.md), [Authorization and audiences, explained](auth-explained.md) |
+| `moq-transport-iroh` | [The node and its transport](transport.md#alpn-negotiation) |
+| `iroh-live-rooms` | [Authorization and audiences, explained](auth-explained.md#rooms) |
+| `moq-ext-access` | [Authorization and audiences, explained](auth-explained.md) |
+| `moq-ext-publisher`, `moq-ext-sources` | [Publishing](publish.md) |
+| `moq-ext-player` | [Subscribing](subscribe.md), [Playout and A/V sync](playout.md) |
+| `moq-ext-adaptive` | [Adaptive rendition switching](adaptive.md) |
+| `moq-ext-json` | [Send data without media](../advanced/data.md#latest-value-state) |
+| `moq-ext-egui` | [Instrumentation and tests](devtools.md) |
+| `iroh-live-relay` | [Peer-to-peer and the media relay](p2p-relay.md) |
+| `iroh-live-cli` | [CLI reference](../reference/cli.md) |
+
+[Crates and features](../reference/features.md) says what each crate holds.
+
+No `moq-ext-*` crate depends on iroh, so each could move upstream into moq,
+the UI crate `moq-ext-egui` included. `moq-ext-player` and
+`moq-ext-publisher` do not depend on each other. A transport publishes a
+`LocalBroadcast` by reading it through `moq_net::Consume`. It builds a
+`RemoteBroadcast` from a route table with `from_resolved`. `iroh-live-rooms`
+has no media dependency. `iroh-live` depends on both sides and is the only
+crate that joins them.
+
+Upstream covers one publisher with one rendition, and one subscriber that
+takes what it is given. The `moq-ext-*` crates add three things on top.
+
+- [Publishing](publish.md) encodes one source into a ladder of renditions.
+- [Subscribing](subscribe.md) starts a player that picks among those
+  renditions as the downlink changes, and swaps decoders without a blank
+  frame.
+- Each player's [playout clock](playout.md) keeps audio and video aligned
+  across two separate decode paths.
 
 ## The docs
 
@@ -22,8 +59,8 @@ with [SUMMARY.md](../SUMMARY.md) as the table of contents. Each page has one job
   in four short pages.
 - `guides/` does one common task, CLI first, then a Rust program, in under
   250 lines. A page starts with an "In short" block.
-- `concepts/` explains the model in three pages: how it works, relays and
-  access.
+- `concepts/` explains the model in three pages: how it works, the two kinds of
+  media relay server, and access.
 - `hosted/` describes the hosted preview.
 - `reference/` lists flags, defaults and limits, and answers problems.
 - `advanced/` holds the specialized tasks and the deeper concept pages.
@@ -35,17 +72,22 @@ Get started, Guides and Concepts short, and push depth down into Advanced.
 Rules that keep the pages consistent:
 
 - A page describes what a reader can run today on `main`. A plan, such as
-  [Hosted relays](../hosted/relays.md), says so in a callout at its top. Move a fact out of a plan into a
+  [Hosted media relays](../hosted/relays.md), says so in a callout at its top. Move a fact out of a plan into a
   guide once a reader can run it.
 - A fact lives in one page, and other pages link to it. The latency modes
-  and the adaptation defaults live in [Player settings](../reference/player.md),
-  `IROH_SECRET` in [Environment variables and files](../reference/environment.md),
-  the feature list in [Cargo features](../reference/features.md), and the
+  live in the [CLI reference](../reference/cli.md#irl-watch), the adaptation
+  defaults in [Adaptive rendition switching](adaptive.md#configuration),
+  `IROH_SECRET` in the [CLI reference](../reference/cli.md#iroh_secret),
+  the feature list in [Crates and features](../reference/features.md), and the
   cross-compile steps in
   [Publish from a Raspberry Pi](../advanced/raspberry-pi.md#cross-compiling).
-- The pages use the terms of the [glossary](../reference/glossary.md). Always qualify
-  "relay" as an iroh relay, the iroh-live relay, a MoQ relay, or a relay
-  link.
+- The pages use the terms of the [glossary](../reference/glossary.md). Never
+  write a bare "relay". An *iroh relay* is iroh's, for hole punching and
+  connection fallback. A *media relay* is the MoQ server that forwards and
+  fans out media, such as `iroh-live-relay`. A *relay link* is a node's
+  session with a media relay. Code names such as `--relay` and
+  `iroh-live-relay` stay as they are, and the prose around them says which
+  kind they mean.
 - A path's id placeholder is `<endpoint id>` in prose, and `<peer>` in
   reference pages that also show `*` and `**` patterns.
 - Link text matches the title of the page it links to.

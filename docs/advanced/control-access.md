@@ -5,9 +5,8 @@ peer read, and publish only under its own id. Each section below is a recipe
 for a different policy. [Access control](../concepts/access.md) explains the
 model.
 
-The types are in `iroh_live::node::policy`. The
-[access reference](../reference/access.md) lists every policy, event and
-limit.
+The types are in `iroh_live::node::policy`, and its
+[API docs](https://iroh.live/api/iroh_live_node/policy/index.html) list every policy, event and limit.
 
 ## In short
 
@@ -194,8 +193,8 @@ To let a token decide, with JWTs or rcan chains, see [Use tokens](tokens.md).
 
 ## Where to go next
 
-- [Access reference](../reference/access.md) lists the defaults, events,
-  limits and errors.
+- [Access control](../concepts/access.md) explains the defaults, and the
+  [`policy` API docs](https://iroh.live/api/iroh_live_node/policy/index.html) list the events, limits and errors.
 - [Use tokens](tokens.md) for JWTs, rcan chains and relay links.
 - [Authorization and audiences, explained](../internals/auth-explained.md)
   walks through one session.

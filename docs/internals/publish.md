@@ -192,7 +192,7 @@ Each group carries 100 ms of audio by default, moq-audio's own default, and
 `with_group_span` sets another. A lost packet stalls only the rest of its
 group, and a new subscriber joins at a group boundary, so shorter groups lose
 less audio on a loss and join a little closer to live. Longer groups mean
-fewer streams, which a relay with many subscribers feels most. 20 ms puts each
+fewer streams, which a media relay with many subscribers feels most. 20 ms puts each
 Opus frame in a group of its own, as moq-audio did before.
 
 ## Demand

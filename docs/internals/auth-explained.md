@@ -12,8 +12,8 @@ the dial to the close. On the way it shows where each piece of the
 `moq-ext-access` crate fits, what moq-net enforces for us, and where
 `Audience` comes into play.
 
-The [access reference](../reference/access.md) lists every policy, default and
-limit, and [Control access](../advanced/control-access.md) has recipes. This
+The [`policy` API docs](https://iroh.live/api/iroh_live_node/policy/index.html) list every policy, default and limit, and
+[Control access](../advanced/control-access.md) has recipes. This
 page explains why the pieces have the shape they have.
 
 ## Identity comes for free
@@ -31,7 +31,7 @@ authentic only if it carries a signature that a verifier checks.
 Browsers are the exception. A browser has no iroh key, so it cannot dial a
 node. It connects over WebTransport to `iroh-live-relay`, which accepts it
 with moq-relay's own server. There, a browser is anonymous unless it presents
-a JWT. [Relays and browsers](#relays-and-browsers) covers that door.
+a JWT. [Media relays and browsers](#media-relays-and-browsers) covers that door.
 
 ## Two questions, two parts
 
@@ -77,7 +77,7 @@ pub struct Grant {
 ```
 
 A `Grant` has the same shape as a moq-auth grant, so a token means the same
-thing to a node and to a moq relay. Each half is a set of moq path
+thing to a node and to a media relay. Each half is a set of moq path
 prefixes: a prefix covers its own path and every path beneath it, and the
 empty prefix covers every path. A prefix holds no wildcard. Prefixes are an
 allow-list. There is no way to write "everything except this path".
@@ -114,13 +114,13 @@ pub enum Audience<P: PeerId> {
 ```
 
 `Granted` hands the decision back to the grant. Every session whose subscribe
-prefixes cover the path sees the publication. That includes the relays the
+prefixes cover the path sees the publication. That includes the media relays the
 node is attached to.
 
 `Peers` names a set of endpoint ids. Only sessions with those peers see the
 publication, and only if their grant also covers the path. The set is a
 `Watchable`, so the publisher can change it later through a clone. A `Peers`
-publication never goes to a relay, even if the relay's id is in the set.
+publication never goes to a media relay, even if the media relay's id is in the set.
 
 The whole rule is one function in `moq-ext-access`, `visible_paths`. It keeps
 a publication on a link when the link's grant covers the path and the
@@ -394,7 +394,7 @@ valid UTF-8.
 
 A token is a secret, so the code keeps it out of logs. The `Debug` output of
 `SessionRequest` prints the query keys and `<redacted>` for the token, never a
-value. The relay logs the request path without its query.
+value. The media relay logs the request path without its query.
 
 ## Interactive admission with `Queue`
 
@@ -462,17 +462,17 @@ cover the path sees nothing. A `Granted` publication is exactly as visible as
 the grants allow. So token-gated reading needs no audience at all: publish
 with `Granted`, and let the policy's subscribe half decide.
 
-### The relay rule
+### The media relay rule
 
-A `Peers` publication never goes to a relay link, even if the relay's id is
-in the set. A relay forwards what it carries to anyone its own rules admit.
+A `Peers` publication never goes to a relay link, even if the media relay's id is
+in the set. A media relay forwards what it carries to anyone its own rules admit.
 The publisher's set ends at the publisher's node, so offering the
-publication to a relay would hand it to strangers.
+publication to a media relay would hand it to strangers.
 
 A node's relay links do not go through the policy at all. Their grant is
 `Grant::everything()`, and the `Viewer::Relay` arm of `visible_paths` is the
 only thing that keeps a publication off them. A browser, which can only reach a node through a
-relay, therefore never sees a `Peers` publication.
+media relay, therefore never sees a `Peers` publication.
 
 ### Why not a policy instead?
 
@@ -486,16 +486,16 @@ under the state lock, where a re-decision runs the whole policy again for
 every session with the peer. The cost is a second place where access rules
 live, next to the policy.
 
-## Relays and browsers
+## Media relays and browsers
 
-A relay appears in two roles.
+A media relay appears in two roles.
 
-**A node attached to a relay.** `Node::attach_relay` opens a relay link of
+**A node attached to a media relay.** `Node::attach_relay` opens a relay link of
 `LinkKind::Relay`. Its grant is `Grant::everything()`, not a policy decision.
-The relay sees every `Granted` publication and no `Peers` one. The node
-accepts the relay's announcements for any path, since a relay is trusted with
-the paths it forwards. Attach only relays that keep each publisher to its own
-paths. The node presents tokens to the relay through `RelayConfig::tokens`
+The media relay sees every `Granted` publication and no `Peers` one. The node
+accepts the media relay's announcements for any path, since a media relay is trusted with
+the paths it forwards. Attach only media relays that keep each publisher to its own
+paths. The node presents tokens to the media relay through `RelayConfig::tokens`
 on every dial. `RelayLink::tokens()` returns moq-net's `auth::Tokens`, whose
 `set` replaces them on the live link before the old ones expire.
 
@@ -503,14 +503,14 @@ on every dial. `RelayLink::tokens()` returns moq-net's `auth::Tokens`, whose
 
 - *iroh clients* come in through `IrohSessions`, which knows their endpoint
   id. It decides each session with a policy, by default `relay_policy()`:
-  read the whole relay, and publish under `live/<id>/` and
+  read the whole media relay, and publish under `live/<id>/` and
   `rooms/<id>/`. With `--auth-key`, the policy becomes a `Verify` over the key file,
 `KeyFile`, with `relay_policy()` as its fallback. `KeyFile` reads the file
 again when its modification time or size changes, as moq-auth's reference
 policy does for browsers. The
-  relay decides a client once. When the authorization expires, it closes the
+  media relay decides a client once. When the authorization expires, it closes the
   session, and the client's relay link redials with the tokens set on it last.
-- *Browsers* come in through moq-relay's server. Without auth flags, the relay
+- *Browsers* come in through moq-relay's server. Without auth flags, the media relay
   answers each admission with `browser_grant(path)`: read anything, and
   publish under the prefix `anon/` (`iroh_live_relay::ANON`), reduced to the
   dialed path. That keeps a browser out of `live/` and `rooms/`, whose paths
@@ -521,11 +521,11 @@ policy does for browsers. The
   again when it changes, so a rotated key takes effect without a restart. With
   `--auth-url` or `--auth-public`, moq-relay's own auth decides.
 
-When a session names a broadcast ticket, the relay *pulls* the broadcast,
+When a session names a broadcast ticket, the media relay *pulls* the broadcast,
 but only if the session may. A browser's JWT, checked with the `--auth-key`
 keys and no public rule, or an iroh client's token, checked by a `Verify`
 with no fallback, has to grant reading the ticket's path. `--open-pulls`
-lets any session pull, and a relay with neither pulls nothing. The relay's
+lets any session pull, and a media relay with neither pulls nothing. The media relay's
 pull node runs with `Open(Grant::nothing())`, so no publisher may announce
 anything by default. Each pull holds a `PathClaim` for the ticket's path, and
 the node's layout, `(LiveLayout, RoomsLayout)`, checks that the ticket's peer
@@ -537,7 +537,7 @@ owns it. A ticket for a path the peer does not own fails with `NotOwner`.
 publications only, never a route learned from another link. That is what
 lets the publish half act as a naming rule, and what keeps a `Peers`
 publication at the first hop. A forwarding node would need a separate rule
-for which paths it may relay, and something to carry an audience beyond the
+for which paths it may forward, and something to carry an audience beyond the
 first hop. Options include forwarding only `Granted` publications on links
 that declare themselves forwarders, rcan capabilities to serve a path to a
 set, and end-to-end encryption.
@@ -549,5 +549,21 @@ changes. Short-lived links bound the damage meanwhile.
 
 ## Cheat sheet
 
-The [access reference](../reference/access.md#cheat-sheet) has a table of
-which type to use for each goal.
+Which type to use for each goal:
+
+| To ... | Use |
+|---|---|
+| let every peer read, and nobody publish | the default, `Open(Grant::subscribe_only())` |
+| let every peer read, and publish only under its own id | `LiveLayout::default().config()` |
+| also allow room broadcasts | `layout::config((LiveLayout::default(), RoomsLayout))` |
+| admit only known peers | `layout.policy().filter(..)`, plus `Node::reauthorize` when the set changes |
+| ask a person before admitting | `Queue`, with a longer `decide_timeout` |
+| require a token from moq-relay's issuer | `Verify::new(JwtVerifier::new(keys))` |
+| delegate rights bound to a device key | `Verify::new(RcanVerifier::new(principal, root))` |
+| let peers without a token in too | `.with_fallback(Open(..))` on the `Verify` |
+| give rights that end at a set time | return an `Authorization` with `expires` |
+| show a broadcast to every granted session, media relays included | `Audience::Granted` |
+| show a broadcast to a few peers, and never to a media relay | `Audience::Peers(watchable)` |
+| change who sees a broadcast | update the `Peers` set, or `Publication::set_audience` |
+| play a ticket under any policy | `Node::subscribe_ticket` |
+| present a token when dialing | `ConnectOptions::token`, or `RelayConfig::tokens` for a media relay |

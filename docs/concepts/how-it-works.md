@@ -1,7 +1,7 @@
 # How it works
 
 A *node* publishes broadcasts at paths and subscribes to other nodes'
-broadcasts. Every connection a node holds, direct or through a relay, feeds
+broadcasts. Every connection a node holds, direct or through a media relay, feeds
 one route table, and a subscription reads whichever route serves its path.
 
 ```text
@@ -20,7 +20,7 @@ one route table, and a subscription reads whichever route serves its path.
   |   +-- publications: live/<endpoint id>/hello, ...|
   +----------|--------|------------------------------+
              |        |
-         peer node   iroh-live relay ---- browsers
+         peer node   media relay ---- browsers
 ```
 
 ## The pieces
@@ -33,7 +33,7 @@ one route table, and a subscription reads whichever route serves its path.
 - A **path** names a broadcast, such as `live/<endpoint id>/hello`. A
   *layout* is the rule for choosing paths. See [Paths, layouts and tickets](../advanced/paths.md).
 - A **session** is a MoQ connection with one peer. A **relay link** is a
-  session with a relay that the node keeps open. Both feed the **route
+  session with a media relay that the node keeps open. Both feed the **route
   table**. See [Nodes, sessions and routes](../advanced/nodes.md#routes-and-relay-links).
 - The **policy** decides which peers may connect, and what each may read and
   publish. See [Access control](access.md).
@@ -56,10 +56,10 @@ the application names.
 1. The viewer creates a `Node`. A viewer only dials, so it needs no router.
 2. It subscribes to the ticket. The node looks the path up in its route
    table. If no route is there yet, it dials the publisher or waits for a
-   relay.
+   media relay.
 3. It reads the subscription as media and starts a player.
 
-When the route changes, for example from a relay to a direct session, the
+When the route changes, for example from a media relay to a direct session, the
 subscription moves with it and does not end (see
 [Nodes, sessions and routes](../advanced/nodes.md#switching-routes)). The player measures
 the link that serves it, and picks a rendition to match.

@@ -2,11 +2,11 @@
 
 The iroh-live node: [Media over QUIC](https://moq.dev/) over
 [iroh](https://github.com/n0-computer/iroh) with one route table fed by direct
-sessions and relays.
+sessions and media relays.
 
 A `Node` publishes broadcasts at paths and subscribes to paths. It keeps
 one route table fed by every link it has: direct sessions with peers, and moq
-relays it is attached to. A path resolves to its cheapest route. When that
+media relays it is attached to. A path resolves to its cheapest route. When that
 route dies, moq moves to another route of the same instance without ending the
 subscription, and `Subscription::closed` asks the table again for any other.
 `Publication::unpublish_on_drop` ties a publication to a task's lifetime, and
@@ -17,7 +17,7 @@ peer's broadcasts at `<root>/<peer>/<name>`. Nothing here knows about media: a
 broadcast holds whatever tracks you write. `EndpointConfig` binds an endpoint
 with `MoqPreset`, a secret key and mDNS.
 
-Use it for peer-to-peer MoQ with many sessions, relays, admission and per-peer
+Use it for peer-to-peer MoQ with many sessions, media relays, admission and per-peer
 visibility. For a single plain MoQ session without a route table, use
 [`moq-transport-iroh`](../moq-transport-iroh), which this crate is built on.
 For media, use
@@ -60,7 +60,7 @@ or accepted, for exactly the publications whose audience admits its peer, and
 authorizes it again whenever a publication or an audience changes. A peer taken
 out of an audience loses the path at once, and what it read there ends with
 `Unauthorized`. Every link serves only the node's own publications, never a
-route the node learned from another peer or a relay.
+route the node learned from another peer or a media relay.
 
 The policy decides each session when it opens, in either direction, and
 again when its authorization expires and on `Node::reauthorize`. A new
@@ -84,21 +84,21 @@ behind features.
 [Access control](../docs/concepts/access.md) covers the policies, tokens and the
 trust model.
 
-## Relays
+## Media relays
 
-`Node::attach_relay(RelayConfig::new(url))` stays attached to a moq relay at an
+`Node::attach_relay(RelayConfig::new(url))` stays attached to a media relay at an
 `iroh://` or `https://` URL, and redials it with backoff. Both kinds run
-moq-net's connect policy (`moq_net::Reconnect`), which also follows a relay's
+moq-net's connect policy (`moq_net::Reconnect`), which also follows a media relay's
 GOAWAY. `RelayConfig::iroh(id)` builds the `iroh://` URL from an endpoint id.
 `RelayConfig::tokens` are the tokens the link presents on every dial, and
 `RelayLink::tokens()` replaces them on a live link. Publications with the
-`Granted` audience go to the relay, and the relay's routes join the route
+`Granted` audience go to the media relay, and the media relay's routes join the route
 table at a higher cost than a direct route. A node that only publishes through
-the relay sets `RelayConfig::consume` to false.
+the media relay sets `RelayConfig::consume` to false.
 
-A relay is trusted with every path it forwards. On a relay where anyone may
+A media relay is trusted with every path it forwards. On a media relay where anyone may
 publish anywhere, a peer can publish `live/<victim>/cam`, and a subscriber whose
-relay route arrives before its direct one reads the forgery. Attach only relays
+media relay route arrives before its direct one reads the forgery. Attach only media relays
 that keep each publisher to its own paths, as `iroh-live-relay` and moq-relay's
 tokens do.
 

@@ -5,8 +5,7 @@
 and the crate docs describe the main types.
 
 Codecs, capture, decoding, and the wgpu renderer live upstream in `moq-video`
-and `moq-audio`. See
-[docs/internals/index.md](docs/internals/index.md#upstream-media).
+and `moq-audio`. See [Upstream media](#upstream-media).
 
 ## Build and test
 
@@ -20,13 +19,13 @@ The [cargo-make](https://crates.io/crates/cargo-make) tasks in
 
 | Task | What it runs |
 |---|---|
-| `cargo make check-all` | `cargo check` with all features, no default features, default features, the relay and the facade without media, then `cargo clippy -D warnings` with the first three, then `format-check` |
+| `cargo make check-all` | `cargo check` with all features, no default features, default features, the media relay and the facade without media, then `cargo clippy -D warnings` with the first three, then `format-check` |
 | `cargo make check` | Only the five `cargo check` runs |
 | `cargo make clippy` | Only the three clippy runs |
 | `cargo make format` | `cargo fmt` with the import grouping the project uses |
 | `cargo make test` | `cargo nextest run --workspace` |
 | `cargo make test-patchbay` | The patchbay network simulation tests in `iroh-live`, ignored ones included. Linux only |
-| `cargo make test-e2e` | The Playwright browser suite in `tests/e2e-browser`, after building the relay, the CLI, and the `subscribe_test` example |
+| `cargo make test-e2e` | The Playwright browser suite in `tests/e2e-browser`, after building the media relay, the CLI, and the `subscribe_test` example |
 | `cargo make test-full` | `check-all`, `test`, and `test-e2e` |
 
 Run `cargo make check-all` before you commit code. The `--no-default-features`
@@ -94,9 +93,27 @@ callback on a real-time thread that `moq_audio::playback::Engine` owns.
 
 ## Conventions
 
-The runtime conventions are in
-[the internals overview](docs/internals/index.md#conventions). For code
-and prose:
+Methods take `&self`. Public types use interior mutability, so they can be
+shared across tasks and threads without wrappers.
+
+Cleanup is drop-based. Dropping the last clone of a `LocalBroadcast` ends its
+publish tasks, and `close()` ends them for every clone with a clean finish.
+Dropping a `Player` stops its selector, its video supervisor and its audio
+task, and the supervisor's reader tasks drop their decoders with them.
+`CancellationToken` coordinates a broadcast-wide shutdown, and
+`AbortOnDropHandle` ties a task's life to a handle.
+
+Continuous state is watched: a watcher always has a current value and can be
+awaited for changes. The media crate's catalog, `PublishStatus` and
+`PlayerStatus` are tokio `watch` receivers. The transport's watchers, such as
+the open sessions, are `n0_watcher` watchers, as in iroh. Statistics are
+snapshots read on demand.
+
+Channels are bounded. Frames between the decoder and the renderer go through
+`VideoFrames`, a single-slot latest-wins stream with a cursor per handle. A
+renderer that falls behind skips to the newest picture.
+
+For code and prose:
 
 - `tracing` with structured fields. Use `throttled-tracing` for anything that
   logs per frame.
@@ -104,6 +121,29 @@ and prose:
   no headings in item docs besides `# Errors`, `# Panics`, `# Examples` and
   `# Safety`, and types linked as ``[`Type`]``.
 - Prose uses full sentences, no em dashes, no semicolons, and no emoji.
+
+## Upstream media
+
+Capture, encoding, decoding and GPU rendering come from `moq-video` and
+`moq-audio`, upstream in the [moq](https://github.com/moq-dev/moq)
+repository. This repository has no codec, capture backend or renderer of its
+own. The upstream documentation covers them:
+
+- [moq-video](https://doc.moq.dev/lib/rs/crate/moq-video): capture, encode,
+  decode and render, the backend selection order, and the device enumerators.
+- [moq-audio](https://doc.moq.dev/lib/rs/crate/moq-audio): microphone
+  capture, encode and decode, the playback engine, and echo cancellation.
+- [hang](https://doc.moq.dev/lib/rs/crate/hang) and
+  [moq-mux](https://doc.moq.dev/lib/rs/crate/moq-mux): the catalog and the
+  container formats.
+
+`iroh_live::media` re-exports them as `iroh_live::media::video` and
+`iroh_live::media::audio`. A crate that uses these paths gets the exact build
+that `moq_video::render` links. This matters most for wgpu.
+`moq_video::render` returns a `wgpu::Texture` from its own wgpu build, and a
+texture from another wgpu major version is a different type.
+[Platform support](docs/reference/platforms.md#codec-backends) describes how a
+codec backend is picked.
 
 ## Known gaps
 

@@ -82,7 +82,7 @@ The player holds each frame for a short time before it shows it, so it can
 absorb jitter and keep audio and video in step. `--latency` sets how long,
 and how far behind it may fall before it skips ahead to the live edge.
 `realtime` suits conversations, `balanced` is the default, and `smooth` suits
-Wi-Fi or mobile links. [Player settings](../reference/player.md#latency) lists
+Wi-Fi or mobile links. The [CLI reference](../reference/cli.md#irl-watch) lists
 the values.
 
 The hold rises above the minimum when the catalog or the measured audio
@@ -117,14 +117,14 @@ fn pin(player: &Player) {
   Raspberry Pi 4 needs this, see
   [Publish from a Raspberry Pi](raspberry-pi.md#watching-on-a-pi-4-name-the-decoder).
 - `PlayerConfig::adaptation` holds the thresholds and timers of automatic
-  choice. The [player reference](../reference/player.md) lists them.
+  choice. The [player reference](tune.md) lists them.
 
 ## See what happens
 
 The stats overlay of `irl watch` shows the rendition, the frame rate, the
 decode time, the latency, and the link's round trip and loss. `Player::stats()`
 returns the same values. To see why the player switched, turn on its logs,
-as [Environment variables](../reference/environment.md#rust_log) shows.
+as [`RUST_LOG`](../reference/cli.md#rust_log) shows.
 
 ## Where to go next
 

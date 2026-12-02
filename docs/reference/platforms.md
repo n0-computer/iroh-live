@@ -30,7 +30,7 @@ feature on by default. The Linux-only ones (`nvidia`, `vaapi`, `v4l2`,
 
 ## Browsers
 
-Browsers watch and publish through an [iroh-live relay](../concepts/relays.md),
+Browsers watch and publish through a [media relay](../concepts/relays.md),
 and need WebTransport. [Watch in a browser](../guides/browsers.md) sets one up.
 
 | Browser | State |
@@ -39,7 +39,7 @@ and need WebTransport. [Watch in a browser](../guides/browsers.md) sets one up.
 | Firefox | Works from version 153 |
 | Safari | Does not work |
 
-There are no bindings for languages other than Rust. The relay's web viewer
+There are no bindings for languages other than Rust. The media relay's web viewer
 uses the [`@moq/watch`](https://moq.dev) web component.
 
 ## Linux

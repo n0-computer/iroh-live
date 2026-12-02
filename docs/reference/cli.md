@@ -1,4 +1,4 @@
-# `irl` CLI reference
+# CLI reference
 
 The `irl` binary is in the `iroh-live-cli` crate. It has seven commands:
 `devices`, `publish`, `watch`, `call`, `room`, `record`, and `run`.
@@ -10,7 +10,7 @@ them. `record` and `run` never open a window.
 Every command reads its key from `IROH_SECRET` when it is set, so its
 tickets survive a restart, and its log filter from `RUST_LOG`. Without
 `RUST_LOG`, only errors are logged. See
-[Environment variables](environment.md).
+[Environment variables](#environment-variables).
 
 Every command stops on Ctrl+C, also with its window hidden. The first Ctrl+C
 leaves rooms, closes the broadcasts and then the endpoint, so peers learn at
@@ -105,7 +105,7 @@ Transport:
 | Flag | Description |
 |---|---|
 | `--name <NAME>` | Broadcast name, as the ticket carries it (default: `hello`) |
-| `--relay <ENDPOINT_ID>` | Also push the broadcast to this relay |
+| `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay |
 | `--no-serve` | Accept no incoming sessions and print no ticket. Only useful with `--relay` |
 | `--no-qr` | Do not print the QR code |
 
@@ -121,11 +121,11 @@ and does not fall back to software. Some backends need a feature: `vaapi`,
 `nvidia` (for `nvenc`), and `v4l2`. A backend this build lacks fails when the
 encoder opens. [Platform support](platforms.md) says which platform has which.
 
-`--relay` attaches the node to the relay and redials it when the session
+`--relay` attaches the node to the media relay and redials it when the session
 drops. Every broadcast of the node with the `Granted` audience goes to the
-relay. The link only publishes: it does not add the relay's routes to this
+media relay. The link only publishes: it does not add the media relay's routes to this
 node's route table. The command prints the path at which viewers find the
-broadcast on the relay. Use a relay that keeps each publisher to its own
+broadcast on the media relay. Use a media relay that keeps each publisher to its own
 paths, as `iroh-live-relay` does. On one where anyone may publish anywhere, a
 viewer can be served a forgery.
 
@@ -191,7 +191,7 @@ not the first choice there. Pass
 nothing for five seconds, the window says so.
 
 Without `--rendition`, the player picks renditions from the link that serves
-the broadcast, a direct session or a relay. A switch opens the new decoder next
+the broadcast, a direct session or a media relay. A switch opens the new decoder next
 to the current one, so the picture does not go blank. The window has a combo box
 to switch between adaptive and fixed renditions.
 
@@ -201,8 +201,17 @@ switch. On a Raspberry Pi 4, `auto` picks the V4L2 hardware decoder, which adds
 latency. See [Publish from a Raspberry Pi](../advanced/raspberry-pi.md#watching-on-a-pi-4-name-the-decoder).
 
 `--latency` sets how long the player holds each frame before it shows it, and
-how far behind it may fall before it skips ahead.
-[Player settings](player.md#latency) lists the values of each mode.
+how far behind it may fall before it skips ahead:
+
+| `--latency` | Holds each frame at least | Skips ahead at | For |
+|---|---|---|---|
+| `realtime` | 60 ms | 100 ms | Conversations |
+| `balanced` | 100 ms | 150 ms | The default |
+| `smooth` | 400 ms | 600 ms | Watching over Wi-Fi or a mobile link |
+
+The player holds a frame longer when the catalog or the measured audio
+jitter asks for more. [Tune quality and latency](../advanced/tune.md) shows
+the same settings from Rust.
 
 ## `irl call`
 
@@ -401,4 +410,192 @@ Record ten seconds of a broadcast:
 irl record <TICKET> -o clip.mp4 --duration 10
 ```
 
-The iroh-live relay is its own binary, see the [relay reference](relay.md).
+## Environment variables
+
+`irl`, the media relay and the library read these variables. [Files](#files)
+lists the files that `irl` and the media relay write.
+
+| Variable | Read by | Effect |
+|---|---|---|
+| `IROH_SECRET` | `irl`, `EndpointConfig::from_env()`, the examples and demos | The endpoint's secret key. Keeps the endpoint id, and so the tickets, across restarts |
+| `IROH_LIVE_RELAY_DATA` | `iroh-live-relay` | The directory of the media relay's secret key file |
+| `RUST_LOG` | `irl`, `iroh-live-relay`, the examples | The log filter |
+
+### `IROH_SECRET`
+
+The value is a secret key as 64 hex characters. Make one with:
+
+```sh
+export IROH_SECRET=$(openssl rand -hex 32)
+```
+
+Without it, every start makes a new key and so a new endpoint id. A value that
+is not a key fails with `EndpointError::SecretKey`. The key is a secret: whoever has it
+can act as this endpoint, and receive what peers send to it.
+
+`irl run` takes `secret_key_name` in its session file instead, see
+[`irl run`](#irl-run). An application can also keep its
+key in a file with `iroh_live::load_or_create_secret_key(path)`.
+
+### `IROH_LIVE_RELAY_DATA`
+
+The media relay keeps its key in `$IROH_LIVE_RELAY_DATA/iroh_secret_key`. Without
+the variable, it uses `iroh-live-relay/` under the platform's data directory,
+such as `~/.local/share/iroh-live-relay/` on Linux. The media relay makes the key on
+its first start.
+
+### `RUST_LOG`
+
+`RUST_LOG` takes a
+[tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html):
+a default level, and levels per crate or module, separated by commas. Without
+it, `irl` and the examples log only errors, and the media relay logs at `info`.
+
+```sh
+RUST_LOG=info irl publish
+RUST_LOG=warn,iroh_live=debug irl watch <TICKET>
+```
+
+Useful filters:
+
+| To see | Filter |
+|---|---|
+| What `irl` does: capture rates, encoders, renditions, connections | `info` |
+| Sessions, admission and policy decisions | `iroh_live_node=debug` |
+| Each link sample: round trip, loss, whether the path goes through an iroh relay | `iroh_live_node::link=trace` |
+| Why the player switched renditions, and playout delay changes | `moq_ext_player=trace,moq_ext_adaptive=debug` |
+| Encoder start and failure | `moq_ext_publisher=debug` |
+| Room membership | `iroh_live_rooms=debug` |
+| iroh's connectivity: hole punching, iroh relays | `iroh=debug` |
+| MoQ sessions and subscriptions | `moq_net=debug` |
+
+`trace` is verbose. Prefer it for one module, not as the default level.
+
+## Files
+
+`<config dir>` is the platform's config directory, such as `~/.config` on
+Linux, and `<data dir>` its data directory, such as `~/.local/share`.
+
+| File | Written by | Holds |
+|---|---|---|
+| `<config dir>/iroh-live/secret_keys/<name>.key` | `irl run` with `secret_key_name` | A stored secret key, made on first use |
+| `<config dir>/iroh-live/portal/screen.token`, `window.token` | `irl publish --video screen` or `window` on Linux | The desktop portal's restore token, so a later run can skip the picker |
+| `$IROH_LIVE_RELAY_DATA/iroh_secret_key`, or `<data dir>/iroh-live-relay/iroh_secret_key` | `iroh-live-relay` | The media relay's secret key, which fixes its endpoint id. A file that does not hold a key is an error, never a reason to make a new one |
+
+On Unix, each file is readable by its user only.
+
+On Android, the demo sends the same logs to logcat, see
+[Use iroh-live on Android](../advanced/android.md#debugging).
+
+## The media relay, `iroh-live-relay`
+
+`iroh-live-relay` is the media relay server. [iroh relays and media relays](../concepts/relays.md)
+explains what a media relay does, and [Run a media relay](../guides/run-relay.md)
+how to deploy one.
+
+```text
+cargo run -p iroh-live-relay -- [FLAGS]
+```
+
+On start, the media relay prints its endpoint id and the addresses it listens at.
+The first SIGINT or SIGTERM drains the browser sessions, and a second one
+ends the media relay at once.
+
+### Media relay flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `--bind <ADDR>` | `[::]:4443` | WebTransport bind address, over UDP |
+| `--http-bind <ADDR>` | the address `--bind` bound, over TCP | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
+| `--open-pulls` | off | Lets any session make the media relay pull a ticket, see [Pulls](#pulls). For local and development use |
+| `--auth-key <PATH>` | none | Verifies JWTs from browsers and iroh clients with the keys in this file, a JWK or a JWK set |
+| `--auth-url <URL>` | none | Asks this auth server about every browser session, as moq-relay does |
+| `--auth-public <PREFIX>` | none | Lets every browser session publish and subscribe under these prefixes |
+| `--auth-public-publish <PREFIX>` | none | Lets every browser session publish under these prefixes |
+| `--auth-public-subscribe <PREFIX>` | none | Lets every browser session subscribe under these prefixes |
+
+The prefix flags take a comma-separated list, such as `anon,demo`, and refuse
+a wildcard: `anon` already covers every path beneath it. `--auth-key` conflicts with
+`--auth-url` and the `--auth-public` flags.
+
+TLS certificates are self-signed and generated at startup. There is no ACME.
+
+### Media relay access
+
+The media relay decides browsers and iroh clients separately, since only iroh
+clients have an endpoint id.
+
+Without auth flags:
+
+- An iroh client may read the whole media relay, and publish at the paths that name
+  its endpoint id, `live/<id>/...` and `rooms/<id>/...`.
+- A browser may read anything, and publish under `anon/`, which keeps it out
+  of `live/` and `rooms/`.
+
+With `--auth-key`:
+
+- A session with a valid JWT gets what the token's claims grant, in place of
+  the rules above, and an invalid token is refused.
+- A session **without** a token keeps the rules above. Anonymous browsers and
+  iroh clients still read every broadcast, and anonymous browsers can still
+  publish under `anon/`. `--auth-key` changes what token holders may
+  do. It takes nothing from sessions without a token.
+- Browsers are decided by moq-auth's reference policy,
+  `moq_auth::serve::Policy`, and iroh clients by a `Verify` over the same key
+  file, with `relay_policy()` as the fallback.
+- The media relay reads the key file again when it changes, for browsers and iroh
+  clients alike. A rotated or removed key takes effect for the next session
+  without a restart. A file that is gone or holds no key refuses every token.
+  Sessions already admitted keep their authorization until it expires.
+
+A browser presents its JWT as `?jwt=<token>` in the URL or as a SETUP token,
+and a session that presents two different JWTs is refused. An iroh client
+presents it through `RelayConfig::tokens`. The media relay decides an iroh client
+once, and closes its session when the authorization expires. The client's
+relay link then redials with the tokens set on it last.
+
+With `--auth-url` or an `--auth-public` flag, moq-relay's own auth decides
+browser sessions, and iroh clients keep the default rules. A binary that
+embeds the media relay sets another iroh policy in `Config::iroh_policy`.
+
+### Pulls
+
+A session that names a broadcast ticket as its path asks the media relay to
+*pull* it. The media relay then dials the ticket's publisher over iroh, and serves
+the broadcast under that name. The media relay pulls only for:
+
+- a session whose JWT, verified with `--auth-key`, grants reading the
+  ticket's path, or
+- any session, with `--open-pulls`.
+
+A media relay without either pulls nothing, and refuses a session that asks. With
+`--auth-url` or `--auth-public`, browsers pull nothing.
+
+The media relay pulls only a ticket whose path is the publisher's own, such as
+`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`, and refuses others with
+`NotOwner`. A pull ends ten seconds after the last session that named it.
+
+| Pull limit | Default |
+|---|---|
+| Pulls the media relay holds at once | 256 |
+| Pulls one client holds at once (a browser by IP address, an iroh client by endpoint id) | 16 |
+| New dials one client may start in a burst | 8 |
+| Time to earn one more dial | 5 s |
+
+A binary that embeds the media relay sets other limits in `Config::pull_limits`.
+
+### Ports
+
+| Port | Protocol | Carries |
+|---|---|---|
+| 4443 | UDP | WebTransport over HTTP/3, for browsers |
+| 4443 | TCP | The web viewer and `/certificate.sha256`, over plain HTTP |
+| chosen by iroh | UDP | The media relay's iroh endpoint, for nodes |
+
+### HTTP endpoints
+
+| Path | Serves |
+|---|---|
+| `GET /` | The web viewer. `?name=<TICKET or name>` opens a broadcast |
+| `GET /certificate.sha256` | The TLS certificate's fingerprint, which the page pins |
+| `GET /{path}` | Static files of the viewer, with CORS |

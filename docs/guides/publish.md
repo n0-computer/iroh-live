@@ -152,7 +152,7 @@ opens once `set_audio` runs, and a failure then shows in
 
 Each audio group carries 100 ms by default. Shorter groups lose less audio
 when a packet is lost and let a viewer join a little closer to live, and
-longer ones mean fewer streams at a relay. For one Opus frame per group:
+longer ones mean fewer streams at a media relay. For one Opus frame per group:
 
 ```rust,ignore
 broadcast.set_audio(

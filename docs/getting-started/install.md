@@ -56,9 +56,9 @@ cargo install --locked --path iroh-live-cli
 nothing on macOS and Windows. To cross-compile for a Raspberry Pi, see
 [Publish from a Raspberry Pi](../advanced/raspberry-pi.md#cross-compiling).
 
-## Build the iroh-live relay
+## Build the media relay
 
-The relay has no prebuilt binary. Its build script bundles the web viewer it
+The media relay has no prebuilt binary. Its build script bundles the web viewer it
 serves to browsers, so building it also needs [Node.js](https://nodejs.org/)
 and `npm` on `PATH`. The first build runs `npm install` in
 `iroh-live-relay/web`, which downloads the viewer's dependencies.
@@ -67,8 +67,8 @@ and `npm` on `PATH`. The first build runs `npm install` in
 cargo install --locked --path iroh-live-relay
 ```
 
-A workspace build, such as `cargo build --workspace`, builds the relay too and
-needs `npm` as well. [Run the iroh-live relay](../advanced/run-relay.md)
+A workspace build, such as `cargo build --workspace`, builds the media relay too and
+needs `npm` as well. [Run a media relay](../guides/run-relay.md)
 continues from here.
 
 ## Use the library
@@ -111,7 +111,7 @@ on the media stack with device capture, speaker playback, GPU rendering,
 recording, PipeWire and PulseAudio. It does not include media files (`file`):
 add it when you need it. `media` is `player` and `publisher` together, and an
 app that only subscribes and decodes takes `player` alone. Without any of
-them, the crate is the node, tickets and layouts, which is what a relay needs.
+them, the crate is the node, tickets and layouts, which is what a media relay needs.
 The [features reference](../reference/features.md) lists every
 feature of every crate.
 
@@ -119,8 +119,7 @@ The same system libraries as for `irl` are needed for `capture`, `pipewire`
 and `render`. A build without those features needs none of them.
 
 When a moq release contains the APIs iroh-live uses, crates.io versions will
-replace the git pins. [Migrating from the previous
-release](../reference/migration.md) lists the breaking changes.
+replace the git pins.
 
 ## Where to go next
 

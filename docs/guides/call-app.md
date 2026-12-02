@@ -302,12 +302,12 @@ reach the GPU without a copy on Linux.
 
 ## Where to go next
 
-- [Make a one-to-one call](../guides/call.md) covers the call convention and
+- [Make a one-to-one call](call.md) covers the call convention and
   access control for calls.
 - For more than two people, a room replaces `Calls`: each member publishes
   one broadcast to the room and plays the others'. See
-  [Run a room](../guides/rooms.md).
-- [Publish a camera, screen or file](../guides/publish.md) picks other
+  [Run a room](rooms.md).
+- [Publish a camera, screen or file](publish.md) picks other
   cameras, the screen, or a source by name.
-- [Watch a broadcast and render it](../guides/watch.md) adds the stats
+- [Watch a broadcast and render it](watch.md) adds the stats
   overlay and other toolkits.

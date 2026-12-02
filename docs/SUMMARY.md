@@ -15,40 +15,32 @@
 - [Calls and rooms](guides/calls-and-rooms.md)
   - [Make a one-to-one call](guides/call.md)
   - [Run a room](guides/rooms.md)
+- [Tutorial: a video call app](guides/call-app.md)
 - [Watch in a browser](guides/browsers.md)
-- [Publish through a relay](guides/publish-through-relay.md)
+- [Publish through a media relay](guides/publish-through-relay.md)
+- [Run a media relay](guides/run-relay.md)
 
 # Concepts
 
 - [How it works](concepts/how-it-works.md)
-- [Relays](concepts/relays.md)
+- [iroh relays and media relays](concepts/relays.md)
 - [Access control](concepts/access.md)
 
 # Hosted preview
 
-- [Hosted relays](hosted/relays.md)
+- [Hosted media relays](hosted/relays.md)
 
 # Reference
 
-- [`irl` CLI reference](reference/cli.md)
-- [Relay flags and endpoints](reference/relay.md)
-- [Cargo features](reference/features.md)
-- [Environment variables and files](reference/environment.md)
-- [Access defaults and policy API](reference/access.md)
-- [Ticket formats](reference/tickets.md)
-- [Player settings](reference/player.md)
+- [CLI reference](reference/cli.md)
+- [Crates and features](reference/features.md)
 - [Platform support](reference/platforms.md)
-- [Crates and API docs](reference/crates.md)
 - [Glossary](reference/glossary.md)
 - [Troubleshooting and FAQ](reference/troubleshooting.md)
-- [Migrating from the previous release](reference/migration.md)
 
 # Advanced
 
-- [What you can build](advanced/use-cases.md)
 - [Sample apps](advanced/samples.md)
-- [Tutorial: a video call app](advanced/call-app.md)
-- [Run the iroh-live relay](advanced/run-relay.md)
 - [Media]()
   - [Record a broadcast](advanced/record.md)
   - [Tune quality and latency](advanced/tune.md)
@@ -67,13 +59,12 @@
 
 # Internals
 
-- [Internals overview](internals/index.md)
-  - [The node and its transport](internals/transport.md)
-  - [Authorization and audiences, explained](internals/auth-explained.md)
-  - [Peer-to-peer and the relay](internals/p2p-relay.md)
-  - [Publishing](internals/publish.md)
-  - [Subscribing](internals/subscribe.md)
-  - [Adaptive rendition switching](internals/adaptive.md)
-  - [Playout and A/V sync](internals/playout.md)
-  - [Instrumentation and tests](internals/devtools.md)
+- [The node and its transport](internals/transport.md)
+- [Authorization and audiences, explained](internals/auth-explained.md)
+- [Peer-to-peer and the media relay](internals/p2p-relay.md)
+- [Publishing](internals/publish.md)
+- [Subscribing](internals/subscribe.md)
+- [Adaptive rendition switching](internals/adaptive.md)
+- [Playout and A/V sync](internals/playout.md)
+- [Instrumentation and tests](internals/devtools.md)
 - [Contributing](internals/contributing.md)

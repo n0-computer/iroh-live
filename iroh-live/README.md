@@ -3,7 +3,7 @@
 Live audio and video over [iroh](https://github.com/n0-computer/iroh).
 
 A `Node` publishes broadcasts at paths and subscribes to paths, over a direct
-session with a peer or an attached relay. `LiveLayout` puts each peer's
+session with a peer or an attached media relay. `LiveLayout` puts each peer's
 broadcasts at `live/<endpoint id>/<name>`, and a `BroadcastTicket` names one
 for a viewer. The crate re-exports the node as `iroh_live::node`, moq-net as
 `iroh_live::moq_net`, the media crates as `iroh_live::media`, and the rooms
@@ -76,7 +76,7 @@ both sides as complete programs, with their imports.
 ## More
 
 - The [guides](../docs/SUMMARY.md) cover calls, rooms, custom paths,
-  relays, recording, access control and data tracks.
+  media relays, recording, access control and data tracks.
 - [Cargo features](../docs/reference/features.md) lists this crate's
   features. None is on by default.
 - The crate docs list the main types and which futures are cancellation safe.

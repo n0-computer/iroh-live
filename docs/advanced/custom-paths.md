@@ -123,4 +123,4 @@ it publishes under the live layout to another audience.
 
 - [Paths, layouts and tickets](paths.md) explains the `Layout`
   trait.
-- [Access reference](../reference/access.md) lists the audiences.
+- [Access control](../concepts/access.md#audience) explains the audiences.

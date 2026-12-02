@@ -13,7 +13,7 @@ starts from that id. Tickets and paths name publishers by endpoint id, so a
 new key means new tickets.
 
 `EndpointConfig::from_env()` reads the key from `IROH_SECRET`, as
-[Environment variables and files](../reference/environment.md) describes.
+[Environment variables and files](../reference/cli.md#environment-variables) describes.
 Without it, `EndpointConfig::default()` makes a new key on every start. To
 keep a key in a file, pass `iroh_live::load_or_create_secret_key(path)` as
 `EndpointConfig::with_secret_key`.
@@ -21,7 +21,7 @@ keep a key in a file, pass `iroh_live::load_or_create_secret_key(path)` as
 ## Binding the endpoint
 
 `EndpointConfig::bind()` binds an endpoint with `MoqPreset`: iroh's default
-relays and address lookup, with BBR3 congestion control and the crypto
+iroh iroh relays and address lookup, with BBR3 congestion control and the crypto
 provider the `crypto-*` features pick (see
 [Cargo features](../reference/features.md#crypto-backend)). BBR3 estimates
 the path's bandwidth, which the player uses to pick a rendition (see
@@ -57,7 +57,7 @@ reach it, and the node logs a warning when it publishes.
 ## Sessions
 
 A *session* is a MoQ connection with one peer, which is another node or a
-relay. A node opens a session when it dials a peer, or accepts one when a
+media relay. A node opens a session when it dials a peer, or accepts one when a
 peer dials it. Each session carries the peer's announcements into the node's
 *route table*, within what the node's [policy](../concepts/access.md) lets that peer
 publish. In the other direction, the session offers the peer the node's own
@@ -72,11 +72,21 @@ A *route* is a way to reach a broadcast: a session or a relay link that
 announces its path. The node keeps every route it learns in its route table,
 and a subscription reads from the best route there.
 
-A *relay link* is a session with a relay that the node keeps open.
-`Node::attach_relay` creates one, and it redials with backoff when the
-session drops. The relay's routes enter the same table at a higher cost than
-a direct session, so a direct route wins while it exists. See
-[Relays](../concepts/relays.md).
+A *relay link* is a session with a media relay that the node keeps open.
+`Node::attach_relay(RelayConfig::iroh(relay_id))` creates one, and it redials
+with backoff when the session drops. It works with `iroh-live-relay` over
+iroh, and with any media relay over `https://`. The media relay's routes enter
+the same table at a higher cost than a direct session, so a direct route wins
+while it exists.
+
+- The media relay sees every publication with the `Granted` audience, and
+  never a `Peers` one.
+- By default the media relay's routes join the node's route table, so the
+  node can subscribe to broadcasts on it. A node that only publishes sets
+  `RelayConfig::with_consume(false)`.
+- A relay link presents tokens on every dial, from `RelayConfig::tokens`.
+
+[iroh relays and media relays](../concepts/relays.md) explains iroh relays and media relays.
 
 ## Reach
 
@@ -86,8 +96,8 @@ route is there yet, `Reach` says where to look:
 | `Reach` | Effect |
 |---|---|
 | `Reach::Direct(id)` | Dial the publisher `id` |
-| `Reach::Relays` | Wait for an attached relay to announce the path |
-| `Reach::Both(id)` | Dial `id`, and also take a relay's route |
+| `Reach::Relays` | Wait for an attached media relay to announce the path |
+| `Reach::Both(id)` | Dial `id`, and also take a media relay's route |
 
 `Node::subscribe_ticket` uses the ticket's publisher and dials it.
 
@@ -96,7 +106,7 @@ route is there yet, `Reach` says where to look:
 A subscription follows its path, not one route. One announcement of a
 broadcast by its publisher is an *instance*, which can reach the node over
 several routes. When the serving route goes, the subscription moves to
-another route of the same instance, for example from a relay to a direct
+another route of the same instance, for example from a media relay to a direct
 session, and does not end. When the publisher restarts the broadcast, the
 subscription moves to the new instance.
 

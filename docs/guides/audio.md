@@ -147,13 +147,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 One `Engine` mixes every player that uses it, so a program that listens to
 several broadcasts opens the speaker once. A program that processes the audio
 itself, without a speaker, uses `AudioMode::Decode` and reads
-`Player::audio_frames()`. [Player settings](../reference/player.md) lists the
-audio modes.
+`Player::audio_frames()`.
 
 ## Many listeners and browsers
 
 A publisher serves each direct listener itself. For a large audience, or for
-listeners in browsers, [publish through a relay](publish-through-relay.md).
+listeners in browsers, [publish through a media relay](publish-through-relay.md).
 The steps are the same as for video.
 
 ## Where to go next

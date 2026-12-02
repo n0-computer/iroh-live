@@ -131,7 +131,7 @@ keeps one in a file.
 ## Where to go next
 
 - For a complete call app with a window, a camera and echo cancellation,
-  follow the [call tutorial](../advanced/call-app.md).
+  follow the [call tutorial](../guides/call-app.md).
 - To publish a camera, a screen or a file, see
   [Publish](../guides/publish.md).
 - To draw the frames, see [Watch a broadcast](../guides/watch.md).

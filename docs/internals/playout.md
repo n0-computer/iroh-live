@@ -69,14 +69,14 @@ No target goes below `min` or above one 30 fps frame (33 ms) below `max`, and
 an unpaced latency (`min` of zero) holds nothing. The delay therefore rises
 on a jittery link and returns to `min` on a clean one. A change of the delay
 moves the schedule once, by the difference. `irl watch --latency` offers
-three presets, which [Player settings](../reference/player.md#latency) lists.
+three presets, which the [CLI reference](../reference/cli.md#irl-watch) lists.
 
 `iroh-live/tests/latency.rs` measures capture-to-decode latency with publisher
 and subscriber in one process, once with `IMMEDIATE_LATENCY` and once with the
 default, and prints the figures.
 
 The whole `Delay` goes on `moq_video::decode::Options` and
-`moq_audio::decode::Options`, so relays and the publisher see the range too.
+`moq_audio::decode::Options`, so media relays and the publisher see the range too.
 Upstream skips media older than `max` to return to the live edge. The default
 is 150 ms. Raise it when continuity through congestion matters more than
 staying live, and lower it to skip stalls instead of playing them out. `play`
