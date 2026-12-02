@@ -47,7 +47,10 @@ include_dir = "0.7"
 dirs = "7"
 # Decodes the broadcast name in a request path. Already in the tree through `url`.
 percent-encoding = "2"
-url = "2"
+url = { version = "2", features = ["serde"] }
+# The `--config` file.
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1"
 # Parses `--max-session`, and formats it for the startup line.
 humantime = "2.3"
 

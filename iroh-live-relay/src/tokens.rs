@@ -40,7 +40,8 @@ use crate::{Config, Error, iroh_sessions::own_paths, keys::KeyFile};
 /// assert_eq!(whole_relay.to_string(), team.to_string());
 /// # Ok::<_, iroh_live_relay::Error>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub struct RcanPrincipal {
     key: PublicKey,
     root: String,
@@ -130,6 +131,14 @@ impl FromStr for RcanPrincipal {
         let principal = Self::new(key).with_root(root);
         principal.checked_root()?;
         Ok(principal)
+    }
+}
+
+impl TryFrom<String> for RcanPrincipal {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 
