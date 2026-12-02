@@ -2,7 +2,7 @@
 name = "iroh-live-node"
 version = "0.1.0"
 edition = "2024"
-description = "The iroh-live node: MoQ over iroh with one route table fed by direct sessions and relays"
+description = "The iroh-live node: MoQ over iroh with one route table fed by direct sessions and media relay links"
 authors = ["Franz Heinzmann <frando@n0.computer>"]
 repository = "https://github.com/n0-computer/iroh-live"
 license = "MIT OR Apache-2.0"

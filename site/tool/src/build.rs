@@ -68,9 +68,13 @@ pub(crate) fn run(root: &Path, site: &Site, base: &str) -> Result<PathBuf> {
     fs::copy(src.join("theme/site.css"), out.join("assets/site.css"))?;
     fs::copy(src.join("theme/og-image.png"), out.join(seo::IMAGE))?;
     if site.api {
-        api_docs(root, &out.join("api"))?;
+        let libraries = api_docs(root, &out.join("api"))?;
         let index = fs::read_to_string(src.join("api-index.html"))?;
-        let index = layout::outside_page(&src, &index, "../docs/").context("api-index.html")?;
+        let index = layout::outside_page(&src, &index, "../docs/")
+            .and_then(|index| {
+                layout::fill_marker(&index, "<!-- api-crates -->", &cards(&libraries))
+            })
+            .context("api-index.html")?;
         fs::write(out.join("api/index.html"), index)?;
     }
     html::post_build(&out, &layout::summary(&root.join("docs"))?, site)?;
@@ -83,14 +87,48 @@ pub(crate) fn run(root: &Path, site: &Site, base: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// A library crate of the workspace, which the API docs cover.
+#[derive(Debug)]
+struct Library {
+    /// The package name, such as `iroh-live`.
+    name: String,
+    /// The `description` of its `Cargo.toml`.
+    description: String,
+}
+
+/// The facade, whose card spans the API index.
+const FACADE: &str = "iroh-live";
+
+/// Returns the cards of the API index: the facade first, then the other
+/// libraries in workspace order.
+fn cards(libraries: &[Library]) -> String {
+    let (facade, rest): (Vec<_>, Vec<_>) = libraries.iter().partition(|l| l.name == FACADE);
+    facade
+        .into_iter()
+        .chain(rest)
+        .map(|library| {
+            let dir = library.name.replace('-', "_");
+            let class = if library.name == FACADE {
+                r#" class="primary""#
+            } else {
+                ""
+            };
+            format!(
+                "    <li><a{class} href=\"{dir}/index.html\"><strong>{dir}</strong><span>{}</span></a></li>\n",
+                layout::escape(&library.description)
+            )
+        })
+        .collect()
+}
+
 /// Runs `cargo doc` over the library crates and the git dependencies they
-/// expose, and copies the output to `dest`.
+/// expose, copies the output to `dest`, and returns the library crates.
 ///
 /// The library crates are the workspace members that are published, which
 /// leaves out the CLI, the demos and the tools. `-Zrustdoc-map` links types
 /// from crates.io dependencies to docs.rs. It is unstable, so
 /// `RUSTC_BOOTSTRAP=1` enables it on stable for this one command.
-fn api_docs(root: &Path, dest: &Path) -> Result<()> {
+fn api_docs(root: &Path, dest: &Path) -> Result<Vec<Library>> {
     let output = Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps", "--locked"])
         .current_dir(root)
@@ -106,7 +144,7 @@ fn api_docs(root: &Path, dest: &Path) -> Result<()> {
             .as_str()
             .context("no target_directory")?,
     );
-    let members: Vec<&str> = meta["packages"]
+    let libraries: Vec<Library> = meta["packages"]
         .as_array()
         .context("no packages")?
         .iter()
@@ -122,15 +160,26 @@ fn api_docs(root: &Path, dest: &Path) -> Result<()> {
             let published = p["publish"].as_array().is_none_or(|r| !r.is_empty());
             lib && published
         })
-        .filter_map(|p| p["name"].as_str())
-        .collect();
+        .map(|p| {
+            let name = p["name"].as_str().context("a package without a name")?;
+            let description = p["description"]
+                .as_str()
+                .with_context(|| format!("{name} has no description in its Cargo.toml"))?;
+            Ok(Library {
+                name: name.to_string(),
+                description: description.to_string(),
+            })
+        })
+        .collect::<Result<_>>()?;
+    let members: Vec<&str> = libraries.iter().map(|l| l.name.as_str()).collect();
     // rustdoc links to a sibling crate's docs only if its directory exists
     // when rustdoc starts, and cargo removes a crate's directory before it
     // documents the crate again. So the git dependencies get their own first
     // run (cargo takes no `--all-features` for them), and the members follow.
     cargo_doc(root, GIT_DEPS, false)?;
     cargo_doc(root, &members, true)?;
-    copy_dir(&target.join("doc"), dest)
+    copy_dir(&target.join("doc"), dest)?;
+    Ok(libraries)
 }
 
 /// Runs `cargo doc` with docs.rs links over `packages`.
