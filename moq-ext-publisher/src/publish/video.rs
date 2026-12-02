@@ -262,7 +262,7 @@ async fn probe_ladder<'a>(
 /// Creates the track `name` and its catalog entry, described by `published`.
 ///
 /// The catalog declares the encoder's keyframe interval from the start, and
-/// the track asks a joining subscriber's relays to request a fresh group
+/// the track asks a joining subscriber's media relays to request a fresh group
 /// unless `config` names an encoder that cannot cut one.
 fn open_track(
     producer: &moq_net::broadcast::Producer,
@@ -1023,7 +1023,7 @@ mod tests {
         assert_eq!(log.source(at(count)), Some(at(count + 7)));
     }
 
-    /// Every rendition asks joiners' relays for a fresh group, unless it names the V4L2 encoder.
+    /// Every rendition asks joiners' media relays for a fresh group, unless it names the V4L2 encoder.
     #[test]
     fn a_rendition_advertises_a_refresh_unless_its_encoder_cannot_cut() {
         assert_eq!(refresh(&encode::Backend::Auto), Some(REFRESH));

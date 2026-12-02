@@ -126,7 +126,7 @@ pub(super) fn mode_text(mode: &RenditionMode) -> String {
 /// Builds a player's NET section.
 ///
 /// It shows the link details, then the last network sample: whether the
-/// path is relayed, the arriving rate, the round trip, loss and the
+/// path goes through an iroh relay, the arriving rate, the round trip, loss and the
 /// delivery estimate.
 pub(super) fn net_playback(network: Option<&NetworkSample>, link: &[String]) -> Section {
     let mut parts: Vec<String> = link.first().cloned().into_iter().collect();
@@ -525,7 +525,7 @@ mod tests {
             .collect()
     }
 
-    /// The NET section says whether the path is relayed, and the rate media arrives at.
+    /// The NET section says whether the path goes through an iroh relay, and the rate media arrives at.
     #[test]
     fn net_shows_the_path_and_the_arriving_rate() {
         let sample = NetworkSample {

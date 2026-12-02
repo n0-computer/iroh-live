@@ -4,7 +4,7 @@
 connections. It turns an iroh connection into a `moq_net::Session` and knows
 nothing about nodes, routes or publications.
 
-Use it when you want plain MoQ over iroh, for example a relay that runs
+Use it when you want plain MoQ over iroh, for example a media relay that runs
 moq-net's server itself, or a client that needs no route table. For a peer that
 publishes and subscribes at paths, use [`iroh-live-node`](../iroh-live-node),
 which is built on this crate.
@@ -21,21 +21,24 @@ which is built on this crate.
 - `ALPN`, `alpns()`, `HANDSHAKE_TIMEOUT`: the protocol identifiers to mount a
   handler under, newest MoQ version first.
 
-```rust
+```rust,no_run
 use moq_transport_iroh::Transport;
 
+# async fn run(endpoint: iroh::Endpoint, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 // `endpoint` is a bound `iroh::Endpoint`.
 let transport = Transport::connect(&endpoint, peer).await?;
 let (session, driver) = moq_net::Client::new()
     .connect(moq_net::time::Instant::now(), transport)
     .await?;
+# Ok(())
+# }
 ```
 
 `send_group` returns a `SendGroup`, which packs moq-net's group priority and
 each stream's order within its group into iroh's stream urgency. The heads of
 equal-priority groups share one urgency, and noq sends streams of one urgency
 round robin while send fairness is on, its default, so they share the bytes. The
-`SendGroup` docs and `docs/architecture/transport.md` describe the mapping.
+`SendGroup` docs and `docs/internals/transport.md` describe the mapping.
 `probe` and `receive_window` return `None`: iroh's
 congestion controller takes no probe target, and iroh does not report its
 receive windows. `export_keying_material` derives 32 bytes from the

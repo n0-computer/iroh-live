@@ -12,14 +12,18 @@ a route table (`from_resolved`), and attaches its view of the
 link with `set_network`. A broadcast announced before its catalog track exists
 is read once the catalog appears.
 
-```rust
+```rust,no_run
 use moq_ext_player::{PlayerConfig, RemoteBroadcast};
 
+# async fn run(consumer: moq_net::broadcast::Consumer) -> Result<(), Box<dyn std::error::Error>> {
 let player = RemoteBroadcast::from_consumer(consumer).play(PlayerConfig::default())?;
 let mut frames = player.video_frames();
 while let Some(frame) = frames.next().await {
     // draw `frame`
+#   drop(frame);
 }
+# Ok(())
+# }
 ```
 
 `PlayerConfig::rendition` takes a `RenditionMode`: automatic, pinned to one

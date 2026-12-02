@@ -26,7 +26,7 @@ use crate::{
 /// # async fn run(node: iroh_live_node::Node, peer: iroh::EndpointId)
 /// # -> Result<(), iroh_live_node::Error> {
 /// let session = node.connect(peer).await?;
-/// // Resolves through this session only, never through a relay.
+/// // Resolves through this session only, never through a media relay.
 /// let subscription = session.subscribe("live/camera").await?;
 /// # drop(subscription);
 /// session.close(moq_net::Error::Cancel);
@@ -105,7 +105,7 @@ impl Session {
         &self.inner.request
     }
 
-    /// Resolves `path` through this session's peer, and not through a relay.
+    /// Resolves `path` through this session's peer, and not through a media relay.
     ///
     /// Waits for the peer to announce the path, then pins the subscription to
     /// the stream the peer announced: moq may move it to another route of

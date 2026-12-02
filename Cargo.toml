@@ -16,6 +16,8 @@ members = [
     "demos/android/rust",
     "demos/gles-yuv",
     "demos/pi-zero",
+    "site/tool",
+    "doc-tests",
 ]
 resolver = "2"
 

@@ -136,7 +136,7 @@ impl Drop for PublicationEntry {
     }
 }
 
-/// One link: a direct session or a relay.
+/// One link: a direct session or a media relay.
 #[derive(derive_more::Debug)]
 pub(crate) struct LinkEntry {
     /// What the link is, with what only that kind of link has.
@@ -151,7 +151,7 @@ pub(crate) struct LinkEntry {
     pub(crate) latest_sample: LatestSample,
 }
 
-/// What a link is: a session with a peer, or a relay.
+/// What a link is: a session with a peer, or a media relay.
 #[derive(Debug)]
 pub(crate) enum LinkRole {
     /// A direct session with `peer`, which takes its rights from the policy.
@@ -163,9 +163,9 @@ pub(crate) enum LinkRole {
         /// it closes, and until a stale first decision is decided again.
         authorized: Option<Authorized>,
     },
-    /// A relay, trusted with every path it forwards.
+    /// A media relay, trusted with every path it forwards.
     Relay {
-        /// Whether the relay's routes enter the route table.
+        /// Whether the media relay's routes enter the route table.
         consume: bool,
     },
 }
@@ -179,7 +179,7 @@ impl LinkEntry {
         }
     }
 
-    /// Returns the peer of a direct link, or `None` for a relay.
+    /// Returns the peer of a direct link, or `None` for a media relay.
     fn peer(&self) -> Option<&EndpointId> {
         match &self.role {
             LinkRole::Direct { peer, .. } => Some(peer),
@@ -195,7 +195,7 @@ impl LinkEntry {
         }
     }
 
-    /// Reports whether this is a relay whose routes enter the route table.
+    /// Reports whether this is a media relay whose routes enter the route table.
     fn is_consuming_relay(&self) -> bool {
         matches!(self.role, LinkRole::Relay { consume: true })
     }
@@ -487,7 +487,7 @@ impl State {
 
     /// Returns the moq grant of link `id`, from a session's authorization.
     ///
-    /// A relay may do everything before audiences. A session without an
+    /// A media relay may do everything before audiences. A session without an
     /// authorization, or with a lapsed one, may do nothing. A standby session
     /// may announce nothing (see [`Self::is_standby`]). The grant carries the
     /// authorization's expiry.
@@ -514,7 +514,7 @@ impl State {
     ///
     /// Its subscribe half lists the paths of the publications whose
     /// audience admits the link, within `base`. Its publish half is `base`'s
-    /// for a session, and anything for a relay, which is trusted with what it
+    /// for a session, and anything for a media relay, which is trusted with what it
     /// forwards.
     pub(crate) fn link_view(&self, viewer: Viewer<'_, EndpointId>, base: &Grant) -> auth::Grant {
         let peer = match viewer {
@@ -543,7 +543,7 @@ impl State {
     ///
     /// A route is attributed to the hop its session's peer declares, or else
     /// to the hop this node assigned the session. `None` for a route
-    /// published on this node, and for an unknown hop while no relay, or more
+    /// published on this node, and for an unknown hop while no media relay, or more
     /// than one, feeds the table.
     pub(crate) fn link_for(&self, source: Source) -> Option<LinkId> {
         let Source::Peer(_) = source else {
@@ -583,7 +583,7 @@ impl State {
 
 /// Returns what every link of the node serves its peer: the table's local view.
 ///
-/// It hides every route the node learned from a peer or a relay, so the node
+/// It hides every route the node learned from a peer or a media relay, so the node
 /// never carries traffic between two of its links.
 pub(crate) fn served(table: &origin::Producer) -> origin::Consumer {
     table.consume().local()
@@ -601,8 +601,8 @@ fn beneath(path: &Path, upper: &Path) -> bool {
 /// Reports whether a publication for `lower` beneath one for `upper` hides
 /// the upper one from a link that `upper` admits.
 ///
-/// A relay sees only `Granted` publications, so a `Peers` one beneath a
-/// `Granted` one always hides it from relays.
+/// A media relay sees only `Granted` publications, so a `Peers` one beneath a
+/// `Granted` one always hides it from media relays.
 fn hides(lower: &AudienceKind, upper: &AudienceKind) -> bool {
     match (lower, upper) {
         (AudienceKind::Granted, _) => false,

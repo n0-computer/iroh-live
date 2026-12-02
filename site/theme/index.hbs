@@ -1,0 +1,193 @@
+<!DOCTYPE HTML>
+<html lang="{{ language }}" class="{{ default_theme }} sidebar-visible" dir="{{ text_direction }}">
+    <head>
+        <!-- The iroh-live docs page. mdBook's stock template, cut down: the site
+             header, the sidebar, the page with its breadcrumb, "On this page"
+             and pagination. `site build` fills the `irl:` markers and the
+             tabs; see site/README.md. Keep the ids that mdBook's scripts use. -->
+        <meta charset="UTF-8">
+        <title>{{ title }}</title>
+        {{#if base_url}}
+        <base href="{{ base_url }}">
+        {{/if}}
+
+        {{> head}}
+
+        <meta name="description" content="{{ description }}">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+
+        {{#if favicon_svg}}
+        <link rel="icon" href="{{ resource "favicon.svg" }}">
+        {{/if}}
+        <link rel="stylesheet" href="{{ resource "css/variables.css" }}">
+        <link rel="stylesheet" href="{{ resource "css/general.css" }}">
+        <link rel="stylesheet" href="{{ resource "css/chrome.css" }}">
+        <!-- `site build` highlights the code. book.js switches these three
+             by id with the theme, so they stay as empty elements. -->
+        <style id="mdbook-highlight-css"></style>
+        <style id="mdbook-tomorrow-night-css"></style>
+        <style id="mdbook-ayu-highlight-css"></style>
+        <!-- The site's fonts, tokens and header, shared with the other pages. -->
+        <link rel="stylesheet" href="{{ path_to_root }}../assets/site.css">
+        {{#each additional_css}}
+        <link rel="stylesheet" href="{{ resource this }}">
+        {{/each}}
+
+        <script>
+            const path_to_root = "{{ path_to_root }}";
+            const default_light_theme = "{{ default_theme }}";
+            const default_dark_theme = "{{ preferred_dark_theme }}";
+        {{#if search_js}}
+            window.path_to_searchindex_js = "{{ resource "searchindex.js" }}";
+        {{/if}}
+        </script>
+        <script src="{{ resource "toc.js" }}"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to go to the previous or next page</p>
+                {{#if search_enabled}}
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search the docs</p>
+                {{/if}}
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <script>
+        // mdBook's theme, before anything renders. head.hbs mirrors it as data-theme.
+        const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+        let theme;
+        try { theme = localStorage.getItem('mdbook-theme'); } catch (e) { }
+        if (theme && theme.startsWith('"')) theme = theme.slice(1, -1);
+        if (!theme) theme = default_theme;
+        const html = document.documentElement;
+        html.classList.remove('{{ default_theme }}');
+        html.classList.add(theme);
+        html.classList.add("js");
+    </script>
+
+    {{> header}}
+
+    <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+    <script>
+        // A wide screen always shows the sidebar; a narrow one opens it from the header.
+        const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+        const sidebar = matchMedia("(min-width: 1080px)").matches ? "visible" : "hidden";
+        sidebar_toggle.checked = sidebar === "visible";
+        if (sidebar !== "visible") html.classList.remove("sidebar-visible");
+    </script>
+
+    <div class="irl-layout">
+        <nav id="mdbook-sidebar" class="irl-sidebar" aria-label="Pages">
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="{{ path_to_root }}toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" hidden></div>
+        </nav>
+
+        <div id="mdbook-content" class="irl-content">
+            <main>
+                <nav class="irl-breadcrumb" aria-label="Breadcrumb"><a href="{{ path_to_root }}">Docs</a><!-- irl:crumbs --></nav>
+                <!-- irl:eyebrow -->
+                {{{ content }}}
+
+                <nav class="irl-pagination" aria-label="Previous and next page">
+                    {{#if previous}}
+                    <a rel="prev" href="{{ path_to_root }}{{ previous.link }}" aria-keyshortcuts="Left"><span>← Previous</span><strong>{{ previous.title }}</strong></a>
+                    {{else}}
+                    <div></div>
+                    {{/if}}
+                    {{#if next}}
+                    <a rel="next prefetch" class="irl-next" href="{{ path_to_root }}{{ next.link }}" aria-keyshortcuts="Right"><span>Next →</span><strong>{{ next.title }}</strong></a>
+                    {{/if}}
+                </nav>
+
+                <footer class="irl-page-footer">
+                    <span>iroh-live documentation</span>
+                    <div>
+                        {{#if git_repository_edit_url}}
+                        <a href="{{ git_repository_edit_url }}" rel="edit">Edit this page</a>
+                        {{/if}}
+                        <a href="{{ path_to_root }}../api/">API docs</a>
+                        <a href="{{ git_repository_url }}">GitHub</a>
+                    </div>
+                </footer>
+            </main>
+        </div>
+
+        <aside class="irl-toc" aria-label="On this page"><!-- irl:toc --></aside>
+    </div>
+
+    {{#if search_enabled}}
+    <div id="mdbook-search-wrapper" class="hidden">
+        <form id="mdbook-searchbar-outer" class="searchbar-outer">
+            <div class="search-wrapper">
+                <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search the docs…" aria-controls="mdbook-searchresults-outer" aria-describedby="mdbook-searchresults-header">
+                <div class="spinner-wrapper">{{fa "solid" "spinner" "fa-spin"}}</div>
+            </div>
+        </form>
+        <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+            <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+            <ul id="mdbook-searchresults"></ul>
+        </div>
+    </div>
+    {{/if}}
+
+    <!-- book.js looks these up: the theme list behind the header's toggle,
+         the targets of the arrow keys, and the menu bar, which the site does
+         not show. -->
+    <div hidden>
+        {{#if previous}}<a class="nav-chapters previous" href="{{ path_to_root }}{{ previous.link }}" tabindex="-1"></a>{{/if}}
+        {{#if next}}<a class="nav-chapters next" href="{{ path_to_root }}{{ next.link }}" tabindex="-1"></a>{{/if}}
+        <button id="mdbook-theme-toggle" type="button" tabindex="-1"></button>
+        <ul id="mdbook-theme-list">
+            <li><button class="theme" id="mdbook-theme-light" tabindex="-1">Light</button></li>
+            <li><button class="theme" id="mdbook-theme-coal" tabindex="-1">Dark</button></li>
+        </ul>
+        <div id="mdbook-menu-bar"><span class="menu-title"></span></div>
+    </div>
+
+    <template id=fa-eye>{{fa "solid" "eye"}}</template>
+    <template id=fa-eye-slash>{{fa "solid" "eye-slash"}}</template>
+    <template id=fa-copy>{{fa "regular" "copy"}}</template>
+    <template id=fa-play>{{fa "solid" "play"}}</template>
+    <template id=fa-clock-rotate-left>{{fa "solid" "clock-rotate-left"}}</template>
+
+    {{#if live_reload_endpoint}}
+    <script>
+        const socket = new WebSocket((location.protocol === 'https:' ? 'wss:' : 'ws:') + "//" + location.host + "/{{{live_reload_endpoint}}}");
+        socket.onmessage = function (event) {
+            if (event.data === "reload") { socket.close(); location.reload(); }
+        };
+        window.onbeforeunload = function () { socket.close(); };
+    </script>
+    {{/if}}
+
+    {{#if search_js}}
+    <script src="{{ resource "elasticlunr.min.js" }}"></script>
+    <script src="{{ resource "mark.min.js" }}"></script>
+    <script src="{{ resource "searcher.js" }}"></script>
+    {{/if}}
+    <script src="{{ resource "clipboard.min.js" }}"></script>
+    <!-- book.js calls highlight.js, which `site build` replaces: a stub. -->
+    <script>var hljs = { configure: function () {}, highlightBlock: function () {} };</script>
+    <script src="{{ resource "book.js" }}"></script>
+    {{#each additional_js}}
+    <script src="{{ resource this }}"></script>
+    {{/each}}
+
+    {{#if fragment_map}}
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const target = ({{{fragment_map}}})[window.location.hash];
+            if (target) window.location.replace(new URL(target, window.location.href).href);
+        });
+    </script>
+    {{/if}}
+    </body>
+</html>

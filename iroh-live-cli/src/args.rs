@@ -22,9 +22,9 @@ pub(crate) struct TransportArgs {
     #[arg(long, default_value = "hello")]
     pub(crate) name: String,
 
-    /// Also push the broadcast to this relay endpoint.
+    /// Also push the broadcast to this media relay endpoint.
     ///
-    /// Use a relay that keeps each publisher to its own paths, as
+    /// Use a media relay that keeps each publisher to its own paths, as
     /// iroh-live-relay does. Elsewhere a viewer can be served a forgery.
     #[arg(long)]
     pub(crate) relay: Option<EndpointId>,
@@ -89,7 +89,7 @@ pub(crate) struct CaptureArgs {
     ///
     /// Without it, the file's H.264 and AAC are published as they are.
     /// Every flag that only an encoder acts on turns it on, and so does
-    /// `--preview`. docs/how-to/publish.md compares the two.
+    /// `--preview`. docs/guides/publish.md compares the two.
     #[arg(long)]
     pub(crate) reencode: bool,
 

@@ -1,12 +1,11 @@
 # Development guide
 
-[README.md](README.md) has the quick start. The book in
-[docs/](docs/SUMMARY.md) has the guides, the reference and the architecture,
+[README.md](README.md) has the quick start. The pages in
+[docs/](docs/SUMMARY.md) have the guides, the reference and the internals,
 and the crate docs describe the main types.
 
 Codecs, capture, decoding, and the wgpu renderer live upstream in `moq-video`
-and `moq-audio`. See
-[docs/architecture/media-stack.md](docs/architecture/media-stack.md).
+and `moq-audio`. See [Upstream media](#upstream-media).
 
 ## Build and test
 
@@ -20,22 +19,23 @@ The [cargo-make](https://crates.io/crates/cargo-make) tasks in
 
 | Task | What it runs |
 |---|---|
-| `cargo make check-all` | `cargo check` with all features, no default features, default features, the relay and the facade without media, then `cargo clippy -D warnings` with the first three, then `format-check` |
+| `cargo make check-all` | `cargo check` with all features, no default features, default features, the media relay and the facade without media, then `cargo clippy -D warnings` with the first three, then `format-check` |
 | `cargo make check` | Only the five `cargo check` runs |
 | `cargo make clippy` | Only the three clippy runs |
 | `cargo make format` | `cargo fmt` with the import grouping the project uses |
 | `cargo make test` | `cargo nextest run --workspace` |
 | `cargo make test-patchbay` | The patchbay network simulation tests in `iroh-live`, ignored ones included. Linux only |
-| `cargo make test-e2e` | The Playwright browser suite in `tests/e2e-browser`, after building the relay, the CLI, and the `subscribe_test` example |
+| `cargo make test-e2e` | The Playwright browser suite in `tests/e2e-browser`, after building the media relay, the CLI, and the `subscribe_test` example |
 | `cargo make test-full` | `check-all`, `test`, and `test-e2e` |
 
 Run `cargo make check-all` before you commit code. The `--no-default-features`
 run is where feature-gated mistakes show up. The browser suite needs
 `npm ci` and `npx playwright install chromium` in `tests/e2e-browser` once.
 
-For docs, run `cargo test --doc -p iroh-live --all-features`, which compiles
-the guide's Rust programs, and `python3 scripts/check-links.py`. See
-[docs/contributing.md](docs/contributing.md).
+Before you commit docs, run the checks listed in
+[Code in the docs](docs/internals/contributing.md#code-in-the-docs), which
+also holds the docs rules. [site/README.md](site/README.md) describes how to
+build and serve the documentation site.
 
 A test that has to see a rendition switch within its timeout shortens the
 timers in `PlayerConfig::adaptation`, as the patchbay suite does.
@@ -83,16 +83,34 @@ latest-wins slot, PCM through a bounded fan-out.
 `moq_video::decode::Consumer::read` is not cancel safe. Never poll it from a
 `select!` arm. Each video decoder has a task that reads it in a plain loop and
 forwards over a bounded channel. See
-[docs/architecture/subscribe.md](docs/architecture/subscribe.md).
+[docs/internals/subscribe.md](docs/internals/subscribe.md).
 
 Networking, adaptation, and rooms run as tokio tasks. Audio output is a cpal
 callback on a real-time thread that `moq_audio::playback::Engine` owns.
 
 ## Conventions
 
-The runtime conventions are in
-[the architecture overview](docs/architecture/index.md#conventions). For code
-and prose:
+Methods take `&self`. Public types use interior mutability, so they can be
+shared across tasks and threads without wrappers.
+
+Cleanup is drop-based. Dropping the last clone of a `LocalBroadcast` ends its
+publish tasks, and `close()` ends them for every clone with a clean finish.
+Dropping a `Player` stops its selector, its video supervisor and its audio
+task, and the supervisor's reader tasks drop their decoders with them.
+`CancellationToken` coordinates a broadcast-wide shutdown, and
+`AbortOnDropHandle` ties a task's life to a handle.
+
+Continuous state is watched: a watcher always has a current value and can be
+awaited for changes. The media crate's catalog, `PublishStatus` and
+`PlayerStatus` are tokio `watch` receivers. The transport's watchers, such as
+the open sessions, are `n0_watcher` watchers, as in iroh. Statistics are
+snapshots read on demand.
+
+Channels are bounded. Frames between the decoder and the renderer go through
+`VideoFrames`, a single-slot latest-wins stream with a cursor per handle. A
+renderer that falls behind skips to the newest picture.
+
+For code and prose:
 
 - `tracing` with structured fields. Use `throttled-tracing` for anything that
   logs per frame.
@@ -101,6 +119,29 @@ and prose:
   `# Safety`, and types linked as ``[`Type`]``.
 - Prose uses full sentences, no em dashes, no semicolons, and no emoji.
 
+## Upstream media
+
+Capture, encoding, decoding and GPU rendering come from `moq-video` and
+`moq-audio`, upstream in the [moq](https://github.com/moq-dev/moq)
+repository. This repository has no codec, capture backend or renderer of its
+own. The upstream documentation covers them:
+
+- [moq-video](https://doc.moq.dev/lib/rs/crate/moq-video): capture, encode,
+  decode and render, the backend selection order, and the device enumerators.
+- [moq-audio](https://doc.moq.dev/lib/rs/crate/moq-audio): microphone
+  capture, encode and decode, the playback engine, and echo cancellation.
+- [hang](https://doc.moq.dev/lib/rs/crate/hang) and
+  [moq-mux](https://doc.moq.dev/lib/rs/crate/moq-mux): the catalog and the
+  container formats.
+
+`iroh_live::media` re-exports them as `iroh_live::media::video` and
+`iroh_live::media::audio`. A crate that uses these paths gets the exact build
+that `moq_video::render` links. This matters most for wgpu.
+`moq_video::render` returns a `wgpu::Texture` from its own wgpu build, and a
+texture from another wgpu major version is a different type.
+[Platform support](docs/reference/platforms.md#codec-backends) describes how a
+codec backend is picked.
+
 ## Known gaps
 
 Adaptation compares the delivery estimate against each rung's advertised
@@ -108,4 +149,4 @@ bitrate, which is a ceiling for the encoder rather than what it sends.
 `Adaptation::fit_ratio` (1.25) covers that gap. It was measured with openh264,
 VA-API, and one patchbay lab only. Loss on a subscriber is measured over its
 own packets, which are mostly acknowledgements. See
-[docs/architecture/adaptive.md](docs/architecture/adaptive.md).
+[docs/internals/adaptive.md](docs/internals/adaptive.md).

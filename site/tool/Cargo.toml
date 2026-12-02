@@ -1,0 +1,31 @@
+[package]
+name = "iroh-live-site"
+version = "0.0.0"
+edition = "2024"
+description = "Builds, checks and serves the iroh-live site"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[[bin]]
+name = "site"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+mdbook-preprocessor = "0.5"
+pulldown-cmark = { version = "0.13", default-features = false }
+fs-err = "3.3.2"
+regex = "1.13.2"
+serde_json = "1.0.154"
+toml = "1.2.3"
+# The highlighter and its grammars. The grammars compile C with `cc`.
+tree-sitter-bash = "0.25"
+tree-sitter-highlight = "0.27"
+tree-sitter-json = "0.24"
+tree-sitter-rust = "0.24"
+tree-sitter-toml-ng = "0.7"
+walkdir = "2.5.1"
+
+[lints]
+workspace = true

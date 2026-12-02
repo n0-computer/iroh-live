@@ -148,7 +148,7 @@ impl LiveLayout {
     ///
     /// `B` is built from the route table's `broadcast::Producer`: a
     /// `LocalBroadcast`, or the producer itself. The audience is
-    /// [`Audience::Granted`], which includes attached relays.
+    /// [`Audience::Granted`], which includes attached media relays.
     ///
     /// The publication lasts until the broadcast closes. A `LocalBroadcast`
     /// closes when it is closed or its last clone drops. A producer closes only

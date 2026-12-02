@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Pins the Vercel CLI that site.yml deploys with.",
+  "dependencies": {
+    "vercel": "65.16.0"
+  }
+}

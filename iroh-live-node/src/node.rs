@@ -43,12 +43,12 @@ use crate::{
 pub enum Reach {
     /// Dials the publisher and waits for it to announce the path.
     ///
-    /// A relay route that is in the table, or arrives during the dial, also
+    /// A media relay route that is in the table, or arrives during the dial, also
     /// resolves the path.
     Direct(EndpointId),
-    /// Waits for an attached relay to route the path.
+    /// Waits for an attached media relay to route the path.
     Relays,
-    /// Dials the publisher and waits on relays at the same time.
+    /// Dials the publisher and waits on media relays at the same time.
     Both(EndpointId),
 }
 
@@ -92,7 +92,7 @@ pub struct NodeConfig {
     /// queue ([`moq_net::Error::TooManyRequests`]) is no rejection: the
     /// session keeps its authorization, and the node asks again later.
     pub decide_timeout: Duration,
-    /// A route table to use instead of a new one, such as a relay's cluster origin.
+    /// A route table to use instead of a new one, such as a media relay's cluster origin.
     ///
     /// The caller runs its driver. The node serves the table's local view,
     /// which hides routes from handles tagged [`Link::Peer`](origin::Link::Peer)
@@ -389,7 +389,7 @@ impl Node {
     /// A link sees a path through a grant prefix, which covers every path
     /// beneath it. A publication beneath another with a narrower audience
     /// therefore hides the upper one from every link outside its own
-    /// audience, relays included when the lower one is
+    /// audience, media relays included when the lower one is
     /// [`Audience::Peers`]. The node logs a warning when that happens.
     /// Publish a private broadcast beside a public one, not beneath it.
     ///
@@ -527,10 +527,10 @@ impl Node {
     /// - [`Error::Moq`] or [`Error::InvalidPath`] for a path that cannot be
     ///   published, as [`publish`](Self::publish) does.
     /// - [`Error::NoRoute`] if `reach` allows no way to reach the path.
-    /// - [`Error::Transport`] if the publisher cannot be dialed and no relay can
+    /// - [`Error::Transport`] if the publisher cannot be dialed and no media relay can
     ///   stand in.
     /// - [`Error::NotGranted`] if the publisher's grant does not let it
-    ///   publish the path and no relay can stand in.
+    ///   publish the path and no media relay can stand in.
     /// - [`Error::NotAnnounced`] if the publisher's session ends before it
     ///   announces the path.
     /// - [`Error::Unresolved`] if the route table refuses the path.
@@ -693,7 +693,7 @@ impl Node {
         }))
     }
 
-    /// Attaches to the moq relay at `config.url`, redialing it with backoff.
+    /// Attaches to the media relay at `config.url`, redialing it with backoff.
     ///
     /// # Errors
     ///
@@ -710,7 +710,7 @@ impl Node {
 
     /// Shuts the node down for every clone.
     ///
-    /// Closes every session, detaches relays and withdraws publications.
+    /// Closes every session, detaches media relays and withdraws publications.
     /// Gives sessions a short grace to tell their peers, so the endpoint can
     /// be closed once this returns. Idempotent. Not cancellation safe: call it
     /// again to finish.

@@ -1,7 +1,11 @@
-# Install
+# Install and build
 
-The `irl` command line tool is the quickest way to try iroh-live. The
-library is a git dependency.
+> [!NOTE]
+> iroh-live is pre-release, and these docs track its `main` branch. The `irl`
+> downloads are built from `main`, and the library is a git dependency on it:
+> `iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full"] }`.
+
+The `irl` command line tool is the quickest way to try iroh-live.
 
 ## Download `irl`
 
@@ -14,13 +18,15 @@ release on GitHub:
 | `irl-linux-x86_64` | Linux x86-64, glibc 2.39 or newer (Ubuntu 24.04) |
 | `irl-linux-aarch64` | Linux aarch64, glibc 2.36 or newer (Raspberry Pi OS Bookworm) |
 | `irl-macos-aarch64` | macOS 14 or newer on Apple silicon |
-| `irl-windows-x86_64.exe` | Windows 10 or newer, x86-64. Never tested |
+| `irl-windows-x86_64.exe` | Windows 10 or newer, x86-64 |
 | `iroh-live-demo-arm64-v8a.apk` | The Android demo app |
 
 `SHA256SUMS` lists the checksums. The tag moves with every push, so the
 assets are development builds. On Linux, make the binary executable with
 `chmod +x` and install the runtime libraries of the next section, without the
-`-dev` suffix where your distribution splits them.
+`-dev` suffix where your distribution splits them. On macOS, the system may
+block a downloaded binary the first time it runs. Allow it under
+**System Settings → Privacy & Security**.
 
 ## Build `irl` from source
 
@@ -48,7 +54,22 @@ cargo install --locked --path iroh-live-cli
 
 `irl` turns on every feature by default. The Linux-only ones compile to
 nothing on macOS and Windows. To cross-compile for a Raspberry Pi, see
-[Cross-compile for aarch64](../how-to/cross-compile.md).
+[Publish from a Raspberry Pi](../advanced/raspberry-pi.md#cross-compiling).
+
+## Build the media relay
+
+The media relay has no prebuilt binary. Its build script bundles the web viewer it
+serves to browsers, so building it also needs [Node.js](https://nodejs.org/)
+and `npm` on `PATH`. The first build runs `npm install` in
+`iroh-live-relay/web`, which downloads the viewer's dependencies.
+
+```sh
+cargo install --locked --path iroh-live-relay
+```
+
+A workspace build, such as `cargo build --workspace`, builds the media relay too and
+needs `npm` as well. [Run a media relay](../guides/run-relay.md)
+continues from here.
 
 ## Use the library
 
@@ -87,20 +108,20 @@ patches. Without it the build succeeds, but the first `crypto_provider()`
 call panics with a message that names the block. `crypto-aws-lc-rs` and
 `crypto-ring` do not need the patch. `full` turns
 on the media stack with device capture, speaker playback, GPU rendering,
-recording, PipeWire and PulseAudio. `media` is `player` and `publisher`
-together, and an app that only subscribes and decodes takes `player` alone.
-Without any of them, the crate is the node, tickets and layouts, which is what
-a relay needs. The [features reference](../reference/features.md) lists every
+recording, PipeWire and PulseAudio. It does not include media files (`file`):
+add it when you need it. `media` is `player` and `publisher` together, and an
+app that only subscribes and decodes takes `player` alone. Without any of
+them, the crate is the node, tickets and layouts, which is what a media relay needs.
+The [features reference](../reference/features.md) lists every
 feature of every crate.
 
 The same system libraries as for `irl` are needed for `capture`, `pipewire`
 and `render`. A build without those features needs none of them.
 
 When a moq release contains the APIs iroh-live uses, crates.io versions will
-replace the git pins. Breaking changes are listed in
-[Migrating](../migration.md).
+replace the git pins.
 
-## Next steps
+## Where to go next
 
-- [Quickstart: CLI](cli-quickstart.md)
-- [Quickstart: library](library-quickstart.md)
+- [Quickstart](cli-quickstart.md)
+- [Rust quickstart](library-quickstart.md)

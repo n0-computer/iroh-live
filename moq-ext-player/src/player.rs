@@ -153,7 +153,7 @@ pub struct PlayerConfig {
     /// up to a frame below `max`, so the delay rises on a jittery link and
     /// returns to `min` on a clean one. While audio plays, pictures show when
     /// their sound does. Media later than `max` is skipped. Both reach the
-    /// transport, so relays and the publisher see them too. Setting
+    /// transport, so media relays and the publisher see them too. Setting
     /// `min == max` gives a fixed latency, and an unset `min` counts as zero.
     /// [`DEFAULT_LATENCY`] by default.
     pub latency: Delay,

@@ -41,6 +41,6 @@ pub struct NetworkSample {
     /// overhead and retransmissions. On a publisher it is the uplink the media
     /// uses. Adaptation does not read it.
     pub send_rate: Option<u64>,
-    /// Whether the path goes through a relay server rather than straight to the peer.
+    /// Whether the path goes through an iroh relay rather than straight to the peer.
     pub relayed: bool,
 }

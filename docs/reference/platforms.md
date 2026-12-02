@@ -13,10 +13,10 @@ encode, decode, render, and zero-copy, and
 |---|---|
 | Linux, Intel and AMD | Main development target. Tested on Intel Meteor Lake |
 | Linux, NVIDIA | NVENC and NVDEC behind the `nvidia` feature. Not tested here |
-| macOS | Built in CI and by hand. Lightly tested |
+| macOS | Built in CI and for release. Tested |
 | Android | Tested on a handset: two-way audio and video with a Linux desktop |
 | Raspberry Pi | Tested on a Pi Zero 2 W and a Pi 4 |
-| Windows | Built for release. Not tested here |
+| Windows | Built for release. Tested |
 | iOS | Upstream has AVFoundation and VideoToolbox. Never built here |
 
 CI checks and tests Linux and macOS, checks and lints the Android demo's JNI
@@ -26,7 +26,21 @@ aarch64, and Windows x86-64, plus an arm64 Android APK, see
 [Install](../getting-started/install.md#download-irl). `irl` turns every
 feature on by default. The Linux-only ones (`nvidia`, `vaapi`, `v4l2`,
 `rpicam`, `pipewire`) compile to nothing on other platforms, see
-[Cargo features](features.md).
+[Crates and features](features.md).
+
+## Browsers
+
+Browsers watch and publish through a [media relay](../concepts/relays.md),
+and need WebTransport. [Watch in a browser](../guides/browsers.md) sets one up.
+
+| Browser | State |
+|---|---|
+| Chromium (Chrome, Edge, and others) | Works |
+| Firefox | Works from version 153 |
+| Safari | Does not work |
+
+There are no bindings for languages other than Rust. The media relay's web viewer
+uses the [`@moq/watch`](https://moq.dev) web component.
 
 ## Linux
 
@@ -60,21 +74,32 @@ encodes and decodes, and the renderer imports decoded pictures through
 MediaCodec encode and decode are in moq-video. The app pushes CameraX frames
 through `VideoSource::push`, and
 the demo crate's `renderer` module draws decoded `AHardwareBuffer` frames as
-an EGL external texture without a copy. See [Android](../how-to/android.md).
+an EGL external texture without a copy. See [Use iroh-live on Android](../advanced/android.md).
 
 ## Raspberry Pi
 
 `irl publish --video rpicam` runs `rpicam-vid`, which drives the camera ISP and
 the Pi's hardware H.264 encoder. It needs the `rpicam` feature and `rpicam-vid`
 on `PATH`. `--video rpicam:raw` reads raw pictures from `rpicam-vid` instead,
-for our own encoders.
+for an encoder that iroh-live runs, such as `--encoder v4l2`.
 
 The `v4l2` feature adds the VideoCore memory-to-memory encoder and decoder.
 Both run on a Pi 4. When probing picks the wrong device node, the `v4l2`
 field of moq-video's encoder and decoder configs names one explicitly.
 
 The Pi Zero has no Vulkan, so the Pi demo draws with its own GLES2 renderer.
-See [Raspberry Pi](../how-to/raspberry-pi.md).
+See [Publish from a Raspberry Pi](../advanced/raspberry-pi.md).
+
+## Codec backends
+
+moq-video picks the codec backend: platform hardware first, then openh264 as
+the software fallback. `moq_video::encode::Backend` and
+`moq_video::decode::Backend` let a caller ask for `Auto`, `Hardware`,
+`Software` or one backend by name, such as `Named("vaapi")`. The CLI's `--encoder` and `--decoder` take `auto`,
+`hardware` (`hw`), `software` (`sw`) or a name from moq-video's
+`encode::NAMES` and `decode::NAMES`.
+
+H.264 encodes and decodes everywhere, since openh264 is always compiled in.
 
 ## Codecs without software fallback
 

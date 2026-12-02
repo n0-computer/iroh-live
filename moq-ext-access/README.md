@@ -4,7 +4,7 @@ Access control for moq nodes, independent of the transport. No iroh
 dependency.
 
 Use it to say who may do what on a node, or to share those rules with code that
-does not link a transport. It carries the shapes a token means on a moq relay.
+does not link a transport. It carries the shapes a token means on a media relay.
 The default build has no JWT or crypto stack. The `jwt` and `rcan` features
 add token verifiers.
 
@@ -28,11 +28,12 @@ use moq_ext_access::{Grant, policy::{self, Policy}};
 // Every peer may read and publish nothing, except mallory, who may not connect.
 let policy = policy::Open(Grant::subscribe_only())
     .filter(|request: &policy::PeerRequest<String>| request.peer() != "mallory");
+# drop(policy);
 ```
 
 [`iroh-live-node`](../iroh-live-node) asks a node's policy on every session and
 enforces the grants on every live session. [Access
-control](../docs/how-to/control-access.md) covers the model.
+control](../docs/concepts/access.md) covers the model.
 
 ## Features
 

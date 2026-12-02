@@ -95,7 +95,7 @@ impl EndpointConfig {
     /// Applies this config to `builder` and returns it.
     ///
     /// This sets [`MoqPreset`], the key and mDNS, for a caller that builds
-    /// its own endpoint. The preset sets the relay mode, the address lookups
+    /// its own endpoint. The preset sets the iroh relay mode, the address lookups
     /// and the QUIC transport config with BBR3, so make your own settings
     /// after this call, not before. For another congestion controller, set
     /// `transport_config(Congestion::Cubic.transport_config())` afterwards
@@ -293,7 +293,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    /// Binds an endpoint whose only address lookup is mDNS, without a relay.
+    /// Binds an endpoint whose only address lookup is mDNS, without an iroh relay.
     async fn bind_mdns_only(announce: bool, alpn: &[u8]) -> Endpoint {
         EndpointConfig::default()
             .with_mdns(Mdns::Off)

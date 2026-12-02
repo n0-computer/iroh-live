@@ -43,7 +43,7 @@ cargo make cross-build-aarch64 -- -p iroh-live --example publish-pi --features r
 cargo make cross-build-aarch64 -- --workspace
 
 # Arbitrary example
-cargo make cross-build-aarch64 -- --release --example publish
+cargo make cross-build-aarch64 -- -p iroh-live --example publish --features capture --release
 ```
 
 Everything after `--` is forwarded to `cargo zigbuild`.

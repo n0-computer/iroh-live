@@ -8,6 +8,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -18,9 +19,48 @@ env:
 permissions:
   contents: read
 
+# Cancels stale pull request runs. Main runs queue.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Pull requests run only what their files need. Other events run all.
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter lists the PR files via the API
+    outputs:
+      code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          # An exclusion is final, so site/tool stays in via the !(tool) extglob.
+          predicate-quantifier: some-with-excludes
+          filters: |
+            code:
+              - '**'
+              - '!docs/**'
+              - '!plans/**'
+              - '!site/*'
+              # picomatch's !(tool) also keeps names that start with "tool".
+              - '!site/!(tool)/**'
+              - '!.github/vercel/**'
+              - '!.github/workflows/site.yml'
+              - '!**/*.md'
+            docs:
+              - '**/*.md'
+              - 'docs/**'
+
   check-linux:
     name: Linux
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,10 +80,7 @@ jobs:
       - name: Install system deps
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libpipewire-0.3-dev libclang-dev \
-            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
-            libva-dev nasm
+          .github/scripts/install-system-deps.sh
 
       - run: cargo check --locked --workspace --all-targets
       - run: cargo check --locked --workspace --all-targets --all-features
@@ -96,18 +133,20 @@ jobs:
       - run: cargo nextest run --locked -p iroh-live-node --no-default-features --features crypto-rind
       # The qlog test needs its feature, which the workspace run leaves off.
       - run: cargo nextest run --locked -p iroh-live-node --features qlog --test qlog
-      # nextest does not run doctests.
+      # nextest does not run doctests. Via iroh-live-doc-tests, this also
+      # compiles the samples in docs/ and the READMEs.
       - run: cargo test --doc --locked --workspace --all-features
       - run: cargo doc --locked --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo fmt --check
-      # Every relative link and anchor in the Markdown. The guide's Rust
-      # programs compile in the doctest step above.
-      - run: python3 scripts/check-links.py
+      # Checks Markdown links and anchors, and the moq rev and feature list in docs.
+      - run: cargo run --locked -p iroh-live-site -- check
 
   check-macos:
     name: macOS
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,6 +179,8 @@ jobs:
   # empty library. The APK itself is built by release.yml.
   check-android:
     name: Android
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
       ABI: arm64-v8a
@@ -190,10 +231,7 @@ jobs:
       - name: Install system deps
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libpipewire-0.3-dev libclang-dev \
-            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
-            libva-dev nasm
+          .github/scripts/install-system-deps.sh
 
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
@@ -227,3 +265,84 @@ jobs:
         with:
           name: playwright-results
           path: tests/e2e-browser/test-results/
+
+  # Cross-builds the irl CLI for aarch64 with the release features.
+  zigbuild:
+    name: aarch64 zigbuild
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Install zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.14.0
+
+      - name: Install cargo-zigbuild and cargo-make
+        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-zigbuild,cargo-make
+
+      - name: Install dpkg-deb (for sysroot creation)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dpkg-dev \
+            python3
+
+      - name: Cache sysroot
+        id: cache-sysroot
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cross/sysroot-aarch64
+          # Bust the cache when the sysroot script or this workflow changes.
+          key: sysroot-bookworm-aarch64-${{ hashFiles('cross/create-sysroot.sh') }}
+
+      - name: Create sysroot
+        if: steps.cache-sysroot.outputs.cache-hit != 'true'
+        run: cargo make cross-sysroot-aarch64
+
+      - name: Build irl CLI (release-dist)
+        run: cargo make cross-build-aarch64 -- -p iroh-live-cli --profile release-dist
+      - name: Lockfile must not have moved
+        # cargo make / zigbuild take no --locked; assert the lockfile instead.
+        run: git diff --exit-code Cargo.lock
+
+  # The docs checks for a pull request without code. Linux runs them otherwise.
+  docs:
+    name: Docs
+    needs: changes
+    if: needs.changes.outputs.code == 'false' && needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-make
+      # Restores the site workflow's full build cache, without saving.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: site-api
+          save-if: false
+      - name: Install system deps
+        run: .github/scripts/install-system-deps.sh
+      # The task passes --locked to cargo.
+      - run: cargo make docs-check

@@ -1,4 +1,4 @@
-# CLI reference (`irl`)
+# `irl` reference
 
 The `irl` binary is in the `iroh-live-cli` crate. It has seven commands:
 `devices`, `publish`, `watch`, `call`, `room`, `record`, and `run`.
@@ -10,7 +10,7 @@ them. `record` and `run` never open a window.
 Every command reads its key from `IROH_SECRET` when it is set, so its
 tickets survive a restart, and its log filter from `RUST_LOG`. Without
 `RUST_LOG`, only errors are logged. See
-[Environment variables](environment.md).
+[Environment variables](#environment-variables).
 
 Every command stops on Ctrl+C, also with its window hidden. The first Ctrl+C
 leaves rooms, closes the broadcasts and then the endpoint, so peers learn at
@@ -38,7 +38,8 @@ for `irl watch`.
 ### Sources
 
 A source specifier names a kind of source and, optionally, a device of that
-kind. The platform picks the capture backend.
+kind. The platform picks the capture backend. `iroh_live::media::spec` parses
+and opens the same specifiers in a program.
 
 | `--video` | Meaning |
 |---|---|
@@ -85,14 +86,14 @@ Capture and encoding:
 |---|---|
 | `--video <SPEC>` | Video source (default: `cam`) |
 | `--audio <SPEC>` | Audio source (default: `mic`, or the audio of a `file:` video, which in `irl call` replaces the microphone) |
-| `--reencode` | Decode a `file:` video and encode it like a camera. Without it the file's H.264 and AAC go out as they are, see [Publish a file](../how-to/publish.md#publish-a-file). Every encoding flag below turns it on, as does `--preview`. For the file's own audio, so do `--audio-codec` and `--audio-bitrate` |
+| `--reencode` | Decode a `file:` video and encode it like a camera. Without it the file's H.264 and AAC go out as they are, see [Publish a file](../guides/publish.md#publish-a-file). Every encoding flag below turns it on, as does `--preview`. For the file's own audio, so do `--audio-codec` and `--audio-bitrate` |
 | `--no-reencode` | Publish a `file:` video as it is, and fail if an encoding flag or `--preview` is given or the file is not H.264 or AAC |
 | `--test-source` | Publish `--video test --audio test`, overriding both flags |
 | `--codec <CODEC>` | `h264` (default) or `h265`. H.265 needs a hardware encoder |
 | `--encoder <KIND>` | `auto` (default), `hardware` (`hw`), `software` (`sw`), or one backend: `videotoolbox`, `mediafoundation`, `mediacodec`, `nvenc`, `vaapi`, `v4l2`, `openh264` |
-| `--renditions <LIST>` | The simulcast ladder, comma-separated. A rung is `<height>p`, `<width>x<height>`, or `<name>:<width>x<height>`, with an optional `@<fps>`. A bare name encodes at the source's size. Default: one rendition named `video` at the source's size |
+| `--renditions <LIST>` | The ladder, comma-separated. A rendition is `<height>p`, `<width>x<height>`, or `<name>:<width>x<height>`, with an optional `@<fps>`. A bare name encodes at the source's size. Default: one rendition named `video` at the source's size |
 | `--keyframe-interval <SECONDS>` | Seconds between keyframes (default: 2). A viewer waits up to this long for a first picture, and a rendition switch waits as long. Use 1 for a call or a demo |
-| `--bitrate <BITS_PER_SECOND>` | Target video bitrate of the largest rung. Smaller rungs get a share by pixel count. Omit to derive one from the resolution |
+| `--bitrate <BITS_PER_SECOND>` | Target video bitrate of the largest rendition. Smaller renditions get a share by pixel count. Omit to derive one from the resolution |
 | `--width`, `--height` | Requested capture size. The device picks its nearest mode. A `file:` video keeps its size, and the two size its one rendition |
 | `--fps` | Requested capture frame rate, see below |
 | `--no-cursor` | Hide the pointer in screen, window, and application capture |
@@ -104,7 +105,7 @@ Transport:
 | Flag | Description |
 |---|---|
 | `--name <NAME>` | Broadcast name, as the ticket carries it (default: `hello`) |
-| `--relay <ENDPOINT_ID>` | Also push the broadcast to this relay |
+| `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay |
 | `--no-serve` | Accept no incoming sessions and print no ticket. Only useful with `--relay` |
 | `--no-qr` | Do not print the QR code |
 
@@ -120,12 +121,12 @@ and does not fall back to software. Some backends need a feature: `vaapi`,
 `nvidia` (for `nvenc`), and `v4l2`. A backend this build lacks fails when the
 encoder opens. [Platform support](platforms.md) says which platform has which.
 
-`--relay` attaches the node to the relay and redials it when the session
+`--relay` attaches the node to the media relay and redials it when the session
 drops. Every broadcast of the node with the `Granted` audience goes to the
-relay. The link only publishes: it does not add the relay's routes to this
+media relay. The link only publishes: it does not add the media relay's routes to this
 node's route table. The command prints the path at which viewers find the
-broadcast on the relay. Use a relay that keeps each publisher to its own
-paths, as `iroh-live-relay` does. On one where anyone may publish anywhere, a
+broadcast on the media relay. Use a media relay that keeps each publisher to its own
+paths, as [`iroh-live-relay`](relay.md) does. On one where anyone may publish anywhere, a
 viewer can be served a forgery.
 
 `--preview` draws the frames that go to the encoders, so it decodes nothing.
@@ -190,23 +191,27 @@ not the first choice there. Pass
 nothing for five seconds, the window says so.
 
 Without `--rendition`, the player picks renditions from the link that serves
-the broadcast, a direct session or a relay. A switch opens the new decoder next
+the broadcast, a direct session or a media relay. A switch opens the new decoder next
 to the current one, so the picture does not go blank. The window has a combo box
 to switch between adaptive and fixed renditions.
 
 A backend passed to `--decoder` is the only one tried. The window's decoder
 combo box changes the decoder during playback, in the same way as a rendition
 switch. On a Raspberry Pi 4, `auto` picks the V4L2 hardware decoder, which adds
-latency. See [Raspberry Pi](../how-to/raspberry-pi.md#watching-on-a-pi-4-name-the-decoder).
+latency. See [Publish from a Raspberry Pi](../advanced/raspberry-pi.md#watching-on-a-pi-4-name-the-decoder).
 
 `--latency` sets how long the player holds each frame before it shows it, and
 how far behind it may fall before it skips ahead:
 
-| Mode | Holds | Skips at | For |
+| `--latency` | Holds each frame at least | Skips ahead at | For |
 |---|---|---|---|
 | `realtime` | 60 ms | 100 ms | Conversations |
 | `balanced` | 100 ms | 150 ms | The default |
 | `smooth` | 400 ms | 600 ms | Watching over Wi-Fi or a mobile link |
+
+The player holds a frame longer when the catalog or the measured audio
+jitter asks for more. [Tune quality and latency](../advanced/tune.md) shows
+the same settings from Rust.
 
 ## `irl call`
 
@@ -237,7 +242,7 @@ named `call`.
 
 ## `irl room`
 
-Joins a room with several participants. It publishes this node's camera and
+Joins a room with several members. It publishes this node's camera and
 microphone into the room, shows the others in a grid, and has a chat panel.
 
 | Flag | Description |
@@ -251,18 +256,18 @@ microphone into the room, shows the others in a grid, and has a chat panel.
 
 Every capture and encoding flag of `irl publish` applies too.
 
-Every participant subscribes to every other, so rooms suit small groups. The
-ticket a window prints lists this node as the bootstrap peer, so pass that one
-on to the next participant.
+Every member subscribes to every other, so rooms suit small groups. The
+ticket a window prints lists this node as the bootstrap member, so pass that one
+on to the next member.
 
 Chat is one more broadcast in the room, named `chat`. Its `chat` track is a
 JSON window in the format `@moq/room` reads. The window holds the last ten
-seconds of messages, so a participant who joins sees what was said in that
+seconds of messages, so a member who joins sees what was said in that
 time.
 
 A tile disappears when its broadcast closes or its session drops. It comes
-back if the participant still lists the broadcast. A participant who publishes
-nothing gets no tile. See [Rooms](../how-to/rooms.md).
+back if the member still lists the broadcast. A member who publishes
+nothing gets no tile. See [Rooms](../guides/rooms.md).
 
 ## `irl record`
 
@@ -285,18 +290,67 @@ MP4, and `.mkv` and `.webm` are Matroska. Other extensions need `--format`.
 Both containers are fragmented, so a recording that was interrupted or killed
 plays up to the last fragment written.
 
-Without `--rendition`, the file has one video track per rung.
+Without `--rendition`, the file has one video track per rendition.
 
 ## `irl run`
 
 Runs a session from a TOML file: one endpoint that publishes several
-broadcasts, subscribes to others, and records any of them.
+broadcasts, subscribes to others, and records any of them. Use it when
+several broadcasts must share one endpoint id. Separate `irl publish` and
+`irl watch` processes would each bind their own endpoint, and so print
+tickets with different endpoint ids.
 
 ```sh
 irl run session.toml
 ```
 
-[The `irl run` session file](irl-run.md) describes the file.
+The session opens no window. A `[[recv]]` block plays audio and can record.
+
+```toml
+# Optional. Keeps the endpoint id, and so the tickets, across runs. The key is
+# stored at <config dir>/iroh-live/secret_keys/<name>.key.
+secret_key_name = "studio"
+
+[[send]]
+name = "camera"              # broadcast name
+video = "cam"                # the other keys are `irl publish` flags,
+audio = "mic"                # with the same defaults
+codec = "h264"
+encoder = "auto"
+renditions = ["low:320x180", "720p"]
+bitrate = 3_000_000
+width = 1280
+height = 720
+fps = 30
+no_cursor = false
+audio_codec = "opus"
+audio_bitrate = 96_000
+
+[[send]]
+name = "screen"
+video = "screen"
+audio = "none"
+
+[[recv]]
+name = "friend"
+ticket = "ilv1:..."         # as `irl publish` printed it
+audio_output = "default"     # or "none"
+record = "friend.mp4"        # optional, the extension picks the container
+rendition = "low"            # optional, the rendition to record
+```
+
+A `[[send]]` block needs only `name`, and a `[[recv]]` block needs `name` and
+`ticket`. A `[[send]]` block with a `file:` video decodes it under
+`reencode = true`, or an encoding key such as `renditions`. An unknown key is
+an error.
+
+A block that fails to start is reported, and the rest of the session runs.
+Ctrl+C ends the session and finishes every recording before the endpoint
+closes.
+
+Without `secret_key_name`, the session reads its key from `IROH_SECRET`, as
+the other commands do. The keys of a `[[send]]` block are the
+[flags of `irl publish`](#flags).
 
 ## Examples
 
@@ -316,7 +370,7 @@ Photograph the publisher's screen and the player together, and the difference
 between the two clocks is the latency. The marker is lit while each beep
 sounds, so A/V sync is visible too.
 
-Publish a camera as a two-rung ladder, captured at 60 frames per second:
+Publish a camera as a ladder of two renditions, captured at 60 frames per second:
 
 ```sh
 irl publish --video cam:/dev/video0 --renditions low:320x180,720p@60
@@ -356,4 +410,71 @@ Record ten seconds of a broadcast:
 irl record <TICKET> -o clip.mp4 --duration 10
 ```
 
-The iroh-live relay is its own binary, see the [relay reference](relay.md).
+## Environment variables
+
+`irl` and the library read these variables. [Files](#files) lists the files
+that `irl` writes. The media relay's variables are in the
+[`iroh-live-relay` reference](relay.md#environment-variables).
+
+| Variable | Read by | Effect |
+|---|---|---|
+| `IROH_SECRET` | `irl`, `EndpointConfig::from_env()`, the examples and demos | The endpoint's secret key. Keeps the endpoint id, and so the tickets, across restarts |
+| `RUST_LOG` | `irl`, `iroh-live-relay`, the examples | The log filter, see below |
+
+### `IROH_SECRET`
+
+The value is a secret key as 64 hex characters. Make one with:
+
+```sh
+export IROH_SECRET=$(openssl rand -hex 32)
+```
+
+Without it, every start makes a new key and so a new endpoint id. A value that
+is not a key fails with `EndpointError::SecretKey`. The key is a secret: whoever has it
+can act as this endpoint, and receive what peers send to it.
+
+`irl run` takes `secret_key_name` in its session file instead, see
+[`irl run`](#irl-run). An application can also keep its
+key in a file with `iroh_live::load_or_create_secret_key(path)`.
+
+### `RUST_LOG`
+
+`RUST_LOG` takes a
+[tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html):
+a default level, and levels per crate or module, separated by commas. Without
+it, `irl` and the examples log only errors, and the media relay logs at `info`.
+
+```sh
+RUST_LOG=info irl publish
+RUST_LOG=warn,iroh_live=debug irl watch <TICKET>
+```
+
+Useful filters:
+
+| To see | Filter |
+|---|---|
+| What `irl` does: capture rates, encoders, renditions, connections | `info` |
+| Sessions, admission and policy decisions | `iroh_live_node=debug` |
+| Each link sample: round trip, loss, whether the path goes through an iroh relay | `iroh_live_node::link=trace` |
+| Why the player switched renditions, and playout delay changes | `moq_ext_player=trace,moq_ext_adaptive=debug` |
+| Encoder start and failure | `moq_ext_publisher=debug` |
+| Room membership | `iroh_live_rooms=debug` |
+| iroh's connectivity: hole punching, iroh relays | `iroh=debug` |
+| MoQ sessions and subscriptions | `moq_net=debug` |
+
+`trace` is verbose. Prefer it for one module, not as the default level.
+
+## Files
+
+`<config dir>` is the platform's config directory, such as `~/.config` on
+Linux.
+
+| File | Written by | Holds |
+|---|---|---|
+| `<config dir>/iroh-live/secret_keys/<name>.key` | `irl run` with `secret_key_name` | A stored secret key, made on first use |
+| `<config dir>/iroh-live/portal/screen.token`, `window.token` | `irl publish --video screen` or `window` on Linux | The desktop portal's restore token, so a later run can skip the picker |
+
+On Unix, each file is readable by its user only.
+
+On Android, the demo sends the same logs to logcat, see
+[Use iroh-live on Android](../advanced/android.md#debugging).

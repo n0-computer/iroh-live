@@ -3,7 +3,7 @@
 //! `cargo run -p iroh-live --features file --example publish-file -- clip.mp4`
 //! publishes the file's H.264 and AAC as they are. With `--reencode` it
 //! decodes the file and encodes a 720p and a 360p rendition, like a camera.
-//! docs/how-to/publish.md compares the two. `--loop` starts the file over at
+//! docs/guides/publish.md compares the two. `--loop` starts the file over at
 //! its end. Watch with `irl watch TICKET`.
 
 use std::path::PathBuf;

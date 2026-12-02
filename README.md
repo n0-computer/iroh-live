@@ -7,9 +7,9 @@ rendition and every audio track travels on its own QUIC streams, so a lost
 video packet never delays audio. Each viewer's player picks the rendition its
 link can carry, and keeps audio and video in step.
 
-> **Early tech preview.** Expect frequent API changes. 
+> **Early tech preview.** Expect frequent API changes.
 > iroh-live currently depends on moq's unreleased `main` branch by git rev, so
-> it is not yet on crates.io. 
+> it is not yet on crates.io.
 
 ## Quick start
 
@@ -28,10 +28,9 @@ irl watch <TICKET>
 ```
 
 Without a camera, `irl publish --test-source` publishes a test pattern and a
-beeping tone. To open the stream in a browser, run the iroh-live relay and
-open `http://localhost:4443/?name=<TICKET>`, as the
-[CLI quickstart](docs/getting-started/cli-quickstart.md#open-it-in-a-browser)
-shows.
+beeping tone. To open the stream in a browser, run the media relay and
+open `http://localhost:4443/?name=<TICKET>`, as
+[Watch in a browser](docs/guides/browsers.md) shows.
 
 ## Using iroh-live in Rust
 
@@ -40,36 +39,30 @@ shows.
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full"] }
 ```
 
-The [library quickstart](docs/getting-started/library-quickstart.md) has a
+The [Rust quickstart](docs/getting-started/library-quickstart.md) has a
 complete publisher and viewer.
 
 ## Documentation
 
-The [book in `docs/`](docs/SUMMARY.md) has:
+The [docs in `docs/`](docs/introduction.md) start from what you want to do:
 
-- **Getting started:** [install](docs/getting-started/install.md),
-  [CLI quickstart](docs/getting-started/cli-quickstart.md),
-  [library quickstart](docs/getting-started/library-quickstart.md).
-- **Concepts:** [how it fits together](docs/concepts/overview.md), nodes,
-  paths, routes, access control and relays.
-- **How-to guides:** publish, watch, call, rooms, browsers, recording,
-  access, tuning, Android and Raspberry Pi.
-- **Reference:** the [`irl` CLI](docs/reference/cli.md),
-  [Cargo features](docs/reference/features.md),
-  [environment variables](docs/reference/environment.md),
-  [the relay](docs/reference/relay.md) and
-  [platform support](docs/reference/platforms.md).
-- [Architecture](docs/architecture/index.md),
-  [troubleshooting](docs/troubleshooting.md),
-  [glossary](docs/glossary.md), and
-  [migrating from the previous release](docs/migration.md).
+- **Build an app:** the [Quickstart](docs/getting-started/cli-quickstart.md)
+  and the [Rust quickstart](docs/getting-started/library-quickstart.md), then
+  the guides, starting at [Publish a camera, screen or file](docs/guides/publish.md).
+  [What can I use it for?](docs/introduction.md#what-can-i-use-it-for) lists recipes.
+- **Run a media relay:** [Run a media relay](docs/guides/run-relay.md) and
+  the [media relay flags](docs/reference/relay.md).
+- **Work on iroh-live:** [Contributing](docs/internals/contributing.md), which
+  also lists [where each crate is explained](docs/internals/contributing.md#where-each-crate-is-explained).
+
+The [API docs](docs/reference/features.md#api-docs) cover each crate's types.
 
 ## Crates
 
 [`iroh-live`](iroh-live) is the library most applications need.
 [`iroh-live-cli`](iroh-live-cli) is the `irl` tool, and
-[`iroh-live-relay`](iroh-live-relay) the relay for browsers. The
-[crates reference](docs/reference/crates.md) lists the rest.
+[`iroh-live-relay`](iroh-live-relay) the media relay for browsers. The
+[crates reference](docs/reference/features.md) lists the rest.
 
 ## Demos
 
@@ -81,7 +74,7 @@ The [book in `docs/`](docs/SUMMARY.md) has:
 ## Contributing
 
 [DEVELOPMENT.md](DEVELOPMENT.md) covers the build, the tests and the
-conventions, and [Contributing](docs/contributing.md) the docs. Issues go in
+conventions, and [Contributing](docs/internals/contributing.md) the docs. Issues go in
 the [tracker](https://github.com/n0-computer/iroh-live/issues).
 
 ## License

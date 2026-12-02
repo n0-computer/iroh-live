@@ -13,6 +13,7 @@ stamps, and the last clone to drop finishes the track.
 use moq_ext_json::ValueWriter;
 use moq_net::{Timescale, track};
 
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 let broadcast = moq_net::broadcast::Info::new().produce();
 let track = broadcast
     .create_track("latency", track::Info::default().with_timescale(Timescale::MILLI))
@@ -20,6 +21,8 @@ let track = broadcast
 let latency = ValueWriter::<u64>::new(track, Default::default());
 latency.update(&150)?;
 latency.update(&160)?;
+# Ok(())
+# }
 ```
 
 `iroh_live_node::Node::publish_value` and

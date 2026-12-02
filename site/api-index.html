@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API docs · iroh-live</title>
+<meta name="description" content="The rustdoc of the iroh-live library crates.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<!-- theme-init -->
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+  /* `site build` copies this page to build/api/index.html, with the header.
+     The fonts, palette and header styles come from site.css. */
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.75 var(--sans); background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-decoration: none; transition: color .18s, background .18s, border-color .18s; }
+  a:hover { color: var(--accent); }
+
+  main { max-width: 800px; margin: 0 auto; padding: 39px 24px 56px; }
+  .breadcrumb { display: flex; gap: 8px; margin-bottom: 28px; font-size: 13px; color: var(--quiet); }
+  .breadcrumb a:hover { color: var(--accent); }
+  .eyebrow { margin: 0 0 12px; font-size: 14px; color: var(--accent); }
+  h1 { margin: 0 0 20px; font-size: 36px; font-weight: 650; letter-spacing: -.9px; line-height: 1.25; }
+  .lead { margin: 0 0 33px; font-size: 18px; line-height: 1.75; color: var(--muted); max-width: 65ch; }
+  .lead a { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+  code { font: .875em/1.75 var(--mono); }
+  .lead code, .crates span code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 2px 5px; color: var(--fg); }
+
+  .crates { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .crates a { display: block; height: 100%; padding: 20px 22px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); }
+  .crates a:hover { border-color: var(--accent); background: var(--panel); color: inherit; }
+  .crates strong { display: block; margin-bottom: 6px; font: 600 15px/1.5 var(--mono); color: var(--fg); }
+  .crates a:hover strong { color: var(--accent); }
+  .crates span { display: block; font-size: 15px; line-height: 1.7; color: var(--body); }
+  .crates .primary { grid-column: 1 / -1; border-left: 3px solid var(--accent); }
+
+  .page-footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 50px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 12px; color: var(--quiet); }
+  .page-footer div { display: flex; gap: 14px; }
+
+  @media (max-width: 720px) {
+    .crates { grid-template-columns: 1fr; }
+    h1 { font-size: 32px; }
+  }
+</style>
+</head>
+<body>
+<!-- site-header -->
+<main>
+  <nav class="breadcrumb" aria-label="Breadcrumb"><a href="../docs/introduction.html">Docs</a><span>/</span><span>API docs</span></nav>
+  <p class="eyebrow">Reference</p>
+  <h1>API docs</h1>
+  <p class="lead">The rustdoc of the library crates, built from <code>main</code> with every feature on.
+    Most applications need only <code>iroh_live</code>, which re-exports the others.
+    <a href="../docs/reference/features.html">Crates and features</a> explains how they fit together.</p>
+  <ul class="crates">
+<!-- api-crates -->
+  </ul>
+  <footer class="page-footer"><span>iroh-live API docs</span><div><a href="../docs/introduction.html">Docs</a><a href="https://github.com/n0-computer/iroh-live">GitHub</a></div></footer>
+</main>
+<script>
+  document.querySelector(".site-header .theme-toggle").addEventListener("click", function () {
+    var dark = document.documentElement.dataset.theme !== "dark";
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    try { localStorage.setItem("mdbook-theme", dark ? "coal" : "light"); } catch (e) {}
+  });
+</script>
+</body>
+</html>

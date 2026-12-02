@@ -1,0 +1,15 @@
+<meta name="color-scheme" content="light dark">
+<script>
+    // Sets `data-theme` before the page renders. The docs, the front page and
+    // the API index share this script, and the theme choice through mdBook's
+    // `mdbook-theme` key. Without a saved choice, the page follows the OS.
+    (function () {
+        var saved = null;
+        try { saved = localStorage.getItem("mdbook-theme"); } catch (e) {}
+        // Older mdBook versions stored the theme as a JSON string.
+        if (saved && saved.charAt(0) === '"') saved = saved.slice(1, -1);
+        var light = saved ? saved === "light" || saved === "rust"
+                          : !matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.theme = light ? "light" : "dark";
+    })();
+</script>

@@ -303,7 +303,7 @@ mod window {
 
     /// How long a dial from the window may take before it fails.
     ///
-    /// A running publisher answers within a few seconds even over a relay.
+    /// A running publisher answers within a few seconds even over an iroh relay.
     /// Twenty seconds leaves room for a slow hole-punch. The terminal path has
     /// no limit.
     const DIAL_DEADLINE: Duration = Duration::from_secs(20);

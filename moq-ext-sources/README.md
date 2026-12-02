@@ -14,10 +14,13 @@ reads it.
 ```rust
 use moq_ext_sources::{AudioSource, VideoSource};
 
+# fn run(size: moq_video::Size, rate: moq_video::FrameRate, layout: moq_audio::Layout) -> Result<(), Box<dyn std::error::Error>> {
 // `size` and `rate` are moq-video's `Size` and `FrameRate`, `layout` is
 // moq-audio's `Layout`.
 let video = VideoSource::test_pattern(size, rate)?;
 let audio = AudioSource::test_pattern(layout)?;
+# Ok(())
+# }
 ```
 
 `VideoSource::push` and `AudioSource::push` take frames the application makes.
@@ -45,16 +48,20 @@ The `spec` module parses text specifiers such as `cam:2`, `screen:portal`,
 `test:gradient` or `file:song.mp3:loop`, the grammar `irl` takes for
 `--video` and `--audio`, and opens the source a specifier names:
 
-```rust
+```rust,no_run
 use moq_ext_sources::spec::{VideoOpenOptions, VideoSourceSpec};
 
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let spec: VideoSourceSpec = "cam".parse()?;
 let source = spec.open(&VideoOpenOptions::default()).await?;
+# Ok(())
+# }
 ```
 
 `MediaSpec` pairs a video specifier with the audio that goes with it, and
-moq-ext-publisher's `LocalBroadcast::set_spec` opens and publishes one in a
-single call, a `file:` video with its own audio.
+`MediaSpec::test()`, `MediaSpec::camera()` and `MediaSpec::screen()` name the
+common pairs. moq-ext-publisher's `LocalBroadcast::set_spec` opens and
+publishes one in a single call, a `file:` video with its own audio.
 
 With the `serde` feature, the specifiers read from and write to a config file
 as the same strings.

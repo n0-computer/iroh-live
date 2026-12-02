@@ -244,7 +244,7 @@ pub struct AudioEncoding {
     /// Each group is a stream of its own on the wire. A shorter span loses
     /// less audio when a packet is lost, since a loss stalls only the rest of
     /// its group, and lets a new subscriber start closer to the live edge. A
-    /// longer one opens fewer streams, which matters most at a relay that
+    /// longer one opens fewer streams, which matters most at a media relay that
     /// fans out to many subscribers. moq-audio's default is 100 ms; 20 ms, one
     /// Opus frame per group, was its default before. It cannot be zero.
     pub group_span: Duration,

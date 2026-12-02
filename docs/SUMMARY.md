@@ -1,74 +1,73 @@
 # Summary
 
-[Introduction](introduction.md)
+# Get started
 
-# Getting started
-
+- [Introduction](introduction.md)
+- [Quickstart](getting-started/cli-quickstart.md)
+- [Rust quickstart](getting-started/library-quickstart.md)
 - [Install](getting-started/install.md)
-- [Quickstart: CLI](getting-started/cli-quickstart.md)
-- [Quickstart: library](getting-started/library-quickstart.md)
+
+# Guides
+
+- [Publish a camera, screen or file](guides/publish.md)
+- [Watch a broadcast and render it](guides/watch.md)
+- [Stream audio](guides/audio.md)
+- [Calls and rooms](guides/calls-and-rooms.md)
+  - [Make a one-to-one call](guides/call.md)
+  - [Run a room](guides/rooms.md)
+- [Tutorial: a video call app](guides/call-app.md)
+- [Watch in a browser](guides/browsers.md)
+- [Publish through a media relay](guides/publish-through-relay.md)
+- [Run a media relay](guides/run-relay.md)
 
 # Concepts
 
-- [How it fits together](concepts/overview.md)
-- [Nodes and endpoints](concepts/nodes.md)
-- [Broadcasts, tracks and renditions](concepts/broadcasts.md)
-- [Paths and layouts](concepts/paths.md)
-- [Routes, sessions and reach](concepts/routes.md)
+- [How it works](concepts/how-it-works.md)
+- [iroh relays and media relays](concepts/relays.md)
 - [Access control](concepts/access.md)
-- [Relays](concepts/relays.md)
-- [Calls and rooms](concepts/calls-and-rooms.md)
-- [Tickets](concepts/tickets.md)
 
-# How-to guides
+# Hosted preview
 
-- [Publish a camera, screen or file](how-to/publish.md)
-- [Watch a broadcast and render it](how-to/watch.md)
-- [Make a one-to-one call](how-to/call.md)
-- [Run a room](how-to/rooms.md)
-- [Publish at your own path](how-to/custom-paths.md)
-- [Run the iroh-live relay](how-to/run-relay.md)
-- [Serve browsers](how-to/browsers.md)
-- [Publish through a relay](how-to/publish-through-relay.md)
-- [Record a broadcast](how-to/record.md)
-- [Control access](how-to/control-access.md)
-- [Use tokens](how-to/tokens.md)
-- [Tune quality and latency](how-to/tune.md)
-- [Send data and state](how-to/data.md)
-- [Use the node without media](how-to/node-only.md)
-- [Android](how-to/android.md)
-- [Raspberry Pi](how-to/raspberry-pi.md)
-- [Cross-compile for aarch64](how-to/cross-compile.md)
+- [Hosted media relays](hosted/relays.md)
 
 # Reference
 
-- [`irl` CLI](reference/cli.md)
-- [The `irl run` session file](reference/irl-run.md)
-- [Relay flags and endpoints](reference/relay.md)
-- [Cargo features](reference/features.md)
-- [Environment variables](reference/environment.md)
-- [Access defaults and policy API](reference/access.md)
-- [Ticket formats](reference/tickets.md)
-- [Player settings](reference/player.md)
+- [`irl` reference](reference/cli.md)
+- [`iroh-live-relay` reference](reference/relay.md)
+- [Crates and features](reference/features.md)
 - [Platform support](reference/platforms.md)
-- [Crates and API docs](reference/crates.md)
+- [Glossary](reference/glossary.md)
+- [Troubleshooting and FAQ](reference/troubleshooting.md)
 
-# Architecture
+# Advanced
 
-- [Overview](architecture/index.md)
-  - [The media stack](architecture/media-stack.md)
-  - [Transport](architecture/transport.md)
-  - [Authorization and audiences, explained](architecture/auth-explained.md)
-  - [Publishing](architecture/publish.md)
-  - [Subscribing](architecture/subscribe.md)
-  - [Adaptive rendition switching](architecture/adaptive.md)
-  - [Playout and A/V sync](architecture/playout.md)
-  - [Peer-to-peer and the relay](architecture/p2p-relay.md)
-  - [Instrumentation and tests](architecture/devtools.md)
+- [Sample apps](advanced/samples.md)
+- [Media]()
+  - [Record a broadcast](advanced/record.md)
+  - [Tune quality and latency](advanced/tune.md)
+  - [Open and switch sources](advanced/sources.md)
+  - [Draw video frames](advanced/render.md)
+  - [Send data without media](advanced/data.md)
+  - [Publish at your own path](advanced/custom-paths.md)
+- [Access]()
+  - [Use tokens](advanced/tokens.md)
+  - [Control access](advanced/control-access.md)
+- [Platforms]()
+  - [Use iroh-live on Android](advanced/android.md)
+  - [Publish from a Raspberry Pi](advanced/raspberry-pi.md)
+- [Deeper concepts]()
+  - [Broadcasts, tracks and renditions](advanced/broadcasts.md)
+  - [Nodes, sessions and routes](advanced/nodes.md)
+  - [Paths, layouts and tickets](advanced/paths.md)
 
-# Help
+# Internals
 
-- [Troubleshooting and FAQ](troubleshooting.md)
-- [Glossary](glossary.md)
-- [Migrating from the previous release](migration.md)
-- [Contributing](contributing.md)
+- [The node and its transport](internals/transport.md)
+- [Authorization and audiences, explained](internals/auth-explained.md)
+- [Peer-to-peer and the media relay](internals/p2p-relay.md)
+- [Publishing](internals/publish.md)
+- [Subscribing](internals/subscribe.md)
+- [Adaptive rendition switching](internals/adaptive.md)
+- [Playout and A/V sync](internals/playout.md)
+- [Instrumentation and tests](internals/devtools.md)
+- [Contributing](internals/contributing.md)
