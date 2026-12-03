@@ -670,13 +670,12 @@ pub(crate) struct RcanMintArgs {
 /// Arguments for `irl rcan delegate`.
 #[derive(Args, Debug)]
 pub(crate) struct RcanDelegateArgs {
+    /// The chain to delegate: a token or binary chain file, or `-` for standard input.
+    pub(crate) chain: PathBuf,
+
     /// Name of the stored key that signs: the one the chain's last link names.
     #[arg(long, value_name = "NAME")]
     pub(crate) key: String,
-
-    /// The chain to delegate: a token or binary chain file, or `-` for standard input.
-    #[arg(long, value_name = "PATH")]
-    pub(crate) chain: PathBuf,
 
     /// The public key or endpoint id the new link names, which holds the chain next.
     #[arg(long, value_name = "KEY")]

@@ -189,7 +189,7 @@ that a media relay's `--rcan-principal` accepts. See
 ```text
 irl rcan mint --key <NAME> --to <KEY> [--subscribe <PREFIX>]... [--publish <PREFIX>]... \
   [--all] [--pull] [--mount <NAME>] [--ttl <DURATION>] [--out <PATH>]
-irl rcan delegate --key <NAME> --chain <PATH> --to <KEY> [--subscribe <PREFIX>]... \
+irl rcan delegate <PATH> --key <NAME> --to <KEY> [--subscribe <PREFIX>]... \
   [--publish <PREFIX>]... [--pull] [--mount <NAME>] [--ttl <DURATION>] [--out <PATH>]
 irl rcan inspect <PATH> [--principal <KEY[@ROOT]>] [--peer <ID>] [--mount <NAME>]
 irl rcan revoke <PATH> --link <N>
@@ -204,7 +204,7 @@ under its `--subscribe` prefixes. In the chain, each prefix `P` is the resource
 for pulling. `--mount` names the first segment, as the media relay's
 `--rcan-mount` does (default: `moq`).
 
-`delegate` adds a link to the chain in `--chain`, a file or `-` for standard
+`delegate` adds a link to the chain in `<PATH>`, a file or `-` for standard
 input, signed with the stored key its last link names. Without `--subscribe`
 or `--publish` the new link passes on the chain's whole grant, and `--pull`
 alone is refused. With them it grants exactly what they name, and the command
