@@ -12,7 +12,7 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Node,
+    Audience, Node, NodeConfig,
     calls::{Calls, HangUpReason},
     layout::LiveLayout,
     media::{
@@ -142,6 +142,49 @@ async fn a_subscriber_decodes_frames_in_order() {
 
     publisher.shutdown().await;
     subscriber.shutdown().await;
+}
+
+/// A publisher and a viewer on the default config, with no publish grant, play over a ticket.
+#[tokio::test]
+#[traced_test]
+async fn a_default_config_publisher_serves_a_ticket_viewer() {
+    let publisher = Node::new(endpoint().await, NodeConfig::default());
+    let _router = serve(&publisher);
+    let broadcast = publish(&publisher, "hello");
+    set_pattern(&broadcast, Size::new(320, 240));
+
+    let viewer = Node::new(endpoint().await, NodeConfig::default());
+    let player = subscribe(&viewer, &publisher, "hello")
+        .await
+        .play(PlayerConfig::default())
+        .expect("failed to play");
+    first_frame(&player).await;
+
+    drop(player);
+    publisher.shutdown().await;
+    viewer.shutdown().await;
+}
+
+/// The last clone of a `LocalBroadcast` closes the broadcast, which withdraws its publication.
+#[tokio::test]
+#[traced_test]
+async fn dropping_a_local_broadcast_withdraws_its_publication() {
+    let node = Node::new(endpoint().await, NodeConfig::default());
+    let path = LiveLayout::default()
+        .path(node.id(), "dropped")
+        .expect("a path");
+    let (publication, broadcast) = node
+        .publish_with(path, Audience::Granted, |producer| {
+            LocalBroadcast::try_from(producer.clone())
+        })
+        .expect("failed to publish");
+    assert!(!publication.is_withdrawn());
+
+    drop(broadcast);
+    tokio::time::timeout(TIMEOUT, publication.withdrawn())
+        .await
+        .expect("the publication outlived its broadcast");
+    node.shutdown().await;
 }
 
 /// Waits until `calls` lists `peer` as ringing, or no longer does.

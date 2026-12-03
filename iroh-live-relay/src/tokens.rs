@@ -239,6 +239,19 @@ mod tests {
         .to_token()
     }
 
+    /// Returns a chain from `principal` to `holder` that reads `prefix`, valid for an hour.
+    fn chain_over(principal: &SecretKey, holder: &SecretKey, prefix: &str) -> String {
+        let capability =
+            MoqCapability::new().with_subscribe(prefix.parse::<Prefix>().expect("a prefix"));
+        Chain::issue(
+            principal.as_signing_key(),
+            holder.public().as_verifying_key(),
+            &capability,
+            in_hours(1),
+        )
+        .to_token()
+    }
+
     /// Returns a config with `principals`, and with `--auth-own-paths everyone` if `own_paths`.
     fn config(principals: &[PublicKey], own_paths: bool) -> Config {
         let mut config = Config::default();
@@ -304,6 +317,26 @@ mod tests {
         assert!(grant.allows_publish(&own));
         assert!(grant.allows_publish(&format!("rooms/{}/topic/cam", device.public())));
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
+    }
+
+    /// The own-path flag widens what a token publishes, never what it reads.
+    #[test]
+    fn a_token_with_own_paths_keeps_its_subscribe_half() {
+        let (team, device) = (key(1), key(2));
+        let id = device.public();
+        let verifier = tokens(&[team.public()], true);
+        let grant = verifier
+            .verify(&chain_over(&team, &device, "a"), &request(&device))
+            .expect("accepted")
+            .grant;
+        assert!(grant.allows_subscribe("a/cam"));
+        for own in [format!("live/{id}/cam"), format!("rooms/{id}/topic/cam")] {
+            assert!(grant.allows_publish(&own), "{own}");
+            assert!(!grant.allows_subscribe(&own), "{own}");
+        }
+        assert!(!grant.allows_subscribe("b/cam"));
+        assert!(!grant.allows_subscribe(&format!("live/{}/cam", key(9).public())));
+        assert!(!grant.allows_publish("a/cam"), "the chain only reads");
     }
 
     /// Every link must expire, and the chain must not outlive `--max-token-lifetime`.

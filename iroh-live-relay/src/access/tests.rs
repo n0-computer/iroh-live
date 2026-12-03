@@ -244,6 +244,39 @@ fn a_private_relay_never_takes_a_credential_for_none() {
     assert!(rejection.reason().contains("no JWTs"), "{rejection}");
 }
 
+/// `--auth-own-paths everyone` adds publishing at a client's own paths, and no reading.
+#[test]
+fn an_anonymous_client_with_public_own_paths_reads_nothing() {
+    let key = principal();
+    let access =
+        load(&["--rcan-principal", &key, "--auth-own-paths", "everyone"]).expect("private");
+    let (peer, other) = (
+        iroh::SecretKey::generate().public(),
+        iroh::SecretKey::generate().public(),
+    );
+    let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
+    let grant =
+        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+            .expect("an anonymous publisher is admitted")
+            .grant;
+    for own in [
+        format!("live/{peer}/cam"),
+        format!("rooms/{peer}/topic/cam"),
+    ] {
+        assert!(grant.allows_publish(&own), "{own}");
+        assert!(!grant.allows_subscribe(&own), "{own}");
+    }
+    for foreign in [
+        format!("live/{other}/cam"),
+        format!("rooms/{other}/topic/cam"),
+        "demo/cam".to_owned(),
+    ] {
+        assert!(!grant.allows_publish(&foreign), "{foreign}");
+        assert!(!grant.allows_subscribe(&foreign), "{foreign}");
+    }
+    assert!(grant.subscribe.is_empty(), "{:?}", grant.subscribe);
+}
+
 #[test]
 fn the_modes_compose_the_iroh_policy() {
     let open = load(&["--auth-open"]).expect("open");

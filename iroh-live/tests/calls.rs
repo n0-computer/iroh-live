@@ -102,6 +102,30 @@ async fn a_call_rings_answers_and_hangs_up() {
     b.shutdown().await;
 }
 
+/// A node on the default config lets no peer publish into it, so it cannot read a callee's side.
+#[tokio::test]
+#[traced_test]
+async fn a_default_config_node_refuses_a_call_side() {
+    let (a, b) = (
+        Peer::start_with(NodeConfig::default()).await,
+        Peer::start().await,
+    );
+
+    let err = step("the call fails", a.calls.call(b.id()))
+        .await
+        .expect_err("b may not publish into a");
+    assert!(
+        matches!(
+            err,
+            Error::Node(iroh_live::node::Error::NotGranted { peer, .. }, ..) if peer == b.id()
+        ),
+        "{err:#}"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 #[tokio::test]
 #[traced_test]
 async fn ringing_each_other_makes_one_call() {
