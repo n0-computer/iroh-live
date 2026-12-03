@@ -102,7 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 Only an application whose config includes `RoomPaths`, as `RoomsNode`'s
 does, lets members publish room broadcasts. The `rooms` feature alone grants
 nothing. An application that builds its own node and router composes the
-rules with `NodeConfig::default().with_path_ownership(RoomPaths).with_publish_own_paths()`, creates
+rules with `NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`, creates
 the service with `Rooms::new(&node)`, and mounts it with `Rooms::mount` next
 to `Node::mount`. A node that joins a room without `Rooms::mount` logs a
 warning, since the other members cannot reach its gossip.

@@ -486,14 +486,28 @@ impl Inner {
     }
 }
 
-/// The path convention of room broadcasts: `rooms/<member>/<topic>/<name>`.
+/// The paths of room broadcasts, `rooms/<member>/<topic>/<name>`.
 ///
-/// A member publishes under the prefix `rooms/<member>`, which names it
-/// before the topic so that one prefix covers every room it is in. A node
-/// that runs rooms lets every peer publish there, with
-/// `NodeConfig::default().with_path_ownership(RoomPaths).with_publish_own_paths()`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RoomPaths;
+/// A member owns the prefix `rooms/<member>`, which names it before the
+/// topic so that one prefix covers every room it is in. A node that runs
+/// rooms lets every peer publish there, with
+/// `NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoomPaths {
+    /// The one room these paths are of, or `None` for every room.
+    topic: Option<TopicId>,
+}
+
+impl RoomPaths {
+    /// The first segment of every room path.
+    pub const ROOT: &str = "rooms";
+
+    /// Returns the ownership rule over every room.
+    #[must_use]
+    pub fn all() -> Self {
+        Self { topic: None }
+    }
+}
 
 impl PathOwnership<EndpointId> for RoomPaths {
     fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
@@ -501,20 +515,21 @@ impl PathOwnership<EndpointId> for RoomPaths {
     }
 
     fn owner_of(&self, path: &str) -> Option<EndpointId> {
-        parse_room_path(path).map(|(_topic, member, _name)| member)
+        let (topic, member, _name) = parse_room_path(path)?;
+        self.topic.is_none_or(|own| own == topic).then_some(member)
     }
 }
 
 /// Returns the prefix `member` publishes room broadcasts under, `rooms/<member>`.
 fn publish_scope(member: EndpointId) -> Prefix {
-    format!("rooms/{member}")
+    format!("{}/{member}", RoomPaths::ROOT)
         .parse()
         .expect("an endpoint id is a valid path segment")
 }
 
 /// Returns the path a room broadcast lives at: `rooms/<publisher>/<topic>/<name>`.
 pub(crate) fn room_path(topic: TopicId, publisher: EndpointId, name: &str) -> String {
-    format!("rooms/{publisher}/{topic}/{name}")
+    format!("{}/{publisher}/{topic}/{name}", RoomPaths::ROOT)
 }
 
 /// Returns the topic, publisher and name of a room broadcast's path.
@@ -522,7 +537,10 @@ pub(crate) fn room_path(topic: TopicId, publisher: EndpointId, name: &str) -> St
 /// Returns `None` for any other path, and for a topic or publisher that is
 /// not spelled canonically.
 fn parse_room_path(path: &str) -> Option<(TopicId, EndpointId, &str)> {
-    let (publisher_str, rest) = path.strip_prefix("rooms/")?.split_once('/')?;
+    let (publisher_str, rest) = path
+        .strip_prefix(RoomPaths::ROOT)?
+        .strip_prefix('/')?
+        .split_once('/')?;
     let (topic_str, name) = rest.split_once('/')?;
     let topic: TopicId = topic_str.parse().ok()?;
     let publisher: EndpointId = publisher_str.parse().ok()?;
@@ -586,14 +604,20 @@ mod tests {
             SecretKey::from_bytes(&[6; 32]).public(),
             SecretKey::from_bytes(&[7; 32]).public(),
         );
-        let scope = RoomPaths.owned_paths(&member);
+        let scope = RoomPaths::all().owned_paths(&member);
         for name in ["cam", "cam/hd"] {
             let path = room_path(topic, member, name);
             assert!(scope.matches(&path), "{path}");
-            assert_eq!(RoomPaths.owner_of(&path), Some(member), "{path}");
-            assert!(!RoomPaths.owned_paths(&other).matches(&path), "{path}");
+            assert_eq!(RoomPaths::all().owner_of(&path), Some(member), "{path}");
+            assert!(
+                !RoomPaths::all().owned_paths(&other).matches(&path),
+                "{path}"
+            );
         }
-        assert_eq!(RoomPaths.owner_of(&format!("live/{member}/cam")), None);
+        assert_eq!(
+            RoomPaths::all().owner_of(&format!("live/{member}/cam")),
+            None
+        );
     }
 
     #[test]
@@ -603,7 +627,7 @@ mod tests {
             policy::{Event, PeerRequest, Policy, PublishOwnPaths},
         };
 
-        let both = (LivePaths::default(), RoomPaths);
+        let both = (LivePaths::default(), RoomPaths::all());
         let (peer, other) = (
             SecretKey::from_bytes(&[8; 32]).public(),
             SecretKey::from_bytes(&[9; 32]).public(),

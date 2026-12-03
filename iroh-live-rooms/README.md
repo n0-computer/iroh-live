@@ -28,7 +28,7 @@ let _cam: moq_net::broadcast::Producer = room.publish("cam")?;
 ```
 
 The node has to let each peer publish at its `RoomPaths`.
-`NodeConfig::default().with_path_ownership(RoomPaths).with_publish_own_paths()`
+`NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`
 does that.
 `Rooms::leave_all` leaves every joined room, which tells the other members
 at once. `Rooms::shutdown`, or the router's shutdown through the handler, then

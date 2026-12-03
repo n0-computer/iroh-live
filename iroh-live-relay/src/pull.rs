@@ -42,17 +42,15 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, Grant, LivePaths, Node, NodeConfig, PathClaim, PathOwnership, Subscription,
-    policy,
+    BroadcastTicket, Grant, Node, NodeConfig, PathClaim, PathOwnership, Subscription, policy,
 };
-use iroh_live_rooms::RoomPaths;
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_watcher::Watcher;
 use tokio::{sync::watch, task::JoinSet, time::Instant};
 use tracing::{debug, info, warn};
 
-use crate::Error;
+use crate::{Error, relay_paths};
 
 /// How long to wait for the publisher's broadcast to resolve.
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -198,11 +196,6 @@ type Clients = Arc<Mutex<HashMap<Client, Budget>>>;
 
 /// How many budgets the media relay keeps before it forgets the idle ones.
 const CLIENTS_KEPT: usize = 1024;
-
-/// Returns the rule whose paths a pull may claim: `live/` and room paths.
-fn relay_paths() -> (LivePaths, RoomPaths) {
-    (LivePaths::default(), RoomPaths)
-}
 
 /// Reports whether the peer `ticket` names owns the ticket's path, so the media relay may serve it.
 pub(crate) fn owns(ticket: &BroadcastTicket) -> bool {
@@ -735,9 +728,20 @@ struct PublisherClaim {
 }
 
 impl PublisherClaim {
-    /// Claims the ticket's path for its peer, if the peer owns it.
+    /// Claims the ticket's path for its peer, if the peer owns it by [`relay_paths`].
+    ///
+    /// Only `live/<peer>/...` and room paths qualify. A path elsewhere that
+    /// names the peer, such as `demo/<peer>/x` under a public area, does not:
+    /// the claim would let the publisher announce into the cluster where no
+    /// grant lets it publish.
     fn new(shared: &Shared, ticket: &BroadcastTicket) -> Result<Self, Error> {
         let publisher = ticket.peer();
+        if !owns(ticket) {
+            return Err(e!(Error::NotOwner {
+                path: ticket.path().clone(),
+                peer: publisher,
+            }));
+        }
         let path = shared
             .node
             .claim_path(publisher, ticket.path())
@@ -841,6 +845,8 @@ mod tests {
         assert_eq!(owner(&path("fleet/robot/cam")), None);
         assert_eq!(owner(&path(&format!("live/{peer}"))), None);
         assert_eq!(owner(&path(&format!("other/{peer}/cam"))), None);
+        assert_eq!(owner(&path(&format!("demo/{peer}/x"))), None);
+        assert_eq!(owner(&path(&format!("fleet/{peer}/cam"))), None);
         let base32 = data_encoding::BASE32_NOPAD
             .encode(other.as_bytes())
             .to_ascii_lowercase();

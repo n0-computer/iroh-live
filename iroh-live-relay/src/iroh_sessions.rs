@@ -3,8 +3,9 @@
 //! moq-tokio's server has no iroh backend, and an iroh session's auth request
 //! would carry no peer identity anyway. So the media relay accepts iroh sessions
 //! itself with [`IrohSessions`], and asks a [`Policy`] about each. On an open
-//! relay, [`relay_policy`] lets each client publish only at its own paths, the
-//! paths that name it: `live/<its id>/...` and `rooms/<its id>/...`.
+//! relay, `PublishOwnPaths(relay_paths())` lets each client publish only at its
+//! own paths, the paths that name it: `live/<its id>/...` and
+//! `rooms/<its id>/...` (see [`relay_paths`]).
 //! Browsers come in through moq-relay's server, and [`browser_grant`] keeps
 //! them to names under [`ANON`].
 
@@ -21,7 +22,7 @@ use iroh::{
 };
 use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT, Grant, LivePaths, PathOwnership, SessionRequest,
-    policy::{self, Authorization, DynPolicy, Event, PeerRequest, Policy},
+    policy::{self, Authorization, DynPolicy, Event, PeerRequest},
 };
 use iroh_live_rooms::RoomPaths;
 use moq_net::{Prefix, Prefixes};
@@ -654,19 +655,19 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
     Ok(Some((name, ticket)))
 }
 
-/// Returns the policy of an open relay for iroh clients.
+/// Returns the paths the relay accepts as a peer's own: `live/<id>/...` and `rooms/<id>/...`.
 ///
-/// It admits every client to read the whole cluster and to publish at its
-/// own paths: its own `live/` broadcasts and its room broadcasts, at the
-/// paths that name its endpoint id.
+/// An open relay admits every iroh client with
+/// [`PublishOwnPaths(relay_paths())`](iroh_live_node::policy::PublishOwnPaths): it
+/// reads the whole cluster and publishes at its own paths. The own-path
+/// flags of a private relay add the publish half,
+/// `relay_paths().owned_paths(&peer)`. A pull claims a ticket's path for
+/// the peer this rule names. A node on another convention than `live/`
+/// publishes its named broadcasts here only where a token or a public
+/// prefix grants them.
 #[must_use]
-pub fn relay_policy() -> impl Policy<EndpointId> + Clone {
-    policy::PublishOwnPaths((LivePaths::default(), RoomPaths))
-}
-
-/// Returns the own paths of `peer`: `live/<peer>/...` and `rooms/<peer>/...`.
-pub(crate) fn own_paths(peer: EndpointId) -> Prefixes {
-    (LivePaths::default(), RoomPaths).owned_paths(&peer)
+pub fn relay_paths() -> (LivePaths, RoomPaths) {
+    (LivePaths::default(), RoomPaths::all())
 }
 
 /// Returns the policy for iroh clients without a token on a private relay.
@@ -694,7 +695,7 @@ pub(crate) fn anonymous_policy(
         if own_paths {
             grant
                 .publish
-                .extend(self::own_paths(*request.peer()).iter().cloned());
+                .extend(relay_paths().owned_paths(request.peer()));
         }
         Ok(grant.into())
     }))
@@ -702,7 +703,7 @@ pub(crate) fn anonymous_policy(
 
 #[cfg(test)]
 mod tests {
-    use iroh_live_node::PathConvention;
+    use iroh_live_node::{PathConvention, policy::Policy};
 
     use super::*;
 
@@ -790,10 +791,13 @@ mod tests {
         let id = iroh::SecretKey::from_bytes(&[5; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[6; 32]).public();
         let request = PeerRequest::new(id, SessionRequest::default(), Event::Connect);
-        let scope = n0_future::future::block_on(Policy::decide(&relay_policy(), &request))
-            .expect("admitted")
-            .grant
-            .publish;
+        let scope = n0_future::future::block_on(Policy::decide(
+            &policy::PublishOwnPaths(relay_paths()),
+            &request,
+        ))
+        .expect("admitted")
+        .grant
+        .publish;
         assert!(scope.matches(&format!("live/{id}/cam")));
         assert!(scope.matches(&format!("rooms/{id}/topic/cam")));
         assert!(!scope.matches(&format!("live/{other}/cam")));

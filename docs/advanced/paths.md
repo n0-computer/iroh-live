@@ -34,7 +34,7 @@ let broadcast: LocalBroadcast = live_paths.publish(&node, "hello")?; // live/<en
 
 Rooms use a second convention, `RoomPaths`, with paths
 `rooms/<endpoint id>/<topic>/<name>`. A node that runs both adds it:
-`NodeConfig::default().with_path_ownership(RoomPaths).with_publish_own_paths()`.
+`NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`.
 
 ## Your own paths
 

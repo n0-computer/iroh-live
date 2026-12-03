@@ -40,7 +40,7 @@ fn open_lan() -> NodeConfig {
 
 `NodeConfig::default().with_publish_own_paths()` lets each peer publish under
 `live/<endpoint id>/`. A node that also runs rooms adds the room paths,
-`NodeConfig::default().with_path_ownership(RoomPaths).with_publish_own_paths()`.
+`NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`.
 A rule of your own implements the `PathOwnership` trait, and
 [Publish at your own path](custom-paths.md) has a complete program with one.
 

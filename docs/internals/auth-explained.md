@@ -550,8 +550,10 @@ key file and the token verifier.
 
 - *iroh clients* come in through the media relay's iroh session handler,
   which knows their endpoint id. On an open media relay it decides each
-  session with `relay_policy()`: read the whole media relay, and publish
-  under `live/<id>/` and `rooms/<id>/`. On a private one the policy is a
+  session with `PublishOwnPaths(relay_paths())`: read the whole media relay,
+  and publish under `live/<id>/` and `rooms/<id>/`. The own-path setting of
+  a private relay adds `relay_paths().owned_paths(id)` to the publish half.
+  On a private one the policy is a
   `Verify` over the media relay's token verifier, with the public prefixes
   as its fallback, or a refusal without them. An embedder's policy from
   `Access::set_iroh_policy` replaces the default one.
@@ -582,8 +584,8 @@ pulls by itself. `--open-pulls` lets any session pull that the media relay
 admits to read the ticket's path, a JWT holder included. Without it, a
 media relay with no `--rcan-principal` pulls nothing. The pull node runs with
 `Open(Grant::nothing())`, so no publisher may announce anything by default.
-Each pull holds a `PathClaim` for the ticket's path, and the node's layout,
-`(LivePaths, RoomPaths)`, checks that the ticket's peer owns it. A ticket
+Each pull holds a `PathClaim` for the ticket's path, and the pull node's rule,
+`relay_paths()`, checks that the ticket's peer owns it. A ticket
 for a path the peer does not own fails with `NotOwner`.
 
 ## What isn't there yet
@@ -610,7 +612,7 @@ Which type to use for each goal:
 |---|---|
 | let every peer read, and nobody publish | the default, `Open(Grant::subscribe_only())` |
 | let every peer read, and publish only under its own id | `NodeConfig::default().with_publish_own_paths()` |
-| also allow room broadcasts | `.with_path_ownership(RoomPaths).with_publish_own_paths()` |
+| also allow room broadcasts | `.with_path_ownership(RoomPaths::all()).with_publish_own_paths()` |
 | admit only known peers | `PublishOwnPaths(LivePaths::default()).filter(..)`, plus `Node::reauthorize` when the set changes |
 | ask a person before admitting | `Queue`, with a longer `decide_timeout` |
 | require a token from moq-relay's issuer | `Verify::new(JwtVerifier::new(keys))` |

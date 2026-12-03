@@ -36,7 +36,7 @@
 //!
 //! The node has to let each peer publish at its [`RoomPaths`], or
 //! [`Room::subscribe`] fails.
-//! `NodeConfig::default().with_path_ownership(RoomPaths).with_publish_own_paths()`
+//! `NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`
 //! does that.
 //!
 //! ```no_run

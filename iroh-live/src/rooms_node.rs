@@ -62,7 +62,7 @@ impl RoomsNode {
         let node = Node::new(
             endpoint.clone(),
             NodeConfig::default()
-                .with_path_ownership(RoomPaths)
+                .with_path_ownership(RoomPaths::all())
                 .with_publish_own_paths(),
         );
         let rooms = Rooms::new(&node);

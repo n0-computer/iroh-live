@@ -8,8 +8,8 @@
 //! `--auth-public-*` prefixes without one. Browsers present JWTs, and iroh
 //! clients JWTs or rcan chains. `--auth-open` makes it *open* instead: it
 //! verifies no tokens, every session reads every broadcast, an iroh client
-//! publishes only at its own paths ([`relay_policy`]), and a browser only
-//! under `anon/`.
+//! publishes only at its own paths, the paths that name its endpoint id
+//! ([`relay_paths`]), and a browser only under `anon/`.
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`]. The media relay reference in the
@@ -134,7 +134,7 @@ use self::{
 pub use self::{
     access::{Access, AccessMode},
     error::Error,
-    iroh_sessions::relay_policy,
+    iroh_sessions::relay_paths,
     pull::Limits as PullLimits,
     relay::{Relay, ShutdownTrigger, bind_endpoint},
 };

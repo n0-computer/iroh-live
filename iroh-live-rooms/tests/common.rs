@@ -23,7 +23,7 @@ impl Peer {
     /// Spawns a peer whose peers may publish only under their room scope.
     pub(crate) async fn spawn() -> Self {
         let config = NodeConfig::default().with_policy(policy::from_fn(|request: &PeerRequest| {
-            let scope = RoomPaths.owned_paths(request.peer());
+            let scope = RoomPaths::all().owned_paths(request.peer());
             Ok(Grant::publish_under(scope).into())
         }));
         let mut rooms = None;

@@ -60,7 +60,10 @@ TLS certificates are self-signed and generated at startup. There is no ACME.
 ## Access
 
 *Own paths* are the paths that name a client's endpoint id:
-`live/<id>/...` and `rooms/<id>/...`. Only iroh clients have an endpoint id.
+`live/<id>/...` and `rooms/<id>/...`, as `relay_paths().owned_paths(id)`
+returns them. Only iroh clients have an endpoint id. A node whose convention
+is not `live/` publishes its named broadcasts here only where a token or a
+public prefix grants their paths.
 
 ### Open
 

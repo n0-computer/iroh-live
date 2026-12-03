@@ -81,22 +81,44 @@ async fn a_pull_of_another_peers_path_is_refused() {
     victim.shutdown().await;
 }
 
-/// A path outside `live/` and `rooms/` has no owner the relay can verify.
+/// A path outside the publisher's own `live/` and room paths is refused, even one that names it.
+///
+/// The publisher serves each path, so only the ownership check stops the
+/// pull. Under a read-only public area such as `demo`, a pull of
+/// `demo/<publisher>/x` would otherwise let the publisher announce there.
 #[tokio::test]
 #[serial]
-async fn a_path_in_a_custom_scheme_is_refused() {
+async fn a_path_outside_the_publishers_own_paths_is_refused() {
     let (cluster, _driver) = cluster();
-    let publisher = publisher("cam").await;
-    let custom = Path::new("fleet/robot/cam").expect("a path");
-    let ticket = BroadcastTicket::at(publisher.node.id(), custom);
-
-    let pulls = Pulls::new(endpoint().await, cluster);
-    let result = step(
-        "no timeout",
-        pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),
-    )
-    .await;
-    assert!(result.is_err(), "the relay cannot verify the owner");
+    let publisher =
+        TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    let id = publisher.node.id();
+    let pulls = Pulls::new(endpoint().await, cluster.clone());
+    for path in [
+        "fleet/robot/cam".to_owned(),
+        format!("demo/{id}/x"),
+        format!("fleet/{id}/cam"),
+        format!("live/{id}"),
+    ] {
+        let path = Path::new(&path).expect("a path");
+        let served = publisher
+            .node
+            .publish(path.clone(), Audience::Granted)
+            .expect("publish");
+        let ticket = BroadcastTicket::at(id, path.clone());
+        let err = step(
+            "no timeout",
+            pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),
+        )
+        .await
+        .expect_err("the relay pulls only the publisher's own paths");
+        assert!(
+            format!("{err:#}").contains("does not own"),
+            "{path}: {err:#}"
+        );
+        assert!(!routed(&cluster, path.as_str()).await, "{path}");
+        served.unpublish();
+    }
 
     publisher.shutdown().await;
 }

@@ -8,8 +8,9 @@ use std::{
 use iroh::EndpointId;
 use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT,
-    policy::{DynPolicy, PeerRequest, Policy},
+    policy::{DynPolicy, PeerRequest, Policy, PublishOwnPaths},
 };
+use iroh_live_rooms::RoomPaths;
 use moq_auth::{Permissions, serve};
 use moq_ext_access::policy::{Verify, decide_within};
 use moq_net::{Prefix, Prefixes};
@@ -20,7 +21,7 @@ use tracing::{debug, info};
 
 use crate::{
     Config, Error, OwnPaths,
-    iroh_sessions::{ANON, anonymous_policy, relay_policy},
+    iroh_sessions::{ANON, anonymous_policy, relay_paths},
     pull::{Client, PullGuard, Pulls},
     tokens::IrohTokens,
     watched::KeyFile,
@@ -42,12 +43,17 @@ pub enum AccessMode {
 /// How often the relay checks its JWT key file for changes.
 const FILE_CHECK: Duration = Duration::from_secs(1);
 
-/// The roots of the paths that name an iroh publisher, `live/<id>/...` and `rooms/<id>/...`.
-const OWNED_ROOTS: [&str; 2] = ["live", "rooms"];
+/// Returns the roots of the paths that name an iroh publisher, as [`relay_paths`] owns them.
+///
+/// That is `live` for `live/<id>/...` and `rooms` for `rooms/<id>/...`.
+fn owned_roots() -> [String; 2] {
+    let (live_paths, _room_paths) = relay_paths();
+    [live_paths.root().to_string(), RoomPaths::ROOT.to_owned()]
+}
 
-/// Reports whether `prefix` covers a path beneath one of the [`OWNED_ROOTS`].
+/// Reports whether `prefix` covers a path beneath one of the [`owned_roots`].
 fn reaches_owned(prefix: &Prefix) -> bool {
-    OWNED_ROOTS.iter().any(|root| prefix.overlaps(root))
+    owned_roots().iter().any(|root| prefix.overlaps(root))
 }
 
 /// The access state of a [`Relay`](crate::Relay): its mode, token checks and watched files.
@@ -107,7 +113,7 @@ impl Access {
     ///
     /// A client with a token gets what the token grants, and one without a
     /// token gets the public prefixes on a private relay. On an open relay
-    /// it is [`relay_policy`].
+    /// it is `PublishOwnPaths(relay_paths())`, see [`relay_paths`].
     #[must_use]
     pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
         self.default_iroh.clone()
@@ -195,7 +201,7 @@ impl Access {
             }
         };
         let anonymous_iroh = match mode {
-            AccessMode::Open => Arc::new(relay_policy()),
+            AccessMode::Open => Arc::new(PublishOwnPaths(relay_paths())),
             AccessMode::Private => {
                 anonymous_policy(&anonymous, config.auth.own_paths == OwnPaths::Everyone)
             }

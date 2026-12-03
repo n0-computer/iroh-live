@@ -7,11 +7,12 @@ use std::{
 };
 
 use iroh::EndpointId;
+use iroh_live_node::PathOwnership;
 use moq_ext_access::policy::{
     Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier,
 };
 
-use crate::{Config, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
+use crate::{Config, OwnPaths, iroh_sessions::relay_paths, watched::KeyFile};
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
@@ -200,7 +201,7 @@ impl TokenVerifier<EndpointId> for IrohTokens {
             authorization
                 .grant
                 .publish
-                .extend(own_paths(*request.peer()).iter().cloned());
+                .extend(relay_paths().owned_paths(request.peer()));
         }
         Ok(authorization)
     }
@@ -337,6 +338,37 @@ mod tests {
         assert!(!grant.allows_subscribe("b/cam"));
         assert!(!grant.allows_subscribe(&format!("live/{}/cam", key(9).public())));
         assert!(!grant.allows_publish("a/cam"), "the chain only reads");
+    }
+
+    /// A token holder gets its token's grant, and a peer without one its own paths.
+    #[test]
+    fn the_open_rules_are_the_fallback_of_a_verifier() {
+        let (team, device, anonymous) = (key(1), key(2), key(3));
+        let policy = moq_ext_access::policy::Verify::new(tokens(&[team.public()], false))
+            .with_fallback(moq_ext_access::policy::PublishOwnPaths(relay_paths()));
+        let decide = |request: &PeerRequest<EndpointId>| {
+            n0_future::future::block_on(moq_ext_access::policy::Policy::decide(&policy, request))
+                .expect("admitted")
+                .grant
+        };
+
+        let chain = chain_over(&team, &device, "a");
+        let with_token = PeerRequest::new(
+            device.public(),
+            SessionRequest::default().with_token(chain),
+            Event::Connect,
+        );
+        let holder = decide(&with_token);
+        assert!(holder.allows_subscribe("a/cam"));
+        assert!(!holder.allows_subscribe("b/cam"));
+        assert!(!holder.allows_publish(&format!("live/{}/cam", device.public())));
+
+        let peer = anonymous.public();
+        let own = decide(&request(&anonymous));
+        assert!(own.allows_publish(&format!("live/{peer}/cam")));
+        assert!(own.allows_publish(&format!("rooms/{peer}/topic/cam")));
+        assert!(!own.allows_publish(&format!("live/{}/cam", device.public())));
+        assert!(own.allows_subscribe("b/cam"));
     }
 
     /// Every link must expire, and the chain must not outlive `--max-token-lifetime`.

@@ -22,7 +22,7 @@ use n0_watcher::Watcher as _;
 /// A node with rooms, which lets its peers publish under their room scope.
 async fn spawn() -> (TestNode, Rooms) {
     let config = NodeConfig::default().with_policy(policy::from_fn(|request: &PeerRequest| {
-        Ok(Grant::publish_under(RoomPaths.owned_paths(request.peer())).into())
+        Ok(Grant::publish_under(RoomPaths::all().owned_paths(request.peer())).into())
     }));
     let mut rooms = None;
     let test = TestNode::spawn_with(config, |node, router| {

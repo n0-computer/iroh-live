@@ -131,12 +131,12 @@ fn a_relay_that_admits_no_reader_is_refused() {
 fn a_custom_iroh_policy_needs_a_private_relay() {
     let err = load(&["--auth-open"])
         .expect("open")
-        .set_iroh_policy(relay_policy())
+        .set_iroh_policy(PublishOwnPaths(relay_paths()))
         .expect_err("browsers would read everything");
     assert!(err.to_string().contains("private relay"), "{err}");
     load(&["--auth-public-subscribe", "demo"])
         .expect("private")
-        .set_iroh_policy(relay_policy())
+        .set_iroh_policy(PublishOwnPaths(relay_paths()))
         .expect("a private relay");
 }
 
@@ -456,4 +456,14 @@ fn the_relays_own_id_is_no_principal() {
         Ok(_) => panic!("accepted the relay's own id as a principal"),
     }
     Access::load(&config, iroh::SecretKey::generate().public()).expect("another relay");
+}
+
+#[test]
+fn the_owned_roots_are_the_roots_of_relay_paths() {
+    let (live_paths, _room_paths) = relay_paths();
+    assert_eq!(
+        owned_roots(),
+        [live_paths.root().to_string(), RoomPaths::ROOT.to_owned()]
+    );
+    assert_eq!(owned_roots(), ["live".to_owned(), "rooms".to_owned()]);
 }
