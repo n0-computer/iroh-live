@@ -68,19 +68,32 @@ that node's policy.
 # use iroh_live::{BroadcastTicket, Node, layout::LiveLayout};
 # fn f(node: Node, layout: LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
 let ticket = layout.ticket(node.id(), "hello")?;
-println!("{ticket}"); // ilv1:<endpoint id>/live/~/hello
+println!("{ticket}"); // irl:advey...
 let parsed: BroadcastTicket = ticket.to_string().parse()?;
 # Ok(())
 # }
 ```
 
-A broadcast ticket is not a secret. It names a publisher and a path, and the
-publisher's policy and the publication's audience decide who may read it.
+A broadcast ticket without a token is not a secret. It names a publisher and
+a path, and the publisher's policy and the publication's audience decide who
+may read it. A ticket with a token is a secret, since anyone who has it can
+present the token.
 
 The ticket holds no network addresses. iroh finds them from the endpoint id:
 through DNS and [pkarr](https://pkarr.org) (signed records published to a
 DHT) on the internet, and through mDNS on a local network. That also keeps
 the QR code small.
+
+The string is `irl:` and the base32 of a binary payload that names its own
+format. A newer iroh-live may write a format an older one cannot read, which
+then fails with "this ticket needs a newer iroh-live, please upgrade". Parsing
+accepts either case, and `to_qr_string()` returns the uppercase form, which a
+QR code holds in fewer modules.
+
+A ticket may also name a media relay, with `with_relay`, and a token for the
+viewer to present there, with `with_token`. A viewer then reads the broadcast
+from that media relay and does not dial the publisher. See
+[Tokens in a ticket](tokens.md#tokens-in-a-ticket).
 
 A *call ticket* is a broadcast ticket for the `call` path. `irl call` prints
 one.

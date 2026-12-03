@@ -43,6 +43,8 @@ from nodes, and serves both. It gets a broadcast in one of two ways:
 
 - **Pull.** A viewer asks for a broadcast by its ticket. The media relay
   dials the publisher over iroh and subscribes. The publisher does nothing.
+  A ticket can name the media relay, so a viewer goes there and not to the
+  publisher.
 - **Push.** The publisher keeps a session open to the media relay, a *media relay
   link* from `Node::attach_relay`. The media relay then receives every
   publication that the publisher's grant and audience allow.

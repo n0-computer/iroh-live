@@ -18,16 +18,19 @@ use moq_net::{
 };
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
+use n0_watcher::Watcher;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
 use crate::{
-    BroadcastTicket, Error, LinkId, Node, PathClaim, Reach, ServingLink, Session, ValueReader,
+    BroadcastTicket, Error, LinkId, Node, PathClaim, Reach, RelayConfig, RelayStatus, ServingLink,
+    Session, ValueReader,
     handshake::{Hop, Source},
     node::Shared,
     publish::check_path,
+    relay::DetachOnDrop,
     state::{LinkEntry, State},
 };
 
@@ -85,6 +88,8 @@ struct SubscriptionInner {
     shared: Weak<Shared>,
     /// The ticket claim that lets the publisher announce the path, while held.
     claim: OnceLock<PathClaim>,
+    /// The link to the media relay a ticket named, detached with the subscription.
+    relay: OnceLock<DetachOnDrop>,
 }
 
 /// The route that serves one path, as the route table announces it.
@@ -162,6 +167,7 @@ impl Subscription {
                 routes: Mutex::new(routes),
                 shared,
                 claim: OnceLock::new(),
+                relay: OnceLock::new(),
             }),
         }
     }
@@ -169,6 +175,12 @@ impl Subscription {
     /// Keeps `claim` alive for as long as the subscription lives.
     fn holding(self, claim: PathClaim) -> Self {
         self.inner.claim.set(claim).ok();
+        self
+    }
+
+    /// Keeps the relay link of `relay` attached for as long as the subscription lives.
+    fn holding_relay(self, relay: DetachOnDrop) -> Self {
+        self.inner.relay.set(relay).ok();
         self
     }
 
@@ -349,11 +361,63 @@ pub(crate) async fn subscribe_ticket(
     node: &Node,
     ticket: &BroadcastTicket,
 ) -> Result<Subscription, Error> {
+    if let Some(relay) = ticket.relay() {
+        return subscribe_through_relay(node, ticket, relay).await;
+    }
     let (peer, path) = (ticket.peer(), ticket.path());
     // A no-op for a path the node's grant policy already covers.
     let claim = node.claim_path(peer, path)?;
     let subscription = node.subscribe(path.clone(), Reach::Both(peer)).await?;
     Ok(subscription.holding(claim))
+}
+
+/// Resolves the broadcast `ticket` names through the media relay `relay`.
+///
+/// A link to the relay requests the ticket, without its relay and token, as
+/// its path. The relay serves the broadcast there, pulled from the publisher
+/// or pushed to it, and the subscription reads it at that name.
+async fn subscribe_through_relay(
+    node: &Node,
+    ticket: &BroadcastTicket,
+    relay: iroh::EndpointId,
+) -> Result<Subscription, Error> {
+    let name = BroadcastTicket::at(ticket.peer(), ticket.path().clone()).to_string();
+    let url = format!("iroh://{relay}/{name}")
+        .parse()
+        .map_err(|_| invalid_name(&name))?;
+    let mut config = RelayConfig::new(url);
+    if let Some(token) = ticket.token() {
+        config = config.with_token(token.clone());
+    }
+    let link = DetachOnDrop(node.attach_relay(config)?);
+    let path = Path::new(&name).map_err(|_| invalid_name(&name))?;
+    info!(relay = %relay.fmt_short(), path = %ticket.path(), "watching a ticket through its media relay");
+    let mut status = link.0.status();
+    let refused = async {
+        loop {
+            match status.get() {
+                RelayStatus::Refused(refusal) => return Some(refusal),
+                RelayStatus::Detached => return None,
+                _ => {}
+            }
+            if status.updated().await.is_err() {
+                return None;
+            }
+        }
+    };
+    tokio::select! {
+        subscription = node.subscribe(path, Reach::Relays) => {
+            Ok(subscription?.holding_relay(link))
+        }
+        Some(refusal) = refused => Err(e!(Error::RelayRefused { relay, refusal })),
+    }
+}
+
+/// Returns the error for a ticket whose string is no path, which a valid ticket never is.
+fn invalid_name(name: &str) -> Error {
+    e!(Error::InvalidPath {
+        path: name.to_owned()
+    })
 }
 
 /// Returns the route table as direct sessions fill it, without media relays' routes.

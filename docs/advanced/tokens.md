@@ -142,13 +142,44 @@ fn attach_with_token(
 
 A `Chain` converts into a `Token` with `Token::from(chain)`, or `chain.into()`
 where a `Token` is expected. A chain needs an `iroh://` relay link, and a node
-bound with the key its last link names, through `EndpointConfig::with_secret_key`. An `https://` link
-reaches the media relay as a browser does, and browsers present JWTs only.
+bound with the key its last link names, through
+`EndpointConfig::with_secret_key`. An `https://` link reaches the media relay
+as a browser does, and browsers present JWTs only.
 
 When the media relay refuses the token, an `iroh://` link reports
 `RelayStatus::Refused(Refusal::Unauthorized)`, or `Refusal::Expired` for an
 expired one, and keeps redialing with backoff. Set a fresh token to get back
 in.
+
+## Tokens in a ticket
+
+A `BroadcastTicket` can name a media relay and carry a token for its viewers.
+`Node::subscribe_ticket` then attaches a link to that media relay, presents
+the token, and reads the broadcast there. The link detaches when the
+subscription drops, and a refused or expired token fails the subscribe with
+`Error::RelayRefused`:
+
+```rust,no_run
+# use iroh::EndpointId;
+# use iroh_live::{BroadcastTicket, Node, Token};
+# async fn run(node: Node, ticket: BroadcastTicket, relay: EndpointId, token: Token)
+# -> Result<(), Box<dyn std::error::Error>> {
+// The publisher's side: share this string.
+let shared = ticket.with_relay(relay).with_token(token).to_string();
+// The viewer's side.
+let subscription = node.subscribe_ticket(&shared.parse()?).await?;
+# drop(subscription);
+# Ok(())
+# }
+```
+
+Anyone who has such a ticket can present its token, so give the token a
+short lifetime and only the right to read that one path. A JWT that only
+reads lets the media relay serve what the publisher pushed. With
+`--auth-key-pulls`, or a chain with `use`, it can also make the media relay
+pull. An rcan chain names the key that presents it, so a ticket with a chain
+works for one viewer only. `Debug` shows only the token's length, and
+`ticket.without_token()` gives a ticket to log or to put in a browser link.
 
 ## On the media relay
 

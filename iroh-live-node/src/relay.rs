@@ -157,6 +157,15 @@ pub enum Refusal {
     Expired,
 }
 
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unauthorized => "it does not admit the token, or a link without one",
+            Self::Expired => "the token expired",
+        })
+    }
+}
+
 impl Refusal {
     /// Returns the refusal a MoQ error from the relay stands for, if it is one.
     fn of(err: &moq_net::Error) -> Option<Self> {
@@ -268,6 +277,19 @@ impl RelayLink {
                 .remove_link(self.inner.link);
         }
         self.inner.status.set(RelayStatus::Detached).ok();
+    }
+}
+
+/// Detaches a relay link when dropped, for a subscription that attached it.
+pub(crate) struct DetachOnDrop(pub(crate) RelayLink);
+
+impl Drop for DetachOnDrop {
+    fn drop(&mut self) {
+        let link = self.0.clone();
+        // Without a runtime the node's shutdown detaches the link.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { link.detach().await });
+        }
     }
 }
 

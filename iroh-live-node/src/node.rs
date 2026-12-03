@@ -554,9 +554,18 @@ impl Node {
     /// with [`Reach::Both`]. When the last subscription of a path drops, the
     /// grant narrows again, and moq ends what local readers read there.
     ///
+    /// A ticket that names a [relay](BroadcastTicket::relay) is read from
+    /// that media relay only. The node attaches a link to it that presents
+    /// the ticket's [token](BroadcastTicket::token), and the subscription
+    /// detaches the link when it drops. The relay serves the broadcast at the
+    /// ticket's string without relay and token, which is then the
+    /// subscription's [path](Subscription::path).
+    ///
     /// # Errors
     ///
     /// As [`claim_path`](Self::claim_path), and as [`subscribe`](Self::subscribe).
+    /// Through a relay, fails with [`Error::RelayRefused`] if the relay
+    /// refuses the token, or a viewer without one.
     pub async fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         route::subscribe_ticket(self, ticket).await
     }

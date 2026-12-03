@@ -122,6 +122,15 @@ pub enum Error {
     /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
     #[error("invalid broadcast ticket: {reason}")]
     InvalidTicket { reason: &'static str },
+    /// A ticket is in a format this build does not know, from a newer iroh-live.
+    #[error("this ticket needs a newer iroh-live (ticket format {version}), please upgrade")]
+    NewerTicket { version: u32 },
+    /// A media relay that a ticket names refused the viewer.
+    #[error("the media relay {} refused the viewer: {refusal}", relay.fmt_short())]
+    RelayRefused {
+        relay: EndpointId,
+        refusal: crate::Refusal,
+    },
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,
