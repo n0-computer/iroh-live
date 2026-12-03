@@ -94,9 +94,9 @@ builds two copies whose types do not match:
 moq-mux = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
 ```
 
-`iroh-live`'s only default feature is `crypto-aws-lc-rs`, the crypto
-backend. `crypto-ring` picks ring instead, and `crypto-rind` picks rind, pure
-Rust, with `default-features = false`, see the
+`iroh-live`'s default features are `crypto-aws-lc-rs`, the crypto backend,
+and `rcan`. `crypto-ring` picks ring instead, and `crypto-rind` picks rind,
+pure Rust, with `default-features = false`, see the
 [features reference](../reference/features.md#crypto-backend). The default
 moves to `crypto-rind` once rind releases the per-path QUIC keys iroh's
 multipath QUIC needs (kixel-ai/rind#1278).

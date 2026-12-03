@@ -115,7 +115,7 @@ dials. [`iroh-live-node/examples/delegated_publisher.rs`](../../iroh-live-node/e
 issues, delegates and presents a chain, with both sides in one process:
 
 ```sh
-cargo run -p iroh-live-node --features rcan --example delegated_publisher
+cargo run -p iroh-live-node --example delegated_publisher
 ```
 
 ## Tokens for a relay link
