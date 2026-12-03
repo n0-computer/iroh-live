@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, LivePaths, NodeConfig, PathConvention, Reach,
+    Audience, LivePaths, NodeConfig, PathConvention, Publication, Reach,
     calls::{Call, Calls, Error, HangUpReason},
     policy::{Policy, PublishOwnPaths},
 };
@@ -265,11 +265,10 @@ async fn calls_interoperate_with_a_raw_path_caller() {
     step("dial", raw.connect(b.node.endpoint().addr()))
         .await
         .expect("dial b");
-    let path = live_paths.path_for(raw.id(), "call").expect("a call path");
-    let side = raw
-        .publish_with(path, Audience::Peers(ringing), |producer| {
-            Ok::<_, std::convert::Infallible>(producer.clone())
-        })
+    let side: Publication = raw
+        .publish("call")
+        .audience(Audience::Peers(ringing))
+        .build()
         .expect("publish the raw side");
 
     eventually("b rings", || b.calls.ringing().get().contains(&raw.id())).await;
@@ -314,11 +313,10 @@ async fn calls_interoperate_with_a_raw_path_callee() {
         }
     })
     .await;
-    let path = live_paths.path_for(raw.id(), "call").expect("a call path");
-    let (_publication, _side) = raw
-        .publish_with(path, Audience::peers([a.id()]), |producer| {
-            Ok::<_, std::convert::Infallible>(producer.clone())
-        })
+    let _side: Publication = raw
+        .publish("call")
+        .to_peers([a.id()])
+        .build()
         .expect("publish the raw side");
     step(
         "raw subscribes",

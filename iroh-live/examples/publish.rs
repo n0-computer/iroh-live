@@ -6,7 +6,7 @@
 use clap::Parser;
 use iroh::protocol::Router;
 use iroh_live::{
-    EndpointConfig, LivePaths, Node, NodeConfig,
+    EndpointConfig, Node, NodeConfig, Publication,
     media::{
         AudioEncoding, AudioSource, LocalBroadcast, VideoEncoding, VideoRendition, VideoSource,
         audio, video,
@@ -39,14 +39,14 @@ async fn main() -> n0_error::Result {
 
     // Set `IROH_SECRET` to keep the same ticket across restarts.
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let live_paths = LivePaths::default();
     let node = Node::new(endpoint.clone(), NodeConfig::default());
     // Accepts the viewers. Dropping the router stops accepting.
     let router = node.mount(Router::builder(endpoint)).spawn();
     info!(id = %node.id(), "endpoint ready");
 
-    // Published while `broadcast` lives, or until the node shuts down.
-    let broadcast: LocalBroadcast = live_paths.publish(&node, &args.name)?;
+    // Published while `publication` lives, or until the node shuts down.
+    let publication: Publication<LocalBroadcast> = node.publish(&args.name).build()?;
+    let broadcast = publication.broadcast();
 
     let mut capture = video::capture::Config::default();
     capture.height = Some(args.height);
@@ -66,7 +66,7 @@ async fn main() -> n0_error::Result {
         Err(err) => warn!(error = %err, "no microphone, publishing video only"),
     }
 
-    println!("{}", live_paths.ticket_for(node.id(), &args.name)?);
+    println!("{}", publication.ticket());
     info!(name = %args.name, "publishing");
 
     tokio::signal::ctrl_c().await?;

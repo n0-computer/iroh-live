@@ -10,7 +10,7 @@ use std::{future::ready, time::Instant};
 
 use iroh::protocol::Router;
 use iroh_live::{
-    LivePaths, Node,
+    Node, Publication,
     media::{LocalBroadcast, PlayerConfig, SubscriptionExt, VideoFormat, VideoFrames, VideoSource},
 };
 use iroh_live_node::test_util::endpoint;
@@ -25,6 +25,8 @@ struct Peers {
     publisher: Node,
     subscriber: Node,
     broadcast: LocalBroadcast,
+    /// Keeps the broadcast published.
+    _publication: Publication<LocalBroadcast>,
     _router: Router,
 }
 
@@ -38,9 +40,9 @@ impl Peers {
         let router = publisher
             .mount(Router::builder(publisher.endpoint().clone()))
             .spawn();
-        let broadcast = LivePaths::default()
-            .publish(&publisher, name)
-            .expect("failed to publish");
+        let publication: Publication<LocalBroadcast> =
+            publisher.publish(name).build().expect("failed to publish");
+        let broadcast = publication.broadcast().clone();
         let subscriber = Node::new(
             endpoint().await,
             iroh_live::NodeConfig::default().with_publish_own_paths(),
@@ -49,13 +51,15 @@ impl Peers {
             publisher,
             subscriber,
             broadcast,
+            _publication: publication,
             _router: router,
         }
     }
 
     /// Plays the broadcast `name` on the subscriber.
     async fn play(&self, name: &str) -> (iroh_live::media::Player, VideoFrames) {
-        let ticket = LivePaths::default()
+        let ticket = self
+            .publisher
             .ticket_for(self.publisher.id(), name)
             .expect("a valid broadcast name");
         let subscription = self

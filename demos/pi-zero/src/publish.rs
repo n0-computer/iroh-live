@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::Parser;
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, LivePaths, Node, NodeConfig, RelayConfig,
+    EndpointConfig, Node, NodeConfig, Publication, RelayConfig,
     media::{LocalBroadcast, Rate, RpicamConfig, rpicam_h264, video::Size},
 };
 use n0_error::StdResultExt;
@@ -65,8 +65,9 @@ pub(crate) async fn cmd_publish(opts: PublishOpts) -> n0_error::Result {
     // Accepts the viewers that dial the Pi directly.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
-    // Published while `broadcast` lives.
-    let broadcast: LocalBroadcast = LivePaths::default().publish(node, opts.name.as_str())?;
+    // Published while `publication` lives.
+    let publication: Publication<LocalBroadcast> = node.publish(opts.name.as_str()).build()?;
+    let broadcast = publication.broadcast();
 
     // Keeps the default of one keyframe per second.
     let config = RpicamConfig::new(Size::new(opts.width, opts.height), opts.fps)
@@ -90,7 +91,7 @@ pub(crate) async fn cmd_publish(opts: PublishOpts) -> n0_error::Result {
         None => None,
     };
 
-    let ticket = LivePaths::default().ticket_for(node.id(), &opts.name)?;
+    let ticket = publication.ticket();
     println!("publishing at {ticket}");
     let ticket_str = ticket.to_qr_string();
 

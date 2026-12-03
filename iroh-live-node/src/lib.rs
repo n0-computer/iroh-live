@@ -8,14 +8,15 @@
 //!
 //! ```no_run
 //! use iroh::EndpointId;
-//! use iroh_live_node::{Audience, MoqPreset, Node, NodeConfig, Reach};
+//! use iroh_live_node::{MoqPreset, Node, NodeConfig, Publication, Reach};
 //!
 //! # async fn run(peer: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 //! let endpoint = iroh::Endpoint::bind(MoqPreset).await?;
 //! let node = Node::new(endpoint, NodeConfig::default());
 //!
-//! // Publish a broadcast this process writes, created in the route table.
-//! let publication = node.publish("demo/studio", Audience::Granted)?;
+//! // Publish a broadcast this process writes, created in the route table at
+//! // live/<this node's id>/studio. It stays published while `publication` lives.
+//! let publication: Publication = node.publish("studio").build()?;
 //! let _track = publication
 //!     .broadcast()
 //!     .create_track("video", None)
@@ -33,8 +34,9 @@
 //!
 //! - [`Node`]: the node. Mount it on a [`Router`](iroh::protocol::Router) with
 //!   [`Node::mount`].
-//! - [`Publication`]: a published broadcast. Its [`Audience`] says who sees it.
-//!   [`Publication::unpublish_on_drop`] scopes it to a guard.
+//! - [`Publication`]: a published broadcast, from [`Node::publish`] and its
+//!   [`PublishBuilder`]. Its [`Audience`] says who sees it, and its last
+//!   handle to drop unpublishes it.
 //! - [`Subscription`]: a path resolved in the route table.
 //! - [`Session`]: a direct session with a peer. Its [`Grant`] says what the
 //!   peer may subscribe to and publish.
@@ -128,7 +130,7 @@ mod value;
 pub use moq_ext_access::{Direction, LinkKind, PathOwnership};
 pub use moq_ext_adaptive::NetworkSample;
 pub use moq_ext_json::{ValueError, ValueWriter};
-/// Typed JSON tracks, as [`Node::publish_value`] and [`Subscription::value_track`] use them.
+/// Typed JSON tracks, as [`PublishBuilder::build_value`] and [`Subscription::value_track`] use them.
 pub use moq_json as json;
 /// The moq-net this crate builds against.
 pub use moq_net;
@@ -147,7 +149,7 @@ pub use self::{
     node::{DECIDE_TIMEOUT, Node, NodeConfig, Reach},
     paths::{LivePaths, NodePaths, PathConvention},
     preset::{Congestion, MoqPreset, UnknownCongestion},
-    publish::{Audience, Publication, UnpublishOnDrop},
+    publish::{Audience, Publication, PublishBuilder, WeakPublication},
     relay::{Refusal, RelayConfig, RelayLink, RelayStatus},
     route::Subscription,
     session::Session,

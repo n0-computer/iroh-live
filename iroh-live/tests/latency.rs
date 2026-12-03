@@ -22,7 +22,7 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    LivePaths, Node,
+    Node, Publication,
     media::{
         DEFAULT_LATENCY, Delay, IMMEDIATE_LATENCY, LocalBroadcast, PlayerConfig, SubscriptionExt,
         VideoEncoding, VideoFormat, VideoRendition, VideoSource,
@@ -134,18 +134,18 @@ async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
     let _router = publisher
         .mount(Router::builder(publisher.endpoint().clone()))
         .spawn();
-    let broadcast: LocalBroadcast = LivePaths::default()
-        .publish(&publisher, "latency")
+    let publication: Publication<LocalBroadcast> = publisher
+        .publish("latency")
+        .build()
         .expect("failed to publish");
-    broadcast
+    publication
+        .broadcast()
         .set_video(
             stamped_source(handed.clone()),
             VideoEncoding::single(VideoRendition::new("video")),
         )
         .expect("failed to set video");
-    let ticket = LivePaths::default()
-        .ticket_for(publisher.id(), "latency")
-        .expect("a valid broadcast name");
+    let ticket = publication.ticket();
 
     let subscriber = Node::new(
         endpoint().await,
@@ -193,7 +193,7 @@ async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
     drop(player);
     drop(remote);
     subscriber.shutdown().await;
-    broadcast.close();
+    publication.broadcast().close();
     publisher.shutdown().await;
     (join, latencies)
 }

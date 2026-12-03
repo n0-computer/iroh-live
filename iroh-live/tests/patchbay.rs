@@ -17,7 +17,7 @@ use std::{
 
 use iroh::{Endpoint, protocol::Router};
 use iroh_live::{
-    LivePaths, MinimalPreset, Node, Reach, Subscription,
+    MinimalPreset, Node, Publication, Reach, Subscription,
     media::{
         Adaptation, LocalBroadcast, Player, PlayerConfig, Rate, RemoteBroadcast, RenditionMode,
         SubscriptionExt, VideoEncoding, VideoFrames, VideoRendition, VideoSource,
@@ -83,7 +83,7 @@ struct Fixture {
     router_node: NodeId,
     publisher: Node,
     /// Held because dropping it stops publishing.
-    _broadcast: LocalBroadcast,
+    _publication: Publication<LocalBroadcast>,
     subscriber: Node,
     subscription: Subscription,
     broadcast: RemoteBroadcast,
@@ -136,10 +136,12 @@ impl Fixture {
             iroh_live::NodeConfig::default().with_publish_own_paths(),
         );
         let _router = publisher.mount(Router::builder(publisher_endpoint)).spawn();
-        let broadcast: LocalBroadcast = LivePaths::default()
-            .publish(&publisher, "patchbay")
+        let publication: Publication<LocalBroadcast> = publisher
+            .publish("patchbay")
+            .build()
             .expect("failed to publish");
-        broadcast
+        publication
+            .broadcast()
             .set_video(gradient(size), VideoEncoding::ladder(renditions))
             .expect("failed to set video");
 
@@ -153,9 +155,7 @@ impl Fixture {
             .connect(publisher_addr)
             .await
             .expect("failed to connect");
-        let ticket = LivePaths::default()
-            .ticket_for(publisher.id(), "patchbay")
-            .expect("a valid broadcast name");
+        let ticket = publication.ticket();
         let subscription = subscriber
             .subscribe(ticket.path(), Reach::Direct(ticket.peer()))
             .await
@@ -168,7 +168,7 @@ impl Fixture {
             subscriber_node,
             router_node,
             publisher,
-            _broadcast: broadcast,
+            _publication: publication,
             subscriber,
             subscription,
             broadcast: remote,

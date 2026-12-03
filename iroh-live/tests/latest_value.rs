@@ -2,7 +2,7 @@
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Audience, LivePaths, Node, PathConvention, Reach, ValueWriter,
+    Node, Reach, ValueWriter,
     json::snapshot,
     moq_net::{Timescale, Timestamp, track},
 };
@@ -20,11 +20,9 @@ async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
     let _router = publisher
         .mount(Router::builder(publisher.endpoint().clone()))
         .spawn();
-    let path = LivePaths::default()
-        .path_for(publisher.id(), "control")
-        .expect("a path");
-    let (_publication, track) = publisher
-        .publish_with(path.clone(), Audience::Granted, |producer| {
+    let publication = publisher
+        .publish("control")
+        .build_with(|producer| {
             producer
                 .create_track(
                     "latency",
@@ -33,7 +31,9 @@ async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
                 .ok_or(moq_net::Error::Duplicate)
         })
         .expect("publish");
-    let writer = ValueWriter::<u64>::new(track, snapshot::Config::default());
+    let path = publication.path().clone();
+    let writer =
+        ValueWriter::<u64>::new(publication.broadcast().clone(), snapshot::Config::default());
     for (at, latency) in [100, 150, 200].into_iter().enumerate() {
         writer
             .update_at(&latency, millis(at as u64))

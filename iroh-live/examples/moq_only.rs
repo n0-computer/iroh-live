@@ -8,7 +8,7 @@
 //! Run it with `cargo run -p iroh-live --example moq_only`.
 
 use iroh::protocol::Router;
-use iroh_live::{Audience, EndpointConfig, Node, NodeConfig};
+use iroh_live::{EndpointConfig, Node, NodeConfig, Publication};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,7 +23,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // An empty broadcast in the route table. A real one writes tracks into
     // `publication.broadcast()`.
-    let _publication = node.publish("demo/hello", Audience::Granted)?;
+    let _publication: Publication = node.publish_at("demo/hello").build()?;
     println!("serving demo/hello as {}", endpoint.id());
 
     tokio::signal::ctrl_c().await?;

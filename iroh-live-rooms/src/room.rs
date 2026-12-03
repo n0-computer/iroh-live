@@ -233,14 +233,18 @@ impl Room {
         let path = self.local_path(name)?;
         // `B` is built before the broadcast is announced, so no member finds
         // it without the tracks `B` creates, such as a catalog.
-        let (publication, filled) =
-            self.inner
-                .node
-                .publish_with(path, self.audience(), |producer| {
-                    B::try_from(producer.clone())
-                })?;
+        let mut filled = None;
+        let publication: Publication = self
+            .inner
+            .node
+            .publish_at(path)
+            .audience(self.audience())
+            .build_with(|producer| {
+            filled = Some(B::try_from(producer.clone())?);
+            Ok::<_, B::Error>(producer.clone())
+        })?;
         self.add_local(name, &publication, None);
-        Ok(filled)
+        Ok(filled.expect("the fill ran"))
     }
 
     /// Publishes a broadcast into the room as `name` whose one track `track` holds a latest-value JSON value.
@@ -279,10 +283,24 @@ impl Room {
         track: &str,
     ) -> Result<ValueWriter<T>, Error> {
         let path = self.local_path(name)?;
-        let (publication, writer) = self
+        let mut writer = None;
+        let publication: Publication = self
             .inner
             .node
-            .publish_value(path, self.audience(), track)?;
+            .publish_at(path)
+            .audience(self.audience())
+            .build_with(|producer| {
+            let info = track::Info::default().with_timescale(moq_net::Timescale::MILLI);
+            let track = producer
+                .create_track(track, info)
+                .ok_or(moq_net::Error::Duplicate)?;
+            writer = Some(ValueWriter::new(
+                track,
+                moq_json::snapshot::Config::default(),
+            ));
+            Ok::<_, moq_net::Error>(producer.clone())
+        })?;
+        let writer = writer.expect("the fill ran");
         self.add_local(name, &publication, Some(writer.producer().demand()));
         Ok(writer)
     }

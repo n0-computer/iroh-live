@@ -12,7 +12,7 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Audience, LivePaths, Node, NodeConfig, PathConvention,
+    LivePaths, Node, NodeConfig, Publication,
     calls::{Calls, HangUpReason},
     media::{
         AudioEncoding, AudioMode, AudioSource, LocalBroadcast, NetworkSample, Player, PlayerConfig,
@@ -44,10 +44,8 @@ async fn node() -> Node {
 }
 
 /// Publishes a new media broadcast as `name` on `node`.
-fn publish(node: &Node, name: &str) -> LocalBroadcast {
-    LivePaths::default()
-        .publish(node, name)
-        .expect("failed to publish")
+fn publish(node: &Node, name: &str) -> Publication<LocalBroadcast> {
+    node.publish(name).build().expect("failed to publish")
 }
 
 /// Subscribes `node` to the broadcast `publisher` publishes as `name`.
@@ -93,9 +91,9 @@ async fn a_subscriber_decodes_frames_in_order() {
     let (publisher, _broadcast, _router) = async {
         let node = node().await;
         let router = serve(&node);
-        let broadcast = publish(&node, "test-stream");
-        set_pattern(&broadcast, Size::new(320, 240));
-        (node, broadcast, router)
+        let publication = publish(&node, "test-stream");
+        set_pattern(publication.broadcast(), Size::new(320, 240));
+        (node, publication, router)
     }
     .instrument(info_span!("publisher"))
     .await;
@@ -152,8 +150,9 @@ async fn a_subscriber_decodes_frames_in_order() {
 async fn a_default_config_publisher_serves_a_ticket_viewer() {
     let publisher = Node::new(endpoint().await, NodeConfig::default());
     let _router = serve(&publisher);
-    let broadcast = publish(&publisher, "hello");
-    set_pattern(&broadcast, Size::new(320, 240));
+    let publication = publish(&publisher, "hello");
+    let broadcast = publication.broadcast();
+    set_pattern(broadcast, Size::new(320, 240));
 
     let viewer = Node::new(endpoint().await, NodeConfig::default());
     let player = subscribe(&viewer, &publisher, "hello")
@@ -167,23 +166,24 @@ async fn a_default_config_publisher_serves_a_ticket_viewer() {
     viewer.shutdown().await;
 }
 
-/// The last clone of a `LocalBroadcast` closes the broadcast, which withdraws its publication.
+/// The last handle of a publication withdraws it, and so does closing its `LocalBroadcast`.
 #[tokio::test]
 #[traced_test]
 async fn dropping_a_local_broadcast_withdraws_its_publication() {
     let node = Node::new(endpoint().await, NodeConfig::default());
-    let path = LivePaths::default()
-        .path_for(node.id(), "dropped")
-        .expect("a path");
-    let (publication, broadcast) = node
-        .publish_with(path, Audience::Granted, |producer| {
-            LocalBroadcast::try_from(producer.clone())
-        })
-        .expect("failed to publish");
-    assert!(!publication.is_withdrawn());
+    let publication: Publication<LocalBroadcast> =
+        node.publish("dropped").build().expect("failed to publish");
+    let weak = publication.downgrade();
+    assert!(!weak.is_withdrawn());
+    drop(publication);
+    tokio::time::timeout(TIMEOUT, weak.withdrawn())
+        .await
+        .expect("the publication outlived its last handle");
 
-    drop(broadcast);
-    tokio::time::timeout(TIMEOUT, publication.withdrawn())
+    let closed: Publication<LocalBroadcast> =
+        node.publish("closed").build().expect("failed to publish");
+    closed.broadcast().close();
+    tokio::time::timeout(TIMEOUT, closed.withdrawn())
         .await
         .expect("the publication outlived its broadcast");
     node.shutdown().await;
@@ -276,8 +276,9 @@ async fn a_call_with_media_rings_answers_and_hangs_up() {
 async fn opus_audio_crosses_the_transport_and_decodes() {
     let publisher = node().await;
     let _router = serve(&publisher);
-    let broadcast = publish(&publisher, "av-stream");
-    set_pattern(&broadcast, Size::new(320, 240));
+    let publication = publish(&publisher, "av-stream");
+    let broadcast = publication.broadcast();
+    set_pattern(broadcast, Size::new(320, 240));
     broadcast
         .set_audio(
             AudioSource::tone(440.0, audio::Layout::Mono).expect("the tone thread starts"),
@@ -311,7 +312,8 @@ async fn opus_audio_crosses_the_transport_and_decodes() {
 async fn heavy_loss_moves_the_player_down_the_ladder() {
     let publisher = node().await;
     let _router = serve(&publisher);
-    let broadcast = publish(&publisher, "adaptive-stream");
+    let publication = publish(&publisher, "adaptive-stream");
+    let broadcast = publication.broadcast();
     broadcast
         .set_video(
             VideoSource::test_pattern(Size::new(640, 480), FrameRate::new(30, 1).expect("valid"))
@@ -398,8 +400,9 @@ async fn heavy_loss_moves_the_player_down_the_ladder() {
 async fn changing_the_decoder_backend_rebuilds_it() {
     let publisher = node().await;
     let _router = serve(&publisher);
-    let broadcast = publish(&publisher, "decoder-stream");
-    set_pattern(&broadcast, Size::new(320, 240));
+    let publication = publish(&publisher, "decoder-stream");
+    let broadcast = publication.broadcast();
+    set_pattern(broadcast, Size::new(320, 240));
 
     let subscriber = node().await;
     let remote = subscribe(&subscriber, &publisher, "decoder-stream").await;

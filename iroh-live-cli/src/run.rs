@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, LivePaths, Node,
+    BroadcastTicket, EndpointConfig, Node, Publication,
     media::{self, LocalBroadcast, Player, PlayerConfig, RenditionMode},
 };
 use n0_error::{Result, anyerr};
@@ -158,7 +158,7 @@ async fn run_session(config: RunConfig) -> Result {
 /// set up.
 async fn run_streams(node: &Node, config: &RunConfig) -> Result {
     // Dropping a handle stops it, so all are kept until shutdown.
-    let mut broadcasts: Vec<LocalBroadcast> = Vec::new();
+    let mut publications: Vec<Publication<LocalBroadcast>> = Vec::new();
     let mut receivers: Vec<Receiver> = Vec::new();
     let mut recordings: JoinSet<Result<()>> = JoinSet::new();
     let stop_recording = CancellationToken::new();
@@ -175,9 +175,8 @@ async fn run_streams(node: &Node, config: &RunConfig) -> Result {
     for send in &config.send {
         match setup_send(node, send).await {
             Ok(published) => {
-                let ticket = LivePaths::default().ticket_for(node.id(), &send.name)?;
-                println!("[send] {}: {ticket}", send.name);
-                broadcasts.push(published);
+                println!("[send] {}: {}", send.name, published.ticket());
+                publications.push(published);
             }
             Err(err) => {
                 warn!(name = %send.name, error = %err, "publish failed");
@@ -215,7 +214,7 @@ async fn run_streams(node: &Node, config: &RunConfig) -> Result {
         }
     }
 
-    if broadcasts.is_empty() && receivers.is_empty() {
+    if publications.is_empty() && receivers.is_empty() {
         return Err(anyerr!(
             "no stream could be set up, so there is nothing to do"
         ));
@@ -223,7 +222,7 @@ async fn run_streams(node: &Node, config: &RunConfig) -> Result {
 
     println!(
         "{} send, {} recv. press Ctrl+C to stop",
-        broadcasts.len(),
+        publications.len(),
         receivers.len()
     );
     crate::shutdown::ctrl_c().await?;
@@ -240,9 +239,9 @@ async fn run_streams(node: &Node, config: &RunConfig) -> Result {
     }
 
     crate::shutdown::step("closing the broadcasts");
-    for broadcast in broadcasts {
-        broadcast.close();
-        broadcast.closed().await;
+    for publication in publications {
+        publication.broadcast().close();
+        publication.broadcast().closed().await;
     }
     for receiver in &receivers {
         receiver.sub.close();
@@ -257,10 +256,10 @@ struct Receiver {
 }
 
 /// Publishes one `[[send]]` block.
-async fn setup_send(node: &Node, config: &SendConfig) -> Result<LocalBroadcast> {
-    let broadcast: LocalBroadcast = LivePaths::default().publish(node, &config.name)?;
-    source::configure(&broadcast, &config.capture, None).await?;
-    Ok(broadcast)
+async fn setup_send(node: &Node, config: &SendConfig) -> Result<Publication<LocalBroadcast>> {
+    let publication: Publication<LocalBroadcast> = node.publish(&config.name).build()?;
+    source::configure(publication.broadcast(), &config.capture, None).await?;
+    Ok(publication)
 }
 
 /// Subscribes to one `[[recv]]` block, playing and recording as it asks.

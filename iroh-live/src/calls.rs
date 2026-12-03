@@ -238,10 +238,15 @@ impl Calls {
         let path = live_paths.path_for(local_id, CALL)?;
         let ticket = BroadcastTicket::at(local_id, path.clone());
         let audience = Watchable::new(BTreeSet::new());
-        let (publication, side) =
-            node.publish_with(path, Audience::Peers(audience.clone()), |producer| {
-                B::try_from(producer.clone())
+        let mut side = None;
+        let publication: Publication = node
+            .publish_at(path)
+            .audience(Audience::Peers(audience.clone()))
+            .build_with(|producer| {
+                side = Some(B::try_from(producer.clone())?);
+                Ok::<_, B::Error>(producer.clone())
             })?;
+        let side = side.expect("the fill ran");
         let inner = Arc::new(Inner {
             node: node.clone(),
             live_paths: live_paths.clone(),

@@ -452,7 +452,7 @@ queue or a timeout keeps the session's authorization, as described above.
 ## Where `Audience` comes in
 
 Two library components use `Audience::Peers` today. Everything else in the
-libraries publishes with `Granted`, including `LivePaths::publish`.
+libraries publishes with `Granted`, the default of `Node::publish`.
 
 ### Calls
 
@@ -462,8 +462,10 @@ the peer to the set and dials it if no session exists:
 
 ```rust,ignore
 let audience = Watchable::new(BTreeSet::new());
-let (publication, side) =
-    node.publish_with(path, Audience::Peers(audience.clone()), fill)?;
+let publication = node
+    .publish(CALL)
+    .audience(Audience::Peers(audience.clone()))
+    .build_with(fill)?;
 
 // ring:
 let mut set = audience.get();

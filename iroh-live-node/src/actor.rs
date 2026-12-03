@@ -173,7 +173,7 @@ impl Actor {
         // unwinding.
         if let Ok(mut state) = self.shared.state.lock() {
             state.closed = true;
-            state.publications.clear();
+            state.clear_publications();
             state.links.clear();
         }
         self.shared.sessions.set(Vec::new()).ok();

@@ -3,11 +3,8 @@
 use std::time::Duration;
 
 use iroh::SecretKey;
-use iroh_live::{BroadcastTicket, LivePaths, PathConvention};
-use iroh_live_node::{
-    Audience,
-    test_util::{TestNode, endpoint, step},
-};
+use iroh_live::{BroadcastTicket, LivePaths, PathConvention, Publication};
+use iroh_live_node::test_util::{TestNode, endpoint, step};
 use iroh_live_relay::pull::{self, Client, Pulls};
 use moq_net::Path;
 use moq_relay::cluster::Cluster;
@@ -24,20 +21,12 @@ fn cluster() -> (Cluster, AbortOnDropHandle<()>) {
     (cluster, AbortOnDropHandle::new(task))
 }
 
-/// Starts a node that serves `live/<its id>/<name>`.
-async fn publisher(name: &str) -> TestNode {
+/// Starts a node that serves `live/<its id>/<name>` while the returned publication lives.
+async fn publisher(name: &str) -> (TestNode, Publication) {
     let publisher =
         TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
-    let path = LivePaths::default()
-        .path_for(publisher.id(), name)
-        .expect("a path");
-    let publication = publisher
-        .node
-        .publish(path, Audience::Granted)
-        .expect("publish");
-    // The broadcast has to stay open for as long as the test runs.
-    std::mem::forget(publication.broadcast().clone());
-    publisher
+    let publication = publisher.node.publish(name).build().expect("publish");
+    (publisher, publication)
 }
 
 /// Returns whether `cluster` routes `name` within half a second.
@@ -60,7 +49,7 @@ async fn routed(cluster: &Cluster, name: &str) -> bool {
 #[serial]
 async fn a_pull_of_another_peers_path_is_refused() {
     let (cluster, _driver) = cluster();
-    let victim = publisher("cam").await;
+    let (victim, _victim_cam) = publisher("cam").await;
     let mallory = SecretKey::generate().public();
     let victim_path = LivePaths::default()
         .path_for(victim.node.id(), "cam")
@@ -101,9 +90,10 @@ async fn a_path_outside_the_publishers_own_paths_is_refused() {
         format!("live/{id}"),
     ] {
         let path = Path::new(&path).expect("a path");
-        let served = publisher
+        let _served = publisher
             .node
-            .publish(path.clone(), Audience::Granted)
+            .publish_at(path.clone())
+            .build::<moq_net::broadcast::Producer>()
             .expect("publish");
         let ticket = BroadcastTicket::at(id, path.clone());
         let err = step(
@@ -117,7 +107,6 @@ async fn a_path_outside_the_publishers_own_paths_is_refused() {
             "{path}: {err:#}"
         );
         assert!(!routed(&cluster, path.as_str()).await, "{path}");
-        served.unpublish();
     }
 
     publisher.shutdown().await;
@@ -128,7 +117,7 @@ async fn a_path_outside_the_publishers_own_paths_is_refused() {
 #[serial]
 async fn a_ticket_with_reserved_characters_mounts_once() {
     let (cluster, _driver) = cluster();
-    let publisher = publisher("100%").await;
+    let (publisher, _cam) = publisher("100%").await;
     let path = LivePaths::default()
         .path_for(publisher.node.id(), "100%")
         .expect("a path");

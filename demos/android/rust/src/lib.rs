@@ -24,7 +24,7 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, LivePaths, Node, NodeConfig,
+    BroadcastTicket, EndpointConfig, LivePaths, Node, NodeConfig, Publication,
     calls::{Call, Calls},
     media::{
         AudioEncoding, AudioMode, AudioSource, Catalog, FrameSender, LocalBroadcast, Player,
@@ -155,6 +155,8 @@ struct SessionHandle {
     _output: Option<Engine>,
     /// The broadcast this node publishes, for a subscriber or a call.
     broadcast: Option<LocalBroadcast>,
+    /// Keeps a broadcast published by name published while the session lives.
+    _publication: Option<Publication<LocalBroadcast>>,
     /// Where the camera frames Kotlin pushes go.
     camera: Option<FrameSender<Frame>>,
     /// What the render loop draws.
@@ -196,6 +198,7 @@ impl SessionHandle {
             player: None,
             _output: None,
             broadcast: None,
+            _publication: None,
             camera: None,
             frames: None,
             ticket: None,
@@ -464,6 +467,7 @@ async fn answer_impl(size: Size) -> Result<jlong> {
     session.camera = Some(camera);
     session.ticket = Some(calls.ticket().to_string());
     session.broadcast = Some(broadcast);
+    session.publication = Some(publication);
     session.router = Some(router);
     let shared = session.into_shared();
 
@@ -552,14 +556,13 @@ async fn publish_impl(name: String, size: Size) -> Result<jlong> {
     let (node, router) = bind_node().await?;
     info!(id = %node.endpoint().id().fmt_short(), "endpoint ready");
 
-    let broadcast: LocalBroadcast = LivePaths::default().publish(&node, &name)?;
+    let publication: Publication<LocalBroadcast> = node.publish(&name).build()?;
+    let broadcast = publication.broadcast().clone();
     let (camera, preview) = set_camera(&broadcast, size)?;
     // A publish-only session plays no sound, so there is no echo to cancel.
     set_microphone(&broadcast, None).await;
 
-    let ticket = LivePaths::default()
-        .ticket_for(node.id(), &name)?
-        .to_string();
+    let ticket = publication.ticket().to_string();
     info!(%ticket, "broadcast published");
 
     let mut session = SessionHandle::new();

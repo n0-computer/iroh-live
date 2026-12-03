@@ -73,28 +73,29 @@ media relay, or both.
 
 ## Publications and audiences
 
-`Node::publish(path, audience)` creates a broadcast at `path` in the route
-table. It returns a `Publication`, whose `broadcast()` is the producer to
-fill. moq-net creates every broadcast inside an origin, and the route table is
+`Node::publish(name)` and `Node::publish_at(path)` return a `PublishBuilder`,
+whose terminals create a broadcast in the route table and return a
+`Publication`. Its `broadcast()` is what the broadcast was built into, the
+producer itself or a `LocalBroadcast` on it. moq-net creates every broadcast inside an origin, and the route table is
 the only one. So peers read the broadcast itself, with nothing copied in
 between.
 
-`Node::publish_with` fills the broadcast before it is announced, so no reader
+Every terminal fills the broadcast before it is announced, so no reader
 finds it without its first tracks. The fill runs before the node takes its
-lock, so it may fail or call back into the node without harm. Two callers
-use it:
+lock, so it may fail or call back into the node without harm:
 
-- `LivePaths::publish` builds a `LocalBroadcast` in it.
-- `Node::publish_value` publishes one latest-value JSON track through a
+- `build` builds the body, such as a `LocalBroadcast`, from the producer.
+- `build_with` runs a closure of the caller's.
+- `build_value` publishes one latest-value JSON track through a
   `ValueWriter`, which stamps each update. `Subscription::value_track` reads
   such a track on the other side with a `ValueReader`, which reopens the
   track on each broadcast the subscription follows and ends only when the
   subscription closes.
 
-A publication stays until `unpublish`, until its broadcast closes, or until
-the node shuts down. Dropping its handles does not withdraw it. A publication
-that belongs to a task goes through `Publication::unpublish_on_drop`, whose
-guard unpublishes it when the task ends or is aborted.
+A publication stays while any clone of its handle lives, until `unpublish`,
+until its broadcast closes, or until the node shuts down. The node's registry
+holds no handle, so the last one to drop unpublishes it. A service that
+follows a publication without owning it holds a `WeakPublication`.
 
 moq enforces who sees a publication, through its per-session authorization.
 Every session enforces it locally, on every protocol version, as client and

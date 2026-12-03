@@ -7,16 +7,17 @@ replace what it held. `clear_video` and `clear_audio` empty it.
 
 A transport creates the broadcast it publishes, and
 `LocalBroadcast::try_from(producer)` fills that one, so readers get it without
-a copy. In iroh-live, the layout publishes one at
+a copy. In iroh-live, `Node::publish` builds one at
 `live/<endpoint id>/<name>`:
 
 ```rust,ignore
-let broadcast: LocalBroadcast = live_paths.publish(&node, name)?;
+let publication: Publication<LocalBroadcast> = node.publish(name).build()?;
 ```
 
 `LocalBroadcast::new()` creates one of its own, published nowhere, for a
-local preview or a test. Closing a `LocalBroadcast`, or dropping its last
-clone, closes the broadcast, which withdraws the publication.
+local preview or a test. Closing a `LocalBroadcast` closes the broadcast,
+which withdraws the publication, and so does dropping the publication's last
+handle.
 
 Encoding is upstream. `moq_video::encode` and `moq_audio::encode` own the
 codec, its thread and the catalog entry it writes. This crate adds a ladder

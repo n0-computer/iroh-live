@@ -12,12 +12,12 @@ irl publish --relay <RELAY_ENDPOINT_ID>
 
 ```rust,no_run
 # use iroh::EndpointId;
-# use iroh_live::{Node, RelayConfig, LivePaths, media::LocalBroadcast};
-# fn run(node: &Node, live_paths: &LivePaths, relay: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
+# use iroh_live::{Node, Publication, RelayConfig, media::LocalBroadcast};
+# fn run(node: &Node, relay: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 // Pushes the node's publications to the media relay, and redials when it drops.
 let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
-let broadcast: LocalBroadcast = live_paths.publish(node, "pattern")?;
-# drop((link, broadcast));
+let publication: Publication<LocalBroadcast> = node.publish("pattern").build()?;
+# drop((link, publication));
 # Ok(())
 # }
 ```
@@ -52,15 +52,15 @@ by its ticket, see [Watch in a browser](browsers.md).
 ## From Rust
 
 `Node::attach_relay` returns a `RelayLink`. Every publication with the
-`Granted` audience, which `LivePaths::publish` uses, is then visible to the
-media relay, and a `Peers` one never is. A publisher that does not need the
+`Granted` audience, the default of `Node::publish`, is then visible to the
+media relay. One limited with `.to_peers(..)` never is. A publisher that does not need the
 media relay's other routes sets `with_consume(false)`.
 
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     EndpointConfig, Node, RelayConfig,
-    LivePaths, NodeConfig,
+    NodeConfig, Publication,
     media::{LocalBroadcast, MediaSpec},
 };
 
@@ -70,7 +70,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .ok_or("usage: relay <relay id>")?
         .parse()?;
-    let live_paths = LivePaths::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let node = Node::new(endpoint.clone(), NodeConfig::default());
     // Direct viewers still dial in. A relay-only publisher can skip the router
@@ -79,9 +78,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
 
-    let broadcast: LocalBroadcast = live_paths.publish(&node, "pattern")?;
+    let publication: Publication<LocalBroadcast> = node.publish("pattern").build()?;
+    let broadcast = publication.broadcast();
     broadcast.set_media(MediaSpec::test()).await?;
-    println!("{}", live_paths.ticket_for(node.id(), "pattern")?);
+    println!("{}", publication.ticket());
 
     tokio::signal::ctrl_c().await?;
     link.detach().await;

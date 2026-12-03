@@ -14,7 +14,7 @@ use std::{
 
 use common::{Peer, TIMEOUT, two_peers_in_room, wait_for_state};
 use iroh::EndpointId;
-use iroh_live_node::{Audience, Reach, test_util::step};
+use iroh_live_node::{Publication, Reach, test_util::step};
 use iroh_live_rooms::{Error, MemberConnection, Room, RoomState, RoomTicket, chat::Chat};
 use moq_net::{Timestamp, announce, broadcast, track};
 use n0_future::task::AbortOnDropHandle;
@@ -319,9 +319,10 @@ async fn room_broadcasts_are_private() {
     let a = peer_a.id();
     let private_path = format!("rooms/{a}/{}/cam", room_a.ticket().topic_id());
     // In a's own scope, outside the room.
-    let public = peer_a
+    let public: Publication = peer_a
         .node
-        .publish(format!("rooms/{a}/elsewhere/public"), Audience::Granted)
+        .publish_at(format!("rooms/{a}/elsewhere/public"))
+        .build()
         .expect("publish");
     let _public_writer = counting_into(public.broadcast(), 0);
     wait_for_state(&room_b, "b sees a's cam", lists_cam(a)).await;
@@ -631,9 +632,10 @@ async fn a_member_cannot_forge_anothers_broadcast() {
     let _room_m = mallory.join(&room_b.ticket(), "mallory").await;
     let b = peer_b.id();
     let path = format!("rooms/{b}/{}/cam", room_b.ticket().topic_id());
-    let forgery = mallory
+    let forgery: Publication = mallory
         .node
-        .publish(path.as_str(), Audience::Granted)
+        .publish_at(path.as_str())
+        .build()
         .expect("publish at b's path");
     let _forger = counting_into(forgery.broadcast(), FORGED);
     tokio::time::timeout(TIMEOUT, mallory.node.connect(peer_c.endpoint.addr()))

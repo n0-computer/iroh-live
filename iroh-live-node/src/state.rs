@@ -15,7 +15,7 @@
 //! ticket subscription's origin instead, and counts for none of that.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     time::SystemTime,
 };
 
@@ -23,6 +23,7 @@ use iroh::EndpointId;
 use moq_ext_access::Viewer;
 use moq_net::{Path, Prefix, Prefixes, auth, origin};
 use n0_future::task::AbortOnDropHandle;
+use n0_watcher::Watchable;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
@@ -39,6 +40,8 @@ use crate::{
 pub(crate) struct State {
     next_id: u64,
     pub(crate) publications: BTreeMap<u64, PublicationEntry>,
+    /// The paths of [`publications`](Self::publications), for `Node::publications`.
+    pub(crate) published: Watchable<BTreeSet<Path>>,
     pub(crate) links: BTreeMap<LinkId, LinkEntry>,
     /// Set once the node shuts down. Nothing is added after that.
     pub(crate) closed: bool,
@@ -335,6 +338,7 @@ impl State {
     /// Adds a publication and re-authorizes every link for it.
     pub(crate) fn add_publication(&mut self, id: u64, publication: PublicationEntry) {
         self.publications.insert(id, publication);
+        self.update_published();
         self.warn_hidden_parents(id);
         self.authorize_all();
     }
@@ -344,8 +348,25 @@ impl State {
     /// The path leaves the route table when the returned entry drops.
     pub(crate) fn remove_publication(&mut self, id: u64) -> Option<PublicationEntry> {
         let entry = self.publications.remove(&id)?;
+        self.update_published();
         self.authorize_all();
         Some(entry)
+    }
+
+    /// Clears every publication, as the node shuts down.
+    pub(crate) fn clear_publications(&mut self) {
+        self.publications.clear();
+        self.update_published();
+    }
+
+    /// Sets [`published`](Self::published) from the publications.
+    fn update_published(&self) {
+        let paths = self
+            .publications
+            .values()
+            .map(|entry| entry.path.clone())
+            .collect();
+        self.published.set(paths).ok();
     }
 
     /// Sets the audience of publication `id`, and re-authorizes every link.

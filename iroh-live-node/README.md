@@ -9,11 +9,12 @@ one route table fed by every link it has: direct sessions with peers, and moq
 media relays it is attached to. A path resolves to its cheapest route. When that
 route dies, moq moves to another route of the same instance without ending the
 subscription, and `Subscription::closed` asks the table again for any other.
-`Publication::unpublish_on_drop` ties a publication to a task's lifetime, and
-`Node::publish_value` publishes a latest-value JSON track that
-`Subscription::value_track` reads. Its `ValueWriter` stamps each update.
-The application picks the paths, or uses `LivePaths`, which puts a
-peer's broadcasts at `<root>/<peer>/<name>`. Nothing here knows about media: a
+`Node::publish(name)` returns a builder, and the `Publication` it builds stays
+published while any clone of it lives. `build_value` publishes a latest-value
+JSON track that `Subscription::value_track` reads, and its `ValueWriter`
+stamps each update. The node names a broadcast with its convention,
+`LivePaths` (`live/<id>/<name>`) unless `NodeConfig::with_paths` sets
+another, and `Node::publish_at` takes any path. Nothing here knows about media: a
 broadcast holds whatever tracks you write. `EndpointConfig` binds an endpoint
 with `MoqPreset`, a secret key and mDNS.
 
@@ -24,7 +25,7 @@ For media, use
 [`iroh-live`](../iroh-live), which re-exports this crate as `iroh_live::node`.
 
 ```rust,no_run
-use iroh_live_node::{Audience, Node, NodeConfig, MoqPreset, Reach};
+use iroh_live_node::{MoqPreset, Node, NodeConfig, Publication, Reach};
 
 # async fn run(peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 let endpoint = iroh::Endpoint::bind(MoqPreset).await?;
@@ -33,9 +34,10 @@ let node = Node::new(endpoint.clone(), NodeConfig::default());
 // Accept sessions on every MoQ version this build speaks.
 let router = node.mount(iroh::protocol::Router::builder(endpoint)).spawn();
 
-// Publish a broadcast this process writes, to every granted session. It is
-// created in the route table, and peers read it without a copy.
-let publication = node.publish("demo/my-stream", Audience::Granted)?;
+// Publish a broadcast this process writes at live/<this node's id>/my-stream,
+// to every granted session. It is created in the route table, peers read it
+// without a copy, and it stays published while `publication` lives.
+let publication: Publication = node.publish("my-stream").build()?;
 let track = publication.broadcast().create_track("video", None).ok_or("the track exists")?;
 
 // Resolve a peer's broadcast, dialing the peer if no route exists yet.

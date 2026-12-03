@@ -1,8 +1,7 @@
 //! The node: one route table, its publications, and its links.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    convert::Infallible,
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -15,26 +14,23 @@ use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
-use moq_ext_json::ValueWriter;
-use moq_net::{Path, broadcast, origin, track};
+use moq_net::{Path, origin};
 use n0_error::{AnyError, e};
 use n0_future::{Stream, StreamExt, stream, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
-use serde::Serialize;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span, trace, warn};
 
 use crate::{
-    Audience, BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, LivePaths,
-    PathConvention, PathOwnership, Publication, RelayConfig, RelayLink, Session, Subscription,
+    BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, LivePaths, PathConvention,
+    PathOwnership, PublishBuilder, RelayConfig, RelayLink, Session, Subscription,
     actor::{Actor, ActorMessage},
     admission,
     handshake::{Hop, SessionParts},
-    json,
     paths::NodePaths,
     policy::{self, Authorization, DynPolicy, Policy},
-    publish, reauth, relay, route,
+    reauth, relay, route,
     state::State,
 };
 
@@ -266,14 +262,15 @@ impl PathOwnership<EndpointId> for NodeOwnership {
 ///
 /// ```no_run
 /// use iroh::{Endpoint, protocol::Router};
-/// use iroh_live_node::{Audience, MinimalPreset, Node, NodeConfig};
+/// use iroh_live_node::{MinimalPreset, Node, NodeConfig, Publication};
 ///
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// let endpoint = Endpoint::bind(MinimalPreset).await?;
 /// let node = Node::new(endpoint.clone(), NodeConfig::default());
 /// let _router = node.mount(Router::builder(endpoint)).spawn();
 ///
-/// let publication = node.publish("demo/camera", Audience::Granted)?;
+/// // Published at live/<this node's id>/camera while `publication` lives.
+/// let publication: Publication = node.publish("camera").build()?;
 /// // write tracks into the broadcast in the route table:
 /// let _track = publication
 ///     .broadcast()
@@ -300,6 +297,8 @@ pub(crate) struct Shared {
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
     pub(crate) reauth_notify: Notify,
+    /// The convention that names this node's broadcasts.
+    pub(crate) paths: Arc<dyn NodePaths>,
     /// The node's convention and every added rule, for ticket claims.
     pub(crate) ownership: NodeOwnership,
     pub(crate) table: origin::Producer,
@@ -359,7 +358,7 @@ impl Node {
             }
         };
         let ownership = NodeOwnership {
-            paths: config.paths,
+            paths: config.paths.clone(),
             added: config.path_ownership,
         };
         let policy: Arc<dyn DynPolicy<EndpointId>> = match (config.policy, config.publish_own_paths)
@@ -381,6 +380,7 @@ impl Node {
             decide_timeout: config.decide_timeout,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
+            paths: config.paths,
             ownership,
             table,
             state: Mutex::new(State::default()),
@@ -496,126 +496,101 @@ impl Node {
         &self.shared.endpoint
     }
 
-    /// Creates a broadcast at `path` in the route table, for `audience`.
+    /// Publishes `name` where this node's convention puts it, by default to every session granted to read it.
     ///
-    /// Fill it through [`Publication::broadcast`]. moq's limits on a grant
-    /// bound how many publications one peer can see, as
-    /// [`moq_ext_access::visible_paths`] describes.
+    /// The convention is [`NodeConfig::paths`], `live/<this node's id>/<name>`
+    /// unless [`NodeConfig::with_paths`] set another. The builder places the
+    /// name elsewhere with [`paths`](PublishBuilder::paths), narrows the audience with
+    /// [`to_peers`](PublishBuilder::to_peers), and publishes with
+    /// [`build`](PublishBuilder::build) and its siblings. The returned
+    /// [`Publication`](crate::Publication) keeps the broadcast published while it lives.
     ///
     /// A link sees a path through a grant prefix, which covers every path
     /// beneath it. A publication beneath another with a narrower audience
     /// therefore hides the upper one from every link outside its own
     /// audience, media relays included when the lower one is
-    /// [`Audience::Peers`]. The node logs a warning when that happens.
+    /// [`Audience::Peers`](crate::Audience::Peers). The node logs a warning when that happens.
     /// Publish a private broadcast beside a public one, not beneath it.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`Error::Duplicate`] if another publication has the path,
-    /// [`Error::Moq`] if `path` does not parse, [`Error::InvalidPath`] for an
-    /// empty path or one with a `*` segment, and [`Error::ShutDown`] once the
-    /// node has shut down.
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    pub fn publish(
-        &self,
-        path: impl TryInto<Path, Error: Into<moq_net::Error>>,
-        audience: Audience,
-    ) -> Result<Publication, Error> {
-        let path = crate::error::to_path(path)?;
-        self.warn_if_unreachable(&path);
-        let (publication, ()) =
-            publish::publish(&self.shared, path, audience, |_| Ok::<_, Infallible>(()))?;
-        Ok(publication)
-    }
-
-    /// Publishes as [`publish`](Self::publish) does, filling the broadcast before it is announced.
-    ///
-    /// `fill` runs once, before anyone can see the broadcast, and its result
-    /// comes back with the publication. Create the tracks a reader needs
-    /// first there, such as a catalog. It runs before the node takes its
-    /// lock, so it may call back into the node. If the path turns out to be
-    /// taken, the broadcast is closed and what `fill` returned is dropped.
-    ///
-    /// # Errors
-    ///
-    /// As [`publish`](Self::publish), and [`Error::Fill`] if `fill` fails,
-    /// which closes the broadcast. `fill` may fail with any error that boxes
-    /// into a `std::error::Error`, an `anyhow::Error` included.
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    pub fn publish_with<T, E>(
-        &self,
-        path: impl TryInto<Path, Error: Into<moq_net::Error>>,
-        audience: Audience,
-        fill: impl FnOnce(&broadcast::Producer) -> Result<T, E>,
-    ) -> Result<(Publication, T), Error>
-    where
-        E: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let path = crate::error::to_path(path)?;
-        self.warn_if_unreachable(&path);
-        publish::publish(&self.shared, path, audience, fill)
-    }
-
-    /// Publishes a broadcast at `path` whose one track `name` holds a latest-value JSON track.
-    ///
-    /// For state such as a setting, a status or a result: each
-    /// [`update`](ValueWriter::update) replaces the value, and a reader that
-    /// subscribes late gets the current one at once. The track counts
-    /// milliseconds, and the [`ValueWriter`] stamps each update with the time
-    /// it is made; [`update_at`](ValueWriter::update_at) takes a time of the
-    /// caller's choice instead. The last clone of the writer to drop finishes
-    /// the track. The track exists before the broadcast is announced, so no
-    /// reader misses it. Readers open it with [`Subscription::value_track`].
-    /// To put the track next to others, create it in
-    /// [`publish_with`](Self::publish_with)'s fill and pass it to
-    /// [`ValueWriter::new`].
-    ///
-    /// # Errors
-    ///
-    /// As [`publish_with`](Self::publish_with).
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
+    /// moq's limits on a grant bound how many publications one peer can see,
+    /// as [`moq_ext_access::visible_paths`] describes.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # fn run(node: iroh_live_node::Node) -> Result<(), Box<dyn std::error::Error>> {
-    /// use iroh_live_node::Audience;
+    /// use iroh_live_node::Publication;
     ///
-    /// let (_publication, latency) =
-    ///     node.publish_value::<u64>("live/control", Audience::Granted, "latency")?;
-    /// latency.update(&150)?;
+    /// // Published at live/<this node's id>/studio while `studio` lives.
+    /// let studio: Publication = node.publish("studio").build()?;
+    /// let _track = studio
+    ///     .broadcast()
+    ///     .create_track("video", None)
+    ///     .ok_or("the track exists")?;
+    /// println!("{}", studio.ticket());
     /// # Ok(())
     /// # }
     /// ```
-    pub fn publish_value<T: Serialize>(
+    pub fn publish(&self, name: &str) -> PublishBuilder<'_> {
+        PublishBuilder::named(self, name)
+    }
+
+    /// Publishes at exactly `path`, such as a shared space that a token grants.
+    ///
+    /// The path names no publisher, so the builder's
+    /// [`paths`](PublishBuilder::paths) does nothing here. Otherwise it is [`publish`](Self::publish).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(node: iroh_live_node::Node) -> Result<(), Box<dyn std::error::Error>> {
+    /// use iroh_live_node::Publication;
+    ///
+    /// let cam: Publication = node.publish_at("spaces/alice/bob/cam").build()?;
+    /// # drop(cam);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn publish_at(
         &self,
         path: impl TryInto<Path, Error: Into<moq_net::Error>>,
-        audience: Audience,
-        name: &str,
-    ) -> Result<(Publication, ValueWriter<T>), Error> {
-        self.publish_with(path, audience, |broadcast| {
-            let info = track::Info::default().with_timescale(moq_net::Timescale::MILLI);
-            let track = broadcast
-                .create_track(name, info)
-                .ok_or(moq_net::Error::Duplicate)?;
-            Ok::<_, moq_net::Error>(ValueWriter::new(track, json::snapshot::Config::default()))
-        })
+    ) -> PublishBuilder<'_> {
+        PublishBuilder::at(self, crate::error::to_path(path))
+    }
+
+    /// Returns the ticket of `peer`'s broadcast `name` under this node's convention.
+    ///
+    /// Does not check that anything is published there. For this node's own
+    /// broadcast, [`Publication::ticket`](crate::Publication::ticket) returns the same.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
+    /// `/`, and if the convention makes no path of it.
+    pub fn ticket_for(&self, peer: EndpointId, name: &str) -> Result<BroadcastTicket, Error> {
+        crate::publish::check_name(name)?;
+        let path = self.shared.paths.path_for(peer, name)?;
+        Ok(BroadcastTicket::at(peer, path))
+    }
+
+    /// Returns the paths this node publishes, as they change.
+    ///
+    /// For a service that follows the publications of others in the same
+    /// process, such as one that lists them.
+    #[must_use]
+    pub fn publications(&self) -> n0_watcher::Direct<BTreeSet<Path>> {
+        self.shared
+            .state
+            .lock()
+            .expect("poisoned")
+            .published
+            .watch()
     }
 
     /// Warns once if no peer can connect to the node to read `path`.
     ///
     /// Forgetting to mount the node fails silently otherwise: dialers get an
     /// ALPN error, and the publisher logs nothing.
-    fn warn_if_unreachable(&self, path: &Path) {
+    pub(crate) fn warn_if_unreachable(&self, path: &Path) {
         if self.shared.mounted.load(Ordering::Relaxed)
             || !self.tasks.relays.lock().expect("poisoned").is_empty()
             || self.shared.warned_unreachable.swap(true, Ordering::Relaxed)

@@ -11,10 +11,10 @@ use std::{fmt::Debug, sync::Arc};
 
 use iroh::EndpointId;
 use moq_ext_access::PathOwnership;
-use moq_net::{Path, Prefix, Prefixes, broadcast};
+use moq_net::{Path, Prefix, Prefixes};
 use n0_error::e;
 
-use crate::{Audience, BroadcastTicket, Error, Node};
+use crate::{BroadcastTicket, Error};
 
 /// Where a publisher's named broadcasts go.
 ///
@@ -149,48 +149,6 @@ impl LivePaths {
         (id.to_string() == peer && !name.is_empty()).then_some((id, name))
     }
 
-    /// Publishes a broadcast at `<root>/<this node's id>/<name>` to granted sessions, and returns it.
-    ///
-    /// `B` is built from the route table's `broadcast::Producer`: a
-    /// `LocalBroadcast`, or the producer itself. The audience is
-    /// [`Audience::Granted`], which includes attached media relays.
-    ///
-    /// The publication lasts until the broadcast closes. A `LocalBroadcast`
-    /// closes when it is closed or its last clone drops. A producer closes only
-    /// when it is closed, since the node holds the broadcast open while it is
-    /// published. To keep the [`Publication`](crate::Publication), or
-    /// to publish to another audience, use [`Node::publish_with`] with
-    /// [`path_for`](PathConvention::path_for).
-    ///
-    /// # Errors
-    ///
-    /// Fails if something is already published under `name`, the name makes
-    /// no valid path, or `B` cannot be built from the broadcast.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use iroh_live_node::{LivePaths, Node};
-    /// use moq_net::broadcast;
-    ///
-    /// # fn run(node: Node) -> Result<(), Box<dyn std::error::Error>> {
-    /// let live_paths = LivePaths::default();
-    /// let producer: broadcast::Producer = live_paths.publish(&node, "studio")?;
-    /// # drop(producer);
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn publish<B>(&self, node: &Node, name: &str) -> Result<B, Error>
-    where
-        B: TryFrom<broadcast::Producer, Error: std::error::Error + Send + Sync + 'static>,
-    {
-        let path = self.path_for(node.id(), name)?;
-        let (_publication, broadcast) = node.publish_with(path, Audience::Granted, |producer| {
-            B::try_from(producer.clone())
-        })?;
-        Ok(broadcast)
-    }
-
     /// Returns the ticket of `peer`'s broadcast `name`.
     ///
     /// Does not check that anything is published there.
@@ -264,7 +222,7 @@ mod tests {
     async fn a_nodes_convention_decides_its_claims() {
         let live_paths = LivePaths::with_root(prefix("cams"));
         let config = NodeConfig::default().with_paths(live_paths.clone());
-        let node = Node::new(crate::test_util::endpoint().await, config);
+        let node = crate::Node::new(crate::test_util::endpoint().await, config);
         let peer = id();
 
         let inside = live_paths.path_for(peer, "cam").expect("a path");

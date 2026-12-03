@@ -4,8 +4,8 @@ use std::{ops::Deref, sync::Arc, time::Duration};
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, LivePaths, Mdns, Node, NodeConfig, RelayConfig, RelayLink,
-    RelayStatus, Subscription,
+    BroadcastTicket, EndpointConfig, Mdns, Node, NodeConfig, RelayConfig, RelayLink, RelayStatus,
+    Subscription,
     media::{RemoteBroadcast, SubscriptionExt},
     node::Refusal,
 };
@@ -239,7 +239,7 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
 /// media relay if one was named. The ticket then names the media relay, and
 /// the viewer token if one was given.
 pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
-    let mut ticket = LivePaths::default().ticket_for(node.id(), &args.name)?;
+    let mut ticket = node.ticket_for(node.id(), &args.name)?;
     if let Some(relay) = args.relay {
         ticket = ticket.with_relay(relay);
     }
@@ -284,10 +284,7 @@ fn attach_relay(
         config = config.with_token(token);
     }
     let link = node.attach_relay(config)?;
-    let path = LivePaths::default()
-        .ticket_for(node.id(), name)?
-        .path()
-        .clone();
+    let path = node.ticket_for(node.id(), name)?.path().clone();
     info!(relay = %relay.fmt_short(), %path, "pushing to media relay");
     println!("pushing to media relay {relay}: viewers find the broadcast there at {path}");
     Ok(link)
@@ -336,7 +333,7 @@ mod tests {
     #[test]
     fn the_progress_line_leaves_out_the_tickets_token() {
         let peer = iroh::SecretKey::generate().public();
-        let direct = LivePaths::default()
+        let direct = iroh_live::LivePaths::default()
             .ticket_for(peer, "cam")
             .expect("a ticket")
             .with_token("a.signed.jwt".parse().expect("a token"));

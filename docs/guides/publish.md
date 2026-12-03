@@ -10,14 +10,16 @@ irl publish
 ```
 
 ```rust,no_run
-use iroh_live::media::{LocalBroadcast, MediaSpec};
-# use iroh_live::{Node, LivePaths};
-# async fn run(node: &Node, live_paths: &LivePaths) -> Result<(), Box<dyn std::error::Error>> {
-
-// Published while `broadcast` lives.
-let broadcast: LocalBroadcast = live_paths.publish(node, "hello")?;
+use iroh_live::{
+    Publication,
+    media::{LocalBroadcast, MediaSpec},
+};
+# async fn run(node: &iroh_live::Node) -> Result<(), Box<dyn std::error::Error>> {
+// Published while `publication` lives.
+let publication: Publication<LocalBroadcast> = node.publish("hello").build()?;
+let broadcast = publication.broadcast();
 broadcast.set_media(MediaSpec::camera()).await?;
-println!("{}", live_paths.ticket_for(node.id(), "hello")?);
+println!("{}", publication.ticket());
 # Ok(())
 # }
 ```

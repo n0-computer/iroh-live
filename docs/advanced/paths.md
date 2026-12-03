@@ -18,16 +18,15 @@ under its own id.
 `NodeConfig::with_paths` sets another. It puts a peer's broadcasts at
 `live/<endpoint id>/<name>`, and as an ownership rule says each peer owns
 the paths under its id. `NodeConfig::with_publish_own_paths` lets each peer
-publish there, and `LivePaths::publish`, `path_for` and `ticket_for` build on
-the same rule:
+publish there. `Node::publish(name)` and `Node::ticket_for` follow it:
 
 ```rust,no_run
-# use iroh_live::{EndpointConfig, LivePaths, Node, NodeConfig, media::LocalBroadcast};
+# use iroh_live::{EndpointConfig, Node, NodeConfig, Publication, media::LocalBroadcast};
 # async fn f() -> Result<(), Box<dyn std::error::Error>> {
 # let endpoint = EndpointConfig::from_env()?.bind().await?;
-let live_paths = LivePaths::default();
 let node = Node::new(endpoint, NodeConfig::default());
-let broadcast: LocalBroadcast = live_paths.publish(&node, "hello")?; // live/<endpoint id>/hello
+// live/<endpoint id>/hello, published while `publication` lives.
+let publication: Publication<LocalBroadcast> = node.publish("hello").build()?;
 # Ok(())
 # }
 ```
@@ -38,8 +37,8 @@ Rooms use a second convention, `RoomPaths`, with paths
 
 ## Your own paths
 
-The node itself takes any path. `Node::publish(path, audience)` and
-`Node::subscribe(path, reach)` apply no layout. A layout of your own
+The node itself takes any path. `Node::publish_at(path)` and
+`Node::subscribe(path, reach)` apply no convention. A layout of your own
 implements the [`PathOwnership`](https://iroh.live/api/moq_ext_access/trait.PathOwnership.html) trait: `owned_paths` returns the
 prefixes a peer may publish under, and `owner_of` returns the peer that owns a
 path. The two must agree: the owner of any path in `owned_paths(peer)` is `peer` or
@@ -60,15 +59,15 @@ any other wildcard, as [Use tokens](tokens.md) explains.
 ## Broadcast tickets
 
 A `BroadcastTicket` holds a publisher's endpoint id and the path of one of its
-broadcasts. `LivePaths::ticket(id, name)` builds the ticket for
-`live/<id>/<name>`, and `Publication::ticket()` returns the ticket of any
-publication. `Node::subscribe_ticket` subscribes to it from any node, whatever
+broadcasts. `Publication::ticket()` returns the ticket of a publication, and
+`Node::ticket_for(peer, name)` the ticket of a peer's broadcast `name` under
+the node's convention. `Node::subscribe_ticket` subscribes to it from any node, whatever
 that node's policy.
 
 ```rust,no_run
-# use iroh_live::{BroadcastTicket, Node, LivePaths};
-# fn f(node: Node, live_paths: LivePaths) -> Result<(), Box<dyn std::error::Error>> {
-let ticket = live_paths.ticket_for(node.id(), "hello")?;
+# use iroh_live::{BroadcastTicket, Node};
+# fn f(node: Node, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
+let ticket = node.ticket_for(peer, "hello")?;
 println!("{ticket}"); // irl:advey...
 let parsed: BroadcastTicket = ticket.to_string().parse()?;
 # Ok(())
