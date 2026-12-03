@@ -100,7 +100,7 @@ async fn a_path_in_a_custom_scheme_is_refused() {
     publisher.shutdown().await;
 }
 
-/// A ticket with reserved characters mounts under its raw string, and routes at its own path.
+/// A ticket of a path with reserved characters mounts under its string, and routes at its own path.
 #[tokio::test]
 #[serial]
 async fn a_ticket_with_reserved_characters_mounts_once() {
@@ -111,7 +111,7 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
         .expect("a path");
     let ticket = BroadcastTicket::at(publisher.node.id(), path.clone());
     let raw = ticket.to_string();
-    assert!(raw.ends_with("/100%25"), "{raw}");
+    assert!(raw.starts_with("irl:") && !raw.contains('%'), "{raw}");
 
     let pulls = Pulls::new(endpoint().await, cluster.clone());
     let guard = step("no timeout", pulls.pull(Client::Unknown, &raw, &ticket))
