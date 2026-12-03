@@ -42,7 +42,12 @@ pub(crate) struct TransportArgs {
     /// Other users of this machine can read a command line, so prefer
     /// --relay-token-file or the IRL_RELAY_TOKEN environment variable. The
     /// variable is read only with --relay and without either flag.
-    #[arg(long, value_name = "TOKEN", conflicts_with = "relay_token_file")]
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        requires = "relay",
+        conflicts_with = "relay_token_file"
+    )]
     pub(crate) relay_token: Option<SecretString>,
 
     /// Presents the token in this file to --relay: a JWT, or an rcan capability chain.

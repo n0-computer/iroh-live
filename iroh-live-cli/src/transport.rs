@@ -238,16 +238,9 @@ pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
         }
     }
 
-    let token = args.relay_token()?;
-    match args.relay {
-        Some(relay) => {
-            let link = attach_relay(node, relay, &args.name, token)?;
-            exit_on_refusal(link, relay);
-        }
-        None if token.is_some() => {
-            warn!("ignoring the relay token: no --relay to present it to");
-        }
-        None => {}
+    if let Some(relay) = args.relay {
+        let link = attach_relay(node, relay, &args.name, args.relay_token()?)?;
+        exit_on_refusal(link, relay);
     }
     Ok(ticket)
 }

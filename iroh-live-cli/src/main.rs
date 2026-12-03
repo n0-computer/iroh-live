@@ -174,9 +174,11 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_token_file_needs_a_relay() {
+    fn a_relay_token_needs_a_relay() {
         Cli::try_parse_from(["irl", "publish", "--relay-token-file", "token.jwt"])
             .expect_err("a token file without --relay");
+        Cli::try_parse_from(["irl", "publish", "--relay-token", "inline"])
+            .expect_err("a token without --relay");
         let relay = iroh::SecretKey::generate().public().to_string();
         let cli = Cli::try_parse_from([
             "irl",
@@ -250,8 +252,16 @@ mod tests {
 
     #[test]
     fn the_relay_token_is_redacted_in_debug() {
-        let cli = Cli::try_parse_from(["irl", "publish", "--relay-token", "secret-jwt"])
-            .expect("clap accepts the flag");
+        let relay = iroh::SecretKey::generate().public().to_string();
+        let cli = Cli::try_parse_from([
+            "irl",
+            "publish",
+            "--relay",
+            &relay,
+            "--relay-token",
+            "secret-jwt",
+        ])
+        .expect("clap accepts the flag");
         let Command::Publish(args) = cli.command else {
             panic!("expected publish");
         };
