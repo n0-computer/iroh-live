@@ -52,8 +52,8 @@ cd iroh-live
 cargo install --locked --path iroh-live-cli
 ```
 
-`irl` turns on every feature by default. The Linux-only ones compile to
-nothing on macOS and Windows. To cross-compile for a Raspberry Pi, see
+`irl` turns on every feature but `qlog` by default. The Linux-only ones
+compile to nothing on macOS and Windows. To cross-compile for a Raspberry Pi, see
 [Publish from a Raspberry Pi](../advanced/raspberry-pi.md#cross-compiling).
 
 ## Build the media relay
@@ -94,11 +94,19 @@ builds two copies whose types do not match:
 moq-mux = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
 ```
 
+`full` turns on the media stack with device capture, speaker playback, GPU
+rendering, recording, PipeWire and PulseAudio. It does not include media
+files: add `file` when you need it. `media` is `player` and `publisher`
+together, and an app that only subscribes and decodes takes `player` alone.
+Without any of them, the crate is the node, tickets and layouts, which is
+what a media relay needs. The [features reference](../reference/features.md)
+lists every feature of every crate.
+
 `iroh-live`'s only default feature is `crypto-aws-lc-rs`, the crypto
-backend. `crypto-ring` picks ring instead, and `crypto-rind` picks rind, pure
-Rust, with `default-features = false`, see the
+backend. `crypto-ring` picks ring instead. `crypto-rind` picks rind, which is
+pure Rust, and needs `default-features = false`, see the
 [features reference](../reference/features.md#crypto-backend). The default
-moves to `crypto-rind` once rind releases the per-path QUIC keys iroh's
+moves to `crypto-rind` once rind releases the per-path QUIC keys that iroh's
 multipath QUIC needs (kixel-ai/rind#1278).
 
 Until then, the root `Cargo.toml` patches `rind` and `rind-rustls` from git
@@ -106,14 +114,7 @@ for that fix. An app on `crypto-rind` must copy its `[patch.crates-io]` block
 into its own workspace, since Cargo applies only the root workspace's
 patches. Without it the build succeeds, but the first `crypto_provider()`
 call panics with a message that names the block. `crypto-aws-lc-rs` and
-`crypto-ring` do not need the patch. `full` turns
-on the media stack with device capture, speaker playback, GPU rendering,
-recording, PipeWire and PulseAudio. It does not include media files (`file`):
-add it when you need it. `media` is `player` and `publisher` together, and an
-app that only subscribes and decodes takes `player` alone. Without any of
-them, the crate is the node, tickets and layouts, which is what a media relay needs.
-The [features reference](../reference/features.md) lists every
-feature of every crate.
+`crypto-ring` do not need the patch.
 
 The same system libraries as for `irl` are needed for `capture`, `pipewire`
 and `render`. A build without those features needs none of them.

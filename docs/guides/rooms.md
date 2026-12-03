@@ -1,8 +1,8 @@
 # Run a room
 
 A room holds several members over a gossip topic. Each member publishes into
-the room and plays the others. [Calls and
-rooms](calls-and-rooms.md) explains the model.
+the room and plays the others. [Calls and rooms](calls-and-rooms.md)
+explains the model.
 
 ## In short
 
@@ -31,8 +31,8 @@ irl room --display-name bob <TICKET>    # joins it
 ```
 
 The window shows the others in a grid and has a chat panel. Pass on the
-ticket that the newest window prints. That ticket lists the newest member as
-a bootstrap member.
+ticket that the newest window prints, since it lists the newest member as a
+bootstrap member.
 
 > [!WARNING]
 > A room ticket is a secret. Anyone who has it can join the room and watch its
@@ -41,9 +41,9 @@ a bootstrap member.
 ## From Rust
 
 Rooms need the `rooms` feature. `RoomsNode::bind` binds an endpoint and
-sets up a node for rooms on it. The node's config takes the union of the live
-layout and `RoomsLayout`, so members publish under their room paths, and the
-router accepts both the node's sessions and the rooms' gossip.
+sets up a node for rooms on it. The node's config takes the union of
+`LiveLayout` and `RoomsLayout`, so members publish under their room paths,
+and the router accepts both the node's sessions and the rooms' gossip.
 `RoomsNode::shutdown` leaves every joined room, which tells the other members
 at once, and then shuts the node and the router down. A room stops with its
 last `Room` handle and tells nobody, so keep one until the shutdown.
@@ -111,16 +111,16 @@ warning, since the other members cannot reach its gossip.
 `Room::state()` watches a `RoomState`: every other member, its display name,
 the names of its broadcasts, and its connection. A slow reader sees the
 latest state and no backlog. To show "joined" and "left", compare two states.
-`RoomState::member_name(id)` gives the name to show for a member: its display name,
-or its short endpoint id when it announced none or is no longer listed.
+`RoomState::member_name(id)` gives the name to show for a member: its
+display name, or its short endpoint id when it announced none or is no
+longer listed.
 
 A member renews its announcement every 30 seconds, and its lease runs out two
 minutes after the last renewal. Other members check for expired leases every
 10 seconds. So a member that stops renewing drops out 2:00 to 2:10 after its
 last renewal, which is 2:00 to 2:40 after it went away. A member that calls
-`Room::leave()` drops out at once. Lease times use the
-member's own clock, so a member whose clock is more than two minutes behind
-is never seen.
+`Room::leave()` drops out at once. Lease times use the member's own clock,
+so a member whose clock is more than two minutes behind is never seen.
 
 A member that crashes or loses its network stays listed until its lease runs
 out. `RoomMember::connection` tells sooner whether the member is still there.
@@ -197,14 +197,21 @@ such as one of `publish_value`, apart from one whose catalog is late.
 - Rooms have no admission of their own. The ticket is a bearer secret:
   anyone who has it can join, announce itself, and read the members' room
   broadcasts. Share it only with the people you invite.
-- Every member that shows every other member subscribes to all of them, so
-  rooms suit small groups.
+- A member that shows everyone subscribes to every other member, and no
+  server mixes or forwards the media, so rooms suit small groups.
 - If every member listed in a ticket is offline, joining succeeds, but the
   room stays empty until another member reaches this one.
 
-A room carries only broadcasts. `irl room` sends chat as one more broadcast
-named `chat`, whose `chat` track is a JSON window of the last ten seconds of
-messages, the format `@moq/room` reads.
+## Chat
+
+A room carries only broadcasts, so chat is one more broadcast.
+`rooms::chat::Chat::new(&room)` publishes this member's chat as a broadcast
+named `chat` and reads every other member's. `Chat::send` sends a message,
+and `Chat::recv` returns the next one another member sent. `Chat::split`
+parts it into a `Writer` and the `Messages`, for an application that sends
+from one place and receives in another. The `chat` track holds a JSON window of the last ten seconds of
+messages, the format `@moq/room` reads, and `irl room` uses it for its chat
+panel.
 
 ## Where to go next
 

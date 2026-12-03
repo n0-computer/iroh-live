@@ -3,8 +3,8 @@
 This tutorial builds a desktop video call in one program: a window with the
 peer's video and a preview of your camera, the microphone with echo
 cancellation, the speaker, and buttons to answer and hang up. It builds on
-the [Rust quickstart](../getting-started/library-quickstart.md), which explains the node and
-the router.
+the [Rust quickstart](../getting-started/library-quickstart.md), which
+explains the node and the router.
 
 ## Add the dependencies
 
@@ -15,7 +15,7 @@ feature:
 ```toml
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
-iroh = "1.4"
+iroh = "1.5"
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full", "aec"] }
 moq-ext-egui = { git = "https://github.com/n0-computer/iroh-live" }
 tokio = { version = "1", features = ["full"] }
@@ -290,8 +290,8 @@ Without it, the peer hears its own voice come back from your speaker.
 once it answers. On the other side, `Calls::next_ring()` resolves when a peer
 rings, and `Calls::answer(peer)` takes the call. `Calls::ringing()` lists
 every peer that rings now, which the program uses to notice a caller who
-gave up. `Call::ended()` resolves when either side hangs up or the
-connection is lost, and dropping the `Call` hangs up.
+gave up. `Call::ended()` resolves when the peer hangs up or the connection
+is lost, and dropping the `Call` hangs up.
 
 **The window.** An egui update cannot await, so each dial, answer and wait
 runs as a `Pending` task that repaints the window when it finishes, and
@@ -302,12 +302,12 @@ reach the GPU without a copy on Linux.
 
 ## Where to go next
 
-- [Make a one-to-one call](call.md) covers the call convention and
-  access control for calls.
+- [Make a one-to-one call](call.md) covers the call convention and access
+  control for calls.
 - For more than two people, a room replaces `Calls`: each member publishes
   one broadcast to the room and plays the others'. See
   [Run a room](rooms.md).
-- [Publish a camera, screen or file](publish.md) picks other
-  cameras, the screen, or a source by name.
-- [Watch a broadcast and render it](watch.md) adds the stats
-  overlay and other toolkits.
+- [Publish a camera, screen or file](publish.md) picks other cameras, the
+  screen, or a source by name.
+- [Draw video frames](../advanced/render.md) adds the stats overlay and
+  covers other toolkits.

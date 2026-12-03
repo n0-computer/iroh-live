@@ -15,9 +15,10 @@ a media relay to browsers and large audiences.](images/stream-paths.svg)
 A *publisher* is a device that sends a camera, a screen, a microphone or a
 file. A *viewer* is a device that plays it. The two connect over
 [iroh](https://iroh.computer), which finds a direct path through most
-networks, so the video never passes through a server. A *media relay* is optional:
-it takes the stream once and serves it to browsers and to more viewers than
-the publisher's own uplink can carry.
+networks, so the video does not pass through a server. Where no direct path
+exists, an iroh relay forwards the encrypted packets. A *media relay* is
+optional: it takes the stream once and serves it to browsers and to more
+viewers than the publisher's own uplink can carry.
 
 ## Three ways in
 
@@ -78,13 +79,12 @@ what it does not have.
 
 ## Status
 
-iroh-live is an early preview, and its API changes often.
-
-- It depends on the unreleased `main` branch of moq, pinned by git rev, so it
+- iroh-live depends on the unreleased `main` branch of moq, pinned by git rev, so it
   is not on crates.io. [Install](getting-started/install.md#use-the-library)
   has the dependency line.
-- Linux is the main target, and macOS, Windows and Android are tested too.
-  See [Platform support](reference/platforms.md).
+- Linux, macOS, Windows and Android are tested, with Linux as the main
+  target. A specific feature may still have gaps on one platform, see
+  [Platform support](reference/platforms.md).
 - The media relay lets anyone read every broadcast on it by default. See
   [Run a media relay](guides/run-relay.md).
 - There is no recording service, no telephony, and no prebuilt call

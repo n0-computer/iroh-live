@@ -44,8 +44,8 @@ path. The player waits longer, see [Subscribing](subscribe.md).
 The node can say which link serves a path (`Subscription::session`,
 `Subscription::serving_link`), from the hop of the serving route. `None`
 means no link: the path is the node's own publication, or no route is
-announced yet. A media relay that declares a hop of its own is matched to the media relay
-link only while exactly one relay link feeds the table.
+announced yet. A media relay that declares a hop of its own is matched to
+its relay link only while exactly one relay link feeds the table.
 
 `Session::subscribe` resolves a path over one session only, and follows only
 the instance that session announced. Rooms read each member this way. Both
@@ -166,9 +166,9 @@ measured:
 `sample`) of whichever link serves the subscription, and
 `Subscription::session()` the direct session that serves it.
 `Session::sample()` returns the latest sample of a session the application
-holds, and `Session::moq()` the moq-net session the monitor reads. The facade hands the
-sample to the player, and counts a change of serving link as a new path
-generation too. The monitor logs every sample at TRACE as `link sample`.
+holds, and `Session::moq()` the moq-net session the monitor reads. The
+facade hands the sample to the player, and counts a change of serving link
+as a new path generation too. The monitor logs every sample at TRACE as `link sample`.
 
 The node keeps no list of network paths of its own. `Session::connection()`
 is the iroh connection, and its `paths()` and `paths_stream()` give each
@@ -185,9 +185,10 @@ iroh transport.
 Both run moq-net's connect policy, `moq_net::Reconnect`. It redials with
 jittered backoff, and on a GOAWAY it dials the replacement while the old
 session drains. The policy gives up when its first round of dials reaches no
-media relay, or when the media relay refuses tokens that have not changed since. An
-`iroh://` link then starts it again after a pause that doubles from 1 s to
-30 s. So the link stays attached to a media relay that is down when it attaches.
+media relay, or when the media relay refuses tokens that have not changed
+since. An `iroh://` link then starts it again after a pause that doubles from
+1 s to 30 s, so it stays attached to a media relay that is down when it
+attaches.
 `RelayLink::status()` watches its `RelayStatus`.
 
 Publications with the `Granted` audience go to the media relay.
@@ -216,9 +217,9 @@ path generation.
 
 `moq_transport_iroh::ALPN` is the newest MoQ version this build speaks, and
 `moq_transport_iroh::alpns()` returns all of them, newest first. Mount the
-node under all of them. A dial offers only the newest. iroh's `Router` sorts
-the ALPNs it accepts and TLS picks the server's first match, so a dial that
-offered the older ones too would settle on moq-lite-03. An ALPN this build
+node under all of them, in that order: iroh's `Router` passes the ALPNs to
+the endpoint in the order they were registered, and TLS picks the server's
+first match. A dial offers only the newest. An ALPN this build
 does not speak fails with `UnsupportedAlpn`, which the node wraps as
 `Error::Transport`.
 
@@ -337,8 +338,9 @@ as a path that does not parse.
 
 ## The facade
 
-`iroh-live` holds `Calls` and the re-exports, and it is the only crate that
-joins the media crates to the node. `LiveLayout` and `EndpointConfig` live in
+`iroh-live` holds `Calls`, `RoomsNode` (with the `rooms` feature), the
+extension traits below and the re-exports. It is the only crate that joins
+the media crates to the node. `LiveLayout` and `EndpointConfig` live in
 `iroh-live-node`, so a service without media, such as `iroh-live-relay`, uses
 them without the facade. [Nodes, sessions and routes](../advanced/nodes.md)
 and [Paths, layouts and tickets](../advanced/paths.md) describe how an
@@ -358,8 +360,10 @@ The facade's error is `iroh_live::Error`:
 
 - `Node` wraps an `iroh_live_node::Error`.
 - `Endpoint` wraps an `EndpointError`, which is `SecretKey` or `Bind`.
-- `Media` wraps a `moq_ext_player::Error`.
-- `Rooms` wraps an `iroh_live_rooms::Error`.
+- `Media` wraps a `moq_ext_sources::Error`, which `moq-ext-player` and
+  `moq-ext-publisher` re-export. It exists with the `player` or `publisher`
+  feature.
+- `Rooms` wraps an `iroh_live_rooms::Error`, with the `rooms` feature.
 - `Calls` wraps an `iroh_live::calls::Error`.
 
 Audiences, admission, media relays and routes belong to

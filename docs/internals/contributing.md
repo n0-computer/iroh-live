@@ -57,8 +57,9 @@ with [SUMMARY.md](../SUMMARY.md) as the table of contents. Each page has one job
 
 - `getting-started/` takes a new reader from nothing to a running program,
   in four short pages.
-- `guides/` does one common task, CLI first, then a Rust program, in under
-  250 lines. A page starts with an "In short" block.
+- `guides/` does one common task, CLI first, then a Rust program. Aim for
+  about 250 lines, but a tutorial may run longer when the task needs it. A
+  page starts with an "In short" block.
 - `concepts/` explains the model in three pages: how it works, the two kinds of
   media relay server, and access.
 - `hosted/` describes the hosted preview.
@@ -125,7 +126,8 @@ Together they check:
 
 - every relative link and anchor in the repository's Markdown,
 - that every moq rev in the docs matches the root `Cargo.toml`, and that
-  every Cargo feature is in [Crates and features](../reference/features.md),
+  every Cargo feature of `iroh-live` and `iroh-live-cli` is in
+  [Crates and features](../reference/features.md),
 - that every Rust block compiles,
 - that every command in a shell block of `docs/`, `site/` and the READMEs
   parses, and names packages, targets, features and `cargo make` tasks that

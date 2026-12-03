@@ -105,9 +105,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`moq_mux::select::Broadcast` picks the tracks: by default every rendition.
-`select::Video::default().name("720p")` keeps one. `moq_mux::container::mkv`
-writes Matroska instead. `iroh-live-cli/src/record.rs` adds a limit on how
+`moq_mux::select::Broadcast` picks the tracks. Its default keeps nothing, and
+a default `select::Video` or `select::Audio` keeps every rendition of that
+kind. `select::Video::default().name("720p")` keeps one.
+`moq_mux::container::mkv` writes Matroska instead. `iroh-live-cli/src/record.rs` adds a limit on how
 late a group may be before the export skips it.
 
 ## Where to go next

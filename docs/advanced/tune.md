@@ -74,8 +74,8 @@ fn ladder() -> VideoEncoding {
 
 `VideoRendition::p360()` is 640x360 at 500 kbit/s, and `p720()` is 1280x720
 at 1.8 Mbit/s. A rendition's frame rate follows the source unless `rate` is
-set. `LocalBroadcast::set_spec` takes a ladder in place of
-`MediaEncoding::default()`.
+set. `LocalBroadcast::set_spec` takes a `VideoEncoding` such as this ladder
+in place of `MediaEncoding::default()`.
 
 Each audio group carries 100 ms by default. Shorter groups lose less audio
 when a packet is lost and let a viewer join a little closer to live. Longer
@@ -135,7 +135,9 @@ fn pin(player: &Player) {
   Raspberry Pi 4 needs this, see
   [Publish from a Raspberry Pi](raspberry-pi.md#watching-on-a-pi-4-name-the-decoder).
 - `PlayerConfig::adaptation` holds the thresholds and timers of automatic
-  choice. The [player reference](tune.md) lists them.
+  choice.
+  [Adaptive rendition switching](../internals/adaptive.md#configuration)
+  lists them.
 
 ## See what happens
 
