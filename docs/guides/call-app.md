@@ -39,7 +39,7 @@ use iroh::{EndpointId, Watcher as _, protocol::Router};
 use iroh_live::{
     BroadcastTicket, EndpointConfig, Node,
     calls::{self, Call, Calls, HangUpReason},
-    LivePaths,
+    LivePaths, NodeConfig,
     media::{
         AudioMode, LocalBroadcast, MediaSpec, OpenOptions, Player, PlayerConfig,
         SubscriptionExt, VideoEncoding, VideoRendition, audio::playback::Engine,
@@ -85,7 +85,7 @@ struct Side {
 async fn start() -> Result<(Router, Side), Error> {
     let live_paths = LivePaths::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), live_paths.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default().with_publish_own_paths());
     // The peer dials in to read this side.
     let router = node.mount(Router::builder(endpoint)).spawn();
     let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &live_paths)?;

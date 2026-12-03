@@ -14,26 +14,27 @@ under its own id.
 
 ## `LivePaths`
 
-`LivePaths` is the layout iroh-live ships. It puts a peer's broadcasts at
-`live/<endpoint id>/<name>`, and its policy lets each peer publish there
-only. `LivePaths::config` returns a node config with that policy, and
-`LivePaths::publish`, `LivePaths::path` and `LivePaths::ticket` build on
+`LivePaths` is the convention iroh-live ships, and the one a node uses unless
+`NodeConfig::with_paths` sets another. It puts a peer's broadcasts at
+`live/<endpoint id>/<name>`, and as an ownership rule says each peer owns
+the paths under its id. `NodeConfig::with_publish_own_paths` lets each peer
+publish there, and `LivePaths::publish`, `path_for` and `ticket_for` build on
 the same rule:
 
 ```rust,no_run
-# use iroh_live::{EndpointConfig, Node, LivePaths, media::LocalBroadcast};
+# use iroh_live::{EndpointConfig, LivePaths, Node, NodeConfig, media::LocalBroadcast};
 # async fn f() -> Result<(), Box<dyn std::error::Error>> {
 # let endpoint = EndpointConfig::from_env()?.bind().await?;
 let live_paths = LivePaths::default();
-let node = Node::new(endpoint, live_paths.config());
+let node = Node::new(endpoint, NodeConfig::default());
 let broadcast: LocalBroadcast = live_paths.publish(&node, "hello")?; // live/<endpoint id>/hello
 # Ok(())
 # }
 ```
 
-Rooms use a second layout, `RoomPaths`, with paths
-`rooms/<endpoint id>/<topic>/<name>`. A node that runs both takes the union:
-`iroh_live::layout::config((LivePaths::default(), RoomPaths))`.
+Rooms use a second convention, `RoomPaths`, with paths
+`rooms/<endpoint id>/<topic>/<name>`. A node that runs both adds it:
+`NodeConfig::default().with_path_ownership(RoomPaths).with_publish_own_paths()`.
 
 ## Your own paths
 
@@ -41,7 +42,7 @@ The node itself takes any path. `Node::publish(path, audience)` and
 `Node::subscribe(path, reach)` apply no layout. A layout of your own
 implements the [`PathOwnership`](https://iroh.live/api/moq_ext_access/trait.PathOwnership.html) trait: `owned_paths` returns the
 prefixes a peer may publish under, and `owner_of` returns the peer that owns a
-path. The two must agree: the owner of any path in `scope(peer)` is `peer` or
+path. The two must agree: the owner of any path in `owned_paths(peer)` is `peer` or
 no one. Ownership must also carry down: every path beneath one that a peer
 owns is owned by that peer or by no one. A grant covers a whole subtree, so a
 peer allowed to publish at its own path may publish beneath it too. Keep the

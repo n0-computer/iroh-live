@@ -30,7 +30,7 @@ use std::time::Duration;
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     Audience, EndpointConfig, Node, Reach,
-    LivePaths,
+    LivePaths, NodeConfig, PathConvention,
     moq_net::{Timescale, Timestamp, frame::Frame, time::Instant, track},
 };
 
@@ -38,7 +38,7 @@ use iroh_live::{
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let live_paths = LivePaths::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), live_paths.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default().with_publish_own_paths());
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     match std::env::args().nth(1) {

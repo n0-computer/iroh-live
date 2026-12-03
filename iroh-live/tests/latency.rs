@@ -127,7 +127,10 @@ fn offset(received: &[(u64, Instant)], handed: &HashMap<u64, Instant>) -> i128 {
 async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
     let handed: Handed = Arc::default();
 
-    let publisher = Node::new(endpoint().await, LivePaths::default().config());
+    let publisher = Node::new(
+        endpoint().await,
+        iroh_live::NodeConfig::default().with_publish_own_paths(),
+    );
     let _router = publisher
         .mount(Router::builder(publisher.endpoint().clone()))
         .spawn();
@@ -144,7 +147,10 @@ async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
         .ticket_for(publisher.id(), "latency")
         .expect("a valid broadcast name");
 
-    let subscriber = Node::new(endpoint().await, LivePaths::default().config());
+    let subscriber = Node::new(
+        endpoint().await,
+        iroh_live::NodeConfig::default().with_publish_own_paths(),
+    );
     let subscribed_at = Instant::now();
     let subscription = subscriber
         .subscribe_ticket(&ticket)

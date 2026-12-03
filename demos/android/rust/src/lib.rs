@@ -24,7 +24,7 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, LivePaths, Node,
+    BroadcastTicket, EndpointConfig, LivePaths, Node, NodeConfig,
     calls::{Call, Calls},
     media::{
         AudioEncoding, AudioMode, AudioSource, Catalog, FrameSender, LocalBroadcast, Player,
@@ -119,7 +119,10 @@ const PEER_TIMEOUT: Duration = Duration::from_secs(20);
 /// no key, so without `IROH_SECRET` every screen gets a new endpoint id.
 async fn bind_node() -> Result<(Node, Router)> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), LivePaths::default().config());
+    let node = Node::new(
+        endpoint.clone(),
+        NodeConfig::default().with_publish_own_paths(),
+    );
     let router = node.mount(Router::builder(endpoint)).spawn();
     Ok((node, router))
 }

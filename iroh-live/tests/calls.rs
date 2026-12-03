@@ -6,9 +6,9 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, LivePaths, NodeConfig, Reach,
+    Audience, LivePaths, NodeConfig, PathConvention, Reach,
     calls::{Call, Calls, Error, HangUpReason},
-    node::policy::Policy,
+    policy::{Policy, PublishOwnPaths},
 };
 use iroh_live_node::test_util::{TestNode, eventually, step};
 use moq_net::broadcast;
@@ -33,7 +33,7 @@ impl std::ops::Deref for Peer {
 impl Peer {
     /// Starts a mounted node with its call service.
     async fn start() -> Self {
-        Self::start_with(LivePaths::default().config()).await
+        Self::start_with(iroh_live::NodeConfig::default().with_publish_own_paths()).await
     }
 
     /// Starts a mounted node with `config` and its call service.
@@ -50,7 +50,7 @@ impl Peer {
 
 /// Starts a mounted node on the default live paths, with no call service.
 async fn raw() -> TestNode {
-    TestNode::spawn(LivePaths::default().config()).await
+    TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await
 }
 
 /// Places a call from `a` to `b`, which answers once it rings.
@@ -352,8 +352,7 @@ async fn a_contacts_only_callee_refuses_strangers_and_drops_removed_contacts() {
     let (alice, carol) = (Peer::start().await, Peer::start().await);
     let contacts = Watchable::new(BTreeSet::from([alice.id()]));
     let known = contacts.clone();
-    let policy = LivePaths::default()
-        .policy()
+    let policy = PublishOwnPaths(LivePaths::default())
         .filter(move |request| known.get().contains(request.peer()));
     let bob = Peer::start_with(NodeConfig::default().with_policy(policy)).await;
 

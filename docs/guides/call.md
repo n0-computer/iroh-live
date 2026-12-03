@@ -53,7 +53,7 @@ use iroh::protocol::Router;
 use iroh_live::{
     BroadcastTicket, EndpointConfig, Node,
     calls::Calls,
-    LivePaths,
+    LivePaths, NodeConfig,
     media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
 };
 
@@ -61,7 +61,7 @@ use iroh_live::{
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let live_paths = LivePaths::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), live_paths.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default().with_publish_own_paths());
     // The peer dials in to read our side.
     let router = node.mount(Router::builder(endpoint)).spawn();
 

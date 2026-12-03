@@ -14,7 +14,7 @@ use std::{
 
 use iroh::protocol::AcceptError;
 use iroh_live::{
-    LivePaths,
+    LivePaths, PathConvention,
     media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
 };
 use iroh_live_node::{
@@ -536,7 +536,8 @@ async fn publish_into(relay: &TestRelay, end: End) -> (String, Box<dyn std::any:
             )
         }
         End::Iroh => {
-            let node = TestNode::spawn(LivePaths::default().config()).await;
+            let node =
+                TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
             let broadcast = publish_video(&node.node, "relay-test");
             let session = step("timeout", node.node.connect(relay.iroh_id))
                 .await
@@ -671,7 +672,7 @@ async fn start_publisher(
     iroh_live::media::LocalBroadcast,
     iroh_live::BroadcastTicket,
 ) {
-    let node = TestNode::spawn(LivePaths::default().config()).await;
+    let node = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
     let broadcast = publish_video(&node.node, name);
     let ticket = LivePaths::default()
         .ticket_for(node.id(), name)
@@ -1024,7 +1025,10 @@ async fn connects_soon(link: &iroh_live_node::RelayLink) -> bool {
 /// It only dials. Mount it with [`serve`] to accept sessions.
 async fn relay_node() -> (iroh::Endpoint, iroh_live::Node) {
     let endpoint = endpoint().await;
-    let node = iroh_live::Node::new(endpoint.clone(), LivePaths::default().config());
+    let node = iroh_live::Node::new(
+        endpoint.clone(),
+        iroh_live::NodeConfig::default().with_publish_own_paths(),
+    );
     (endpoint, node)
 }
 
@@ -1241,7 +1245,7 @@ async fn losing_the_direct_session_moves_a_subscription_to_the_relay() {
         node: alice,
         router: _alice_router,
         ..
-    } = TestNode::spawn(LivePaths::default().config()).await;
+    } = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
     let publication = alice
         .publish(live_path(alice.id(), "cam"), Audience::Granted)
         .expect("publish");
@@ -1327,7 +1331,7 @@ async fn a_relay_cannot_splice_a_forgery_into_a_direct_subscription() {
         endpoint: alice_endpoint,
         node: alice,
         router: _alice_router,
-    } = TestNode::spawn(LivePaths::default().config()).await;
+    } = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
     let publication = alice
         .publish(live_path(alice.id(), "cam"), Audience::Granted)
         .expect("publish");

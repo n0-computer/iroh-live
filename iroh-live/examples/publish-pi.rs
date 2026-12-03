@@ -26,7 +26,7 @@ fn main() {
 use iroh::protocol::Router;
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 use iroh_live::{
-    EndpointConfig, LivePaths, Node,
+    EndpointConfig, LivePaths, Node, NodeConfig,
     media::{LocalBroadcast, RpicamConfig, rpicam_h264, video::Size},
 };
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
@@ -45,7 +45,7 @@ async fn main() -> n0_error::Result {
 
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let live_paths = LivePaths::default();
-    let node = Node::new(endpoint.clone(), live_paths.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     let router = node.mount(Router::builder(endpoint)).spawn();
     // Published while `broadcast` lives, or until the node shuts down.
     let broadcast: LocalBroadcast = live_paths.publish(&node, BROADCAST)?;

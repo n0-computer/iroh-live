@@ -490,9 +490,8 @@ impl Inner {
 ///
 /// A member publishes under the prefix `rooms/<member>`, which names it
 /// before the topic so that one prefix covers every room it is in. A node
-/// that runs rooms lets every peer publish there, as
-/// [`policy((LivePaths::default(), RoomPaths))`](iroh_live_node::layout::policy)
-/// does.
+/// that runs rooms lets every peer publish there, with
+/// `NodeConfig::default().with_path_ownership(RoomPaths).with_publish_own_paths()`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RoomPaths;
 
@@ -598,11 +597,10 @@ mod tests {
     }
 
     #[test]
-    fn the_live_and_rooms_layouts_compose() {
+    fn the_live_and_room_paths_compose() {
         use iroh_live_node::{
-            SessionRequest,
-            layout::{LivePaths, grant, policy},
-            policy::{Event, PeerRequest, Policy},
+            LivePaths, SessionRequest,
+            policy::{Event, PeerRequest, Policy, PublishOwnPaths},
         };
 
         let both = (LivePaths::default(), RoomPaths);
@@ -610,13 +608,13 @@ mod tests {
             SecretKey::from_bytes(&[8; 32]).public(),
             SecretKey::from_bytes(&[9; 32]).public(),
         );
-        let granted = grant(&both, peer);
+        let granted = both.grant_for(&peer);
         assert!(granted.allows_publish(&format!("live/{peer}/cam")));
         assert!(granted.allows_publish(&format!("rooms/{peer}/topic/cam")));
         assert!(!granted.allows_publish(&format!("rooms/{other}/topic/cam")));
         assert!(!granted.allows_publish(&format!("live/{other}/cam")));
         let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-        let decided = n0_future::future::block_on(Policy::decide(&policy(both), &request))
+        let decided = n0_future::future::block_on(Policy::decide(&PublishOwnPaths(both), &request))
             .expect("admitted")
             .grant;
         assert_eq!(decided, granted);

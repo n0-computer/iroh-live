@@ -20,8 +20,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
-    layout::{self, LivePaths},
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, LivePaths, PathOwnership, SessionRequest,
     policy::{self, Authorization, DynPolicy, Event, PeerRequest, Policy},
 };
 use iroh_live_rooms::RoomPaths;
@@ -662,12 +661,12 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
 /// paths that name its endpoint id.
 #[must_use]
 pub fn relay_policy() -> impl Policy<EndpointId> + Clone {
-    layout::policy((LivePaths::default(), RoomPaths))
+    policy::PublishOwnPaths((LivePaths::default(), RoomPaths))
 }
 
 /// Returns the own paths of `peer`: `live/<peer>/...` and `rooms/<peer>/...`.
 pub(crate) fn own_paths(peer: EndpointId) -> Prefixes {
-    layout::grant(&(LivePaths::default(), RoomPaths), peer).publish
+    (LivePaths::default(), RoomPaths).owned_paths(&peer)
 }
 
 /// Returns the policy for iroh clients without a token on a private relay.
@@ -703,6 +702,8 @@ pub(crate) fn anonymous_policy(
 
 #[cfg(test)]
 mod tests {
+    use iroh_live_node::PathConvention;
+
     use super::*;
 
     fn decide(policy: &dyn DynPolicy<EndpointId>, peer: EndpointId) -> Option<Grant> {

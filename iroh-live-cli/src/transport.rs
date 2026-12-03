@@ -4,8 +4,8 @@ use std::{ops::Deref, sync::Arc, time::Duration};
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, LivePaths, Mdns, Node, RelayConfig, RelayLink, RelayStatus,
-    Subscription,
+    BroadcastTicket, EndpointConfig, LivePaths, Mdns, Node, NodeConfig, RelayConfig, RelayLink,
+    RelayStatus, Subscription,
     media::{RemoteBroadcast, SubscriptionExt},
     node::Refusal,
 };
@@ -118,7 +118,10 @@ pub(crate) async fn bind_node_with(config: EndpointConfig, inbound: Inbound) -> 
         Inbound::Refuse => Mdns::Lookup,
     };
     let endpoint = config.with_mdns(mdns).bind().await?;
-    let node = Node::new(endpoint.clone(), LivePaths::default().config());
+    let node = Node::new(
+        endpoint.clone(),
+        NodeConfig::default().with_publish_own_paths(),
+    );
     let router = Router::builder(endpoint);
     let router = match inbound {
         Inbound::Accept => node.mount(router),

@@ -31,14 +31,20 @@ struct Peers {
 impl Peers {
     /// Publishes an empty broadcast as `name` and returns both nodes.
     async fn new(name: &str) -> Self {
-        let publisher = Node::new(endpoint().await, LivePaths::default().config());
+        let publisher = Node::new(
+            endpoint().await,
+            iroh_live::NodeConfig::default().with_publish_own_paths(),
+        );
         let router = publisher
             .mount(Router::builder(publisher.endpoint().clone()))
             .spawn();
         let broadcast = LivePaths::default()
             .publish(&publisher, name)
             .expect("failed to publish");
-        let subscriber = Node::new(endpoint().await, LivePaths::default().config());
+        let subscriber = Node::new(
+            endpoint().await,
+            iroh_live::NodeConfig::default().with_publish_own_paths(),
+        );
         Self {
             publisher,
             subscriber,

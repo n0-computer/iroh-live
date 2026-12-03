@@ -44,8 +44,8 @@
 //!   [`EndpointConfig`] binds an endpoint with it, a secret key and mDNS.
 //! - [`crypto_provider`]: the rustls crypto provider iroh and moq share,
 //!   picked by the `crypto-*` features. [`MinimalPreset`] sets only it.
-//! - [`LivePaths`]: the `<root>/<peer>/<name>` path convention, with
-//!   the policy that lets each peer publish only under its own id.
+//! - [`LivePaths`]: the `<root>/<peer>/<name>` [`PathConvention`], which a
+//!   node uses unless [`NodeConfig::with_paths`] sets another.
 //!
 //! Every link runs a connection monitor, and [`Subscription::serving_link`]
 //! returns its latest [`NetworkSample`], with the rates bytes arrive and leave
@@ -65,13 +65,14 @@
 //! A [`policy`] decides who may hold a session and with which grant, on accept
 //! and on dial (see [`NodeConfig::policy`]). The node asks it again when an
 //! authorization expires, and on [`Node::reauthorize`].
-//! [`Grant::publish_under`] lets a peer publish only at paths that name it, so
-//! it cannot stand in for another peer.
+//! [`NodeConfig::with_publish_own_paths`] lets each peer publish only at the
+//! paths it owns, the paths that name it, so it cannot stand in for another
+//! peer.
 //!
 //! [`Node::subscribe_ticket`] claims a [`BroadcastTicket`]'s path for its peer
 //! with [`Node::claim_path`], which widens the peer's grant to exactly that
 //! path while the subscription lives. The peer has to own the path (see
-//! [`NodeConfig::path_ownership`]), so a claim never overlaps another peer's paths.
+//! [`NodeConfig::paths`]), so a claim never overlaps another peer's paths.
 //!
 //! The grants also keep one publisher from taking over another's readers. moq
 //! moves a reader between routes that claim the same instance, so a peer or
@@ -106,15 +107,9 @@ mod crypto;
 mod endpoint;
 mod error;
 mod handshake;
-/// The old home of the path convention items, kept until the publish rework lands.
-pub mod layout {
-    pub use moq_ext_access::PathOwnership;
-
-    pub use crate::live_paths::{LivePaths, config, grant, policy};
-}
 mod link;
-mod live_paths;
 mod node;
+mod paths;
 pub mod policy;
 mod preset;
 mod publish;
@@ -149,8 +144,8 @@ pub use self::{
     endpoint::{EndpointConfig, EndpointError, Mdns, load_or_create_secret_key},
     error::Error,
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},
-    live_paths::LivePaths,
     node::{DECIDE_TIMEOUT, Node, NodeConfig, Reach},
+    paths::{LivePaths, NodePaths, PathConvention},
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, UnpublishOnDrop},
     relay::{Refusal, RelayConfig, RelayLink, RelayStatus},

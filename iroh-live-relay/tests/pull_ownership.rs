@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use iroh::SecretKey;
-use iroh_live::{BroadcastTicket, LivePaths};
+use iroh_live::{BroadcastTicket, LivePaths, PathConvention};
 use iroh_live_node::{
     Audience,
     test_util::{TestNode, endpoint, step},
@@ -26,7 +26,8 @@ fn cluster() -> (Cluster, AbortOnDropHandle<()>) {
 
 /// Starts a node that serves `live/<its id>/<name>`.
 async fn publisher(name: &str) -> TestNode {
-    let publisher = TestNode::spawn(LivePaths::default().config()).await;
+    let publisher =
+        TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
     let path = LivePaths::default()
         .path_for(publisher.id(), name)
         .expect("a path");

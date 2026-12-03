@@ -304,15 +304,16 @@ pub trait PathOwnership<P: PeerId> {
 `owned_paths` is the prefix `live/<peer id>`, and its `owner_of` parses the id back
 out of a path. `RoomPaths` does the same for
 `rooms/<member id>/<topic>/<name>`, with the prefix `rooms/<member id>`, so
-one prefix covers every room the member is in. A pair of layouts is their
+one prefix covers every room the member is in. A pair of rules is their
 union.
 
-A layout doubles as a policy. `LivePaths::policy()` admits every peer with
-`Grant::publish_under(live_paths.owned_paths(peer))`. That grant lets the peer read
+`PublishOwnPaths(rule)` turns a rule into a policy. It admits every peer with
+`rule.grant_for(peer)`, which is `Grant::publish_under(rule.owned_paths(peer))`. That grant lets the peer read
 anything and publish only at paths that name it. Bob can announce
 `live/<bob>/cam`, but an announcement of `live/<carol>/cam` from Bob never
-enters Alice's route table. For a node that also runs rooms, use
-`layout::policy((LivePaths::default(), RoomPaths))`.
+enters Alice's route table. `NodeConfig::with_publish_own_paths()` sets this
+policy over the node's convention and every rule added with
+`with_path_ownership`, such as `RoomPaths`.
 
 Two more rules keep impersonation out:
 
@@ -608,9 +609,9 @@ Which type to use for each goal:
 | To ... | Use |
 |---|---|
 | let every peer read, and nobody publish | the default, `Open(Grant::subscribe_only())` |
-| let every peer read, and publish only under its own id | `LivePaths::default().config()` |
-| also allow room broadcasts | `layout::config((LivePaths::default(), RoomPaths))` |
-| admit only known peers | `live_paths.policy().filter(..)`, plus `Node::reauthorize` when the set changes |
+| let every peer read, and publish only under its own id | `NodeConfig::default().with_publish_own_paths()` |
+| also allow room broadcasts | `.with_path_ownership(RoomPaths).with_publish_own_paths()` |
+| admit only known peers | `PublishOwnPaths(LivePaths::default()).filter(..)`, plus `Node::reauthorize` when the set changes |
 | ask a person before admitting | `Queue`, with a longer `decide_timeout` |
 | require a token from moq-relay's issuer | `Verify::new(JwtVerifier::new(keys))` |
 | delegate rights bound to a device key | `Verify::new(RcanVerifier::new(principal, root))` |

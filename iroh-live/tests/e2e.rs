@@ -12,7 +12,7 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Audience, LivePaths, Node, NodeConfig,
+    Audience, LivePaths, Node, NodeConfig, PathConvention,
     calls::{Calls, HangUpReason},
     media::{
         AudioEncoding, AudioMode, AudioSource, LocalBroadcast, NetworkSample, Player, PlayerConfig,
@@ -37,7 +37,10 @@ fn serve(node: &Node) -> Router {
 
 /// Creates a node on the default live paths.
 async fn node() -> Node {
-    Node::new(endpoint().await, LivePaths::default().config())
+    Node::new(
+        endpoint().await,
+        iroh_live::NodeConfig::default().with_publish_own_paths(),
+    )
 }
 
 /// Publishes a new media broadcast as `name` on `node`.

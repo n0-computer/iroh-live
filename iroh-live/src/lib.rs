@@ -28,7 +28,7 @@ This publishes a test pattern and plays someone else's broadcast:
 ```no_run
 use iroh::protocol::Router;
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Node,
+    BroadcastTicket, EndpointConfig, Node, NodeConfig,
     LivePaths,
     media::{
         LocalBroadcast, PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition,
@@ -39,7 +39,7 @@ use iroh_live::{
 # async fn run(ticket: BroadcastTicket) -> Result<(), Box<dyn std::error::Error>> {
 let live_paths = LivePaths::default();
 let endpoint = EndpointConfig::from_env()?.bind().await?;
-let node = Node::new(endpoint.clone(), live_paths.config());
+let node = Node::new(endpoint.clone(), NodeConfig::default());
 // Accepts the peers that read the broadcast. Keep the router alive.
 let router = node.mount(Router::builder(endpoint)).spawn();
 
@@ -202,9 +202,10 @@ pub use iroh_live_node::moq_net;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, LivePaths, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind,
-    NetworkSample, Node, NodeConfig, PathOwnership, Publication, Reach, RelayConfig, RelayLink,
-    RelayStatus, ServingLink, Session, Subscription, Ticket, Token, UnpublishOnDrop, ValueError,
-    ValueReader, ValueWriter, crypto_provider, layout, load_or_create_secret_key,
+    NetworkSample, Node, NodeConfig, PathConvention, PathOwnership, Publication, Reach,
+    RelayConfig, RelayLink, RelayStatus, ServingLink, Session, Subscription, Ticket, Token,
+    UnpublishOnDrop, ValueError, ValueReader, ValueWriter, crypto_provider,
+    load_or_create_secret_key, policy,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;
@@ -228,7 +229,7 @@ pub use iroh_live_rooms as rooms;
 /// is made. This publishes a latency in milliseconds and reads it back:
 ///
 /// ```no_run
-/// use iroh_live::{Audience, Node, Reach, LivePaths};
+/// use iroh_live::{Audience, LivePaths, Node, PathConvention, Reach};
 ///
 /// # async fn run(node: Node, other: Node) -> Result<(), Box<dyn std::error::Error>> {
 /// let path = LivePaths::default().path_for(node.id(), "control")?;

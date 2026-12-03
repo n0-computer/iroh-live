@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use clap::Parser;
 use iroh::protocol::Router;
 use iroh_live::{
-    EndpointConfig, LivePaths, Node,
+    EndpointConfig, LivePaths, Node, NodeConfig,
     media::{FileEnd, LocalBroadcast, MediaSpec, VideoEncoding, VideoRendition},
 };
 use n0_error::StdResultExt;
@@ -39,7 +39,7 @@ async fn main() -> n0_error::Result {
 
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let live_paths = LivePaths::default();
-    let node = Node::new(endpoint.clone(), live_paths.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     let router = node.mount(Router::builder(endpoint)).spawn();
     let broadcast: LocalBroadcast = live_paths.publish(&node, "file")?;
 

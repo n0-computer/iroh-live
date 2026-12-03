@@ -13,26 +13,32 @@
 use std::collections::BTreeSet;
 
 use iroh::{EndpointId, protocol::Router};
-use iroh_live::{EndpointConfig, LivePaths, Node, node::policy::Policy};
+use iroh_live::{
+    EndpointConfig, LivePaths, Node, NodeConfig,
+    policy::{Policy, PublishOwnPaths},
+};
 use n0_watcher::Watchable;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let live_paths = LivePaths::default();
-
-    let bob = Node::new(EndpointConfig::default().bind().await?, live_paths.config());
-    let carol = Node::new(EndpointConfig::default().bind().await?, live_paths.config());
+    let bob = Node::new(
+        EndpointConfig::default().bind().await?,
+        NodeConfig::default(),
+    );
+    let carol = Node::new(
+        EndpointConfig::default().bind().await?,
+        NodeConfig::default(),
+    );
 
     // Alice admits her contacts with the live paths' grant, and nobody else.
     let contacts = Watchable::new(BTreeSet::<EndpointId>::from([bob.id()]));
     let known = contacts.clone();
-    let policy = live_paths
-        .policy()
+    let policy = PublishOwnPaths(LivePaths::default())
         .filter(move |request| known.get().contains(request.peer()));
     let alice_endpoint = EndpointConfig::default().bind().await?;
     let alice = Node::new(
         alice_endpoint.clone(),
-        iroh_live::NodeConfig::default().with_policy(policy),
+        NodeConfig::default().with_policy(policy),
     );
     let router = alice.mount(Router::builder(alice_endpoint.clone())).spawn();
 

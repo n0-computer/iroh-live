@@ -5,6 +5,8 @@
 //! blocks compose:
 //!
 //! - [`Open`] and [`Closed`] admit or reject everyone.
+//! - [`PublishOwnPaths`] admits everyone to publish at the paths a
+//!   [`PathOwnership`] rule says each owns.
 //! - [`from_fn`] decides with a synchronous closure.
 //! - [`Policy::filter`] narrows a policy by a predicate.
 //! - [`Queue`] hands each decision to the application.
@@ -46,7 +48,7 @@ pub use self::{
     queue::{Pending, Queue},
     verify::{TokenVerifier, Verify},
 };
-use crate::{Direction, Grant, PeerId, SessionRequest};
+use crate::{Direction, Grant, PathOwnership, PeerId, SessionRequest};
 
 #[cfg(feature = "jwt")]
 mod jwt;
@@ -280,6 +282,48 @@ pub struct Closed;
 impl<P: PeerId> Policy<P> for Closed {
     fn decide(&self, _request: &PeerRequest<P>) -> impl Future<Output = Decision> + Send {
         future::ready(Err(Rejection::new("closed")))
+    }
+}
+
+/// A policy that admits every peer to read everything and publish at the paths it owns.
+///
+/// Each peer gets the [`grant_for`](PathOwnership::grant_for) it under the
+/// rule. Narrow it with [`Policy::filter`].
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_access::{
+///     PathOwnership,
+///     policy::{PeerRequest, Policy, PublishOwnPaths},
+/// };
+/// use moq_net::{Prefix, Prefixes};
+///
+/// /// Gives each peer `cams/<peer>`.
+/// #[derive(Debug, Clone)]
+/// struct Cams;
+///
+/// impl PathOwnership<String> for Cams {
+///     fn owned_paths(&self, peer: &String) -> Prefixes {
+///         Prefixes::from(format!("cams/{peer}").parse::<Prefix>().expect("a prefix"))
+///     }
+///
+///     fn owner_of(&self, path: &str) -> Option<String> {
+///         let (peer, _name) = path.strip_prefix("cams/")?.split_once('/')?;
+///         Some(peer.to_owned())
+///     }
+/// }
+///
+/// let policy =
+///     PublishOwnPaths(Cams).filter(|request: &PeerRequest<String>| request.peer() != "mallory");
+/// # drop(policy);
+/// ```
+#[derive(Debug, Clone)]
+pub struct PublishOwnPaths<R>(pub R);
+
+impl<P: PeerId, R: PathOwnership<P>> Policy<P> for PublishOwnPaths<R> {
+    fn decide(&self, request: &PeerRequest<P>) -> impl Future<Output = Decision> + Send {
+        future::ready(Ok(self.0.grant_for(request.peer()).into()))
     }
 }
 

@@ -60,7 +60,7 @@ media relay's other routes sets `with_consume(false)`.
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     EndpointConfig, Node, RelayConfig,
-    LivePaths,
+    LivePaths, NodeConfig,
     media::{LocalBroadcast, MediaSpec},
 };
 
@@ -72,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse()?;
     let live_paths = LivePaths::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), live_paths.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     // Direct viewers still dial in. A relay-only publisher can skip the router
     // and close the endpoint itself.
     let router = node.mount(Router::builder(endpoint)).spawn();

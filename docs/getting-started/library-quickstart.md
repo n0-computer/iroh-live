@@ -35,7 +35,7 @@ router so that viewers can connect. It then publishes a broadcast named
 use iroh::protocol::Router;
 use iroh_live::{
     EndpointConfig, Node,
-    LivePaths,
+    LivePaths, NodeConfig,
     media::{LocalBroadcast, MediaSpec},
 };
 
@@ -44,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Reads the key from `IROH_SECRET`, so the ticket survives a restart.
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let live_paths = LivePaths::default();
-    let node = Node::new(endpoint.clone(), live_paths.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     // Accepts the viewers. Dropping the router stops accepting.
     let router = node.mount(Router::builder(endpoint)).spawn();
 

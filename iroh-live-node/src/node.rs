@@ -26,12 +26,13 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span, trace, warn};
 
 use crate::{
-    Audience, BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, PathOwnership,
-    Publication, RelayConfig, RelayLink, Session, Subscription,
+    Audience, BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, LivePaths,
+    PathConvention, PathOwnership, Publication, RelayConfig, RelayLink, Session, Subscription,
     actor::{Actor, ActorMessage},
     admission,
     handshake::{Hop, SessionParts},
     json,
+    paths::NodePaths,
     policy::{self, Authorization, DynPolicy, Policy},
     publish, reauth, relay, route,
     state::State,
@@ -99,12 +100,28 @@ pub struct NodeConfig {
     /// under the hop derived from the endpoint id.
     #[debug("{}", table.is_some())]
     pub table: Option<origin::Producer>,
-    /// The rule that names the peer owning a path, for [`Node::claim_path`].
+    /// The convention that names this node's broadcasts.
     ///
-    /// `None` uses the generic rule: a path is a peer's when exactly one of
-    /// its segments is the peer's endpoint id.
-    #[debug("{}", path_ownership.is_some())]
-    pub path_ownership: Option<Arc<dyn PathOwnership<EndpointId>>>,
+    /// The node's paths for `name` and its peers' follow it, and so do ticket
+    /// claims: a peer owns what the convention says it owns. The default is
+    /// [`LivePaths::default()`], which is `live/<id>/<name>`.
+    #[debug("{paths:?}")]
+    pub paths: Arc<dyn NodePaths>,
+    /// Ownership rules added to the convention's own.
+    ///
+    /// A ticket claim follows the first of [`paths`](Self::paths) and these
+    /// rules that names an owner for the path. While this list is empty, a
+    /// path that no rule names an owner for falls back to the generic rule: a
+    /// path is a peer's when exactly one of its segments is the peer's
+    /// endpoint id. Once a rule is added, the rules decide alone, and such a
+    /// path belongs to no one.
+    pub path_ownership: Vec<Arc<dyn PathOwnership<EndpointId>>>,
+    /// Whether peers may publish into this node at the paths they own.
+    ///
+    /// With it, and no [`policy`](Self::policy), the node admits every peer
+    /// with [`PublishOwnPaths`](policy::PublishOwnPaths) over its
+    /// convention and every added rule. An explicit policy wins.
+    pub publish_own_paths: bool,
 }
 
 impl Default for NodeConfig {
@@ -113,13 +130,19 @@ impl Default for NodeConfig {
             policy: None,
             decide_timeout: DECIDE_TIMEOUT,
             table: None,
-            path_ownership: None,
+            paths: Arc::new(LivePaths::default()),
+            path_ownership: Vec::new(),
+            publish_own_paths: false,
         }
     }
 }
 
 impl NodeConfig {
     /// Returns this configuration with `policy` deciding who may hold a session.
+    ///
+    /// It replaces the policy that
+    /// [`with_publish_own_paths`](Self::with_publish_own_paths) sets up, and
+    /// leaves the ticket claims to the convention and the ownership rules.
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -144,13 +167,91 @@ impl NodeConfig {
         self
     }
 
-    /// Returns this configuration with `rule` naming the peer that owns a path.
+    /// Names this node's broadcasts with `paths`.
     ///
-    /// See [`path_ownership`](Self::path_ownership).
+    /// Ticket claims follow its ownership rule too. A convention that names
+    /// no owner, such as a token space, cannot be the node's convention:
+    /// publish at its paths one by one instead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use iroh_live_node::{LivePaths, NodeConfig};
+    ///
+    /// let config = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?));
+    /// # drop(config);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_paths(mut self, paths: impl PathConvention + PathOwnership<EndpointId>) -> Self {
+        self.paths = Arc::new(paths);
+        self
+    }
+
+    /// Adds a rule for which peer owns which paths.
+    ///
+    /// The node's convention and the added rules then decide ticket claims
+    /// alone: a path that none of them names an owner for belongs to no
+    /// one, and the generic rule no longer applies. See
+    /// [`path_ownership`](Self::path_ownership).
     #[must_use]
     pub fn with_path_ownership(mut self, rule: impl PathOwnership<EndpointId>) -> Self {
-        self.path_ownership = Some(Arc::new(rule));
+        self.path_ownership.push(Arc::new(rule));
         self
+    }
+
+    /// Lets every peer publish into this node at the paths it owns.
+    ///
+    /// Those are the paths of the node's convention, `live/<peer id>/...` by
+    /// default, and the paths of every rule added with
+    /// [`with_path_ownership`](Self::with_path_ownership). A one-to-one call
+    /// needs it, since the other side publishes its half into this node.
+    /// See [`publish_own_paths`](Self::publish_own_paths).
+    #[must_use]
+    pub fn with_publish_own_paths(mut self) -> Self {
+        self.publish_own_paths = true;
+        self
+    }
+}
+
+/// The node's ownership rule: its convention, and every rule added to it.
+#[derive(Debug, Clone)]
+pub(crate) struct NodeOwnership {
+    paths: Arc<dyn NodePaths>,
+    added: Vec<Arc<dyn PathOwnership<EndpointId>>>,
+}
+
+impl NodeOwnership {
+    /// Reports whether the rules decide alone, without the generic rule.
+    ///
+    /// True once a rule was added to the convention.
+    pub(crate) fn is_strict(&self) -> bool {
+        !self.added.is_empty()
+    }
+
+    /// Returns every rule, the convention first.
+    fn rules(&self) -> impl Iterator<Item = &dyn PathOwnership<EndpointId>> {
+        std::iter::once(&*self.paths as &dyn PathOwnership<EndpointId>)
+            .chain(self.added.iter().map(|rule| &**rule))
+    }
+}
+
+impl PathOwnership<EndpointId> for NodeOwnership {
+    fn owned_paths(&self, peer: &EndpointId) -> moq_net::Prefixes {
+        self.rules()
+            .flat_map(|rule| rule.owned_paths(peer))
+            .collect()
+    }
+
+    fn owner_of(&self, path: &str) -> Option<EndpointId> {
+        self.rules().find_map(|rule| rule.owner_of(path))
+    }
+
+    fn grant_for(&self, peer: &EndpointId) -> Grant {
+        self.rules()
+            .map(|rule| rule.grant_for(peer))
+            .reduce(|all, grant| all.union(&grant))
+            .unwrap_or_else(Grant::nothing)
     }
 }
 
@@ -199,7 +300,8 @@ pub(crate) struct Shared {
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
     pub(crate) reauth_notify: Notify,
-    pub(crate) path_ownership: Option<Arc<dyn PathOwnership<EndpointId>>>,
+    /// The node's convention and every added rule, for ticket claims.
+    pub(crate) ownership: NodeOwnership,
     pub(crate) table: origin::Producer,
     /// The node's publications and links.
     ///
@@ -256,9 +358,21 @@ impl Node {
                 (table, Some(AbortOnDropHandle::new(task)))
             }
         };
-        let policy = config
-            .policy
-            .unwrap_or_else(|| Arc::new(policy::Open(Grant::subscribe_only())));
+        let ownership = NodeOwnership {
+            paths: config.paths,
+            added: config.path_ownership,
+        };
+        let policy: Arc<dyn DynPolicy<EndpointId>> = match (config.policy, config.publish_own_paths)
+        {
+            (Some(policy), publish_own_paths) => {
+                if publish_own_paths {
+                    warn!("the node's policy replaces the one that with_publish_own_paths sets up");
+                }
+                policy
+            }
+            (None, true) => Arc::new(policy::PublishOwnPaths(ownership.clone())),
+            (None, false) => Arc::new(policy::Open(Grant::subscribe_only())),
+        };
         let (actor_tx, actor_rx) = mpsc::channel(ACTOR_INBOX);
         let shared = Arc::new(Shared {
             endpoint,
@@ -267,7 +381,7 @@ impl Node {
             decide_timeout: config.decide_timeout,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
-            path_ownership: config.path_ownership,
+            ownership,
             table,
             state: Mutex::new(State::default()),
             sessions: Watchable::new(Vec::new()),
@@ -841,5 +955,203 @@ impl Shared {
             .await
             .map_err(|_| e!(Error::ShutDown))?;
         reply_rx.await.map_err(|_| e!(Error::ShutDown))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::SecretKey;
+    use moq_net::{Path, Prefix, Prefixes};
+    use n0_tracing_test::traced_test;
+
+    use super::*;
+    use crate::{SessionRequest, policy::PeerRequest};
+
+    /// Puts a peer's broadcasts at `stage/<peer>/<name>`.
+    #[derive(Debug, Clone)]
+    struct StagePaths;
+
+    impl PathConvention for StagePaths {
+        fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
+            Ok(format!("stage/{publisher}/{name}").try_into()?)
+        }
+    }
+
+    impl PathOwnership<EndpointId> for StagePaths {
+        fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
+            let prefix: Prefix = format!("stage/{peer}").parse().expect("a prefix");
+            Prefixes::from(prefix)
+        }
+
+        fn owner_of(&self, path: &str) -> Option<EndpointId> {
+            let (peer, name) = path.strip_prefix("stage/")?.split_once('/')?;
+            let id: EndpointId = peer.parse().ok()?;
+            (id.to_string() == peer && !name.is_empty()).then_some(id)
+        }
+    }
+
+    /// A rule in which `0` owns every path under `shared/`, whatever ids those paths hold.
+    #[derive(Debug)]
+    struct SharedBy(EndpointId);
+
+    impl PathOwnership<EndpointId> for SharedBy {
+        fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
+            match *peer == self.0 {
+                true => Prefixes::from("shared".parse::<Prefix>().expect("a prefix")),
+                false => Prefixes::new(),
+            }
+        }
+
+        fn owner_of(&self, path: &str) -> Option<EndpointId> {
+            path.starts_with("shared/").then_some(self.0)
+        }
+    }
+
+    fn id() -> EndpointId {
+        SecretKey::generate().public()
+    }
+
+    fn path(text: &str) -> Path {
+        Path::new(text).expect("a path")
+    }
+
+    /// Returns the grant `node`'s policy gives `peer` when it connects.
+    fn decided(node: &Node, peer: EndpointId) -> Option<Grant> {
+        let request = PeerRequest::new(peer, SessionRequest::default(), policy::Event::Connect);
+        n0_future::future::block_on(DynPolicy::decide(&*node.shared.policy, &request))
+            .ok()
+            .map(|authorization| authorization.grant)
+    }
+
+    async fn spawn_node(config: NodeConfig) -> Node {
+        Node::new(crate::test_util::endpoint().await, config)
+    }
+
+    #[test]
+    fn the_default_convention_is_live_paths() {
+        let peer = id();
+        let path = NodeConfig::default()
+            .paths
+            .path_for(peer, "cam")
+            .expect("a path");
+        assert_eq!(path.as_str(), format!("live/{peer}/cam"));
+    }
+
+    /// The convention set with `with_paths` decides the claims, and the live paths no longer do.
+    #[tokio::test]
+    async fn with_paths_moves_the_claim_rule() {
+        let node = spawn_node(NodeConfig::default().with_paths(StagePaths)).await;
+        let (peer, other) = (id(), id());
+        let own = path(&format!("stage/{peer}/cam"));
+        node.claim_path(peer, &own).expect("its own stage path");
+        let err = node
+            .claim_path(other, &own)
+            .expect_err("another peer's stage path");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        assert_eq!(node.shared.ownership.owner_of(own.as_str()), Some(peer));
+        assert_eq!(
+            node.shared.ownership.owner_of(&format!("live/{peer}/cam")),
+            None,
+            "the live paths are not the convention"
+        );
+        node.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn an_added_rule_joins_the_convention_in_any_order() {
+        let alice = id();
+        let configs = [
+            NodeConfig::default()
+                .with_paths(StagePaths)
+                .with_path_ownership(SharedBy(alice)),
+            NodeConfig::default()
+                .with_path_ownership(SharedBy(alice))
+                .with_paths(StagePaths),
+        ];
+        let peer = id();
+        for config in configs {
+            let node = spawn_node(config).await;
+            let ownership = &node.shared.ownership;
+            assert_eq!(ownership.owner_of(&format!("stage/{peer}/cam")), Some(peer));
+            assert_eq!(ownership.owner_of("shared/cam"), Some(alice));
+            node.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_own_paths_opens_the_union_and_nothing_else() {
+        let alice = id();
+        let config = NodeConfig::default()
+            .with_paths(StagePaths)
+            .with_path_ownership(SharedBy(alice))
+            .with_publish_own_paths();
+        let node = spawn_node(config).await;
+        let (peer, other) = (id(), id());
+
+        let grant = decided(&node, peer).expect("admitted");
+        assert!(grant.allows_publish(&format!("stage/{peer}/cam")));
+        assert!(!grant.allows_publish(&format!("stage/{other}/cam")));
+        assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
+        assert!(!grant.allows_publish("shared/cam"));
+        assert!(grant.allows_subscribe("anything"));
+        let grant = decided(&node, alice).expect("admitted");
+        assert!(grant.allows_publish("shared/cam"));
+        node.shutdown().await;
+
+        let closed = spawn_node(NodeConfig::default()).await;
+        let grant = decided(&closed, peer).expect("admitted");
+        assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
+        closed.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn an_explicit_policy_wins_over_publish_own_paths() {
+        let config = NodeConfig::default()
+            .with_publish_own_paths()
+            .with_policy(policy::Open(Grant::nothing()));
+        let node = spawn_node(config).await;
+        let peer = id();
+        let grant = decided(&node, peer).expect("admitted");
+        assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
+        assert!(logs_contain("with_publish_own_paths"));
+        node.shutdown().await;
+    }
+
+    /// A path follows the rule that names its owner, and an added rule turns the generic rule off.
+    #[tokio::test]
+    async fn an_added_rule_decides_claims_with_the_convention_alone() {
+        let (alice, bob) = (id(), id());
+        let node = spawn_node(NodeConfig::default().with_path_ownership(SharedBy(alice))).await;
+
+        let shared = path(&format!("shared/{bob}/cam"));
+        let err = node
+            .claim_path(bob, &shared)
+            .expect_err("the rule names alice, though a segment is bob's id");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        node.claim_path(alice, &shared).expect("alice owns it");
+
+        let live = path(&format!("live/{bob}/cam"));
+        node.claim_path(bob, &live)
+            .expect("the live paths name bob");
+
+        let uncovered = path(&format!("other/{bob}/cam"));
+        for peer in [alice, bob] {
+            let err = node
+                .claim_path(peer, &uncovered)
+                .expect_err("no rule names an owner, and the generic rule is off");
+            assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        }
+        node.shutdown().await;
+
+        // Without an added rule, the generic rule decides the same path.
+        let node = spawn_node(NodeConfig::default()).await;
+        node.claim_path(bob, &uncovered)
+            .expect("one segment is bob's id");
+        let err = node
+            .claim_path(alice, &uncovered)
+            .expect_err("the generic rule names bob");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        node.shutdown().await;
     }
 }

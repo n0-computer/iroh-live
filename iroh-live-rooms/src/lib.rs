@@ -34,10 +34,9 @@
 //! read every member's broadcasts and publish into the room. Share it only
 //! with the people you want in the room, over a channel you trust.
 //!
-//! The node's [policy](iroh_live_node::NodeConfig::with_policy) has to let
-//! each peer publish under its [`RoomPaths`] scope, or [`Room::subscribe`]
-//! fails.
-//! [`policy((LivePaths::default(), RoomPaths))`](iroh_live_node::layout::policy)
+//! The node has to let each peer publish at its [`RoomPaths`], or
+//! [`Room::subscribe`] fails.
+//! `NodeConfig::default().with_path_ownership(RoomPaths).with_publish_own_paths()`
 //! does that.
 //!
 //! ```no_run

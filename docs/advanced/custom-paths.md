@@ -29,8 +29,8 @@ broadcast, and moq enforces it on each live session. Nothing here is a
 ticket: the subscriber needs the publisher's id and the path.
 
 The subscriber's node also has to let the publisher announce that path. The
-live layout allows only `live/<endpoint id>/`, so this program adds a second
-layout, `stage/<endpoint id>/`, and gives the node the union of both. Run
+live paths allow only `live/<endpoint id>/`, so this program adds a second
+rule, `stage/<endpoint id>/`, and lets peers publish at both. Run
 `stage publish <viewer endpoint id>` on one machine and `stage watch
 <publisher endpoint id>` on the other. Each prints its own id on start.
 
@@ -38,7 +38,7 @@ layout, `stage/<endpoint id>/`, and gives the node the union of both. Run
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     Audience, EndpointConfig, Node, Reach,
-    LivePaths, PathOwnership, layout,
+    NodeConfig, PathOwnership,
     media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
     moq_net::{Prefix, Prefixes},
 };
@@ -63,7 +63,9 @@ impl PathOwnership<EndpointId> for Stage {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let config = layout::config((LivePaths::default(), Stage));
+    let config = NodeConfig::default()
+        .with_path_ownership(Stage)
+        .with_publish_own_paths();
     let node = Node::new(endpoint.clone(), config);
     let router = node.mount(Router::builder(endpoint)).spawn();
     let me = node.id();

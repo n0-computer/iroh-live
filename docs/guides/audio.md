@@ -74,7 +74,7 @@ but `AudioSource::file` needs the `file` feature, which `full` leaves out:
 use iroh::protocol::Router;
 use iroh_live::{
     EndpointConfig, Node,
-    LivePaths,
+    LivePaths, NodeConfig,
     media::{AudioEncoding, AudioSource, FileEnd, LocalBroadcast, audio},
 };
 
@@ -82,7 +82,7 @@ use iroh_live::{
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let live_paths = LivePaths::default();
-    let node = Node::new(endpoint.clone(), live_paths.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     // No `set_video` call, so the broadcast carries audio alone.

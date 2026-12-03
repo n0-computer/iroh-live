@@ -450,6 +450,14 @@ pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
 
     /// Returns the peer that owns `path`, or `None` for a path outside this rule.
     fn owner_of(&self, path: &str) -> Option<P>;
+
+    /// Returns a grant to read everything and publish only at the paths `peer` owns.
+    ///
+    /// [`policy::PublishOwnPaths`] admits each peer with it. Override it to
+    /// give a peer more or less, such as less to read.
+    fn grant_for(&self, peer: &P) -> Grant {
+        Grant::publish_under(self.owned_paths(peer))
+    }
 }
 
 impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
@@ -459,6 +467,10 @@ impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
 
     fn owner_of(&self, path: &str) -> Option<P> {
         (**self).owner_of(path)
+    }
+
+    fn grant_for(&self, peer: &P) -> Grant {
+        (**self).grant_for(peer)
     }
 }
 
@@ -471,6 +483,10 @@ impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (
 
     fn owner_of(&self, path: &str) -> Option<P> {
         self.0.owner_of(path).or_else(|| self.1.owner_of(path))
+    }
+
+    fn grant_for(&self, peer: &P) -> Grant {
+        self.0.grant_for(peer).union(&self.1.grant_for(peer))
     }
 }
 
@@ -557,6 +573,88 @@ mod tests {
         assert_eq!(both.owner_of("live/bob/cam"), Some(bob.clone()));
         assert_eq!(both.owner_of("rooms/bob/cam"), Some(bob));
         assert_eq!(both.owner_of("other/bob/cam"), None);
+    }
+
+    /// A rule like [`Under`] that also reads only under its own paths.
+    #[derive(Debug)]
+    struct ReadsOwn(Under);
+
+    impl PathOwnership<String> for ReadsOwn {
+        fn owned_paths(&self, peer: &String) -> Prefixes {
+            self.0.owned_paths(peer)
+        }
+
+        fn owner_of(&self, path: &str) -> Option<String> {
+            self.0.owner_of(path)
+        }
+
+        fn grant_for(&self, peer: &String) -> Grant {
+            let owned = self.owned_paths(peer);
+            Grant {
+                subscribe: owned.clone(),
+                publish: owned,
+            }
+        }
+    }
+
+    /// Returns what `policy` grants `peer` when it connects.
+    fn decided(policy: &impl policy::Policy<String>, peer: &str) -> Grant {
+        let request = policy::PeerRequest::new(
+            peer.to_owned(),
+            SessionRequest::default(),
+            policy::Event::Connect,
+        );
+        n0_future::future::block_on(policy.decide(&request))
+            .expect("admitted")
+            .grant
+    }
+
+    #[test]
+    fn publish_own_paths_grants_each_peer_its_grant_for() {
+        let rule = Under("live");
+        let bob = "bob".to_owned();
+        let grant = decided(&policy::PublishOwnPaths(Under("live")), &bob);
+        assert_eq!(grant, rule.grant_for(&bob));
+        assert!(grant.allows_publish("live/bob/cam"));
+        assert!(!grant.allows_publish("live/carol/cam"));
+        assert!(grant.allows_subscribe("anything"));
+    }
+
+    #[test]
+    fn a_pairs_grant_for_is_the_union() {
+        let both = (Under("live"), Under("rooms"));
+        let bob = "bob".to_owned();
+        let grant = both.grant_for(&bob);
+        assert_eq!(
+            grant,
+            Under("live")
+                .grant_for(&bob)
+                .union(&Under("rooms").grant_for(&bob))
+        );
+        assert!(grant.allows_publish("live/bob/cam") && grant.allows_publish("rooms/bob/cam"));
+    }
+
+    #[test]
+    fn an_overridden_grant_for_reaches_the_policy() {
+        let alone = decided(&policy::PublishOwnPaths(ReadsOwn(Under("live"))), "bob");
+        assert!(alone.allows_subscribe("live/bob/cam"));
+        assert!(!alone.allows_subscribe("live/carol/cam"));
+
+        let paired = decided(
+            &policy::PublishOwnPaths((ReadsOwn(Under("live")), Arc::new(Under("rooms")))),
+            "bob",
+        );
+        assert!(paired.allows_publish("live/bob/cam") && paired.allows_publish("rooms/bob/cam"));
+        assert!(
+            paired.allows_subscribe("anything"),
+            "the other half reads everything"
+        );
+        let both_own = decided(
+            &policy::PublishOwnPaths((ReadsOwn(Under("live")), ReadsOwn(Under("rooms")))),
+            "bob",
+        );
+        assert!(both_own.allows_subscribe("rooms/bob/cam"));
+        assert!(!both_own.allows_subscribe("anything"));
     }
 
     #[test]

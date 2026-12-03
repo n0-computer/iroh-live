@@ -6,7 +6,7 @@
 use clap::Parser;
 use iroh::protocol::Router;
 use iroh_live::{
-    EndpointConfig, LivePaths, Node,
+    EndpointConfig, LivePaths, Node, NodeConfig,
     media::{
         AudioEncoding, AudioSource, LocalBroadcast, VideoEncoding, VideoRendition, VideoSource,
         audio, video,
@@ -40,7 +40,7 @@ async fn main() -> n0_error::Result {
     // Set `IROH_SECRET` to keep the same ticket across restarts.
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let live_paths = LivePaths::default();
-    let node = Node::new(endpoint.clone(), live_paths.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     // Accepts the viewers. Dropping the router stops accepting.
     let router = node.mount(Router::builder(endpoint)).spawn();
     info!(id = %node.id(), "endpoint ready");

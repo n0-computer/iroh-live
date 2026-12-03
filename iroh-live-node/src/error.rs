@@ -152,6 +152,15 @@ impl From<moq_transport_iroh::Error> for Error {
     }
 }
 
+/// Converts a path that does not parse, so a [`PathConvention`](crate::PathConvention) can use `?`.
+impl From<moq_net::path::Error> for Error {
+    fn from(source: moq_net::path::Error) -> Self {
+        n0_error::e!(Self::Moq {
+            source: source.into()
+        })
+    }
+}
+
 /// How many prefixes [`Error::NotGranted`] lists.
 const LISTED_PREFIXES: usize = 8;
 

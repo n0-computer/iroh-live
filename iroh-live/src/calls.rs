@@ -51,7 +51,7 @@ use tokio::select;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::LivePaths;
+use crate::{LivePaths, PathConvention};
 
 /// The broadcast name of a call side, as `irl call` and the Android demo use it.
 pub const CALL: &str = "call";
@@ -218,7 +218,7 @@ impl Calls {
     /// the application.
     ///
     /// Each node's policy has to let the other publish at
-    /// `<root>/<peer id>/call`, as [`LivePaths::policy`] does. Otherwise
+    /// `<root>/<peer id>/call`, as [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths) does. Otherwise
     /// [`call`](Self::call) and [`answer`](Self::answer) fail with
     /// [`NotGranted`](iroh_live_node::Error::NotGranted).
     ///

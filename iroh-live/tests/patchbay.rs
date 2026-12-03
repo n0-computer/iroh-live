@@ -131,7 +131,10 @@ impl Fixture {
             .expect("the subscriber bind task failed")
             .expect("failed to bind the subscriber endpoint");
 
-        let publisher = Node::new(publisher_endpoint.clone(), LivePaths::default().config());
+        let publisher = Node::new(
+            publisher_endpoint.clone(),
+            iroh_live::NodeConfig::default().with_publish_own_paths(),
+        );
         let _router = publisher.mount(Router::builder(publisher_endpoint)).spawn();
         let broadcast: LocalBroadcast = LivePaths::default()
             .publish(&publisher, "patchbay")
@@ -142,7 +145,10 @@ impl Fixture {
 
         // No address lookup. The lab gives each device a fixed address.
         let publisher_addr = publisher.endpoint().addr();
-        let subscriber = Node::new(subscriber_endpoint, LivePaths::default().config());
+        let subscriber = Node::new(
+            subscriber_endpoint,
+            iroh_live::NodeConfig::default().with_publish_own_paths(),
+        );
         subscriber
             .connect(publisher_addr)
             .await

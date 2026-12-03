@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::Parser;
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, LivePaths, Node, RelayConfig,
+    EndpointConfig, LivePaths, Node, NodeConfig, RelayConfig,
     media::{LocalBroadcast, Rate, RpicamConfig, rpicam_h264, video::Size},
 };
 use n0_error::StdResultExt;
@@ -58,7 +58,10 @@ pub(crate) async fn cmd_publish(opts: PublishOpts) -> n0_error::Result {
     // The ticket carries only the endpoint id. A viewer on the same network
     // finds the Pi over mDNS, a viewer elsewhere over pkarr and DNS.
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = &Node::new(endpoint.clone(), LivePaths::default().config());
+    let node = &Node::new(
+        endpoint.clone(),
+        NodeConfig::default().with_publish_own_paths(),
+    );
     // Accepts the viewers that dial the Pi directly.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
