@@ -1002,3 +1002,100 @@ fn the_presets_are_their_specifiers() {
         );
     }
 }
+
+/// A setter called while a `set_media` call opens its sources wins over that call.
+#[tokio::test]
+async fn a_setter_overtakes_a_claimed_call() {
+    let broadcast = LocalBroadcast::new();
+    let first = MediaSpec::from(test_spec("test")).with_options(
+        moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(64, 48)),
+    );
+    let claims = broadcast.claim(&first);
+    let pattern = VideoSource::test_pattern(
+        moq_video::Size::new(32, 24),
+        moq_video::FrameRate::new(30, 1).expect("a valid rate"),
+    )
+    .expect("the pattern thread starts");
+    broadcast
+        .set_video(pattern, VideoEncoding::default())
+        .expect("a valid encoding");
+    broadcast
+        .set_claimed(first, claims)
+        .await
+        .expect("the overtaken call opens its source");
+    let video = broadcast.video_source().expect("the pattern");
+    assert_eq!(video.format().size, moq_video::Size::new(32, 24));
+}
+
+/// A later call that fails still overtakes an earlier one, so neither changes the slot.
+#[tokio::test]
+async fn a_failed_later_call_overtakes_an_earlier_one() {
+    let broadcast = LocalBroadcast::new();
+    let first = MediaSpec::from(test_spec("test")).with_options(
+        moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(64, 48)),
+    );
+    let claims = broadcast.claim(&first);
+    let empty =
+        MediaSpec::from(test_spec("test:gradient")).with_video_encoding(VideoEncoding::ladder([]));
+    broadcast
+        .set_media(empty)
+        .await
+        .expect_err("an empty ladder is refused");
+    broadcast
+        .set_claimed(first, claims)
+        .await
+        .expect("the overtaken call opens its source");
+    assert!(
+        broadcast.video_source().is_none(),
+        "the earlier call set its video"
+    );
+}
+
+/// An audio switch through a spec keeps the audio encoding an earlier call gave.
+#[tokio::test]
+async fn a_switch_keeps_the_audio_encoding() {
+    let broadcast = LocalBroadcast::new();
+    let format = moq_ext_sources::AudioFormat {
+        sample_rate: 48_000,
+        layout: moq_audio::Layout::Stereo,
+    };
+    let beeps = MediaSpec::from(moq_ext_sources::spec::AudioSourceSpec::Test(
+        moq_ext_sources::spec::TestTone::Beeps,
+    ))
+    .with_audio_encoding(AudioEncoding::pcm(format));
+    broadcast.set_media(beeps).await.expect("the beeps open");
+    assert_eq!(renditions(&broadcast), ["pcm"]);
+    broadcast
+        .set_media(moq_ext_sources::spec::AudioSourceSpec::Test(
+            moq_ext_sources::spec::TestTone::Tone,
+        ))
+        .await
+        .expect("the tone opens");
+    assert_eq!(
+        renditions(&broadcast),
+        ["pcm"],
+        "the switch lost the encoding"
+    );
+}
+
+/// A muted source goes on encoding, so the track keeps its timeline.
+#[tokio::test]
+async fn a_muted_source_goes_on_encoding() {
+    let broadcast = LocalBroadcast::new();
+    let tone = AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts");
+    broadcast
+        .set_audio(tone, AudioEncoding::voice())
+        .expect("a valid encoding");
+    audio_becomes(&broadcast, SlotState::Running).await;
+    broadcast.set_audio_muted(true);
+    let frames = || broadcast.stats().audio.map_or(0, |audio| audio.frames);
+    let muted_at = frames();
+    tokio::time::timeout(TIMEOUT, async {
+        while frames() <= muted_at + 5 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the muted tone stopped encoding");
+    assert_eq!(broadcast.status().borrow().audio, SlotState::Running);
+}
