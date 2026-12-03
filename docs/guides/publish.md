@@ -78,9 +78,12 @@ broadcast.set_media(MediaSpec::file("talk.mp4", FileEnd::Restart)).await?;
 ```
 
 The file's H.264 and AAC go out as they are, in one rendition and at no CPU
-cost. `--reencode`, and in Rust a spec with a video encoding such as
-`.with_video_encoding(VideoEncoding::default())`, encode it like a camera
-instead. A track that cannot go out is left out, and `status()` says why. Convert other codecs first, for example with
+cost. `--reencode` decodes the file and encodes it like a camera instead. In
+Rust, a video encoding in the spec, such as
+`.with_video_encoding(VideoEncoding::default())`, does that for the video,
+and an audio encoding such as `.with_audio_encoding(AudioEncoding::music())`
+for the audio. A track that cannot go out is left out, and `status()` says
+why. Convert other codecs first, for example with
 `ffmpeg -i in.mp4 -c:v libx264 -c:a aac out.mp4`. In Rust, files need the
 `file` feature.
 
@@ -100,7 +103,9 @@ video, and `clear_audio` turns the audio off:
 ```rust,no_run
 # use iroh_live::media::{LocalBroadcast, spec::AudioSourceSpec};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
+// Music in place of the current audio, with the video as it is.
 broadcast.set_media("file:music.mp3:loop".parse::<AudioSourceSpec>()?).await?;
+// Later: no audio at all.
 broadcast.clear_audio();
 # Ok(())
 # }

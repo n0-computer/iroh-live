@@ -342,9 +342,8 @@ mod preview {
 
         /// Opens the selected source in a task and publishes it.
         ///
-        /// A new switch replaces the task of one still opening, whose result
-        /// nobody reads any more. The broadcast keeps the video of the last
-        /// switch either way.
+        /// A new switch drops the task of one still opening, which aborts
+        /// it. The broadcast keeps the video of the last switch either way.
         fn apply(&mut self, ctx: &egui::Context, broadcast: &LocalBroadcast) {
             let Some(selected) = self.selected else {
                 return;

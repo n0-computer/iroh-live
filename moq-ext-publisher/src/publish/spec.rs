@@ -54,15 +54,18 @@ pub struct MediaSpec {
     ///
     /// A file's video passes through without one, and decodes into these
     /// renditions with one. Without a video source, it encodes the current
-    /// video again.
+    /// raw video again. A video that passes through stays as it is, and the
+    /// broadcast keeps the encoding for the next raw video.
     pub video_encoding: Option<VideoEncoding>,
     /// The audio encoding. `None` keeps the last one, picked by the source at first.
     ///
     /// The pick is [`AudioEncoding::voice`] for a microphone and
-    /// [`AudioEncoding::music`] for any other source. A file's AAC passes
-    /// through without one, and decodes with one. A PCM encoding takes the
-    /// rate and layout of a source that reports them. Without an audio
-    /// source, it encodes the current audio again.
+    /// [`AudioEncoding::music`] for any other source. The AAC of a file whose
+    /// video the spec names too, as [`MediaSpec::file`] does, passes through
+    /// without one and decodes with one. An audio file alone always decodes.
+    /// A PCM encoding takes the rate and layout of a source that reports
+    /// them. Without an audio source, it encodes the current raw audio again,
+    /// and audio that passes through stays as it is.
     pub audio_encoding: Option<AudioEncoding>,
     /// How the sources open: size and rate hints, portal grants, a held file, echo cancellation.
     pub options: OpenOptions,
@@ -210,7 +213,7 @@ impl LocalBroadcast {
     /// [`MediaSpec::video_encoding`], or the last video encoding the broadcast
     /// was given, so a camera switch keeps a custom ladder. The audio does the
     /// same with [`MediaSpec::audio_encoding`]. An encoding without a source
-    /// encodes the current source again. A microphone opens as
+    /// encodes the current raw source again. A microphone opens as
     /// [`AudioSourceSpec::open`] does, cancelling the echo of the speaker that
     /// `OpenOptions::with_echo_cancellation` names, if any.
     ///
@@ -232,7 +235,9 @@ impl LocalBroadcast {
     /// for it is dropped.
     ///
     /// Cancellation safe: dropping the future drops the sources it opened.
-    /// A dropped call still counts as the last call of the slots it names.
+    /// A dropped call, and one that fails, still counts as the last call of
+    /// the slots it names, so an earlier call still opening for them sets
+    /// nothing.
     ///
     /// # Errors
     ///
@@ -292,10 +297,10 @@ impl LocalBroadcast {
     /// Opens what `spec` names and sets each slot that no call changed since `claims`.
     pub(super) async fn set_claimed(&self, spec: MediaSpec, claims: Claims) -> Result<(), Error> {
         let (video, audio) = open(&spec).await?;
-        self.check_open()?;
 
         let mut video_cell = self.shared.video.lock().expect("poisoned");
         let mut audio_cell = self.shared.audio.lock().expect("poisoned");
+        self.check_open()?;
         let video_wins = claims.video == Some(video_cell.claim);
         let audio_wins = claims.audio == Some(audio_cell.claim);
         if claims.video.is_some() && !video_wins {

@@ -134,8 +134,9 @@ reports its codecs, size, rate and GOP. `MediaFile::encoded_video` and
 `MediaFile::encoded_audio` read the file's H.264 and AAC as they are, for
 `set_encoded_video` and `set_encoded_audio`, and `MediaFile::video` and
 `MediaFile::audio` decode it into sources for `set_video` and `set_audio`.
-Every stream of one file plays against one clock, so audio and video stay in sync and loop
-together. The `publish-file` example in `iroh-live/examples` shows both ways.
+Every stream of one file plays against one clock, so audio and video stay in
+sync and loop together. The `publish-file` example in `iroh-live/examples`
+shows both ways.
 
 ## Other sources
 

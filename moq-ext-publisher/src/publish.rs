@@ -585,8 +585,9 @@ impl Drop for Shared {
 ///
 /// It holds a catalog, a media clock, one video slot and one audio slot. A
 /// transport that publishes it hands it the broadcast to fill: build it with
-/// `LocalBroadcast::try_from(producer)`, as `iroh-live`'s `publish` does. A standalone one from [`new`](Self::new) reads in-process
-/// through [`consume`](Self::consume).
+/// `LocalBroadcast::try_from(producer)`, as `iroh-live`'s `publish` does. A
+/// standalone one from [`new`](Self::new) reads in-process through
+/// [`consume`](Self::consume).
 ///
 /// Cloning is cheap. [`close`](Self::close) ends the broadcast for every clone.
 /// The setters spawn an encoding task, so call them from within a Tokio
@@ -688,9 +689,9 @@ impl LocalBroadcast {
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn set_video(&self, source: VideoSource, encoding: VideoEncoding) -> Result<(), Error> {
-        self.check_open()?;
         encoding.validate(source.format().rate)?;
         let mut cell = self.shared.video.lock().expect("poisoned");
+        self.check_open()?;
         cell.encoding = Some(encoding.clone());
         self.start_video(&mut cell, source, encoding);
         Ok(())
@@ -734,8 +735,9 @@ impl LocalBroadcast {
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn set_encoded_video(&self, source: EncodedVideo) -> Result<(), Error> {
+        let mut cell = self.shared.video.lock().expect("poisoned");
         self.check_open()?;
-        self.start_encoded_video(&mut self.shared.video.lock().expect("poisoned"), source);
+        self.start_encoded_video(&mut cell, source);
         Ok(())
     }
 
@@ -765,8 +767,9 @@ impl LocalBroadcast {
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn set_encoded_audio(&self, source: EncodedAudio) -> Result<(), Error> {
+        let mut cell = self.shared.audio.lock().expect("poisoned");
         self.check_open()?;
-        self.start_encoded_audio(&mut self.shared.audio.lock().expect("poisoned"), source);
+        self.start_encoded_audio(&mut cell, source);
         Ok(())
     }
 
@@ -804,10 +807,10 @@ impl LocalBroadcast {
         source: AudioSource,
         encoding: impl Into<AudioEncoding>,
     ) -> Result<(), Error> {
-        self.check_open()?;
         let encoding = encoding.into();
         encoding.validate()?;
         let mut cell = self.shared.audio.lock().expect("poisoned");
+        self.check_open()?;
         cell.encoding = Some(encoding.clone());
         self.start_audio(&mut cell, source, encoding);
         Ok(())
@@ -1048,6 +1051,12 @@ impl LocalBroadcast {
     }
 
     /// Fails with [`Error::Closed`] once the broadcast is closed.
+    ///
+    /// A setter checks while it holds the slot's lock. `close` marks the
+    /// broadcast closed before it takes the slots, so a set either fails here
+    /// or lands before `close` takes the slot and finishes it. A set that
+    /// checked first and locked later could leave a task, and a source such
+    /// as a camera, in a closed broadcast.
     fn check_open(&self) -> Result<(), Error> {
         if self.shared.closed.is_cancelled() {
             Err(n0_error::e!(Error::Closed))
