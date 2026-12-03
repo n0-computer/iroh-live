@@ -2,8 +2,7 @@
 
 use std::task::Poll;
 
-use n0_future::task::{AbortOnDropHandle, spawn};
-use tokio::sync::oneshot;
+use moq_ext_sources::pending::Pending as Task;
 
 /// A task whose one result a window collects on a later frame.
 ///
@@ -11,7 +10,8 @@ use tokio::sync::oneshot;
 /// open with [`spawn`](Self::spawn), and asks [`poll`](Self::poll) on each
 /// frame until the result is there. The task repaints the window when it
 /// finishes, so the window draws the result at once. Dropping the handle
-/// aborts the task.
+/// aborts the task. It is moq-ext-sources' `pending::Pending` with the
+/// repaint added.
 ///
 /// # Examples
 ///
@@ -29,10 +29,7 @@ use tokio::sync::oneshot;
 /// # }
 /// ```
 #[derive(Debug)]
-pub struct Pending<T> {
-    rx: oneshot::Receiver<T>,
-    task: AbortOnDropHandle<()>,
-}
+pub struct Pending<T>(Task<T>);
 
 impl<T: Send + 'static> Pending<T> {
     /// Runs `future` in a task and repaints `ctx` when it finishes.
@@ -63,18 +60,10 @@ impl<T: Send + 'static> Pending<T> {
         future: impl Future<Output = T> + Send + 'static,
         late: impl FnOnce(T) + Send + 'static,
     ) -> Self {
-        let (tx, rx) = oneshot::channel();
         let ctx = ctx.clone();
-        let task = spawn(async move {
-            if let Err(result) = tx.send(future.await) {
-                late(result);
-            }
-            ctx.request_repaint();
-        });
-        Self {
-            rx,
-            task: AbortOnDropHandle::new(task),
-        }
+        Self(Task::spawn_with(future, late, move || {
+            ctx.request_repaint()
+        }))
     }
 
     /// Returns the result once the task has finished.
@@ -83,34 +72,20 @@ impl<T: Send + 'static> Pending<T> {
     /// happens after [`cancel`](Self::cancel), and while the runtime shuts
     /// down.
     pub fn poll(&mut self) -> Poll<Option<T>> {
-        match self.rx.try_recv() {
-            Ok(result) => Poll::Ready(Some(result)),
-            Err(oneshot::error::TryRecvError::Empty) => Poll::Pending,
-            Err(oneshot::error::TryRecvError::Closed) => Poll::Ready(None),
-        }
+        self.0.poll()
     }
 
     /// Stops the task and returns a result it delivered before it stopped.
     pub fn cancel(&mut self) -> Option<T> {
-        self.rx.close();
-        self.task.abort();
-        self.rx.try_recv().ok()
+        self.0.cancel()
     }
 
     /// Waits for the result, keeping the task alive until it is there.
     ///
-    /// For a task that another task takes over, such as a connection start
-    /// that a restart must wait for and close before it starts again, where
-    /// [`cancel`](Self::cancel) would drop the result unclosed. Returns `None`
-    /// for a task that stopped without a result, as [`poll`](Self::poll) does.
-    ///
-    /// Cancel safe: dropping the future aborts the task, as dropping the
-    /// handle does.
+    /// As `pending::Pending::wait` in moq-ext-sources. Cancel safe: dropping
+    /// the future aborts the task, as dropping the handle does.
     pub async fn wait(self) -> Option<T> {
-        let Self { rx, task } = self;
-        let result = rx.await.ok();
-        drop(task);
-        result
+        self.0.wait().await
     }
 }
 
@@ -120,9 +95,12 @@ mod tests {
 
     use super::*;
 
-    /// Polls `pending` until it is ready, failing after a second.
-    async fn ready<T: Send + 'static>(pending: &mut Pending<T>) -> Option<T> {
-        tokio::time::timeout(Duration::from_secs(1), async {
+    /// The wrapper hands the result over as the shared task does, which tests the rest.
+    #[tokio::test]
+    async fn a_finished_task_hands_over_its_result() {
+        let ctx = egui::Context::default();
+        let mut pending = Pending::spawn(&ctx, async { 7 });
+        let result = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
                 if let Poll::Ready(result) = pending.poll() {
                     return result;
@@ -131,38 +109,7 @@ mod tests {
             }
         })
         .await
-        .expect("the task finished")
-    }
-
-    #[tokio::test]
-    async fn a_finished_task_hands_over_its_result() {
-        let ctx = egui::Context::default();
-        let mut pending = Pending::spawn(&ctx, async { 7 });
-        assert_eq!(ready(&mut pending).await, Some(7));
-    }
-
-    /// A task awaited elsewhere, here from another task, hands its result over.
-    #[tokio::test]
-    async fn a_waited_task_hands_over_its_result() {
-        let ctx = egui::Context::default();
-        let (go_tx, go_rx) = oneshot::channel();
-        let pending = Pending::spawn(&ctx, async move { go_rx.await.expect("sent") });
-        let waiter = tokio::spawn(pending.wait());
-        go_tx.send(9).expect("the task waits");
-        let result = tokio::time::timeout(Duration::from_secs(1), waiter)
-            .await
-            .expect("the task finished")
-            .expect("the waiter ran");
-        assert_eq!(result, Some(9));
-    }
-
-    /// A cancelled task delivers nothing, and reads as ended.
-    #[tokio::test]
-    async fn a_cancelled_task_reads_as_ended() {
-        let ctx = egui::Context::default();
-        let mut pending = Pending::spawn(&ctx, std::future::pending::<u32>());
-        assert_eq!(pending.poll(), Poll::Pending);
-        assert_eq!(pending.cancel(), None);
-        assert_eq!(pending.poll(), Poll::Ready(None));
+        .expect("the task finished");
+        assert_eq!(result, Some(7));
     }
 }
