@@ -8,16 +8,32 @@ use serde::{Deserialize, Serialize};
 
 /// A room: its gossip topic and the peers to contact first.
 ///
-/// Its string form is an `iroh_tickets` ticket of kind `room2`. The kind
-/// names the version of the room's gossip messages, which carry no version of
-/// their own, so a ticket of an earlier format fails to parse instead of
-/// joining a room whose messages its peers cannot read.
-#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display, Serialize, Deserialize)]
+/// Its string form is an `iroh_tickets` ticket of kind `room:`. The payload
+/// is a versioned enum whose variant also names the format of the room's
+/// gossip messages, which carry no version of their own. A ticket of a later
+/// format fails to parse with a request to upgrade, instead of joining a room
+/// whose messages its peers cannot read.
+#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
 #[display("{}", iroh_tickets::Ticket::encode_string(self))]
 pub struct RoomTicket {
     bootstrap: Vec<EndpointId>,
     topic_id: TopicId,
 }
+
+/// The binary payload of a room ticket, one variant per format.
+///
+/// postcard writes the variant's index first. New formats are new variants
+/// at the end.
+#[derive(Serialize, Deserialize)]
+enum Wire {
+    V1 {
+        bootstrap: Vec<EndpointId>,
+        topic_id: TopicId,
+    },
+}
+
+/// The number of formats this build reads.
+const FORMATS: u32 = 1;
 
 impl RoomTicket {
     /// Creates a ticket for `topic_id`, bootstrapping from `bootstrap`.
@@ -62,15 +78,41 @@ impl FromStr for RoomTicket {
 }
 
 impl iroh_tickets::Ticket for RoomTicket {
-    /// Bumped from `room` when the gossip announcements changed format.
-    const KIND: &'static str = "room2";
+    const KIND: &'static str = "room:";
 
     fn encode_bytes(&self) -> Vec<u8> {
-        postcard::to_stdvec(self).expect("RoomTicket serialization is infallible")
+        let wire = Wire::V1 {
+            bootstrap: self.bootstrap.clone(),
+            topic_id: self.topic_id,
+        };
+        postcard::to_stdvec(&wire).expect("RoomTicket serialization is infallible")
     }
 
     fn decode_bytes(bytes: &[u8]) -> Result<Self, iroh_tickets::ParseError> {
-        Ok(postcard::from_bytes(bytes)?)
+        let (format, _) = postcard::take_from_bytes::<u32>(bytes)?;
+        if format >= FORMATS {
+            return Err(iroh_tickets::ParseError::verification_failed(
+                "this room ticket needs a newer iroh-live, please upgrade",
+            ));
+        }
+        let Wire::V1 {
+            bootstrap,
+            topic_id,
+        } = postcard::from_bytes(bytes)?;
+        Ok(Self::new(topic_id, bootstrap))
+    }
+}
+
+impl Serialize for RoomTicket {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomTicket {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        s.parse().map_err(serde::de::Error::custom)
     }
 }
 
@@ -84,28 +126,53 @@ mod tests {
         let ticket = RoomTicket::generate().with_bootstrap(peer);
         let parsed: RoomTicket = ticket.to_string().parse().expect("parse");
         assert_eq!(parsed, ticket);
-        assert!(ticket.to_string().starts_with("room2"));
+        assert!(ticket.to_string().starts_with("room:"));
         assert_eq!(parsed.bootstrap(), [peer]);
     }
 
-    /// A ticket of the earlier `room` kind fails with a kind error, not a room that cannot talk.
+    /// A ticket of the earlier `room2` kind fails with a kind error, not a room that cannot talk.
     #[test]
-    fn a_ticket_of_the_earlier_format_is_refused_by_kind() {
-        let peer = iroh::SecretKey::from_bytes(&[5; 32]).public();
-        let ticket = RoomTicket::generate().with_bootstrap(peer);
-        // The same bytes under the earlier kind.
-        let encoded = ticket.to_string();
-        let stale = format!("room{}", encoded.strip_prefix("room2").expect("the kind"));
+    fn a_ticket_of_the_earlier_kind_is_refused() {
+        let ticket = RoomTicket::generate().to_string();
+        let stale = format!("room2{}", ticket.strip_prefix("room:").expect("the kind"));
         let err = stale.parse::<RoomTicket>().expect_err("a stale ticket");
         assert!(
             matches!(
                 err,
                 iroh_tickets::ParseError::Kind {
-                    expected: "room2",
+                    expected: "room:",
                     ..
                 }
             ),
             "{err}"
         );
+    }
+
+    /// A later format, as a newer build would write it.
+    #[derive(Serialize)]
+    enum Later {
+        _V1 {
+            bootstrap: Vec<EndpointId>,
+            topic_id: TopicId,
+        },
+        V2 {
+            topic_id: TopicId,
+        },
+    }
+
+    #[test]
+    fn a_ticket_of_a_later_format_asks_for_an_upgrade() {
+        let bytes = postcard::to_stdvec(&Later::V2 {
+            topic_id: TopicId::from_bytes([1; 32]),
+        })
+        .expect("encodes");
+        let text = format!(
+            "room:{}",
+            data_encoding::BASE32_NOPAD
+                .encode(&bytes)
+                .to_ascii_lowercase()
+        );
+        let err = text.parse::<RoomTicket>().expect_err("a later format");
+        assert!(err.to_string().contains("newer iroh-live"), "{err}");
     }
 }

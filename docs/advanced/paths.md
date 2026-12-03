@@ -101,7 +101,8 @@ one.
 ## Room tickets
 
 A `RoomTicket` holds a gossip topic and a list of *bootstrap members*, the
-members a new member joins through. `Room::ticket()` returns the room's ticket
+members a new member joins through. Its string starts with `room:`, and its
+payload names its format as a broadcast ticket's does. `Room::ticket()` returns the room's ticket
 with this member listed, so share that one with the people who join.
 
 A room ticket is a bearer secret: anyone who has it can join the room and
