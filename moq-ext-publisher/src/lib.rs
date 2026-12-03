@@ -4,8 +4,7 @@
 //! audio slot. The video slot opens its source once and encodes it into a
 //! ladder of renditions, each encoding only while someone watches it. A
 //! transport publishes the broadcast by creating the `broadcast::Producer` it
-//! fills ([`LocalBroadcast::new_in`], or `TryFrom`), so readers get it without
-//! a copy. [`LocalBroadcast::consume`] reads it in-process.
+//! fills (`LocalBroadcast::try_from`), so readers get it without a copy. [`LocalBroadcast::consume`] reads it in-process.
 //!
 //! The sources come from `moq-ext-sources`, and the codecs from `moq_video`
 //! and `moq_audio`. Nothing here depends on iroh or on a player.
@@ -44,22 +43,13 @@
 mod publish;
 mod stats;
 
-/// Audio encoding presets for [`LocalBroadcast::set_audio`].
-///
-/// Each returns an [`AudioEncoding`] with moq-audio's default group span of
-/// 100 ms. [`AudioEncoding::with_group_span`] sets another, such as 20 ms for
-/// finer loss recovery at the cost of more streams.
-pub mod audio_encoding {
-    pub use crate::publish::{music, pcm, voice};
-}
-
 pub use moq_ext_json::{ValueError, ValueWriter};
 pub use moq_ext_sources::{Error, SlotState, SourceClosed};
 
 pub use self::{
     publish::{
-        AudioEncoding, LocalBroadcast, MediaEncoding, PublishStatus, RenditionState, VideoEncoding,
-        VideoRendition,
+        AudioEncoding, LocalBroadcast, MediaEncoding, PublishStatus, PublishTiming, RenditionState,
+        VideoEncoding, VideoRendition,
     },
     stats::{AudioEncodeStats, EncodeStats, PublishStats},
 };

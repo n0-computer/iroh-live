@@ -11,11 +11,11 @@ file published without a decoder.
 Pass a source to `set_video` or `set_audio` together with its encoding:
 
 ```rust,no_run
-# use iroh_live::media::{AudioSource, LocalBroadcast, VideoEncoding, VideoSource, audio, audio_encoding};
+# use iroh_live::media::{AudioEncoding, AudioSource, LocalBroadcast, VideoEncoding, VideoSource, audio};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
 broadcast.set_video(VideoSource::screen().await?, VideoEncoding::default())?;
 let microphone = AudioSource::microphone(audio::capture::Config::default()).await?;
-broadcast.set_audio(microphone, audio_encoding::voice())?;
+broadcast.set_audio(microphone, AudioEncoding::voice())?;
 # Ok(())
 # }
 ```
@@ -111,8 +111,9 @@ publishes whichever of its tracks is H.264 or AAC, and leaves the other out
 with a warning. A file without video publishes its audio alone.
 
 For finer control, `MediaFile::open` reads the file's index, and `info()`
-reports its codecs, size, rate and GOP. `LocalBroadcast::set_encoded_file`
-publishes the file's H.264 and AAC as they are, and `MediaFile::video` and
+reports its codecs, size, rate and GOP. `MediaFile::encoded_video` and
+`MediaFile::encoded_audio` read the file's H.264 and AAC as they are, for
+`set_encoded_video` and `set_encoded_audio`, and `MediaFile::video` and
 `MediaFile::audio` decode it into sources for `set_video` and `set_audio`. Every stream
 of one file plays against one clock, so audio and video stay in sync and loop
 together. The `publish-file` example in `iroh-live/examples` shows both ways.

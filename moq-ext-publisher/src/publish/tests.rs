@@ -5,7 +5,6 @@ use std::time::Duration;
 use moq_ext_sources::SlotState;
 
 use super::*;
-use crate::audio_encoding;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -32,7 +31,7 @@ async fn a_replacement_waits_for_the_track_names() {
         target
             .set_audio(
                 AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
-                audio_encoding::voice(),
+                AudioEncoding::voice(),
             )
             .expect("a valid encoding");
     }
@@ -59,11 +58,11 @@ async fn two_audio_sets_in_a_row_keep_publishing() {
     let tone =
         || AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts");
     broadcast
-        .set_audio(tone(), audio_encoding::voice())
+        .set_audio(tone(), AudioEncoding::voice())
         .expect("valid");
     audio_becomes(&broadcast, SlotState::Running).await;
     broadcast
-        .set_audio(tone(), audio_encoding::voice())
+        .set_audio(tone(), AudioEncoding::voice())
         .expect("valid");
     audio_becomes(&broadcast, SlotState::Running).await;
     let frames = |broadcast: &LocalBroadcast| {
@@ -90,7 +89,7 @@ async fn clearing_audio_turns_it_off() {
     broadcast
         .set_audio(
             AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
-            audio_encoding::voice(),
+            AudioEncoding::voice(),
         )
         .expect("valid");
     audio_becomes(&broadcast, SlotState::Running).await;
@@ -106,7 +105,7 @@ async fn closing_finishes_the_broadcast() {
     broadcast
         .set_audio(
             AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
-            audio_encoding::voice(),
+            AudioEncoding::voice(),
         )
         .expect("valid");
     audio_becomes(&broadcast, SlotState::Running).await;
@@ -121,7 +120,7 @@ async fn closing_finishes_the_broadcast() {
     assert!(matches!(
         broadcast.set_audio(
             AudioSource::tone(1.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
-            audio_encoding::voice()
+            AudioEncoding::voice()
         ),
         Err(Error::Closed { .. })
     ));
@@ -137,7 +136,7 @@ async fn a_pushed_audio_source_ends_when_its_senders_go() {
     let (sender, source) = AudioSource::push(format);
     let broadcast = LocalBroadcast::new();
     broadcast
-        .set_audio(source, audio_encoding::voice())
+        .set_audio(source, AudioEncoding::voice())
         .expect("valid");
     audio_becomes(&broadcast, SlotState::Running).await;
     let silence = bytes::Bytes::from(vec![0u8; 960 * 4]);
@@ -348,7 +347,7 @@ async fn the_broadcast_hands_back_its_sources() {
         .expect("a valid encoding");
     let audio = AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts");
     broadcast
-        .set_audio(audio, audio_encoding::voice())
+        .set_audio(audio, AudioEncoding::voice())
         .expect("a valid encoding");
     let kept = broadcast.video_source().expect("the video source");
     assert_eq!(kept.format().size, moq_video::Size::new(320, 180));
@@ -652,7 +651,16 @@ async fn a_file_passes_through() {
             assert!(!has_video && has_audio, "{name} still has its video");
         }
         let broadcast = LocalBroadcast::new();
-        broadcast.set_encoded_file(&file).expect("H.264 or AAC");
+        let spec = moq_ext_sources::spec::MediaSpec::new(
+            format!("file:{}", path.display())
+                .parse()
+                .expect("a file spec"),
+        );
+        let options = moq_ext_sources::spec::OpenOptions::default().with_file(file);
+        broadcast
+            .set_spec_with(&spec, &options, MediaEncoding::default())
+            .await
+            .expect("H.264 or AAC");
         // The catalog lists the renditions while they play, described by the file's records.
         let catalog = || {
             broadcast

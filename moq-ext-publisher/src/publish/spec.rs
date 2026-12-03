@@ -9,7 +9,7 @@ use moq_ext_sources::{EncodedAudio, EncodedVideo, MediaFile, spec::VideoSourceSp
 #[cfg(feature = "file")]
 use tracing::{debug, warn};
 
-use super::{AudioEncoding, LocalBroadcast, VideoEncoding, music, pcm, voice};
+use super::{AudioEncoding, LocalBroadcast, VideoEncoding};
 
 /// How [`LocalBroadcast::set_spec`] encodes the sources it opens.
 #[derive(Debug, Clone)]
@@ -19,7 +19,7 @@ pub struct MediaEncoding {
     pub video: VideoEncoding,
     /// The encoding of a raw audio source.
     ///
-    /// `None` picks [`voice`] for a microphone and [`music`] for anything
+    /// `None` picks [`AudioEncoding::voice`] for a microphone and [`AudioEncoding::music`] for anything
     /// else. A PCM encoding takes the rate and layout of a source that
     /// reports them, so the samples go out as they come in.
     pub audio: Option<AudioEncoding>,
@@ -42,12 +42,12 @@ impl MediaEncoding {
     /// Returns the encoding of `source`, which `spec` names.
     fn audio_for(&self, spec: Option<&AudioSourceSpec>, source: &AudioSource) -> AudioEncoding {
         let encoding = self.audio.clone().unwrap_or_else(|| match spec {
-            Some(AudioSourceSpec::Microphone(_)) => voice(),
-            _ => music(),
+            Some(AudioSourceSpec::Microphone(_)) => AudioEncoding::voice(),
+            _ => AudioEncoding::music(),
         });
         match source.format() {
             Some(format) if encoding.config.codec == moq_audio::encode::Codec::Pcm => {
-                pcm(format).with_group_span(encoding.group_span)
+                AudioEncoding::pcm(format).with_group_span(encoding.group_span)
             }
             _ => encoding,
         }
@@ -140,7 +140,7 @@ impl LocalBroadcast {
     /// `OpenOptions::with_file` holds. The file's own audio is left out
     /// with a warning if it does not open, for example in another codec than
     /// AAC. Passed through, the video is left out the same way if the audio
-    /// goes out, as `set_encoded_file` does. A file without video publishes
+    /// goes out. A file without video publishes
     /// its audio alone.
     ///
     /// Every source opens before any is set, so a source that fails to open

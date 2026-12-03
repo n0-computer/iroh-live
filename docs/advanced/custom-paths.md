@@ -15,7 +15,7 @@ idea.
 // A path of your own, visible to `other` only.
 let path = format!("stage/{}/main", node.id());
 let publication = node.publish(&path, Audience::peers([other]))?;
-let broadcast = LocalBroadcast::new_in(publication.broadcast().clone())?;
+let broadcast = LocalBroadcast::try_from(publication.broadcast().clone())?;
 # drop((publication, broadcast));
 # Ok(())
 # }
@@ -79,7 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Visible to `other` only.
             let audience = Audience::peers([other]);
             let publication = node.publish(&format!("stage/{me}/main"), audience)?;
-            let broadcast = LocalBroadcast::new_in(publication.broadcast().clone())?;
+            let broadcast = LocalBroadcast::try_from(publication.broadcast().clone())?;
             broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
             tokio::signal::ctrl_c().await?;
         }

@@ -6,7 +6,7 @@ slot. `set_video`, `set_encoded_video` and `set_audio` fill a slot and
 replace what it held. `clear_video` and `clear_audio` empty it.
 
 A transport creates the broadcast it publishes, and
-`LocalBroadcast::new_in(producer)` fills that one, so readers get it without
+`LocalBroadcast::try_from(producer)` fills that one, so readers get it without
 a copy. In iroh-live, the layout publishes one at
 `live/<endpoint id>/<name>`:
 
@@ -101,8 +101,8 @@ for a device that something else opens next.
 stream such as `rpicam_h264(config)` returns, or a file's access units with
 their timestamps from `MediaFile::encoded_video`. On a Raspberry Pi,
 `rpicam-vid` encodes in hardware and no raw picture reaches iroh-live.
-`set_encoded_audio` takes a file's AAC the same way, and `set_encoded_file`
-sets whichever of the two a `MediaFile` has.
+`set_encoded_audio` takes a file's AAC the same way, from
+`MediaFile::encoded_audio`.
 
 `set_spec` sits on top of the setters. It takes a `MediaSpec` from
 moq-ext-sources, which holds a video specifier and an optional audio
@@ -178,8 +178,9 @@ for the same picture, so a subscriber that switches sees no jump.
 A subscriber only ever sees broadcast timestamps. A publisher that measures
 a round trip, such as the latency from capture to a result that a subscriber
 reports back, needs to map an echoed timestamp to its own frame.
-`VideoEncoding::with_recorded_timestamps()` keeps a small record for that,
-and its API docs describe the methods that read it.
+`VideoEncoding::with_record_timing(true)` keeps a small record for that,
+and `LocalBroadcast::video_timing` reads it back: the source timestamp, and
+when the frame was captured and encoded.
 
 Before a rendition is advertised, `encode::Config::probe()` runs once for it,
 so the catalog entry describes exactly what the track will carry. The whole
@@ -191,8 +192,7 @@ as a failed rendition.
 
 Audio has no ladder. `set_audio(source, encoding)` publishes one track, named
 after its codec. The encoding is an `AudioEncoding`: moq-audio's
-`encode::Config` and the span of each group. The `audio_encoding` module has
-three presets:
+`encode::Config` and the span of each group. It has three presets:
 
 - `voice()`: Opus mono at 32 kbit/s.
 - `music()`: Opus stereo at 128 kbit/s.
@@ -340,6 +340,5 @@ clean finish.
   and demand.
 - `moq-ext-sources/src/`: `VideoSource`, `AudioSource`, the switch and the
   release tokens.
-- `VideoEncoding::with_recorded_timestamps`, `video_source_timestamp`,
-  `video_captured_at` and `video_encoded_at`: the timestamp record, 64 bytes
-  for each of the last 512 pictures.
+- `VideoEncoding::with_record_timing` and `LocalBroadcast::video_timing`:
+  the timing record, 64 bytes for each of the last 512 pictures.

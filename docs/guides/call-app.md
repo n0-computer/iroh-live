@@ -41,10 +41,9 @@ use iroh_live::{
     calls::{self, Call, Calls, HangUpReason},
     layout::LiveLayout,
     media::{
-        AudioMode, AudioSource, LocalBroadcast, Player, PlayerConfig, SubscriptionExt,
-        VideoEncoding, VideoRendition, VideoSource,
+        AudioEncoding, AudioMode, AudioSource, LocalBroadcast, Player, PlayerConfig,
+        SubscriptionExt, VideoEncoding, VideoRendition, VideoSource,
         audio::{self, playback::Engine},
-        audio_encoding,
     },
 };
 use moq_ext_egui::{Pending, VideoView, egui_wgpu::RenderState};
@@ -99,7 +98,7 @@ async fn start() -> Result<(Router, Side), Error> {
     microphone.aec = Some(speaker.canceller(audio::aec::Config::default())?);
     broadcast.set_audio(
         AudioSource::microphone(microphone).await?,
-        audio_encoding::voice(),
+        AudioEncoding::voice(),
     )?;
     broadcast.set_video(
         VideoSource::camera(None).await?,

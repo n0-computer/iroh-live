@@ -13,7 +13,7 @@ use moq_ext_player::{
     AudioMode, DEFAULT_LATENCY, Delay, Error, IMMEDIATE_LATENCY, MediaKind, NetworkSample, Player,
     PlayerConfig, RemoteBroadcast, RenditionMode, SlotState,
 };
-use moq_ext_publisher::{LocalBroadcast, VideoEncoding, VideoRendition, audio_encoding};
+use moq_ext_publisher::{AudioEncoding, LocalBroadcast, VideoEncoding, VideoRendition};
 use moq_ext_sources::{AudioSource, FrameSender, VideoFormat, VideoSource};
 use moq_mux::catalog::Stream as _;
 use moq_net::bandwidth::Rate;
@@ -824,7 +824,7 @@ async fn audio_decodes_without_a_speaker() {
     broadcast
         .set_audio(
             AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
-            audio_encoding::voice(),
+            AudioEncoding::voice(),
         )
         .expect("a valid encoding");
     let player = RemoteBroadcast::from_local(&broadcast)
@@ -855,7 +855,7 @@ async fn the_decoded_audio_reaches_an_audio_frames_reader() {
     broadcast
         .set_audio(
             AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
-            audio_encoding::voice(),
+            AudioEncoding::voice(),
         )
         .expect("a valid encoding");
     let player = RemoteBroadcast::from_local(&broadcast)
@@ -908,7 +908,7 @@ async fn closing_the_broadcast_ends_the_audio() {
     broadcast
         .set_audio(
             AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
-            audio_encoding::voice(),
+            AudioEncoding::voice(),
         )
         .expect("a valid encoding");
     let player = RemoteBroadcast::from_local(&broadcast)
@@ -926,7 +926,7 @@ async fn an_audio_only_broadcast_ends_the_video() {
     broadcast
         .set_audio(
             AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
-            audio_encoding::voice(),
+            AudioEncoding::voice(),
         )
         .expect("a valid encoding");
     let player = RemoteBroadcast::from_local(&broadcast)
@@ -943,7 +943,7 @@ async fn audio_comes_back_after_the_publisher_replaces_it() {
     let tone =
         || AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts");
     broadcast
-        .set_audio(tone(), audio_encoding::voice())
+        .set_audio(tone(), AudioEncoding::voice())
         .expect("a valid encoding");
     let player = RemoteBroadcast::from_local(&broadcast)
         .play(PlayerConfig::default().with_audio(AudioMode::Decode))
@@ -968,7 +968,7 @@ async fn audio_comes_back_after_the_publisher_replaces_it() {
         .expect("the first track played");
     let played = player.stats().audio.map_or(0, |audio| audio.frames);
     broadcast
-        .set_audio(tone(), audio_encoding::voice())
+        .set_audio(tone(), AudioEncoding::voice())
         .expect("a valid encoding");
     // The stats restart with every track, so a lower count means the first
     // track ended. This polls, because the status can pass through `Ended`
@@ -1118,9 +1118,7 @@ async fn a_decoded_timestamp_maps_back_to_its_source_frame() {
     broadcast
         .set_video(
             source,
-            software(
-                VideoEncoding::single(VideoRendition::new("video")).with_recorded_timestamps(),
-            ),
+            software(VideoEncoding::single(VideoRendition::new("video")).with_record_timing(true)),
         )
         .expect("valid");
     let player = RemoteBroadcast::from_local(&broadcast)
@@ -1133,8 +1131,9 @@ async fn a_decoded_timestamp_maps_back_to_its_source_frame() {
             .expect("a frame")
             .expect("the video plays");
         let source = broadcast
-            .video_source_timestamp(frame.timestamp)
-            .unwrap_or_else(|| panic!("{:?} was not published", frame.timestamp));
+            .video_timing(frame.timestamp)
+            .unwrap_or_else(|| panic!("{:?} was not published", frame.timestamp))
+            .source;
         // `push_frames` stamps frame n at n * 33_333 us.
         assert_eq!(
             source.as_micros().expect("a timed frame") % 33_333,
@@ -1184,9 +1183,7 @@ async fn a_decoded_timestamp_maps_back_to_when_its_frame_was_pushed() {
     broadcast
         .set_video(
             source,
-            software(
-                VideoEncoding::single(VideoRendition::new("video")).with_recorded_timestamps(),
-            ),
+            software(VideoEncoding::single(VideoRendition::new("video")).with_record_timing(true)),
         )
         .expect("valid");
     let player = RemoteBroadcast::from_local(&broadcast)
@@ -1198,19 +1195,20 @@ async fn a_decoded_timestamp_maps_back_to_when_its_frame_was_pushed() {
             .await
             .expect("a frame")
             .expect("the video plays");
-        let source = broadcast
-            .video_source_timestamp(frame.timestamp)
+        let timing = broadcast
+            .video_timing(frame.timestamp)
             .expect("published here");
-        let captured = broadcast
-            .video_captured_at(frame.timestamp)
+        let source = timing.source;
+        let captured = timing
+            .captured_at
             .expect("a pushed frame has a send instant");
         let (before, after) = pushed.lock().expect("poisoned")[&source];
         assert!(
             before <= captured && captured <= after,
             "{captured:?} is outside the push of {source:?}"
         );
-        let encoded = broadcast
-            .video_encoded_at(frame.timestamp)
+        let encoded = timing
+            .encoded_at
             .expect("a decoded frame has left the encoder");
         assert!(
             captured <= encoded && encoded <= std::time::Instant::now(),
@@ -1218,7 +1216,7 @@ async fn a_decoded_timestamp_maps_back_to_when_its_frame_was_pushed() {
         );
     }
     assert_eq!(
-        broadcast.video_captured_at(moq_net::Timestamp::from_micros(1).expect("1")),
+        broadcast.video_timing(moq_net::Timestamp::from_micros(1).expect("1")),
         None,
         "nothing was published at 1 us"
     );
@@ -1249,9 +1247,7 @@ async fn timestamps_are_not_recorded_by_default() {
         .await
         .expect("a frame")
         .expect("the video plays");
-    assert_eq!(broadcast.video_source_timestamp(frame.timestamp), None);
-    assert_eq!(broadcast.video_captured_at(frame.timestamp), None);
-    assert_eq!(broadcast.video_encoded_at(frame.timestamp), None);
+    assert_eq!(broadcast.video_timing(frame.timestamp), None);
     drop(player);
     feeder.abort();
 }

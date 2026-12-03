@@ -4,15 +4,14 @@ A broadcast that encodes sources into renditions, on top of
 [moq-video](https://doc.moq.dev/lib/rs/crate/moq-video) and
 [moq-audio](https://doc.moq.dev/lib/rs/crate/moq-audio). It does not depend on
 iroh or on a player. A transport publishes it by handing it the broadcast to
-fill (`LocalBroadcast::new_in`, or `TryFrom<moq_net::broadcast::Producer>`),
-so its readers get the media without a copy. `consume()` reads a broadcast of
-its own in-process.
+fill (`LocalBroadcast::try_from(producer)`), so its readers get the media
+without a copy. `consume()` reads a broadcast of its own in-process.
 
 `LocalBroadcast` has one video slot and one audio slot. You open a source
 (from `moq-ext-sources`) and hand it to the broadcast with an encoding:
 
 ```rust,no_run
-use moq_ext_publisher::{LocalBroadcast, VideoEncoding, VideoRendition, audio_encoding};
+use moq_ext_publisher::{AudioEncoding, LocalBroadcast, VideoEncoding, VideoRendition};
 use moq_ext_sources::{AudioSource, VideoSource};
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -24,7 +23,7 @@ broadcast.set_video(
 )?;
 broadcast.set_audio(
     AudioSource::tone(440.0, moq_audio::Layout::Mono)?,
-    audio_encoding::voice(),
+    AudioEncoding::voice(),
 )?;
 # Ok(())
 # }

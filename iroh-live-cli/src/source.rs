@@ -7,7 +7,7 @@ use std::{path::Path, sync::Mutex, time::Duration};
 
 use iroh_live::media::{
     AudioEncoding, AudioFormat, Error as MediaError, FileEnd, LocalBroadcast, MediaEncoding,
-    MediaFile, Rate, VideoFileConfig, VideoSource, audio, audio_encoding, spec::MediaSpec, video,
+    MediaFile, Rate, VideoFileConfig, VideoSource, audio, spec::MediaSpec, video,
 };
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 use iroh_live::media::{EncodedVideo, RpicamConfig, rpicam_h264, video::Size};
@@ -381,13 +381,13 @@ fn cancel_echo(options: OpenOptions, speaker: Option<&Speaker>) -> Result<OpenOp
 fn audio_encoding_for(args: &CaptureArgs) -> AudioEncoding {
     let mut encoding = match (args.audio_codec, is_microphone(args)) {
         (AudioCodecArg::Pcm, _) => {
-            return audio_encoding::pcm(AudioFormat {
+            return AudioEncoding::pcm(AudioFormat {
                 sample_rate: 48_000,
                 layout: audio::Layout::Stereo,
             });
         }
-        (AudioCodecArg::Opus, true) => audio_encoding::voice(),
-        (AudioCodecArg::Opus, false) => audio_encoding::music(),
+        (AudioCodecArg::Opus, true) => AudioEncoding::voice(),
+        (AudioCodecArg::Opus, false) => AudioEncoding::music(),
     };
     if let Some(bps) = args.audio_bitrate {
         encoding.config.bitrate = Some(Rate::from_bps(bps.into()));

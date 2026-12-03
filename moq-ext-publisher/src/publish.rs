@@ -24,7 +24,7 @@ use tracing::{Instrument, Span, debug, info, info_span, warn};
 
 use self::status::{Medium, StatusCell};
 pub use self::{
-    encoding::{AudioEncoding, VideoEncoding, VideoRendition, music, pcm, voice},
+    encoding::{AudioEncoding, VideoEncoding, VideoRendition},
     spec::MediaEncoding,
     status::{PublishStatus, RenditionState},
 };
@@ -183,24 +183,37 @@ const MAX_AHEAD: Duration = Duration::from_secs(1);
 
 /// The number of published video frames whose timestamps a broadcast keeps.
 ///
-/// A broadcast keeps them only with [`VideoEncoding::record_timestamps`] on.
+/// A broadcast keeps them only with [`VideoEncoding::record_timing`] on.
 /// The frames cover about 17 s at 30 fps and 8 s at 60 fps, several times what
 /// a subscriber needs to echo a timestamp back. An entry is two timestamps and
 /// two instants, 64 bytes, so a full log takes 32 KiB per broadcast. No pixels
 /// and no encoded data are kept.
 ///
-/// [`VideoEncoding::record_timestamps`]: crate::VideoEncoding::record_timestamps
+/// [`VideoEncoding::record_timing`]: crate::VideoEncoding::record_timing
 const TIMESTAMP_HISTORY: usize = 512;
 
-/// What a [`TimestampLog`] keeps of one published frame.
-#[derive(Debug, Clone, Copy)]
-struct Logged {
+/// What a broadcast recorded of one published video frame.
+///
+/// [`LocalBroadcast::video_timing`] returns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PublishTiming {
     /// The timestamp the source gave the frame.
-    source: moq_net::Timestamp,
+    pub source: moq_net::Timestamp,
     /// When the frame entered the source, if known.
-    captured_at: Option<Instant>,
-    /// When the first rendition published the frame's encoded data.
-    encoded_at: Option<Instant>,
+    ///
+    /// That is when the application pushed the frame into a
+    /// [`VideoSource::push`] sender, or when a capture or generator thread
+    /// handed it over, before it waited for an encoder. The instant is
+    /// recorded per frame, not derived from the source timestamp, because a
+    /// source's timestamps come from its own clock.
+    pub captured_at: Option<Instant>,
+    /// When the first rendition to encode the frame handed its encoded data to the track.
+    ///
+    /// Less [`captured_at`](Self::captured_at), it is the time the frame
+    /// spent in the publisher: the wait for the encoder, any scaling, and the
+    /// encoding itself. `None` while the frame is still in the encoder.
+    pub encoded_at: Option<Instant>,
 }
 
 /// The source timestamp and capture instant of recently published video frames.
@@ -212,7 +225,7 @@ struct Logged {
 /// its timestamps. Every rendition publishes a picture at the same broadcast
 /// timestamp, so the renditions of a ladder share one entry.
 #[derive(Debug, Clone, Default)]
-struct TimestampLog(Arc<Mutex<VecDeque<(moq_net::Timestamp, Logged)>>>);
+struct TimestampLog(Arc<Mutex<VecDeque<(moq_net::Timestamp, PublishTiming)>>>);
 
 impl TimestampLog {
     /// Records that the frame stamped `source`, captured at `captured_at`, was published at `published`.
@@ -234,7 +247,7 @@ impl TimestampLog {
             at,
             (
                 published,
-                Logged {
+                PublishTiming {
                     source,
                     captured_at,
                     encoded_at: None,
@@ -259,17 +272,12 @@ impl TimestampLog {
     }
 
     /// Returns what was recorded of the frame published at `published`.
-    fn get(&self, published: moq_net::Timestamp) -> Option<Logged> {
+    fn get(&self, published: moq_net::Timestamp) -> Option<PublishTiming> {
         let log = self.0.lock().expect("poisoned");
         let at = log
             .binary_search_by_key(&micros(published), |(logged, _)| micros(*logged))
             .ok()?;
         Some(log[at].1)
-    }
-
-    /// Returns the source timestamp of the frame published at `published`.
-    fn source(&self, published: moq_net::Timestamp) -> Option<moq_net::Timestamp> {
-        self.get(published).map(|logged| logged.source)
     }
 }
 
@@ -502,9 +510,7 @@ struct Shared {
     clock: moq_mux::Clock,
     /// The source timestamps and capture instants of the published video.
     ///
-    /// [`LocalBroadcast::video_source_timestamp`] and
-    /// [`LocalBroadcast::video_captured_at`] and
-    /// [`LocalBroadcast::video_encoded_at`] read it.
+    /// [`LocalBroadcast::video_timing`] reads it.
     video_timestamps: TimestampLog,
     video: Mutex<Option<Slot>>,
     audio: Mutex<Option<Slot>>,
@@ -551,8 +557,7 @@ impl Drop for Shared {
 ///
 /// It holds a catalog, a media clock, one video slot and one audio slot. A
 /// transport that publishes it hands it the broadcast to fill: build it with
-/// [`new_in`](Self::new_in) or `TryFrom<broadcast::Producer>`, as `iroh-live`'s
-/// `publish` does. A standalone one from [`new`](Self::new) reads in-process
+/// `LocalBroadcast::try_from(producer)`, as `iroh-live`'s `publish` does. A standalone one from [`new`](Self::new) reads in-process
 /// through [`consume`](Self::consume).
 ///
 /// Cloning is cheap. [`close`](Self::close) ends the broadcast for every clone.
@@ -575,23 +580,6 @@ impl Default for LocalBroadcast {
 impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
     type Error = Error;
 
-    /// Fills `producer`, as [`LocalBroadcast::new_in`] does.
-    fn try_from(producer: moq_net::broadcast::Producer) -> Result<Self, Error> {
-        Self::new_in(producer)
-    }
-}
-
-impl LocalBroadcast {
-    /// Creates an empty broadcast of its own, published nowhere.
-    ///
-    /// For a local preview, a test, or a transport that takes any
-    /// `broadcast::Consumer`.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::new_in(moq_net::broadcast::Info::new().produce())
-            .expect("a new broadcast has no catalog track and is open")
-    }
-
     /// Creates an empty broadcast that fills `producer`.
     ///
     /// Pass the broadcast a transport created for publishing, such as an
@@ -603,7 +591,7 @@ impl LocalBroadcast {
     ///
     /// Returns [`Error::Broadcast`] if `producer` already holds a catalog
     /// track, or is closed.
-    pub fn new_in(mut producer: moq_net::broadcast::Producer) -> Result<Self, Error> {
+    fn try_from(mut producer: moq_net::broadcast::Producer) -> Result<Self, Error> {
         // The catalog advertises the clock's wall mapping, so it is built with
         // the clock that stamps the media.
         let clock = moq_mux::Clock::new();
@@ -634,6 +622,18 @@ impl LocalBroadcast {
                 span,
             }),
         })
+    }
+}
+
+impl LocalBroadcast {
+    /// Creates an empty broadcast of its own, published nowhere.
+    ///
+    /// For a local preview, a test, or a transport that takes any
+    /// `broadcast::Consumer`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::try_from(moq_net::broadcast::Info::new().produce())
+            .expect("a new broadcast has no catalog track and is open")
     }
 
     /// Encodes `source` into every rendition of `encoding`, replacing the current video.
@@ -729,61 +729,10 @@ impl LocalBroadcast {
         Ok(())
     }
 
-    /// Publishes the H.264 video and the AAC audio of `file` as they are.
-    ///
-    /// Either track may be missing. A track in another codec is left out with
-    /// a warning, and the slot of a missing or left-out track keeps what it
-    /// had. `MediaFile::encoded_video` lists the trade-offs against decoding
-    /// the file.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidConfig`] if the file has neither H.264 video
-    /// nor AAC audio, and [`Error::Closed`] after [`close`](Self::close).
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    #[cfg(feature = "file")]
-    pub fn set_encoded_file(&self, file: &moq_ext_sources::MediaFile) -> Result<(), Error> {
-        self.check_open()?;
-        let info = file.info();
-        let video = info.video.as_ref().map(|_| file.encoded_video());
-        let audio = info.audio.as_ref().map(|_| file.encoded_audio());
-        let video_err = video.as_ref().and_then(|video| video.as_ref().err());
-        let audio_err = audio.as_ref().and_then(|audio| audio.as_ref().err());
-        if !matches!(video, Some(Ok(_))) && !matches!(audio, Some(Ok(_))) {
-            let reasons: Vec<String> = [video_err, audio_err]
-                .into_iter()
-                .flatten()
-                .map(ToString::to_string)
-                .collect();
-            return Err(Error::invalid(if reasons.is_empty() {
-                "the file has neither video nor audio".to_string()
-            } else {
-                reasons.join("; ")
-            }));
-        }
-        if let Some(err) = video_err {
-            warn!(parent: &self.shared.span, error = %err, "publishing the file's audio without its video");
-        }
-        if let Some(err) = audio_err {
-            warn!(parent: &self.shared.span, error = %err, "publishing the file's video without its audio");
-        }
-        if let Some(Ok(video)) = video {
-            self.set_encoded_video(video)?;
-        }
-        if let Some(Ok(audio)) = audio {
-            self.set_encoded_audio(audio)?;
-        }
-        Ok(())
-    }
-
     /// Encodes `source` as the broadcast's audio, replacing the current audio.
     ///
-    /// `encoding` is an [`AudioEncoding`], such as a preset from
-    /// [`audio_encoding`](crate::audio_encoding), or a moq-audio
-    /// `encode::Config` with the default group span.
+    /// `encoding` is an [`AudioEncoding`], such as [`AudioEncoding::voice`],
+    /// or a moq-audio `encode::Config` with the default group span.
     ///
     /// A microphone opens when the publication starts. If it fails then or
     /// later, the audio slot shows the failure in [`status`](Self::status) and
@@ -905,106 +854,36 @@ impl LocalBroadcast {
         self.shared.status.subscribe()
     }
 
-    /// Returns the source timestamp of the video frame this broadcast published at `published`.
+    /// Returns what the broadcast recorded of the video frame it published at `published`.
     ///
     /// The broadcast moves every source timestamp onto its own clock. A
     /// subscriber that sends a decoded frame's timestamp back lets the
-    /// publisher find its own frame with this, without marking the pixels.
+    /// publisher find its own frame with this, without marking the pixels,
+    /// and measure the round trip from capture.
     ///
-    /// It needs [`VideoEncoding::record_timestamps`] on the encoding the frame
-    /// was published with. Returns `None` without it, for a timestamp this
+    /// It needs [`VideoEncoding::record_timing`] on the encoding the frame was
+    /// published with. Returns `None` without it, for a timestamp this
     /// broadcast did not publish, for one older than the last 512 frames, and
     /// for a pre-encoded source, whose timestamps are published as they are.
-    /// The record keeps only timestamps, 32 KiB at most, and no pixels
-    /// or encoded data.
-    ///
-    /// [`VideoEncoding::record_timestamps`]: crate::VideoEncoding::record_timestamps
+    /// The record keeps only timestamps, 32 KiB at most, and no pixels or
+    /// encoded data.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # fn example(broadcast: &moq_ext_publisher::LocalBroadcast, echoed: moq_net::Timestamp) {
-    /// // `echoed` is the timestamp of a frame a subscriber decoded, published
-    /// // with `VideoEncoding::record_timestamps` on.
-    /// if let Some(source) = broadcast.video_source_timestamp(echoed) {
-    ///     println!("the subscriber saw the frame the source stamped {source:?}");
+    /// // `echoed` is the timestamp of a frame a subscriber decoded and
+    /// // reported back, published with `VideoEncoding::record_timing` on.
+    /// if let Some(timing) = broadcast.video_timing(echoed) {
+    ///     if let (Some(captured), Some(encoded)) = (timing.captured_at, timing.encoded_at) {
+    ///         println!("{:?} from capture to the track", encoded - captured);
+    ///     }
     /// }
     /// # }
     /// ```
     #[must_use]
-    pub fn video_source_timestamp(
-        &self,
-        published: moq_net::Timestamp,
-    ) -> Option<moq_net::Timestamp> {
-        self.shared.video_timestamps.source(published)
-    }
-
-    /// Returns when the video frame this broadcast published at `published` entered its source.
-    ///
-    /// That is when the application pushed the frame into a
-    /// [`VideoSource::push`] sender, or when a capture or generator thread
-    /// handed it over, before it waited for an encoder. A subscriber that
-    /// sends a decoded frame's timestamp back lets the publisher measure the
-    /// round trip from capture with this, without a clock of its own for the
-    /// source's timestamps.
-    ///
-    /// It needs [`VideoEncoding::record_timestamps`] too, and returns `None` in
-    /// the same cases as [`video_source_timestamp`](Self::video_source_timestamp).
-    /// The instant is recorded per frame, not derived from the source
-    /// timestamp, because a source's timestamps come from its own clock: a
-    /// camera's from the device, a pushed frame's from the application.
-    ///
-    /// [`VideoEncoding::record_timestamps`]: crate::VideoEncoding::record_timestamps
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # fn example(broadcast: &moq_ext_publisher::LocalBroadcast, echoed: moq_net::Timestamp) {
-    /// // `echoed` is the timestamp of a frame a subscriber decoded and reported
-    /// // back, published with `VideoEncoding::record_timestamps` on.
-    /// if let Some(captured) = broadcast.video_captured_at(echoed) {
-    ///     println!("{:?} from capture to the report", captured.elapsed());
-    /// }
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn video_captured_at(&self, published: moq_net::Timestamp) -> Option<Instant> {
-        self.shared
-            .video_timestamps
-            .get(published)
-            .and_then(|logged| logged.captured_at)
-    }
-
-    /// Returns when the video frame this broadcast published at `published` left its encoder.
-    ///
-    /// That is when the first rendition to encode the frame handed its
-    /// encoded data to the track. Less [`video_captured_at`](Self::video_captured_at),
-    /// it is the time the frame spent in the publisher: the wait for the
-    /// encoder, any scaling, and the encoding itself.
-    ///
-    /// It needs [`VideoEncoding::record_timestamps`] too, and returns `None` in
-    /// the same cases as [`video_source_timestamp`](Self::video_source_timestamp),
-    /// and for a frame still in the encoder.
-    ///
-    /// [`VideoEncoding::record_timestamps`]: crate::VideoEncoding::record_timestamps
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # fn example(broadcast: &moq_ext_publisher::LocalBroadcast, echoed: moq_net::Timestamp) {
-    /// let captured = broadcast.video_captured_at(echoed);
-    /// let encoded = broadcast.video_encoded_at(echoed);
-    /// if let (Some(captured), Some(encoded)) = (captured, encoded) {
-    ///     println!("{:?} from capture to the track", encoded - captured);
-    /// }
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn video_encoded_at(&self, published: moq_net::Timestamp) -> Option<Instant> {
-        self.shared
-            .video_timestamps
-            .get(published)
-            .and_then(|logged| logged.encoded_at)
+    pub fn video_timing(&self, published: moq_net::Timestamp) -> Option<PublishTiming> {
+        self.shared.video_timestamps.get(published)
     }
 
     /// Returns what the broadcast is sending, per rendition.

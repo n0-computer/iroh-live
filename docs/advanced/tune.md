@@ -84,11 +84,11 @@ group:
 
 ```rust,no_run
 # use std::time::Duration;
-# use iroh_live::media::{AudioSource, LocalBroadcast, audio_encoding};
+# use iroh_live::media::{AudioEncoding, AudioSource, LocalBroadcast};
 # fn run(broadcast: &LocalBroadcast, microphone: AudioSource) -> Result<(), Box<dyn std::error::Error>> {
 broadcast.set_audio(
     microphone,
-    audio_encoding::voice().with_group_span(Duration::from_millis(20)),
+    AudioEncoding::voice().with_group_span(Duration::from_millis(20)),
 )?;
 # Ok(())
 # }
