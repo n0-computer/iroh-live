@@ -1750,6 +1750,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "drm"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a41816e58f47f49acfd956651055ddcf137c4882c2098c30c448817af21183a"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "bytemuck_derive",
+ "drm-ffi",
+ "drm-fourcc",
+ "libc",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "drm-ffi"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2497,7 +2512,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce852e998d3ca5e4a97014fb31c940dc5ef344ec7d364984525fd11e8a547e6a"
 dependencies = [
  "bitflags 2.13.2",
- "drm",
+ "drm 0.14.1",
  "drm-fourcc",
  "gbm-sys",
  "libc",
@@ -3585,7 +3600,7 @@ dependencies = [
  "glow 0.18.0",
  "iroh",
  "iroh-live",
- "jni 0.21.1",
+ "jni 0.22.4",
  "khronos-egl",
  "moq-video",
  "n0-error",
@@ -3619,11 +3634,11 @@ dependencies = [
  "n0-future",
  "n0-watcher",
  "qr2term",
- "qrcode 0.14.1",
+ "qrcode 0.15.0",
  "rxing",
  "serde",
  "serde_json",
- "shlex 1.3.0",
+ "shlex 2.0.1",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -3720,7 +3735,7 @@ dependencies = [
  "n0-watcher",
  "percent-encoding",
  "serial_test",
- "shlex 1.3.0",
+ "shlex 2.0.1",
  "tokio",
  "tokio-util",
  "tracing",
@@ -6733,7 +6748,7 @@ name = "pi-zero-demo"
 version = "0.1.0"
 dependencies = [
  "clap",
- "drm",
+ "drm 0.15.0",
  "drm-fourcc",
  "embedded-graphics",
  "embedded-hal",
