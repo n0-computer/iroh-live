@@ -51,6 +51,66 @@ async fn a_replacement_waits_for_the_track_names() {
     audio_becomes(&broadcast, SlotState::Running).await;
 }
 
+/// Muting keeps the audio slot and its rendition, and holds across a new source.
+#[tokio::test]
+async fn muting_keeps_the_audio_and_outlives_its_source() {
+    let broadcast = LocalBroadcast::new();
+    let tone =
+        || AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts");
+    broadcast
+        .set_audio(tone(), AudioEncoding::voice())
+        .expect("a valid encoding");
+    audio_becomes(&broadcast, SlotState::Running).await;
+    broadcast.set_audio_muted(true);
+    let status = broadcast.status().borrow().clone();
+    assert!(status.audio_muted);
+    assert_eq!(
+        status.audio,
+        SlotState::Running,
+        "the mute stopped the audio"
+    );
+    assert!(status.renditions.contains_key("opus"));
+
+    broadcast
+        .set_audio(tone(), AudioEncoding::voice())
+        .expect("a valid encoding");
+    assert!(
+        broadcast.status().borrow().audio_muted,
+        "a new source unmuted the audio"
+    );
+    broadcast.set_audio_muted(false);
+    assert!(!broadcast.status().borrow().audio_muted);
+}
+
+/// The default microphone publishes, and goes on through a mute.
+#[cfg(feature = "capture")]
+#[tokio::test]
+#[ignore = "needs a microphone"]
+async fn a_microphone_publishes_through_a_mute() {
+    let broadcast = LocalBroadcast::new();
+    let microphone = AudioSource::microphone(moq_audio::capture::Config::default())
+        .await
+        .expect("a microphone");
+    broadcast
+        .set_audio(microphone, AudioEncoding::music())
+        .expect("a valid encoding");
+    audio_becomes(&broadcast, SlotState::Running).await;
+    let frames = || broadcast.stats().audio.map_or(0, |audio| audio.frames);
+    let encoded_past = |count: u64| async move {
+        tokio::time::timeout(TIMEOUT, async {
+            while frames() <= count {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the microphone stopped at {count} frames"));
+    };
+    encoded_past(10).await;
+    broadcast.set_audio_muted(true);
+    encoded_past(frames() + 10).await;
+    assert_eq!(broadcast.status().borrow().audio, SlotState::Running);
+}
+
 /// A second `set_audio` takes over the same track name and keeps publishing.
 #[tokio::test]
 async fn two_audio_sets_in_a_row_keep_publishing() {

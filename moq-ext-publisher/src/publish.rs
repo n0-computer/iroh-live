@@ -131,6 +131,8 @@ struct Job {
     handing_over: Arc<AtomicBool>,
     stats: PublishRecorder,
     reporter: status::Reporter,
+    /// Whether the broadcast's audio is muted, which an audio task reads per frame.
+    audio_muted: Arc<AtomicBool>,
     /// The task this one replaces. It stops before the track names are taken.
     predecessor: Option<SlotTask>,
 }
@@ -545,6 +547,8 @@ struct Shared {
     /// The tracks a replaced video task left open for its successor.
     video_handovers: video::Handovers,
     generations: AtomicU64,
+    /// Whether the audio is muted, for every audio task now and later.
+    audio_muted: Arc<AtomicBool>,
     status: StatusCell,
     stats: PublishRecorder,
     /// Cancelled by `close`. Every publish task watches it.
@@ -637,6 +641,7 @@ impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
                 audio_tracks: Default::default(),
                 video_handovers: Default::default(),
                 generations: AtomicU64::new(0),
+                audio_muted: Arc::default(),
                 status: StatusCell::default(),
                 stats: PublishRecorder::default(),
                 closed: CancellationToken::new(),
@@ -929,6 +934,24 @@ impl LocalBroadcast {
         self.clear(Medium::Audio, &mut cell);
     }
 
+    /// Mutes or unmutes the audio, keeping its source, its encoder and its track.
+    ///
+    /// Muted, a raw source's samples encode as silence, which a voice
+    /// encoding sends as next to nothing, so players keep the track and do
+    /// not subscribe again. A microphone stays open, so unmuting is instant.
+    /// A pre-encoded source's frames are dropped while muted. The setting
+    /// belongs to the broadcast, not the source: it holds across
+    /// [`set_audio`](Self::set_audio) and [`set_media`](Self::set_media), so
+    /// a source switch does not unmute. [`PublishStatus::audio_muted`]
+    /// reports it.
+    pub fn set_audio_muted(&self, muted: bool) {
+        let was = self.shared.audio_muted.swap(muted, Ordering::Relaxed);
+        if was != muted {
+            info!(parent: &self.shared.span, muted, "audio mute changed");
+        }
+        self.shared.status.set_audio_muted(muted);
+    }
+
     /// Returns a receiver of the state of both slots and of every rendition.
     ///
     /// A borrow of the receiver blocks the broadcast's writes, so keep it short
@@ -1077,6 +1100,7 @@ impl LocalBroadcast {
             handing_over: handing_over.clone(),
             stats: shared.stats.clone(),
             reporter: shared.status.begin(medium, generation, &names),
+            audio_muted: shared.audio_muted.clone(),
             predecessor: cell.slot.take().map(|previous| previous.task),
         };
         let task = SlotTask::spawn(span, &shared.closed, handing_over, |stop| run(job, stop));

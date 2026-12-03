@@ -35,6 +35,8 @@ pub struct PublishStatus {
     pub audio: SlotState,
     /// The state of each rendition, video and audio alike, keyed by track name.
     pub renditions: BTreeMap<String, RenditionState>,
+    /// Whether the audio is muted, as `LocalBroadcast::set_audio_muted` set it.
+    pub audio_muted: bool,
 }
 
 /// Which slot a report is about.
@@ -162,6 +164,11 @@ impl StatusCell {
             }
             *status.slot(medium) = SlotState::Failed(err);
         });
+    }
+
+    /// Sets whether the audio is muted, whichever task owns the slot.
+    pub(crate) fn set_audio_muted(&self, muted: bool) {
+        send_if_changed(&self.status, |status| status.audio_muted = muted);
     }
 
     /// Applies `f` to the status if the task of `generation` still owns `medium`.

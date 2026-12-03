@@ -145,8 +145,15 @@ microphone attaches to it when its publication opens the device, after a
 publication it replaces has let go. A spec's microphone gets the canceller
 from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once,
 so every `set_media` with those options shares it. A PCM source fans out to
-every broadcast through a buffer of 100 frames. A broadcast that falls further behind loses
-the oldest frames and counts them in its stats.
+every broadcast through a buffer of 100 frames. A broadcast that falls
+further behind loses the oldest frames and counts them in its stats.
+
+`set_audio_muted(true)` belongs to the broadcast, not to a source. Every
+audio task reads the flag per frame. A raw source's samples, a microphone's
+included, encode as silence, so the track, the encoder and the device stay
+open, and a voice encoding sends next to nothing. A pre-encoded source's
+frames are dropped. The flag holds across `set_audio` and `set_media`, and
+`PublishStatus::audio_muted` reports it.
 
 ## Simulcast
 
@@ -262,8 +269,9 @@ such a camera still feeds the publisher's own preview while nobody watches.
 Capture devices and generators run regardless of demand.
 
 A microphone is not a shared source. The audio slot opens it on a thread of
-its own as soon as `set_audio` runs, as one `moq_audio::capture::Producer` that
-feeds the encoder. A failure, at open or later, shows in `status()` as a
+its own as soon as `set_audio` runs, as one `moq_audio::capture::Producer`.
+The audio task reads a consumer of it and encodes it as any PCM, whether or
+not anybody subscribes. A failure, at open or later, shows in `status()` as a
 `Failed` audio slot, and the slot stays failed until the next `set_audio`.
 
 `LocalBroadcast::status()` watches a `PublishStatus`: each slot's `SlotState`

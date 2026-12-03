@@ -31,13 +31,14 @@ broadcast.set_audio(
 
 `set_media` opens the sources a `MediaSpec` names and publishes them in one
 call, such as `MediaSpec::camera()`, in one rendition at the camera's size.
-What a spec leaves out stays as the broadcast has it. The source is opened once and every rendition
-gets its own encoder. A rendition
-encodes only while someone watches it. `status()` says which renditions are
-encoding and with which backend, and `stats()` reports each encoder. A
-hardware encoder that fails falls back to software once. A microphone that
-fails is not opened again, and the audio slot stays failed until the next
-`set_audio`.
+What a spec leaves out stays as the broadcast has it. The source is opened
+once and every rendition gets its own encoder. A rendition encodes only while
+someone watches it. `status()` says which renditions are encoding and with
+which backend, and `stats()` reports each encoder. A hardware encoder that
+fails falls back to software once. A microphone that fails is not opened
+again, and the audio slot stays failed until the next `set_audio`.
+`set_audio_muted(true)` sends silence in the same track until it is
+unmuted.
 
 `close()` lets each encoder finish its track before the broadcast ends.
 Dropping the last clone ends the broadcast at once, without that wait.
