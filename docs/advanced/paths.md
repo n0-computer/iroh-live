@@ -12,35 +12,35 @@ peer's path. Otherwise a viewer could read the wrong stream. iroh-live puts
 the publisher's endpoint id into the path, and lets each peer publish only
 under its own id.
 
-## `LiveLayout`
+## `LivePaths`
 
-`LiveLayout` is the layout iroh-live ships. It puts a peer's broadcasts at
+`LivePaths` is the layout iroh-live ships. It puts a peer's broadcasts at
 `live/<endpoint id>/<name>`, and its policy lets each peer publish there
-only. `LiveLayout::config` returns a node config with that policy, and
-`LiveLayout::publish`, `LiveLayout::path` and `LiveLayout::ticket` build on
+only. `LivePaths::config` returns a node config with that policy, and
+`LivePaths::publish`, `LivePaths::path` and `LivePaths::ticket` build on
 the same rule:
 
 ```rust,no_run
-# use iroh_live::{EndpointConfig, Node, layout::LiveLayout, media::LocalBroadcast};
+# use iroh_live::{EndpointConfig, Node, LivePaths, media::LocalBroadcast};
 # async fn f() -> Result<(), Box<dyn std::error::Error>> {
 # let endpoint = EndpointConfig::from_env()?.bind().await?;
-let layout = LiveLayout::default();
-let node = Node::new(endpoint, layout.config());
-let broadcast: LocalBroadcast = layout.publish(&node, "hello")?; // live/<endpoint id>/hello
+let live_paths = LivePaths::default();
+let node = Node::new(endpoint, live_paths.config());
+let broadcast: LocalBroadcast = live_paths.publish(&node, "hello")?; // live/<endpoint id>/hello
 # Ok(())
 # }
 ```
 
-Rooms use a second layout, `RoomsLayout`, with paths
+Rooms use a second layout, `RoomPaths`, with paths
 `rooms/<endpoint id>/<topic>/<name>`. A node that runs both takes the union:
-`iroh_live::layout::config((LiveLayout::default(), RoomsLayout))`.
+`iroh_live::layout::config((LivePaths::default(), RoomPaths))`.
 
 ## Your own paths
 
 The node itself takes any path. `Node::publish(path, audience)` and
 `Node::subscribe(path, reach)` apply no layout. A layout of your own
-implements the [`Layout`](https://iroh.live/api/moq_ext_access/trait.Layout.html) trait: `scope` returns the
-prefixes a peer may publish under, and `owner` returns the peer that owns a
+implements the [`PathOwnership`](https://iroh.live/api/moq_ext_access/trait.PathOwnership.html) trait: `owned_paths` returns the
+prefixes a peer may publish under, and `owner_of` returns the peer that owns a
 path. The two must agree: the owner of any path in `scope(peer)` is `peer` or
 no one. Ownership must also carry down: every path beneath one that a peer
 owns is owned by that peer or by no one. A grant covers a whole subtree, so a
@@ -59,15 +59,15 @@ any other wildcard, as [Use tokens](tokens.md) explains.
 ## Broadcast tickets
 
 A `BroadcastTicket` holds a publisher's endpoint id and the path of one of its
-broadcasts. `LiveLayout::ticket(id, name)` builds the ticket for
+broadcasts. `LivePaths::ticket(id, name)` builds the ticket for
 `live/<id>/<name>`, and `Publication::ticket()` returns the ticket of any
 publication. `Node::subscribe_ticket` subscribes to it from any node, whatever
 that node's policy.
 
 ```rust,no_run
-# use iroh_live::{BroadcastTicket, Node, layout::LiveLayout};
-# fn f(node: Node, layout: LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
-let ticket = layout.ticket(node.id(), "hello")?;
+# use iroh_live::{BroadcastTicket, Node, LivePaths};
+# fn f(node: Node, live_paths: LivePaths) -> Result<(), Box<dyn std::error::Error>> {
+let ticket = live_paths.ticket_for(node.id(), "hello")?;
 println!("{ticket}"); // irl:advey...
 let parsed: BroadcastTicket = ticket.to_string().parse()?;
 # Ok(())

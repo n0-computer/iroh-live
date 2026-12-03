@@ -258,7 +258,7 @@ pub(super) fn gaussian_blur(image: &Luma, sigma: f64) -> Luma {
 mod tests {
     use std::time::Duration;
 
-    use iroh_live::{layout::LiveLayout, media::video::Size};
+    use iroh_live::{LivePaths, media::video::Size};
 
     use super::*;
     use crate::{scan::camera::SCAN_SIZE, ui::QrPixels};
@@ -297,8 +297,8 @@ mod tests {
     /// tests flaky at the boundary.
     fn fixed_ticket() -> BroadcastTicket {
         let secret = iroh::SecretKey::from_bytes(&[7u8; 32]);
-        LiveLayout::default()
-            .ticket(secret.public(), "pi-zero")
+        LivePaths::default()
+            .ticket_for(secret.public(), "pi-zero")
             .expect("a valid broadcast name")
     }
 
@@ -408,8 +408,8 @@ mod tests {
 
     #[test]
     fn a_ticket_survives_the_round_trip_through_a_qr_code() {
-        let ticket = LiveLayout::default()
-            .ticket(iroh::SecretKey::generate().public(), "hello")
+        let ticket = LivePaths::default()
+            .ticket_for(iroh::SecretKey::generate().public(), "hello")
             .expect("a valid broadcast name");
         let text = decode(&render(&ticket.to_string())).expect("the code is there to be found");
         assert_eq!(

@@ -2,9 +2,8 @@
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Audience, Node, Reach, ValueWriter,
+    Audience, LivePaths, Node, Reach, ValueWriter,
     json::snapshot,
-    layout::LiveLayout,
     moq_net::{Timescale, Timestamp, track},
 };
 use iroh_live_node::test_util::{endpoint, step};
@@ -14,12 +13,12 @@ use n0_tracing_test::traced_test;
 #[tokio::test]
 #[traced_test]
 async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
-    let publisher = Node::new(endpoint().await, LiveLayout::default().config());
+    let publisher = Node::new(endpoint().await, LivePaths::default().config());
     let _router = publisher
         .mount(Router::builder(publisher.endpoint().clone()))
         .spawn();
-    let path = LiveLayout::default()
-        .path(publisher.id(), "control")
+    let path = LivePaths::default()
+        .path_for(publisher.id(), "control")
         .expect("a path");
     let (_publication, track) = publisher
         .publish_with(path.clone(), Audience::Granted, |producer| {
@@ -38,7 +37,7 @@ async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
             .expect("write");
     }
 
-    let subscriber = Node::new(endpoint().await, LiveLayout::default().config());
+    let subscriber = Node::new(endpoint().await, LivePaths::default().config());
     let subscription = step(
         "subscribed in time",
         subscriber.subscribe(&path, Reach::Direct(publisher.id())),

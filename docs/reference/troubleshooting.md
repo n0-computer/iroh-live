@@ -36,7 +36,7 @@ keep the router alive. See [Nodes, sessions and routes](../advanced/nodes.md#mou
 The policy of this node or the other one refused the peer. A filter, such as
 a contact list, covers both directions, so it also stops this node from
 dialing a stranger. `NodeConfig::default()` lets peers publish nothing, so a
-peer that publishes into it, such as a caller, needs `LiveLayout::config()`.
+peer that publishes into it, such as a caller, needs `LivePaths::config()`.
 See [Control access](../advanced/control-access.md).
 
 ## Picture and sound

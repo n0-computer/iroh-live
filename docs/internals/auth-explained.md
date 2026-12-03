@@ -135,7 +135,7 @@ match (audience, viewer) {
 ## The life of a session
 
 Here is what happens when Bob's node dials Alice's node and the session runs
-for a while. Alice runs `LiveLayout::policy()`, which lets every peer read
+for a while. Alice runs `LivePaths::policy()`, which lets every peer read
 and publish under `live/<its id>/`.
 
 ```text
@@ -292,27 +292,27 @@ readers. iroh-live prevents that with *layouts*: path conventions in which a
 path names its publisher.
 
 ```rust,ignore
-pub trait Layout<P: PeerId> {
+pub trait PathOwnership<P: PeerId> {
     /// The paths `peer` may publish its own broadcasts under.
-    fn scope(&self, peer: &P) -> Prefixes;
+    fn owned_paths(&self, peer: &P) -> Prefixes;
     /// The peer that owns `path`, or `None` for a path outside the layout.
-    fn owner(&self, path: &str) -> Option<P>;
+    fn owner_of(&self, path: &str) -> Option<P>;
 }
 ```
 
-`LiveLayout` puts a peer's broadcasts at `live/<peer id>/<name>`. Its
-`scope` is the prefix `live/<peer id>`, and its `owner` parses the id back
-out of a path. `RoomsLayout` does the same for
+`LivePaths` puts a peer's broadcasts at `live/<peer id>/<name>`. Its
+`owned_paths` is the prefix `live/<peer id>`, and its `owner_of` parses the id back
+out of a path. `RoomPaths` does the same for
 `rooms/<member id>/<topic>/<name>`, with the prefix `rooms/<member id>`, so
 one prefix covers every room the member is in. A pair of layouts is their
 union.
 
-A layout doubles as a policy. `LiveLayout::policy()` admits every peer with
-`Grant::publish_under(layout.scope(peer))`. That grant lets the peer read
+A layout doubles as a policy. `LivePaths::policy()` admits every peer with
+`Grant::publish_under(live_paths.owned_paths(peer))`. That grant lets the peer read
 anything and publish only at paths that name it. Bob can announce
 `live/<bob>/cam`, but an announcement of `live/<carol>/cam` from Bob never
 enters Alice's route table. For a node that also runs rooms, use
-`layout::policy((LiveLayout::default(), RoomsLayout))`.
+`layout::policy((LivePaths::default(), RoomPaths))`.
 
 Two more rules keep impersonation out:
 
@@ -336,7 +336,7 @@ it. When the last claim on a path
 drops, the grant narrows again, and moq ends what local readers read there.
 
 A claim must not let one peer stand in for another, so the publisher has to
-own the path. With `NodeConfig::layout` set, the layout's `owner` decides.
+own the path. With `NodeConfig::path_ownership` set, its `owner_of` decides.
 Without it, exactly one segment of the path must be the publisher's endpoint
 id in canonical hex. No other segment may parse as an endpoint id. A
 node accepts at most 64 claimed paths, and 16 KiB of them, per peer.
@@ -451,7 +451,7 @@ queue or a timeout keeps the session's authorization, as described above.
 ## Where `Audience` comes in
 
 Two library components use `Audience::Peers` today. Everything else in the
-libraries publishes with `Granted`, including `LiveLayout::publish`.
+libraries publishes with `Granted`, including `LivePaths::publish`.
 
 ### Calls
 
@@ -481,7 +481,7 @@ Both halves of access control are at work in a call. The caller's audience
 decides who is offered the call side. The callee's policy decides whether
 the caller's announcement enters its route table. That is why `Calls`
 requires each node's policy to let the other publish at
-`live/<peer id>/call`, as `LiveLayout::policy()` does.
+`live/<peer id>/call`, as `LivePaths::policy()` does.
 
 ### Rooms
 
@@ -582,7 +582,7 @@ admits to read the ticket's path, a JWT holder included. Without it, a
 media relay with no `--rcan-principal` pulls nothing. The pull node runs with
 `Open(Grant::nothing())`, so no publisher may announce anything by default.
 Each pull holds a `PathClaim` for the ticket's path, and the node's layout,
-`(LiveLayout, RoomsLayout)`, checks that the ticket's peer owns it. A ticket
+`(LivePaths, RoomPaths)`, checks that the ticket's peer owns it. A ticket
 for a path the peer does not own fails with `NotOwner`.
 
 ## What isn't there yet
@@ -608,9 +608,9 @@ Which type to use for each goal:
 | To ... | Use |
 |---|---|
 | let every peer read, and nobody publish | the default, `Open(Grant::subscribe_only())` |
-| let every peer read, and publish only under its own id | `LiveLayout::default().config()` |
-| also allow room broadcasts | `layout::config((LiveLayout::default(), RoomsLayout))` |
-| admit only known peers | `layout.policy().filter(..)`, plus `Node::reauthorize` when the set changes |
+| let every peer read, and publish only under its own id | `LivePaths::default().config()` |
+| also allow room broadcasts | `layout::config((LivePaths::default(), RoomPaths))` |
+| admit only known peers | `live_paths.policy().filter(..)`, plus `Node::reauthorize` when the set changes |
 | ask a person before admitting | `Queue`, with a longer `decide_timeout` |
 | require a token from moq-relay's issuer | `Verify::new(JwtVerifier::new(keys))` |
 | delegate rights bound to a device key | `Verify::new(RcanVerifier::new(principal, root))` |

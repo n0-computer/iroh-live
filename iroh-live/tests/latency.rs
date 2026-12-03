@@ -22,8 +22,7 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Node,
-    layout::LiveLayout,
+    LivePaths, Node,
     media::{
         DEFAULT_LATENCY, Delay, IMMEDIATE_LATENCY, LocalBroadcast, PlayerConfig, SubscriptionExt,
         VideoEncoding, VideoFormat, VideoRendition, VideoSource,
@@ -128,11 +127,11 @@ fn offset(received: &[(u64, Instant)], handed: &HashMap<u64, Instant>) -> i128 {
 async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
     let handed: Handed = Arc::default();
 
-    let publisher = Node::new(endpoint().await, LiveLayout::default().config());
+    let publisher = Node::new(endpoint().await, LivePaths::default().config());
     let _router = publisher
         .mount(Router::builder(publisher.endpoint().clone()))
         .spawn();
-    let broadcast: LocalBroadcast = LiveLayout::default()
+    let broadcast: LocalBroadcast = LivePaths::default()
         .publish(&publisher, "latency")
         .expect("failed to publish");
     broadcast
@@ -141,11 +140,11 @@ async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
             VideoEncoding::single(VideoRendition::new("video")),
         )
         .expect("failed to set video");
-    let ticket = LiveLayout::default()
-        .ticket(publisher.id(), "latency")
+    let ticket = LivePaths::default()
+        .ticket_for(publisher.id(), "latency")
         .expect("a valid broadcast name");
 
-    let subscriber = Node::new(endpoint().await, LiveLayout::default().config());
+    let subscriber = Node::new(endpoint().await, LivePaths::default().config());
     let subscribed_at = Instant::now();
     let subscription = subscriber
         .subscribe_ticket(&ticket)

@@ -42,11 +42,10 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, Grant, Node, NodeConfig, PathClaim, Subscription,
-    layout::{Layout, LiveLayout},
+    BroadcastTicket, Grant, LivePaths, Node, NodeConfig, PathClaim, PathOwnership, Subscription,
     policy,
 };
-use iroh_live_rooms::RoomsLayout;
+use iroh_live_rooms::RoomPaths;
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_watcher::Watcher;
@@ -200,14 +199,14 @@ type Clients = Arc<Mutex<HashMap<Client, Budget>>>;
 /// How many budgets the media relay keeps before it forgets the idle ones.
 const CLIENTS_KEPT: usize = 1024;
 
-/// Returns the layout whose paths a pull may claim: `live/` and room paths.
-fn pull_layout() -> (LiveLayout, RoomsLayout) {
-    (LiveLayout::default(), RoomsLayout)
+/// Returns the rule whose paths a pull may claim: `live/` and room paths.
+fn relay_paths() -> (LivePaths, RoomPaths) {
+    (LivePaths::default(), RoomPaths)
 }
 
 /// Reports whether the peer `ticket` names owns the ticket's path, so the media relay may serve it.
 pub(crate) fn owns(ticket: &BroadcastTicket) -> bool {
-    pull_layout().owner(ticket.path().as_str()) == Some(ticket.peer())
+    relay_paths().owner_of(ticket.path().as_str()) == Some(ticket.peer())
 }
 
 /// Returns `cluster` with `requested` reading the broadcast of `ticket`, which a session named as `requested`.
@@ -392,7 +391,7 @@ impl Pulls {
         let config = NodeConfig::default()
             .with_policy(policy::Open(Grant::nothing()))
             .with_table(cluster.origin.clone())
-            .with_layout(pull_layout());
+            .with_path_ownership(relay_paths());
         Self {
             shared: Shared {
                 node: Node::new(endpoint, config),
@@ -827,7 +826,7 @@ mod tests {
 
     #[test]
     fn owner_accepts_only_canonical_live_and_rooms_paths() {
-        let owner = |path: &Path| pull_layout().owner(path.as_str());
+        let owner = |path: &Path| relay_paths().owner_of(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[4; 32]).public();
         assert_eq!(owner(&path(&format!("live/{peer}/cam"))), Some(peer));

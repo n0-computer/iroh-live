@@ -21,10 +21,10 @@ use iroh::{
 };
 use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
-    layout::{self, LiveLayout},
+    layout::{self, LivePaths},
     policy::{self, Authorization, DynPolicy, Event, PeerRequest, Policy},
 };
-use iroh_live_rooms::RoomsLayout;
+use iroh_live_rooms::RoomPaths;
 use moq_net::{Prefix, Prefixes};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
@@ -662,12 +662,12 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
 /// paths that name its endpoint id.
 #[must_use]
 pub fn relay_policy() -> impl Policy<EndpointId> + Clone {
-    layout::policy((LiveLayout::default(), RoomsLayout))
+    layout::policy((LivePaths::default(), RoomPaths))
 }
 
 /// Returns the own paths of `peer`: `live/<peer>/...` and `rooms/<peer>/...`.
 pub(crate) fn own_paths(peer: EndpointId) -> Prefixes {
-    layout::grant(&(LiveLayout::default(), RoomsLayout), peer).publish
+    layout::grant(&(LivePaths::default(), RoomPaths), peer).publish
 }
 
 /// Returns the policy for iroh clients without a token on a private relay.
@@ -851,7 +851,7 @@ mod tests {
     #[test]
     fn a_browser_at_a_ticket_path_publishes_nothing() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
-        let path = LiveLayout::default().path(peer, "cam").expect("a path");
+        let path = LivePaths::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
         let grant = browser_grant(&format!("/{ticket}")).expect("a grant");
         assert!(grant.publish.path.is_empty());
@@ -864,7 +864,7 @@ mod tests {
     #[test]
     fn a_browser_cannot_publish_at_a_pulled_name() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
-        let path = LiveLayout::default().path(peer, "cam").expect("a path");
+        let path = LivePaths::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
         let full = ticket.to_string();
         let bare = full.strip_prefix("irl:").expect("a ticket prefix");
@@ -878,7 +878,7 @@ mod tests {
     fn a_requested_ticket_must_name_its_paths_owner() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         let mallory = iroh::SecretKey::from_bytes(&[8; 32]).public();
-        let own = LiveLayout::default().path(peer, "cam").expect("a path");
+        let own = LivePaths::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, own.clone());
         let (_, found) = requested_ticket(&format!("/{ticket}"))
             .expect("an owned ticket")

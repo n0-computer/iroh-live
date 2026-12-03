@@ -27,8 +27,8 @@ let _cam: moq_net::broadcast::Producer = room.publish("cam")?;
 # }
 ```
 
-The node's policy has to let each peer publish under its `RoomsLayout` scope.
-`iroh_live_node::layout::config((LiveLayout::default(), RoomsLayout))` does that.
+The node's policy has to let each peer publish under its `RoomPaths` scope.
+`iroh_live_node::layout::config((LivePaths::default(), RoomPaths))` does that.
 `Rooms::leave_all` leaves every joined room, which tells the other members
 at once. `Rooms::shutdown`, or the router's shutdown through the handler, then
 stops the gossip and every room joined on it. `iroh_live::RoomsNode` sets up

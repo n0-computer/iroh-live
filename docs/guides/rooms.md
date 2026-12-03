@@ -42,7 +42,7 @@ bootstrap member.
 
 Rooms need the `rooms` feature. `RoomsNode::bind` binds an endpoint and
 sets up a node for rooms on it. The node's config takes the union of
-`LiveLayout` and `RoomsLayout`, so members publish under their room paths,
+`LivePaths` and `RoomPaths`, so members publish under their room paths,
 and the router accepts both the node's sessions and the rooms' gossip.
 `RoomsNode::shutdown` leaves every joined room, which tells the other members
 at once, and then shuts the node and the router down. Dropping the last
@@ -99,10 +99,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Only an application whose config includes `RoomsLayout`, as `RoomsNode`'s
+Only an application whose config includes `RoomPaths`, as `RoomsNode`'s
 does, lets members publish room broadcasts. The `rooms` feature alone grants
 nothing. An application that builds its own node and router composes the
-layouts with `layout::config((LiveLayout::default(), RoomsLayout))`, creates
+layouts with `layout::config((LivePaths::default(), RoomPaths))`, creates
 the service with `Rooms::new(&node)`, and mounts it with `Rooms::mount` next
 to `Node::mount`. A node that joins a room without `Rooms::mount` logs a
 warning, since the other members cannot reach its gossip.

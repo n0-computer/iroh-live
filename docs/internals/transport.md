@@ -57,7 +57,7 @@ grants that keep each peer to its own paths.
 A direct session's routes enter the table only within the session's grant.
 The node's policy decides the grant for each peer. The default policy grants
 `Grant::subscribe_only()`: a peer may read anything and publish nothing.
-`LiveLayout::config()` lets a peer publish under `live/<peer>/`, and the
+`LivePaths::config()` lets a peer publish under `live/<peer>/`, and the
 rooms layout adds `rooms/<peer>/`.
 
 The table is shared by everything on the node, and answers a ticket without
@@ -84,7 +84,7 @@ finds it without its first tracks. The fill runs before the node takes its
 lock, so it may fail or call back into the node without harm. Two callers
 use it:
 
-- `LiveLayout::publish` builds a `LocalBroadcast` in it.
+- `LivePaths::publish` builds a `LocalBroadcast` in it.
 - `Node::publish_value` publishes one latest-value JSON track through a
   `ValueWriter`, which stamps each update. `Subscription::value_track` reads
   such a track on the other side with a `ValueReader`, which reopens the
@@ -335,7 +335,7 @@ as a path that does not parse.
 
 `iroh-live` holds `Calls`, `RoomsNode` (with the `rooms` feature), the
 extension traits below and the re-exports. It is the only crate that joins
-the media crates to the node. `LiveLayout` and `EndpointConfig` live in
+the media crates to the node. `LivePaths` and `EndpointConfig` live in
 `iroh-live-node`, so a service without media, such as `iroh-live-relay`, uses
 them without the facade. [Nodes, sessions and routes](../advanced/nodes.md)
 and [Paths, layouts and tickets](../advanced/paths.md) describe how an

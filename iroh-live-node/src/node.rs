@@ -26,13 +26,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span, trace, warn};
 
 use crate::{
-    Audience, BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, Publication,
-    RelayConfig, RelayLink, Session, Subscription,
+    Audience, BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, PathOwnership,
+    Publication, RelayConfig, RelayLink, Session, Subscription,
     actor::{Actor, ActorMessage},
     admission,
     handshake::{Hop, SessionParts},
     json,
-    layout::Layout,
     policy::{self, Authorization, DynPolicy, Policy},
     publish, reauth, relay, route,
     state::State,
@@ -100,12 +99,12 @@ pub struct NodeConfig {
     /// under the hop derived from the endpoint id.
     #[debug("{}", table.is_some())]
     pub table: Option<origin::Producer>,
-    /// The path layout that names the peer owning a path, for [`Node::claim_path`].
+    /// The rule that names the peer owning a path, for [`Node::claim_path`].
     ///
     /// `None` uses the generic rule: a path is a peer's when exactly one of
     /// its segments is the peer's endpoint id.
-    #[debug("{}", layout.is_some())]
-    pub layout: Option<Arc<dyn Layout<EndpointId>>>,
+    #[debug("{}", path_ownership.is_some())]
+    pub path_ownership: Option<Arc<dyn PathOwnership<EndpointId>>>,
 }
 
 impl Default for NodeConfig {
@@ -114,7 +113,7 @@ impl Default for NodeConfig {
             policy: None,
             decide_timeout: DECIDE_TIMEOUT,
             table: None,
-            layout: None,
+            path_ownership: None,
         }
     }
 }
@@ -145,12 +144,12 @@ impl NodeConfig {
         self
     }
 
-    /// Returns this configuration with `layout` naming the peer that owns a path.
+    /// Returns this configuration with `rule` naming the peer that owns a path.
     ///
-    /// See [`layout`](Self::layout).
+    /// See [`path_ownership`](Self::path_ownership).
     #[must_use]
-    pub fn with_layout(mut self, layout: impl Layout<EndpointId>) -> Self {
-        self.layout = Some(Arc::new(layout));
+    pub fn with_path_ownership(mut self, rule: impl PathOwnership<EndpointId>) -> Self {
+        self.path_ownership = Some(Arc::new(rule));
         self
     }
 }
@@ -200,7 +199,7 @@ pub(crate) struct Shared {
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
     pub(crate) reauth_notify: Notify,
-    pub(crate) layout: Option<Arc<dyn Layout<EndpointId>>>,
+    pub(crate) path_ownership: Option<Arc<dyn PathOwnership<EndpointId>>>,
     pub(crate) table: origin::Producer,
     /// The node's publications and links.
     ///
@@ -268,7 +267,7 @@ impl Node {
             decide_timeout: config.decide_timeout,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
-            layout: config.layout,
+            path_ownership: config.path_ownership,
             table,
             state: Mutex::new(State::default()),
             sessions: Watchable::new(Vec::new()),

@@ -17,8 +17,7 @@ use std::{
 
 use iroh::{Endpoint, protocol::Router};
 use iroh_live::{
-    MinimalPreset, Node, Reach, Subscription,
-    layout::LiveLayout,
+    LivePaths, MinimalPreset, Node, Reach, Subscription,
     media::{
         Adaptation, LocalBroadcast, Player, PlayerConfig, Rate, RemoteBroadcast, RenditionMode,
         SubscriptionExt, VideoEncoding, VideoFrames, VideoRendition, VideoSource,
@@ -132,9 +131,9 @@ impl Fixture {
             .expect("the subscriber bind task failed")
             .expect("failed to bind the subscriber endpoint");
 
-        let publisher = Node::new(publisher_endpoint.clone(), LiveLayout::default().config());
+        let publisher = Node::new(publisher_endpoint.clone(), LivePaths::default().config());
         let _router = publisher.mount(Router::builder(publisher_endpoint)).spawn();
-        let broadcast: LocalBroadcast = LiveLayout::default()
+        let broadcast: LocalBroadcast = LivePaths::default()
             .publish(&publisher, "patchbay")
             .expect("failed to publish");
         broadcast
@@ -143,13 +142,13 @@ impl Fixture {
 
         // No address lookup. The lab gives each device a fixed address.
         let publisher_addr = publisher.endpoint().addr();
-        let subscriber = Node::new(subscriber_endpoint, LiveLayout::default().config());
+        let subscriber = Node::new(subscriber_endpoint, LivePaths::default().config());
         subscriber
             .connect(publisher_addr)
             .await
             .expect("failed to connect");
-        let ticket = LiveLayout::default()
-            .ticket(publisher.id(), "patchbay")
+        let ticket = LivePaths::default()
+            .ticket_for(publisher.id(), "patchbay")
             .expect("a valid broadcast name");
         let subscription = subscriber
             .subscribe(ticket.path(), Reach::Direct(ticket.peer()))

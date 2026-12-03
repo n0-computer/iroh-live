@@ -7,8 +7,8 @@
 //! - [`AudienceKind`]: an [`Audience`] as a registry keeps it, the current set.
 //! - [`visible_paths`]: the paths a link may see, given its [`Viewer`].
 //! - [`policy`]: who may hold a session, and with which [`Grant`].
-//! - [`Layout`]: a path convention, which says where each peer publishes and
-//!   who owns a path.
+//! - [`PathOwnership`]: a rule for which peer owns a path, and which paths each
+//!   peer owns.
 //!
 //! The default build carries no JWT or crypto stack. The `jwt` feature adds
 //! `policy::JwtVerifier` on moq-auth, and the `rcan` feature adds
@@ -431,46 +431,46 @@ pub enum Viewer<'a, P: PeerId> {
     Relay,
 }
 
-/// A path convention: where each peer publishes, and which peer owns a path.
+/// A rule for which peer owns a path, and which paths each peer owns.
 ///
-/// The two halves agree: [`owner`](Self::owner) of a path that
-/// [`scope`](Self::scope) gives a peer names that peer or no one.
+/// The two halves agree: [`owner_of`](Self::owner_of) a path that
+/// [`owned_paths`](Self::owned_paths) gives a peer names that peer or no one.
 ///
 /// Ownership must carry down to sub-paths: every path beneath a path a peer
 /// owns is owned by that peer or by no one. A grant is a set of prefixes,
 /// so a peer that may publish at a path it owns, such as through a ticket
-/// claim, may publish beneath it too. A layout whose owner is a later
+/// claim, may publish beneath it too. A rule whose owner is a later
 /// segment, such as `<name>/<peer>`, breaks this: a claim on `cam/<bob>`
 /// would let Bob publish `cam/<bob>/<carol>`, which names Carol.
 ///
-/// A pair `(A, B)` is the union of two layouts.
-pub trait Layout<P: PeerId>: Debug + Send + Sync + 'static {
-    /// Returns the paths `peer` may publish its own broadcasts under.
-    fn scope(&self, peer: &P) -> Prefixes;
+/// A pair `(A, B)` is the union of two rules.
+pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
+    /// Returns the prefixes of the paths `peer` owns.
+    fn owned_paths(&self, peer: &P) -> Prefixes;
 
-    /// Returns the peer that owns `path`, or `None` for a path outside the layout.
-    fn owner(&self, path: &str) -> Option<P>;
+    /// Returns the peer that owns `path`, or `None` for a path outside this rule.
+    fn owner_of(&self, path: &str) -> Option<P>;
 }
 
-impl<P: PeerId, T: Layout<P> + ?Sized> Layout<P> for Arc<T> {
-    fn scope(&self, peer: &P) -> Prefixes {
-        (**self).scope(peer)
+impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
+    fn owned_paths(&self, peer: &P) -> Prefixes {
+        (**self).owned_paths(peer)
     }
 
-    fn owner(&self, path: &str) -> Option<P> {
-        (**self).owner(path)
+    fn owner_of(&self, path: &str) -> Option<P> {
+        (**self).owner_of(path)
     }
 }
 
-impl<P: PeerId, A: Layout<P>, B: Layout<P>> Layout<P> for (A, B) {
-    fn scope(&self, peer: &P) -> Prefixes {
-        let mut scope = self.0.scope(peer);
-        scope.extend(self.1.scope(peer).iter().cloned());
-        scope
+impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (A, B) {
+    fn owned_paths(&self, peer: &P) -> Prefixes {
+        let mut owned = self.0.owned_paths(peer);
+        owned.extend(self.1.owned_paths(peer).iter().cloned());
+        owned
     }
 
-    fn owner(&self, path: &str) -> Option<P> {
-        self.0.owner(path).or_else(|| self.1.owner(path))
+    fn owner_of(&self, path: &str) -> Option<P> {
+        self.0.owner_of(path).or_else(|| self.1.owner_of(path))
     }
 }
 
@@ -526,12 +526,12 @@ fn visible<P: PeerId>(
 mod tests {
     use super::*;
 
-    /// A layout that gives each peer `<root>/<peer>`.
+    /// A rule that gives each peer `<root>/<peer>`.
     #[derive(Debug)]
     struct Under(&'static str);
 
-    impl Layout<String> for Under {
-        fn scope(&self, peer: &String) -> Prefixes {
+    impl PathOwnership<String> for Under {
+        fn owned_paths(&self, peer: &String) -> Prefixes {
             Prefixes::from(
                 format!("{}/{peer}", self.0)
                     .parse::<Prefix>()
@@ -539,7 +539,7 @@ mod tests {
             )
         }
 
-        fn owner(&self, path: &str) -> Option<String> {
+        fn owner_of(&self, path: &str) -> Option<String> {
             let rest = path.strip_prefix(self.0)?.strip_prefix('/')?;
             let (peer, name) = rest.split_once('/')?;
             (!name.is_empty()).then(|| peer.to_owned())
@@ -547,16 +547,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pair_of_layouts_is_their_union() {
+    fn a_pair_of_rules_is_their_union() {
         let both = (Under("live"), Arc::new(Under("rooms")));
         let bob = "bob".to_owned();
-        let scope = both.scope(&bob);
+        let scope = both.owned_paths(&bob);
         assert!(scope.matches("live/bob/cam"));
         assert!(scope.matches("rooms/bob/cam"));
         assert!(!scope.matches("live/carol/cam"));
-        assert_eq!(both.owner("live/bob/cam"), Some(bob.clone()));
-        assert_eq!(both.owner("rooms/bob/cam"), Some(bob));
-        assert_eq!(both.owner("other/bob/cam"), None);
+        assert_eq!(both.owner_of("live/bob/cam"), Some(bob.clone()));
+        assert_eq!(both.owner_of("rooms/bob/cam"), Some(bob));
+        assert_eq!(both.owner_of("other/bob/cam"), None);
     }
 
     #[test]

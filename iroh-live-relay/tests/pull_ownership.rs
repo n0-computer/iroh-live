@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use iroh::SecretKey;
-use iroh_live::{BroadcastTicket, layout::LiveLayout};
+use iroh_live::{BroadcastTicket, LivePaths};
 use iroh_live_node::{
     Audience,
     test_util::{TestNode, endpoint, step},
@@ -26,9 +26,9 @@ fn cluster() -> (Cluster, AbortOnDropHandle<()>) {
 
 /// Starts a node that serves `live/<its id>/<name>`.
 async fn publisher(name: &str) -> TestNode {
-    let publisher = TestNode::spawn(LiveLayout::default().config()).await;
-    let path = LiveLayout::default()
-        .path(publisher.id(), name)
+    let publisher = TestNode::spawn(LivePaths::default().config()).await;
+    let path = LivePaths::default()
+        .path_for(publisher.id(), name)
         .expect("a path");
     let publication = publisher
         .node
@@ -61,8 +61,8 @@ async fn a_pull_of_another_peers_path_is_refused() {
     let (cluster, _driver) = cluster();
     let victim = publisher("cam").await;
     let mallory = SecretKey::generate().public();
-    let victim_path = LiveLayout::default()
-        .path(victim.node.id(), "cam")
+    let victim_path = LivePaths::default()
+        .path_for(victim.node.id(), "cam")
         .expect("a path");
     let forged = BroadcastTicket::at(mallory, victim_path.clone());
     let requested = forged.to_string();
@@ -106,8 +106,8 @@ async fn a_path_in_a_custom_scheme_is_refused() {
 async fn a_ticket_with_reserved_characters_mounts_once() {
     let (cluster, _driver) = cluster();
     let publisher = publisher("100%").await;
-    let path = LiveLayout::default()
-        .path(publisher.node.id(), "100%")
+    let path = LivePaths::default()
+        .path_for(publisher.node.id(), "100%")
         .expect("a path");
     let ticket = BroadcastTicket::at(publisher.node.id(), path.clone());
     let raw = ticket.to_string();

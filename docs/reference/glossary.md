@@ -21,7 +21,7 @@ These docs use each term below in one meaning only.
 | Instance | One announcement of a broadcast by its publisher. It can reach a node over several routes, and a subscription moves between them. See [Nodes, sessions and routes](../advanced/nodes.md#switching-routes) |
 | iroh relay | A server of iroh's that forwards encrypted QUIC packets between two endpoints that cannot reach each other directly. iroh uses one by itself when hole punching fails. It cannot read the media. See [iroh relays and media relays](../concepts/relays.md) |
 | Ladder | The renditions of one source |
-| Layout | A rule for paths: where each peer publishes, and which peer owns a path. `LiveLayout` and `RoomsLayout` are layouts. See [Paths, layouts and tickets](../advanced/paths.md) |
+| Layout | A rule for paths: where each peer publishes, and which peer owns a path. `LivePaths` and `RoomPaths` are layouts. See [Paths, layouts and tickets](../advanced/paths.md) |
 | Media relay | A MoQ server that receives a broadcast once and forwards it to many viewers, browsers included. `iroh-live-relay` is iroh-live's, and moq-relay is another. It reads the media it forwards. See [iroh relays and media relays](../concepts/relays.md) |
 | Member | A node in a room. Not "participant". See [Calls and rooms](../guides/calls-and-rooms.md#rooms) |
 | MoQ | Media over QUIC, the publish and subscribe protocol iroh-live speaks |

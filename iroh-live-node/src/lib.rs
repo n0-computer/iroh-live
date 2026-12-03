@@ -44,7 +44,7 @@
 //!   [`EndpointConfig`] binds an endpoint with it, a secret key and mDNS.
 //! - [`crypto_provider`]: the rustls crypto provider iroh and moq share,
 //!   picked by the `crypto-*` features. [`MinimalPreset`] sets only it.
-//! - [`layout::LiveLayout`]: the `<root>/<peer>/<name>` path convention, with
+//! - [`LivePaths`]: the `<root>/<peer>/<name>` path convention, with
 //!   the policy that lets each peer publish only under its own id.
 //!
 //! Every link runs a connection monitor, and [`Subscription::serving_link`]
@@ -71,7 +71,7 @@
 //! [`Node::subscribe_ticket`] claims a [`BroadcastTicket`]'s path for its peer
 //! with [`Node::claim_path`], which widens the peer's grant to exactly that
 //! path while the subscription lives. The peer has to own the path (see
-//! [`NodeConfig::layout`]), so a claim never overlaps another peer's paths.
+//! [`NodeConfig::path_ownership`]), so a claim never overlaps another peer's paths.
 //!
 //! The grants also keep one publisher from taking over another's readers. moq
 //! moves a reader between routes that claim the same instance, so a peer or
@@ -106,8 +106,14 @@ mod crypto;
 mod endpoint;
 mod error;
 mod handshake;
-pub mod layout;
+/// The old home of the path convention items, kept until the publish rework lands.
+pub mod layout {
+    pub use moq_ext_access::PathOwnership;
+
+    pub use crate::live_paths::{LivePaths, config, grant, policy};
+}
 mod link;
+mod live_paths;
 mod node;
 pub mod policy;
 mod preset;
@@ -124,7 +130,7 @@ pub mod test_util;
 mod ticket;
 mod value;
 
-pub use moq_ext_access::{Direction, LinkKind};
+pub use moq_ext_access::{Direction, LinkKind, PathOwnership};
 pub use moq_ext_adaptive::NetworkSample;
 pub use moq_ext_json::{ValueError, ValueWriter};
 /// Typed JSON tracks, as [`Node::publish_value`] and [`Subscription::value_track`] use them.
@@ -143,6 +149,7 @@ pub use self::{
     endpoint::{EndpointConfig, EndpointError, Mdns, load_or_create_secret_key},
     error::Error,
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},
+    live_paths::LivePaths,
     node::{DECIDE_TIMEOUT, Node, NodeConfig, Reach},
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, UnpublishOnDrop},

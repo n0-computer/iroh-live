@@ -7,8 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Node,
-    layout::LiveLayout,
+    BroadcastTicket, EndpointConfig, LivePaths, Node,
     media::{self, LocalBroadcast, Player, PlayerConfig, RenditionMode},
 };
 use n0_error::{Result, anyerr};
@@ -176,7 +175,7 @@ async fn run_streams(node: &Node, config: &RunConfig) -> Result {
     for send in &config.send {
         match setup_send(node, send).await {
             Ok(published) => {
-                let ticket = LiveLayout::default().ticket(node.id(), &send.name)?;
+                let ticket = LivePaths::default().ticket_for(node.id(), &send.name)?;
                 println!("[send] {}: {ticket}", send.name);
                 broadcasts.push(published);
             }
@@ -259,7 +258,7 @@ struct Receiver {
 
 /// Publishes one `[[send]]` block.
 async fn setup_send(node: &Node, config: &SendConfig) -> Result<LocalBroadcast> {
-    let broadcast: LocalBroadcast = LiveLayout::default().publish(node, &config.name)?;
+    let broadcast: LocalBroadcast = LivePaths::default().publish(node, &config.name)?;
     source::configure(&broadcast, &config.capture, None).await?;
     Ok(broadcast)
 }

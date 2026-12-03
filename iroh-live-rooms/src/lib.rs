@@ -35,9 +35,9 @@
 //! with the people you want in the room, over a channel you trust.
 //!
 //! The node's [policy](iroh_live_node::NodeConfig::with_policy) has to let
-//! each peer publish under its [`RoomsLayout`] scope, or [`Room::subscribe`]
+//! each peer publish under its [`RoomPaths`] scope, or [`Room::subscribe`]
 //! fails.
-//! [`policy((LiveLayout::default(), RoomsLayout))`](iroh_live_node::layout::policy)
+//! [`policy((LivePaths::default(), RoomPaths))`](iroh_live_node::layout::policy)
 //! does that.
 //!
 //! ```no_run
@@ -89,7 +89,7 @@ mod ticket;
 
 pub use self::{
     members::{MemberSubscriptions, MemberValue, MemberValues},
-    room::{MemberConnection, Room, RoomMember, RoomState, RoomsLayout},
+    room::{MemberConnection, Room, RoomMember, RoomPaths, RoomState},
     rooms::{ALPN, Error, Rooms},
     ticket::RoomTicket,
 };

@@ -12,7 +12,7 @@ The defaults are safe for the common cases:
 | Setup | Every peer may |
 |---|---|
 | `NodeConfig::default()` | Read everything, and publish nothing |
-| `LiveLayout::config()` | Read everything, and publish under `live/<its id>/` |
+| `LivePaths::config()` | Read everything, and publish under `live/<its id>/` |
 | A ticket on any node | `Node::subscribe_ticket` also lets the ticket's publisher publish that one path, while the subscription lives |
 
 "Read everything" means every publication with the default audience. A
@@ -28,7 +28,7 @@ contact list, a queue that asks a person, or a token verifier.
 
 ```rust,ignore
 // Admits only contacts, each with the layout's grant.
-let policy = LiveLayout::default()
+let policy = LivePaths::default()
     .policy()
     .filter(move |request| contacts.get().contains(request.peer()));
 ```

@@ -8,8 +8,7 @@ use std::time::Duration;
 use clap::Parser;
 use iroh::EndpointId;
 use iroh_live::{
-    EndpointConfig, Mdns, Node,
-    layout::LiveLayout,
+    EndpointConfig, LivePaths, Mdns, Node,
     media::{PlayerConfig, SubscriptionExt},
     node::{Reach, RelayConfig},
 };
@@ -27,7 +26,7 @@ async fn main() -> n0_error::Result {
         .bind()
         .await?;
     // Only dials, so it needs no router.
-    let node = Node::new(endpoint.clone(), LiveLayout::default().config());
+    let node = Node::new(endpoint.clone(), LivePaths::default().config());
 
     info!(relay = %cli.relay, name = %cli.name, frames = cli.frames, "subscribing");
     // The link redials, and the subscribe waits until the relay routes the name.

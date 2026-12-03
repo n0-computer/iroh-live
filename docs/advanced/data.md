@@ -30,22 +30,22 @@ use std::time::Duration;
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     Audience, EndpointConfig, Node, Reach,
-    layout::LiveLayout,
+    LivePaths,
     moq_net::{Timescale, Timestamp, frame::Frame, time::Instant, track},
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let layout = LiveLayout::default();
+    let live_paths = LivePaths::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), layout.config());
+    let node = Node::new(endpoint.clone(), live_paths.config());
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     match std::env::args().nth(1) {
         None => {
             let me = node.id();
             println!("read with: {me}");
-            let path = layout.path(me, "control")?;
+            let path = live_paths.path_for(me, "control")?;
             let publication = node.publish(path, Audience::Granted)?;
             let mut control = publication
                 .broadcast()
@@ -62,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(id) => {
             let peer: EndpointId = id.parse()?;
-            let path = layout.path(peer, "control")?;
+            let path = live_paths.path_for(peer, "control")?;
             let subscription = node.subscribe(path, Reach::Direct(peer)).await?;
             let mut control = subscription
                 .broadcast()
@@ -146,7 +146,7 @@ tracks.
 
 ## Without the media crates
 
-`LiveLayout` and the media crates are conveniences over `Node`. A program
+`LivePaths` and the media crates are conveniences over `Node`. A program
 with its own path layout or access rules, or with no media at all, uses
 `Node` from `iroh_live::node` (the `iroh-live-node` crate). It gets the same
 sessions, route table and relay links.

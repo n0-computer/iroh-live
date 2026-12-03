@@ -24,9 +24,8 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Node,
+    BroadcastTicket, EndpointConfig, LivePaths, Node,
     calls::{Call, Calls},
-    layout::LiveLayout,
     media::{
         AudioEncoding, AudioMode, AudioSource, Catalog, FrameSender, LocalBroadcast, Player,
         PlayerConfig, RemoteBroadcast, RenditionMode, SubscriptionExt, VideoEncoding, VideoFormat,
@@ -120,7 +119,7 @@ const PEER_TIMEOUT: Duration = Duration::from_secs(20);
 /// no key, so without `IROH_SECRET` every screen gets a new endpoint id.
 async fn bind_node() -> Result<(Node, Router)> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), LiveLayout::default().config());
+    let node = Node::new(endpoint.clone(), LivePaths::default().config());
     let router = node.mount(Router::builder(endpoint)).spawn();
     Ok((node, router))
 }
@@ -402,7 +401,7 @@ async fn dial_impl(ticket: String, size: Size) -> Result<jlong> {
 
     let output = speaker().await;
     // Published to nobody, then offered to the peer.
-    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &LiveLayout::default())?;
+    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &LivePaths::default())?;
     let (camera, _preview) = set_camera(&broadcast, size)?;
     set_microphone(&broadcast, output.as_ref()).await;
 
@@ -452,7 +451,7 @@ async fn answer_impl(size: Size) -> Result<jlong> {
     // Start the camera now, so the preview runs while the ticket is on screen
     // and the peer's first frame does not wait for the device to open.
     let output = speaker().await;
-    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &LiveLayout::default())?;
+    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &LivePaths::default())?;
     let (camera, preview) = set_camera(&broadcast, size)?;
     set_microphone(&broadcast, output.as_ref()).await;
 
@@ -550,12 +549,14 @@ async fn publish_impl(name: String, size: Size) -> Result<jlong> {
     let (node, router) = bind_node().await?;
     info!(id = %node.endpoint().id().fmt_short(), "endpoint ready");
 
-    let broadcast: LocalBroadcast = LiveLayout::default().publish(&node, &name)?;
+    let broadcast: LocalBroadcast = LivePaths::default().publish(&node, &name)?;
     let (camera, preview) = set_camera(&broadcast, size)?;
     // A publish-only session plays no sound, so there is no echo to cancel.
     set_microphone(&broadcast, None).await;
 
-    let ticket = LiveLayout::default().ticket(node.id(), &name)?.to_string();
+    let ticket = LivePaths::default()
+        .ticket_for(node.id(), &name)?
+        .to_string();
     info!(%ticket, "broadcast published");
 
     let mut session = SessionHandle::new();

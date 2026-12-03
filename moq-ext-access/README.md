@@ -19,8 +19,8 @@ add token verifiers.
   `from_fn` and `filter` compose policies. `Queue` hands
   each decision to the application, and `Verify` decides with a token
   verifier.
-- `Layout`: a path convention, which says where each peer publishes and who
-  owns a path.
+- `PathOwnership`: a rule for which peer owns a path, and which paths each
+  peer owns.
 
 ```rust
 use moq_ext_access::{Grant, policy::{self, Policy}};

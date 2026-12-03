@@ -1,13 +1,13 @@
-//! The `<root>/<peer>/<name>` path layout.
+//! The `<root>/<peer>/<name>` path convention.
 //!
-//! The node takes any path. [`LiveLayout`] publishes a peer's broadcasts
-//! under `<root>/<peer>/`, and lets a peer publish only there, so no peer can
-//! publish at a path that names another.
+//! The node takes any path. [`LivePaths`] puts a peer's broadcasts under
+//! `<root>/<peer>/`, and as a [`PathOwnership`] rule lets a peer publish only
+//! there, so no peer can publish at a path that names another.
 //!
-//! Rooms paths (`rooms/...`) belong to `iroh-live-rooms`.
+//! Room paths (`rooms/...`) belong to `iroh-live-rooms`.
 
 use iroh::EndpointId;
-pub use moq_ext_access::Layout;
+use moq_ext_access::PathOwnership;
 use moq_net::{Path, Prefix, Prefixes, broadcast};
 use n0_error::e;
 
@@ -16,10 +16,10 @@ use crate::{
     policy::{self, PeerRequest, Policy},
 };
 
-/// The root of a layout that names none.
+/// The root of a convention that names none.
 const DEFAULT_ROOT: &str = "live";
 
-/// The `<root>/<peer>/<name>` layout, with the root `live` by default.
+/// The `<root>/<peer>/<name>` convention, with the root `live` by default.
 ///
 /// Two peers with different roots do not see each other's broadcasts: the
 /// node reports [`NotGranted`](Error::NotGranted).
@@ -27,44 +27,44 @@ const DEFAULT_ROOT: &str = "live";
 /// # Examples
 ///
 /// ```
-/// use iroh_live_node::layout::LiveLayout;
+/// use iroh_live_node::LivePaths;
 ///
-/// let layout = LiveLayout::default();
+/// let live_paths = LivePaths::default();
 /// let peer = iroh::SecretKey::generate().public();
-/// let path = layout.path(peer, "studio")?;
+/// let path = live_paths.path_for(peer, "studio")?;
 /// assert_eq!(path.as_str(), format!("live/{peer}/studio"));
-/// assert_eq!(layout.parse(&path), Some((peer, "studio")));
+/// assert_eq!(live_paths.peer_and_name(&path), Some((peer, "studio")));
 /// # Ok::<(), iroh_live_node::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LiveLayout {
+pub struct LivePaths {
     root: String,
 }
 
-impl Default for LiveLayout {
+impl Default for LivePaths {
     fn default() -> Self {
-        Self::new(DEFAULT_ROOT)
+        Self::with_root(DEFAULT_ROOT)
     }
 }
 
-impl LiveLayout {
-    /// Creates a layout under `root`.
+impl LivePaths {
+    /// Creates the convention under `root`.
     ///
     /// # Panics
     ///
     /// Panics unless `root` is one valid path segment: not empty, no `/`, and
     /// not a wildcard.
     #[must_use]
-    pub fn new(root: impl Into<String>) -> Self {
+    pub fn with_root(root: impl Into<String>) -> Self {
         let root = root.into();
         assert!(
             !root.is_empty() && !root.contains('/') && root.parse::<Prefix>().is_ok(),
-            "the root of a layout is one valid path segment, not {root:?}"
+            "the root of the live paths is one valid path segment, not {root:?}"
         );
         Self { root }
     }
 
-    /// Returns the first segment of every path in this layout.
+    /// Returns the first segment of every path in this convention.
     #[must_use]
     pub fn root(&self) -> &str {
         &self.root
@@ -76,7 +76,7 @@ impl LiveLayout {
     ///
     /// Fails with [`Error::InvalidPath`] if `name` is empty, has an empty
     /// segment, or makes no valid path.
-    pub fn path(&self, peer: EndpointId, name: &str) -> Result<Path, Error> {
+    pub fn path_for(&self, peer: EndpointId, name: &str) -> Result<Path, Error> {
         let invalid = || {
             e!(Error::InvalidPath {
                 path: name.to_owned()
@@ -90,13 +90,13 @@ impl LiveLayout {
         Path::new(&path).map_err(|_| invalid())
     }
 
-    /// Splits a path of this layout into the peer and the name.
+    /// Splits a path of this convention into the peer and the name.
     ///
-    /// The inverse of [`path`](Self::path). Returns `None` for a path
+    /// The inverse of [`path_for`](Self::path_for). Returns `None` for a path
     /// elsewhere, one whose second segment is not an endpoint id in its
     /// canonical hex spelling, or one without a name.
     #[must_use]
-    pub fn parse<'a>(&self, path: &'a Path) -> Option<(EndpointId, &'a str)> {
+    pub fn peer_and_name<'a>(&self, path: &'a Path) -> Option<(EndpointId, &'a str)> {
         let (peer, name) = path
             .as_str()
             .strip_prefix(&self.root)?
@@ -106,11 +106,11 @@ impl LiveLayout {
         (id.to_string() == peer && !name.is_empty()).then_some((id, name))
     }
 
-    /// Returns a policy that admits every peer with its [`grant`] under this layout.
+    /// Returns a policy that admits every peer with its [`grant`] under this convention.
     ///
     /// Narrow it with [`Policy::filter`], and call `Node::reauthorize` when
     /// the filter's state changes. To let peers publish room broadcasts too,
-    /// pass the pair of this layout and the rooms layout to [`policy()`].
+    /// pass the pair of this convention and the room paths to [`policy()`].
     ///
     /// # Examples
     ///
@@ -119,12 +119,12 @@ impl LiveLayout {
     /// ```
     /// use std::collections::BTreeSet;
     ///
-    /// use iroh_live_node::{NodeConfig, layout::LiveLayout, policy::Policy};
+    /// use iroh_live_node::{LivePaths, NodeConfig, policy::Policy};
     /// use n0_watcher::{Watchable, Watcher};
     ///
     /// let contacts = Watchable::new(BTreeSet::<iroh::EndpointId>::new());
     /// let known = contacts.clone();
-    /// let policy = LiveLayout::default()
+    /// let policy = LivePaths::default()
     ///     .policy()
     ///     .filter(move |request| known.get().contains(request.peer()));
     /// let config = NodeConfig::default().with_policy(policy);
@@ -135,10 +135,11 @@ impl LiveLayout {
         policy(self.clone())
     }
 
-    /// Returns the [`NodeConfig`] of a node on this layout, with its [`policy`](Self::policy).
+    /// Returns the [`NodeConfig`] of a node on this convention, with its [`policy`](Self::policy).
     ///
-    /// The config's [`layout`](NodeConfig::layout) is this layout, so ticket
-    /// claims follow its [`owner`](Layout::owner) rule.
+    /// The config's [`path_ownership`](NodeConfig::path_ownership) is this
+    /// convention, so ticket claims follow its
+    /// [`owner_of`](PathOwnership::owner_of) rule.
     #[must_use]
     pub fn config(&self) -> NodeConfig {
         config(self.clone())
@@ -155,7 +156,7 @@ impl LiveLayout {
     /// when it is closed, since the node holds the broadcast open while it is
     /// published. To keep the [`Publication`](crate::Publication), or
     /// to publish to another audience, use [`Node::publish_with`] with
-    /// [`path`](Self::path).
+    /// [`path_for`](Self::path_for).
     ///
     /// # Errors
     ///
@@ -165,12 +166,12 @@ impl LiveLayout {
     /// # Examples
     ///
     /// ```no_run
-    /// use iroh_live_node::{Node, layout::LiveLayout};
+    /// use iroh_live_node::{LivePaths, Node};
     /// use moq_net::broadcast;
     ///
     /// # fn run(node: Node) -> Result<(), Box<dyn std::error::Error>> {
-    /// let layout = LiveLayout::default();
-    /// let producer: broadcast::Producer = layout.publish(&node, "studio")?;
+    /// let live_paths = LivePaths::default();
+    /// let producer: broadcast::Producer = live_paths.publish(&node, "studio")?;
     /// # drop(producer);
     /// # Ok(())
     /// # }
@@ -179,7 +180,7 @@ impl LiveLayout {
     where
         B: TryFrom<broadcast::Producer, Error: std::error::Error + Send + Sync + 'static>,
     {
-        let path = self.path(node.id(), name)?;
+        let path = self.path_for(node.id(), name)?;
         let (_publication, broadcast) = node.publish_with(path, Audience::Granted, |producer| {
             B::try_from(producer.clone())
         })?;
@@ -192,57 +193,57 @@ impl LiveLayout {
     ///
     /// # Errors
     ///
-    /// Fails like [`path`](Self::path).
-    pub fn ticket(&self, peer: EndpointId, name: &str) -> Result<BroadcastTicket, Error> {
-        Ok(BroadcastTicket::at(peer, self.path(peer, name)?))
+    /// Fails like [`path_for`](Self::path_for).
+    pub fn ticket_for(&self, peer: EndpointId, name: &str) -> Result<BroadcastTicket, Error> {
+        Ok(BroadcastTicket::at(peer, self.path_for(peer, name)?))
     }
 }
 
-impl Layout<EndpointId> for LiveLayout {
+impl PathOwnership<EndpointId> for LivePaths {
     /// Returns `<root>/<peer>`, which covers every path beneath it.
-    fn scope(&self, peer: &EndpointId) -> Prefixes {
+    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
         let prefix: Prefix = format!("{}/{peer}", self.root)
             .parse()
             .expect("the root and an endpoint id are valid path segments");
         Prefixes::from(prefix)
     }
 
-    /// Returns the peer a path names, if [`path`](LiveLayout::path) spells it that way.
-    fn owner(&self, path: &str) -> Option<EndpointId> {
+    /// Returns the peer a path names, if [`path_for`](LivePaths::path_for) spells it that way.
+    fn owner_of(&self, path: &str) -> Option<EndpointId> {
         let path = Path::new(path).ok()?;
-        let (peer, name) = self.parse(&path)?;
-        (self.path(peer, name).ok()? == path).then_some(peer)
+        let (peer, name) = self.peer_and_name(&path)?;
+        (self.path_for(peer, name).ok()? == path).then_some(peer)
     }
 }
 
-/// Returns the grant a node gives `peer` under `layout`.
+/// Returns the grant a node gives `peer` under `rule`.
 ///
-/// The peer may subscribe to anything, and publish only under its
-/// [`scope`](Layout::scope) in `layout`.
+/// The peer may subscribe to anything, and publish only at the paths `rule`
+/// says it [owns](PathOwnership::owned_paths).
 #[must_use]
-pub fn grant(layout: &impl Layout<EndpointId>, peer: EndpointId) -> Grant {
-    Grant::publish_under(layout.scope(&peer))
+pub fn grant(rule: &impl PathOwnership<EndpointId>, peer: EndpointId) -> Grant {
+    Grant::publish_under(rule.owned_paths(&peer))
 }
 
-/// Returns a policy that admits every peer with its [`grant`] under `layout`.
+/// Returns a policy that admits every peer with its [`grant`] under `rule`.
 ///
-/// A pair of layouts is their union. For example,
-/// `policy((LiveLayout::default(), RoomsLayout))` lets every peer publish its
+/// A pair of rules is their union. For example,
+/// `policy((LivePaths::default(), RoomPaths))` lets every peer publish its
 /// own broadcasts and its room broadcasts.
 #[must_use]
-pub fn policy(layout: impl Layout<EndpointId> + Clone) -> impl Policy<EndpointId> + Clone {
-    policy::from_fn(move |request: &PeerRequest| Ok(grant(&layout, *request.peer()).into()))
+pub fn policy(rule: impl PathOwnership<EndpointId> + Clone) -> impl Policy<EndpointId> + Clone {
+    policy::from_fn(move |request: &PeerRequest| Ok(grant(&rule, *request.peer()).into()))
 }
 
-/// Returns the [`NodeConfig`] of a node on `layout`, with its [`policy()`].
+/// Returns the [`NodeConfig`] of a node on `rule`, with its [`policy()`].
 ///
-/// The config's [`layout`](NodeConfig::layout) is `layout` too, so
-/// [`Node::claim_path`] grants a peer the paths `layout` says it owns.
+/// The config's [`path_ownership`](NodeConfig::path_ownership) is `rule`
+/// too, so [`Node::claim_path`] grants a peer the paths `rule` says it owns.
 #[must_use]
-pub fn config(layout: impl Layout<EndpointId> + Clone) -> NodeConfig {
+pub fn config(rule: impl PathOwnership<EndpointId> + Clone) -> NodeConfig {
     NodeConfig::default()
-        .with_policy(policy(layout.clone()))
-        .with_layout(layout)
+        .with_policy(policy(rule.clone()))
+        .with_path_ownership(rule)
 }
 
 #[cfg(test)]
@@ -256,91 +257,98 @@ mod tests {
         SecretKey::generate().public()
     }
 
-    /// A node configured from a layout claims only the paths that layout says a peer owns.
+    /// A node configured from a rule claims only the paths that rule says a peer owns.
     #[tokio::test]
-    async fn a_layouts_config_claims_by_its_own_owner_rule() {
-        let layout = LiveLayout::new("cams");
-        let config = layout.config();
-        assert!(config.layout.is_some(), "the config names no layout");
+    async fn a_rules_config_claims_by_its_own_owner_rule() {
+        let live_paths = LivePaths::with_root("cams");
+        let config = live_paths.config();
+        assert!(config.path_ownership.is_some(), "the config names no rule");
         let node = Node::new(crate::test_util::endpoint().await, config);
         let peer = id();
 
-        let inside = layout.path(peer, "cam").expect("a path");
-        node.claim_path(peer, &inside)
-            .expect("the layout's own path");
+        let inside = live_paths.path_for(peer, "cam").expect("a path");
+        node.claim_path(peer, &inside).expect("the rule's own path");
         // The generic rule would take this path, since one segment is the peer's id.
         let outside = Path::new(&format!("live/{peer}/cam")).expect("a path");
         let err = node
             .claim_path(peer, &outside)
-            .expect_err("a path outside the layout");
+            .expect_err("a path outside the rule");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         node.shutdown().await;
     }
 
     #[test]
-    fn path_and_parse_invert() {
-        let layout = LiveLayout::default();
+    fn path_for_and_peer_and_name_invert() {
+        let live_paths = LivePaths::default();
         let peer = id();
         for name in ["cam", "cam/hd", "call"] {
-            let path = layout.path(peer, name).expect("a path");
-            assert_eq!(layout.parse(&path), Some((peer, name)));
+            let path = live_paths.path_for(peer, name).expect("a path");
+            assert_eq!(live_paths.peer_and_name(&path), Some((peer, name)));
         }
         let elsewhere = Path::new(&format!("rooms/{peer}/cam")).expect("path");
-        assert_eq!(layout.parse(&elsewhere), None);
-        let other_root = LiveLayout::new("fleet").path(peer, "cam").expect("path");
-        assert_eq!(layout.parse(&other_root), None);
+        assert_eq!(live_paths.peer_and_name(&elsewhere), None);
+        let other_root = LivePaths::with_root("fleet")
+            .path_for(peer, "cam")
+            .expect("path");
+        assert_eq!(live_paths.peer_and_name(&other_root), None);
         assert_eq!(
-            layout.parse(&Path::new("live/nobody/cam").expect("path")),
+            live_paths.peer_and_name(&Path::new("live/nobody/cam").expect("path")),
             None
         );
         assert_eq!(
-            layout.parse(&Path::new(&format!("livestock/{peer}/cam")).expect("path")),
+            live_paths.peer_and_name(&Path::new(&format!("livestock/{peer}/cam")).expect("path")),
             None
         );
     }
 
     #[test]
-    fn parse_wants_the_canonical_id() {
-        let layout = LiveLayout::default();
+    fn peer_and_name_wants_the_canonical_id() {
+        let live_paths = LivePaths::default();
         let peer = id();
         let base32 = data_encoding::BASE32_NOPAD
             .encode(peer.as_bytes())
             .to_ascii_lowercase();
         let path = Path::new(&format!("live/{base32}/cam")).expect("path");
-        assert_eq!(layout.parse(&path), None);
+        assert_eq!(live_paths.peer_and_name(&path), None);
         let bare = Path::new(&format!("live/{peer}")).expect("path");
-        assert_eq!(layout.parse(&bare), None);
+        assert_eq!(live_paths.peer_and_name(&bare), None);
     }
 
     #[test]
-    fn the_scope_matches_only_the_peers_own_paths() {
-        let layout = LiveLayout::default();
+    fn the_grant_matches_only_the_peers_own_paths() {
+        let live_paths = LivePaths::default();
         let (a, b) = (id(), id());
-        let grant = grant(&layout, a);
-        assert!(grant.allows_publish(layout.path(a, "cam").expect("path").as_str()));
-        assert!(!grant.allows_publish(layout.path(b, "cam").expect("path").as_str()));
+        let grant = grant(&live_paths, a);
+        assert!(grant.allows_publish(live_paths.path_for(a, "cam").expect("path").as_str()));
+        assert!(!grant.allows_publish(live_paths.path_for(b, "cam").expect("path").as_str()));
         assert!(grant.allows_subscribe("anything/at/all"));
     }
 
     #[test]
-    fn the_layout_owns_what_it_scopes() {
-        let layout = LiveLayout::default();
+    fn the_live_paths_own_what_they_give() {
+        let live_paths = LivePaths::default();
         let (peer, other) = (id(), id());
-        let scope = layout.scope(&peer);
+        let owned = live_paths.owned_paths(&peer);
         for name in ["cam", "cam/hd"] {
-            let path = layout.path(peer, name).expect("a path");
-            assert!(scope.matches(path.as_str()), "{path}");
-            assert_eq!(layout.owner(path.as_str()), Some(peer), "{path}");
-            assert!(!layout.scope(&other).matches(path.as_str()), "{path}");
+            let path = live_paths.path_for(peer, name).expect("a path");
+            assert!(owned.matches(path.as_str()), "{path}");
+            assert_eq!(live_paths.owner_of(path.as_str()), Some(peer), "{path}");
+            assert!(
+                !live_paths.owned_paths(&other).matches(path.as_str()),
+                "{path}"
+            );
         }
-        assert_eq!(layout.owner(&format!("live/{peer}")), None);
-        assert_eq!(layout.owner(&format!("rooms/{peer}/topic/cam")), None);
-        assert_eq!(layout.owner(&format!("fleet/{peer}/cam")), None);
+        assert_eq!(live_paths.owner_of(&format!("live/{peer}")), None);
+        assert_eq!(
+            live_paths.owner_of(&format!("rooms/{peer}/topic/cam")),
+            None
+        );
+        assert_eq!(live_paths.owner_of(&format!("fleet/{peer}/cam")), None);
     }
 
     #[test]
-    fn two_layouts_compose() {
-        let (a, b) = (LiveLayout::new("a"), LiveLayout::new("b"));
+    fn two_conventions_compose() {
+        let (a, b) = (LivePaths::with_root("a"), LivePaths::with_root("b"));
         let peer = id();
         let request = PeerRequest::new(peer, SessionRequest::default(), policy::Event::Connect);
         let grant = n0_future::future::block_on(Policy::decide(&policy((a, b)), &request))
@@ -353,18 +361,18 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "one valid path segment")]
-    fn new_panics_on_a_bad_root() {
-        let _ = LiveLayout::new("a/b");
+    fn with_root_panics_on_a_bad_root() {
+        let _ = LivePaths::with_root("a/b");
     }
 
     #[test]
     fn names_that_make_no_path_fail() {
-        let layout = LiveLayout::default();
+        let live_paths = LivePaths::default();
         let peer = id();
         for name in ["", "a//b", "/a", "a/", "*", "a/**"] {
-            let err = layout.path(peer, name).expect_err(name);
+            let err = live_paths.path_for(peer, name).expect_err(name);
             assert!(matches!(err, Error::InvalidPath { .. }), "{name}: {err:#}");
-            assert!(layout.ticket(peer, name).is_err(), "{name}");
+            assert!(live_paths.ticket_for(peer, name).is_err(), "{name}");
         }
     }
 
@@ -377,23 +385,26 @@ mod tests {
     }
 
     #[test]
-    fn the_layout_methods_match_the_free_functions() {
-        let layout = LiveLayout::new("fleet");
+    fn the_live_paths_methods_match_the_free_functions() {
+        let live_paths = LivePaths::with_root("fleet");
         let peer = id();
-        assert_eq!(decided(&layout.policy(), peer), grant(&layout, peer));
-        let config = layout.config();
+        assert_eq!(
+            decided(&live_paths.policy(), peer),
+            grant(&live_paths, peer)
+        );
+        let config = live_paths.config();
         let policy = config.policy.expect("a policy");
-        assert_eq!(decided(&policy, peer), grant(&layout, peer));
+        assert_eq!(decided(&policy, peer), grant(&live_paths, peer));
     }
 
     #[test]
-    fn the_policy_gives_each_peer_its_own_scope() {
-        let layout = LiveLayout::default();
-        let policy = layout.policy();
+    fn the_policy_gives_each_peer_its_own_paths() {
+        let live_paths = LivePaths::default();
+        let policy = live_paths.policy();
         let (a, b) = (id(), id());
         let for_a = decided(&policy, a);
         let for_b = decided(&policy, b);
-        let cam_of = |peer| layout.path(peer, "cam").expect("path");
+        let cam_of = |peer| live_paths.path_for(peer, "cam").expect("path");
         assert!(for_a.allows_publish(cam_of(a).as_str()));
         assert!(!for_a.allows_publish(cam_of(b).as_str()));
         assert!(for_b.allows_publish(cam_of(b).as_str()));
@@ -401,8 +412,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pair_of_layouts_grants_and_configures_both_scopes() {
-        let both = (LiveLayout::new("a"), LiveLayout::new("b"));
+    fn a_pair_of_rules_grants_and_configures_both() {
+        let both = (LivePaths::with_root("a"), LivePaths::with_root("b"));
         let (peer, other) = (id(), id());
         let granted = grant(&both, peer);
         assert!(granted.allows_publish(&format!("a/{peer}/cam")));
@@ -416,7 +427,7 @@ mod tests {
 
     #[test]
     fn a_ticket_round_trips_a_name_with_reserved_characters() {
-        let layout = LiveLayout::default();
+        let live_paths = LivePaths::default();
         let peer = id();
         for name in [
             "my cam",
@@ -426,14 +437,22 @@ mod tests {
             "a+b&c",
             "~",
         ] {
-            let ticket = layout.ticket(peer, name).expect(name);
+            let ticket = live_paths.ticket_for(peer, name).expect(name);
             let text = ticket.to_string();
             assert!(text.is_ascii(), "{text}");
             let parsed: BroadcastTicket = text.parse().expect(&text);
             assert_eq!(parsed, ticket, "{name}");
             assert_eq!(parsed.peer(), peer);
-            assert_eq!(layout.parse(parsed.path()), Some((peer, name)), "{name}");
-            assert_eq!(layout.owner(parsed.path().as_str()), Some(peer), "{name}");
+            assert_eq!(
+                live_paths.peer_and_name(parsed.path()),
+                Some((peer, name)),
+                "{name}"
+            );
+            assert_eq!(
+                live_paths.owner_of(parsed.path().as_str()),
+                Some(peer),
+                "{name}"
+            );
         }
     }
 }

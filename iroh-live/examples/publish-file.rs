@@ -11,8 +11,7 @@ use std::path::PathBuf;
 use clap::Parser;
 use iroh::protocol::Router;
 use iroh_live::{
-    EndpointConfig, Node,
-    layout::LiveLayout,
+    EndpointConfig, LivePaths, Node,
     media::{FileEnd, LocalBroadcast, MediaSpec, VideoEncoding, VideoRendition},
 };
 use n0_error::StdResultExt;
@@ -39,10 +38,10 @@ async fn main() -> n0_error::Result {
     let args = Args::parse();
 
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let layout = LiveLayout::default();
-    let node = Node::new(endpoint.clone(), layout.config());
+    let live_paths = LivePaths::default();
+    let node = Node::new(endpoint.clone(), live_paths.config());
     let router = node.mount(Router::builder(endpoint)).spawn();
-    let broadcast: LocalBroadcast = layout.publish(&node, "file")?;
+    let broadcast: LocalBroadcast = live_paths.publish(&node, "file")?;
 
     // The file's video and its own audio share one clock and loop together.
     let mut spec = MediaSpec::file(args.path, FileEnd::looping(args.looping));
@@ -53,7 +52,7 @@ async fn main() -> n0_error::Result {
     }
     broadcast.set_media(spec).await?;
 
-    println!("{}", layout.ticket(node.id(), "file")?);
+    println!("{}", live_paths.ticket_for(node.id(), "file")?);
     tokio::signal::ctrl_c().await?;
     router
         .shutdown()

@@ -5,7 +5,7 @@
 //! `--reencode` or an encoding flag.
 
 use iroh_live::{
-    layout::LiveLayout,
+    LivePaths,
     media::{LocalBroadcast, SlotState},
 };
 use n0_error::Result;
@@ -53,8 +53,7 @@ pub(crate) fn run(mut args: PublishArgs, rt: &tokio::runtime::Runtime) -> Result
 async fn setup_capture(args: &PublishArgs) -> Result<(SharedNode, LocalBroadcast, String)> {
     let node = transport::bind_transport(&args.transport).await?;
     let (node, (broadcast, ticket)) = transport::with_node(node, async |node| {
-        let broadcast: LocalBroadcast =
-            LiveLayout::default().publish(node, &args.transport.name)?;
+        let broadcast: LocalBroadcast = LivePaths::default().publish(node, &args.transport.name)?;
         source::configure(&broadcast, &args.capture, None).await?;
         let ticket = transport::advertise(node, &args.transport)?;
         // `--test-source` overrides both flags, so log what was opened.

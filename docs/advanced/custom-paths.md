@@ -1,7 +1,7 @@
 # Publish at your own path
 
 This page publishes at a path of your own choosing, to a chosen set of peers.
-`LiveLayout` publishes at `live/<endpoint id>/<name>` to every granted
+`LivePaths` publishes at `live/<endpoint id>/<name>` to every granted
 session. For anything else, use `Node::publish` and `Node::subscribe`
 directly. [Paths, layouts and tickets](paths.md) explains the
 idea.
@@ -38,7 +38,7 @@ layout, `stage/<endpoint id>/`, and gives the node the union of both. Run
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     Audience, EndpointConfig, Node, Reach,
-    layout::{self, Layout, LiveLayout},
+    LivePaths, PathOwnership, layout,
     media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
     moq_net::{Prefix, Prefixes},
 };
@@ -47,13 +47,13 @@ use iroh_live::{
 #[derive(Debug, Clone)]
 struct Stage;
 
-impl Layout<EndpointId> for Stage {
-    fn scope(&self, peer: &EndpointId) -> Prefixes {
+impl PathOwnership<EndpointId> for Stage {
+    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
         let prefix: Prefix = format!("stage/{peer}").parse().expect("a valid prefix");
         Prefixes::from(prefix)
     }
 
-    fn owner(&self, path: &str) -> Option<EndpointId> {
+    fn owner_of(&self, path: &str) -> Option<EndpointId> {
         let (peer, name) = path.strip_prefix("stage/")?.split_once('/')?;
         let id: EndpointId = peer.parse().ok()?;
         (id.to_string() == peer && !name.is_empty()).then_some(id)
@@ -63,7 +63,7 @@ impl Layout<EndpointId> for Stage {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let config = layout::config((LiveLayout::default(), Stage));
+    let config = layout::config((LivePaths::default(), Stage));
     let node = Node::new(endpoint.clone(), config);
     let router = node.mount(Router::builder(endpoint)).spawn();
     let me = node.id();
@@ -109,11 +109,11 @@ path at once. `Publication::set_audience` replaces the audience of a running
 publication.
 
 `Node::publish_with(path, audience, fill)` fills the broadcast before it is
-announced, so a reader never sees it empty. With `LiveLayout::path(id, name)`
+announced, so a reader never sees it empty. With `LivePaths::path_for(id, name)`
 it publishes under the live layout to another audience.
 
 ## Where to go next
 
-- [Paths, layouts and tickets](paths.md) explains the `Layout`
+- [Paths, layouts and tickets](paths.md) explains the `PathOwnership`
   trait.
 - [Access control](../concepts/access.md#audience) explains the audiences.

@@ -10,14 +10,14 @@
 //! is not on crates.io yet.
 //!
 //! The node takes any path. iroh-live ships one convention,
-//! [`layout::LiveLayout`], which publishes a peer's broadcasts at
+//! [`LivePaths`], which publishes a peer's broadcasts at
 //! `<root>/<peer>/<name>` (the root is `live` by default) and lets each peer
 //! publish only under its own id. An application with its own scheme passes
 //! its own paths and policy, see [`NodeConfig::with_policy`].
 //!
 //! A [`BroadcastTicket`] names a peer and the path it publishes at, whatever
-//! the layout. [`Node::subscribe_ticket`] grants the ticket's publisher that
-//! one path while the subscription lives, so a viewer needs no layout. A
+//! the path convention. [`Node::subscribe_ticket`] grants the ticket's publisher that
+//! one path while the subscription lives, so a viewer needs no convention. A
 //! ticket may also name a media relay to watch through, with a [`Token`] for
 //! the viewer to present there.
 #![cfg_attr(
@@ -29,7 +29,7 @@ This publishes a test pattern and plays someone else's broadcast:
 use iroh::protocol::Router;
 use iroh_live::{
     BroadcastTicket, EndpointConfig, Node,
-    layout::LiveLayout,
+    LivePaths,
     media::{
         LocalBroadcast, PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition,
         VideoSource, video,
@@ -37,14 +37,14 @@ use iroh_live::{
 };
 
 # async fn run(ticket: BroadcastTicket) -> Result<(), Box<dyn std::error::Error>> {
-let layout = LiveLayout::default();
+let live_paths = LivePaths::default();
 let endpoint = EndpointConfig::from_env()?.bind().await?;
-let node = Node::new(endpoint.clone(), layout.config());
+let node = Node::new(endpoint.clone(), live_paths.config());
 // Accepts the peers that read the broadcast. Keep the router alive.
 let router = node.mount(Router::builder(endpoint)).spawn();
 
 // Created in the node's route table: peers read it without a copy.
-let broadcast: LocalBroadcast = layout.publish(&node, "studio")?;
+let broadcast: LocalBroadcast = live_paths.publish(&node, "studio")?;
 let source = VideoSource::test_pattern(
     video::Size::new(1280, 720),
     video::FrameRate::new(30, 1).expect("a valid rate"),
@@ -53,7 +53,7 @@ broadcast.set_video(
     source,
     VideoEncoding::ladder([VideoRendition::p360(), VideoRendition::p720()]),
 )?;
-println!("share {}", layout.ticket(node.id(), "studio")?);
+println!("share {}", live_paths.ticket_for(node.id(), "studio")?);
 
 let subscription = node.subscribe_ticket(&ticket).await?;
 let player = subscription.remote_broadcast().play(PlayerConfig::default())?;
@@ -72,13 +72,13 @@ router.shutdown().await?;
 )]
 //!
 //! [`EndpointConfig::apply`] composes with your own endpoint builder, and
-//! [`calls::Calls`] places and answers one-to-one calls over a layout.
+//! [`calls::Calls`] places and answers one-to-one calls over the live paths.
 //!
 //! The main types:
 //!
 //! - [`Node`]: the node, mounted on the application's router with
 //!   [`Node::mount`].
-//! - [`layout::LiveLayout`]: the `<root>/<peer>/<name>` path convention.
+//! - [`LivePaths`]: the `<root>/<peer>/<name>` path convention.
 //! - [`BroadcastTicket`]: a publisher's endpoint id and the path of a broadcast.
 //! - [`Ticket`]: any ticket string, a broadcast or a room to join.
 //! - [`calls::Calls`]: one-to-one calls.
@@ -112,7 +112,7 @@ router.shutdown().await?;
 //! No public call takes a deadline. Bound a wait with `tokio::time::timeout`.
 //!
 //! Each call returns the error of the crate that runs it: [`node::Error`] from
-//! the node and the layout, [`EndpointError`] from [`EndpointConfig`],
+//! the node and its paths, [`EndpointError`] from [`EndpointConfig`],
 //! `media::Error` from sources, publishing and playback, `rooms::Error` from
 //! rooms, and [`calls::Error`] from calls. Each one converts into [`Error`], so
 //! `?` works in a function that returns it.
@@ -131,7 +131,7 @@ router.shutdown().await?;
 //! capture.
 //! `full` is the usual app set, and `rooms` re-exports `iroh-live-rooms`
 //! and adds `RoomsNode`.
-//! Without a side the crate is the node, the layout, calls and endpoint
+//! Without a side the crate is the node, paths, calls and endpoint
 //! setup.
 
 #![forbid(unsafe_code)]
@@ -201,10 +201,10 @@ pub use iroh_live_node as node;
 pub use iroh_live_node::moq_net;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
-    LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
-    NodeConfig, Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session,
-    Subscription, Ticket, Token, UnpublishOnDrop, ValueError, ValueReader, ValueWriter,
-    crypto_provider, layout, load_or_create_secret_key,
+    LinkKind, LivePaths, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind,
+    NetworkSample, Node, NodeConfig, PathOwnership, Publication, Reach, RelayConfig, RelayLink,
+    RelayStatus, ServingLink, Session, Subscription, Ticket, Token, UnpublishOnDrop, ValueError,
+    ValueReader, ValueWriter, crypto_provider, layout, load_or_create_secret_key,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;
@@ -228,10 +228,10 @@ pub use iroh_live_rooms as rooms;
 /// is made. This publishes a latency in milliseconds and reads it back:
 ///
 /// ```no_run
-/// use iroh_live::{Audience, Node, Reach, layout::LiveLayout};
+/// use iroh_live::{Audience, Node, Reach, LivePaths};
 ///
 /// # async fn run(node: Node, other: Node) -> Result<(), Box<dyn std::error::Error>> {
-/// let path = LiveLayout::default().path(node.id(), "control")?;
+/// let path = LivePaths::default().path_for(node.id(), "control")?;
 /// let (_publication, latency) =
 ///     node.publish_value::<u64>(path.clone(), Audience::Granted, "latency")?;
 /// latency.update(&150)?;

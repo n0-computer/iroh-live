@@ -12,10 +12,10 @@ irl call <TICKET>    # on the other machine
 ```
 
 ```rust,no_run
-# use iroh_live::{Node, calls::Calls, layout::LiveLayout, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
-# async fn run(node: &Node, layout: &LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
+# use iroh_live::{Node, calls::Calls, LivePaths, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
+# async fn run(node: &Node, live_paths: &LivePaths) -> Result<(), Box<dyn std::error::Error>> {
 // `broadcast` is this side, which only the peer in a call reads.
-let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(node, layout)?;
+let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(node, live_paths)?;
 println!("call me: {}", calls.ticket());
 let peer = calls.next_ring().await.ok_or("the call service ended")?;
 let call = calls.answer(peer).await?;
@@ -53,19 +53,19 @@ use iroh::protocol::Router;
 use iroh_live::{
     BroadcastTicket, EndpointConfig, Node,
     calls::Calls,
-    layout::LiveLayout,
+    LivePaths,
     media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let layout = LiveLayout::default();
+    let live_paths = LivePaths::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), layout.config());
+    let node = Node::new(endpoint.clone(), live_paths.config());
     // The peer dials in to read our side.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
-    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &layout)?;
+    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &live_paths)?;
     broadcast.set_media(MediaSpec::test()).await?;
 
     let call = match std::env::args().nth(1) {
@@ -111,7 +111,7 @@ peer, which ends the peer's read. The broadcast keeps running for the next
 call.
 
 Each node's policy must let the other publish its `call` path, as
-`LiveLayout::config()` does. A filter on it, such as a contact list, keeps
+`LivePaths::config()` does. A filter on it, such as a contact list, keeps
 strangers from ringing, see
 [Control access](../advanced/control-access.md#contacts-only).
 

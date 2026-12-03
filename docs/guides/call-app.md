@@ -39,7 +39,7 @@ use iroh::{EndpointId, Watcher as _, protocol::Router};
 use iroh_live::{
     BroadcastTicket, EndpointConfig, Node,
     calls::{self, Call, Calls, HangUpReason},
-    layout::LiveLayout,
+    LivePaths,
     media::{
         AudioMode, LocalBroadcast, MediaSpec, OpenOptions, Player, PlayerConfig,
         SubscriptionExt, VideoEncoding, VideoRendition, audio::playback::Engine,
@@ -83,12 +83,12 @@ struct Side {
 }
 
 async fn start() -> Result<(Router, Side), Error> {
-    let layout = LiveLayout::default();
+    let live_paths = LivePaths::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), layout.config());
+    let node = Node::new(endpoint.clone(), live_paths.config());
     // The peer dials in to read this side.
     let router = node.mount(Router::builder(endpoint)).spawn();
-    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &layout)?;
+    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &live_paths)?;
 
     let speaker = Engine::open(Default::default()).await?;
     // Removes what the speaker plays from the microphone, so the peer does

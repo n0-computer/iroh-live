@@ -25,8 +25,7 @@ mod app {
 
     use clap::{Parser, Subcommand};
     use iroh_live::{
-        BroadcastTicket, EndpointConfig, Node,
-        layout::LiveLayout,
+        BroadcastTicket, EndpointConfig, LivePaths, Node,
         media::{
             PlayerConfig, SubscriptionExt, VideoSource,
             video::{FrameRate, Size},
@@ -125,7 +124,7 @@ mod app {
         // network without internet.
         let endpoint = EndpointConfig::from_env()?.bind().await?;
         // Only dials, so it needs no router.
-        let node = Node::new(endpoint.clone(), LiveLayout::default().config());
+        let node = Node::new(endpoint.clone(), LivePaths::default().config());
         let result = watch_with(&node, opts).await;
         node.shutdown().await;
         endpoint.close().await;

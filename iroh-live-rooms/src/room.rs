@@ -1,4 +1,4 @@
-//! The room handle, and the path layout of room broadcasts.
+//! The room handle, and the path convention of room broadcasts.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,7 +8,7 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_gossip::TopicId;
-use iroh_live_node::{Audience, Node, Publication, Subscription, ValueWriter, layout::Layout};
+use iroh_live_node::{Audience, Node, PathOwnership, Publication, Subscription, ValueWriter};
 use moq_net::{Prefix, Prefixes, broadcast, track};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
@@ -387,7 +387,7 @@ impl Room {
     ///
     /// Fails with [`Error::Left`] once the room was left, and with
     /// [`Error::Node`] if the member cannot be dialed, the node's policy does
-    /// not grant the member its [`RoomsLayout`] scope, or the session ends
+    /// not grant the member its [`RoomPaths`] scope, or the session ends
     /// before the member announces `name`.
     pub async fn subscribe(&self, peer: EndpointId, name: &str) -> Result<Subscription, Error> {
         if self.inner.done.get() {
@@ -486,22 +486,22 @@ impl Inner {
     }
 }
 
-/// The path layout of room broadcasts: `rooms/<member>/<topic>/<name>`.
+/// The path convention of room broadcasts: `rooms/<member>/<topic>/<name>`.
 ///
 /// A member publishes under the prefix `rooms/<member>`, which names it
 /// before the topic so that one prefix covers every room it is in. A node
 /// that runs rooms lets every peer publish there, as
-/// [`policy((LiveLayout::default(), RoomsLayout))`](iroh_live_node::layout::policy)
+/// [`policy((LivePaths::default(), RoomPaths))`](iroh_live_node::layout::policy)
 /// does.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct RoomsLayout;
+pub struct RoomPaths;
 
-impl Layout<EndpointId> for RoomsLayout {
-    fn scope(&self, peer: &EndpointId) -> Prefixes {
+impl PathOwnership<EndpointId> for RoomPaths {
+    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
         Prefixes::from(publish_scope(*peer))
     }
 
-    fn owner(&self, path: &str) -> Option<EndpointId> {
+    fn owner_of(&self, path: &str) -> Option<EndpointId> {
         parse_room_path(path).map(|(_topic, member, _name)| member)
     }
 }
@@ -587,25 +587,25 @@ mod tests {
             SecretKey::from_bytes(&[6; 32]).public(),
             SecretKey::from_bytes(&[7; 32]).public(),
         );
-        let scope = RoomsLayout.scope(&member);
+        let scope = RoomPaths.owned_paths(&member);
         for name in ["cam", "cam/hd"] {
             let path = room_path(topic, member, name);
             assert!(scope.matches(&path), "{path}");
-            assert_eq!(RoomsLayout.owner(&path), Some(member), "{path}");
-            assert!(!RoomsLayout.scope(&other).matches(&path), "{path}");
+            assert_eq!(RoomPaths.owner_of(&path), Some(member), "{path}");
+            assert!(!RoomPaths.owned_paths(&other).matches(&path), "{path}");
         }
-        assert_eq!(RoomsLayout.owner(&format!("live/{member}/cam")), None);
+        assert_eq!(RoomPaths.owner_of(&format!("live/{member}/cam")), None);
     }
 
     #[test]
     fn the_live_and_rooms_layouts_compose() {
         use iroh_live_node::{
             SessionRequest,
-            layout::{LiveLayout, grant, policy},
+            layout::{LivePaths, grant, policy},
             policy::{Event, PeerRequest, Policy},
         };
 
-        let both = (LiveLayout::default(), RoomsLayout);
+        let both = (LivePaths::default(), RoomPaths);
         let (peer, other) = (
             SecretKey::from_bytes(&[8; 32]).public(),
             SecretKey::from_bytes(&[9; 32]).public(),

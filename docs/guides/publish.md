@@ -11,13 +11,13 @@ irl publish
 
 ```rust,no_run
 use iroh_live::media::{LocalBroadcast, MediaSpec};
-# use iroh_live::{Node, layout::LiveLayout};
-# async fn run(node: &Node, layout: &LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
+# use iroh_live::{Node, LivePaths};
+# async fn run(node: &Node, live_paths: &LivePaths) -> Result<(), Box<dyn std::error::Error>> {
 
 // Published while `broadcast` lives.
-let broadcast: LocalBroadcast = layout.publish(node, "hello")?;
+let broadcast: LocalBroadcast = live_paths.publish(node, "hello")?;
 broadcast.set_media(MediaSpec::camera()).await?;
-println!("{}", layout.ticket(node.id(), "hello")?);
+println!("{}", live_paths.ticket_for(node.id(), "hello")?);
 # Ok(())
 # }
 ```

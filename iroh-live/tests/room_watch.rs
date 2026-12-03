@@ -9,11 +9,10 @@ use iroh_live::{
         LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoFrames, VideoRendition,
         VideoSource, video,
     },
-    rooms::{Room, RoomTicket, Rooms, RoomsLayout},
+    rooms::{Room, RoomPaths, RoomTicket, Rooms},
 };
 use iroh_live_node::{
-    Grant, NodeConfig,
-    layout::Layout,
+    Grant, NodeConfig, PathOwnership,
     policy::{self, PeerRequest},
     test_util::{TIMEOUT, TestNode, step},
 };
@@ -23,7 +22,7 @@ use n0_watcher::Watcher as _;
 /// A node with rooms, which lets its peers publish under their room scope.
 async fn spawn() -> (TestNode, Rooms) {
     let config = NodeConfig::default().with_policy(policy::from_fn(|request: &PeerRequest| {
-        Ok(Grant::publish_under(RoomsLayout.scope(request.peer())).into())
+        Ok(Grant::publish_under(RoomPaths.owned_paths(request.peer())).into())
     }));
     let mut rooms = None;
     let test = TestNode::spawn_with(config, |node, router| {

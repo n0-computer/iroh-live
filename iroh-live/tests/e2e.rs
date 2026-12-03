@@ -12,9 +12,8 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Audience, Node, NodeConfig,
+    Audience, LivePaths, Node, NodeConfig,
     calls::{Calls, HangUpReason},
-    layout::LiveLayout,
     media::{
         AudioEncoding, AudioMode, AudioSource, LocalBroadcast, NetworkSample, Player, PlayerConfig,
         Rate, RemoteBroadcast, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, audio,
@@ -36,22 +35,22 @@ fn serve(node: &Node) -> Router {
     node.mount(Router::builder(node.endpoint().clone())).spawn()
 }
 
-/// Creates a node on the default layout.
+/// Creates a node on the default live paths.
 async fn node() -> Node {
-    Node::new(endpoint().await, LiveLayout::default().config())
+    Node::new(endpoint().await, LivePaths::default().config())
 }
 
 /// Publishes a new media broadcast as `name` on `node`.
 fn publish(node: &Node, name: &str) -> LocalBroadcast {
-    LiveLayout::default()
+    LivePaths::default()
         .publish(node, name)
         .expect("failed to publish")
 }
 
 /// Subscribes `node` to the broadcast `publisher` publishes as `name`.
 async fn subscribe(node: &Node, publisher: &Node, name: &str) -> RemoteBroadcast {
-    let ticket = LiveLayout::default()
-        .ticket(publisher.id(), name)
+    let ticket = LivePaths::default()
+        .ticket_for(publisher.id(), name)
         .expect("a valid broadcast name");
     let subscription = node
         .subscribe_ticket(&ticket)
@@ -97,8 +96,8 @@ async fn a_subscriber_decodes_frames_in_order() {
     }
     .instrument(info_span!("publisher"))
     .await;
-    let ticket = LiveLayout::default()
-        .ticket(publisher.id(), "test-stream")
+    let ticket = LivePaths::default()
+        .ticket_for(publisher.id(), "test-stream")
         .expect("a valid broadcast name");
 
     let subscriber = async move {
@@ -170,8 +169,8 @@ async fn a_default_config_publisher_serves_a_ticket_viewer() {
 #[traced_test]
 async fn dropping_a_local_broadcast_withdraws_its_publication() {
     let node = Node::new(endpoint().await, NodeConfig::default());
-    let path = LiveLayout::default()
-        .path(node.id(), "dropped")
+    let path = LivePaths::default()
+        .path_for(node.id(), "dropped")
         .expect("a path");
     let (publication, broadcast) = node
         .publish_with(path, Audience::Granted, |producer| {
@@ -201,7 +200,7 @@ async fn rings(calls: &Calls, peer: &Node, ringing: bool) {
 /// Starts the call service of `node`, with a test pattern on its side.
 fn call_side(node: &Node) -> (Calls, LocalBroadcast) {
     let (calls, side): (Calls, LocalBroadcast) =
-        Calls::new(node, &LiveLayout::default()).expect("failed to start calls");
+        Calls::new(node, &LivePaths::default()).expect("failed to start calls");
     set_pattern(&side, Size::new(320, 240));
     (calls, side)
 }

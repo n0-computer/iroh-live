@@ -11,7 +11,7 @@ a copy. In iroh-live, the layout publishes one at
 `live/<endpoint id>/<name>`:
 
 ```rust,ignore
-let broadcast: LocalBroadcast = layout.publish(&node, name)?;
+let broadcast: LocalBroadcast = live_paths.publish(&node, name)?;
 ```
 
 `LocalBroadcast::new()` creates one of its own, published nowhere, for a

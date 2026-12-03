@@ -10,7 +10,7 @@ use moq_net::Path;
 use n0_error::e;
 use tracing::debug;
 
-use crate::{Error, Node, node::Shared, publish::check_path, state::ClaimRefused};
+use crate::{Error, Node, PathOwnership, node::Shared, publish::check_path, state::ClaimRefused};
 
 /// A claim on one path of one peer, held for as long as it widens the peer's grant.
 ///
@@ -75,13 +75,13 @@ pub(crate) fn owns_by_id(peer: &EndpointId, path: &Path) -> bool {
 impl Node {
     /// Reports whether `peer` owns `path` here.
     ///
-    /// The [`Layout::owner`](crate::layout::Layout::owner) of
-    /// [`NodeConfig::layout`](crate::NodeConfig::layout) decides if it is
+    /// The [`PathOwnership::owner_of`] of
+    /// [`NodeConfig::path_ownership`](crate::NodeConfig::path_ownership) decides if it is
     /// set, and the generic rule of [`claim_path`](Self::claim_path)
     /// otherwise.
     pub(crate) fn owns(&self, peer: EndpointId, path: &Path) -> bool {
-        match &self.shared.layout {
-            Some(layout) => layout.owner(path.as_str()) == Some(peer),
+        match &self.shared.path_ownership {
+            Some(rule) => rule.owner_of(path.as_str()) == Some(peer),
             None => owns_by_id(&peer, path),
         }
     }
@@ -106,13 +106,13 @@ impl Node {
     /// covers is a no-op claim.
     ///
     /// Otherwise the peer has to own the path: the
-    /// [`Layout::owner`](crate::layout::Layout::owner) of
-    /// [`NodeConfig::layout`](crate::NodeConfig::layout) decides if it is
+    /// [`PathOwnership::owner_of`] of
+    /// [`NodeConfig::path_ownership`](crate::NodeConfig::path_ownership) decides if it is
     /// set. Otherwise exactly one segment of the path is the peer's endpoint
     /// id, and no other segment parses as one. The claimed path itself then
     /// belongs to the peer. The paths beneath it that the claim also covers
-    /// belong to the peer or to no one, provided the layout's ownership
-    /// carries down to sub-paths, as [`Layout`](crate::layout::Layout)
+    /// belong to the peer or to no one, provided the rule's ownership
+    /// carries down to sub-paths, as [`PathOwnership`]
     /// requires. Hop pinning and the route table rely on that.
     ///
     /// # Errors

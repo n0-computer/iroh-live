@@ -1,6 +1,6 @@
-//! A node on the live layout that admits only its contacts.
+//! A node on the live paths that admits only its contacts.
 //!
-//! Alice's policy is the layout's, narrowed by a filter over her contact
+//! Alice's policy is the live paths' policy, narrowed by a filter over her contact
 //! list. Bob is a contact and connects. Carol is not, and alice refuses her.
 //! When alice removes bob from her contacts, she asks the node to decide about
 //! him again, and the node closes his session.
@@ -13,20 +13,20 @@
 use std::collections::BTreeSet;
 
 use iroh::{EndpointId, protocol::Router};
-use iroh_live::{EndpointConfig, Node, layout::LiveLayout, node::policy::Policy};
+use iroh_live::{EndpointConfig, LivePaths, Node, node::policy::Policy};
 use n0_watcher::Watchable;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let layout = LiveLayout::default();
+    let live_paths = LivePaths::default();
 
-    let bob = Node::new(EndpointConfig::default().bind().await?, layout.config());
-    let carol = Node::new(EndpointConfig::default().bind().await?, layout.config());
+    let bob = Node::new(EndpointConfig::default().bind().await?, live_paths.config());
+    let carol = Node::new(EndpointConfig::default().bind().await?, live_paths.config());
 
-    // Alice admits her contacts with the layout's grant, and nobody else.
+    // Alice admits her contacts with the live paths' grant, and nobody else.
     let contacts = Watchable::new(BTreeSet::<EndpointId>::from([bob.id()]));
     let known = contacts.clone();
-    let policy = layout
+    let policy = live_paths
         .policy()
         .filter(move |request| known.get().contains(request.peer()));
     let alice_endpoint = EndpointConfig::default().bind().await?;

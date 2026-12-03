@@ -4,12 +4,11 @@
 
 pub(crate) use iroh_live_node::test_util::TIMEOUT;
 use iroh_live_node::{
-    Grant, NodeConfig,
-    layout::Layout,
+    Grant, NodeConfig, PathOwnership,
     policy::{self, PeerRequest},
     test_util::{TestNode, step},
 };
-use iroh_live_rooms::{Room, RoomState, RoomTicket, Rooms, RoomsLayout};
+use iroh_live_rooms::{Room, RoomPaths, RoomState, RoomTicket, Rooms};
 use n0_watcher::Watcher;
 
 /// A [`TestNode`] with rooms, whose router accepts both.
@@ -24,7 +23,7 @@ impl Peer {
     /// Spawns a peer whose peers may publish only under their room scope.
     pub(crate) async fn spawn() -> Self {
         let config = NodeConfig::default().with_policy(policy::from_fn(|request: &PeerRequest| {
-            let scope = RoomsLayout.scope(request.peer());
+            let scope = RoomPaths.owned_paths(request.peer());
             Ok(Grant::publish_under(scope).into())
         }));
         let mut rooms = None;

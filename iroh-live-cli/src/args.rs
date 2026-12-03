@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use iroh::EndpointId;
-use iroh_live::{BroadcastTicket, Token, layout::LiveLayout, rooms::RoomTicket};
+use iroh_live::{BroadcastTicket, LivePaths, Token, rooms::RoomTicket};
 use n0_error::{Result, anyerr};
 use serde::Deserialize;
 
@@ -574,7 +574,7 @@ impl RemoteArgs {
     pub(crate) fn ticket(&self) -> Result<BroadcastTicket> {
         match (&self.ticket, self.endpoint_id, &self.broadcast_name) {
             (Some(ticket), None, None) => Ok(ticket.clone()),
-            (None, Some(id), Some(name)) => Ok(LiveLayout::default().ticket(id, name)?),
+            (None, Some(id), Some(name)) => Ok(LivePaths::default().ticket_for(id, name)?),
             _ => Err(anyerr!(
                 "provide either <TICKET> or --endpoint-id and --name"
             )),

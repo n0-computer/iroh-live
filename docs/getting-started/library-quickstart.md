@@ -35,7 +35,7 @@ router so that viewers can connect. It then publishes a broadcast named
 use iroh::protocol::Router;
 use iroh_live::{
     EndpointConfig, Node,
-    layout::LiveLayout,
+    LivePaths,
     media::{LocalBroadcast, MediaSpec},
 };
 
@@ -43,15 +43,15 @@ use iroh_live::{
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Reads the key from `IROH_SECRET`, so the ticket survives a restart.
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let layout = LiveLayout::default();
-    let node = Node::new(endpoint.clone(), layout.config());
+    let live_paths = LivePaths::default();
+    let node = Node::new(endpoint.clone(), live_paths.config());
     // Accepts the viewers. Dropping the router stops accepting.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     // Published while `broadcast` lives.
-    let broadcast: LocalBroadcast = layout.publish(&node, "hello")?;
+    let broadcast: LocalBroadcast = live_paths.publish(&node, "hello")?;
     broadcast.set_media(MediaSpec::test()).await?;
-    println!("{}", layout.ticket(node.id(), "hello")?);
+    println!("{}", live_paths.ticket_for(node.id(), "hello")?);
 
     tokio::signal::ctrl_c().await?;
     // Shuts down the node, then closes the endpoint.

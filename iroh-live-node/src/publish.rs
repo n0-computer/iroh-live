@@ -99,7 +99,7 @@ impl Publication {
 
     /// Returns the ticket that names this publication.
     ///
-    /// It holds the node's endpoint id and the path, and nothing about layouts.
+    /// It holds the node's endpoint id and the path, and nothing about path conventions.
     #[must_use]
     pub fn ticket(&self) -> BroadcastTicket {
         BroadcastTicket::at(self.inner.publisher, self.inner.path.clone())
