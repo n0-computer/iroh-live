@@ -17,14 +17,14 @@ use iroh_gossip::Gossip;
 use iroh_live_node::Node;
 use iroh_smol_kv::ExpiryConfig;
 use n0_error::stack_error;
-use n0_future::{join_all, task::AbortOnDropHandle};
+use n0_future::join_all;
 use n0_watcher::Watchable;
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::{OnceCell, mpsc, oneshot};
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
     actor::{Actor, EXPIRY_CHECK_INTERVAL, STATE_HORIZON},
-    room::{Inner, Room, RoomState, WeakRoom},
+    room::{Inner, Joined, Room, RoomState, WeakRoom},
     ticket::RoomTicket,
 };
 
@@ -128,20 +128,20 @@ impl Rooms {
         router.accept(ALPN, Handler(self.clone()))
     }
 
-    /// Leaves every room joined here that a handle still holds.
+    /// Leaves every room joined here, and waits for the leaves in progress.
     ///
     /// Tells the other members at once, as [`Room::leave`] does for one room.
-    /// The rooms are left concurrently. A room whose last handle dropped has
-    /// stopped already without telling anyone, so keep a handle until this
-    /// runs. Call it before [`shutdown`](Self::shutdown). Not cancellation
-    /// safe: call it again to finish.
+    /// The rooms are left concurrently. A room whose last handle dropped is
+    /// leaving already, and this waits until it is done. Call it before
+    /// [`shutdown`](Self::shutdown), which would cut those leaves short. Not
+    /// cancellation safe: call it again to finish.
     pub async fn leave_all(&self) {
-        let rooms: Vec<Room> = {
+        let rooms: Vec<Arc<Inner>> = {
             let mut joined = self.joined.lock().expect("poisoned");
-            joined.retain(|room| room.upgrade().is_some());
-            joined.iter().filter_map(WeakRoom::upgrade).collect()
+            joined.retain(|room| room.inner().is_some());
+            joined.iter().filter_map(WeakRoom::inner).collect()
         };
-        join_all(rooms.iter().map(Room::leave)).await;
+        join_all(rooms.iter().map(|room| room.leave())).await;
     }
 
     /// Shuts the gossip down for every clone.
@@ -228,14 +228,17 @@ impl Rooms {
             rooms_closing: self.closing.clone(),
         };
         let span = info_span!("room", topic = %topic.fmt_short(), me = %me.fmt_short());
-        let task = tokio::spawn(actor.run(inbox, restarts).instrument(span));
+        // Not aborted with the last handle: the actor then leaves and stops
+        // by itself, within seconds.
+        let (joined, dropped) = oneshot::channel();
+        tokio::spawn(actor.run(inbox, dropped, restarts).instrument(span));
         info!(topic = %topic.fmt_short(), "joined room");
         let room = Room {
             inner,
-            _actor: Arc::new(AbortOnDropHandle::new(task)),
+            _joined: Arc::new(Joined { _dropped: joined }),
         };
         let mut joined = self.joined.lock().expect("poisoned");
-        joined.retain(|room| room.upgrade().is_some());
+        joined.retain(|room| room.inner().is_some());
         joined.push(room.downgrade());
         Ok(room)
     }
