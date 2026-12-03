@@ -61,9 +61,20 @@ TLS certificates are self-signed and generated at startup. There is no ACME.
 
 ### Config file
 
-`--config <PATH>` takes every flag above from a TOML file. Each key is the
-flag's name with `_` for `-`, such as `auth_key` or `rcan_principal`. A list
-flag is an array, such as `auth_public_subscribe = ["demo"]`, a switch is a
+`--config <PATH>` takes every flag above from a TOML file. `--bind`,
+`--http-bind` and `--open-pulls` are top-level keys. The auth settings go in
+an `[auth]` table, with these keys:
+
+- `key`, `key_pulls`, `url` and `own_paths` for `--auth-key`,
+  `--auth-key-pulls`, `--auth-url` and `--auth-own-paths`.
+- `max_token_lifetime`, `max_session` and `allow_unexpiring_tokens` under
+  their flags' names.
+- An `[auth.public]` table with `publish_and_subscribe`, `publish`,
+  `subscribe` and `own_paths` for the `--auth-public*` flags.
+- An `[auth.rcan]` table with `principals`, `mount` and `revoked` for the
+  `--rcan-*` flags.
+
+A list flag is an array, such as `subscribe = ["demo"]`, a switch is a
 boolean, and a duration is a string, such as `max_session = "12h"`. An
 unknown key is an error. A flag on the command line replaces the file's
 value, a list included. [Run a media relay](../guides/run-relay.md#from-a-config-file)
@@ -269,8 +280,11 @@ relay:
 
 `web_routes()` and `with_web` add HTTP routes, and `with_signals(false)` with
 `shutdown_trigger()` hands the drain to the application.
-`Config::default()` holds the command line's defaults. `Config::access` and
-`Config::pull_limits` have no flags.
+`Config::default()` holds the command line's defaults, and `Config::auth`
+holds the auth settings, as in the config file: `config.auth.rcan.principals`
+for `--rcan-principal`, or `config.auth.public.subscribe` for
+`--auth-public-subscribe`. `Config::access` and `Config::pull_limits` have no
+flags.
 
 ## Pulls
 

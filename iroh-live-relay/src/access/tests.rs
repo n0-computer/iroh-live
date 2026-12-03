@@ -410,7 +410,7 @@ fn the_chain_and_lifetime_settings_are_checked() {
     // `--auth-key-pulls` needs a key file, on the command line and in code.
     assert!(Cli::try_parse_from(["relay", "--auth-key-pulls"]).is_err());
     let mut config = parse(&["--rcan-principal", &key]);
-    config.auth_key_pulls = true;
+    config.auth.key_pulls = true;
     assert!(refused(&config).contains("--auth-key-pulls"));
 }
 

@@ -181,7 +181,7 @@ impl IrohTokens {
     ) -> Result<Self, Error> {
         let mount = config.checked_mount()?;
         let mut by_key: BTreeMap<[u8; 32], Vec<Principal>> = BTreeMap::new();
-        for principal in &config.rcan_principals {
+        for principal in &config.auth.rcan.principals {
             let mut verifier = RcanVerifier::new(principal.key.as_verifying_key())
                 .with_root(principal.root.clone())
                 .with_mount(mount.clone())
@@ -194,17 +194,17 @@ impl IrohTokens {
                 .or_default()
                 .push(Principal {
                     verifier,
-                    own_paths: config.auth_own_paths && principal.at_relay_root(),
+                    own_paths: config.auth.own_paths && principal.at_relay_root(),
                 });
         }
         Ok(Self {
             keys,
-            keys_own_paths: config.auth_own_paths,
+            keys_own_paths: config.auth.own_paths,
             principals: by_key,
-            allow_unexpiring: config.allow_unexpiring_tokens,
-            max_lifetime: config.max_token_lifetime,
+            allow_unexpiring: config.auth.allow_unexpiring_tokens,
+            max_lifetime: config.auth.max_token_lifetime,
             pulls: false,
-            jwt_pulls: config.auth_key_pulls,
+            jwt_pulls: config.auth.key_pulls,
             decoded: Arc::new(Mutex::new(VecDeque::with_capacity(DECODED))),
         })
     }
@@ -405,11 +405,10 @@ mod tests {
 
     /// Returns a config with `principals`, and with `--auth-own-paths` if `own_paths`.
     fn config(principals: &[RcanPrincipal], own_paths: bool) -> Config {
-        Config {
-            rcan_principals: principals.to_vec(),
-            auth_own_paths: own_paths,
-            ..Config::default()
-        }
+        let mut config = Config::default();
+        config.auth.rcan.principals = principals.to_vec();
+        config.auth.own_paths = own_paths;
+        config
     }
 
     /// The endpoint id of the relay the verifiers in these tests run on.
@@ -502,7 +501,8 @@ mod tests {
     fn a_principals_root_narrows_a_wider_chain_and_refuses_one_outside() {
         let (team, device) = (key(1), key(2));
         let space = tokens(
-            &[RcanPrincipal::new(team.public()).with_root("spaces/team".parse().expect("a prefix"))],
+            &[RcanPrincipal::new(team.public())
+                .with_root("spaces/team".parse().expect("a prefix"))],
             false,
         );
         let grant = space
@@ -560,7 +560,8 @@ mod tests {
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
         // A principal below the relay root never adds them.
         let space = tokens(
-            &[RcanPrincipal::new(team.public()).with_root("spaces/team".parse().expect("a prefix"))],
+            &[RcanPrincipal::new(team.public())
+                .with_root("spaces/team".parse().expect("a prefix"))],
             true,
         );
         let chain = reader_chain(&team, &device, "spaces/team");
@@ -584,7 +585,7 @@ mod tests {
             .to_token()
         };
         let mut limited = config(&principals, false);
-        limited.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
+        limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
         let verifier = IrohTokens::new(None, None, &limited, relay().public()).expect("valid");
         verifier
             .verify(&chain_until(in_hours(7 * 24)), &request(&device))
@@ -666,7 +667,7 @@ mod tests {
             ));
         let jwt = keys.sign(&claims).expect("signed");
         let mut config = config(&[], false);
-        config.auth_key = Some(path.clone());
+        config.auth.key = Some(path.clone());
         let without = IrohTokens::new(
             Some(KeyFile::load(&path).expect("keys")),
             None,
@@ -685,7 +686,7 @@ mod tests {
             rejection.reason().contains("--auth-key-pulls"),
             "{rejection}"
         );
-        config.auth_key_pulls = true;
+        config.auth.key_pulls = true;
         let with = IrohTokens::new(
             Some(KeyFile::load(&path).expect("keys")),
             None,

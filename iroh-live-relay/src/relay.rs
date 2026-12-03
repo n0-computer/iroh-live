@@ -84,7 +84,7 @@ impl Relay {
         let mut relay_config = moq_relay::Config::default();
         // The public prefixes stay with the relay's own `admit`, which applies
         // them to browsers and iroh clients alike.
-        relay_config.auth.url = config.auth_url.clone();
+        relay_config.auth.url = config.auth.url.clone();
         // HTTP shares the QUIC port unless told otherwise. On port 0 moq-relay
         // would draw a separate port for each, and the page, which dials the
         // port it was served from, would find no QUIC listener there.

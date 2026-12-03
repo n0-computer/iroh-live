@@ -155,7 +155,7 @@ impl TestRelay {
         let keys_file = keys.as_ref().map(KeysFile::new);
         let config = shipped.then(|| {
             let mut config = Config::default();
-            config.auth_key = keys_file.as_ref().map(|file| file.0.clone());
+            config.auth.key = keys_file.as_ref().map(|file| file.0.clone());
             config
         });
         Self::start_from(config, pulls, port, keys_file, secret_key).await
@@ -183,7 +183,7 @@ impl TestRelay {
     /// `config` gets `--auth-key` for a file of `keys`, which the relay holds.
     async fn start_config_keyed(keys: &KeySet, mut config: Config, pulls: Option<bool>) -> Self {
         let file = KeysFile::new(keys);
-        config.auth_key = Some(file.0.clone());
+        config.auth.key = Some(file.0.clone());
         Self::start_from(
             Some(config),
             pulls,
@@ -2313,21 +2313,21 @@ async fn an_iroh_client_pulls_nothing_from_a_relay_without_a_key() {
 /// Returns the config of a relay with a public area: sessions without a token read and publish under `demo/`.
 fn public_area() -> Config {
     let mut config = Config::default();
-    config.auth_public = vec!["demo".parse().expect("a prefix")];
+    config.auth.public.publish_and_subscribe = vec!["demo".parse().expect("a prefix")];
     config
 }
 
 /// Returns the config of a private relay that verifies the chains `principal` issued.
 fn principal_config(principal: &iroh::SecretKey) -> Config {
     let mut config = Config::default();
-    config.rcan_principals = vec![iroh_live_relay::RcanPrincipal::new(principal.public())];
+    config.auth.rcan.principals = vec![iroh_live_relay::RcanPrincipal::new(principal.public())];
     config
 }
 
 /// Returns the config of a relay whose JWTs may make it pull, as `--auth-key-pulls` does.
 fn jwt_pulls() -> Config {
     let mut config = Config::default();
-    config.auth_key_pulls = true;
+    config.auth.key_pulls = true;
     config
 }
 
@@ -2474,7 +2474,7 @@ async fn public_own_paths_admit_publishing_and_no_reads() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let mut config = Config::default();
-    config.auth_public_own_paths = true;
+    config.auth.public.own_paths = true;
     let relay = TestRelay::start_config_keyed(&keys, config, None).await;
 
     let (_endpoint, client) = relay_node().await;
@@ -2502,7 +2502,7 @@ async fn a_reader_token_publishes_at_own_paths_only_when_the_relay_allows_it() {
     let keys = signing_keys();
     for own_paths in [false, true] {
         let mut config = Config::default();
-        config.auth_own_paths = own_paths;
+        config.auth.own_paths = own_paths;
         let relay = TestRelay::start_config_keyed(&keys, config, None).await;
         let (_endpoint, client) = relay_node().await;
         let (own, _own) = publish_own(&client, "cam");
@@ -2530,7 +2530,7 @@ async fn a_token_that_never_expires_is_refused_unless_allowed() {
     let forever = keys.sign(&claims).expect("signed");
     for allowed in [false, true] {
         let mut config = Config::default();
-        config.allow_unexpiring_tokens = allowed;
+        config.auth.allow_unexpiring_tokens = allowed;
         let relay = TestRelay::start_config_keyed(&keys, config, None).await;
         let (_endpoint, client) = relay_node().await;
         let _cam = publish_at(&client, "tokens/cam");
@@ -2566,7 +2566,7 @@ async fn a_delegated_chain_admits_an_iroh_client_to_a_private_relay() {
     let _ = tracing_subscriber::fmt::try_init();
     let team = iroh::SecretKey::generate();
     let mut config = principal_config(&team);
-    config.auth_own_paths = true;
+    config.auth.own_paths = true;
     let relay = TestRelay::start_config(config, None).await;
 
     let (_camera_endpoint, camera) = relay_node().await;
@@ -2611,8 +2611,10 @@ async fn a_chain_outside_its_principals_root_is_refused() {
     let _ = tracing_subscriber::fmt::try_init();
     let team = iroh::SecretKey::generate();
     let mut config = Config::default();
-    config.rcan_principals =
-        vec![iroh_live_relay::RcanPrincipal::new(team.public()).with_root("spaces/team".parse().expect("a prefix"))];
+    config.auth.rcan.principals = vec![
+        iroh_live_relay::RcanPrincipal::new(team.public())
+            .with_root("spaces/team".parse().expect("a prefix")),
+    ];
     let relay = TestRelay::start_config(config, None).await;
 
     let (_endpoint, outsider) = relay_node().await;
@@ -2672,7 +2674,7 @@ async fn a_browser_with_a_chain_is_refused() {
     let _ = tracing_subscriber::fmt::try_init();
     let team = iroh::SecretKey::generate();
     let mut config = principal_config(&team);
-    config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
     let relay = TestRelay::start_config(config, None).await;
     let browser = moq_tokio::origin::spawn();
     let _cam = browser
@@ -2802,7 +2804,7 @@ async fn a_revocation_closes_a_session_a_custom_policy_admitted() {
     let team = iroh::SecretKey::generate();
     let revoked = RevokedFile::new();
     let mut config = principal_config(&team);
-    config.rcan_revoked = Some(revoked.0.clone());
+    config.auth.rcan.revoked = Some(revoked.0.clone());
     let relay = TestRelay::start_config(config, None).await;
     let tokens = relay.access().tokens().expect("a principal is set");
     relay
@@ -2888,7 +2890,7 @@ async fn a_token_session_lasts_at_most_max_session() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let mut config = Config::default();
-    config.max_session = Duration::from_secs(2);
+    config.auth.max_session = Duration::from_secs(2);
     let relay = TestRelay::start_config_keyed(&keys, config, None).await;
     let (_endpoint, holder) = relay_node().await;
     let _cam = publish_at(&holder, "tokens/cam");
@@ -2975,7 +2977,7 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     let keys = signing_keys();
     let team = iroh::SecretKey::generate();
     let mut config = principal_config(&team);
-    config.auth_key_pulls = true;
+    config.auth.key_pulls = true;
     let relay = TestRelay::start_config_keyed(&keys, config, Some(false)).await;
     let (publisher, broadcast, ticket) = start_publisher("guarded").await;
     let name = ticket.to_string();
@@ -3119,7 +3121,7 @@ async fn open_pulls_on_a_private_relay_need_admission() {
 
     // A public area outside `live/`: sessions without a token may not pull.
     let mut config = principal_config(&team);
-    config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
     config.open_pulls = true;
     let relay = TestRelay::start_config(config, Some(true)).await;
     let (_endpoint, anonymous) = relay_node().await;
@@ -3133,7 +3135,7 @@ async fn open_pulls_on_a_private_relay_need_admission() {
 
     // A public area that reads everything: any session may pull.
     let mut config = principal_config(&team);
-    config.auth_public_subscribe = vec![moq_net::Prefix::all()];
+    config.auth.public.subscribe = vec![moq_net::Prefix::all()];
     config.open_pulls = true;
     let relay = TestRelay::start_config(config, Some(true)).await;
     let _browser = browser_at(&relay, &name, None).await;
@@ -3199,7 +3201,7 @@ async fn the_http_routes_follow_the_access_mode() {
     }
 
     let mut config = principal_config(&team);
-    config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
     let relay = TestRelay::start_config_http(config).await;
     let _stage = relay
         .cluster

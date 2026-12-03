@@ -71,8 +71,8 @@
 //! use iroh_live_relay::{Config, RcanPrincipal, Relay};
 //!
 //! let mut config = Config::default();
-//! config.rcan_principals = vec![RcanPrincipal::new(team)];
-//! config.auth_public_subscribe = vec!["demo".parse().expect("a prefix")];
+//! config.auth.rcan.principals = vec![RcanPrincipal::new(team)];
+//! config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
 //! let endpoint = iroh_live_relay::bind_endpoint().await?;
 //! let relay = Relay::bind(config, endpoint.clone()).await?;
 //!
@@ -155,9 +155,9 @@ static WEB_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 pub struct Config {
     /// Reads settings from this TOML file, below the flags on the command line.
     ///
-    /// Each key is a flag's name with `_` for `-`, and an unknown key is an
-    /// error. A flag on the command line replaces the file's value, a list
-    /// included. Applied by [`Config::merge_file`].
+    /// The auth settings go in an `[auth]` table, see [`AuthConfig`], and
+    /// an unknown key is an error. A flag on the command line replaces the
+    /// file's value, a list included. Applied by [`Config::merge_file`].
     #[arg(long = "config", value_name = "PATH")]
     #[serde(skip)]
     pub config_file: Option<PathBuf>,
@@ -172,106 +172,9 @@ pub struct Config {
     #[arg(long)]
     pub http_bind: Option<SocketAddr>,
 
-    /// Verifies JWTs with the keys in this file, and makes the relay private.
-    ///
-    /// The file holds a JWK or a JWK set, as `moq auth` writes them. A JWT is
-    /// a bearer token, so prefer --rcan-principal chains for iroh clients.
-    /// The relay reads the file again when it changes: live iroh sessions see
-    /// the change within a second, browser sessions when their token or
-    /// --max-session expires.
-    #[arg(long, value_name = "PATH")]
-    pub auth_key: Option<PathBuf>,
-
-    /// Asks this auth server about every browser session, as moq-relay does, and makes the relay private.
-    ///
-    /// The server decides browsers only. iroh clients present tokens that
-    /// --auth-key or --rcan-principal verify, and are refused without them.
-    #[arg(long, value_name = "URL", conflicts_with_all = ["auth_public", "auth_public_publish", "auth_public_subscribe"])]
-    pub auth_url: Option<url::Url>,
-
-    /// Lets sessions without a token publish and subscribe under these prefixes, and makes the relay private.
-    ///
-    /// A prefix covers its path and every path beneath it, and `""` covers
-    /// every path. Wildcards are refused. A publish prefix may not reach
-    /// `live/<id>/...` or `rooms/<id>/...`, whose paths name an iroh publisher.
-    #[arg(long, value_name = "PREFIX", value_delimiter = ',')]
-    pub auth_public: Vec<Prefix>,
-
-    /// Lets sessions without a token publish under these prefixes, and makes the relay private.
-    #[arg(long, value_name = "PREFIX", value_delimiter = ',')]
-    pub auth_public_publish: Vec<Prefix>,
-
-    /// Lets sessions without a token subscribe under these prefixes, and makes the relay private.
-    #[arg(long, value_name = "PREFIX", value_delimiter = ',')]
-    pub auth_public_subscribe: Vec<Prefix>,
-
-    /// Lets iroh clients without a token publish at their own paths, and makes the relay private.
-    ///
-    /// Their own paths are `live/<id>/...` and `rooms/<id>/...`. Anyone can
-    /// make a new endpoint id, so this lets anyone publish.
-    #[arg(long)]
-    pub auth_public_own_paths: bool,
-
-    /// Lets iroh clients with a verified token also publish at their own paths, and makes the relay private.
-    ///
-    /// Applies to JWTs and to principals at the relay root. Without it, a
-    /// token grants exactly what it states.
-    #[arg(long)]
-    pub auth_own_paths: bool,
-
-    /// Accepts rcan capability chains that this key issued, from iroh clients, and makes the relay private.
-    ///
-    /// `KEY` is the principal's key as `irl key` prints it, and `ROOT` an
-    /// optional literal path that limits what its chains grant. Repeatable.
-    /// A chain grants the moq path `P` as the resource `<mount>/P/`: `read`
-    /// subscribes, `write` publishes, and `read` with `use` pulls.
-    #[arg(long = "rcan-principal", value_name = "KEY[@ROOT]")]
-    #[serde(rename = "rcan_principal")]
-    pub rcan_principals: Vec<RcanPrincipal>,
-
-    /// The first segment of the resources in rcan chains.
-    ///
-    /// Two relays that trust the same principal under different mounts
-    /// accept different chains.
-    #[arg(long, value_name = "NAME", default_value = moq_ext_access::policy::DEFAULT_MOUNT)]
-    pub rcan_mount: String,
-
-    /// Refuses rcan chains that hold a link this file lists.
-    ///
-    /// One link per line, as `irl rcan revoke` prints it, and `#` comments.
-    /// The relay reads it every second and closes the sessions it now refuses.
-    #[arg(long, value_name = "PATH")]
-    pub rcan_revoked: Option<PathBuf>,
-
-    /// Refuses tokens that stay valid for longer than this, JWTs and rcan chains alike.
-    ///
-    /// Measured from when the token is presented. It bounds a leaked token,
-    /// since the relay can revoke a JWT only by its key.
-    #[arg(long, value_name = "DURATION", default_value = "30d", value_parser = humantime::parse_duration)]
-    #[serde(deserialize_with = "duration")]
-    pub max_token_lifetime: Duration,
-
-    /// Lets a JWT that reads a ticket's path make the relay pull the ticket.
-    ///
-    /// A JWT's claims cannot tell reading from pulling, so without this flag
-    /// JWTs never pull. rcan chains need the `use` verb instead.
-    #[arg(long, requires = "auth_key")]
-    pub auth_key_pulls: bool,
-
-    /// Bounds how long a session admitted with a token lasts.
-    ///
-    /// At this bound the relay sends a GOAWAY, and an iroh client dials a new
-    /// session with the same token.
-    #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
-    #[serde(deserialize_with = "duration")]
-    pub max_session: Duration,
-
-    /// Accepts tokens that never expire: JWTs without `exp`, and chains with a link that never expires.
-    ///
-    /// Refused by default, since --max-session is then the only bound on a
-    /// leaked token.
-    #[arg(long)]
-    pub allow_unexpiring_tokens: bool,
+    /// Who may connect, and with which tokens.
+    #[command(flatten)]
+    pub auth: AuthConfig,
 
     /// Lets every session the relay admits to read a ticket's path pull it.
     ///
@@ -298,30 +201,224 @@ pub struct Config {
     pub access: Option<AccessMode>,
 }
 
+/// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags, or the `[auth]` table of a config file.
+///
+/// In the file each key is a field's name, so `--auth-key-pulls` is
+/// `key_pulls`. The `--auth-public*` flags go in an `[auth.public]` table
+/// and the `--rcan-*` flags in `[auth.rcan]`.
+#[derive(Args, Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct AuthConfig {
+    /// Verifies JWTs with the keys in this file, and makes the relay private.
+    ///
+    /// The file holds a JWK or a JWK set, as `moq auth` writes them. A JWT is
+    /// a bearer token, so prefer --rcan-principal chains for iroh clients.
+    /// The relay reads the file again when it changes: live iroh sessions see
+    /// the change within a second, browser sessions when their token or
+    /// --max-session expires.
+    #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
+    pub key: Option<PathBuf>,
+
+    /// Lets a JWT that reads a ticket's path make the relay pull the ticket.
+    ///
+    /// A JWT's claims cannot tell reading from pulling, so without this flag
+    /// JWTs never pull. rcan chains need the `use` verb instead.
+    #[arg(id = "auth_key_pulls", long = "auth-key-pulls", requires = "auth_key")]
+    pub key_pulls: bool,
+
+    /// Asks this auth server about every browser session, as moq-relay does, and makes the relay private.
+    ///
+    /// The server decides browsers only. iroh clients present tokens that
+    /// --auth-key or --rcan-principal verify, and are refused without them.
+    #[arg(
+        id = "auth_url",
+        long = "auth-url",
+        value_name = "URL",
+        conflicts_with_all = ["auth_public", "auth_public_publish", "auth_public_subscribe"]
+    )]
+    pub url: Option<url::Url>,
+
+    /// Lets iroh clients with a verified token also publish at their own paths, and makes the relay private.
+    ///
+    /// Applies to JWTs and to principals at the relay root. Without it, a
+    /// token grants exactly what it states.
+    #[arg(id = "auth_own_paths", long = "auth-own-paths")]
+    pub own_paths: bool,
+
+    /// What sessions without a token may do.
+    #[command(flatten)]
+    pub public: PublicArea,
+
+    /// The rcan capability chains the relay accepts.
+    #[command(flatten)]
+    pub rcan: RcanConfig,
+
+    /// Refuses tokens that stay valid for longer than this, JWTs and rcan chains alike.
+    ///
+    /// Measured from when the token is presented. It bounds a leaked token,
+    /// since the relay can revoke a JWT only by its key.
+    #[arg(long, value_name = "DURATION", default_value = "30d", value_parser = humantime::parse_duration)]
+    #[serde(deserialize_with = "duration")]
+    pub max_token_lifetime: Duration,
+
+    /// Bounds how long a session admitted with a token lasts.
+    ///
+    /// At this bound the relay sends a GOAWAY, and an iroh client dials a new
+    /// session with the same token.
+    #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
+    #[serde(deserialize_with = "duration")]
+    pub max_session: Duration,
+
+    /// Accepts tokens that never expire: JWTs without `exp`, and chains with a link that never expires.
+    ///
+    /// Refused by default, since --max-session is then the only bound on a
+    /// leaked token.
+    #[arg(long)]
+    pub allow_unexpiring_tokens: bool,
+}
+
+/// What sessions without a token may do: the `--auth-public*` flags, or the `[auth.public]` table.
+///
+/// Any of them makes the relay private. A prefix covers its path and every
+/// path beneath it, and `""` covers every path. Wildcards are refused. A
+/// publish prefix may not reach `live/<id>/...` or `rooms/<id>/...`, whose
+/// paths name an iroh publisher.
+#[derive(Args, Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PublicArea {
+    /// Lets sessions without a token publish and subscribe under these prefixes, and makes the relay private.
+    ///
+    /// A prefix covers its path and every path beneath it, and `""` covers
+    /// every path. Wildcards are refused. A publish prefix may not reach
+    /// `live/<id>/...` or `rooms/<id>/...`, whose paths name an iroh publisher.
+    #[arg(
+        id = "auth_public",
+        long = "auth-public",
+        value_name = "PREFIX",
+        value_delimiter = ','
+    )]
+    pub publish_and_subscribe: Vec<Prefix>,
+
+    /// Lets sessions without a token publish under these prefixes, and makes the relay private.
+    #[arg(
+        id = "auth_public_publish",
+        long = "auth-public-publish",
+        value_name = "PREFIX",
+        value_delimiter = ','
+    )]
+    pub publish: Vec<Prefix>,
+
+    /// Lets sessions without a token subscribe under these prefixes, and makes the relay private.
+    #[arg(
+        id = "auth_public_subscribe",
+        long = "auth-public-subscribe",
+        value_name = "PREFIX",
+        value_delimiter = ','
+    )]
+    pub subscribe: Vec<Prefix>,
+
+    /// Lets iroh clients without a token publish at their own paths, and makes the relay private.
+    ///
+    /// Their own paths are `live/<id>/...` and `rooms/<id>/...`. Anyone can
+    /// make a new endpoint id, so this lets anyone publish.
+    #[arg(id = "auth_public_own_paths", long = "auth-public-own-paths")]
+    pub own_paths: bool,
+}
+
+impl PublicArea {
+    /// Reports whether any prefix is public, to publish or to subscribe.
+    fn has_prefixes(&self) -> bool {
+        !(self.publish_and_subscribe.is_empty()
+            && self.publish.is_empty()
+            && self.subscribe.is_empty())
+    }
+}
+
+/// The rcan capability chains the relay accepts: the `--rcan-*` flags, or the `[auth.rcan]` table.
+#[derive(Args, Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RcanConfig {
+    /// Accepts rcan capability chains that this key issued, from iroh clients, and makes the relay private.
+    ///
+    /// `KEY` is the principal's key as `irl key` prints it, and `ROOT` an
+    /// optional literal path that limits what its chains grant. Repeatable.
+    /// A chain grants the moq path `P` as the resource `<mount>/P/`: `read`
+    /// subscribes, `write` publishes, and `read` with `use` pulls.
+    #[arg(
+        id = "rcan_principal",
+        long = "rcan-principal",
+        value_name = "KEY[@ROOT]"
+    )]
+    pub principals: Vec<RcanPrincipal>,
+
+    /// The first segment of the resources in rcan chains.
+    ///
+    /// Two relays that trust the same principal under different mounts
+    /// accept different chains.
+    #[arg(id = "rcan_mount", long = "rcan-mount", value_name = "NAME", default_value = moq_ext_access::policy::DEFAULT_MOUNT)]
+    pub mount: String,
+
+    /// Refuses rcan capability chains that hold a link this file lists.
+    ///
+    /// One link per line, as `irl rcan revoke` prints it, and `#` comments.
+    /// The relay reads it every second and closes the sessions it now refuses.
+    #[arg(id = "rcan_revoked", long = "rcan-revoked", value_name = "PATH")]
+    pub revoked: Option<PathBuf>,
+}
+
+/// Returns the settings of an empty command line.
+fn from_empty_command_line<T: Args + FromArgMatches>() -> T {
+    let command = T::augment_args(clap::Command::new("relay"));
+    let matches = command
+        .try_get_matches_from(["relay"])
+        .expect("the defaults parse");
+    T::from_arg_matches(&matches).expect("the defaults parse")
+}
+
 impl Default for Config {
     /// Returns the config of an empty command line: an open relay on port 4443.
     fn default() -> Self {
-        let command = <Self as Args>::augment_args(clap::Command::new("relay"));
-        let matches = command
-            .try_get_matches_from(["relay"])
-            .expect("the defaults parse");
-        Self::from_arg_matches(&matches).expect("the defaults parse")
+        from_empty_command_line()
+    }
+}
+
+impl Default for AuthConfig {
+    /// Returns the settings of an empty command line, which make the relay open.
+    fn default() -> Self {
+        from_empty_command_line()
+    }
+}
+
+impl Default for PublicArea {
+    /// Returns an empty public area.
+    fn default() -> Self {
+        from_empty_command_line()
+    }
+}
+
+impl Default for RcanConfig {
+    /// Returns a config that accepts no chains, under the default mount.
+    fn default() -> Self {
+        from_empty_command_line()
     }
 }
 
 /// Defines the merge of a config file's settings, and lists them for a test.
 macro_rules! file_settings {
-    ($($field:ident),* $(,)?) => {
-        /// The fields a config file sets, by their clap ids.
+    ($($id:literal => $($field:ident).+),* $(,)?) => {
+        /// The settings a config file sets, by their clap ids.
         #[cfg(test)]
-        const FILE_SETTINGS: &[&str] = &[$(stringify!($field)),*];
+        const FILE_SETTINGS: &[&str] = &[$($id),*];
 
         impl Config {
             /// Takes each setting from `file` that `matches` did not set on the command line.
             fn take_file_settings(&mut self, file: Self, matches: &ArgMatches) {
                 $(
-                    if matches.value_source(stringify!($field)) != Some(ValueSource::CommandLine) {
-                        self.$field = file.$field;
+                    if matches.value_source($id) != Some(ValueSource::CommandLine) {
+                        self.$($field).+ = file.$($field).+;
                     }
                 )*
             }
@@ -330,23 +427,23 @@ macro_rules! file_settings {
 }
 
 file_settings!(
-    bind,
-    http_bind,
-    auth_key,
-    auth_url,
-    auth_public,
-    auth_public_publish,
-    auth_public_subscribe,
-    auth_public_own_paths,
-    auth_own_paths,
-    rcan_principals,
-    rcan_mount,
-    rcan_revoked,
-    max_token_lifetime,
-    auth_key_pulls,
-    max_session,
-    allow_unexpiring_tokens,
-    open_pulls,
+    "bind" => bind,
+    "http_bind" => http_bind,
+    "auth_key" => auth.key,
+    "auth_key_pulls" => auth.key_pulls,
+    "auth_url" => auth.url,
+    "auth_own_paths" => auth.own_paths,
+    "auth_public" => auth.public.publish_and_subscribe,
+    "auth_public_publish" => auth.public.publish,
+    "auth_public_subscribe" => auth.public.subscribe,
+    "auth_public_own_paths" => auth.public.own_paths,
+    "rcan_principal" => auth.rcan.principals,
+    "rcan_mount" => auth.rcan.mount,
+    "rcan_revoked" => auth.rcan.revoked,
+    "max_token_lifetime" => auth.max_token_lifetime,
+    "max_session" => auth.max_session,
+    "allow_unexpiring_tokens" => auth.allow_unexpiring_tokens,
+    "open_pulls" => open_pulls,
 );
 
 impl Config {
@@ -358,7 +455,7 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Fails if the file cannot be read or parsed, or sets `auth_url` next to
+    /// Fails if the file cannot be read or parsed, or sets `auth.url` next to
     /// public prefixes, which the command line refuses too.
     pub fn merge_file(mut self, matches: &ArgMatches) -> Result<Self, Error> {
         let Some(path) = self.config_file.take() else {
@@ -373,16 +470,9 @@ impl Config {
         let text = std::fs::read_to_string(&path).map_err(|err| file_error(err.to_string()))?;
         let file: Self = toml::from_str(&text).map_err(|err| file_error(err.to_string()))?;
         self.take_file_settings(file, matches);
-        let public = [
-            &self.auth_public,
-            &self.auth_public_publish,
-            &self.auth_public_subscribe,
-        ];
-        if self.auth_url.is_some() && public.iter().any(|prefixes| !prefixes.is_empty()) {
+        if self.auth.url.is_some() && self.auth.public.has_prefixes() {
             return Err(file_error(
-                "auth_url takes no auth_public, auth_public_publish or auth_public_subscribe, \
-                 as on the command line"
-                    .to_owned(),
+                "auth.url takes no public prefixes, as on the command line".to_owned(),
             ));
         }
         Ok(self)
@@ -784,18 +874,18 @@ mod tests {
     fn the_auth_flags_parse() {
         Cli::command().debug_assert();
         let config = parse(&[]).expect("no flags");
-        assert!(config.auth_key.is_none() && config.auth_public.is_empty());
+        assert!(config.auth.key.is_none() && config.auth.public.publish_and_subscribe.is_empty());
         let config = parse(&["--auth-key", "keys.jwk"]).expect("a key");
         assert_eq!(
-            config.auth_key.as_deref(),
+            config.auth.key.as_deref(),
             Some(std::path::Path::new("keys.jwk"))
         );
         let config = parse(&["--auth-public", "anon,demo"]).expect("prefixes");
-        assert_eq!(config.auth_public.len(), 2);
+        assert_eq!(config.auth.public.publish_and_subscribe.len(), 2);
         let config = parse(&["--max-session", "90m"]).expect("a duration");
-        assert_eq!(config.max_session, Duration::from_secs(90 * 60));
+        assert_eq!(config.auth.max_session, Duration::from_secs(90 * 60));
         assert_eq!(
-            parse(&[]).unwrap().max_session,
+            parse(&[]).unwrap().auth.max_session,
             Duration::from_secs(24 * 3600)
         );
     }
@@ -804,8 +894,11 @@ mod tests {
     fn the_default_config_is_the_empty_command_line() {
         let config = Config::default();
         assert_eq!(config.bind, "[::]:4443".parse().unwrap());
-        assert!(config.auth_key.is_none() && config.access.is_none());
-        assert_eq!(config.max_session, parse(&[]).unwrap().max_session);
+        assert!(config.auth.key.is_none() && config.access.is_none());
+        assert_eq!(
+            config.auth.max_session,
+            parse(&[]).unwrap().auth.max_session
+        );
     }
 
     #[test]
@@ -846,16 +939,16 @@ mod tests {
         let team = SecretKey::from_bytes(&[3; 32]).public();
         let text = documented_config().replace("TEAM_KEY", &team.to_string());
         let config: Config = toml::from_str(&text).expect("the example parses");
-        assert!(config.auth_key.is_some() && config.auth_key_pulls);
-        assert_eq!(config.rcan_principals, [RcanPrincipal::new(team)]);
-        assert!(config.rcan_revoked.is_some() && config.auth_own_paths);
+        assert!(config.auth.key.is_some() && config.auth.key_pulls);
+        assert_eq!(config.auth.rcan.principals, [RcanPrincipal::new(team)]);
+        assert!(config.auth.rcan.revoked.is_some() && config.auth.own_paths);
         assert_eq!(
-            config.auth_public_subscribe,
+            config.auth.public.subscribe,
             ["demo".parse::<Prefix>().unwrap()]
         );
-        assert_eq!(config.max_session, Duration::from_secs(12 * 3600));
+        assert_eq!(config.auth.max_session, Duration::from_secs(12 * 3600));
         assert_eq!(
-            config.max_token_lifetime,
+            config.auth.max_token_lifetime,
             Duration::from_secs(7 * 24 * 3600)
         );
         // Left out, a setting keeps the command line's default.
@@ -883,7 +976,7 @@ mod tests {
         let path = scratch();
         std::fs::write(
             &path,
-            "auth_key = \"file.jwk\"\nmax_session = \"12h\"\nauth_public_subscribe = [\"demo\", \"other\"]\n",
+            "[auth]\nkey = \"file.jwk\"\nmax_session = \"12h\"\n[auth.public]\nsubscribe = [\"demo\", \"other\"]\n",
         )
         .expect("writes the file");
         let file = path.to_str().expect("a UTF-8 path");
@@ -895,24 +988,24 @@ mod tests {
             "--auth-public-subscribe",
             "live",
         ]);
-        let unknown = std::fs::write(&path, "auth_keys = \"typo.jwk\"\n")
+        let unknown = std::fs::write(&path, "[auth]\nkeys = \"typo.jwk\"\n")
             .map(|()| parse_with_file(&["--config", file]));
-        let conflict = std::fs::write(&path, "auth_url = \"https://auth.example\"\n")
+        let conflict = std::fs::write(&path, "[auth]\nurl = \"https://auth.example\"\n")
             .map(|()| parse_with_file(&["--config", file, "--auth-public", "anon"]));
         std::fs::remove_file(&path).ok();
         let config = config.expect("merged");
-        assert_eq!(config.max_session, Duration::from_secs(3600));
+        assert_eq!(config.auth.max_session, Duration::from_secs(3600));
         assert_eq!(
-            config.auth_public_subscribe,
+            config.auth.public.subscribe,
             ["live".parse::<Prefix>().unwrap()]
         );
         assert_eq!(
-            config.auth_key.as_deref(),
+            config.auth.key.as_deref(),
             Some(std::path::Path::new("file.jwk"))
         );
         assert!(config.config_file.is_none(), "merged once");
         let err = unknown.unwrap().expect_err("an unknown key");
-        assert!(err.to_string().contains("auth_keys"), "{err}");
+        assert!(err.to_string().contains("keys"), "{err}");
         let err = conflict.unwrap().expect_err("a URL and public prefixes");
         assert!(matches!(err, Error::ConfigFile { .. }), "{err}");
     }

@@ -105,34 +105,38 @@ present a token, and how to issue rcan chains with `irl rcan`.
 
 ### From a config file
 
-`--config <PATH>` reads the same settings from a TOML file. Each key is a
-flag's name with `_` for `-`, and an unknown key is an error. A flag on the
-command line replaces the file's value, so `iroh-live-relay --config
+`--config <PATH>` reads the same settings from a TOML file. The auth
+settings go in an `[auth]` table, and an unknown key is an error. A flag on
+the command line replaces the file's value, so `iroh-live-relay --config
 relay.toml --max-session 1h` keeps everything else from the file. This file
 runs a private media relay for a team. Browsers present JWTs, and members'
 iroh clients present rcan chains from the team key. Both may have the media
 relay pull tickets, and anyone may watch `demo/`:
 
 ```toml
+[auth]
 # The public key that `moq auth generate` wrote, for JWTs.
-auth_key = "/etc/iroh-live-relay/public.jwk"
+key = "/etc/iroh-live-relay/public.jwk"
 # A JWT may make the relay pull tickets wherever it reads.
-auth_key_pulls = true
-
-# The team key that `irl key team` prints. A chain from it may grant
-# anything on the relay, and pulls where it grants read and use.
-rcan_principal = ["TEAM_KEY"]
-# Links that `irl rcan revoke` printed, one per line.
-rcan_revoked = "/etc/iroh-live-relay/revoked"
-
+key_pulls = true
 # Token holders also publish at their own paths.
-auth_own_paths = true
-# Without a token, a session may only watch demo/.
-auth_public_subscribe = ["demo"]
-
+own_paths = true
 max_token_lifetime = "7d"
 max_session = "12h"
+
+[auth.rcan]
+# The team key that `irl key team` prints. A chain from it may grant
+# anything on the relay, and pulls where it grants read and use.
+principals = ["TEAM_KEY"]
+# Links that `irl rcan revoke` printed, one per line.
+revoked = "/etc/iroh-live-relay/revoked"
+
+[auth.public]
+# Without a token, a session may only watch demo/.
+subscribe = ["demo"]
 ```
+
+The [relay reference](../reference/relay.md#config-file) lists the keys.
 
 ### Keys, expiry and revocation
 

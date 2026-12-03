@@ -221,9 +221,11 @@ impl Access {
     /// or a file cannot be read.
     pub(crate) fn load(config: &Config, relay_id: EndpointId) -> Result<Self, Error> {
         let access = config.checked_access()?;
-        let key_file = config.auth_key.clone().map(KeyFile::load).transpose()?;
+        let key_file = config.auth.key.clone().map(KeyFile::load).transpose()?;
         let revoked = config
-            .rcan_revoked
+            .auth
+            .rcan
+            .revoked
             .clone()
             .map(RevocationFile::load)
             .transpose()?;
@@ -244,7 +246,7 @@ impl Access {
         };
         let anonymous = config.anonymous();
 
-        let browsers = match (config.auth_url.is_some(), access) {
+        let browsers = match (config.auth.url.is_some(), access) {
             (true, _) => None,
             (false, AccessMode::Open) => Some(BrowserPolicy::open()),
             (false, AccessMode::Private) => {
@@ -254,7 +256,7 @@ impl Access {
                 // A JWT makes the relay pull only with the operator's consent.
                 let tokens = key_source
                     .clone()
-                    .filter(|_| config.auth_key_pulls)
+                    .filter(|_| config.auth.key_pulls)
                     .map(|keys| {
                         let mut tokens = serve::Policy::default();
                         tokens.keys = Some(keys);
@@ -263,15 +265,15 @@ impl Access {
                 Some(BrowserPolicy {
                     reference: Some(reference),
                     tokens,
-                    max_session: Some(config.max_session),
-                    allow_unexpiring: config.allow_unexpiring_tokens,
-                    max_lifetime: Some(config.max_token_lifetime),
+                    max_session: Some(config.auth.max_session),
+                    allow_unexpiring: config.auth.allow_unexpiring_tokens,
+                    max_lifetime: Some(config.auth.max_token_lifetime),
                 })
             }
         };
         let anonymous_iroh = match access {
             AccessMode::Open => Arc::new(relay_policy()),
-            AccessMode::Private => anonymous_policy(&anonymous, config.auth_public_own_paths),
+            AccessMode::Private => anonymous_policy(&anonymous, config.auth.public.own_paths),
         };
         let default_iroh: Arc<dyn DynPolicy<EndpointId>> = match &tokens {
             Some(tokens) => {
@@ -295,7 +297,7 @@ impl Access {
             pull_tokens,
             key_file,
             revoked,
-            max_session: config.max_session,
+            max_session: config.auth.max_session,
             summary,
             warnings,
             changes: Arc::new(watch::Sender::new(0)),
@@ -392,12 +394,12 @@ impl Config {
 
     /// Returns the mount of chain resources, or why it is no valid mount.
     pub(crate) fn checked_mount(&self) -> Result<String, Error> {
-        match self.rcan_mount.parse::<Prefix>() {
-            Ok(mount) if !mount.is_empty() => Ok(self.rcan_mount.clone()),
+        match self.auth.rcan.mount.parse::<Prefix>() {
+            Ok(mount) if !mount.is_empty() => Ok(self.auth.rcan.mount.clone()),
             Ok(_) => Err(config_error("--rcan-mount must not be empty")),
             Err(err) => Err(config_error(format!(
                 "--rcan-mount `{}` is no valid path: {err}",
-                self.rcan_mount
+                self.auth.rcan.mount
             ))),
         }
     }
@@ -412,20 +414,23 @@ impl Config {
     /// Returns the names of the auth settings this config sets, which make a relay private.
     fn auth_flags(&self) -> Vec<&'static str> {
         [
-            ("--auth-key", self.auth_key.is_some()),
-            ("--auth-url", self.auth_url.is_some()),
-            ("--auth-public", !self.auth_public.is_empty()),
+            ("--auth-key", self.auth.key.is_some()),
+            ("--auth-url", self.auth.url.is_some()),
+            (
+                "--auth-public",
+                !self.auth.public.publish_and_subscribe.is_empty(),
+            ),
             (
                 "--auth-public-publish",
-                !self.auth_public_publish.is_empty(),
+                !self.auth.public.publish.is_empty(),
             ),
             (
                 "--auth-public-subscribe",
-                !self.auth_public_subscribe.is_empty(),
+                !self.auth.public.subscribe.is_empty(),
             ),
-            ("--auth-public-own-paths", self.auth_public_own_paths),
-            ("--auth-own-paths", self.auth_own_paths),
-            ("--rcan-principal", !self.rcan_principals.is_empty()),
+            ("--auth-public-own-paths", self.auth.public.own_paths),
+            ("--auth-own-paths", self.auth.own_paths),
+            ("--rcan-principal", !self.auth.rcan.principals.is_empty()),
         ]
         .into_iter()
         .filter_map(|(flag, set)| set.then_some(flag))
@@ -435,15 +440,19 @@ impl Config {
     /// Returns what a session without a token gets in private mode, rooted at `/`.
     fn anonymous(&self) -> Permissions {
         let publish: Prefixes = self
-            .auth_public
+            .auth
+            .public
+            .publish_and_subscribe
             .iter()
-            .chain(&self.auth_public_publish)
+            .chain(&self.auth.public.publish)
             .cloned()
             .collect();
         let subscribe: Prefixes = self
-            .auth_public
+            .auth
+            .public
+            .publish_and_subscribe
             .iter()
-            .chain(&self.auth_public_subscribe)
+            .chain(&self.auth.public.subscribe)
             .cloned()
             .collect();
         Permissions::new(publish, subscribe)
@@ -451,14 +460,14 @@ impl Config {
 
     /// Reports whether something verifies tokens locally: a key file or a principal.
     fn verifies_tokens(&self) -> bool {
-        self.auth_key.is_some() || !self.rcan_principals.is_empty()
+        self.auth.key.is_some() || !self.auth.rcan.principals.is_empty()
     }
 
     /// Refuses settings that contradict each other or would admit no reader.
     fn validate(&self, access: AccessMode) -> Result<(), Error> {
         let publish = [
-            ("--auth-public", &self.auth_public),
-            ("--auth-public-publish", &self.auth_public_publish),
+            ("--auth-public", &self.auth.public.publish_and_subscribe),
+            ("--auth-public-publish", &self.auth.public.publish),
         ];
         for (flag, prefixes) in publish {
             if let Some(prefix) = prefixes.iter().find(|prefix| reaches_owned(prefix)) {
@@ -471,31 +480,31 @@ impl Config {
             }
         }
         self.checked_mount()?;
-        if self.max_token_lifetime.is_zero() {
+        if self.auth.max_token_lifetime.is_zero() {
             return Err(config_error(
                 "--max-token-lifetime must be longer than zero; it bounds how long a token stays valid",
             ));
         }
         let chain_flags = [
-            ("--rcan-revoked", self.rcan_revoked.is_some()),
+            ("--rcan-revoked", self.auth.rcan.revoked.is_some()),
             (
                 "--rcan-mount",
-                self.rcan_mount != moq_ext_access::policy::DEFAULT_MOUNT,
+                self.auth.rcan.mount != moq_ext_access::policy::DEFAULT_MOUNT,
             ),
         ];
         for (flag, set) in chain_flags {
-            if set && self.rcan_principals.is_empty() {
+            if set && self.auth.rcan.principals.is_empty() {
                 return Err(config_error(format!(
                     "{flag} applies to rcan chains, but no --rcan-principal verifies them"
                 )));
             }
         }
-        if self.auth_key_pulls && self.auth_key.is_none() {
+        if self.auth.key_pulls && self.auth.key.is_none() {
             return Err(config_error(
                 "--auth-key-pulls applies to the JWTs of --auth-key, which is not set",
             ));
         }
-        if self.max_session.is_zero() {
+        if self.auth.max_session.is_zero() {
             // Every token session would get a GOAWAY on admission and redial at once.
             return Err(config_error(
                 "--max-session must be longer than zero; it bounds how long a token session lasts",
@@ -503,8 +512,11 @@ impl Config {
         }
         if !self.verifies_tokens() {
             for (flag, set) in [
-                ("--auth-own-paths", self.auth_own_paths),
-                ("--allow-unexpiring-tokens", self.allow_unexpiring_tokens),
+                ("--auth-own-paths", self.auth.own_paths),
+                (
+                    "--allow-unexpiring-tokens",
+                    self.auth.allow_unexpiring_tokens,
+                ),
             ] {
                 if set {
                     return Err(config_error(format!(
@@ -515,11 +527,11 @@ impl Config {
             }
         }
         let admits_a_reader = self.verifies_tokens()
-            || self.auth_url.is_some()
+            || self.auth.url.is_some()
             || !self.anonymous().subscribe.is_empty();
         // A private mode set in code may wait for a custom iroh policy.
         if access == AccessMode::Private && self.access.is_none() && !admits_a_reader {
-            let why = if self.auth_public_own_paths {
+            let why = if self.auth.public.own_paths {
                 "--auth-public-own-paths admits publishers only"
             } else {
                 "sessions without a token may read nothing"
@@ -543,7 +555,9 @@ impl Config {
         let mut lines = Vec::new();
         let mut warnings = Vec::new();
         if self
-            .rcan_principals
+            .auth
+            .rcan
+            .principals
             .iter()
             .any(|principal| principal.key() == relay_id)
         {
@@ -580,12 +594,12 @@ impl Config {
                 };
                 lines.push(format!("access: private ({from})"));
                 let browsers = describe(anonymous);
-                let iroh = match (self.auth_public_own_paths, anonymous.is_empty()) {
+                let iroh = match (self.auth.public.own_paths, anonymous.is_empty()) {
                     (false, _) => browsers.clone(),
                     (true, true) => "read nothing, publish at their own paths".to_owned(),
                     (true, false) => format!("{browsers}, and publish at their own paths"),
                 };
-                match &self.auth_url {
+                match &self.auth.url {
                     Some(url) => lines.push(format!(
                         "  browsers: decided by the auth server at {}",
                         without_credentials(url)
@@ -595,19 +609,21 @@ impl Config {
                     )),
                     None => lines.push(format!("  browsers without a token: {browsers}")),
                 }
-                if self.auth_url.is_some() || browsers != iroh {
+                if self.auth.url.is_some() || browsers != iroh {
                     lines.push(format!("  iroh clients without a token: {iroh}"));
                 }
-                if let Some(path) = &self.auth_key {
-                    let whom = match self.auth_url {
+                if let Some(path) = &self.auth.key {
+                    let whom = match self.auth.url {
                         Some(_) => "for iroh clients",
                         None => "for browsers and iroh clients",
                     };
                     lines.push(format!("  JWTs: verified with {}, {whom}", path.display()));
                 }
-                if !self.rcan_principals.is_empty() {
+                if !self.auth.rcan.principals.is_empty() {
                     let principals: Vec<String> = self
-                        .rcan_principals
+                        .auth
+                        .rcan
+                        .principals
                         .iter()
                         .map(|principal| {
                             let root = principal.root().as_str();
@@ -620,14 +636,14 @@ impl Config {
                         principals.len(),
                         if principals.len() == 1 { "" } else { "s" },
                         principals.join(", "),
-                        self.rcan_mount
+                        self.auth.rcan.mount
                     ));
-                    if let Some(path) = &self.rcan_revoked {
+                    if let Some(path) = &self.auth.rcan.revoked {
                         lines.push(format!("  revoked links: listed in {}", path.display()));
                     }
                 }
-                if verifies_tokens || self.auth_url.is_some() {
-                    let own = if self.auth_own_paths {
+                if verifies_tokens || self.auth.url.is_some() {
+                    let own = if self.auth.own_paths {
                         ", and iroh clients also publish at their own paths"
                     } else {
                         ""
@@ -635,11 +651,11 @@ impl Config {
                     lines.push(format!(
                         "  with a token: the token's grant{own}, for at most {}; tokens valid for \
                          at most {}",
-                        format_duration(self.max_session),
-                        format_duration(self.max_token_lifetime)
+                        format_duration(self.auth.max_session),
+                        format_duration(self.auth.max_token_lifetime)
                     ));
                 }
-                if self.auth_url.is_some() && !verifies_tokens {
+                if self.auth.url.is_some() && !verifies_tokens {
                     warnings.push(
                         "iroh clients without a public prefix are refused, since --auth-url \
                          decides browsers only; add --auth-key <PATH> or --rcan-principal <KEY> \
@@ -648,8 +664,8 @@ impl Config {
                     );
                 }
                 let http = self.http_bind.unwrap_or(self.bind);
-                let browsers_admitted = self.auth_url.is_none()
-                    && (self.auth_key.is_some() || !anonymous.subscribe.is_empty());
+                let browsers_admitted = self.auth.url.is_none()
+                    && (self.auth.key.is_some() || !anonymous.subscribe.is_empty());
                 if browsers_admitted && !http.ip().is_loopback() {
                     warnings.push(format!(
                         "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
@@ -679,8 +695,8 @@ impl Config {
 
     /// Returns which sessions may pull a ticket, for the startup line.
     fn describe_pulls(&self, access: AccessMode, verifies_tokens: bool) -> String {
-        let chains = !self.rcan_principals.is_empty();
-        let jwts = self.auth_key.is_some() && self.auth_key_pulls;
+        let chains = !self.auth.rcan.principals.is_empty();
+        let jwts = self.auth.key.is_some() && self.auth.key_pulls;
         match (self.open_pulls, access, verifies_tokens) {
             (true, AccessMode::Open, _) => "any session".to_owned(),
             (true, AccessMode::Private, _) => {
