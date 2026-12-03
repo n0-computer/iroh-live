@@ -17,7 +17,8 @@ use iroh_live_node::{
     Audience, ConnectOptions, Error, Grant, Node, NodeConfig, Reach,
     policy::{Authorization, Decision, Open, PeerRequest, Policy},
 };
-use moq_ext_access::policy::{Chain, DEFAULT_MOUNT, MoqCapability, RcanVerifier, Verify};
+use moq_ext_access::policy::{Chain, Closed, DEFAULT_MOUNT, MoqCapability, RcanVerifier, Verify};
+use moq_net::auth::Token;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -252,6 +253,114 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
     assert_eq!(dialed.grant(), Grant::subscribe_only());
 
     tokened.shutdown().await;
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// Returns a node that admits only peers presenting a chain of alice's account.
+fn closed_config() -> NodeConfig {
+    let verifier = RcanVerifier::new(alice_account().verifying_key());
+    NodeConfig::default().with_policy(Verify::new(verifier).with_fallback(Closed))
+}
+
+/// Returns a chain from alice's account to `viewer`, to subscribe to what `publisher` publishes.
+fn viewer_token(viewer: &Peer, publisher: &Peer) -> Token {
+    let own: moq_net::Prefix = format!("live/{}", publisher.id())
+        .parse()
+        .expect("a prefix");
+    let capability = MoqCapability::new().with_subscribe(own);
+    Chain::issue(
+        &alice_account(),
+        viewer.id().as_verifying_key(),
+        &capability,
+        DEFAULT_MOUNT,
+        std::time::SystemTime::now() + Duration::from_secs(3600),
+    )
+    .to_token()
+    .parse()
+    .expect("a token")
+}
+
+/// A direct ticket's token reaches the publisher, which admits no viewer without one.
+#[tokio::test]
+#[traced_test]
+async fn a_direct_ticket_presents_its_token() {
+    let alice = Peer::bare(closed_config()).await;
+    let bob = Peer::bare(NodeConfig::default()).await;
+    let mallory = Peer::bare(NodeConfig::default()).await;
+    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+
+    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
+        .await
+        .expect("the token admits bob");
+    read_counter(&subscription.broadcast()).await;
+
+    let err = step(
+        "mallory subscribes",
+        mallory.node.subscribe_ticket(&cam.ticket()),
+    )
+    .await
+    .expect_err("admitted without a token");
+    assert!(matches!(err, Error::Refused { .. }), "{err:#}");
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    mallory.shutdown().await;
+}
+
+/// A publisher that wants no token serves a ticket that carries one.
+#[tokio::test]
+#[traced_test]
+async fn a_publisher_without_a_policy_ignores_a_tickets_token() {
+    let alice = Peer::bare(NodeConfig::default()).await;
+    let bob = Peer::bare(NodeConfig::default()).await;
+    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+
+    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
+        .await
+        .expect("the token is ignored");
+    read_counter(&subscription.broadcast()).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A ticket's token replaces a session with the publisher that did not present it.
+#[tokio::test]
+#[traced_test]
+async fn a_tickets_token_replaces_a_session_without_it() {
+    let verifier = RcanVerifier::new(alice_account().verifying_key());
+    let alice = Peer::bare(
+        NodeConfig::default()
+            .with_policy(Verify::new(verifier).with_fallback(Open(Grant::nothing()))),
+    )
+    .await;
+    let bob = Peer::bare(NodeConfig::default()).await;
+    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let plain = step("bob dials alice", bob.node.connect(alice.endpoint.addr()))
+        .await
+        .expect("the fallback admits bob");
+
+    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
+        .await
+        .expect("the token admits bob");
+    read_counter(&subscription.broadcast()).await;
+    step("the session without the token closes", plain.closed()).await;
+    eventually("alice keeps only the session with the token", || {
+        let sessions: Vec<_> = alice
+            .node
+            .sessions()
+            .get()
+            .into_iter()
+            .filter(|session| session.peer() == bob.id())
+            .collect();
+        sessions.len() == 1 && sessions[0].request().token().is_some()
+    })
+    .await;
+
     alice.shutdown().await;
     bob.shutdown().await;
 }

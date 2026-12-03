@@ -534,6 +534,8 @@ impl Node {
     ///   stand in.
     /// - [`Error::NotGranted`] if the publisher's grant does not let it
     ///   publish the path and no media relay can stand in.
+    /// - [`Error::Refused`] if the publisher refuses the session and no media
+    ///   relay can stand in.
     /// - [`Error::NotAnnounced`] if the publisher's session ends before it
     ///   announces the path.
     /// - [`Error::Unresolved`] if the route table refuses the path.
@@ -561,11 +563,17 @@ impl Node {
     /// ticket's string without relay and token, which is then the
     /// subscription's [path](Subscription::path).
     ///
+    /// A ticket without a relay that carries a token presents it to the
+    /// publisher, as [`connect_with`](Self::connect_with) with
+    /// [`ConnectOptions::with_token`] does. A publisher that wants no token
+    /// ignores it.
+    ///
     /// # Errors
     ///
     /// As [`claim_path`](Self::claim_path), and as [`subscribe`](Self::subscribe).
     /// Through a relay, fails with [`Error::RelayRefused`] if the relay
-    /// refuses the token, or a viewer without one.
+    /// refuses the token, or a viewer without one. Without a relay, fails
+    /// with [`Error::Refused`] if the publisher refuses the session.
     pub async fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         route::subscribe_ticket(self, ticket).await
     }
@@ -601,8 +609,9 @@ impl Node {
     /// Dials `peer` with a token, a path, a cost, or iroh's connect options.
     ///
     /// An existing session with the peer, or a dial in flight to it, is
-    /// returned as it is, and the options go unused. A token then reaches
-    /// the peer only if you close that session first.
+    /// returned as it is, and the options go unused. A session presents only
+    /// the token it opened with, so a token the existing session did not
+    /// present dials a new session, which replaces the existing one.
     ///
     /// # Errors
     ///

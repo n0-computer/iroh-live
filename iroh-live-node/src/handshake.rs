@@ -110,6 +110,8 @@ pub(crate) struct SessionParts {
     /// The count of `Node::reauthorize` calls before that decision started.
     pub(crate) reauthorized: u64,
     pub(crate) request: SessionRequest,
+    /// The token this node presented, on a session it dialed.
+    pub(crate) presented: Option<String>,
     pub(crate) moq: moq_net::Session,
     pub(crate) driver: moq_net::Driver,
     /// The session's authorization, which the node keeps up to date.
@@ -165,6 +167,7 @@ pub(crate) async fn dial_session(
         authorization,
         reauthorized,
         request,
+        presented: options.token,
         moq,
         driver,
         auth,

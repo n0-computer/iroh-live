@@ -182,6 +182,24 @@ works for one viewer only. `Debug` shows only the token's length, and
 `ticket.without_token()` gives a ticket to log or to put in a browser link.
 `irl publish --relay <ID> --viewer-token-file <PATH>` prints such a ticket.
 
+A ticket without a media relay can carry a token too. `subscribe_ticket` then
+presents it to the publisher when it dials, and a publisher that verifies no
+tokens ignores it. A publisher that admits only viewers with a token uses
+`Verify` with the `Closed` fallback, and a viewer without one fails with
+`Error::Refused`:
+
+```rust,ignore
+use iroh_live::node::{NodeConfig, policy::{Closed, RcanVerifier, Verify}};
+
+let verifier = RcanVerifier::new(account.public().as_verifying_key());
+let config = NodeConfig::default().with_policy(Verify::new(verifier).with_fallback(Closed));
+// Share `publication.ticket().with_token(token)`, with a chain to the viewer.
+```
+
+A session presents only the token it opened with. If the viewer already has
+a session with the publisher that did not present the ticket's token, the
+node dials a new one that does, and it replaces the old session.
+
 ## On the media relay
 
 A media relay with `--auth-key` or `--rcan-principal` is private. A session

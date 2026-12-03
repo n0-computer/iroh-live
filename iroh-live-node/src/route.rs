@@ -25,8 +25,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
 use crate::{
-    BroadcastTicket, Error, LinkId, Node, PathClaim, Reach, RelayConfig, RelayStatus, ServingLink,
-    Session, ValueReader,
+    BroadcastTicket, ConnectOptions, Error, LinkId, Node, PathClaim, Reach, RelayConfig,
+    RelayStatus, ServingLink, Session, ValueReader,
     handshake::{Hop, Source},
     node::Shared,
     publish::check_path,
@@ -367,7 +367,11 @@ pub(crate) async fn subscribe_ticket(
     let (peer, path) = (ticket.peer(), ticket.path());
     // A no-op for a path the node's grant policy already covers.
     let claim = node.claim_path(peer, path)?;
-    let subscription = node.subscribe(path.clone(), Reach::Both(peer)).await?;
+    let mut options = ConnectOptions::default();
+    if let Some(token) = ticket.token() {
+        options = options.with_token(token.as_str());
+    }
+    let subscription = subscribe_with(node, path.clone(), Reach::Both(peer), options).await?;
     Ok(subscription.holding(claim))
 }
 
@@ -461,6 +465,16 @@ pub(crate) async fn subscribe(
     path: Path,
     reach: Reach,
 ) -> Result<Subscription, Error> {
+    subscribe_with(node, path, reach, ConnectOptions::default()).await
+}
+
+/// Resolves `path` in the route table, dialing the publisher with `options` if needed.
+async fn subscribe_with(
+    node: &Node,
+    path: Path,
+    reach: Reach,
+    options: ConnectOptions,
+) -> Result<Subscription, Error> {
     check_path(&path)?;
     if node.shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
@@ -496,7 +510,7 @@ pub(crate) async fn subscribe(
     tokio::pin!(routed);
     let connected = tokio::select! {
         resolved = &mut routed => return outcome(&node.shared, path, table, resolved),
-        connected = node.connect(peer) => connected,
+        connected = node.connect_with(peer, options) => connected,
     };
     match connected {
         // The peer's announcement of the path would never enter the table.
@@ -509,12 +523,17 @@ pub(crate) async fn subscribe(
         Ok(session) => {
             // The session ending is the end of the wait unless a relay can
             // still bring the path.
-            tokio::select! {
+            let closed = tokio::select! {
                 resolved = &mut routed => return outcome(&node.shared, path, table, resolved),
-                _ = session.closed() => {}
-            }
+                closed = session.closed() => closed,
+            };
             if !relays {
-                return Err(e!(Error::NotAnnounced { path }));
+                return Err(match closed {
+                    Error::SessionClosed { source, .. } if refused(&source) => {
+                        e!(Error::Refused { source })
+                    }
+                    _ => e!(Error::NotAnnounced { path }),
+                });
             }
         }
         Err(err) if relays => {
@@ -524,6 +543,22 @@ pub(crate) async fn subscribe(
     }
     let resolved = routed.await;
     outcome(&node.shared, path, table, resolved)
+}
+
+/// Reports whether a session closed with `code` because the peer refused it.
+fn refused(code: &moq_net::Error) -> bool {
+    use moq_net::{Error, SessionError};
+    matches!(
+        code,
+        Error::Unauthorized
+            | Error::App(_)
+            | Error::Session(
+                SessionError::Unauthorized
+                    | SessionError::Expired
+                    | SessionError::MalformedAuthToken
+                    | SessionError::App(_)
+            )
+    )
 }
 
 /// Waits until a route serves `path`, and resolves it.

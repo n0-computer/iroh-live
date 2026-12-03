@@ -148,6 +148,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         authorization,
         reauthorized,
         request,
+        presented: None,
         moq,
         driver,
         auth,

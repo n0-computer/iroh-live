@@ -47,6 +47,8 @@ pub(crate) struct SessionInner {
     pub(crate) peer: EndpointId,
     pub(crate) direction: Direction,
     pub(crate) request: SessionRequest,
+    /// The token this node presented, on a session it dialed.
+    pub(crate) presented: Option<String>,
     pub(crate) connection: Connection,
     pub(crate) moq: moq_net::Session,
     /// The identity the peer's routes are attributed to in the route table.

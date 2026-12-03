@@ -196,7 +196,9 @@ impl Actor {
 
     /// Answers a connect from the live session with the peer, or dials one.
     ///
-    /// Callers that ask while a dial is in flight wait on that dial.
+    /// Callers that ask while a dial is in flight wait on that dial. A token
+    /// the live session did not present is dialed with, and the new session
+    /// replaces the old one once it opens.
     fn connect(
         &mut self,
         peer: EndpointAddr,
@@ -209,8 +211,11 @@ impl Actor {
             return;
         }
         if let Some(session) = self.live_session(&id) {
-            reply.send(Ok(session)).ok();
-            return;
+            if options.token.is_none() || session.inner.presented == options.token {
+                reply.send(Ok(session)).ok();
+                return;
+            }
+            debug!(peer = %id.fmt_short(), "the live session did not present the token, dialing one that does");
         }
         let waiting = self.pending.entry(id).or_default();
         waiting.push(reply);
@@ -223,6 +228,20 @@ impl Actor {
                 .instrument(info_span!("dial", peer = %id.fmt_short())),
         );
         self.dial_ids.insert(handle.id(), id);
+    }
+
+    /// Closes the live sessions with `peer` that did not present `token`.
+    ///
+    /// A session presents one token, so a dial with another replaces them.
+    /// Once they end, the new session takes over their routes, and the
+    /// subscriptions that read them move to it.
+    fn replace_sessions(&self, peer: &EndpointId, token: &Option<String>) {
+        for session in self.peers.get(peer).into_iter().flatten() {
+            if !session.is_closing() && session.inner.presented != *token {
+                debug!(peer = %peer.fmt_short(), link = %session.inner.link, "replacing the session with one that presents the token");
+                session.close(moq_net::Error::Cancel);
+            }
+        }
     }
 
     /// Returns the oldest session with `peer` that is not closing.
@@ -246,6 +265,9 @@ impl Actor {
         match result {
             Ok(parts) => {
                 info!(peer = %peer.fmt_short(), "connected");
+                if parts.presented.is_some() {
+                    self.replace_sessions(&peer, &parts.presented);
+                }
                 self.register(parts);
             }
             Err(err) => {
@@ -420,6 +442,7 @@ impl Actor {
             authorization,
             reauthorized,
             request,
+            presented,
             moq,
             driver,
             auth,
@@ -434,6 +457,7 @@ impl Actor {
                 peer,
                 direction,
                 request,
+                presented,
                 connection,
                 moq,
                 hop,
