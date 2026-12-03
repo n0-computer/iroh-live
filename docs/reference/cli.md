@@ -106,11 +106,13 @@ Transport:
 | Flag | Description |
 |---|---|
 | `--name <NAME>` | Broadcast name, as the ticket carries it (default: `hello`) |
-| `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay |
+| `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay, and name it in the ticket, so viewers watch through it |
 | `--relay-token-file <PATH>` | Present the token in this file to `--relay`: a JWT or an rcan chain |
 | `--relay-token <TOKEN>` | Present this token to `--relay`. Prefer the file or the `IRL_RELAY_TOKEN` variable, since other users can read a command line. The variable counts only with `--relay` and without either flag |
 | `--key <NAME>` | Bind with the stored key of this name, created on first use. A node that presents an rcan chain binds with the key the chain names |
-| `--no-serve` | Accept no incoming sessions and print no ticket. Only useful with `--relay` |
+| `--viewer-token-file <PATH>` | Put the token in this file in the ticket, for viewers to present to `--relay`. It is the viewers' token, separate from this node's `--relay-token` |
+| `--viewer-token <TOKEN>` | Put this token in the ticket, as `--viewer-token-file` does |
+| `--no-serve` | Accept no incoming sessions. Only useful with `--relay`, whose ticket it prints |
 | `--no-qr` | Do not print the QR code |
 
 Window:
@@ -236,7 +238,7 @@ Subscribes to a broadcast and plays it. `irl play` is an alias.
 
 | Flag | Description |
 |---|---|
-| `<TICKET>` | The ticket `irl publish` printed |
+| `<TICKET>` | The ticket `irl publish` printed. A ticket that names a media relay is watched through it, with the ticket's token |
 | `--endpoint-id <ID>` | The publisher's endpoint id, instead of a ticket. Needs `--name` |
 | `--name <NAME>` | The broadcast name, with `--endpoint-id` |
 | `--no-video` | Play audio only. No window opens |
@@ -344,7 +346,7 @@ encoded frames go straight into the container.
 
 | Flag | Description |
 |---|---|
-| `<TICKET>` | The ticket `irl publish` printed |
+| `<TICKET>` | The ticket `irl publish` printed. A ticket that names a media relay is watched through it, with the ticket's token |
 | `--endpoint-id <ID>` | The publisher's endpoint id, instead of a ticket. Needs `--name` |
 | `--name <NAME>` | The broadcast name, with `--endpoint-id` |
 | `-o`, `--output <PATH>` | The file to write (default: `recording.mp4`) |
@@ -401,7 +403,7 @@ audio = "none"
 
 [[recv]]
 name = "friend"
-ticket = "ilv1:..."         # as `irl publish` printed it
+ticket = "irl:..."          # as `irl publish` printed it
 audio_output = "default"     # or "none"
 record = "friend.mp4"        # optional, the extension picks the container
 rendition = "low"            # optional, the rendition to record

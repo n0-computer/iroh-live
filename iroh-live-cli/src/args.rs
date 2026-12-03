@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use iroh::EndpointId;
-use iroh_live::{BroadcastTicket, layout::LiveLayout, rooms::RoomTicket};
+use iroh_live::{BroadcastTicket, Token, layout::LiveLayout, rooms::RoomTicket};
 use n0_error::{Result, anyerr};
 use serde::Deserialize;
 
@@ -22,10 +22,11 @@ pub(crate) struct TransportArgs {
     #[arg(long, default_value = "hello")]
     pub(crate) name: String,
 
-    /// Also push the broadcast to this media relay endpoint.
+    /// Also push the broadcast to this media relay endpoint, and name it in the ticket.
     ///
-    /// Use a media relay that keeps each publisher to its own paths, as
-    /// iroh-live-relay does. Elsewhere a viewer can be served a forgery.
+    /// Viewers of the ticket then watch through the media relay. Use one
+    /// that keeps each publisher to its own paths, as iroh-live-relay does.
+    /// Elsewhere a viewer can be served a forgery.
     #[arg(long)]
     pub(crate) relay: Option<EndpointId>,
 
@@ -56,6 +57,25 @@ pub(crate) struct TransportArgs {
     /// mint --out` writes it.
     #[arg(long, value_name = "PATH", requires = "relay")]
     pub(crate) relay_token_file: Option<PathBuf>,
+
+    /// Puts this token in the printed ticket, for viewers to present to --relay.
+    ///
+    /// It is the viewers' token, not this node's: a JWT, or an rcan chain
+    /// for one viewer's key. Anyone who has the ticket can use it, so give
+    /// it a short lifetime and only the right to read this broadcast.
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        requires = "relay",
+        conflicts_with = "viewer_token_file"
+    )]
+    pub(crate) viewer_token: Option<SecretString>,
+
+    /// Puts the token in this file in the printed ticket, for viewers to present to --relay.
+    ///
+    /// As --viewer-token. A chain may be in its token or its binary form.
+    #[arg(long, value_name = "PATH", requires = "relay")]
+    pub(crate) viewer_token_file: Option<PathBuf>,
 
     /// Binds with the stored key of this name, in `<config dir>/iroh-live/secret_keys`.
     ///
@@ -97,31 +117,29 @@ impl TransportArgs {
     /// Returns the token to present to the relay, from --relay-token, its file, or its variable.
     ///
     /// The flags win over the variable, which counts only with --relay.
-    pub(crate) fn relay_token(&self) -> Result<Option<moq_net::auth::Token>> {
+    pub(crate) fn relay_token(&self) -> Result<Option<Token>> {
         self.relay_token_from(std::env::var(RELAY_TOKEN_VAR).ok())
     }
 
     /// Returns the token to present to the relay, with `var` as the variable's value.
-    pub(crate) fn relay_token_from(
-        &self,
-        var: Option<String>,
-    ) -> Result<Option<moq_net::auth::Token>> {
-        let token = match (&self.relay_token, &self.relay_token_file) {
-            (Some(token), _) => token.expose().to_owned(),
-            (None, Some(path)) => crate::rcan::read_token_file(path)?,
-            (None, None) => match var.filter(|_| self.relay.is_some()) {
-                Some(token) => token,
-                None => return Ok(None),
-            },
-        };
-        let token = token.trim();
-        if token.is_empty() {
-            return Err(anyerr!("the relay token is empty"));
-        }
-        token
-            .parse()
-            .map(Some)
-            .map_err(|err| anyerr!("invalid relay token: {err}"))
+    pub(crate) fn relay_token_from(&self, var: Option<String>) -> Result<Option<Token>> {
+        let var = var.filter(|_| self.relay.is_some());
+        let token = read_token(
+            self.relay_token.as_ref(),
+            self.relay_token_file.as_deref(),
+            var,
+        )?;
+        token.map(|token| parse_token(&token, "relay")).transpose()
+    }
+
+    /// Returns the token for viewers to present to the relay, from --viewer-token or its file.
+    pub(crate) fn viewer_token(&self) -> Result<Option<Token>> {
+        let token = read_token(
+            self.viewer_token.as_ref(),
+            self.viewer_token_file.as_deref(),
+            None,
+        )?;
+        token.map(|token| parse_token(&token, "viewer")).transpose()
     }
 
     /// Returns whether the node accepts subscribers, which `--no-serve` turns off.
@@ -132,6 +150,30 @@ impl TransportArgs {
             Inbound::Accept
         }
     }
+}
+
+/// Returns the token of a flag, of its file, or of an environment variable, in that order.
+fn read_token(
+    flag: Option<&SecretString>,
+    file: Option<&std::path::Path>,
+    var: Option<String>,
+) -> Result<Option<String>> {
+    Ok(match (flag, file) {
+        (Some(token), _) => Some(token.expose().to_owned()),
+        (None, Some(path)) => Some(crate::rcan::read_token_file(path)?),
+        (None, None) => var,
+    })
+}
+
+/// Parses the `which` token, as a relay or a viewer token.
+fn parse_token(token: &str, which: &str) -> Result<Token> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(anyerr!("the {which} token is empty"));
+    }
+    token
+        .parse()
+        .map_err(|err| anyerr!("invalid {which} token: {err}"))
 }
 
 /// The default keyframe interval, in seconds.

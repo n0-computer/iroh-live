@@ -30,8 +30,21 @@ irl publish --relay <RELAY_ENDPOINT_ID>
 
 The media relay prints its endpoint id on start. `irl publish` stays attached and
 redials if the session drops, and prints the path at which viewers find the
-broadcast on the media relay, `live/<publisher id>/<name>`. With `--no-serve` it
-accepts no direct viewers and prints no ticket.
+broadcast on the media relay, `live/<publisher id>/<name>`. Its ticket names
+the media relay, so `irl watch <TICKET>` reads the broadcast there and does
+not dial the publisher. With `--no-serve` it accepts no direct viewers.
+
+On a private media relay, viewers need a token too. `--viewer-token-file`
+puts one in the ticket, next to the publisher's own `--relay-token-file`:
+
+```sh
+irl publish --relay <RELAY_ENDPOINT_ID> --relay-token-file publisher.jwt \
+  --viewer-token-file viewer.jwt
+```
+
+Anyone with the ticket can use its token, so give it a short lifetime and
+only the right to read the broadcast's path. See
+[Tokens in a ticket](../advanced/tokens.md#tokens-in-a-ticket).
 
 A media relay that only browsers read needs no push: it can pull a broadcast by its
 ticket, see [Watch in a browser](browsers.md).
@@ -107,8 +120,11 @@ async fn read_via_relay(
 ```
 
 This is how a Rust node reads a broadcast that a browser published on the
-media relay, as `iroh-live/examples/subscribe_test.rs` does. `irl watch` cannot,
-since its tickets name a publisher, not a media relay.
+media relay, as `iroh-live/examples/subscribe_test.rs` does. `irl watch`
+cannot, since a ticket names an iroh publisher, and a browser has no
+endpoint id. A broadcast from an iroh publisher has a ticket, and
+`BroadcastTicket::with_relay` makes `Node::subscribe_ticket` read it from
+the media relay.
 
 ## Where to go next
 

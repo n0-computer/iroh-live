@@ -183,7 +183,14 @@ impl Subscribed {
 /// Prints a notice if the broadcast takes long to appear. Returns once a route
 /// is found, before the catalog arrives.
 pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<Subscribed> {
-    println!("connecting to {ticket} ...");
+    match ticket.relay() {
+        Some(relay) => println!(
+            "connecting to {} through media relay {} ...",
+            ticket.without_token(),
+            relay.fmt_short()
+        ),
+        None => println!("connecting to {ticket} ..."),
+    }
     let mut subscribing = std::pin::pin!(async {
         let subscription = node.subscribe_ticket(ticket).await?;
         n0_error::Ok(Subscribed::open(subscription))
@@ -218,23 +225,30 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
 
 /// Advertises this node's broadcast and returns its ticket.
 ///
-/// Prints the ticket unless `--no-serve` is set, and attaches the media relay if one
-/// was named.
+/// Prints the ticket unless nothing can reach the broadcast, and attaches the
+/// media relay if one was named. The ticket then names the media relay, and
+/// the viewer token if one was given.
 pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
-    let ticket = LiveLayout::default()
-        .ticket(node.id(), &args.name)?
-        .to_string();
+    let mut ticket = LiveLayout::default().ticket(node.id(), &args.name)?;
+    if let Some(relay) = args.relay {
+        ticket = ticket.with_relay(relay);
+    }
+    if let Some(token) = args.viewer_token()? {
+        ticket = ticket.with_token(token);
+    }
     match (args.no_serve, args.relay) {
-        (true, Some(_)) => {
-            println!("not serving: subscribers reach this broadcast through the media relay")
-        }
         (true, None) => warn!(
             "--no-serve without --relay: nothing can reach this broadcast, since \
              this node neither accepts subscribers nor pushes to a media relay"
         ),
-        (false, _) => {
+        (no_serve, relay) => {
+            if no_serve {
+                println!("not serving: viewers reach this broadcast through the media relay");
+            } else if relay.is_some() {
+                println!("viewers of this ticket watch through the media relay");
+            }
             println!("publishing at {ticket}");
-            print_qr(&ticket, args.no_qr);
+            print_qr(&ticket.to_qr_string(), args.no_qr);
         }
     }
 
@@ -242,7 +256,7 @@ pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
         let link = attach_relay(node, relay, &args.name, args.relay_token()?)?;
         exit_on_refusal(link, relay);
     }
-    Ok(ticket)
+    Ok(ticket.to_string())
 }
 
 /// Attaches to `relay`, presenting `token` if set, and redialing it if the session drops.

@@ -180,6 +180,7 @@ reads lets the media relay serve what the publisher pushed. With
 pull. An rcan chain names the key that presents it, so a ticket with a chain
 works for one viewer only. `Debug` shows only the token's length, and
 `ticket.without_token()` gives a ticket to log or to put in a browser link.
+`irl publish --relay <ID> --viewer-token-file <PATH>` prints such a ticket.
 
 ## On the media relay
 

@@ -173,6 +173,46 @@ mod tests {
         );
     }
 
+    /// The viewers' token needs a relay, and is kept apart from the publisher's own.
+    #[test]
+    fn a_viewer_token_needs_a_relay_and_stays_apart() {
+        Cli::try_parse_from(["irl", "publish", "--viewer-token", "inline"])
+            .expect_err("a viewer token without --relay");
+        let relay = iroh::SecretKey::generate().public().to_string();
+        let cli = Cli::try_parse_from([
+            "irl",
+            "publish",
+            "--relay",
+            &relay,
+            "--relay-token",
+            "publisher",
+            "--viewer-token",
+            "viewer",
+        ])
+        .expect("both tokens");
+        let Command::Publish(args) = cli.command else {
+            panic!("expected publish");
+        };
+        let viewer = args.transport.viewer_token().expect("a valid token");
+        assert_eq!(viewer.as_ref().map(|token| token.as_str()), Some("viewer"));
+        let own = args
+            .transport
+            .relay_token_from(None)
+            .expect("a valid token");
+        assert_eq!(own.as_ref().map(|token| token.as_str()), Some("publisher"));
+        Cli::try_parse_from([
+            "irl",
+            "publish",
+            "--relay",
+            &relay,
+            "--viewer-token",
+            "inline",
+            "--viewer-token-file",
+            "viewer.jwt",
+        ])
+        .expect_err("two viewer token sources");
+    }
+
     #[test]
     fn a_relay_token_needs_a_relay() {
         Cli::try_parse_from(["irl", "publish", "--relay-token-file", "token.jwt"])
