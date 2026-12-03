@@ -140,8 +140,9 @@ fn attach_with_token(
 }
 ```
 
-A chain needs an `iroh://` relay link, and a node bound with the key its last
-link names, through `EndpointConfig::with_secret_key`. An `https://` link
+A `Chain` converts into a `Token` with `Token::from(chain)`, or `chain.into()`
+where a `Token` is expected. A chain needs an `iroh://` relay link, and a node
+bound with the key its last link names, through `EndpointConfig::with_secret_key`. An `https://` link
 reaches the media relay as a browser does, and browsers present JWTs only.
 
 When the media relay refuses the token, an `iroh://` link reports

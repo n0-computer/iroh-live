@@ -723,6 +723,23 @@ impl fmt::Display for Chain {
     }
 }
 
+impl From<Chain> for moq_net::auth::Token {
+    /// Returns the chain's [token form](Chain::to_token), to present to a relay.
+    fn from(chain: Chain) -> Self {
+        Self::from(&chain)
+    }
+}
+
+impl From<&Chain> for moq_net::auth::Token {
+    /// Returns the chain's [token form](Chain::to_token), to present to a relay.
+    fn from(chain: &Chain) -> Self {
+        chain
+            .to_token()
+            .parse()
+            .expect("a chain token has its prefix, so it is not empty")
+    }
+}
+
 impl FromStr for Chain {
     type Err = ChainError;
 

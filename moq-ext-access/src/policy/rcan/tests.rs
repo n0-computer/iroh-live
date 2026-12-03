@@ -343,6 +343,8 @@ fn a_chain_round_trips_through_its_token_and_its_bytes() {
         Chain::from_bytes(&chain.to_bytes()).expect("decodes"),
         chain
     );
+    let token = moq_net::auth::Token::from(&chain);
+    assert_eq!(token.as_str(), chain.to_token());
     assert_eq!(
         parsed.expires(),
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
