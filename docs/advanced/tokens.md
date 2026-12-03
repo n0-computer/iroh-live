@@ -54,7 +54,7 @@ issues a capability to a key, and each holder may delegate it on, the same
 or narrower, up to eight links. The chain grants what all its links grant
 together, so a later link that names more grants no more. The last link
 must name the endpoint id of the peer that presents it, so a stolen chain is
-useless without that peer's key. With the `rcan` feature, the node that
+useless without that peer's key. With the `rcan` feature, on by default, the node that
 shares `spaces/alice` verifies chains from alice's account key:
 
 ```rust,ignore
@@ -108,7 +108,7 @@ let parsed: Chain = token.parse()?;
 
 A token is `rcan2:` followed by the lowercase base32 of the chain's binary
 form, `Chain::to_bytes`. Both forms hold the same links. Chains in the
-`rcan1:` format of earlier releases are refused and must be issued again.
+`rcan1:` format of earlier versions are refused and must be issued again.
 
 The device presents the encoded chain with `ConnectOptions::with_token` when it
 dials. [`iroh-live-node/examples/delegated_publisher.rs`](../../iroh-live-node/examples/delegated_publisher.rs)

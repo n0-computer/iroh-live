@@ -128,7 +128,7 @@ The media relay refuses to start when the flags contradict each other:
 
 | Token | Browsers | iroh clients |
 |---|---|---|
-| A JWT | moq-auth's reference policy with `--auth-key`, or the server of `--auth-url` | `KeyFile` over `--auth-key` |
+| A JWT | moq-auth's reference policy with `--auth-key`, or the server of `--auth-url` | The keys of `--auth-key` |
 | An rcan chain (`rcan2:...`) | Refused: a browser has no key to bind a chain to | The `--rcan-principal` whose key issued the first link |
 
 JWTs suit browsers, and chains suit iroh clients. A chain is bound to the

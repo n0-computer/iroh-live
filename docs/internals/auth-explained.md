@@ -391,7 +391,7 @@ the principal's link to the holder's. Its binary form is a postcard
 sequence: the link count as a varint, then each link's encoding as a varint
 length and the bytes. Its token is `rcan2:` followed by the lowercase,
 unpadded base32 of the binary form. Chains in the `rcan1:` format of earlier
-releases are refused.
+versions are refused.
 
 Each link carries its capability in the resource form, which grants verbs
 over byte ranges of resource names:

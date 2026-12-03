@@ -214,9 +214,8 @@ chain that the link drops.
 Both print the chain as an `rcan2:` token, or write its binary form to
 `--out`. `--ttl` is how long the new link is valid (default: `1h`). A media
 relay refuses a chain valid for longer than its `--max-token-lifetime`, 30
-days by default. Every
-command that reads a chain, `irl publish --relay-token-file` too, takes
-either form.
+days by default. Every command that reads a chain, `irl publish
+--relay-token-file` too, takes either form.
 
 `inspect` prints each link: its issuer, its audience, its expiry, and its
 grants in the text form, such as `read:moq/live/` or `write:moq/live/alice/`.
