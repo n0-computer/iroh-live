@@ -41,9 +41,8 @@ use iroh_live::{
     calls::{self, Call, Calls, HangUpReason},
     layout::LiveLayout,
     media::{
-        AudioEncoding, AudioMode, AudioSource, LocalBroadcast, Player, PlayerConfig,
-        SubscriptionExt, VideoEncoding, VideoRendition, VideoSource,
-        audio::{self, playback::Engine},
+        AudioMode, LocalBroadcast, MediaSpec, Player, PlayerConfig, SubscriptionExt,
+        VideoEncoding, VideoRendition, audio::playback::Engine, spec::OpenOptions,
     },
 };
 use moq_ext_egui::{Pending, VideoView, egui_wgpu::RenderState};
@@ -92,18 +91,13 @@ async fn start() -> Result<(Router, Side), Error> {
     let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &layout)?;
 
     let speaker = Engine::open(Default::default()).await?;
-    let mut microphone = audio::capture::Config::default();
     // Removes what the speaker plays from the microphone, so the peer does
     // not hear itself.
-    microphone.aec = Some(speaker.canceller(audio::aec::Config::default())?);
-    broadcast.set_audio(
-        AudioSource::microphone(microphone).await?,
-        AudioEncoding::voice(),
-    )?;
-    broadcast.set_video(
-        VideoSource::camera(None).await?,
-        VideoEncoding::single(VideoRendition::p720()),
-    )?;
+    let options = OpenOptions::default().with_echo_cancellation(Some(&speaker))?;
+    let spec = MediaSpec::camera()
+        .with_video_encoding(VideoEncoding::single(VideoRendition::p720()))
+        .with_options(options);
+    broadcast.set_media(spec).await?;
     Ok((
         router,
         Side {
@@ -276,14 +270,15 @@ impl eframe::App for App {
 **The side.** `Calls::new` publishes this node's side of a call at
 `live/<endpoint id>/call`, visible to nobody, and returns it as a
 `LocalBroadcast`. One side serves every call in turn, so the camera and the
-preview keep running between calls. `VideoSource::camera(None)` opens the
-default camera, and `LocalBroadcast::video_source()` hands it back for the
-preview.
+preview keep running between calls. `MediaSpec::camera()` opens the default
+camera and microphone, and `LocalBroadcast::video_source()` hands the camera
+back for the preview.
 
 **Echo cancellation.** The speaker is a `playback::Engine`, and every player
-that plays into it is mixed. `Engine::canceller` returns a canceller that
-knows what the speaker plays, and the microphone's capture config takes it.
-Without it, the peer hears its own voice come back from your speaker.
+that plays into it is mixed. `OpenOptions::with_echo_cancellation` builds a
+canceller that knows what the speaker plays, and the microphone the spec
+opens attaches to it. Without it, the peer hears its own voice come back
+from your speaker.
 
 **Ringing and answering.** `Calls::call(peer)` rings the peer and resolves
 once it answers. On the other side, `Calls::next_ring()` resolves when a peer

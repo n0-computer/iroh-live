@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::{
     backend::Backend,
     record::RecordFormat,
-    source_spec::{AudioSourceSpec, TestPattern, TestTone, VideoSourceSpec},
+    source_spec::{AudioSourceSpec, SourceArg, TestPattern, TestTone, VideoSourceSpec},
     transport::Inbound,
 };
 
@@ -74,7 +74,7 @@ pub(crate) struct CaptureArgs {
     /// `none`. Run `irl devices` to list the ids. On Linux, `screen` and
     /// `screen:portal` (or `window:portal`) open the desktop portal's picker.
     #[arg(long, default_value = DEFAULT_VIDEO, verbatim_doc_comment)]
-    pub(crate) video: VideoSourceSpec,
+    pub(crate) video: SourceArg<VideoSourceSpec>,
 
     /// Audio source. Default: `mic`, or the audio of a `file:` video.
     ///
@@ -83,7 +83,7 @@ pub(crate) struct CaptureArgs {
     /// A `file:` video brings its own audio, which in `irl call` replaces the
     /// microphone. Give `--audio mic` to keep it.
     #[arg(long, verbatim_doc_comment)]
-    pub(crate) audio: Option<AudioSourceSpec>,
+    pub(crate) audio: Option<SourceArg<AudioSourceSpec>>,
 
     /// Decode a `file:` video and encode it like a camera.
     ///
@@ -193,11 +193,16 @@ impl Default for CaptureArgs {
 
 impl CaptureArgs {
     /// Returns `--video`, or the test pattern under `--test-source`.
-    pub(crate) fn video_source(&self) -> VideoSourceSpec {
+    pub(crate) fn video_arg(&self) -> SourceArg<VideoSourceSpec> {
         if self.test_source {
-            return VideoSourceSpec::Test(TestPattern::default());
+            return VideoSourceSpec::Test(TestPattern::default()).into();
         }
         self.video.clone()
+    }
+
+    /// Returns the video source [`video_arg`](Self::video_arg) names, or `None` for `none`.
+    pub(crate) fn video_source(&self) -> Option<VideoSourceSpec> {
+        self.video_arg().spec().cloned()
     }
 
     /// Returns the flags given that only an encoder acts on.
@@ -255,20 +260,26 @@ impl CaptureArgs {
     ///
     /// Without `--audio`, a `file:` video brings its own audio and anything
     /// else the microphone.
-    pub(crate) fn audio_source(&self) -> AudioSourceSpec {
+    pub(crate) fn audio_arg(&self) -> SourceArg<AudioSourceSpec> {
         if self.test_source {
-            return AudioSourceSpec::Test(TestTone::default());
+            return AudioSourceSpec::Test(TestTone::default()).into();
         }
-        match (&self.audio, &self.video) {
+        match (&self.audio, self.video.spec()) {
             (Some(audio), _) => audio.clone(),
-            (None, VideoSourceSpec::File { path, looping }) => AudioSourceSpec::File {
+            (None, Some(VideoSourceSpec::File { path, looping })) => AudioSourceSpec::File {
                 path: path.clone(),
                 looping: *looping,
-            },
+            }
+            .into(),
             (None, _) => DEFAULT_AUDIO
                 .parse()
                 .expect("the default audio source parses"),
         }
+    }
+
+    /// Returns the audio source [`audio_arg`](Self::audio_arg) names, or `None` for `none`.
+    pub(crate) fn audio_source(&self) -> Option<AudioSourceSpec> {
+        self.audio_arg().spec().cloned()
     }
 }
 

@@ -10,13 +10,13 @@ irl publish
 ```
 
 ```rust,no_run
-use iroh_live::media::{LocalBroadcast, MediaEncoding, spec::MediaSpec};
+use iroh_live::media::{LocalBroadcast, MediaSpec};
 # use iroh_live::{Node, layout::LiveLayout};
 # async fn run(node: &Node, layout: &LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
 
 // Published while `broadcast` lives.
 let broadcast: LocalBroadcast = layout.publish(node, "hello")?;
-broadcast.set_spec(&MediaSpec::camera(), MediaEncoding::default()).await?;
+broadcast.set_media(MediaSpec::camera()).await?;
 println!("{}", layout.ticket(node.id(), "hello")?);
 # Ok(())
 # }
@@ -35,8 +35,10 @@ irl publish --test-source
 ```
 
 In Rust, `MediaSpec::camera()` and `MediaSpec::test()` name the same
-sources. `MediaEncoding::default()` encodes one rendition at the source's
-size.
+sources. Without an encoding, the video goes out in one rendition at the
+source's size.
+A spec changes only what it names. A later `set_media` with another camera
+switches the video and keeps the microphone and the renditions.
 
 ## Publish the screen
 
@@ -45,16 +47,18 @@ irl publish --video screen
 ```
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, MediaEncoding, spec::MediaSpec};
+# use iroh_live::media::{LocalBroadcast, MediaSpec};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
-broadcast.set_spec(&MediaSpec::screen(), MediaEncoding::default()).await?;
+broadcast.set_media(MediaSpec::screen()).await?;
 # Ok(())
 # }
 ```
 
 On Wayland, the desktop portal asks which screen to share, and a Rust
-program needs the `pipewire` feature for it. `MediaSpec::screen()` leaves the
-audio as it is, so a new broadcast has none.
+program needs the `pipewire` feature for it. `MediaSpec::screen()` names no
+audio, so the broadcast keeps what it has: a new one has none, and one that
+published the microphone keeps it. `broadcast.clear_audio()` shares the
+screen without sound.
 
 ## Publish a file
 
@@ -66,17 +70,17 @@ irl publish --video file:talk.mp4:loop
 ```
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, MediaEncoding, spec::MediaSpec};
+# use iroh_live::media::{FileEnd, LocalBroadcast, MediaSpec};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
-let spec = MediaSpec::new("file:talk.mp4:loop".parse()?);
-broadcast.set_spec(&spec, MediaEncoding::default()).await?;
+broadcast.set_media(MediaSpec::file("talk.mp4", FileEnd::Restart)).await?;
 # Ok(())
 # }
 ```
 
 The file's H.264 and AAC go out as they are, in one rendition and at no CPU
-cost. `--reencode` and `MediaSpec::with_reencode(true)` encode it like a
-camera instead. Convert other codecs first, for example with
+cost. `--reencode`, and in Rust a spec with a video encoding such as
+`.with_video_encoding(VideoEncoding::default())`, encode it like a camera
+instead. A track that cannot go out is left out, and `status()` says why. Convert other codecs first, for example with
 `ffmpeg -i in.mp4 -c:v libx264 -c:a aac out.mp4`. In Rust, files need the
 `file` feature.
 
@@ -90,13 +94,14 @@ irl publish --audio none
 irl publish --video screen --audio file:music.mp3:loop
 ```
 
-In Rust, `with_audio` sets the audio:
+In Rust, `with_audio` sets the audio, a spec of the audio alone keeps the
+video, and `clear_audio` turns the audio off:
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, MediaEncoding, spec::{AudioSourceSpec, MediaSpec}};
+# use iroh_live::media::{LocalBroadcast, spec::AudioSourceSpec};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
-let spec = MediaSpec::camera().with_audio(AudioSourceSpec::None);
-broadcast.set_spec(&spec, MediaEncoding::default()).await?;
+broadcast.set_media("file:music.mp3:loop".parse::<AudioSourceSpec>()?).await?;
+broadcast.clear_audio();
 # Ok(())
 # }
 ```
@@ -113,10 +118,10 @@ irl publish --video cam:<id> --audio mic:<id>
 Rust programs parse the same specifiers:
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, MediaEncoding, spec::MediaSpec};
+# use iroh_live::media::{LocalBroadcast, MediaSpec, spec::VideoSourceSpec};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
-let spec = MediaSpec::new("cam:1".parse()?).with_audio("mic".parse()?);
-broadcast.set_spec(&spec, MediaEncoding::default()).await?;
+let spec = MediaSpec::from("cam:1".parse::<VideoSourceSpec>()?).with_audio("mic".parse()?);
+broadcast.set_media(spec).await?;
 # Ok(())
 # }
 ```

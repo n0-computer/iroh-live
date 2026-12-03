@@ -54,7 +54,7 @@ use iroh_live::{
     BroadcastTicket, EndpointConfig, Node,
     calls::Calls,
     layout::LiveLayout,
-    media::{LocalBroadcast, MediaEncoding, PlayerConfig, SubscriptionExt, spec::MediaSpec},
+    media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
 };
 
 #[tokio::main]
@@ -66,7 +66,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &layout)?;
-    broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
+    broadcast.set_media(MediaSpec::test()).await?;
 
     let call = match std::env::args().nth(1) {
         Some(ticket) => {

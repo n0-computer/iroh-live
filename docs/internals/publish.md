@@ -74,8 +74,7 @@ to the input. The switch has four operations:
 - `replace(source)` swaps at once.
 - `open(future)` opens the next source in the background, and drops one still
   opening.
-- `open_spec(spec, options)` opens a source specifier from `spec` that way,
-  and clears the switch for `none`.
+- `open_spec(spec, options)` opens a source specifier from `spec` that way.
 - `clear()` stops feeding.
 
 The previous source is dropped first, so the same camera opens again.
@@ -104,23 +103,31 @@ their timestamps from `MediaFile::encoded_video`. On a Raspberry Pi,
 `set_encoded_audio` takes a file's AAC the same way, from
 `MediaFile::encoded_audio`.
 
-`set_spec` sits on top of the setters. It takes a `MediaSpec` from
-moq-ext-sources, which holds a video specifier and an optional audio
-specifier, and a `MediaEncoding`. It opens every source before it sets any,
-so a source that fails to open leaves the broadcast as it was. Then it calls
+`set_media` sits on top of the setters. It takes a `MediaSpec`, whose
+fields are all optional: a video specifier, an audio specifier, a video
+and an audio encoding, and the `OpenOptions` for the size, the frame rate,
+a held file and echo cancellation. What the spec leaves out stays as the
+broadcast has it. `set_media` opens every source before it sets any, so a
+source that fails to open leaves the broadcast as it was. Then it calls
 `set_video` or `set_encoded_video`, and `set_audio` or `set_encoded_audio`.
-`set_spec_with` does the same with `OpenOptions` for the size, the frame
-rate, a held file and echo cancellation.
 
-- `MediaSpec::test()`, `MediaSpec::camera()` and `MediaSpec::screen()` are
-  the presets: the timing pattern with beeps, the default camera with the
-  default microphone, and the main display with the audio left as it is.
-- `MediaEncoding::default()` encodes raw video with `VideoEncoding::default()`
-  and picks `voice()` for a microphone and `music()` for other audio.
-- A `file:` video passes through unless the spec asks to re-encode it, and
-  brings its own audio unless the spec names another. An audio source of the
-  same file, or of the file `OpenOptions::with_file` holds, shares the
-  file's clock.
+- `MediaSpec::test()`, `MediaSpec::camera()`, `MediaSpec::screen()` and
+  `MediaSpec::file(path, end)` are the presets: the timing pattern with
+  beeps, the default camera with the default microphone, the main display
+  with the audio left out, and the video and audio of one file.
+- Each slot keeps the last encoding it was given, through `set_media`,
+  `set_video` or `set_audio`, and a spec without one reuses it. Without
+  any, the video gets `VideoEncoding::default()`, and the audio `voice()`
+  for a microphone and `music()` for other sources.
+- A `file:` video passes through unless the spec has a video encoding. When
+  the video and the audio name the same file, it opens once and both share
+  its clock, and a track that cannot go out is left out with its slot
+  failed. An audio source of the file `OpenOptions::with_file` holds shares
+  that file's clock too.
+- `rpicam` publishes the H.264 the Pi encodes, sized by the options.
+- Each slot counts the calls that change it. `set_media` notes the count
+  when it starts and sets a slot only if no later call changed it while it
+  opened its sources, so overlapping calls apply in call order.
 
 `AudioSource` has these constructors:
 
@@ -137,8 +144,8 @@ For echo cancellation, the config's `aec` holds the canceller of the speaker's
 microphone attaches to it when its publication opens the device, after a
 publication it replaces has let go. A spec's microphone gets the canceller
 from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once,
-so every `set_spec_with` with those options shares it. A PCM source fans out to every broadcast
-through a buffer of 100 frames. A broadcast that falls further behind loses
+so every `set_media` with those options shares it. A PCM source fans out to
+every broadcast through a buffer of 100 frames. A broadcast that falls further behind loses
 the oldest frames and counts them in its stats.
 
 ## Simulcast

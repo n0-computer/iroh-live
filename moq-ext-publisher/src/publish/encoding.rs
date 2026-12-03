@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use moq_ext_sources::{AudioFormat, Error};
+use moq_ext_sources::{AudioFormat, AudioKind, AudioSource, Error};
 use moq_net::bandwidth::Rate;
 
 /// The frame durations Opus accepts, in microseconds.
@@ -288,6 +288,38 @@ impl AudioEncoding {
         config.codec = moq_audio::encode::Codec::Opus;
         config.bitrate = Some(Rate::from_kbps(kbps));
         config.into()
+    }
+
+    /// Returns the encoding of `source` when nobody gave one.
+    ///
+    /// [`voice`](Self::voice) for a microphone, [`music`](Self::music) for
+    /// any other source, such as a file or the system's audio.
+    pub(crate) fn default_for(source: &AudioSource) -> Self {
+        let microphone = match source.kind() {
+            #[cfg(feature = "capture")]
+            AudioKind::Microphone(config) => config.source != moq_audio::capture::Source::System,
+            AudioKind::Pcm { .. } => false,
+            #[allow(
+                unreachable_patterns,
+                reason = "a microphone without this crate's `capture` feature"
+            )]
+            _ => true,
+        };
+        if microphone {
+            Self::voice()
+        } else {
+            Self::music()
+        }
+    }
+
+    /// Returns this encoding for `source`: PCM at the source's own format, any other as it is.
+    pub(crate) fn for_source(self, source: &AudioSource) -> Self {
+        match source.format() {
+            Some(format) if self.config.codec == moq_audio::encode::Codec::Pcm => {
+                Self::pcm(format).with_group_span(self.group_span)
+            }
+            _ => self,
+        }
     }
 
     /// Returns this encoding with each group carrying `span` of audio.

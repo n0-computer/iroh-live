@@ -29,9 +29,9 @@ broadcast.set_audio(
 # }
 ```
 
-`set_spec` opens the sources a `MediaSpec` names and publishes them in one
-call, such as `MediaSpec::camera()` with `MediaEncoding::default()`, one
-rendition at the camera's size. The source is opened once and every rendition
+`set_media` opens the sources a `MediaSpec` names and publishes them in one
+call, such as `MediaSpec::camera()`, in one rendition at the camera's size.
+What a spec leaves out stays as the broadcast has it. The source is opened once and every rendition
 gets its own encoder. A rendition
 encodes only while someone watches it. `status()` says which renditions are
 encoding and with which backend, and `stats()` reports each encoder. A

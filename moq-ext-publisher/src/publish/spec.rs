@@ -1,105 +1,247 @@
-//! Publishing what a [`MediaSpec`] names, opened and set in one call.
+//! What a [`MediaSpec`] names, opened and set in one call.
+
+#[cfg(feature = "file")]
+use std::path::{Path, PathBuf};
 
 use moq_ext_sources::{
-    AudioSource, Error, VideoSource,
-    spec::{AudioSourceSpec, MediaSpec, OpenOptions},
+    AudioSource, EncodedAudio, EncodedVideo, Error, VideoSource,
+    spec::{AudioSourceSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
 };
 #[cfg(feature = "file")]
-use moq_ext_sources::{EncodedAudio, EncodedVideo, MediaFile, spec::VideoSourceSpec};
+use moq_ext_sources::{FileEnd, MediaFile};
+use tracing::debug;
+
 #[cfg(feature = "file")]
-use tracing::{debug, warn};
+use super::Medium;
+use super::{AudioEncoding, LocalBroadcast, SlotCell, SlotSource, VideoEncoding};
 
-use super::{AudioEncoding, LocalBroadcast, VideoEncoding};
-
-/// How [`LocalBroadcast::set_spec`] encodes the sources it opens.
-#[derive(Debug, Clone)]
+/// What [`LocalBroadcast::set_media`] changes: sources by name, how they open, and how they encode.
+///
+/// Whatever the spec leaves out stays as the broadcast has it. A spec of a
+/// camera alone switches the video and keeps the microphone, and a spec of a
+/// microphone alone keeps the video. `clear_video` and `clear_audio` stop a
+/// medium.
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_publisher::{MediaSpec, VideoEncoding, VideoRendition};
+/// use moq_ext_sources::spec::{AudioSourceSpec, TestTone, VideoSourceSpec};
+///
+/// # fn main() -> Result<(), moq_ext_sources::spec::ParseSpecError> {
+/// // The bouncing square with beeps, in two renditions.
+/// let spec = MediaSpec::from("test:bounce".parse::<VideoSourceSpec>()?)
+///     .with_audio(AudioSourceSpec::Test(TestTone::Beeps))
+///     .with_video_encoding(VideoEncoding::ladder([
+///         VideoRendition::p360(),
+///         VideoRendition::p720(),
+///     ]));
+/// // Another microphone, and everything else as it is.
+/// let microphone = MediaSpec::from("mic:hw:1".parse::<AudioSourceSpec>()?);
+/// assert!(microphone.video.is_none());
+/// # drop(spec);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Default)]
 #[non_exhaustive]
-pub struct MediaEncoding {
-    /// The renditions of a raw video source.
-    pub video: VideoEncoding,
-    /// The encoding of a raw audio source.
+pub struct MediaSpec {
+    /// The video source. `None` keeps the current video.
+    pub video: Option<VideoSourceSpec>,
+    /// The audio source. `None` keeps the current audio.
+    pub audio: Option<AudioSourceSpec>,
+    /// The video renditions. `None` keeps the last ones, one rendition at the source's size at first.
     ///
-    /// `None` picks [`AudioEncoding::voice`] for a microphone and [`AudioEncoding::music`] for anything
-    /// else. A PCM encoding takes the rate and layout of a source that
-    /// reports them, so the samples go out as they come in.
-    pub audio: Option<AudioEncoding>,
+    /// A file's video passes through without one, and decodes into these
+    /// renditions with one. Without a video source, it encodes the current
+    /// video again.
+    pub video_encoding: Option<VideoEncoding>,
+    /// The audio encoding. `None` keeps the last one, picked by the source at first.
+    ///
+    /// The pick is [`AudioEncoding::voice`] for a microphone and
+    /// [`AudioEncoding::music`] for any other source. A file's AAC passes
+    /// through without one, and decodes with one. A PCM encoding takes the
+    /// rate and layout of a source that reports them. Without an audio
+    /// source, it encodes the current audio again.
+    pub audio_encoding: Option<AudioEncoding>,
+    /// How the sources open: size and rate hints, portal grants, a held file, echo cancellation.
+    pub options: OpenOptions,
 }
 
-impl MediaEncoding {
-    /// Creates an encoding of `video`, with the audio encoding picked by the source.
+impl MediaSpec {
+    /// Returns the timing test pattern with the beeps that mark it, which needs no device.
+    ///
+    /// The same as `test` for the video and the audio specifier.
     #[must_use]
-    pub fn new(video: VideoEncoding) -> Self {
-        Self { video, audio: None }
+    pub fn test() -> Self {
+        Self::from(VideoSourceSpec::Test(TestPattern::Timing))
+            .with_audio(AudioSourceSpec::Test(TestTone::Beeps))
     }
 
-    /// Returns this encoding with `audio` as the audio encoding.
+    /// Returns the default camera with the default microphone.
+    ///
+    /// The same as `cam` for the video and `mic` for the audio specifier.
+    #[cfg(feature = "capture")]
     #[must_use]
-    pub fn with_audio(mut self, audio: impl Into<AudioEncoding>) -> Self {
-        self.audio = Some(audio.into());
+    pub fn camera() -> Self {
+        Self::from(VideoSourceSpec::Camera(None)).with_audio(AudioSourceSpec::Microphone(None))
+    }
+
+    /// Returns the main display, with the audio left out.
+    ///
+    /// The same as `screen` for the video specifier. The broadcast keeps its
+    /// audio: a new one has none, and one that published a microphone keeps
+    /// it. Call `clear_audio` to share the screen without sound. It opens
+    /// what [`screen_source`](moq_ext_sources::screen_source) names: in a
+    /// Wayland session with the `pipewire` feature, the desktop portal's
+    /// dialog, where the user picks a screen.
+    #[cfg(feature = "capture")]
+    #[must_use]
+    pub fn screen() -> Self {
+        Self::from(VideoSourceSpec::Display(None))
+    }
+
+    /// Returns the video and the audio of the file at `path`, which play against one clock.
+    ///
+    /// The H.264 video and the AAC audio go out as they are stored, at no
+    /// CPU cost but in one rendition at the file's size, bitrate and keyframe
+    /// interval. [`with_video_encoding`](Self::with_video_encoding) and
+    /// [`with_audio_encoding`](Self::with_audio_encoding) decode them and
+    /// encode them again. A track the file lacks, or one that cannot go out,
+    /// is left out, and its slot shows the reason in `status`.
+    #[cfg(feature = "file")]
+    #[must_use]
+    pub fn file(path: impl Into<PathBuf>, end: FileEnd) -> Self {
+        let path = path.into();
+        let looping = end == FileEnd::Restart;
+        Self::from(VideoSourceSpec::File {
+            path: path.clone(),
+            looping,
+        })
+        .with_audio(AudioSourceSpec::File { path, looping })
+    }
+
+    /// Returns this spec with `video` as the video source.
+    #[must_use]
+    pub fn with_video(mut self, video: VideoSourceSpec) -> Self {
+        self.video = Some(video);
         self
     }
 
-    /// Returns the encoding of `source`, which `spec` names.
-    fn audio_for(&self, spec: Option<&AudioSourceSpec>, source: &AudioSource) -> AudioEncoding {
-        let encoding = self.audio.clone().unwrap_or_else(|| match spec {
-            Some(AudioSourceSpec::Microphone(_)) => AudioEncoding::voice(),
-            _ => AudioEncoding::music(),
-        });
-        match source.format() {
-            Some(format) if encoding.config.codec == moq_audio::encode::Codec::Pcm => {
-                AudioEncoding::pcm(format).with_group_span(encoding.group_span)
-            }
-            _ => encoding,
-        }
+    /// Returns this spec with `audio` as the audio source.
+    #[must_use]
+    pub fn with_audio(mut self, audio: AudioSourceSpec) -> Self {
+        self.audio = Some(audio);
+        self
+    }
+
+    /// Returns this spec with `encoding` as the video renditions.
+    #[must_use]
+    pub fn with_video_encoding(mut self, encoding: VideoEncoding) -> Self {
+        self.video_encoding = Some(encoding);
+        self
+    }
+
+    /// Returns this spec with `encoding` as the audio encoding.
+    #[must_use]
+    pub fn with_audio_encoding(mut self, encoding: impl Into<AudioEncoding>) -> Self {
+        self.audio_encoding = Some(encoding.into());
+        self
+    }
+
+    /// Returns this spec with the sources opening with `options`.
+    #[must_use]
+    pub fn with_options(mut self, options: OpenOptions) -> Self {
+        self.options = options;
+        self
     }
 }
 
-impl Default for MediaEncoding {
-    /// Returns the default [`VideoEncoding`], with the audio encoding picked by the source.
-    fn default() -> Self {
-        Self::new(VideoEncoding::default())
+impl From<VideoSourceSpec> for MediaSpec {
+    /// Returns a spec of `video` alone.
+    fn from(video: VideoSourceSpec) -> Self {
+        Self::default().with_video(video)
     }
 }
 
-impl From<VideoEncoding> for MediaEncoding {
-    fn from(video: VideoEncoding) -> Self {
-        Self::new(video)
+impl From<AudioSourceSpec> for MediaSpec {
+    /// Returns a spec of `audio` alone.
+    fn from(audio: AudioSourceSpec) -> Self {
+        Self::default().with_audio(audio)
     }
 }
 
 /// The video a spec names, opened.
+#[derive(Debug)]
 enum Video {
-    /// No video.
-    Clear,
     /// Raw pictures, for the encoder.
     Raw(VideoSource),
-    /// A file's H.264, as it is stored.
-    #[cfg(feature = "file")]
+    /// H.264 as it was encoded: a file's, or the Raspberry Pi camera's.
+    #[cfg_attr(
+        not(any(feature = "file", all(target_os = "linux", feature = "rpicam"))),
+        expect(dead_code, reason = "only a file and rpicam publish encoded video")
+    )]
     Encoded(EncodedVideo),
+    /// A track left out of a file, for the reason the error gives.
+    #[cfg(feature = "file")]
+    LeftOut(Error),
 }
 
 /// The audio a spec names, opened.
+#[derive(Debug)]
 enum Audio {
-    /// The audio as it is.
-    Keep,
-    /// No audio.
-    Clear,
     /// Raw samples, for the encoder.
     Raw(AudioSource),
     /// A file's AAC, as it is stored.
-    #[cfg(feature = "file")]
+    #[cfg_attr(
+        not(feature = "file"),
+        expect(dead_code, reason = "only a file publishes encoded audio")
+    )]
     Encoded(EncodedAudio),
+    /// A track left out of a file, for the reason the error gives.
+    #[cfg(feature = "file")]
+    LeftOut(Error),
 }
 
 impl LocalBroadcast {
-    /// Opens the sources `spec` names with default options and publishes them.
+    /// Opens the sources `spec` names and publishes them. What it leaves out stays.
     ///
-    /// The same as [`set_spec_with`](Self::set_spec_with) with the default
-    /// [`OpenOptions`]. See there for what opens and what it replaces.
+    /// The video opens with [`MediaSpec::options`] and encodes into
+    /// [`MediaSpec::video_encoding`], or the last video encoding the broadcast
+    /// was given, so a camera switch keeps a custom ladder. The audio does the
+    /// same with [`MediaSpec::audio_encoding`]. An encoding without a source
+    /// encodes the current source again. A microphone opens as
+    /// [`AudioSourceSpec::open`] does, cancelling the echo of the speaker that
+    /// `OpenOptions::with_echo_cancellation` names, if any.
+    ///
+    /// A `file:` video goes out as it is stored, its H.264 in one rendition,
+    /// unless the spec has a video encoding. When the video and the audio
+    /// name the same file, as `MediaSpec::file` does, the file opens once
+    /// and both play against its clock. A track the file lacks, or one that
+    /// cannot go out, such as audio in another codec than AAC, is left out:
+    /// its slot stops and shows the reason in [`status`](Self::status). The
+    /// Raspberry Pi camera's `rpicam` publishes the H.264 the Pi encodes, at
+    /// the size and rate of the options. A passthrough source leaves
+    /// [`video_source`](Self::video_source) empty.
+    ///
+    /// Every source opens before any is set, so a source that fails to open
+    /// leaves the broadcast as it was. The last call wins: the call claims
+    /// the slots its spec names when it is made, before the future runs. A
+    /// slot that a later `set_media`, a setter or a `clear_*` changes before
+    /// the future finishes keeps that change, and the source this call opened
+    /// for it is dropped.
+    ///
+    /// Cancellation safe: dropping the future drops the sources it opened.
+    /// A dropped call still counts as the last call of the slots it names.
     ///
     /// # Errors
     ///
-    /// As [`set_spec_with`](Self::set_spec_with).
+    /// Fails if a source does not open, as [`VideoSourceSpec::open`] and
+    /// [`AudioSourceSpec::open`] do, with [`Error::InvalidConfig`] for a file
+    /// of which neither track goes out, for a video encoding with `rpicam`,
+    /// which encodes on the Pi, and for an encoding that
+    /// [`set_video`](Self::set_video) or [`set_audio`](Self::set_audio)
+    /// refuses. Returns [`Error::Closed`] after [`close`](Self::close).
     ///
     /// # Panics
     ///
@@ -109,197 +251,251 @@ impl LocalBroadcast {
     ///
     /// ```no_run
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// use moq_ext_publisher::{LocalBroadcast, MediaEncoding};
-    /// use moq_ext_sources::spec::MediaSpec;
+    /// use moq_ext_publisher::{LocalBroadcast, MediaSpec, VideoEncoding, VideoRendition};
+    /// use moq_ext_sources::spec::{OpenOptions, VideoSourceSpec};
     ///
     /// let broadcast = LocalBroadcast::new();
+    /// let spec = MediaSpec::test()
+    ///     .with_video_encoding(VideoEncoding::single(VideoRendition::p360()))
+    ///     .with_options(OpenOptions::default().with_size(moq_video::Size::new(640, 360)));
+    /// broadcast.set_media(spec).await?;
+    /// // Another pattern, in the same rendition and with the same beeps.
     /// broadcast
-    ///     .set_spec(&MediaSpec::test(), MediaEncoding::default())
+    ///     .set_media("test:bounce".parse::<VideoSourceSpec>()?)
     ///     .await?;
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn set_spec(
+    pub fn set_media(
         &self,
-        spec: &MediaSpec,
-        encoding: impl Into<MediaEncoding>,
-    ) -> Result<(), Error> {
-        let options = OpenOptions::default();
-        self.set_spec_with(spec, &options, encoding).await
+        spec: impl Into<MediaSpec>,
+    ) -> impl Future<Output = Result<(), Error>> + Send + '_ {
+        let spec = spec.into();
+        // Claimed now, not when the future first runs, so calls apply in the
+        // order they were made.
+        let claims = self.check_open().map(|()| self.claim(&spec));
+        async move { self.set_claimed(spec, claims?).await }
     }
 
-    /// Opens the sources `spec` names with `options` and publishes them.
-    ///
-    /// The video opens with `options` and its raw pictures encode into
-    /// `encoding.video`. A `file:` video goes out as it is stored, its H.264
-    /// in one rendition, unless [`MediaSpec::reencode`] decodes it into the
-    /// renditions. Without [`MediaSpec::audio`], a `file:` video brings the
-    /// file's own audio, passed through or decoded as the video is, and any
-    /// other video leaves the audio as it is. An audio source of the video's
-    /// file plays against the file's clock, as does any file
-    /// `OpenOptions::with_file` holds. The file's own audio is left out
-    /// with a warning if it does not open, for example in another codec than
-    /// AAC. Passed through, the video is left out the same way if the audio
-    /// goes out. A file without video publishes
-    /// its audio alone.
-    ///
-    /// Every source opens before any is set, so a source that fails to open
-    /// leaves the broadcast as it was. A microphone opens as
-    /// [`AudioSourceSpec::open`] does, cancelling the echo of the speaker
-    /// that `OpenOptions::with_echo_cancellation` names, if any. A
-    /// passthrough file leaves [`video_source`](Self::video_source) empty.
-    ///
-    /// Cancellation safe: dropping the future drops the sources it opened.
-    ///
-    /// # Errors
-    ///
-    /// Fails if a source does not open, as
-    /// [`VideoSourceSpec::open`](moq_ext_sources::spec::VideoSourceSpec::open)
-    /// and [`AudioSourceSpec::open`] do, with [`Error::InvalidConfig`] for a
-    /// file that has neither video nor audio while the spec names no other
-    /// audio, for a file whose video does not open and whose own audio does
-    /// not go out instead, for an encoding that [`set_video`](Self::set_video)
-    /// or [`set_audio`](Self::set_audio) refuses, and with [`Error::Closed`]
-    /// after [`close`](Self::close).
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// use moq_ext_publisher::{LocalBroadcast, VideoEncoding, VideoRendition};
-    /// use moq_ext_sources::spec::{AudioSourceSpec, MediaSpec, TestTone, OpenOptions};
-    ///
-    /// let broadcast = LocalBroadcast::new();
-    /// let spec =
-    ///     MediaSpec::new("test:bounce".parse()?).with_audio(AudioSourceSpec::Test(TestTone::Beeps));
-    /// let encoding = VideoEncoding::single(VideoRendition::p360());
-    /// let options = OpenOptions::default().with_size(moq_video::Size::new(640, 360));
-    /// broadcast.set_spec_with(&spec, &options, encoding).await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub async fn set_spec_with(
-        &self,
-        spec: &MediaSpec,
-        options: &OpenOptions,
-        encoding: impl Into<MediaEncoding>,
-    ) -> Result<(), Error> {
-        self.check_open()?;
-        let encoding = encoding.into();
-        let (video, audio) = open(spec, options).await?;
-        // The audio is set first and refuses a bad encoding before anything
-        // changes, so the video is checked before it.
-        if let Video::Raw(source) = &video {
-            encoding.video.validate(source.format().rate)?;
+    /// Notes a call that is about to change the slots `spec` names.
+    pub(super) fn claim(&self, spec: &MediaSpec) -> Claims {
+        let names_video = spec.video.is_some() || spec.video_encoding.is_some();
+        let names_audio = spec.audio.is_some() || spec.audio_encoding.is_some();
+        Claims {
+            video: names_video
+                .then(|| next_claim(&mut self.shared.video.lock().expect("poisoned"))),
+            audio: names_audio
+                .then(|| next_claim(&mut self.shared.audio.lock().expect("poisoned"))),
         }
-        match audio {
-            Audio::Keep => {}
-            Audio::Clear => self.clear_audio(),
-            Audio::Raw(source) => {
-                let audio = encoding.audio_for(spec.audio.as_ref(), &source);
-                self.set_audio(source, audio)?;
+    }
+
+    /// Opens what `spec` names and sets each slot that no call changed since `claims`.
+    pub(super) async fn set_claimed(&self, spec: MediaSpec, claims: Claims) -> Result<(), Error> {
+        let (video, audio) = open(&spec).await?;
+        self.check_open()?;
+
+        let mut video_cell = self.shared.video.lock().expect("poisoned");
+        let mut audio_cell = self.shared.audio.lock().expect("poisoned");
+        let video_wins = claims.video == Some(video_cell.claim);
+        let audio_wins = claims.audio == Some(audio_cell.claim);
+        if claims.video.is_some() && !video_wins {
+            debug!(parent: &self.shared.span, "a later call changed the video first");
+        }
+        if claims.audio.is_some() && !audio_wins {
+            debug!(parent: &self.shared.span, "a later call changed the audio first");
+        }
+
+        // Everything is checked before anything is set, so an error changes nothing.
+        let video_encoding = spec.video_encoding.or_else(|| video_cell.encoding.clone());
+        let video = match video {
+            Some(video) => Some(video),
+            // An encoding alone encodes the current raw source again.
+            None => raw_video(&video_cell).map(Video::Raw),
+        }
+        .filter(|_| video_wins);
+        if let Some(Video::Raw(source)) = &video {
+            video_encoding
+                .clone()
+                .unwrap_or_default()
+                .validate(source.format().rate)?;
+        }
+        let audio_encoding = spec.audio_encoding.or_else(|| audio_cell.encoding.clone());
+        let audio = match audio {
+            Some(audio) => Some(audio),
+            None => raw_audio(&audio_cell).map(Audio::Raw),
+        }
+        .filter(|_| audio_wins);
+        let raw_audio_encoding = match &audio {
+            Some(Audio::Raw(source)) => {
+                let encoding = audio_encoding
+                    .clone()
+                    .unwrap_or_else(|| AudioEncoding::default_for(source))
+                    .for_source(source);
+                encoding.validate()?;
+                Some(encoding)
             }
-            #[cfg(feature = "file")]
-            Audio::Encoded(source) => self.set_encoded_audio(source)?,
+            _ => None,
+        };
+
+        if video_wins {
+            video_cell.encoding = video_encoding.clone();
+        }
+        if audio_wins {
+            audio_cell.encoding = audio_encoding;
         }
         match video {
-            Video::Clear => self.clear_video(),
-            Video::Raw(source) => self.set_video(source, encoding.video)?,
+            None => {}
+            Some(Video::Raw(source)) => {
+                let encoding = video_encoding.unwrap_or_default();
+                self.start_video(&mut video_cell, source, encoding);
+            }
+            Some(Video::Encoded(source)) => self.start_encoded_video(&mut video_cell, source),
             #[cfg(feature = "file")]
-            Video::Encoded(source) => self.set_encoded_video(source)?,
+            Some(Video::LeftOut(reason)) => self.leave_out(Medium::Video, &mut video_cell, reason),
+        }
+        match (audio, raw_audio_encoding) {
+            (Some(Audio::Raw(source)), Some(encoding)) => {
+                self.start_audio(&mut audio_cell, source, encoding);
+            }
+            (Some(Audio::Encoded(source)), _) => self.start_encoded_audio(&mut audio_cell, source),
+            #[cfg(feature = "file")]
+            (Some(Audio::LeftOut(reason)), _) => {
+                self.leave_out(Medium::Audio, &mut audio_cell, reason);
+            }
+            _ => {}
         }
         Ok(())
     }
 }
 
-/// Opens the video and the audio `spec` names.
-async fn open(spec: &MediaSpec, options: &OpenOptions) -> Result<(Video, Audio), Error> {
-    #[cfg(feature = "file")]
-    if let VideoSourceSpec::File { path, looping } = &spec.video {
-        let file = options
-            .open_file(path, moq_ext_sources::FileEnd::looping(*looping))
-            .await?;
-        return open_file(spec, options, file).await;
+/// The claim numbers of a [`LocalBroadcast::set_media`] call, one per slot its spec names.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Claims {
+    video: Option<u64>,
+    audio: Option<u64>,
+}
+
+/// Counts one more claim on `cell` and returns its number.
+fn next_claim<E>(cell: &mut SlotCell<E>) -> u64 {
+    cell.claim += 1;
+    cell.claim
+}
+
+/// Returns the raw video source in `cell`, if any.
+fn raw_video(cell: &SlotCell<VideoEncoding>) -> Option<VideoSource> {
+    match &cell.slot.as_ref()?.source {
+        SlotSource::Video(source) => Some(source.clone()),
+        SlotSource::Audio(_) | SlotSource::Encoded => None,
     }
-    let video = match spec.video.open(options).await? {
-        Some(source) => Video::Raw(source),
-        None => Video::Clear,
+}
+
+/// Returns the raw audio source in `cell`, if any.
+fn raw_audio(cell: &SlotCell<AudioEncoding>) -> Option<AudioSource> {
+    match &cell.slot.as_ref()?.source {
+        SlotSource::Audio(source) => Some(source.clone()),
+        SlotSource::Video(_) | SlotSource::Encoded => None,
+    }
+}
+
+/// Opens the video and the audio `spec` names, each `None` if the spec leaves it out.
+async fn open(spec: &MediaSpec) -> Result<(Option<Video>, Option<Audio>), Error> {
+    #[cfg(feature = "file")]
+    if let (
+        Some(VideoSourceSpec::File { path, looping }),
+        Some(AudioSourceSpec::File {
+            path: audio_path, ..
+        }),
+    ) = (&spec.video, &spec.audio)
+        && path == audio_path
+    {
+        let (video, audio) = open_file(spec, path, FileEnd::looping(*looping)).await?;
+        return Ok((Some(video), Some(audio)));
+    }
+    let video = match &spec.video {
+        Some(video) => Some(open_video(video, spec).await?),
+        None => None,
     };
     let audio = match &spec.audio {
-        None => Audio::Keep,
-        Some(audio) => open_audio(audio, options).await?,
+        Some(audio) => Some(Audio::Raw(audio.open(&spec.options).await?)),
+        None => None,
     };
     Ok((video, audio))
 }
 
-/// Opens the video of `file`, which `spec` names, and the audio that goes with it.
+/// Opens the video `video` names, a file passed through unless `spec` has a video encoding.
+async fn open_video(video: &VideoSourceSpec, spec: &MediaSpec) -> Result<Video, Error> {
+    match video {
+        #[cfg(feature = "file")]
+        VideoSourceSpec::File { path, looping } => {
+            let file = spec
+                .options
+                .open_file(path, FileEnd::looping(*looping))
+                .await?;
+            file_video(&file, spec.video_encoding.is_some()).await
+        }
+        #[cfg(all(target_os = "linux", feature = "rpicam"))]
+        VideoSourceSpec::Rpicam(moq_ext_sources::spec::RpicamMode::Encoded) => {
+            if spec.video_encoding.is_some() {
+                return Err(Error::invalid(
+                    "rpicam publishes the H.264 the Pi encodes, so a video encoding does not \
+                     apply; rpicam:raw encodes the pictures here",
+                ));
+            }
+            moq_ext_sources::rpicam_h264(spec.options.rpicam_config()).map(Video::Encoded)
+        }
+        video => video.open(&spec.options).await.map(Video::Raw),
+    }
+}
+
+/// Opens the video and the audio of the file at `path`, which share its clock.
+///
+/// A track the file lacks or cannot publish is left out. Fails only if
+/// neither track goes out.
 #[cfg(feature = "file")]
-async fn open_file(
-    spec: &MediaSpec,
-    options: &OpenOptions,
-    file: MediaFile,
-) -> Result<(Video, Audio), Error> {
-    if file.info().video.is_none() && file.info().audio.is_none() && spec.audio.is_none() {
+async fn open_file(spec: &MediaSpec, path: &Path, end: FileEnd) -> Result<(Video, Audio), Error> {
+    let file = spec.options.open_file(path, end).await?;
+    let video = file_video(&file, spec.video_encoding.is_some()).await;
+    let audio = file_audio(&file, spec.audio_encoding.is_some());
+    match (video, audio) {
+        (Err(video), Err(audio)) => Err(Error::invalid(format!(
+            "nothing of {} can go out: {video}; {audio}",
+            path.display()
+        ))),
+        (video, audio) => Ok((
+            video.unwrap_or_else(Video::LeftOut),
+            audio.unwrap_or_else(Audio::LeftOut),
+        )),
+    }
+}
+
+/// Opens the video of `file`, decoded or as it is stored.
+#[cfg(feature = "file")]
+async fn file_video(file: &MediaFile, decode: bool) -> Result<Video, Error> {
+    if file.info().video.is_none() {
         return Err(Error::invalid(format!(
-            "{} has neither video nor audio",
+            "{} has no video track",
             file.path().display()
         )));
     }
-    let video = match (&file.info().video, spec.reencode) {
-        (None, _) => Ok(Video::Clear),
-        (Some(_), false) => file.encoded_video().map(Video::Encoded),
-        (Some(_), true) => file.video(Default::default()).await.map(Video::Raw),
-    };
-    // An audio source of the video's file shares its clock.
-    let options = options.clone().with_file(file.clone());
-    let audio = match &spec.audio {
-        Some(audio) => open_audio(audio, &options).await?,
-        None if file.info().audio.is_none() => {
-            debug!(path = %file.path().display(), "the file has no audio");
-            Audio::Clear
-        }
-        None => {
-            let audio = if spec.reencode {
-                file.audio().map(Audio::Raw)
-            } else {
-                file.encoded_audio().map(Audio::Encoded)
-            };
-            match (audio, &video) {
-                (Ok(audio), _) => audio,
-                (Err(err), Ok(_)) => {
-                    warn!(error = %err, "publishing the file's video without its audio");
-                    Audio::Clear
-                }
-                (Err(_), Err(_)) => Audio::Clear,
-            }
-        }
-    };
-    // A passthrough file whose own audio goes out stays up without its video.
-    let video = match video {
-        Err(err) if !spec.reencode && matches!(audio, Audio::Encoded(_)) => {
-            warn!(error = %err, "publishing the file's audio without its video");
-            Video::Clear
-        }
-        video => video?,
-    };
-    Ok((video, audio))
+    if decode {
+        file.video(Default::default()).await.map(Video::Raw)
+    } else {
+        file.encoded_video().map(Video::Encoded)
+    }
 }
 
-/// Opens the audio source `spec` names, a file through the one `options` holds if the paths match.
-async fn open_audio(spec: &AudioSourceSpec, options: &OpenOptions) -> Result<Audio, Error> {
-    #[cfg(feature = "file")]
-    if let AudioSourceSpec::File { path, looping } = spec {
-        let file = options
-            .open_file(path, moq_ext_sources::FileEnd::looping(*looping))
-            .await?;
-        return file.audio().map(Audio::Raw);
+/// Opens the audio of `file`, decoded or as it is stored.
+#[cfg(feature = "file")]
+fn file_audio(file: &MediaFile, decode: bool) -> Result<Audio, Error> {
+    if file.info().audio.is_none() {
+        return Err(Error::invalid(format!(
+            "{} has no audio track",
+            file.path().display()
+        )));
     }
-    Ok(match spec.open(options).await? {
-        Some(source) => Audio::Raw(source),
-        None => Audio::Clear,
-    })
+    if decode {
+        file.audio().map(Audio::Raw)
+    } else {
+        file.encoded_audio().map(Audio::Encoded)
+    }
 }

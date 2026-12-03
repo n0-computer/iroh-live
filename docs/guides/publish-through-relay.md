@@ -48,7 +48,7 @@ use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     EndpointConfig, Node, RelayConfig,
     layout::LiveLayout,
-    media::{LocalBroadcast, MediaEncoding, spec::MediaSpec},
+    media::{LocalBroadcast, MediaSpec},
 };
 
 #[tokio::main]
@@ -67,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
 
     let broadcast: LocalBroadcast = layout.publish(&node, "pattern")?;
-    broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
+    broadcast.set_media(MediaSpec::test()).await?;
     println!("{}", layout.ticket(node.id(), "pattern")?);
 
     tokio::signal::ctrl_c().await?;

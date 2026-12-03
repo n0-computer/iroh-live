@@ -36,7 +36,7 @@ use iroh::protocol::Router;
 use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
-    media::{LocalBroadcast, MediaEncoding, spec::MediaSpec},
+    media::{LocalBroadcast, MediaSpec},
 };
 
 #[tokio::main]
@@ -50,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Published while `broadcast` lives.
     let broadcast: LocalBroadcast = layout.publish(&node, "hello")?;
-    broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
+    broadcast.set_media(MediaSpec::test()).await?;
     println!("{}", layout.ticket(node.id(), "hello")?);
 
     tokio::signal::ctrl_c().await?;
@@ -61,8 +61,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The broadcast is at the path `live/<endpoint id>/hello`, and the ticket names
-that path. `MediaEncoding::default()` encodes one rendition at the source's
-size, and only while a viewer subscribes to it. `MediaSpec::camera()` publishes
+that path. Without an encoding in the spec, the video goes out in one
+rendition at the source's size, encoded only while a viewer subscribes to
+it. `MediaSpec::camera()` publishes
 the camera and the microphone instead.
 
 ## Watch

@@ -148,6 +148,22 @@ impl StatusCell {
         });
     }
 
+    /// Shows `medium` as failed with `err`, and takes it from its task.
+    ///
+    /// For a slot with no task to report: a later report from the task that
+    /// owned it is dropped.
+    #[cfg(feature = "file")]
+    pub(crate) fn fail(&self, medium: Medium, err: ByPtr<Error>) {
+        let mut owners = self.owners.lock().expect("poisoned");
+        let owner = std::mem::take(owners.get_mut(medium));
+        send_if_changed(&self.status, |status| {
+            for name in &owner.names {
+                status.renditions.remove(name);
+            }
+            *status.slot(medium) = SlotState::Failed(err);
+        });
+    }
+
     /// Applies `f` to the status if the task of `generation` still owns `medium`.
     fn write(&self, medium: Medium, generation: u64, f: impl FnOnce(&mut PublishStatus)) {
         let mut owners = self.owners.lock().expect("poisoned");
@@ -231,6 +247,20 @@ mod tests {
         cell.clear(Medium::Video, 1);
         let status = cell.get();
         assert_eq!(status.video, SlotState::Off);
+        assert!(status.renditions.is_empty());
+    }
+
+    /// A slot failed without a task takes the slot from the task that had it.
+    #[cfg(feature = "file")]
+    #[test]
+    fn a_failed_slot_drops_its_old_task_reports() {
+        let cell = StatusCell::default();
+        let old = cell.begin(Medium::Audio, 1, &names(&["opus"]));
+        let err = ByPtr::new(n0_error::e!(Error::Closed));
+        cell.fail(Medium::Audio, err.clone());
+        old.slot(SlotState::Running);
+        let status = cell.get();
+        assert_eq!(status.audio, SlotState::Failed(err));
         assert!(status.renditions.is_empty());
     }
 

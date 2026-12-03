@@ -13,10 +13,7 @@ use iroh::protocol::Router;
 use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
-    media::{
-        LocalBroadcast, VideoEncoding, VideoRendition,
-        spec::{MediaSpec, VideoSourceSpec},
-    },
+    media::{AudioEncoding, FileEnd, LocalBroadcast, MediaSpec, VideoEncoding, VideoRendition},
 };
 use n0_error::StdResultExt;
 
@@ -48,14 +45,14 @@ async fn main() -> n0_error::Result {
     let broadcast: LocalBroadcast = layout.publish(&node, "file")?;
 
     // The file's video and its own audio share one clock and loop together.
-    let video = VideoSourceSpec::File {
-        path: args.path,
-        looping: args.looping,
-    };
-    let spec = MediaSpec::new(video).with_reencode(args.reencode);
-    // Passed through, the file's H.264 is the one rendition and the ladder goes unused.
-    let ladder = VideoEncoding::ladder([VideoRendition::p720(), VideoRendition::p360()]);
-    broadcast.set_spec(&spec, ladder).await?;
+    let mut spec = MediaSpec::file(args.path, FileEnd::looping(args.looping));
+    if args.reencode {
+        let ladder = VideoEncoding::ladder([VideoRendition::p720(), VideoRendition::p360()]);
+        spec = spec
+            .with_video_encoding(ladder)
+            .with_audio_encoding(AudioEncoding::music());
+    }
+    broadcast.set_media(spec).await?;
 
     println!("{}", layout.ticket(node.id(), "file")?);
     tokio::signal::ctrl_c().await?;

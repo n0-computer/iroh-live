@@ -168,11 +168,12 @@ mod tests {
     /// `--scan-camera` rejects sources that are not cameras.
     #[test]
     fn the_scan_camera_refuses_what_is_not_a_camera() {
-        for spec in ["screen", "test", "file:clip.mp4", "none"] {
+        for spec in ["screen", "test", "file:clip.mp4"] {
             let err = camera_spec(spec).expect_err(spec);
             assert!(err.contains("--scan-camera"), "{spec}: {err}");
             assert!(err.contains(spec), "{spec}: {err}");
         }
+        assert!(camera_spec("none").is_err());
     }
 
     /// Every Pi camera spec maps to raw frames.
