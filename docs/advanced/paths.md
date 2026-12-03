@@ -2,8 +2,7 @@
 
 A *path* names a broadcast, such as `live/<endpoint id>/hello`. A *layout* is
 the rule that says where each peer publishes, and which peer owns a path. A
-layout is a path convention. A *ticket* is a string that carries a path, and
-its publisher, to a viewer.
+*ticket* is a string that carries a path, and its publisher, to a viewer.
 
 ## Why paths name their publisher
 
@@ -16,9 +15,10 @@ under its own id.
 ## `LiveLayout`
 
 `LiveLayout` is the layout iroh-live ships. It puts a peer's broadcasts at
-`live/<endpoint id>/<name>`, and its policy lets every peer publish there
-only. `LiveLayout::publish`, `LiveLayout::path` and `LiveLayout::ticket` all
-use it:
+`live/<endpoint id>/<name>`, and its policy lets each peer publish there
+only. `LiveLayout::config` returns a node config with that policy, and
+`LiveLayout::publish`, `LiveLayout::path` and `LiveLayout::ticket` build on
+the same rule:
 
 ```rust,no_run
 # use iroh_live::{EndpointConfig, Node, layout::LiveLayout, media::LocalBroadcast};

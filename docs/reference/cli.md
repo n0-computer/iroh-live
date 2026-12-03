@@ -4,8 +4,8 @@ The `irl` binary is in the `iroh-live-cli` crate. It has nine commands:
 `devices`, `publish`, `key`, `rcan`, `watch`, `call`, `room`, `record`, and
 `run`.
 
-Every feature is on by default, and the Linux-only ones compile to nothing on
-macOS and Windows. The [features reference](features.md#iroh-live-cli) lists
+Every feature but `qlog` is on by default, and the Linux-only ones compile to
+nothing on macOS and Windows. The [features reference](features.md#iroh-live-cli) lists
 them. `record` and `run` never open a window.
 
 Every command reads its key from `IROH_SECRET` when it is set, so its
@@ -383,8 +383,8 @@ secret_key_name = "studio"
 
 [[send]]
 name = "camera"              # broadcast name
-video = "cam"                # the other keys are `irl publish` flags,
-audio = "mic"                # with the same defaults
+video = "cam"                # the other keys are the capture and encoding
+audio = "mic"                # flags of `irl publish`, with the same defaults
 codec = "h264"
 encoder = "auto"
 renditions = ["low:320x180", "720p"]
@@ -419,8 +419,9 @@ Ctrl+C ends the session and finishes every recording before the endpoint
 closes.
 
 Without `secret_key_name`, the session reads its key from `IROH_SECRET`, as
-the other commands do. The keys of a `[[send]]` block are the
-[flags of `irl publish`](#flags).
+the other commands do. Besides `name`, the keys of a `[[send]]` block are the
+capture and encoding [flags of `irl publish`](#flags), with `_` for `-`.
+The transport and window flags have no key.
 
 ## Examples
 

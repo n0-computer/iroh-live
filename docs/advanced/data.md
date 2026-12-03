@@ -97,17 +97,18 @@ each group when a reader should never wait for old ones.
 
 ## Latest-value state
 
-Some state needs only its newest value, such as a setting or a status. For
-it, `Node::publish_value` publishes a latest-value JSON track of any
-`serde` type, and `Subscription::value_track` reads it. `latest()` skips to
-the newest value, and a late reader gets the current one at once. The reader
-follows the subscription, so it reads on after the publisher restarts. The
-track counts milliseconds, and the `ValueWriter` that `publish_value` returns
-stamps each update with the time it is made, so updates may come as fast as
-you like. `update_at` takes a time of your choice instead. The stamp does
-not reach a remote reader: moq-lite 06 drops frame timestamps, so a reader's
-`at` only orders the values, and a value that needs a time should carry it.
-Clones of the writer share the track, and the last one to drop finishes it:
+Some state needs only its newest value, such as a setting or a status.
+`Node::publish_value` publishes a latest-value JSON track of any `serde`
+type, and `Subscription::value_track` reads it. `latest()` skips to the
+newest value, and a late reader gets the current one at once. The reader
+follows the subscription, so it reads on after the publisher restarts.
+
+The `ValueWriter` that `publish_value` returns stamps each update with the
+time it is made, in milliseconds, and `update_at` takes a time of your
+choice. The stamp does not reach a remote reader: moq-lite 06 drops frame
+timestamps, so a reader's `at` only orders the values. Put a time in the
+value itself when the reader needs one. Clones of the writer share the
+track, and the last one to drop finishes it:
 
 ```rust,no_run
 use iroh_live::{Audience, Node, Publication, Subscription, ValueReader};
@@ -200,15 +201,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 `serving_link()` returns the link that serves the subscription now, with a
 `NetworkSample` of its round trip, loss, and the rates bytes arrive and leave
 at. `subscription.session()` returns the direct session that serves it now,
-whose `connection().paths()` lists the network paths. Ask the subscription
+whose `network_paths()` lists the network paths. Ask the subscription
 each time instead of keeping the session from the dial: when the publisher
 moves to another link, the subscription follows it.
 
 ### The rest of the node
 
-- `Node::sessions()` watches the open sessions, and `Session::connection()`
-  is the iroh connection, whose `paths()` lists the network paths to the
-  peer.
+- `Node::sessions()` watches the open sessions. `Session::network_paths()`
+  lists the network paths to the peer, and `Session::connection()` is the
+  iroh connection itself.
 - `Session::sample()` returns the session's latest `NetworkSample`, and
   `Session::moq()` is the moq-net session itself.
 - `Node::accepted()` streams the sessions the node accepts.

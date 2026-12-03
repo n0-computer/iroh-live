@@ -29,7 +29,7 @@ In Rust, bind with `EndpointConfig::from_env()`, not
 
 The node is neither mounted on a router nor attached to a media relay, so nobody can
 dial it. Mount it with `node.mount(Router::builder(endpoint)).spawn()`, and
-keep the router alive. See [Nodes and endpoints](../advanced/nodes.md#mounting-the-node).
+keep the router alive. See [Nodes, sessions and routes](../advanced/nodes.md#mounting-the-node).
 
 ### A peer is rejected, or a dial fails with `Rejected`
 
@@ -45,7 +45,8 @@ See [Control access](../advanced/control-access.md).
 
 A viewer needs a keyframe before it can show a picture, and the publisher
 sends one every two seconds by default. Lower `--keyframe-interval` on the
-publisher to shorten the wait, at some cost in bitrate. A rendition switch
+publisher to shorten the wait. The encoder keeps to its target bitrate, so
+more keyframes cost picture quality, not bandwidth. A rendition switch
 waits for a keyframe as well.
 
 ### There is no sound in my program
@@ -161,7 +162,8 @@ dependencies cannot be published. See
   encoders and networks.
 - A subscriber measures loss over its own packets, which are mostly
   acknowledgements, so its loss figure is rough.
-- Windows builds have never been run.
+- Not every feature has been tried on every platform. See
+  [Platform support](platforms.md).
 - No node forwards another node's broadcasts. Only a media relay does.
 - A media relay cannot revoke a JWT before it expires, except by removing its
   key, and revokes an rcan chain only through its operator's

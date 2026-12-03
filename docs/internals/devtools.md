@@ -13,22 +13,22 @@ and `moq-ext-publisher/src/stats.rs`.
 
 `PublishStats` has the source's frame rate, one `EncodeStats` per video
 rendition, and an `AudioEncodeStats`. `EncodeStats` has the encoded size,
-frames per second, bitrate and a smoothed encode time. Its frame and byte counts
-come from the catalog's counters (`hang::stats::Rendition`) of the rendition's
-track. The encoder backend is in `PublishStatus`. `AudioEncodeStats` has the
-codec, the frames written, and the frames dropped because the broadcast fell
-behind its source.
+frames per second, bitrate, a smoothed encode time, the keyframe and delta
+frame sizes, the keyframe interval and the track the rendition writes. The
+frame and byte counts of each track are in `PublishStats::sent`, from the
+catalog's counters (`hang::stats::Rendition`). The encoder backend is in
+`PublishStatus`. `AudioEncodeStats` has the codec, the frames written, and the
+frames dropped because the broadcast fell behind its source.
 
 `PlaybackStats` has a `VideoPlaybackStats` while video plays: the rendition,
-the picture size, frames per second, a smoothed
-read-and-decode time, frames shown and access units skipped. It has an
-`AudioPlaybackStats` while audio plays: the rendition, the audio queued ahead
-of the speaker, the latest peak, the frame count, and the RMS level of the
-last 100 ms of decoded audio. The audio task measures the level and, without a
-speaker, the peak from the decoded frames, so both work in `AudioMode::Decode`.
-It also has the playout
-latency and the last `NetworkSample`, if the broadcast has network signals.
-The decoder backend is in `PlayerStatus`.
+the picture size, frames per second, a smoothed read-and-decode time, frames
+shown and access units skipped. It has an `AudioPlaybackStats` while audio
+plays: the rendition, the audio queued ahead of the speaker, the latest peak,
+the frame count, and the RMS level of the last 100 ms of decoded audio. The
+audio task measures the level and, without a speaker, the peak from the
+decoded frames, so both work in `AudioMode::Decode`. `PlaybackStats` also has
+the playout latency and the last `NetworkSample`, if the broadcast has network
+signals. The decoder backend is in `PlayerStatus`.
 
 Every figure has one writer. Each rendition's encoder writes its own entry, the
 task that reads the source writes the source frame rate, and the player's video
@@ -72,8 +72,9 @@ state. `Net` shows the encoded video bitrate summed over the renditions.
   the live edge. The overlay copies `Player::timeline()` only while this
   panel is open.
 
-The code that turns stats into lines is in `overlay/sections.rs`, and the
-timeline is in `overlay/timeline.rs`.
+The code that turns stats into lines is in
+`moq-ext-egui/src/overlay/sections.rs`, and the timeline is in
+`moq-ext-egui/src/overlay/timeline.rs`.
 
 `irl publish --preview` shows `Capture` and `Net`. `irl watch` shows `Net`,
 `Render`, `Audio` and `Time`.
@@ -83,9 +84,10 @@ timeline is in `overlay/timeline.rs`.
 `iroh-live/tests/e2e.rs` runs over a real QUIC connection between two iroh
 endpoints. Every source is generated, so no camera, microphone or speaker is
 needed, but the codecs are real. It plays video, and decodes audio without a
-speaker. It drives a rendition switch with made-up network
-samples, changes the decoder of a playing player, and runs the call
-convention's ring, answer and hang-up.
+speaker. It drives a rendition switch with made-up network samples, changes
+the decoder of a playing player, and runs a call with media through ring,
+answer and hang-up. `iroh-live/tests/calls.rs` covers the call convention
+itself with bare broadcasts and no codecs.
 
 `iroh-live/tests/latency.rs` measures capture-to-decode latency with publisher
 and subscriber in one process, and prints the figures.

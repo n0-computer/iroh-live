@@ -15,9 +15,9 @@ irl publish                                     # then open http://localhost:444
 
 ## Watch a broadcast in a browser
 
-The media relay can *pull* a broadcast by its ticket: it dials the publisher over
-iroh, and the publisher needs to do nothing. For a media relay on your own machine,
-allow pulls with `--open-pulls`:
+The media relay can *pull* a broadcast by its ticket: it dials the publisher
+over iroh, and the publisher does nothing extra. For a media relay on your
+own machine, allow pulls with `--open-pulls`:
 
 ```sh
 cargo run -p iroh-live-relay -- --open-pulls
@@ -30,14 +30,14 @@ Then open the media relay in a browser and paste the ticket, or link to it:
 http://localhost:4443/?name=<TICKET>
 ```
 
-Use `http`, not `https`. TCP port 4443 serves the page over plain HTTP.
-The page then pins the media relay's self-signed certificate for WebTransport on
-UDP port 4443, which the browser allows only from an `http:` page. Opening
+Use `http`, not `https`. TCP port 4443 serves the page over plain HTTP, and
+the page pins the media relay's self-signed certificate for WebTransport on
+UDP port 4443. The browser allows that only from an `http:` page. Opening
 `https://localhost:4443` fails inside TLS, and Firefox then reports "SSL
 received a record that exceeded the maximum permissible length".
 
-A media relay reachable by others should not use `--open-pulls`, since it
-lets anyone make the media relay dial any endpoint. Start it with
+Do not use `--open-pulls` on a media relay that others can reach: it lets
+anyone make the media relay dial any endpoint. Start it with
 `--auth-key` and `--auth-key-pulls` instead, which makes it private, and
 give viewers a JWT that grants reading the ticket's path, in the URL's
 fragment:
@@ -53,13 +53,14 @@ are for iroh clients. See [Run a media relay](run-relay.md) and
 
 ## Push instead of pull
 
-A publisher can push to the media relay instead, which needs no pull permission:
+A publisher can push to the media relay instead, which needs no pull
+permission:
 
 ```sh
 irl publish --relay <RELAY_ENDPOINT_ID>
 ```
 
-`irl publish` prints the path at which the broadcast appears on the media relay,
+`irl publish` prints the path of the broadcast on the media relay,
 `live/<publisher id>/<name>`. Open that path as the name:
 `http://localhost:4443/?name=live/<publisher id>/hello`. The ticket works as
 the name too: a session that may read the ticket's path, but not pull it,
@@ -74,10 +75,10 @@ since a path shows up in logs.
 
 ## Publish from a browser
 
-The media relay also serves a publish page, which publishes the browser's camera
-and microphone under `anon/`, by default at `anon/hello`. A Rust node reads
-it by attaching to the media relay and subscribing with `Reach::Relays`, as
-[`iroh-live/examples/subscribe_test.rs`](../../iroh-live/examples/subscribe_test.rs)
+The media relay also serves a publish page, which publishes the browser's
+camera and microphone under `anon/`, by default at `anon/hello`. A Rust node
+reads it by attaching to the media relay and subscribing with `Reach::Relays`,
+as [`iroh-live/examples/subscribe_test.rs`](../../iroh-live/examples/subscribe_test.rs)
 does. `irl watch` cannot, since a ticket names an iroh publisher, and a
 browser has no endpoint id.
 
@@ -87,14 +88,15 @@ The viewer needs WebTransport. Chromium works, and Firefox needs version 153
 or newer. Safari does not work. Earlier Firefox versions allow only two
 concurrent streams that the server opens
 ([bug 2046262](https://bugzilla.mozilla.org/show_bug.cgi?id=2046262)), so
-`@moq/net` refuses them and falls back to WebSocket, which this media relay does
-not serve. The connection then fails with a 404 on
+`@moq/net` refuses them and falls back to WebSocket, which this media relay
+does not serve. The connection then fails with a 404 on
 `ws://localhost:4443/<name>`.
 
 ## The web client
 
-The viewer is a SolidJS and TypeScript client in `iroh-live-relay/web`,
-built with Vite and embedded into the binary. To change it:
+The viewer and the publish page live in `iroh-live-relay/web`: two
+TypeScript pages around the `@moq/watch` and `@moq/publish` elements, built
+with Vite and embedded into the binary. To change them:
 
 ```sh
 cd iroh-live-relay/web
@@ -106,4 +108,4 @@ npm run build  # bundle for embedding, then rebuild the media relay
 ## Where to go next
 
 - [Run a media relay](run-relay.md) before you expose a media relay.
-- The [`iroh-live-relay` reference](../reference/relay.md) lists the media relay's flags.
+- The [`iroh-live-relay` reference](../reference/relay.md) lists its flags.

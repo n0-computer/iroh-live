@@ -104,7 +104,7 @@ vendors OpenH264 as one library.
 
 The `crypto-*` features pick one rustls `CryptoProvider` for iroh's QUIC and
 TLS, its iroh relay and DNS clients, and moq's QUIC, WebTransport and media
-media relay listeners. `iroh_live::crypto_provider` installs it as rustls's process
+relay listeners. `iroh_live::crypto_provider` installs it as rustls's process
 default on first use, before an endpoint or a moq config is built, and every
 endpoint `MoqPreset`, `MinimalPreset` and `EndpointConfig` build runs on that
 same provider. A provider the process installed before is kept and used
@@ -112,6 +112,13 @@ instead, and a warning names it if it is not the selected backend. Two such
 installs come without the application asking: moq code that runs first
 installs rind, and rustls installs ring on the first `ClientConfig::builder()`
 when it has only its `ring` feature on, as through reqwest's `rustls-tls`.
+
+iroh seals its QUIC tokens with the first TLS 1.3 suite of the provider,
+under a 32-byte key. rind lists AES-128-GCM first on CPUs with AES
+instructions, so the rind that `crypto_provider` installs lists AES-256-GCM
+first. If the provider installed before lists a suite with a shorter key
+first, iroh gets a copy with AES-256-GCM moved to the front, and moq keeps
+the process default.
 
 Features are additive, so a build can end up with more than one. ring wins
 over aws-lc-rs, as in iroh's own presets, and both win over rind. A build with

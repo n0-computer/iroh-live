@@ -41,9 +41,9 @@ previews can read it.
   for the cameras dropped before it to close their devices, so a switch back
   to the same camera does not fail as busy (see below).
 - `camera(id)` and `screen()` are `capture` with a camera or the main display
-  at its default mode. `screen_source()` returns the source `screen()` opens:
-  the desktop portal on Wayland with the `pipewire` feature, the main display
-  elsewhere.
+  at its default mode. The free function `screen_source()` returns the source
+  `screen()` opens: the desktop portal on Wayland with the `pipewire`
+  feature, the main display elsewhere.
 - `test_pattern(size, rate)` draws a sweeping bar, a frame counter, a clock,
   and a marker that flashes in step with `AudioSource::test_pattern`'s beep.
 - `push(format)` returns a `FrameSender` and the source it feeds, for frames
@@ -69,7 +69,7 @@ once the source is gone, and the producing loop should stop then.
 camera menu. The broadcast encodes the switchable source once. A forwarding
 task per input copies the current input's frames into the source's slot,
 keeps each frame's `sent_at`, and passes the switchable source's demand back
-to the input. The switch has three operations:
+to the input. The switch has four operations:
 
 - `replace(source)` swaps at once.
 - `open(future)` opens the next source in the background, and drops one still
@@ -105,14 +105,22 @@ their timestamps from `MediaFile::encoded_video`. On a Raspberry Pi,
 sets whichever of the two a `MediaFile` has.
 
 `set_spec` sits on top of the setters. It takes a `MediaSpec` from
-moq-ext-sources, a video specifier and an optional audio specifier, opens
-every source before it sets any, and then calls `set_video` or
-`set_encoded_video`, and `set_audio` or `set_encoded_audio`. `set_spec_with`
-does the same with `VideoOpenOptions` for the size, the frame rate and a held
-file. A `file:` video
-passes through unless the spec asks to re-encode it, and brings its own
-audio unless the spec names another. An audio source of the same file, or
-of the file `VideoOpenOptions::with_file` holds, shares the file's clock.
+moq-ext-sources, which holds a video specifier and an optional audio
+specifier, and a `MediaEncoding`. It opens every source before it sets any,
+so a source that fails to open leaves the broadcast as it was. Then it calls
+`set_video` or `set_encoded_video`, and `set_audio` or `set_encoded_audio`.
+`set_spec_with` does the same with `VideoOpenOptions` for the size, the frame
+rate and a held file.
+
+- `MediaSpec::test()`, `MediaSpec::camera()` and `MediaSpec::screen()` are
+  the presets: the timing pattern with beeps, the default camera with the
+  default microphone, and the main display with the audio left as it is.
+- `MediaEncoding::default()` encodes raw video with `VideoEncoding::default()`
+  and picks `voice()` for a microphone and `music()` for other audio.
+- A `file:` video passes through unless the spec asks to re-encode it, and
+  brings its own audio unless the spec names another. An audio source of the
+  same file, or of the file `VideoOpenOptions::with_file` holds, shares the
+  file's clock.
 
 `AudioSource` has these constructors:
 
@@ -136,8 +144,7 @@ the oldest frames and counts them in its stats.
 `set_video(source, encoding)` takes a `VideoEncoding`. `VideoEncoding::single`
 publishes one rendition and `VideoEncoding::ladder` several.
 `VideoEncoding::default()` is one rendition named `video` at the source's
-size and rate. A
-`VideoRendition` has these parts:
+size and rate. A `VideoRendition` has these parts:
 
 - `name`, its track name;
 - an optional `size` and `rate`;
@@ -196,8 +203,8 @@ Each group carries 100 ms of audio by default, moq-audio's own default, and
 `with_group_span` sets another. A lost packet stalls only the rest of its
 group, and a new subscriber joins at a group boundary, so shorter groups lose
 less audio on a loss and join a little closer to live. Longer groups mean
-fewer streams, which a media relay with many subscribers feels most. 20 ms puts each
-Opus frame in a group of its own, as moq-audio did before.
+fewer streams, which matters most to a media relay with many subscribers.
+20 ms puts each Opus frame in a group of its own, as moq-audio did before.
 
 ## Demand
 
@@ -294,8 +301,8 @@ stream that starts later joins at the clock's position, at the next
 keyframe. A looping file starts every track again once the longest has
 ended, with timestamps that keep rising. A file that falls more than a
 second behind, after a stalled disk for example, moves its timeline forward
-on every stream at once instead of racing to catch up. The content resumes
-where it stopped.
+on every stream at once instead of racing to catch up, and the content
+resumes where it stopped.
 
 The passthrough trade-offs are in
 [Publish a file](../guides/publish.md#publish-a-file). `MediaFile::video`

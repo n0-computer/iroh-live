@@ -1,7 +1,7 @@
 # Publish through a media relay
 
-A publisher that viewers cannot reach directly pushes its broadcasts to an
-media relay over a relay link. Viewers then read them from the media relay.
+A publisher that viewers cannot reach directly pushes its broadcasts to a
+media relay over a relay link, and viewers read them from the media relay.
 [iroh relays and media relays](../concepts/relays.md) explains when this helps.
 
 ## In short
@@ -28,9 +28,9 @@ let broadcast: LocalBroadcast = layout.publish(node, "pattern")?;
 irl publish --relay <RELAY_ENDPOINT_ID>
 ```
 
-The media relay prints its endpoint id on start. `irl publish` stays attached and
-redials if the session drops, and prints the path at which viewers find the
-broadcast on the media relay, `live/<publisher id>/<name>`. Its ticket names
+The media relay prints its endpoint id on start. `irl publish` stays attached
+and redials if the session drops. It prints the path of the broadcast on the
+media relay, `live/<publisher id>/<name>`. Its ticket names
 the media relay, so `irl watch <TICKET>` reads the broadcast there and does
 not dial the publisher. With `--no-serve` it accepts no direct viewers.
 
@@ -46,15 +46,15 @@ Anyone with the ticket can use its token, so give it a short lifetime and
 only the right to read the broadcast's path. See
 [Tokens in a ticket](../advanced/tokens.md#tokens-in-a-ticket).
 
-A media relay that only browsers read needs no push: it can pull a broadcast by its
-ticket, see [Watch in a browser](browsers.md).
+A media relay that only browsers read needs no push: it can pull a broadcast
+by its ticket, see [Watch in a browser](browsers.md).
 
 ## From Rust
 
 `Node::attach_relay` returns a `RelayLink`. Every publication with the
 `Granted` audience, which `LiveLayout::publish` uses, is then visible to the
-media relay, and a `Peers` one never is. A publisher that does not need the media relay's
-other routes sets `with_consume(false)`.
+media relay, and a `Peers` one never is. A publisher that does not need the
+media relay's other routes sets `with_consume(false)`.
 
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};

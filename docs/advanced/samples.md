@@ -8,7 +8,7 @@ Most of them print a ticket that `irl watch <TICKET>` plays.
 
 | Program | What it shows | Run it |
 |---|---|---|
-| [`irl`](../../iroh-live-cli) | The command line tool: publish, watch, call, room, record, and a QR code scanner. Its source covers every feature of the library | `cargo run -p iroh-live-cli -- publish`, or [download it](../getting-started/install.md#download-irl) |
+| [`irl`](../../iroh-live-cli) | The command line tool: publish, watch, call, room, record, and a QR code scanner. Its source uses most of the library | `cargo run -p iroh-live-cli -- publish`, or [download it](../getting-started/install.md#download-irl) |
 | [Video call tutorial](../guides/call-app.md) | A desktop call app in one file, with an egui window, echo cancellation, and answer and hang-up buttons | Copy the program from the page into a new crate |
 | [Android demo](../../demos/android) | Watch, publish the camera, or run a two-way call on a phone. CameraX capture, MediaCodec, and zero-copy drawing | `cargo make run-on-device` in `demos/android/`, or install the APK from the [release](../getting-started/install.md#download-irl) |
 | [Pi Zero demo](../../demos/pi-zero) | Publish a Raspberry Pi camera with the ticket on an e-paper display, or watch a stream on HDMI with GLES2 | Cross-compile with `cargo make cross-build-aarch64 -- -p pi-zero-demo --release`, see its README |
@@ -35,8 +35,8 @@ end-to-end tests, not a sample.
 
 ## Programs in the guides
 
-Every guide page has a complete Rust program, and CI compiles each one. Copy
-one into a new crate with the dependencies of
+Most guide pages end in a complete Rust program, and CI compiles every Rust
+sample in the docs. Copy one into a new crate with the dependencies of the
 [Rust quickstart](../getting-started/library-quickstart.md#add-the-dependency).
 
 ## Where to go next

@@ -7,14 +7,13 @@ and it can announce broadcasts of its own into this node's route table. So
 every node has to answer the same questions for every session: who is this,
 what may it read, and what may it write?
 
-This page explains how iroh-live answers them. It follows one session from
-the dial to the close. On the way it shows where each piece of the
-`moq-ext-access` crate fits, what moq-net enforces for us, and where
-`Audience` comes into play.
-
-The [`policy` API docs](https://iroh.live/api/iroh_live_node/policy/index.html) list every policy, default and limit, and
-[Control access](../advanced/control-access.md) has recipes. This
-page explains why the pieces have the shape they have.
+This page follows one session from the dial to the close. On the way it
+shows where each piece of `moq-ext-access` fits, what moq-net enforces, and
+where `Audience` comes in. The
+[`policy` API docs](https://iroh.live/api/iroh_live_node/policy/index.html)
+list every policy, default and limit, and
+[Control access](../advanced/control-access.md) has recipes. This page
+explains why the pieces have their shape.
 
 ## Identity comes for free
 
@@ -35,8 +34,7 @@ a JWT. [Media relays and browsers](#media-relays-and-browsers) covers that door.
 
 ## Two questions, two parts
 
-Access control in iroh-live is split along two questions, and each question
-has one owner.
+Access control is split along two questions, and each has one owner.
 
 ```text
                  who may connect, and with what rights?
@@ -166,8 +164,6 @@ and publish under `live/<its id>/`.
   |<-- close(code) on a rejection -|                                    |
 ```
 
-The rest of this section walks through those steps.
-
 ### Accept or dial
 
 On accept, the node waits up to `HANDSHAKE_TIMEOUT` for the peer's MoQ SETUP.
@@ -178,9 +174,9 @@ token, if the peer sent one. Then it asks the policy, with
 On dial, the node asks its own policy *before* it opens the connection. The
 request then holds the path this node is about to send, its `direction()` is
 `Direction::Dialed`, and there is no token. A node can thus refuse to dial a
-peer, and the dial fails with `Error::Rejected`. The policy also decides what the dialed peer
-may read and publish on that session. Both directions get the same
-treatment.
+peer, and the dial fails with `Error::Rejected`. The policy also decides what
+the dialed peer may read and publish on that session, as it does for an
+accepted one.
 
 Each session is decided on its own. A peer with two sessions has two
 authorizations, and a token counts only for the session that presented it.
@@ -335,8 +331,8 @@ withheld.
 `Node::subscribe_ticket` solves that with a *claim*. Before it subscribes,
 the node calls `Node::claim_path(publisher, path)`. The claim adds that path
 as a prefix to the publish half, covering the path and every path beneath it,
-on every session with the publisher,
-for as long as the subscription holds it. When the last claim on a path
+on every session with the publisher, for as long as the subscription holds
+it. When the last claim on a path
 drops, the grant narrows again, and moq ends what local readers read there.
 
 A claim must not let one peer stand in for another, so the publisher has to
@@ -447,8 +443,8 @@ application takes them with `next()` and answers each `Pending` with `admit`
 or `reject`. Dropping a `Pending` rejects it.
 
 A full queue rejects a new session at once with `TooManyRequests`, so a slow
-application does not pile up waiting peers. A person takes longer than 10
-seconds, so raise `decide_timeout` with a queue. On a re-decision, a full
+application does not pile up waiting peers. A person often needs more than the
+default 10 seconds, so raise `decide_timeout` with a queue. On a re-decision, a full
 queue or a timeout keeps the session's authorization, as described above.
 
 ## Where `Audience` comes in
@@ -490,10 +486,10 @@ requires each node's policy to let the other publish at
 
 A room is a gossip topic. Its members announce themselves, and the room
 keeps the current member ids in a `Watchable<BTreeSet<EndpointId>>`.
-`Room::publish` places a broadcast at `rooms/<me>/<topic>/<name>` with
-`Audience::Peers(members.clone())`. Every room publication shares the one
-watchable, so a member who joins sees all of them, and a member who leaves
-loses all of them. The rooms crate never touches the node's policy.
+`Room::publish` and `Room::publish_value` place a broadcast at
+`rooms/<me>/<topic>/<name>` with `Audience::Peers(members.clone())`. Every
+room publication shares the one watchable, so a member who joins sees all of
+them, and a member who leaves loses all of them. The rooms crate never touches the node's policy.
 
 A room ticket is a bearer secret. Anyone who holds it can join the gossip
 topic, become a member, and so enter every member's audience.
@@ -507,15 +503,15 @@ with `Granted`, and let the policy's subscribe half decide.
 
 ### The media relay rule
 
-A `Peers` publication never goes to a relay link, even if the media relay's id is
-in the set. A media relay forwards what it carries to anyone its own rules admit.
-The publisher's set ends at the publisher's node, so offering the
+A `Peers` publication never goes to a relay link, even if the media relay's
+id is in the set. A media relay forwards what it carries to anyone its own
+rules admit. The publisher's set ends at the publisher's node, so offering the
 publication to a media relay would hand it to strangers.
 
 A node's relay links do not go through the policy at all. Their grant is
 `Grant::everything()`, and the `Viewer::Relay` arm of `visible_paths` is the
-only thing that keeps a publication off them. A browser, which can only reach a node through a
-media relay, therefore never sees a `Peers` publication.
+only thing that keeps a publication off them. A browser can reach a node only
+through a media relay, so it never sees a `Peers` publication.
 
 ### Why not a policy instead?
 
@@ -533,14 +529,15 @@ live, next to the policy.
 
 A media relay appears in two roles.
 
-**A node attached to a media relay.** `Node::attach_relay` opens a relay link of
-`LinkKind::Relay`. Its grant is `Grant::everything()`, not a policy decision.
-The media relay sees every `Granted` publication and no `Peers` one. The node
-accepts the media relay's announcements for any path, since a media relay is trusted with
-the paths it forwards. Attach only media relays that keep each publisher to its own
-paths. The node presents tokens to the media relay through `RelayConfig::tokens`
-on every dial. `RelayLink::tokens()` returns moq-net's `auth::Tokens`, whose
-`set` replaces them on the live link before the old ones expire.
+**A node attached to a media relay.** `Node::attach_relay` opens a relay link
+of `LinkKind::Relay`. Its grant is `Grant::everything()`, not a policy
+decision. The media relay sees every `Granted` publication and no `Peers`
+one. The node accepts the media relay's announcements for any path, since a
+media relay is trusted with the paths it forwards. Attach only media relays
+that keep each publisher to its own paths. The node presents tokens to the
+media relay through `RelayConfig::tokens` on every dial. `RelayLink::tokens()`
+returns moq-net's `auth::Tokens`, whose `set` replaces them on the live link
+before the old ones expire.
 
 **`iroh-live-relay` itself.** It has two doors.
 

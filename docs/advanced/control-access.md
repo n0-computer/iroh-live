@@ -162,9 +162,9 @@ async fn answer(queue: Queue) {
 
 A full queue rejects at once with `TooManyRequests`.
 
-Some nodes admit every peer with a small grant, and ask only for more. Such a
-policy waits for the queue with a timeout of its own, and falls back to the
-small grant:
+A node can also admit every peer with a small grant, and ask the user only
+whether to give more. This policy waits for the queue with a timeout of its
+own, below the node's `decide_timeout`, and falls back to the small grant:
 
 ```rust,no_run
 use std::time::Duration;
@@ -179,7 +179,7 @@ struct AskForMore(Queue);
 
 impl Policy<iroh::EndpointId> for AskForMore {
     async fn decide(&self, request: &PeerRequest) -> Decision {
-        match tokio::time::timeout(Duration::from_secs(30), self.0.decide(request)).await {
+        match tokio::time::timeout(Duration::from_secs(5), self.0.decide(request)).await {
             Ok(Ok(authorization)) => Ok(authorization),
             _ => Ok(Grant::subscribe_only().into()),
         }

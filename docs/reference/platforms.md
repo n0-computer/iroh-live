@@ -9,23 +9,29 @@ The backends themselves are documented upstream:
 encode, decode, render, and zero-copy, and
 [moq-audio](https://doc.moq.dev/lib/rs/crate/moq-audio) covers audio devices.
 
+We run iroh-live on Linux, macOS, Windows and Android. Not every feature has
+been tried on every platform, so a specific capture device, codec backend or
+renderer path may still have gaps there. Please report them in the
+[issue tracker](https://github.com/n0-computer/iroh-live/issues).
+
 | Platform | State |
 |---|---|
-| Linux, Intel and AMD | Main development target. Tested on Intel Meteor Lake |
-| Linux, NVIDIA | NVENC and NVDEC behind the `nvidia` feature. Not tested here |
-| macOS | Built in CI and for release. Tested |
-| Android | Tested on a handset: two-way audio and video with a Linux desktop |
+| Linux | Main development target |
+| Linux, NVIDIA | NVENC and NVDEC behind the `nvidia` feature. Not tested |
+| macOS | Tested |
+| Windows | Tested |
+| Android | Tested, see [Use iroh-live on Android](../advanced/android.md) |
 | Raspberry Pi | Tested on a Pi Zero 2 W and a Pi 4 |
-| Windows | Built for release. Tested |
 | iOS | Upstream has AVFoundation and VideoToolbox. Never built here |
 
-CI checks and tests Linux and macOS, checks and lints the Android demo's JNI
-crate for arm64 with cargo-ndk, and cross-builds the CLI for aarch64 Linux.
+CI checks and tests Linux and macOS, lints the CLI on Windows, and lints the
+Android demo's JNI crate for arm64 with cargo-ndk.
 The release workflow builds `irl` for Linux x86-64 and aarch64, macOS
 aarch64, and Windows x86-64, plus an arm64 Android APK, see
 [Install](../getting-started/install.md#download-irl). `irl` turns every
-feature on by default. The Linux-only ones (`nvidia`, `vaapi`, `v4l2`,
-`rpicam`, `pipewire`) compile to nothing on other platforms, see
+feature but `qlog` on by default. The Linux-only ones (`nvidia`, `vaapi`,
+`v4l2`, `rpicam`, `pipewire`, `pulseaudio`) compile to nothing on other
+platforms, see
 [Crates and features](features.md).
 
 ## Browsers
@@ -95,11 +101,9 @@ See [Publish from a Raspberry Pi](../advanced/raspberry-pi.md).
 moq-video picks the codec backend: platform hardware first, then openh264 as
 the software fallback. `moq_video::encode::Backend` and
 `moq_video::decode::Backend` let a caller ask for `Auto`, `Hardware`,
-`Software` or one backend by name, such as `Named("vaapi")`. The CLI's `--encoder` and `--decoder` take `auto`,
-`hardware` (`hw`), `software` (`sw`) or a name from moq-video's
-`encode::NAMES` and `decode::NAMES`.
-
-H.264 encodes and decodes everywhere, since openh264 is always compiled in.
+`Software` or one backend by name, such as `Named("vaapi")`. The CLI's
+`--encoder` and `--decoder` take `auto`, `hardware` (`hw`), `software` (`sw`)
+or a name from moq-video's `encode::NAMES` and `decode::NAMES`.
 
 ## Codecs without software fallback
 

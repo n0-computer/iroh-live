@@ -53,8 +53,8 @@ broadcast.set_spec(&MediaSpec::screen(), MediaEncoding::default()).await?;
 ```
 
 On Wayland, the desktop portal asks which screen to share, and a Rust
-program needs the `pipewire` feature for it. `MediaSpec::screen()` adds no
-audio.
+program needs the `pipewire` feature for it. `MediaSpec::screen()` leaves the
+audio as it is, so a new broadcast has none.
 
 ## Publish a file
 
@@ -123,7 +123,7 @@ broadcast.set_spec(&spec, MediaEncoding::default()).await?;
 
 The [`irl` reference](../reference/cli.md#sources) lists them all.
 
-## Going further
+## Where to go next
 
 - [Tune quality and latency](../advanced/tune.md): renditions, bitrate and
   keyframes.

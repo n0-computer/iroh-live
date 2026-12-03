@@ -1,8 +1,8 @@
 # Run a media relay
 
 This page runs `iroh-live-relay` for others to use. For a first try on one
-machine, the [Watch in a browser](browsers.md) guide
-is enough. The [`iroh-live-relay` reference](../reference/relay.md) lists every flag.
+machine, [Watch in a browser](browsers.md) is enough. The
+[`iroh-live-relay` reference](../reference/relay.md) lists every flag.
 
 ## In short
 
@@ -30,8 +30,8 @@ Open these ports:
   port, since iroh punches through NAT and falls back to an iroh relay.
 
 Keep the secret key. It lives in `$IROH_LIVE_RELAY_DATA/iroh_secret_key`, or
-under the platform's data directory, and it fixes the media relay's endpoint id.
-Back it up, and set `IROH_LIVE_RELAY_DATA` to a persistent volume in a
+under the platform's data directory, and it fixes the media relay's endpoint
+id. Back it up, and set `IROH_LIVE_RELAY_DATA` to a persistent volume in a
 container. A new key means a new endpoint id, which every publisher has to
 learn again.
 
@@ -186,7 +186,7 @@ relay cannot load a certificate of your own yet. Until it can:
 - Serve the viewer to people on a network you control over `http://`, as the
   media relay does by default.
 - Or let publishers attach a relay link over `https://` to a moq-relay that
-  has a real certificate, and send browsers there. That media relay cannot pull
+  has a real certificate, and send browsers there. A moq-relay cannot pull
   tickets over iroh.
 
 ## Checklist
