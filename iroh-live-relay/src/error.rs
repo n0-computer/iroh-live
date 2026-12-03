@@ -41,10 +41,10 @@ pub enum Error {
     /// The publisher did not announce the path in time.
     #[error("the publisher did not announce {path} within {timeout:?}")]
     Timeout { path: Path, timeout: Duration },
-    /// The session may not pull: it may not read the ticket's path, or has no token that does.
+    /// The session may not pull: its token grants no pull of the ticket's path, or it may not read the path.
     ///
     /// See [`Pulls::with_open_pulls`](crate::pull::Pulls::with_open_pulls).
-    #[error("pulling a ticket through this relay needs the right to read {path}")]
+    #[error("this session may not have the relay pull {path}")]
     PullDenied { path: Path },
     /// The media relay already holds as many pulls as its limits allow.
     #[error("the relay already holds its limit of {limit} pulls")]
