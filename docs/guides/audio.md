@@ -1,10 +1,9 @@
 # Stream audio
 
 A broadcast does not need video. Audio alone suits a voice channel, an
-intercom, a radio stream, or a microphone on a device without a camera. It
-uses little bandwidth and CPU, since there is no video to encode. The audio is
-Opus, and each audio track travels on its own QUIC streams, as in every
-broadcast.
+intercom, a radio stream, or a microphone on a device without a camera. With
+no video to encode, it costs little bandwidth and CPU. The audio is Opus
+unless you ask for PCM.
 
 ## In short
 
@@ -157,7 +156,8 @@ The steps are the same as for video.
 
 ## Where to go next
 
-- [Publish a camera, screen or file](publish.md) covers the other audio
-  sources and the microphone's error handling.
+- [Publish a camera, screen or file](publish.md) combines audio with video.
+- [Open and switch sources](../advanced/sources.md) covers a microphone that
+  fails to open, switching sources while live, and pushing your own samples.
 - [Make a one-to-one call](call.md) and [Run a room](rooms.md) send audio in
   both directions.

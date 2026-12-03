@@ -25,11 +25,13 @@ iroh relays and address lookup, with BBR3 congestion control and the crypto
 provider the `crypto-*` features pick (see
 [Crates and features](../reference/features.md#crypto-backend)). BBR3 estimates
 the path's bandwidth, which the player uses to pick a rendition (see
-[Adaptive rendition switching](../internals/adaptive.md#signals)). The
-preset adds mDNS, so peers on one network find each other without internet
-access. To set other iroh options, `EndpointConfig::apply(builder)` adds the
-same settings to your own `iroh::endpoint::Builder`. Make your own settings
-after `apply`.
+[Adaptive rendition switching](../internals/adaptive.md#signals)).
+`EndpointConfig` also turns on mDNS, so peers on one network find each other
+without internet access. `EndpointConfig::with_mdns` changes that: `Mdns::Lookup`
+resolves peers without announcing this node, and `Mdns::Off` turns mDNS off.
+To set other iroh options, `EndpointConfig::apply(builder)` adds the same
+settings to your own `iroh::endpoint::Builder`. Make your own settings after
+`apply`.
 
 ## Mounting the node
 

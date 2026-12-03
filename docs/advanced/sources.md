@@ -20,15 +20,15 @@ broadcast.set_audio(microphone, audio_encoding::voice())?;
 # }
 ```
 
-`VideoSource::camera` and `VideoSource::screen` open a camera or the main
-screen at its default mode. `VideoSource::capture` takes a full
-`capture::Config` instead, and `screen_source()` returns the capture source
-that `screen` opens, for a config of your own. Each one opens the device and
-fails if it cannot. On Linux with the `pipewire` feature, the default camera
-is PipeWire's, which other applications can share, and the default display is
-the screen the user picks in the desktop portal. `capture.width`,
-`capture.height` and `capture.framerate` are hints, and the device picks its
-nearest mode.
+`VideoSource::camera` opens a camera at its default mode, and
+`VideoSource::screen` opens the main screen at its own size.
+`VideoSource::capture` takes a full `capture::Config` instead, and
+`screen_source()` returns the capture source that `screen` opens, for a
+config of your own. Each one opens the device and fails if it cannot. On
+Linux with the `pipewire` feature, the default camera is PipeWire's, which
+other applications can share. On Wayland, the screen is the one the user
+picks in the desktop portal. The size and frame rate in a `capture::Config`
+are hints, and the device picks its nearest mode.
 
 `AudioSource::microphone` only checks that the device exists. The microphone
 opens once `set_audio` runs, and a failure then shows in
@@ -56,12 +56,12 @@ broadcast
 
 `set_video`, `set_audio` and `set_spec` replace the current source of a
 running broadcast, and viewers keep their subscription. The broadcast keeps
-the sources it encodes: `video_source()` and `audio_source()` hand them back,
-for example to draw a preview from the frames of `video_source()`, so the
-application does not have to track them itself.
+the sources it encodes, and `video_source()` and `audio_source()` return
+them, for example to draw a preview from the frames of `video_source()`.
 
-To switch cameras behind one source, `VideoSource::switchable` returns a
-`VideoSwitch` that swaps what feeds it. `VideoSwitch::open_spec` opens a
+To switch cameras behind one source, `VideoSource::switchable(format)`
+returns a `VideoSwitch` and the source it feeds. Publish the source once, and
+swap what feeds it through the switch. `VideoSwitch::open_spec` opens a
 source by its specifier, which suits a source picker:
 
 ```rust,no_run
@@ -112,8 +112,8 @@ with a warning. A file without video publishes its audio alone.
 
 For finer control, `MediaFile::open` reads the file's index, and `info()`
 reports its codecs, size, rate and GOP. `LocalBroadcast::set_encoded_file`
-publishes the file's H.264 and AAC as they are, and the file's `video` and
-`audio` decode it into sources for `set_video` and `set_audio`. Every stream
+publishes the file's H.264 and AAC as they are, and `MediaFile::video` and
+`MediaFile::audio` decode it into sources for `set_video` and `set_audio`. Every stream
 of one file plays against one clock, so audio and video stay in sync and loop
 together. The `publish-file` example in `iroh-live/examples` shows both ways.
 

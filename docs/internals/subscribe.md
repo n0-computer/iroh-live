@@ -27,6 +27,9 @@ The broadcast closes once no route has served the path for three seconds
 publisher ends its broadcast, or after the open if the publisher was already
 gone.
 
+`RemoteBroadcast::from_consumers(stream)` reads each broadcast consumer a
+stream yields, in turn, and closes when the stream ends. `RoomExt::watch`
+builds a room member's broadcast this way.
 `RemoteBroadcast::from_local(&broadcast)` reads a `LocalBroadcast`
 in-process, without a transport.
 
@@ -105,7 +108,8 @@ for a render loop, and `next().await` waits for a picture newer than the last
 one the handle read.
 
 Each presented picture's `FrameTiming` (`arrived`, `decoded`, `presented`)
-goes into a log of the last 512, which `Player::video_timing(timestamp)` searches.
+goes into a log of the last 512, which `Player::video_timing(timestamp)`
+searches.
 `FrameTiming::decode_time()` is the span from `arrived` to `decoded`, and
 `queued()` the span the playout clock held the picture.
 `Player::take_latest_video()` pairs the two for a consumer that samples at
@@ -121,22 +125,21 @@ each picture landed on this node.
 `playback` feature) plays on a `moq_audio::playback::Engine`. The
 application opens the engine with `Engine::open(config)` and passes a clone
 to every `PlayerConfig` that should play there, so several players share one
-device stream. The engine lists and switches devices.
-`AudioMode::play_or_decode` takes an `Option<Engine>` and returns
-`AudioMode::Play` for `Some` and `AudioMode::Decode` for `None`.
-`AudioMode::Decode`
+device stream. The engine lists and switches devices. `AudioMode::Decode`
 still decodes, for `Player::audio_frames`, headless use and tests, but
-nothing paces the audio. `AudioMode::Off`, the default, does not subscribe to
-audio at all.
+nothing paces the audio. `AudioMode::play_or_decode` takes an
+`Option<Engine>` and returns `Play` for `Some` and `Decode` for `None`, for an
+application whose speaker may fail to open. `AudioMode::Off`, the default,
+does not subscribe to audio at all.
 
 The audio task plays the first audio rendition. It writes frames straight to
 its sink and reports how much audio is queued ahead of the speaker to the
 playout clock on every frame. `Player::set_volume` sets the level.
 `PlaybackStats::audio` carries the buffered duration, the latest peak, and the
 RMS level of the last 100 ms of decoded audio, which the task measures with or
-without a speaker. The task reopens when the broadcast moves to a new route. A track that
-ended or never opened is tried again when the catalog changes, and every two
-seconds.
+without a speaker. The task reopens when the broadcast moves to a new route.
+A track that ended or never opened is tried again when the catalog changes,
+and every two seconds.
 
 ## Player configuration
 
@@ -148,7 +151,7 @@ let config = PlayerConfig::default().with_audio(AudioMode::Play(engine));
 
 It carries the `rendition` mode, the `latency`, the `audio` mode, the
 `decoder` backend, and the `adaptation` thresholds and timers. `latency` is
-moq-net's subscription `Delay { min, max }`. The playout clock holds each
+moq-mux's `Delay { min, max }`, the range each subscription asks for. The playout clock holds each
 picture for at least `min`, and longer when the catalog's `delay` or the
 measured audio jitter asks for it. Upstream drops groups older than `max`.
 `DEFAULT_LATENCY` holds for at least 100 ms and skips past 150 ms.
@@ -156,8 +159,8 @@ measured audio jitter asks for it. Upstream drops groups older than `max`.
 `Player::set_latency` and `Player::set_decoder` change a running player. Each
 opens a new video decoder behind the picture, which takes over once it has
 caught up, as in a switch, except that a new latency `max` alone moves the
-open decoder's subscription in place. A backend that fails to open leaves the incumbent
-playing and says why in `PlayerStatus::switch_error`.
+open decoder's subscription in place. A backend that fails to open leaves the
+incumbent playing and says why in `PlayerStatus::switch_error`.
 [Playout and A/V sync](playout.md) covers the latency in full.
 
 ## Shutdown

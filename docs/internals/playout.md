@@ -36,8 +36,8 @@ guard, taken from `PlayoutClock::register_audio` when the track opens.
 After every write the guard says when the end of the written sound is due,
 and the speaker stretches toward that time. When the reference jumps
 earlier, the speaker skips ahead rather than speeding up. It drops what
-trails by more than two seconds.
-Dropping the guard releases the audio track, so video alone holds the clock.
+trails by more than two seconds. Dropping the guard releases the audio track,
+so video alone holds the clock.
 
 Each player has its own clock. Two players of one broadcast, say a thumbnail
 and a full-screen view, do not hold back each other's frames. Dropping the
@@ -45,9 +45,9 @@ player closes its clock and wakes everything waiting on it.
 
 ## Latency
 
-`PlayerConfig::latency` is moq-net's subscription `Delay { min, max }`. An
-unset `min` counts as zero, and an unset `max` waits as long as the publisher
-keeps media.
+`PlayerConfig::latency` is moq-mux's `Delay { min, max }`, the range each
+subscription asks for. An unset `min` counts as zero, and an unset `max` waits
+as long as the publisher keeps media.
 
 The clock's delay follows upstream's rule, the one `moq play` applies
 (`rs/moq-cli/src/play` at the pinned rev). Each track asks the clock for a
@@ -76,7 +76,8 @@ and subscriber in one process, once with `IMMEDIATE_LATENCY` and once with the
 default, and prints the figures.
 
 The whole `Delay` goes on `moq_video::decode::Options` and
-`moq_audio::decode::Options`, so media relays and the publisher see the range too.
+`moq_audio::decode::Options`, so media relays and the publisher see the range
+too.
 Upstream skips media older than `max` to return to the live edge. The default
 is 150 ms. Raise it when continuity through congestion matters more than
 staying live, and lower it to skip stalls instead of playing them out. `play`
@@ -88,7 +89,7 @@ A `min` of zero turns pacing off, and frames go to the renderer as they decode.
 to the live edge. It suits a test or a consumer with its own cadence, not live
 playback with audio.
 
-```rust,ignore
+```rust
 use std::time::Duration;
 use iroh_live::media::{Delay, PlayerConfig, video::decode};
 
@@ -100,17 +101,18 @@ let config = PlayerConfig::default()
     .with_decoder(decode::Backend::Software);
 ```
 
-`decoder` becomes the `kind` on `moq_video::decode::Options`. `Auto` tries the
-platform's hardware decoders and falls back to software. A named backend is the
-only one tried, so a machine without it fails to open instead of falling back.
-That helps tell a driver problem from a stream problem.
+`decoder` becomes the `backend` of the decoder config on
+`moq_video::decode::Options`. `Auto` tries the platform's hardware decoders
+and falls back to software. A named backend is the only one tried, so a
+machine without it fails to open instead of falling back. That helps tell a
+driver problem from a stream problem.
 
 A changed latency or decoder applies to a running player without a gap:
 `set_latency` and `set_decoder` build a replacement video decoder behind the
 picture, which takes over once it has caught up. A latency whose `max` alone
 changed needs no new decoder: the open one moves its subscription in place.
-A changed latency also moves
-the playout clock to the new delay, so the schedule moves once. An audio
+A changed latency also moves the playout clock to the new delay, so the
+schedule moves once. An audio
 track keeps its subscription range until it next reopens, but its target
 follows the new latency from its next frame.
 

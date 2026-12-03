@@ -97,7 +97,7 @@ irl watch <TICKET> --latency smooth
 In Rust, `PlayerConfig::with_latency` sets it, as
 [Tune quality and latency](../advanced/tune.md#on-the-player) shows.
 
-## Going further
+## Where to go next
 
 - [Draw video frames](../advanced/render.md) with wgpu or egui.
 - [Tune quality and latency](../advanced/tune.md): pin a rendition, pick the

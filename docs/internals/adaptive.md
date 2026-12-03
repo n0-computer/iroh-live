@@ -28,8 +28,8 @@ afterwards reads them. Without signals, the player holds the best rendition its
 constraints allow.
 
 moq-ext-player does not depend on iroh, so it never produces these itself.
-Every `iroh-live-node` link runs a connection monitor that reads its MoQ session's statistics
-every 200 ms and keeps the latest `NetworkSample`. A direct session starts the
+Every `iroh-live-node` link runs a connection monitor that reads its MoQ
+session's statistics every 200 ms and keeps the latest `NetworkSample`. A direct session starts the
 history over when the connection selects another path, and a relay link on
 every reconnect. Both bump `path_generation`.
 `iroh_live::media::SubscriptionExt::remote_broadcast` attaches a closure
@@ -39,9 +39,10 @@ serving link as a new path too.
 
 `delivery` is the one figure that describes capacity. The publisher sends it in
 moq-net's PROBE control message: its own estimate of what the path to this
-subscriber carries, refreshed every 100 ms. iroh-live-node reads it as
-`estimated_recv_rate` in moq-net's session statistics. A publisher on a MoQ
-version without PROBE sends none, and the field reads `None`.
+subscriber carries, refreshed every 100 ms. iroh-live-node holds the
+session's `recv_bandwidth()` handle, which asks the peer for probes, and reads
+the latest estimate with its `peek()`. A publisher on a MoQ version without
+PROBE sends none, and the field reads `None`.
 
 On iroh the estimate is the congestion window over the round trip. Under
 CUBIC, iroh's default, an application-limited sender's window grows until
@@ -69,9 +70,10 @@ preferred rendition can cost more than a less preferred one, and adaptation
 steps down the ladder to save bandwidth. The selector walks the ladder from
 the top, and the first rendition that passes every check wins.
 
-The caller's constraints rule renditions out before any network reading
-counts: a `stalled` flag the publisher set in the catalog, and any rendition
-whose decoder failed in the last 10 seconds. When every rendition is ruled out,
+Two constraints rule renditions out before any network reading counts: a
+rendition the publisher disabled in the catalog (`enabled` false, which the
+ladder carries as `Rung::stalled`), and any rendition whose decoder failed in
+the last 10 seconds. When every rendition is ruled out,
 the smallest still plays.
 
 ## The decision
@@ -159,8 +161,8 @@ loss, an emergency that switches without a hold.
 ## Logs
 
 The link monitor logs every sample at TRACE as `link sample`, with the path
-generation, whether the path goes through an iroh relay, the round trip and its minimum, the
-loss rate, throughput and the publisher's estimate. The selector logs the target
+generation, whether the path goes through an iroh relay, the round trip and
+its minimum, the loss rate, throughput and the publisher's estimate. The selector logs the target
 it asks for at TRACE when it changes, and a rendition it backs off from after a
 decoder failure at INFO. The bound logs a change of path and a step down at
 DEBUG. Together they tell a loop that holds because the link is fine from one

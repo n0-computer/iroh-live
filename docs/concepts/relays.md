@@ -5,7 +5,7 @@ different jobs. These docs always say which one they mean.
 
 | | iroh relay | Media relay |
 |---|---|---|
-| What it does | Forwards encrypted QUIC packets between two endpoints that cannot reach each other directly. It keeps a connection alive when hole punching fails | Receives a broadcast once and forwards it to many viewers, browsers included. It is a media relay, the `iroh-live-relay` server |
+| What it does | Forwards encrypted QUIC packets between two endpoints that cannot reach each other directly. It keeps a connection alive when hole punching fails | Receives a broadcast once and forwards it to many viewers, browsers included. `iroh-live-relay` is iroh-live's media relay server |
 | Can it read the media? | No. It sees only encrypted packets | Yes. MoQ has no end-to-end encryption, so it reads what it forwards |
 | Who runs it | n0 runs public ones, and iroh uses them by default | You, or n0 with [hosted media relays](../hosted/relays.md) in preview |
 | Your program does | Nothing. iroh picks one on its own | Attaches to it, or points viewers at it |
@@ -43,7 +43,7 @@ from nodes, and serves both. It gets a broadcast in one of two ways:
 
 - **Pull.** A viewer asks for a broadcast by its ticket. The media relay
   dials the publisher over iroh and subscribes. The publisher does nothing.
-- **Push.** The publisher keeps a session open to the media relay, a *media relay
+- **Push.** The publisher keeps a session open to the media relay, a *relay
   link* from `Node::attach_relay`. The media relay then receives every
   publication that the publisher's grant and audience allow.
 

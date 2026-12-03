@@ -2,8 +2,8 @@
 //!
 //! Browsers connect over WebTransport, iroh clients over iroh. Anyone may
 //! subscribe to anything. An iroh client may publish only at paths that name
-//! its endpoint id ([`relay_policy`]), and a browser only at names of one
-//! segment.
+//! its endpoint id ([`relay_policy`]), and a browser without a token only
+//! under `anon/`.
 //!
 //! A session that names a broadcast ticket gets it pulled, see [`pull`]: the
 //! media relay dials the ticket's publisher over iroh. Since that makes the media relay
