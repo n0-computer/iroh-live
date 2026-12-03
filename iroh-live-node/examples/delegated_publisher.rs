@@ -11,7 +11,7 @@
 //! gains nothing without the device's key. The authorization expires with the
 //! chain's earliest link, and the device then falls back to subscribe-only.
 //!
-//! Run it with `cargo run -p iroh-live-node --features rcan --example delegated_publisher`.
+//! Run it with `cargo run -p iroh-live-node --example delegated_publisher`.
 
 use std::time::{Duration, SystemTime};
 
