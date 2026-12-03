@@ -1744,8 +1744,8 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
         .join(&room_a.ticket(), Some("bob".into()))
         .await
         .expect("join");
-    let cam: moq_net::broadcast::Producer = room_b.publish("cam").expect("publish");
-    let _writer = counter(&cam, 0);
+    let cam: iroh_live::Publication = room_b.publish("cam").build().expect("publish");
+    let _writer = counter(cam.broadcast(), 0);
     let subscription = step("subscribe timeout", room_a.subscribe(bob.node.id(), "cam"))
         .await
         .expect("subscribe");

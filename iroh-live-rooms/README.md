@@ -8,21 +8,23 @@ members announce themselves and the broadcasts they publish. `Rooms::join`
 returns a `Room` with its membership as a watched `RoomState`. `Room::publish`
 places a broadcast at `rooms/<member>/<topic>/<name>` visible to the members
 only, and `Room::subscribe` reads a member's broadcast on demand.
-`Room::publish_value` publishes state the members share as one
-latest-value JSON track, with no media catalog, and `Room::read_values` reads
-it from every member. `Room::for_each_member` runs a task for each member
+`room.publish(name).build_value(track)` publishes state the members share as
+one latest-value JSON track, with no media catalog, and `Room::read_values`
+reads it from every member. `Room::for_each_member` runs a task for each member
 that publishes a name, and `Room::subscriptions` subscribes to one member's
 broadcast again after each end. `chat::Chat` publishes and reads the room's
 text chat. Most applications get this through `iroh_live::rooms`.
 
 ```rust,no_run
+use iroh_live_node::Publication;
 use iroh_live_rooms::{RoomTicket, Rooms};
 
 # async fn run(node: iroh_live_node::Node) -> Result<(), Box<dyn std::error::Error>> {
 let rooms = Rooms::new(&node);
 // Mount it on the router with `rooms.mount(router_builder)`.
 let room = rooms.join(&RoomTicket::generate(), Some("ada".into())).await?;
-let _cam: moq_net::broadcast::Producer = room.publish("cam")?;
+// Published while `_cam` lives.
+let _cam: Publication = room.publish("cam").build()?;
 # Ok(())
 # }
 ```

@@ -490,8 +490,8 @@ requires each node's policy to let the other publish at
 
 A room is a gossip topic. Its members announce themselves, and the room
 keeps the current member ids in a `Watchable<BTreeSet<EndpointId>>`.
-`Room::publish` and `Room::publish_value` place a broadcast at
-`rooms/<me>/<topic>/<name>` with `Audience::Peers(members.clone())`. Every
+`Room::publish(name)` places a broadcast at `rooms/<me>/<topic>/<name>`
+with `Audience::Peers(members.clone())`, through the node's publish builder. Every
 room publication shares the one watchable, so a member who joins sees all of
 them, and a member who leaves loses all of them. The rooms crate never touches the node's policy.
 

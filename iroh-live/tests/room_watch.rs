@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use iroh_live::{
+    Publication,
     media::{
         LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoFrames, VideoRendition,
         VideoSource, video,
@@ -80,14 +81,15 @@ async fn a_watched_broadcast_follows_the_member() {
     let player = watched.play(PlayerConfig::default()).expect("play");
     let mut frames = player.video_frames();
 
-    let cam: LocalBroadcast = room_a.publish("cam").expect("publish");
+    let cam: Publication<LocalBroadcast> = room_a.publish("cam").build().expect("publish");
     let rate = video::FrameRate::new(30, 1).expect("a valid rate");
     let size = video::Size::new(640, 360);
-    cam.set_video(
-        VideoSource::test_pattern(size, rate).expect("test pattern"),
-        VideoEncoding::single(VideoRendition::p360()),
-    )
-    .expect("set video");
+    cam.broadcast()
+        .set_video(
+            VideoSource::test_pattern(size, rate).expect("test pattern"),
+            VideoEncoding::single(VideoRendition::p360()),
+        )
+        .expect("set video");
     pictures(&mut frames, 3, "the first pictures").await;
 
     // A failed session ends the subscription while a still lists the name.
@@ -103,7 +105,6 @@ async fn a_watched_broadcast_follows_the_member() {
     pictures(&mut frames, 5, "pictures after the session failed").await;
     assert!(!watched.is_closed(), "the member still lists the broadcast");
     // Once a stops listing the name, the watched broadcast closes.
-    assert!(room_a.unpublish("cam"), "a published cam");
     drop(cam);
     until_listed(&room_b, a, "cam", false).await;
     tokio::time::timeout(TIMEOUT, watched.closed())

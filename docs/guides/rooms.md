@@ -12,13 +12,13 @@ irl room --display-name bob <TICKET>
 ```
 
 ```rust,no_run
-# use iroh_live::{RoomsNode, media::{LocalBroadcast, RoomExt}, rooms::RoomTicket};
+# use iroh_live::{Publication, RoomsNode, media::{LocalBroadcast, RoomExt}, rooms::RoomTicket};
 # async fn run(live: &RoomsNode) -> Result<(), Box<dyn std::error::Error>> {
 let room = live.rooms.join(&RoomTicket::generate(), Some("ada".into())).await?;
 println!("room ticket: {}", room.ticket());
-// The members read it. Fill it with sources as in any broadcast.
-let broadcast: LocalBroadcast = room.publish("cam")?;
-# drop(broadcast);
+// The members read it while `cam` lives. Fill it with sources as in any broadcast.
+let cam: Publication<LocalBroadcast> = room.publish("cam").build()?;
+# drop(cam);
 # Ok(())
 # }
 ```
@@ -56,7 +56,7 @@ a ticket to join instead.
 ```rust,no_run
 use iroh::Watcher;
 use iroh_live::{
-    EndpointConfig, RoomsNode,
+    EndpointConfig, Publication, RoomsNode,
     media::{LocalBroadcast, MediaSpec, PlayerConfig, RoomExt},
     rooms::RoomTicket,
 };
@@ -72,8 +72,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let room = live.rooms.join(&ticket, Some("ada".into())).await?;
     println!("room ticket: {}", room.ticket());
 
-    let broadcast: LocalBroadcast = room.publish("cam")?;
-    broadcast.set_media(MediaSpec::test()).await?;
+    let cam: Publication<LocalBroadcast> = room.publish("cam").build()?;
+    cam.broadcast().set_media(MediaSpec::test()).await?;
 
     let mut state = room.state();
     let (peer, name) = loop {
@@ -145,13 +145,14 @@ member when its lease runs out.
 
 ## Publishing and subscribing
 
-`Room::publish(name)` puts the broadcast at `rooms/<endpoint
-id>/<topic>/<name>`, where only the room's members can read it. A member that
-leaves or expires loses the path at once. `Room::unpublish(name)`, or closing
-the broadcast, removes the name from this member's announcement. A name must
-not be empty or contain a slash.
+`Room::publish(name)` returns the node's publish builder, preset to the room.
+It puts the broadcast at `rooms/<endpoint id>/<topic>/<name>`, where only the
+room's members can read it. A member that leaves or expires loses the path at
+once. The `Publication` it builds keeps the name in this member's
+announcement: dropping its last handle, `unpublish`, or closing the broadcast
+removes it. A name must not be empty or contain a slash.
 
-`Room::publish_value::<T>(name, track)` publishes state the members share,
+`room.publish(name).build_value::<T>(track)` publishes state the members share,
 such as presence or a game, as a broadcast with one latest-value JSON track
 and no media catalog. `Room::read_values::<T>(name, track)` reads it from
 every member that publishes it, as `MemberValue { member, value }` updates,
@@ -159,8 +160,8 @@ with `None` once a member stops. It reads a member again when its
 subscription ends, skips a value that does not decode, and stops reading a
 member whose broadcast has no such track. For one member,
 `room.subscribe(peer, name).await?.value_track::<T>(track)` reads the track
-directly. The broadcast leaves the room when the last clone of its
-`ValueWriter` drops.
+directly. The broadcast leaves the room when the last handle of its
+`Publication` drops.
 
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, so no other peer can stand in
@@ -190,7 +191,7 @@ switch to each new subscription. It closes once the member stops listing the
 name, or the room is left, so a grid drops the tiles whose broadcast closed.
 A member that never lists the name leaves the watched broadcast waiting.
 `RemoteBroadcast::catalog_missing` tells a broadcast without a media catalog,
-such as one of `publish_value`, apart from one whose catalog is late.
+such as one of `build_value`, apart from one whose catalog is late.
 `iroh-live-cli/src/room.rs` does this.
 
 ## Limits

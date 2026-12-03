@@ -135,7 +135,7 @@ returns an `n0_error::Result`.
 `LocalBroadcast::value_track` puts such a track next to the video and audio,
 and also returns a `ValueWriter`. Create it in the fill closure of
 `PublishBuilder::build_with`, so it exists before anyone can ask for it. In a room,
-`Room::publish_value` publishes the track to the members and
+`room.publish(name).build_value(track)` publishes the track to the members and
 `Room::read_values` reads it from each of them, as [Rooms](../guides/rooms.md)
 describes. `iroh_live::json` re-exports moq-json for other typed JSON
 tracks.
