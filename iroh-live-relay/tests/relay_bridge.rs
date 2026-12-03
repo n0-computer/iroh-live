@@ -3220,3 +3220,170 @@ async fn the_http_routes_follow_the_access_mode() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body.lines().collect::<Vec<_>>(), ["demo/stage"], "{body}");
 }
+
+/// Returns the ticket of `node`'s own broadcast `name`, read through `relay`.
+fn relay_ticket(
+    node: &iroh_live::Node,
+    name: &str,
+    relay: &TestRelay,
+) -> iroh_live::BroadcastTicket {
+    LiveLayout::default()
+        .ticket(node.id(), name)
+        .expect("a valid broadcast name")
+        .with_relay(relay.iroh_id)
+}
+
+/// A viewer reads a broadcast the publisher pushed, through the relay its ticket names, without a pull.
+#[tokio::test]
+async fn a_ticket_viewer_reads_a_pushed_broadcast_without_a_pull() {
+    let _ = tracing_subscriber::fmt::try_init();
+    // The shipped open relay without --open-pulls, which pulls nothing.
+    let relay = TestRelay::start_shipped().await;
+    let (_publisher_endpoint, publisher) = relay_node().await;
+    let (path, _published) = publish_own(&publisher, "pushed");
+    let _push = connected(
+        &publisher,
+        RelayConfig::iroh(relay.iroh_id).with_consume(false),
+    )
+    .await;
+    routed(&relay.cluster.origin.consume(), &path).await;
+
+    let (_viewer_endpoint, viewer) = relay_node().await;
+    let ticket = relay_ticket(&publisher, "pushed", &relay);
+    let subscription = step("subscribe by ticket", viewer.subscribe_ticket(&ticket))
+        .await
+        .expect("the relay serves the pushed broadcast");
+    subscribed(&subscription.broadcast()).await;
+    assert!(
+        !publisher
+            .sessions()
+            .get()
+            .iter()
+            .any(|session| session.peer() == viewer.id()),
+        "the viewer dialed the publisher"
+    );
+
+    viewer.shutdown().await;
+    publisher.shutdown().await;
+}
+
+/// A viewer presents the ticket's token to the ticket's relay, which pulls the broadcast for it.
+#[tokio::test]
+async fn a_ticket_viewer_presents_the_tickets_token() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::start_keyed_pulling(keys.clone()).await;
+    let (publisher, broadcast, ticket) = start_publisher("ticketed").await;
+    let token = reader_token(&keys, ticket.path().as_str());
+    let ticket = ticket
+        .with_relay(relay.iroh_id)
+        .with_token(token.parse().expect("not empty"));
+    // The ticket survives its string form, as a viewer gets it.
+    let ticket: iroh_live::BroadcastTicket = ticket.to_string().parse().expect("a ticket");
+
+    let (_endpoint, viewer) = relay_node().await;
+    let subscription = step("subscribe by ticket", viewer.subscribe_ticket(&ticket))
+        .await
+        .expect("the relay admits the ticket's token");
+    first_frame(&subscription.broadcast(), "catalog.json").await;
+
+    // Dropping the subscription detaches its relay link, which withdraws its routes.
+    let name = subscription.path().to_string();
+    drop(subscription);
+    step("the ticket's relay link stayed", async {
+        let origin = viewer.origin();
+        while tokio::time::timeout(Duration::from_millis(50), routed_broadcast(&origin, &name))
+            .await
+            .is_ok_and(|routed| routed.is_ok())
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    viewer.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// A ticket whose token the relay refuses, or that expired, ends the subscribe with an error that says so.
+#[tokio::test]
+async fn a_refused_ticket_token_fails_the_subscribe() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::start_keyed_pulling(keys.clone()).await;
+    let (publisher, broadcast, ticket) = start_publisher("refused").await;
+    let path = ticket.path().to_string();
+    let ticket = ticket.with_relay(relay.iroh_id);
+
+    let (_endpoint, viewer) = relay_node().await;
+    let forged = ticket.clone().with_token(
+        reader_token(&signing_keys(), &path)
+            .parse()
+            .expect("a token"),
+    );
+    let err = step("refused", viewer.subscribe_ticket(&forged))
+        .await
+        .expect_err("a token from other keys");
+    assert!(
+        matches!(
+            err,
+            Error::RelayRefused {
+                refusal: Refusal::Unauthorized,
+                ..
+            }
+        ),
+        "{err}"
+    );
+
+    let mut claims = Claims::default().with_subscribe([path.parse().expect("a prefix")]);
+    claims.expires = Some(
+        (std::time::SystemTime::now() - Duration::from_secs(60))
+            .try_into()
+            .expect("after 1970"),
+    );
+    let expired = ticket.with_token(
+        keys.sign(&claims)
+            .expect("signed")
+            .parse()
+            .expect("a token"),
+    );
+    let err = step("expired", viewer.subscribe_ticket(&expired))
+        .await
+        .expect_err("an expired token");
+    assert!(
+        matches!(
+            err,
+            Error::RelayRefused {
+                refusal: Refusal::Expired,
+                ..
+            }
+        ),
+        "{err}"
+    );
+
+    viewer.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// The relay refuses a session whose path is a ticket that holds a token.
+#[tokio::test]
+async fn a_ticket_with_a_token_in_the_path_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::start_pulling().await;
+    let (publisher, broadcast, ticket) = start_publisher("leaky").await;
+    let leaky = ticket.with_token("a.signed.jwt".parse().expect("a token"));
+
+    let (_endpoint, viewer) = relay_node().await;
+    let url = format!("iroh://{}/{leaky}", relay.iroh_id)
+        .parse()
+        .expect("a valid URL");
+    let link = viewer.attach_relay(RelayConfig::new(url)).expect("attach");
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    assert!(!routed_soon(&relay.cluster.origin, leaky.path().as_str()).await);
+
+    viewer.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}

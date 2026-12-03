@@ -303,8 +303,12 @@ of its own. The media relay pulls only for:
   a token holder, or a session without a token whose public prefixes reach
   the path.
 
-A media relay that verifies no tokens and lacks `--open-pulls` pulls nothing,
-and refuses a session that asks. With `--auth-url`, browsers pull nothing.
+A media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
+With `--auth-url`, browsers pull nothing. A session that names a ticket but
+may not pull it still reads the ticket's path, if it may read there. It then
+gets what the publisher pushed, and waits for a publisher that has not pushed
+yet. The media relay refuses a session that names a ticket with a token, since
+the token belongs in the session's credentials and a path shows up in logs.
 
 An iroh client that names a ticket gets two decisions. Its own rights, what
 it may publish, are decided at the path it dialed, the ticket's string.

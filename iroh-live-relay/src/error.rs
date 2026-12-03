@@ -46,6 +46,12 @@ pub enum Error {
     /// See [`Pulls::with_open_pulls`](crate::pull::Pulls::with_open_pulls).
     #[error("this session may not have the relay pull {path}")]
     PullDenied { path: Path },
+    /// A session asked for a ticket that holds a token.
+    ///
+    /// A path shows up in logs, so a token belongs in the session's
+    /// credentials. Ask for the ticket without its token.
+    #[error("the requested ticket holds a token; present the token as a credential instead")]
+    TokenInPath,
     /// The media relay already holds as many pulls as its limits allow.
     #[error("the relay already holds its limit of {limit} pulls")]
     PullLimit { limit: usize },

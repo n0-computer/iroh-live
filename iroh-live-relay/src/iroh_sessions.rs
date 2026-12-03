@@ -135,6 +135,15 @@ impl IrohSessions {
         let ticket = name
             .as_deref()
             .and_then(|name| name.parse::<BroadcastTicket>().ok());
+        if ticket
+            .as_ref()
+            .is_some_and(|ticket| ticket.token().is_some())
+        {
+            // The path shows up in logs, so a token there may already be out.
+            info!("refusing an iroh client whose path is a ticket with a token");
+            handshake.close(moq_net::Error::Unauthorized);
+            return Err(AcceptError::from_err(e!(crate::Error::TokenInPath)));
+        }
         let dialed = PeerRequest::new(peer, session.clone(), Event::Connect);
         // Marked seen before the decision, so a change during it is not
         // missed, and one before it does not decide the session again at once.
@@ -199,6 +208,11 @@ impl IrohSessions {
         };
         let pull = match pull {
             Ok(pull) => pull,
+            // A reader without the pull right reads what the publisher pushed.
+            Err(err @ crate::Error::PullDenied { .. }) if reads_ticket => {
+                debug!(error = %err, "serving the ticket's path without a pull");
+                None
+            }
             Err(err) => {
                 info!(error = %err, "refusing the iroh client's pull");
                 let code = match err {

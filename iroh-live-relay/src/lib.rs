@@ -592,7 +592,8 @@ pub(crate) fn relay_error(err: anyhow::Error) -> Error {
 /// name, and is decided at the broadcast's path, so its token must reach that
 /// path. With `pulls` set it holds a pull of the broadcast while it runs, if
 /// the pulls let it, as [`Pulls::with_open_pulls`](pull::Pulls::with_open_pulls) says, and their
-/// [`Limits`](pull::Limits) have room. A session that may not pull is refused.
+/// [`Limits`](pull::Limits) have room. A session that reads the ticket's path
+/// but may not pull reads what the publisher pushed there.
 pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, policy: BrowserPolicy) {
     let mut held = JoinSet::new();
     loop {
@@ -607,6 +608,16 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, policy
         let ticket = name
             .as_deref()
             .and_then(|name| name.parse::<BroadcastTicket>().ok());
+        if ticket
+            .as_ref()
+            .is_some_and(|ticket| ticket.token().is_some())
+        {
+            info!("refusing a browser session whose path is a ticket with a token");
+            admission.refuse(moq_relay::auth::Error::Forbidden(
+                e!(Error::TokenInPath).to_string(),
+            ));
+            continue;
+        }
         // A ticket's session reads the ticket's broadcast at its root, so it
         // is decided where that broadcast lives.
         let decided_at = ticket.as_ref().map(|ticket| format!("/{}", ticket.path()));
@@ -645,6 +656,12 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, policy
         };
         let pull = match pull {
             Ok(pull) => hold_pull(pull, name),
+            // A reader without the pull right reads what the publisher pushed.
+            Err(err @ Error::PullDenied { .. }) if reads_ticket => {
+                debug!(path = %request.path, error = %err, "serving the ticket's path without a pull");
+                admission.grant(lease::Consumer::fixed(grant));
+                continue;
+            }
             Err(err) => {
                 info!(path = %request.path, error = %err, "refusing a browser session's pull");
                 admission.refuse(moq_relay::auth::Error::Forbidden(err.to_string()));

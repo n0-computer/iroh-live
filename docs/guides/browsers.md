@@ -61,7 +61,15 @@ irl publish --relay <RELAY_ENDPOINT_ID>
 
 `irl publish` prints the path at which the broadcast appears on the media relay,
 `live/<publisher id>/<name>`. Open that path as the name:
-`http://localhost:4443/?name=live/<publisher id>/hello`.
+`http://localhost:4443/?name=live/<publisher id>/hello`. The ticket works as
+the name too: a session that may read the ticket's path, but not pull it,
+reads what the publisher pushed there.
+
+A ticket can hold a token for `irl watch`, see
+[Tokens in a ticket](../advanced/tokens.md#tokens-in-a-ticket). A browser
+takes the token from the fragment instead, so put the ticket without its
+token in `?name=`. The media relay refuses a ticket with a token as the name,
+since a path shows up in logs.
 [Publish through a media relay](publish-through-relay.md) covers the Rust side.
 
 ## Publish from a browser
@@ -70,7 +78,8 @@ The media relay also serves a publish page, which publishes the browser's camera
 and microphone under `anon/`, by default at `anon/hello`. A Rust node reads
 it by attaching to the media relay and subscribing with `Reach::Relays`, as
 [`iroh-live/examples/subscribe_test.rs`](../../iroh-live/examples/subscribe_test.rs)
-does. `irl watch` cannot, since its tickets name a publisher, not a media relay.
+does. `irl watch` cannot, since a ticket names an iroh publisher, and a
+browser has no endpoint id.
 
 ## Browser support
 

@@ -45,8 +45,8 @@ own machine or a trusted network:
   every start.
 - An iroh client may publish only at its own paths, the paths that name its
   endpoint id. A browser may publish only under `anon/`.
-- The media relay pulls no tickets, so a browser cannot open a ticket until
-  you pass `--open-pulls`.
+- The media relay pulls no tickets, so a browser opens a ticket only once its
+  publisher pushed it, or after you pass `--open-pulls`.
 - TLS uses a self-signed certificate, made at every start. The web page pins
   its fingerprint, which works only when the page itself is loaded over plain
   `http://`. There is no ACME.

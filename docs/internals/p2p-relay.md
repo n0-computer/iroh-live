@@ -60,7 +60,8 @@ refuses any other ticket with `NotOwner`. The session that named the ticket is
 served the cluster with a mount at that name (`origin::Producer::mount`), so
 it reads the broadcast under the name it asked for. From then on it is ordinary
 media relay fan-out: a second viewer of the same ticket shares the first one's
-upstream session.
+upstream session. A session that may read the ticket's path but not pull it
+gets the same mount without a pull, so it reads what the publisher pushed.
 
 Concurrent pulls for one ticket share one dial, so two browsers that arrive
 together open one upstream session. The media relay claims each pulled path through
