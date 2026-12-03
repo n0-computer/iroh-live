@@ -37,9 +37,8 @@ use std::task::Poll;
 use eframe::egui;
 use iroh::{EndpointId, Watcher as _, protocol::Router};
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Node,
+    BroadcastTicket, EndpointConfig, Node, NodeConfig,
     calls::{self, Call, Calls, HangUpReason},
-    LivePaths, NodeConfig,
     media::{
         AudioMode, LocalBroadcast, MediaSpec, OpenOptions, Player, PlayerConfig,
         SubscriptionExt, VideoEncoding, VideoRendition, audio::playback::Engine,
@@ -77,18 +76,18 @@ fn main() -> Result<(), Error> {
 
 /// This node's side of every call.
 struct Side {
-    calls: Calls,
-    broadcast: LocalBroadcast,
+    /// The call service, which keeps this side published.
+    calls: Calls<LocalBroadcast>,
     speaker: Engine,
 }
 
 async fn start() -> Result<(Router, Side), Error> {
-    let live_paths = LivePaths::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     let node = Node::new(endpoint.clone(), NodeConfig::default().with_publish_own_paths());
     // The peer dials in to read this side.
     let router = node.mount(Router::builder(endpoint)).spawn();
-    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &live_paths)?;
+    let calls: Calls<LocalBroadcast> = Calls::new(&node)?;
+    let broadcast = calls.side();
 
     let speaker = Engine::open(Default::default()).await?;
     // Removes what the speaker plays from the microphone, so the peer does
@@ -100,11 +99,7 @@ async fn start() -> Result<(Router, Side), Error> {
     broadcast.set_media(spec).await?;
     Ok((
         router,
-        Side {
-            calls,
-            broadcast,
-            speaker,
-        },
+        Side { calls, speaker },
     ))
 }
 
@@ -121,7 +116,7 @@ enum State {
     },
 }
 
-fn wait(ctx: &egui::Context, calls: &Calls) -> State {
+fn wait(ctx: &egui::Context, calls: &Calls<LocalBroadcast>) -> State {
     let calls = calls.clone();
     State::Waiting(Pending::spawn(ctx, async move { calls.next_ring().await }))
 }
@@ -139,7 +134,7 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>, side: Side, dial: Option<BroadcastTicket>) -> Self {
         let ctx = &cc.egui_ctx;
         // The broadcast hands back the camera it encodes.
-        let camera = side.broadcast.video_source().map(|source| source.frames());
+        let camera = side.calls.side().video_source().map(|source| source.frames());
         let preview = VideoView::new(ctx, "preview", camera, cc.wgpu_render_state.as_ref());
         let state = match dial {
             Some(ticket) => {
@@ -268,11 +263,13 @@ impl eframe::App for App {
 ## How it works
 
 **The side.** `Calls::new` publishes this node's side of a call at
-`live/<endpoint id>/call`, visible to nobody, and returns it as a
-`LocalBroadcast`. One side serves every call in turn, so the camera and the
-preview keep running between calls. `MediaSpec::camera()` opens the default
-camera and microphone, and `LocalBroadcast::video_source()` hands the camera
-back for the preview.
+`live/<endpoint id>/call`, visible to nobody, and keeps it published while
+the service lives. `calls.side()` returns it as a `LocalBroadcast`. The peer
+publishes its side into this node, which is why the node is built with
+`NodeConfig::with_publish_own_paths()`. One side serves every call in
+turn, so the camera and the preview keep running between calls.
+`MediaSpec::camera()` opens the default camera and microphone, and
+`LocalBroadcast::video_source()` hands the camera back for the preview.
 
 **Echo cancellation.** The speaker is a `playback::Engine`, and every player
 that plays into it is mixed. `OpenOptions::with_echo_cancellation` builds a

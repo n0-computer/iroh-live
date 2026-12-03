@@ -93,7 +93,7 @@ turns on no side and applies to whichever side is on.
 | `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains. On by default | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |
 
-Without `player` or `publisher`, `iroh-live` is the node, tickets, layouts
+Without `player` or `publisher`, `iroh-live` is the node, tickets, paths
 and calls, with no codec dependency. A `player`-only build has no
 `moq-ext-publisher`; it still builds OpenH264's encoder, since moq-video
 vendors OpenH264 as one library.

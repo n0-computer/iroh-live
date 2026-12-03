@@ -18,8 +18,7 @@ use n0_watcher::{Watchable, Watcher as _};
 /// A [`TestNode`] on the default live paths, with its call service.
 struct Peer {
     test: TestNode,
-    calls: Calls,
-    _side: broadcast::Producer,
+    calls: Calls<broadcast::Producer>,
 }
 
 impl std::ops::Deref for Peer {
@@ -39,12 +38,8 @@ impl Peer {
     /// Starts a mounted node with `config` and its call service.
     async fn start_with(config: NodeConfig) -> Self {
         let test = TestNode::spawn(config).await;
-        let (calls, side) = Calls::new(&test.node, &LivePaths::default()).expect("calls");
-        Self {
-            test,
-            calls,
-            _side: side,
-        }
+        let calls = Calls::new(&test.node).expect("calls");
+        Self { test, calls }
     }
 }
 
@@ -114,12 +109,35 @@ async fn a_default_config_node_refuses_a_call_side() {
         .await
         .expect_err("b may not publish into a");
     assert!(
-        matches!(
-            err,
-            Error::Node(iroh_live::node::Error::NotGranted { peer, .. }, ..) if peer == b.id()
-        ),
+        matches!(err, Error::NotGranted { peer, .. } if peer == b.id()),
         "{err:#}"
     );
+    assert!(err.to_string().contains("with_publish_own_paths"), "{err}");
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Two nodes on another root place their call sides there, and connect a call.
+#[tokio::test]
+#[traced_test]
+async fn a_call_connects_on_another_root() {
+    let config = || {
+        NodeConfig::default()
+            .with_paths(LivePaths::with_root("fleet".parse().expect("a prefix")))
+            .with_publish_own_paths()
+    };
+    let (a, b) = (
+        Peer::start_with(config()).await,
+        Peer::start_with(config()).await,
+    );
+    assert_eq!(
+        b.calls.ticket().path().as_str(),
+        format!("fleet/{}/call", b.id())
+    );
+    let (call_a, call_b) = connect(&a, &b).await;
+    assert_eq!(call_a.peer(), b.id());
+    assert_eq!(call_b.peer(), a.id());
 
     a.shutdown().await;
     b.shutdown().await;
@@ -333,7 +351,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
 }
 
 /// Waits until `calls` lists `peer` as ringing if `ringing`, or no longer does if not.
-async fn rings(calls: &Calls, peer: EndpointId, ringing: bool) {
+async fn rings(calls: &Calls<broadcast::Producer>, peer: EndpointId, ringing: bool) {
     let mut watch = calls.ringing();
     step("the ring turns", async {
         while watch.get().contains(&peer) != ringing {
@@ -470,9 +488,10 @@ async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
     assert_eq!(ticket.peer(), b.id());
     assert_eq!(
         ticket.path(),
-        &LivePaths::default()
-            .path_for(b.id(), iroh_live::calls::CALL)
-            .expect("a path")
+        b.node
+            .ticket_for(b.id(), iroh_live::calls::CALL)
+            .expect("a ticket")
+            .path()
     );
 
     a.calls.ring(ticket.peer());

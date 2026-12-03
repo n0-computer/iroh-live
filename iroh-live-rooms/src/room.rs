@@ -472,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn the_rooms_layout_owns_what_it_scopes() {
+    fn the_room_paths_own_what_they_give() {
         let topic = TopicId::from_bytes([5; 32]);
         let (member, other) = (
             SecretKey::from_bytes(&[6; 32]).public(),

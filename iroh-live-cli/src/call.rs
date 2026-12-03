@@ -9,7 +9,7 @@
 //! Each window shows its own ticket as a QR code and can scan the peer's off
 //! the camera. Whoever scans places the call, so no keyboard is needed.
 
-use iroh_live::{LivePaths, calls::Calls, media::LocalBroadcast};
+use iroh_live::{calls::Calls, media::LocalBroadcast};
 use n0_error::Result;
 use tracing::info;
 
@@ -34,8 +34,8 @@ pub(crate) fn run(args: CallArgs, rt: &tokio::runtime::Runtime) -> Result {
 struct Local {
     node: SharedNode,
     broadcast: LocalBroadcast,
-    /// Who this node's side is offered to.
-    calls: Calls,
+    /// Who this node's side is offered to. Keeps the side published.
+    calls: Calls<LocalBroadcast>,
     speaker: Option<Speaker>,
     ticket: String,
 }
@@ -47,7 +47,8 @@ async fn setup(args: &CallArgs) -> Result<Local> {
     let node = transport::bind_node(Inbound::Accept).await?;
     let (node, (broadcast, calls, ticket)) = transport::with_node(node, async |node| {
         // Published once, to nobody: each call offers it to its peer.
-        let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(node, &LivePaths::default())?;
+        let calls: Calls<LocalBroadcast> = Calls::new(node)?;
+        let broadcast = calls.side().clone();
         source::configure(&broadcast, &args.capture, speaker.as_ref()).await?;
         let ticket = calls.ticket();
         transport::print_qr(&ticket.to_qr_string(), args.no_qr);

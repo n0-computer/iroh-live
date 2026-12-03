@@ -34,8 +34,7 @@ router so that viewers can connect. It then publishes a broadcast named
 ```rust,no_run
 use iroh::protocol::Router;
 use iroh_live::{
-    EndpointConfig, Node,
-    NodeConfig, Publication,
+    EndpointConfig, Node, NodeConfig, Publication,
     media::{LocalBroadcast, MediaSpec},
 };
 
@@ -43,14 +42,14 @@ use iroh_live::{
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Reads the key from `IROH_SECRET`, so the ticket survives a restart.
     let endpoint = EndpointConfig::from_env()?.bind().await?;
+    // Peers may read from this node, and publish nothing into it.
     let node = Node::new(endpoint.clone(), NodeConfig::default());
     // Accepts the viewers. Dropping the router stops accepting.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
-    // Published while `publication` lives.
+    // Published at live/<this node's id>/hello while `publication` lives.
     let publication: Publication<LocalBroadcast> = node.publish("hello").build()?;
-    let broadcast = publication.broadcast();
-    broadcast.set_media(MediaSpec::test()).await?;
+    publication.broadcast().set_media(MediaSpec::test()).await?;
     println!("{}", publication.ticket());
 
     tokio::signal::ctrl_c().await?;
@@ -61,9 +60,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The broadcast is at the path `live/<endpoint id>/hello`, and the ticket names
-that path. Without an encoding in the spec, the video goes out in one
-rendition at the source's size, encoded only while a viewer subscribes to
-it. `MediaSpec::camera()` publishes
+that path. It stays published while `publication` lives: the last handle to
+drop unpublishes it, so keep it in a named binding, not `let _ =`. Without
+an encoding in the spec, the video goes out in one rendition at the
+source's size, encoded only while a viewer subscribes to it.
+`MediaSpec::camera()` publishes
 the camera and the microphone instead.
 
 ## Watch
@@ -87,7 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("usage: watch <ticket>")?
         .parse()?;
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    // A viewer only dials, so it needs no router and no layout.
+    // A viewer only dials, so it needs no router and no setting.
     let node = Node::new(endpoint.clone(), NodeConfig::default());
 
     let subscription = node.subscribe_ticket(&ticket).await?;

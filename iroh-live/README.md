@@ -3,9 +3,10 @@
 Live audio and video over [iroh](https://github.com/n0-computer/iroh).
 
 A `Node` publishes broadcasts at paths and subscribes to paths, over a direct
-session with a peer or an attached media relay. `LivePaths` puts each peer's
-broadcasts at `live/<endpoint id>/<name>`, and a `BroadcastTicket` names one
-for a viewer. The crate re-exports the node as `iroh_live::node`, moq-net as
+session with a peer or an attached media relay. `Node::publish(name)` puts a
+broadcast at `live/<endpoint id>/<name>` and returns a `Publication`, which
+keeps it published while it lives, and a `BroadcastTicket` names it for a
+viewer. The crate re-exports the node as `iroh_live::node`, moq-net as
 `iroh_live::moq_net`, the media crates as `iroh_live::media`, and the rooms
 crate as `iroh_live::rooms`.
 
@@ -67,8 +68,8 @@ both sides as complete programs, with their imports.
 - `examples/publish.rs` publishes a camera and a microphone, with a simulcast
   ladder behind `--simulcast`. Needs `capture`.
 - `examples/publish-pi.rs` publishes a Raspberry Pi camera. Needs `rpicam`.
-- `examples/moq_only.rs` serves a broadcast with `Node` alone, without a
-  layout.
+- `examples/moq_only.rs` serves a broadcast at a path of its own with `Node`
+  alone.
 - `examples/contacts_only.rs` admits only a node's contacts, and drops one on
   `Node::reauthorize`.
 - `examples/subscribe_test.rs` is the helper the browser test suite runs.

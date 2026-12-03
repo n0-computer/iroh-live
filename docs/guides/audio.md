@@ -74,8 +74,7 @@ but `AudioSource::file` needs the `file` feature, which `full` leaves out:
 ```rust,no_run
 use iroh::protocol::Router;
 use iroh_live::{
-    EndpointConfig, Node,
-    NodeConfig, Publication,
+    EndpointConfig, Node, NodeConfig, Publication,
     media::{AudioSource, FileEnd, LocalBroadcast, AudioEncoding, audio},
 };
 

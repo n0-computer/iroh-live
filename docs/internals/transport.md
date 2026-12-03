@@ -11,9 +11,10 @@ page](https://doc.moq.dev/concept/layer/iroh) upstream.
 
 ## Paths
 
-`iroh-live-node` has no path layout of its own. `Node::publish` takes a full
-path, and the crates above bring their layouts, as
-[Paths, layouts and tickets](../advanced/paths.md) describes. A broadcast has
+`Node::publish(name)` places a name with the node's convention, `LivePaths`
+unless `NodeConfig::with_paths` sets another, and `Node::publish_at(path)`
+takes a full path. Rooms bring their own convention, as
+[Paths and tickets](../concepts/paths.md) describes. A broadcast has
 the same path over every link, which lets the route table hold several routes
 to it.
 
@@ -57,8 +58,9 @@ grants that keep each peer to its own paths.
 A direct session's routes enter the table only within the session's grant.
 The node's policy decides the grant for each peer. The default policy grants
 `Grant::subscribe_only()`: a peer may read anything and publish nothing.
-`LivePaths::config()` lets a peer publish under `live/<peer>/`, and the
-rooms layout adds `rooms/<peer>/`.
+`NodeConfig::with_publish_own_paths()` lets a peer publish under
+`live/<peer>/`, and `with_path_ownership(RoomPaths::all())` adds
+`rooms/<peer>/`.
 
 The table is shared by everything on the node, and answers a ticket without
 dialing. A peer whose grant let it announce another publisher's path could
@@ -339,7 +341,7 @@ extension traits below and the re-exports. It is the only crate that joins
 the media crates to the node. `LivePaths` and `EndpointConfig` live in
 `iroh-live-node`, so a service without media, such as `iroh-live-relay`, uses
 them without the facade. [Nodes, sessions and routes](../advanced/nodes.md)
-and [Paths, layouts and tickets](../advanced/paths.md) describe how an
+and [Paths and tickets](../concepts/paths.md) describe how an
 application uses it.
 
 `subscription.remote_broadcast()`, from the extension trait

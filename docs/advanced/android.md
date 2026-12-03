@@ -45,7 +45,8 @@ and back, which tests the codec without a peer.
 
 A call uses `iroh_live::calls` as `irl call` does, so a phone and a desktop
 can call each other. Each side creates its broadcast with `Calls::new`, which
-publishes it at `iroh_live::calls::CALL` to nobody until it rings a peer. The
+publishes it as `iroh_live::calls::CALL` to nobody until it rings a peer, and
+the session keeps the service, and with it the side, while the call runs. The
 JNI bridge gives the Kotlin app two call entry points:
 
 - `dial` calls the ticket's peer with `Calls::call`, which rings it and

@@ -135,7 +135,8 @@ match (audience, viewer) {
 ## The life of a session
 
 Here is what happens when Bob's node dials Alice's node and the session runs
-for a while. Alice runs `LivePaths::policy()`, which lets every peer read
+for a while. Alice runs `PublishOwnPaths(LivePaths::default())`, the policy that
+`NodeConfig::with_publish_own_paths()` sets up, which lets every peer read
 and publish under `live/<its id>/`.
 
 ```text
@@ -288,15 +289,17 @@ way no session keeps rights from before the call.
 The publish half of a grant matters more than it looks. moq moves a reader
 between routes that claim the same broadcast instance. A peer that may
 announce another publisher's path could therefore take over that publisher's
-readers. iroh-live prevents that with *layouts*: path conventions in which a
-path names its publisher.
+readers. iroh-live prevents that with *path ownership* rules, in which a path
+names its publisher.
 
 ```rust,ignore
 pub trait PathOwnership<P: PeerId> {
-    /// The paths `peer` may publish its own broadcasts under.
+    /// The prefixes of the paths `peer` owns.
     fn owned_paths(&self, peer: &P) -> Prefixes;
-    /// The peer that owns `path`, or `None` for a path outside the layout.
+    /// The peer that owns `path`, or `None` for a path outside this rule.
     fn owner_of(&self, path: &str) -> Option<P>;
+    /// A grant to read everything and publish at the owned paths.
+    fn grant_for(&self, peer: &P) -> Grant { .. }
 }
 ```
 
@@ -308,8 +311,8 @@ one prefix covers every room the member is in. A pair of rules is their
 union.
 
 `PublishOwnPaths(rule)` turns a rule into a policy. It admits every peer with
-`rule.grant_for(peer)`, which is `Grant::publish_under(rule.owned_paths(peer))`. That grant lets the peer read
-anything and publish only at paths that name it. Bob can announce
+`rule.grant_for(peer)`, which is `Grant::publish_under(rule.owned_paths(peer))`
+unless the rule overrides it. That grant lets the peer read anything and publish only at paths that name it. Bob can announce
 `live/<bob>/cam`, but an announcement of `live/<carol>/cam` from Bob never
 enters Alice's route table. `NodeConfig::with_publish_own_paths()` sets this
 policy over the node's convention and every rule added with
@@ -523,7 +526,7 @@ A policy could also express a membership list: give each member a subscribe
 prefix for the path, and call `Node::reauthorize` when the list changes. The
 audience stays for three reasons. It is local: `Calls` and `Room` set it up
 themselves, and need nothing from the application beyond a policy that admits
-the layout. It keeps a publication off relay links, which bypass the policy
+the peers to their own paths. It keeps a publication off relay links, which bypass the policy
 with a grant of everything. And an audience change takes effect at once,
 under the state lock, where a re-decision runs the whole policy again for
 every session with the peer. The cost is a second place where access rules

@@ -572,6 +572,15 @@ impl Node {
         Ok(BroadcastTicket::at(peer, path))
     }
 
+    /// Returns the convention that names this node's broadcasts.
+    ///
+    /// See [`NodeConfig::paths`]. As a [`PathOwnership`] rule it also names
+    /// the peer a path of the convention belongs to.
+    #[must_use]
+    pub fn paths(&self) -> &dyn NodePaths {
+        &*self.shared.paths
+    }
+
     /// Returns the paths this node publishes, as they change.
     ///
     /// For a service that follows the publications of others in the same

@@ -7,7 +7,7 @@ implementation, [moq-dev/moq](https://github.com/moq-dev/moq).
 
 ## The model
 
-A broadcast lives at a [path](paths.md). `irl publish` publishes at
+A broadcast lives at a [path](../concepts/paths.md). `irl publish` publishes at
 `live/<endpoint id>/hello`, a call at `live/<endpoint id>/call`, and a room at
 `rooms/<endpoint id>/<topic>/<name>`.
 

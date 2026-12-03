@@ -41,8 +41,9 @@ bootstrap member.
 ## From Rust
 
 Rooms need the `rooms` feature. `RoomsNode::bind` binds an endpoint and
-sets up a node for rooms on it. The node's config takes the union of
-`LivePaths` and `RoomPaths`, so members publish under their room paths,
+sets up a node for rooms on it. The node's config adds `RoomPaths::all()` to
+its `LivePaths` and lets peers publish at their own paths, so members publish
+under their room paths,
 and the router accepts both the node's sessions and the rooms' gossip.
 `RoomsNode::shutdown` leaves every joined room, which tells the other members
 at once, and then shuts the node and the router down. Dropping the last

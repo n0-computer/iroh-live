@@ -3,17 +3,19 @@
 `Node::publish(name)` puts a broadcast at `live/<endpoint id>/<name>` and
 shows it to every granted session. This page places broadcasts elsewhere: under
 another root, with a path convention of your own, or at an exact path such as
-a space that a token grants. [Paths and tickets](paths.md) explains the idea.
+a space that a token grants. [Paths and tickets](../concepts/paths.md) explains the idea.
 
 ## In short
 
 ```rust,no_run
 # use iroh::EndpointId;
-# use iroh_live::{Node, Publication, media::LocalBroadcast};
+# use iroh_live::{LivePaths, Node, Publication, media::LocalBroadcast};
 # fn run(node: &Node, other: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 // studio/a/<this node's id>/monitor, to every granted session.
-let monitor: Publication<LocalBroadcast> =
-    node.publish("monitor").under("studio/a".parse()?).build()?;
+let monitor: Publication<LocalBroadcast> = node
+    .publish("monitor")
+    .paths(LivePaths::with_root("studio/a".parse()?))
+    .build()?;
 // Exactly this path, visible to `other` only.
 let shared: Publication<LocalBroadcast> = node
     .publish_at("spaces/alice/bob/cam")
@@ -26,13 +28,12 @@ let shared: Publication<LocalBroadcast> = node
 
 A publication stays published while its handle lives, wherever it is placed.
 
-## Four ways to place a broadcast
+## Three ways to place a broadcast
 
 | Form | Path | For |
 |---|---|---|
 | `node.publish(name)` | the node's convention, `live/<id>/<name>` by default | most programs |
-| `.under(root)` | `<root>/<id>/<name>` | a part of an app that keeps its broadcasts apart |
-| `.paths(convention)` | what the convention says | rooms, and any convention of your own |
+| `.paths(convention)` | what the convention says, `<root>/<id>/<name>` for `LivePaths::with_root(root)` | a part of an app that keeps its broadcasts apart, rooms, and any convention of your own |
 | `node.publish_at(path)` | exactly `path` | a path that names no publisher, such as a token space |
 
 `publish(name)` takes one segment. A name that is empty or holds a `/` fails
@@ -130,7 +131,10 @@ audience leaves it out.
 To use the convention for one publication only, on a node that keeps
 `live/` as its own, pass it to the builder: `node.publish("cam").paths(StagePaths)`.
 Peers then push into this node at `stage/` only if `with_path_ownership(StagePaths)`
-and `with_publish_own_paths()` let them.
+and `with_publish_own_paths()` let them. A rule added with
+`with_path_ownership` makes the node's rules decide ticket claims alone, so a
+ticket for a path that no rule gives an owner, such as `other/<peer>/cam`, is
+refused.
 
 ## A token space
 
@@ -161,5 +165,5 @@ announced, so a reader never sees it empty.
 
 ## Where to go next
 
-- [Paths and tickets](paths.md) explains conventions and ownership.
+- [Paths and tickets](../concepts/paths.md) explains conventions and ownership.
 - [Access control](../concepts/access.md#audience) explains the audiences.

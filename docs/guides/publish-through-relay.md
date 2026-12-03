@@ -53,14 +53,18 @@ by its ticket, see [Watch in a browser](browsers.md).
 
 `Node::attach_relay` returns a `RelayLink`. Every publication with the
 `Granted` audience, the default of `Node::publish`, is then visible to the
-media relay. One limited with `.to_peers(..)` never is. A publisher that does not need the
-media relay's other routes sets `with_consume(false)`.
+media relay. One limited with `.to_peers(..)` never is. A publisher that does
+not need the media relay's other routes sets `with_consume(false)`.
+
+A stock `iroh-live-relay` accepts a client's pushes at its own paths only,
+`live/<id>/...` and `rooms/<id>/...`. A node on another convention, set with
+`NodeConfig::with_paths`, pushes its named broadcasts there only where a
+token or a public prefix of the media relay grants their paths.
 
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, Node, RelayConfig,
-    NodeConfig, Publication,
+    EndpointConfig, Node, NodeConfig, Publication, RelayConfig,
     media::{LocalBroadcast, MediaSpec},
 };
 
@@ -79,9 +83,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
 
     let publication: Publication<LocalBroadcast> = node.publish("pattern").build()?;
-    let broadcast = publication.broadcast();
-    broadcast.set_media(MediaSpec::test()).await?;
-    println!("{}", publication.ticket());
+    publication.broadcast().set_media(MediaSpec::test()).await?;
+    // Viewers of this ticket watch through the media relay.
+    println!("{}", publication.ticket().with_relay(relay));
 
     tokio::signal::ctrl_c().await?;
     link.detach().await;

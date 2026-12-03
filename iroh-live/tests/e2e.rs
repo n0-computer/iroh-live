@@ -190,7 +190,7 @@ async fn dropping_a_local_broadcast_withdraws_its_publication() {
 }
 
 /// Waits until `calls` lists `peer` as ringing, or no longer does.
-async fn rings(calls: &Calls, peer: &Node, ringing: bool) {
+async fn rings(calls: &Calls<LocalBroadcast>, peer: &Node, ringing: bool) {
     tokio::time::timeout(TIMEOUT, async {
         while calls.ringing().get().contains(&peer.id()) != ringing {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -201,11 +201,10 @@ async fn rings(calls: &Calls, peer: &Node, ringing: bool) {
 }
 
 /// Starts the call service of `node`, with a test pattern on its side.
-fn call_side(node: &Node) -> (Calls, LocalBroadcast) {
-    let (calls, side): (Calls, LocalBroadcast) =
-        Calls::new(node, &LivePaths::default()).expect("failed to start calls");
-    set_pattern(&side, Size::new(320, 240));
-    (calls, side)
+fn call_side(node: &Node) -> Calls<LocalBroadcast> {
+    let calls: Calls<LocalBroadcast> = Calls::new(node).expect("failed to start calls");
+    set_pattern(calls.side(), Size::new(320, 240));
+    calls
 }
 
 /// The call convention: a call rings, the answer plays, and a hang-up ends it.
@@ -218,8 +217,8 @@ async fn a_call_with_media_rings_answers_and_hangs_up() {
     let _alice_router = serve(&alice);
     let bob = node().await;
     let _bob_router = serve(&bob);
-    let (alice_calls, _alice_side) = call_side(&alice);
-    let (bob_calls, _bob_side) = call_side(&bob);
+    let alice_calls = call_side(&alice);
+    let bob_calls = call_side(&bob);
 
     // One call side serves both calls: each rings and hangs up by audience.
     for _ in 0..2 {
