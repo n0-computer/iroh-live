@@ -727,7 +727,7 @@ async fn pre_encoded_streams_stay_aligned() {
 #[cfg(feature = "file")]
 #[tokio::test]
 async fn a_spec_publishes_its_sources() {
-    use moq_ext_sources::spec::{AudioSourceSpec, MediaSpec, TestTone, VideoOpenOptions};
+    use moq_ext_sources::spec::{AudioSourceSpec, MediaSpec, OpenOptions, TestTone};
 
     let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../moq-ext-sources/src/source/test_data/clip.mp4");
@@ -735,7 +735,7 @@ async fn a_spec_publishes_its_sources() {
         .parse::<moq_ext_sources::spec::VideoSourceSpec>()
         .expect("a file spec")
         .into();
-    let options = VideoOpenOptions::default().with_size(moq_video::Size::new(64, 48));
+    let options = OpenOptions::default().with_size(moq_video::Size::new(64, 48));
     let encoding = || VideoEncoding::single(VideoRendition::p360());
     let broadcast = LocalBroadcast::new();
 

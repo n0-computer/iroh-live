@@ -49,11 +49,11 @@ The `spec` module parses text specifiers such as `cam:2`, `screen:portal`,
 `--video` and `--audio`, and opens the source a specifier names:
 
 ```rust,no_run
-use moq_ext_sources::spec::{VideoOpenOptions, VideoSourceSpec};
+use moq_ext_sources::spec::{OpenOptions, VideoSourceSpec};
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let spec: VideoSourceSpec = "cam".parse()?;
-let source = spec.open(&VideoOpenOptions::default()).await?;
+let source = spec.open(&OpenOptions::default()).await?;
 # Ok(())
 # }
 ```

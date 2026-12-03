@@ -109,8 +109,8 @@ moq-ext-sources, which holds a video specifier and an optional audio
 specifier, and a `MediaEncoding`. It opens every source before it sets any,
 so a source that fails to open leaves the broadcast as it was. Then it calls
 `set_video` or `set_encoded_video`, and `set_audio` or `set_encoded_audio`.
-`set_spec_with` does the same with `VideoOpenOptions` for the size, the frame
-rate and a held file.
+`set_spec_with` does the same with `OpenOptions` for the size, the frame
+rate, a held file and echo cancellation.
 
 - `MediaSpec::test()`, `MediaSpec::camera()` and `MediaSpec::screen()` are
   the presets: the timing pattern with beeps, the default camera with the
@@ -119,7 +119,7 @@ rate and a held file.
   and picks `voice()` for a microphone and `music()` for other audio.
 - A `file:` video passes through unless the spec asks to re-encode it, and
   brings its own audio unless the spec names another. An audio source of the
-  same file, or of the file `VideoOpenOptions::with_file` holds, shares the
+  same file, or of the file `OpenOptions::with_file` holds, shares the
   file's clock.
 
 `AudioSource` has these constructors:
@@ -135,7 +135,9 @@ rate and a held file.
 For echo cancellation, the config's `aec` holds the canceller of the speaker's
 `playback::Engine`, from `Engine::canceller` (needs the `aec` feature). The
 microphone attaches to it when its publication opens the device, after a
-publication it replaces has let go. A PCM source fans out to every broadcast
+publication it replaces has let go. A spec's microphone gets the canceller
+from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once,
+so every `set_spec_with` with those options shares it. A PCM source fans out to every broadcast
 through a buffer of 100 frames. A broadcast that falls further behind loses
 the oldest frames and counts them in its stats.
 

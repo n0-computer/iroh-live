@@ -36,13 +36,13 @@ opens once `set_audio` runs, and a failure then shows in
 
 ## Ask for a size and a frame rate
 
-`set_spec_with` takes a `VideoOpenOptions` with the size and frame rate to
+`set_spec_with` takes an `OpenOptions` with the size and frame rate to
 ask the device for:
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, MediaEncoding, spec::{MediaSpec, VideoOpenOptions}, video};
+# use iroh_live::media::{LocalBroadcast, MediaEncoding, spec::{MediaSpec, OpenOptions}, video};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
-let options = VideoOpenOptions::default()
+let options = OpenOptions::default()
     .with_size(video::Size::new(1280, 720))
     .with_framerate(video::FrameRate::new(30, 1).expect("a valid rate"));
 broadcast
@@ -67,13 +67,13 @@ source by its specifier, which suits a source picker:
 ```rust,no_run
 use iroh_live::media::{
     VideoSwitch,
-    spec::{VideoOpenOptions, VideoSourceSpec},
+    spec::{OpenOptions, VideoSourceSpec},
 };
 
 fn pick(switch: &VideoSwitch, choice: &str) -> Result<(), Box<dyn std::error::Error>> {
     let spec: VideoSourceSpec = choice.parse()?;
     // Opens in the background; `switch.status()` reports how it went.
-    switch.open_spec(spec, VideoOpenOptions::default());
+    switch.open_spec(spec, OpenOptions::default());
     Ok(())
 }
 ```

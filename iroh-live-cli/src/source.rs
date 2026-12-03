@@ -6,9 +6,8 @@
 use std::{path::Path, sync::Mutex, time::Duration};
 
 use iroh_live::media::{
-    AudioEncoding, AudioFormat, AudioSource, Error as MediaError, FileEnd, LocalBroadcast,
-    MediaEncoding, MediaFile, Rate, VideoFileConfig, VideoSource, audio, audio_encoding,
-    spec::MediaSpec, video,
+    AudioEncoding, AudioFormat, Error as MediaError, FileEnd, LocalBroadcast, MediaEncoding,
+    MediaFile, Rate, VideoFileConfig, VideoSource, audio, audio_encoding, spec::MediaSpec, video,
 };
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 use iroh_live::media::{EncodedVideo, RpicamConfig, rpicam_h264, video::Size};
@@ -21,7 +20,7 @@ use crate::{
     args::{AudioCodecArg, CaptureArgs},
     playback::Speaker,
     rendition::{self, CaptureFramerate},
-    source_spec::{AudioSourceSpec, VideoOpenOptions, VideoSourceSpec},
+    source_spec::{AudioSourceSpec, OpenOptions, VideoSourceSpec},
 };
 
 /// Capture size of the Raspberry Pi camera without `--width` and `--height`.
@@ -76,19 +75,12 @@ pub(crate) async fn configure(
         _ => None,
     };
     let mut spec = MediaSpec::new(video).with_reencode(reencode);
-    // The microphone opens here, with the speaker's echo canceller.
-    let microphone = match args.audio_source() {
-        _ if own_audio => None,
-        AudioSourceSpec::Microphone(id) => {
-            spec = spec.with_audio(AudioSourceSpec::None);
-            let config = microphone_config(id, speaker)?;
-            Some(AudioSource::microphone(config).await?)
+    if !own_audio {
+        spec = spec.with_audio(args.audio_source());
+        if is_microphone(args) {
+            options = cancel_echo(options, speaker)?;
         }
-        audio => {
-            spec = spec.with_audio(audio);
-            None
-        }
-    };
+    }
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
     let rpicam = match spec.video {
         VideoSourceSpec::Rpicam(RpicamMode::Encoded) => {
@@ -97,8 +89,7 @@ pub(crate) async fn configure(
         }
         _ => None,
     };
-    let encoding =
-        MediaEncoding::new(ladder.encoding.clone()).with_audio(audio_encoding_for(args, None));
+    let encoding = MediaEncoding::new(ladder.encoding.clone()).with_audio(audio_encoding_for(args));
     broadcast
         .set_spec_with(&spec, &options, encoding)
         .await
@@ -112,10 +103,6 @@ pub(crate) async fn configure(
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
     if let Some(rpicam) = rpicam {
         broadcast.set_encoded_video(rpicam)?;
-    }
-    if let Some(microphone) = microphone {
-        let encoding = audio_encoding_for(args, microphone.format());
-        broadcast.set_audio(microphone, encoding)?;
     }
     Ok(())
 }
@@ -324,8 +311,8 @@ async fn video_source(
 }
 
 /// Returns the open options the capture flags ask for.
-fn open_options(args: &CaptureArgs, framerate: CaptureFramerate) -> VideoOpenOptions {
-    let mut options = VideoOpenOptions::default();
+fn open_options(args: &CaptureArgs, framerate: CaptureFramerate) -> OpenOptions {
+    let mut options = OpenOptions::default();
     options.width = args.width;
     options.height = args.height;
     options.framerate = framerate.request().map(|fps| {
@@ -357,52 +344,47 @@ fn rpicam_h264_source(args: &CaptureArgs, framerate: CaptureFramerate) -> Result
     Ok(rpicam_h264(config)?)
 }
 
-/// Returns the capture config for microphone `id`, cancelling the echo of `speaker`.
+/// Returns `options` with the microphone cancelling the echo of `speaker`.
 ///
 /// Without the `aec` feature, it warns and captures the microphone as is.
 ///
 /// # Errors
 ///
 /// Fails if `speaker` already cancels the echo of another microphone.
-pub(crate) fn microphone_config(
-    id: Option<String>,
-    speaker: Option<&Speaker>,
-) -> Result<audio::capture::Config> {
-    let mut config = audio::capture::Config::default();
-    if let Some(id) = id {
-        config.source = audio::capture::Source::Microphone(Some(id));
-    }
+#[cfg_attr(
+    not(feature = "aec"),
+    expect(clippy::unnecessary_wraps, reason = "the aec build fails here")
+)]
+fn cancel_echo(options: OpenOptions, speaker: Option<&Speaker>) -> Result<OpenOptions> {
     #[cfg(feature = "aec")]
-    if let Some(engine) = speaker {
-        let canceller = engine
-            .canceller(audio::aec::Config::default())
-            .map_err(|err| anyerr!("cannot cancel the echo of the audio output: {err}"))?;
-        config.aec = Some(canceller);
-    }
+    return options
+        .with_echo_cancellation(speaker)
+        .map_err(|err| anyerr!("cannot cancel the echo of the audio output: {err}"));
     #[cfg(not(feature = "aec"))]
-    if speaker.is_some() {
-        warn!(
-            "this build has no echo cancellation, so the other side may hear itself; \
-             build with the `aec` feature to cancel it"
-        );
+    {
+        if speaker.is_some() {
+            warn!(
+                "this build has no echo cancellation, so the other side may hear itself; \
+                 build with the `aec` feature to cancel it"
+            );
+        }
+        Ok(options)
     }
-    Ok(config)
 }
 
-/// Returns the encoding for `--audio-codec` and `--audio-bitrate` of a source in `format`.
+/// Returns the encoding for `--audio-codec` and `--audio-bitrate`.
 ///
 /// A microphone gets the voice preset. Any other source may be music and
-/// keeps its channels. PCM keeps `format`, 48 kHz stereo without one, and
-/// ignores `--audio-bitrate`. `set_spec_with` gives PCM the format of the source
-/// it opens.
-fn audio_encoding_for(args: &CaptureArgs, format: Option<AudioFormat>) -> AudioEncoding {
+/// keeps its channels. PCM is 48 kHz stereo here and ignores
+/// `--audio-bitrate`. `set_spec_with` gives PCM the format of the source it opens,
+/// where the source reports one.
+fn audio_encoding_for(args: &CaptureArgs) -> AudioEncoding {
     let mut encoding = match (args.audio_codec, is_microphone(args)) {
         (AudioCodecArg::Pcm, _) => {
-            let format = format.unwrap_or(AudioFormat {
+            return audio_encoding::pcm(AudioFormat {
                 sample_rate: 48_000,
                 layout: audio::Layout::Stereo,
             });
-            return audio_encoding::pcm(format);
         }
         (AudioCodecArg::Opus, true) => audio_encoding::voice(),
         (AudioCodecArg::Opus, false) => audio_encoding::music(),
@@ -422,22 +404,6 @@ fn is_microphone(args: &CaptureArgs) -> bool {
 mod tests {
     use super::*;
     use crate::args::VideoCodecArg;
-
-    /// Without a speaker there is no echo, so the microphone gets no canceller.
-    #[cfg(feature = "aec")]
-    #[test]
-    fn no_speaker_cancels_no_echo() {
-        assert!(microphone_config(None, None).expect("valid").aec.is_none());
-    }
-
-    #[test]
-    fn a_microphone_by_id_keeps_its_id() {
-        let config = microphone_config(Some("hw:1".into()), None).expect("valid");
-        assert_eq!(
-            config.source,
-            audio::capture::Source::Microphone(Some("hw:1".into()))
-        );
-    }
 
     /// A flag only an encoder acts on decodes a file, and `--no-reencode` refuses it.
     #[test]
