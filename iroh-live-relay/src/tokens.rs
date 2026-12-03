@@ -31,17 +31,17 @@ use crate::{Config, Error, iroh_sessions::own_paths, keys::KeyFile};
 ///
 /// let team = iroh::SecretKey::generate().public();
 /// let whole_relay = RcanPrincipal::new(team);
-/// let one_space = RcanPrincipal::new(team).with_root("spaces/team");
+/// let one_space = RcanPrincipal::new(team).with_root("spaces/team".parse()?);
 /// let parsed: RcanPrincipal = format!("{team}@spaces/team").parse()?;
 /// assert_eq!(parsed, one_space);
 /// assert_eq!(whole_relay.to_string(), team.to_string());
-/// # Ok::<_, iroh_live_relay::Error>(())
+/// # Ok::<_, Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub struct RcanPrincipal {
     key: PublicKey,
-    root: String,
+    root: Prefix,
 }
 
 impl RcanPrincipal {
@@ -50,16 +50,14 @@ impl RcanPrincipal {
     pub fn new(key: PublicKey) -> Self {
         Self {
             key,
-            root: String::new(),
+            root: Prefix::all(),
         }
     }
 
     /// Returns this principal with its chains' grants limited to the paths at or below `root`.
-    ///
-    /// The relay refuses to start with a root that is no literal path.
     #[must_use]
-    pub fn with_root(mut self, root: impl Into<String>) -> Self {
-        self.root = root.into();
+    pub fn with_root(mut self, root: Prefix) -> Self {
+        self.root = root;
         self
     }
 
@@ -71,42 +69,22 @@ impl RcanPrincipal {
 
     /// Returns the root that limits the principal's chains, empty for the whole relay.
     #[must_use]
-    pub fn root(&self) -> &str {
+    pub fn root(&self) -> &Prefix {
         &self.root
-    }
-
-    /// Returns the root without its outer slashes, or why it is no valid root.
-    pub(crate) fn checked_root(&self) -> Result<String, Error> {
-        let root = self.root.trim_matches('/');
-        let invalid = |why: &str| {
-            e!(Error::AccessConfig {
-                message: format!("--rcan-principal `{self}`: {why}"),
-            })
-        };
-        if root.contains('*') {
-            return Err(invalid("a root is a literal path, without * or **"));
-        }
-        if root.contains('\\') {
-            return Err(invalid("a root holds no `\\`"));
-        }
-        if !root.is_empty() {
-            moq_net::Path::new(root)
-                .map_err(|err| invalid(&format!("the root is not a valid path: {err}")))?;
-        }
-        Ok(root.to_owned())
     }
 
     /// Reports whether the principal's chains may grant anything on the relay.
     pub(crate) fn at_relay_root(&self) -> bool {
-        self.root.trim_matches('/').is_empty()
+        self.root.is_empty()
     }
 }
 
 impl fmt::Display for RcanPrincipal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.root.as_str() {
-            "" => write!(f, "{}", self.key),
-            root => write!(f, "{}@{root}", self.key),
+        if self.root.is_empty() {
+            write!(f, "{}", self.key)
+        } else {
+            write!(f, "{}@{}", self.key, self.root)
         }
     }
 }
@@ -115,18 +93,25 @@ impl FromStr for RcanPrincipal {
     type Err = Error;
 
     /// Parses `KEY[@ROOT]`, splitting at the first `@`, which a key never holds.
+    ///
+    /// The root may start and end with `/`.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let (key, root) = value.split_once('@').unwrap_or((value, ""));
-        let key = key.parse::<PublicKey>().map_err(|err| {
+        let invalid = |why: String| {
             e!(Error::AccessConfig {
-                message: format!(
-                    "--rcan-principal `{value}`: the key is not an endpoint id: {err}"
-                ),
+                message: format!("--rcan-principal `{value}`: {why}"),
             })
-        })?;
-        let principal = Self::new(key).with_root(root);
-        principal.checked_root()?;
-        Ok(principal)
+        };
+        let (key, root) = value.split_once('@').unwrap_or((value, ""));
+        let key = key
+            .parse::<PublicKey>()
+            .map_err(|err| invalid(format!("the key is not an endpoint id: {err}")))?;
+        let root = match root.trim_matches('/') {
+            "" => Prefix::all(),
+            root => root
+                .parse::<Prefix>()
+                .map_err(|err| invalid(format!("the root is not a literal path: {err}")))?,
+        };
+        Ok(Self::new(key).with_root(root))
     }
 }
 
@@ -197,14 +182,8 @@ impl IrohTokens {
         let mount = config.checked_mount()?;
         let mut by_key: BTreeMap<[u8; 32], Vec<Principal>> = BTreeMap::new();
         for principal in &config.rcan_principals {
-            let root = principal.checked_root()?;
-            let root: Prefix = root.parse().map_err(|err| {
-                e!(Error::AccessConfig {
-                    message: format!("--rcan-principal `{principal}`: {err}"),
-                })
-            })?;
             let mut verifier = RcanVerifier::new(principal.key.as_verifying_key())
-                .with_root(root)
+                .with_root(principal.root.clone())
                 .with_mount(mount.clone())
                 .with_service(relay_id.as_verifying_key());
             if let Some(revoked) = &revoked {
@@ -450,11 +429,11 @@ mod tests {
         assert_eq!(whole, RcanPrincipal::new(team));
         assert!(whole.at_relay_root());
         let space: RcanPrincipal = format!("{team}@spaces/team").parse().expect("a root");
-        assert_eq!(space.root(), "spaces/team");
+        assert_eq!(space.root().as_str(), "spaces/team");
         assert_eq!(space.to_string(), format!("{team}@spaces/team"));
         assert_eq!(space.to_string().parse::<RcanPrincipal>().unwrap(), space);
         let slashed: RcanPrincipal = format!("{team}@/spaces/team/").parse().expect("slashes");
-        assert_eq!(slashed.checked_root().unwrap(), "spaces/team");
+        assert_eq!(slashed, space);
         for bad in [
             format!("{team}@spaces/*"),
             format!("{team}@**"),
@@ -507,8 +486,8 @@ mod tests {
     fn the_first_principal_that_accepts_decides() {
         let (team, device) = (key(1), key(2));
         let chain = reader_chain(&team, &device, "spaces/b");
-        let a = RcanPrincipal::new(team.public()).with_root("spaces/a");
-        let b = RcanPrincipal::new(team.public()).with_root("spaces/b");
+        let a = RcanPrincipal::new(team.public()).with_root("spaces/a".parse().expect("a prefix"));
+        let b = RcanPrincipal::new(team.public()).with_root("spaces/b".parse().expect("a prefix"));
         for order in [[a.clone(), b.clone()], [b, a]] {
             let grant = tokens(&order, false)
                 .verify(&chain, &request(&device))
@@ -523,7 +502,7 @@ mod tests {
     fn a_principals_root_narrows_a_wider_chain_and_refuses_one_outside() {
         let (team, device) = (key(1), key(2));
         let space = tokens(
-            &[RcanPrincipal::new(team.public()).with_root("spaces/team")],
+            &[RcanPrincipal::new(team.public()).with_root("spaces/team".parse().expect("a prefix"))],
             false,
         );
         let grant = space
@@ -549,8 +528,8 @@ mod tests {
         )
         .to_token();
         let principals = [
-            RcanPrincipal::new(team.public()).with_root("spaces/a"),
-            RcanPrincipal::new(team.public()).with_root("spaces/b"),
+            RcanPrincipal::new(team.public()).with_root("spaces/a".parse().expect("a prefix")),
+            RcanPrincipal::new(team.public()).with_root("spaces/b".parse().expect("a prefix")),
         ];
         let rejection = tokens(&principals, false)
             .verify(&chain, &request(&device))
@@ -581,7 +560,7 @@ mod tests {
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
         // A principal below the relay root never adds them.
         let space = tokens(
-            &[RcanPrincipal::new(team.public()).with_root("spaces/team")],
+            &[RcanPrincipal::new(team.public()).with_root("spaces/team".parse().expect("a prefix"))],
             true,
         );
         let chain = reader_chain(&team, &device, "spaces/team");

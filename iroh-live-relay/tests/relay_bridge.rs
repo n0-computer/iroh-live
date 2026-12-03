@@ -2612,7 +2612,7 @@ async fn a_chain_outside_its_principals_root_is_refused() {
     let team = iroh::SecretKey::generate();
     let mut config = Config::default();
     config.rcan_principals =
-        vec![iroh_live_relay::RcanPrincipal::new(team.public()).with_root("spaces/team")];
+        vec![iroh_live_relay::RcanPrincipal::new(team.public()).with_root("spaces/team".parse().expect("a prefix"))];
     let relay = TestRelay::start_config(config, None).await;
 
     let (_endpoint, outsider) = relay_node().await;

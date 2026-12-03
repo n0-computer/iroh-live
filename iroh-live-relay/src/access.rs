@@ -470,9 +470,6 @@ impl Config {
                 )));
             }
         }
-        for principal in &self.rcan_principals {
-            principal.checked_root()?;
-        }
         self.checked_mount()?;
         if self.max_token_lifetime.is_zero() {
             return Err(config_error(
@@ -613,7 +610,7 @@ impl Config {
                         .rcan_principals
                         .iter()
                         .map(|principal| {
-                            let root = principal.root().trim_matches('/');
+                            let root = principal.root().as_str();
                             let root = if root.is_empty() { "/" } else { root };
                             format!("{} at {root}", principal.key().fmt_short())
                         })

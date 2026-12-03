@@ -197,9 +197,8 @@ fn a_principal_with_a_wildcard_root_is_refused() {
         Cli::try_parse_from(["relay", "--rcan-principal", &arg]).is_err(),
         "clap parses the flag"
     );
-    let mut config = parse(&[]);
-    config.rcan_principals = vec![RcanPrincipal::new(key.parse().unwrap()).with_root("spaces/*")];
-    assert!(refused(&config).contains("literal path"));
+    let err = arg.parse::<RcanPrincipal>().expect_err("a wildcard root");
+    assert!(err.to_string().contains("literal path"), "{err}");
 }
 
 #[test]
