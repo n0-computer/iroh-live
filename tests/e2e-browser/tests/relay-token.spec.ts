@@ -42,8 +42,10 @@ interface Session {
  * The page's HTTP requests show up in Playwright, but its WebTransport
  * sessions do not, and the session URL is where the viewer puts the token.
  * `@moq/net` races a WebSocket fallback on the same URL when WebTransport is
- * slow or missing, so the record holds those too. A relay refuses a session
- * after the handshake, by closing it, so the record notes the close too.
+ * slow or missing, so the record holds those too. The fallback opens a native
+ * `WebSocketStream` where the browser has one, as Chromium does, and a
+ * `WebSocket` otherwise, so both are wrapped. A relay refuses a session after
+ * the handshake, by closing it, so the record notes the close too.
  */
 async function recordSessions(page: Page): Promise<() => Promise<Session[]>> {
   await page.addInitScript(() => {
@@ -71,6 +73,18 @@ async function recordSessions(page: Page): Promise<() => Promise<Session[]>> {
         this.addEventListener("close", () => (session.closed = true));
       }
     };
+    const NativeWebSocketStream = (window as any).WebSocketStream;
+    if (NativeWebSocketStream) {
+      (window as any).WebSocketStream = class extends NativeWebSocketStream {
+        constructor(url: string | URL, options?: object) {
+          super(url, options);
+          const session = { kind: "websocket", url: String(url), closed: false };
+          sessions.push(session);
+          const close = () => (session.closed = true);
+          (this as any).closed.then(close, close);
+        }
+      };
+    }
   });
   return () => page.evaluate(() => (window as any).__sessions as Session[]);
 }
@@ -143,7 +157,9 @@ test("a #jwt= token watches a private relay and leaves the address bar", async (
     expect(page.url()).not.toContain("jwt");
     expect(leaked).toEqual([]);
     expect(relay.output.text.slice(from)).not.toContain("refusing a browser session");
-    expect((await sessions()).every((session) => !session.closed)).toBe(true);
+    // A WebSocket that lost the race to WebTransport may have closed.
+    const webtransport = (await sessions()).filter((session) => session.kind === "webtransport");
+    expect(webtransport.every((session) => !session.closed)).toBe(true);
   } finally {
     publisher.kill();
   }
