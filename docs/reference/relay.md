@@ -265,13 +265,9 @@ iroh session again when the list changed, so a session through a newly
 revoked link closes. A new link applies at once. A list that drops a link
 applies only when the next check reads the same file, and a file that is
 gone or cannot be read keeps the links last read, so a file caught
-mid-rewrite lifts no revocation. Write the new list to another file and
-rename it over the old one, which replaces it at once:
-
-```sh
-irl rcan revoke cam.chain --link 2 | cat revoked.txt - > revoked.txt.new
-mv revoked.txt.new revoked.txt
-```
+mid-rewrite lifts no revocation. Write the new list to another file, such
+as `revoked.txt.new`, and rename it over the old one with
+`mv revoked.txt.new revoked.txt`, which replaces it at once.
 
 ## Embedding
 
