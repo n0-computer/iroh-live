@@ -531,22 +531,7 @@ async fn browser_session_grant(
         return browser_grant(path.unwrap_or(&request.path))
             .map_err(|err| forbidden(err.to_string()));
     };
-    let mut request = request.clone();
-    if let Some(path) = path {
-        path.clone_into(&mut request.path);
-    }
-    if let Some(token) = request
-        .event
-        .auth()
-        .map(str::to_owned)
-        .filter(|_| admission.attached())
-    {
-        request.token = Some(moq_auth::Token {
-            kind: moq_auth::Token::OUT_OF_BAND,
-            value: token.into_bytes(),
-        });
-        request.query = None;
-    }
+    let request = decided_request(request, admission.attached(), path).map_err(forbidden)?;
     let token = presented_token(&request);
     if token.as_deref().is_some_and(Chain::is_chain) {
         return Err(forbidden(
@@ -568,6 +553,35 @@ async fn browser_session_grant(
         .transpose()
         .map_err(|_| forbidden("the session's expiry is out of range".to_owned()))?;
     Ok(grant)
+}
+
+/// Returns the request the reference policy decides a browser session on, at `path` if set.
+///
+/// An `attached` admission verifies a credential for a session already held.
+/// moq-relay then leaves the connection's query as dialed, which may still
+/// hold the first token, and puts the new one in `token`. The query is
+/// dropped, so the policy sees the new token alone rather than two.
+///
+/// # Errors
+///
+/// Fails for an attached admission without a token, which the policy would
+/// otherwise decide as anonymous.
+fn decided_request(
+    request: &moq_auth::Request,
+    attached: bool,
+    path: Option<&str>,
+) -> Result<moq_auth::Request, String> {
+    let mut request = request.clone();
+    if let Some(path) = path {
+        path.clone_into(&mut request.path);
+    }
+    if attached {
+        if request.token.is_none() {
+            return Err("an attached admission presents no token".to_owned());
+        }
+        request.query = None;
+    }
+    Ok(request)
 }
 
 /// Returns the token a browser session presents: in its SETUP, else as `?jwt=` in its URL.
@@ -680,6 +694,43 @@ mod tests {
             parse(&[]).unwrap().auth.max_session,
             Duration::from_secs(24 * 3600)
         );
+    }
+
+    /// A renewal on a session dialed with `?jwt=` is decided on the new token alone.
+    #[tokio::test]
+    async fn an_attached_admission_is_decided_on_its_token_alone() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("key.jwk");
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        key.to_file(&path).expect("writes the key");
+        let mut reference = moq_auth::serve::Policy::default();
+        reference.keys = Some(moq_auth::serve::Keys::File(path));
+        let signed = |hours: u64| {
+            let mut claims = moq_auth::Claims::default()
+                .with_subscribe(["".parse::<moq_auth::Prefix>().expect("a prefix")]);
+            claims.expires = Some(
+                (SystemTime::now() + Duration::from_secs(hours * 3600))
+                    .try_into()
+                    .expect("after 1970"),
+            );
+            key.sign(&claims).expect("signed")
+        };
+        let mut connection = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+        connection.query = Some(format!("jwt={}", signed(1)));
+        let mut renewal = connection.clone();
+        renewal.token = Some(moq_auth::Token {
+            kind: moq_auth::Token::OUT_OF_BAND,
+            value: signed(2).into_bytes(),
+        });
+        let dialed = decided_request(&connection, false, None).expect("a request");
+        reference.decide(&dialed).await.expect("the dialed token");
+        let renewed = decided_request(&renewal, true, None).expect("a request");
+        reference.decide(&renewed).await.expect("the renewal alone");
+        // Without dropping the query, the policy sees two tokens.
+        reference.decide(&renewal).await.expect_err("two tokens");
+        let mut bare = connection.clone();
+        bare.query = None;
+        decided_request(&bare, true, None).expect_err("an attachment without a token");
     }
 
     #[test]
