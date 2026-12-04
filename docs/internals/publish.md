@@ -120,11 +120,12 @@ source that fails to open leaves the broadcast as it was. Then it calls
   broadcast keeps the last options a spec gave in the same way. Without
   any, the video gets `VideoEncoding::default()`, and the audio `voice()`
   for a microphone and `music()` for other sources.
-- A `file:` video passes through unless the spec has a video encoding. When
-  the video and the audio name the same file, it opens once and both share
-  its clock, and a track that cannot go out is left out with its slot
-  failed. An audio source of the file `OpenOptions::with_file` holds shares
-  that file's clock too.
+- A `file:` video passes through unless the spec has an encoding, video or
+  audio, which decodes both of the file's tracks. When the video and the
+  audio name the same file, it opens once and both share its clock, and a
+  track that cannot go out is left out with its slot failed. An audio
+  source of the file `OpenOptions::with_file` holds shares that file's
+  clock too.
 - `rpicam` publishes the H.264 the Pi encodes, sized by the options.
 - Each slot counts the calls that change it. `set_media` notes the count
   when it starts and sets a slot only if no later call changed it while it

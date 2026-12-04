@@ -785,7 +785,7 @@ async fn pre_encoded_streams_stay_aligned() {
 ///
 /// A generated video with a tone encodes both. A spec of one medium leaves
 /// the other as it is. A file goes out as it is stored with its own audio,
-/// or decoded with an encoding.
+/// and a video encoding alone decodes both of its tracks.
 #[cfg(feature = "file")]
 #[tokio::test]
 async fn a_spec_publishes_its_sources() {
@@ -849,14 +849,19 @@ async fn a_spec_publishes_its_sources() {
     .expect("the file's video and audio publish")
     .expect("the broadcast is alive");
 
-    let decoded = file
-        .with_video_encoding(VideoEncoding::single(VideoRendition::p360()))
-        .with_audio_encoding(AudioEncoding::music());
+    let decoded = file.with_video_encoding(VideoEncoding::single(VideoRendition::p360()));
     broadcast
         .set_media(decoded)
         .await
         .expect("the clip decodes");
-    assert!(broadcast.video_source().is_some() && broadcast.audio_source().is_some());
+    assert!(
+        broadcast.video_source().is_some(),
+        "the video passed through"
+    );
+    assert!(
+        broadcast.audio_source().is_some(),
+        "the audio passed through"
+    );
     // Stops the decoder before the process exits, where a hardware
     // decoder still running at exit crashes the test binary.
     broadcast.close();

@@ -121,7 +121,7 @@ has limits:
   unanswered.
 - There are no decoded pictures for a preview.
 
-`--reencode`, and in Rust a video encoding in the spec, remove these limits,
+`--reencode`, and in Rust any encoding in the spec, remove these limits,
 at the cost of a decode and an encode. In `irl`, every flag that only an encoder
 acts on turns it on, such as `--renditions`, `--codec` or `--bitrate`, and so
 does `--preview`. `--no-reencode` insists on passthrough and fails on such a

@@ -50,7 +50,6 @@ pub(crate) async fn configure(
 ) -> Result<()> {
     let video = args.video_source();
     let ladder = rendition::ladder(video.as_ref(), args)?;
-    let own_audio = args.audio.is_none() && matches!(video, Some(VideoSourceSpec::File { .. }));
     let mut spec = MediaSpec::default().with_options(open_options(args, ladder.framerate));
     if let Some(video) = video {
         spec = with_video(spec, video, args, &ladder).await?;
@@ -63,9 +62,6 @@ pub(crate) async fn configure(
         spec = spec.with_audio(audio);
         if let Some(encoding) = audio_encoding_for(args) {
             spec = spec.with_audio_encoding(encoding);
-        } else if own_audio && args.reencodes()? {
-            // The file's own audio goes out as it is stored unless it is decoded.
-            spec = spec.with_audio_encoding(AudioEncoding::music());
         }
     }
     set(broadcast, spec, args, ladder)?.await

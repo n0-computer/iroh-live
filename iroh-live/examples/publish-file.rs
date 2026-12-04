@@ -13,7 +13,7 @@ use iroh::protocol::Router;
 use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
-    media::{AudioEncoding, FileEnd, LocalBroadcast, MediaSpec, VideoEncoding, VideoRendition},
+    media::{FileEnd, LocalBroadcast, MediaSpec, VideoEncoding, VideoRendition},
 };
 use n0_error::StdResultExt;
 
@@ -47,10 +47,9 @@ async fn main() -> n0_error::Result {
     // The file's video and its own audio share one clock and loop together.
     let mut spec = MediaSpec::file(args.path, FileEnd::looping(args.looping));
     if args.reencode {
+        // An encoding decodes both tracks: the audio encodes as music.
         let ladder = VideoEncoding::ladder([VideoRendition::p720(), VideoRendition::p360()]);
-        spec = spec
-            .with_video_encoding(ladder)
-            .with_audio_encoding(AudioEncoding::music());
+        spec = spec.with_video_encoding(ladder);
     }
     broadcast.set_media(spec).await?;
 

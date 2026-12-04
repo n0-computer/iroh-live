@@ -52,20 +52,22 @@ pub struct MediaSpec {
     pub audio: Option<AudioSourceSpec>,
     /// The video renditions. `None` keeps the last ones, one rendition at the source's size at first.
     ///
-    /// A file's video passes through without one, and decodes into these
-    /// renditions with one. Without a video source, it encodes the current
-    /// raw video again. A video that passes through stays as it is, and the
-    /// broadcast keeps the encoding for the next raw video.
+    /// A file passes through unless the spec has a video or an audio
+    /// encoding, and decodes into these renditions with one. Without a video
+    /// source, it encodes the current raw video again. A video that passes
+    /// through stays as it is, and the broadcast keeps the encoding for the
+    /// next raw video.
     pub video_encoding: Option<VideoEncoding>,
     /// The audio encoding. `None` keeps the last one, picked by the source at first.
     ///
     /// The pick is [`AudioEncoding::voice`] for a microphone and
     /// [`AudioEncoding::music`] for any other source. The AAC of a file whose
     /// video the spec names too, as [`MediaSpec::file`] does, passes through
-    /// without one and decodes with one. An audio file alone always decodes.
-    /// A PCM encoding takes the rate and layout of a source that reports
-    /// them. Without an audio source, it encodes the current raw audio again,
-    /// and audio that passes through stays as it is.
+    /// unless the spec has a video or an audio encoding. An audio file alone
+    /// always decodes, since it may be a WAV or an MP3. A PCM encoding takes
+    /// the rate and layout of a source that reports them. Without an audio
+    /// source, it encodes the current raw audio again, and audio that passes
+    /// through stays as it is.
     pub audio_encoding: Option<AudioEncoding>,
     /// How the sources open: size and rate hints, portal grants, a held file, echo cancellation.
     ///
@@ -113,10 +115,11 @@ impl MediaSpec {
     ///
     /// The H.264 video and the AAC audio go out as they are stored, at no
     /// CPU cost but in one rendition at the file's size, bitrate and keyframe
-    /// interval. [`with_video_encoding`](Self::with_video_encoding) and
-    /// [`with_audio_encoding`](Self::with_audio_encoding) decode them and
-    /// encode them again. A track the file lacks, or one that cannot go out,
-    /// is left out, and its slot shows the reason in `status`.
+    /// interval. Either [`with_video_encoding`](Self::with_video_encoding) or
+    /// [`with_audio_encoding`](Self::with_audio_encoding) decodes both tracks
+    /// and encodes them again, the other one with the kept or the default
+    /// encoding. A track the file lacks, or one that cannot go out, is left
+    /// out, and its slot shows the reason in `status`.
     #[cfg(feature = "file")]
     #[must_use]
     pub fn file(path: impl Into<PathBuf>, end: FileEnd) -> Self {
@@ -224,9 +227,10 @@ impl LocalBroadcast {
     /// `OpenOptions::with_echo_cancellation` names, if any.
     ///
     /// A `file:` video goes out as it is stored, its H.264 in one rendition,
-    /// unless the spec has a video encoding. When the video and the audio
-    /// name the same file, as `MediaSpec::file` does, the file opens once
-    /// and both play against its clock. A track the file lacks, or one that
+    /// unless the spec has a video or an audio encoding, which decodes the
+    /// whole file. When the video and the audio name the same file, as
+    /// `MediaSpec::file` does, the file opens once and both play against
+    /// its clock. A track the file lacks, or one that
     /// cannot go out, such as audio in another codec than AAC, is left out:
     /// its slot stops and shows the reason in [`status`](Self::status). The
     /// Raspberry Pi camera's `rpicam` publishes the H.264 the Pi encodes, at
@@ -462,7 +466,7 @@ async fn open_video(
         #[cfg(feature = "file")]
         VideoSourceSpec::File { path, looping } => {
             let file = options.open_file(path, FileEnd::looping(*looping)).await?;
-            file_video(&file, spec.video_encoding.is_some()).await
+            file_video(&file, decodes_file(spec)).await
         }
         #[cfg(all(target_os = "linux", feature = "rpicam"))]
         VideoSourceSpec::Rpicam(moq_ext_sources::spec::RpicamMode::Encoded) => {
@@ -490,8 +494,9 @@ async fn open_file(
     end: FileEnd,
 ) -> Result<(Video, Audio), Error> {
     let file = options.open_file(path, end).await?;
-    let video = file_video(&file, spec.video_encoding.is_some()).await;
-    let audio = file_audio(&file, spec.audio_encoding.is_some());
+    let decode = decodes_file(spec);
+    let video = file_video(&file, decode).await;
+    let audio = file_audio(&file, decode);
     match (video, audio) {
         (Err(video), Err(audio)) => Err(Error::invalid(format!(
             "nothing of {} can go out: {video}; {audio}",
@@ -502,6 +507,15 @@ async fn open_file(
             audio.unwrap_or_else(Audio::LeftOut),
         )),
     }
+}
+
+/// Returns whether a file `spec` names decodes, which it does when the spec has any encoding.
+///
+/// One answer for both tracks, so a spec that decodes the video for a
+/// ladder decodes the audio too.
+#[cfg(feature = "file")]
+fn decodes_file(spec: &MediaSpec) -> bool {
+    spec.video_encoding.is_some() || spec.audio_encoding.is_some()
 }
 
 /// Opens the video of `file`, decoded or as it is stored.
