@@ -539,13 +539,21 @@ async fn ticket_session(
 /// A receive-only link to the relay requests the ticket, without its relay
 /// and token, as its path. The relay serves the broadcast there, pulled from
 /// the publisher or pushed to it, and the subscription reads it at that
-/// name, from the link alone. Fails if the first dial of the relay fails.
-/// Once connected, waits until the relay serves the broadcast.
+/// name, from the link alone. Fails if the ticket's peer does not own its
+/// path, since what the relay serves there is taken for that peer's, and
+/// if the first dial of the relay fails. Once connected, waits until the
+/// relay serves the broadcast.
 async fn subscribe_through_relay(
     node: &Node,
     ticket: &BroadcastTicket,
     relay: iroh::EndpointId,
 ) -> Result<Subscription, Error> {
+    if !node.owns(ticket.peer(), ticket.path()) {
+        return Err(e!(Error::NotOwner {
+            path: ticket.path().clone(),
+            peer: ticket.peer(),
+        }));
+    }
     let name = BroadcastTicket::at(ticket.peer(), ticket.path().clone()).to_string();
     let path = Path::new(&name).map_err(|_| e!(Error::InvalidPath { path: name }))?;
     let link = relay::attach_ticket(node, relay, &path, ticket.token().cloned())?;

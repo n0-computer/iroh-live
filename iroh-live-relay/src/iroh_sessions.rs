@@ -610,7 +610,11 @@ fn raw_name(path: &str) -> &str {
 /// # Errors
 ///
 /// Fails with [`Error::TokenInPath`] for a ticket that holds a token, since
-/// a path shows up in logs.
+/// a path shows up in logs, and with [`Error::NotOwner`] for a ticket whose
+/// peer does not own its path. The relay serves a ticket's path whether it
+/// pulls or the publisher pushed there, and a viewer takes what it reads as
+/// the ticket peer's, so a ticket that names someone else's path would let
+/// one peer's broadcast pass for another's.
 pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTicket)>, Error> {
     let raw = raw_name(path);
     let (name, ticket) = match raw.parse::<BroadcastTicket>() {
@@ -627,6 +631,12 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
     };
     if ticket.token().is_some() {
         return Err(e!(Error::TokenInPath));
+    }
+    if !crate::pull::owns(&ticket) {
+        return Err(e!(Error::NotOwner {
+            path: ticket.path().clone(),
+            peer: ticket.peer(),
+        }));
     }
     Ok(Some((name, ticket)))
 }
@@ -847,6 +857,27 @@ mod tests {
         assert!(!a_browser_may_publish(&full));
         assert!(!a_browser_may_publish(&full.to_ascii_uppercase()));
         assert!(!a_browser_may_publish(bare));
+    }
+
+    /// A ticket whose peer does not own its path is refused, whatever it is pushed or pulled.
+    #[test]
+    fn a_requested_ticket_must_name_its_paths_owner() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let mallory = iroh::SecretKey::from_bytes(&[8; 32]).public();
+        let own = LiveLayout::default().path(peer, "cam").expect("a path");
+        let ticket = BroadcastTicket::at(peer, own.clone());
+        let (_, found) = requested_ticket(&format!("/{ticket}"))
+            .expect("an owned ticket")
+            .expect("a ticket");
+        assert_eq!(found.peer(), peer);
+
+        let forged = BroadcastTicket::at(mallory, own);
+        let err = requested_ticket(&format!("/{forged}")).expect_err("a forged owner");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        let custom =
+            BroadcastTicket::at(peer, moq_net::Path::new("fleet/kiosk/cam").expect("a path"));
+        let err = requested_ticket(&format!("/{custom}")).expect_err("no verifiable owner");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
     }
 
     #[test]

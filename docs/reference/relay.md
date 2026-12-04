@@ -249,9 +249,13 @@ it may publish, are decided at the path it dialed, the ticket's string.
 Whether it reads the pulled broadcast is decided at the ticket's path. So a
 token for `live/<id>/cam` lets it read that ticket and nothing else.
 
-The media relay pulls only a ticket whose path is the publisher's own, such as
-`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`, and refuses others with
-`NotOwner`. A pull ends ten seconds after the last session that named it.
+The media relay serves only a ticket whose path is its peer's own, such as
+`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`. It refuses a session
+that names any other ticket with `NotOwner`, whether it would pull the ticket
+or read what was pushed there, since a viewer takes what it reads for the
+ticket peer's broadcast. A viewer's node refuses such a ticket too, before it
+dials the media relay. A pull ends ten seconds after the last session that
+named it.
 
 | Pull limit | Default |
 |---|---|

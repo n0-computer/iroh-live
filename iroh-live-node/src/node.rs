@@ -557,7 +557,8 @@ impl Node {
     /// grant narrows again, and moq ends what local readers read there.
     ///
     /// A ticket that names a [relay](BroadcastTicket::relay) is read from
-    /// that media relay only, and claims nothing. The node attaches a
+    /// that media relay only, and claims nothing, but its peer must still own
+    /// its path, as for [`claim_path`](Self::claim_path). The node attaches a
     /// receive-only link to it that presents the ticket's
     /// [token](BroadcastTicket::token), offers the relay none of this node's
     /// publications, and brings in only the ticket's broadcast, into an
@@ -581,7 +582,8 @@ impl Node {
     /// # Errors
     ///
     /// As [`claim_path`](Self::claim_path), and as [`subscribe`](Self::subscribe).
-    /// Through a relay, fails with [`Error::RelayRefused`] if the relay
+    /// Through a relay, fails with [`Error::NotOwner`] if the ticket's peer
+    /// does not own its path, with [`Error::RelayRefused`] if the relay
     /// refuses the token, or a viewer without one, and with
     /// [`Error::RelayUnreachable`] if its first dial fails. Once the relay
     /// admitted the viewer, this waits until the relay serves the broadcast,

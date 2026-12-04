@@ -1322,3 +1322,24 @@ async fn a_ticket_whose_relay_cannot_be_reached_fails() {
     assert!(matches!(err, Error::RelayUnreachable { .. }), "{err:#}");
     alice.shutdown().await;
 }
+
+/// A ticket read through a media relay must name the owner of its path, as a direct one must.
+///
+/// Whatever the relay serves at the path is taken for the ticket peer's, so
+/// a ticket that names a friend at a stranger's path would pass the
+/// stranger's broadcast off as the friend's.
+#[tokio::test]
+#[traced_test]
+async fn a_relay_ticket_whose_peer_does_not_own_the_path_is_refused() {
+    let viewer = Peer::spawn().await;
+    let friend = iroh::SecretKey::generate().public();
+    let mallory = iroh::SecretKey::generate().public();
+    let relay = iroh::SecretKey::generate().public();
+    let path = moq_net::Path::new(&format!("live/{mallory}/cam")).expect("a path");
+    let forged = iroh_live_node::BroadcastTicket::at(friend, path).with_relay(relay);
+    let err = step("subscribe", viewer.node.subscribe_ticket(&forged))
+        .await
+        .expect_err("a forged owner");
+    assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+    viewer.shutdown().await;
+}

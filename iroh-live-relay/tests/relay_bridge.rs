@@ -3619,3 +3619,60 @@ async fn a_browser_keeps_to_the_token_bounds() {
         "a token past --max-token-lifetime was admitted"
     );
 }
+
+/// The relay refuses a session that names a ticket whose peer does not own its path, on every transport.
+///
+/// Mallory pushes her own broadcast and shares a ticket that names a friend
+/// at her path. Served, the viewer would take her broadcast for the friend's.
+#[tokio::test]
+async fn a_ticket_whose_peer_does_not_own_its_path_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::shipped().http().start().await;
+    let (_mallory_endpoint, mallory) = relay_node().await;
+    let (path, _published) = publish_own(&mallory, "cam");
+    let _push = connected(
+        &mallory,
+        RelayConfig::iroh(relay.iroh_id).with_consume(false),
+    )
+    .await;
+    routed(&relay.cluster.origin.consume(), &path).await;
+    let friend = iroh::SecretKey::generate().public();
+    let forged = iroh_live::BroadcastTicket::at(friend, moq_net::Path::new(&path).expect("a path"));
+    let name = forged.to_string();
+
+    let (_viewer_endpoint, viewer) = relay_node().await;
+    let url = format!("iroh://{}/{name}", relay.iroh_id)
+        .parse()
+        .expect("a valid URL");
+    let link = viewer.attach_relay(RelayConfig::new(url)).expect("attach");
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+
+    let browser = moq_tokio::origin::spawn();
+    let mut url = relay.url();
+    url.set_path(&name);
+    let _session = tokio::time::timeout(
+        TIMEOUT,
+        noq_client()
+            .with_subscriber(browser.clone())
+            .connect(url)
+            .into_future(),
+    )
+    .await;
+    assert!(
+        !routed_soon(&browser, "").await,
+        "a browser read the forged ticket"
+    );
+    for path in [
+        format!("/announced/{name}"),
+        format!("/fetch/{name}/catalog.json"),
+    ] {
+        let (status, body) = http_get(&relay, &path).await;
+        assert!(
+            (400..500).contains(&status),
+            "{path} answered {status}: {body}"
+        );
+    }
+
+    viewer.shutdown().await;
+    mallory.shutdown().await;
+}
