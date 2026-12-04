@@ -231,11 +231,11 @@ impl IrohSessions {
         // A session that names a ticket reads the pulled broadcast at that
         // name, if the decision at the ticket's path lets it read there.
         let mut reads = grant.subscribe.clone();
-        let source = requested.as_ref().and_then(|(name, _)| {
+        let source = requested.as_ref().and_then(|(name, ticket)| {
             if reads_ticket && let Ok(alias) = name.parse::<Prefix>() {
                 reads.extend([alias]);
             }
-            crate::pull::mounted(&self.cluster, name)
+            crate::pull::mounted(&self.cluster, name, ticket)
         });
         let serving = (!reads.is_empty())
             .then(|| {
@@ -558,31 +558,43 @@ pub(crate) fn browser_rules() -> moq_auth::Permissions {
 /// A URL carries the name percent-encoded, so `/my%20cam` asks for `my cam`.
 /// A name that does not decode to UTF-8 is none.
 pub(crate) fn requested_name(path: &str) -> Option<String> {
-    let path = path.split('?').next().unwrap_or_default();
-    // A ticket is read from the raw path: its own escapes are part of it, and
-    // decoding them first would change what it names.
-    let raw = path.trim_start_matches('/');
-    if raw.parse::<BroadcastTicket>().is_ok() {
-        return Some(raw.to_owned());
-    }
-    let name = percent_encoding::percent_decode_str(raw)
+    let name = percent_encoding::percent_decode_str(raw_name(path))
         .decode_utf8()
         .ok()?;
     (!name.is_empty()).then(|| name.into_owned())
 }
 
+/// Returns the name in `path` as it was sent: without the leading slash and the query.
+fn raw_name(path: &str) -> &str {
+    path.split('?')
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('/')
+}
+
 /// Returns the ticket a session asked for in its `path`, with the name it asked for it under.
+///
+/// A ticket is read from the raw path first: its own escapes are part of it,
+/// and decoding them first would change what it names. Each spelling is
+/// parsed once.
 ///
 /// # Errors
 ///
 /// Fails with [`Error::TokenInPath`] for a ticket that holds a token, since
 /// a path shows up in logs.
 pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTicket)>, Error> {
-    let Some(name) = requested_name(path) else {
-        return Ok(None);
-    };
-    let Ok(ticket) = name.parse::<BroadcastTicket>() else {
-        return Ok(None);
+    let raw = raw_name(path);
+    let (name, ticket) = match raw.parse::<BroadcastTicket>() {
+        Ok(ticket) => (raw.to_owned(), ticket),
+        Err(_) => {
+            let Some(name) = requested_name(path) else {
+                return Ok(None);
+            };
+            let Ok(ticket) = name.parse::<BroadcastTicket>() else {
+                return Ok(None);
+            };
+            (name, ticket)
+        }
     };
     if ticket.token().is_some() {
         return Err(e!(Error::TokenInPath));

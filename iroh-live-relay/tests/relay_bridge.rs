@@ -693,7 +693,8 @@ async fn session_closed(node: &iroh_live::Node, peer: iroh::EndpointId, what: &s
 
 /// Returns the cluster as a session that named the ticket `name` reads it.
 fn pulled(cluster: &Cluster, name: &str) -> Cluster {
-    iroh_live_relay::pull::mounted(cluster, name).expect("a ticket the cluster mounts")
+    let ticket = name.parse().expect("a ticket");
+    iroh_live_relay::pull::mounted(cluster, name, &ticket).expect("a ticket the cluster mounts")
 }
 
 /// Waits until `name` has a route in `cluster` if `present`, or has none if not.

@@ -109,3 +109,23 @@ async fn a_client_starts_new_dials_at_a_limited_rate() {
     let _other = start(&pulls, browser(1), &third).expect("another client");
     drop(first_guard);
 }
+
+/// Spellings of one ticket share one pull, so they count once toward the limits.
+#[tokio::test]
+async fn spellings_of_one_ticket_share_a_pull() {
+    let (cluster, _driver) = cluster();
+    let mut limits = Limits::default();
+    limits.total = 1;
+    let pulls = Pulls::new(endpoint().await, cluster).with_limits(limits);
+    let ticket = ticket();
+    let (lower, upper) = (ticket.to_string(), ticket.to_qr_string());
+    assert_ne!(lower, upper);
+    let respelled: BroadcastTicket = upper.parse().expect("either case parses");
+
+    let _first = pulls
+        .start(browser(1), &lower, &ticket)
+        .expect("room for the first");
+    let _second = pulls
+        .start(browser(2), &upper, &respelled)
+        .expect("joins the pull rather than dialing again");
+}
