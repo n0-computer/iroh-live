@@ -230,57 +230,123 @@ pub struct InvalidPrincipal {
     pub reason: String,
 }
 
-/// Parses a principal as a node's settings name it: `KEY[@ROOT]`.
+/// A key whose capability chains a node accepts, and the root that limits them, as `KEY[@ROOT]` names it.
 ///
-/// The text splits at the first `@`, which a key never holds. `KEY` parses
-/// as `K`, such as an iroh public key. `ROOT` is a literal path that limits
-/// what the principal's chains grant, and may start and end with `/`.
-/// Without it the principal's chains may grant every path. An `@` with an
-/// empty root, or `/` alone, is refused, so that an unset variable in
+/// The text form splits at the first `@`, which a key never holds. `KEY`
+/// parses as `K`, such as an iroh public key. `ROOT` is a literal path that
+/// limits what the principal's chains grant, and may start and end with
+/// `/`. Without it the principal's chains may grant every path. An `@` with
+/// an empty root, or `/` alone, is refused, so that an unset variable in
 /// `$KEY@$ROOT` does not grant every path.
-///
-/// # Errors
-///
-/// Fails if the key does not parse as `K`, or the root is no literal path.
 ///
 /// # Examples
 ///
 /// ```
-/// use moq_ext_access::policy::parse_principal;
+/// use moq_ext_access::policy::Principal;
 ///
-/// let (key, root) = parse_principal::<String>("team@/spaces/team/")?;
-/// assert_eq!((key.as_str(), root.as_str()), ("team", "spaces/team"));
+/// let principal: Principal<String> = "team@/spaces/team/".parse()?;
+/// assert_eq!(principal.key(), "team");
+/// assert_eq!(principal.root().as_str(), "spaces/team");
+/// assert_eq!(principal.to_string(), "team@spaces/team");
 /// # Ok::<_, moq_ext_access::policy::InvalidPrincipal>(())
 /// ```
-pub fn parse_principal<K>(text: &str) -> Result<(K, Prefix), InvalidPrincipal>
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(
+    try_from = "String",
+    bound(deserialize = "K: FromStr, K::Err: fmt::Display")
+)]
+pub struct Principal<K> {
+    key: K,
+    root: Prefix,
+}
+
+impl<K> Principal<K> {
+    /// Creates a principal whose chains may grant every path.
+    #[must_use]
+    pub fn new(key: K) -> Self {
+        Self {
+            key,
+            root: Prefix::all(),
+        }
+    }
+
+    /// Returns this principal with its chains' grants limited to the paths at or below `root`.
+    #[must_use]
+    pub fn with_root(mut self, root: Prefix) -> Self {
+        self.root = root;
+        self
+    }
+
+    /// Returns the principal's key.
+    pub fn key(&self) -> &K {
+        &self.key
+    }
+
+    /// Returns the root that limits the principal's chains, empty for every path.
+    pub fn root(&self) -> &Prefix {
+        &self.root
+    }
+}
+
+impl<K: fmt::Display> fmt::Display for Principal<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.root.as_str() {
+            "" => write!(f, "{}", self.key),
+            root => write!(f, "{}@{root}", self.key),
+        }
+    }
+}
+
+impl<K> FromStr for Principal<K>
 where
     K: FromStr,
     K::Err: fmt::Display,
 {
-    let invalid = |reason: String| InvalidPrincipal {
-        text: text.to_owned(),
-        reason,
-    };
-    let (key, root) = match text.split_once('@') {
-        Some((key, root)) => (key, Some(root)),
-        None => (text, None),
-    };
-    let key = key
-        .parse::<K>()
-        .map_err(|err| invalid(format!("the key does not parse: {err}")))?;
-    let root = match root.map(|root| root.trim_matches('/')) {
-        None => Prefix::all(),
-        // Likely `$KEY@$ROOT` with an unset variable, which must not mean every path.
-        Some("") => {
-            return Err(invalid(
-                "the root after `@` is empty; leave out the `@` for every path".to_owned(),
-            ));
-        }
-        Some(root) => root
-            .parse::<Prefix>()
-            .map_err(|err| invalid(format!("the root is not a literal path: {err}")))?,
-    };
-    Ok((key, root))
+    type Err = InvalidPrincipal;
+
+    /// Parses `KEY[@ROOT]`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the key does not parse as `K`, or the root is no literal path.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = |reason: String| InvalidPrincipal {
+            text: text.to_owned(),
+            reason,
+        };
+        let (key, root) = match text.split_once('@') {
+            Some((key, root)) => (key, Some(root)),
+            None => (text, None),
+        };
+        let key = key
+            .parse::<K>()
+            .map_err(|err| invalid(format!("the key does not parse: {err}")))?;
+        let root = match root.map(|root| root.trim_matches('/')) {
+            None => Prefix::all(),
+            // Likely `$KEY@$ROOT` with an unset variable, which must not mean every path.
+            Some("") => {
+                return Err(invalid(
+                    "the root after `@` is empty; leave out the `@` for every path".to_owned(),
+                ));
+            }
+            Some(root) => root
+                .parse::<Prefix>()
+                .map_err(|err| invalid(format!("the root is not a literal path: {err}")))?,
+        };
+        Ok(Self { key, root })
+    }
+}
+
+impl<K> TryFrom<String> for Principal<K>
+where
+    K: FromStr,
+    K::Err: fmt::Display,
+{
+    type Error = InvalidPrincipal;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
 }
 
 /// A [`TokenVerifier`] of rcan capability chains that a principal issued.

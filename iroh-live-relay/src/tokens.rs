@@ -2,8 +2,6 @@
 
 use std::{
     collections::VecDeque,
-    fmt,
-    str::FromStr,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
@@ -11,12 +9,11 @@ use std::{
 use iroh::{EndpointId, PublicKey};
 use moq_ext_access::policy::{
     Authorization, Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, Revocations,
-    TokenVerifier, parse_principal,
+    TokenVerifier,
 };
 use moq_net::Prefix;
-use n0_error::e;
 
-use crate::{Config, Error, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
+use crate::{Config, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
 
 /// A key whose rcan capability chains the relay accepts, and the root that limits them.
 ///
@@ -36,75 +33,7 @@ use crate::{Config, Error, OwnPaths, iroh_sessions::own_paths, watched::KeyFile}
 /// assert_eq!(whole_relay.to_string(), team.to_string());
 /// # Ok::<_, Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(try_from = "String")]
-pub struct RcanPrincipal {
-    key: PublicKey,
-    root: Prefix,
-}
-
-impl RcanPrincipal {
-    /// Creates a principal whose chains may grant anything on the relay.
-    #[must_use]
-    pub fn new(key: PublicKey) -> Self {
-        Self {
-            key,
-            root: Prefix::all(),
-        }
-    }
-
-    /// Returns this principal with its chains' grants limited to the paths at or below `root`.
-    #[must_use]
-    pub fn with_root(mut self, root: Prefix) -> Self {
-        self.root = root;
-        self
-    }
-
-    /// Returns the principal's public key.
-    #[must_use]
-    pub fn key(&self) -> PublicKey {
-        self.key
-    }
-
-    /// Returns the root that limits the principal's chains, empty for the whole relay.
-    #[must_use]
-    pub fn root(&self) -> &Prefix {
-        &self.root
-    }
-}
-
-impl fmt::Display for RcanPrincipal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.root.is_empty() {
-            write!(f, "{}", self.key)
-        } else {
-            write!(f, "{}@{}", self.key, self.root)
-        }
-    }
-}
-
-impl FromStr for RcanPrincipal {
-    type Err = Error;
-
-    /// Parses `KEY[@ROOT]`, as [`parse_principal`] does.
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let (key, root) = parse_principal::<PublicKey>(value).map_err(|err| {
-            e!(Error::AccessConfig {
-                // Reads "--rcan-principal `KEY`: why".
-                message: format!("--rcan-{err}"),
-            })
-        })?;
-        Ok(Self::new(key).with_root(root))
-    }
-}
-
-impl TryFrom<String> for RcanPrincipal {
-    type Error = Error;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        value.parse()
-    }
-}
+pub type RcanPrincipal = moq_ext_access::policy::Principal<PublicKey>;
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
@@ -181,8 +110,8 @@ impl IrohTokens {
             .principals
             .iter()
             .map(|principal| {
-                let mut verifier = RcanVerifier::new(principal.key.as_verifying_key())
-                    .with_root(principal.root.clone());
+                let mut verifier = RcanVerifier::new(principal.key().as_verifying_key())
+                    .with_root(principal.root().clone());
                 if let Some(revoked) = &revoked {
                     verifier = verifier.with_revocations(revoked.clone());
                 }
@@ -191,7 +120,7 @@ impl IrohTokens {
                 // token, so to every chain too.
                 let own_paths = match own_paths {
                     OwnPaths::None => false,
-                    OwnPaths::Tokens => principal.root.is_empty(),
+                    OwnPaths::Tokens => principal.root().is_empty(),
                     OwnPaths::Everyone => true,
                 };
                 Principal {
@@ -423,7 +352,7 @@ mod tests {
             format!("{team}@/"),
         ] {
             let err = bad.parse::<RcanPrincipal>().expect_err(&bad);
-            assert!(matches!(err, Error::AccessConfig { .. }), "{err}");
+            assert!(err.to_string().contains("principal"), "{err}");
         }
     }
 

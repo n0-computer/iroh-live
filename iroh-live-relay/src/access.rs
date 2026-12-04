@@ -176,7 +176,7 @@ impl Access {
             .rcan
             .principals
             .iter()
-            .any(|principal| principal.key() == relay_id)
+            .any(|principal| *principal.key() == relay_id)
         {
             return Err(config_error(
                 "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
