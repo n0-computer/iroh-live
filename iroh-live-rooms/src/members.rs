@@ -1,6 +1,11 @@
 //! Following one broadcast of every member, or of one: a task per member, the subscriptions to a member, and the value reader built on both.
 
-use std::{collections::HashMap, fmt, future::Future, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    future::Future,
+    time::Duration,
+};
 
 use iroh::EndpointId;
 use iroh_live_node::{Subscription, json::Timed};
@@ -379,6 +384,19 @@ impl<T> MemberValues<T> {
     pub async fn recv(&mut self) -> Option<MemberValue<T>> {
         self.rx.recv().await
     }
+
+    /// Takes every update waiting, and returns each member's newest.
+    ///
+    /// For a frame loop that applies one state per member and frame: the
+    /// older updates of a member that wrote several since the last frame
+    /// are dropped. A member that stopped publishing maps to `None`.
+    pub fn try_recv_latest(&mut self) -> BTreeMap<EndpointId, Option<Timed<T>>> {
+        let mut latest = BTreeMap::new();
+        while let Some(update) = self.try_recv() {
+            latest.insert(update.member, update.value);
+        }
+        latest
+    }
 }
 
 /// Keeps one `start` task per member that lists `name`, until dropped or the room is left.
@@ -512,7 +530,39 @@ async fn read_once<T: DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
+    use iroh::SecretKey;
+    use moq_net::Timestamp;
+
     use super::*;
+
+    /// Only each member's newest update is kept, including a stop.
+    #[tokio::test]
+    async fn the_latest_update_per_member_wins() {
+        let (tx, rx) = mpsc::channel(8);
+        let mut values = MemberValues {
+            rx,
+            _follow: AbortOnDropHandle::new(tokio::spawn(async {})),
+        };
+        let (a, b) = (
+            SecretKey::from_bytes(&[1; 32]).public(),
+            SecretKey::from_bytes(&[2; 32]).public(),
+        );
+        let at = Timestamp::from(moq_net::time::Instant::now());
+        let updates = [(a, Some(1)), (b, Some(2)), (a, Some(3)), (b, None)];
+        for (member, value) in updates {
+            let value = value.map(|value| Timed::new(value, at));
+            tx.send(MemberValue { member, value }).await.expect("open");
+        }
+        let latest = values.try_recv_latest();
+        let latest: Vec<_> = latest
+            .into_iter()
+            .map(|(member, value)| (member, value.map(|timed| timed.value)))
+            .collect();
+        let mut expected = vec![(a, Some(3)), (b, None)];
+        expected.sort_by_key(|(member, _)| *member);
+        assert_eq!(latest, expected);
+        assert!(values.try_recv_latest().is_empty());
+    }
 
     /// Subscriptions that end early wait longer each time, up to the most, and one that served on resets the wait.
     #[tokio::test(start_paused = true)]
