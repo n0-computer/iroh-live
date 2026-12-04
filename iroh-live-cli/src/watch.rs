@@ -752,9 +752,18 @@ mod window {
             }
         }
 
-        /// Draws the picture, and the overlay while the pointer moves.
+        /// Draws the picture, and the control bar while the pointer moves.
+        ///
+        /// The bar runs along the bottom of the window, with the stats
+        /// overlay of `--debug` stacked on top of it. Both stay up while
+        /// the pointer is on the bar, a picker is open, or a stats panel
+        /// is expanded.
         fn watch_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-            let show_overlay = self.cursor.update(ctx, self.overlay_expanded());
+            let on_bar = ctx
+                .pointer_hover_pos()
+                .is_some_and(|pos| crate::ui::bottom_bar_rect(ctx).contains(pos));
+            let pinned = on_bar || egui::Popup::is_any_open(ctx) || self.overlay_expanded();
+            let show_controls = self.cursor.update(ctx, pinned);
             let available = ui.available_size();
             let video_rect = egui::Rect::from_min_size(ui.cursor().min, available);
 
@@ -762,24 +771,22 @@ mod window {
                 return;
             };
             watching.remote.draw(ui, available);
-            if !show_overlay {
+            if !show_controls {
                 return;
             }
 
-            let title = watching.title.clone();
-            crate::ui::top_bar(ui, ctx, &title);
-            if self.options.debug {
-                watching.remote.draw_overlay(ui, video_rect);
-            }
-
             let mut rescan = false;
-            crate::ui::control_panel(ctx, "watch-controls", |ui| {
+            let bar = crate::ui::bottom_bar(ctx, "watch-controls", &watching.title, |ui| {
                 watching.remote.controls(ui, "watch");
                 rescan = ui
                     .button("Scan")
                     .on_hover_text("Read a new ticket off a QR code")
                     .clicked();
             });
+            if self.options.debug {
+                let above_bar = video_rect.with_max_y(bar.min.y);
+                watching.remote.draw_overlay(ui, above_bar);
+            }
             let previous = rescan.then(|| watching.previous());
             if let Some(previous) = previous {
                 self.enter_scan(ctx, Some(previous));

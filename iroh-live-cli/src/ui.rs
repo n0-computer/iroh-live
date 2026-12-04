@@ -52,6 +52,11 @@ pub(crate) fn run_window<A: eframe::App + 'static>(
 /// Height of the top bar, in points.
 const TOP_BAR_HEIGHT: f32 = 24.0;
 
+/// Height of the bottom control bar, in points.
+///
+/// Leaves room around a combo box at the default text size.
+const BOTTOM_BAR_HEIGHT: f32 = 36.0;
+
 /// How long the pointer must sit still before the overlay fades out.
 const CURSOR_IDLE: Duration = Duration::from_secs(2);
 
@@ -82,6 +87,79 @@ pub(crate) fn top_bar(ui: &mut egui::Ui, ctx: &egui::Context, text: &str) {
     fullscreen_button(ui, ctx, bar);
 }
 
+/// Returns the rect of the [`bottom_bar`], along the bottom of the window.
+pub(crate) fn bottom_bar_rect(ctx: &egui::Context) -> egui::Rect {
+    let content = ctx.content_rect();
+    egui::Rect::from_min_max(
+        egui::pos2(content.min.x, content.max.y - BOTTOM_BAR_HEIGHT),
+        content.max,
+    )
+}
+
+/// Draws `contents` in an opaque black bar along the bottom of the window.
+///
+/// The bar spans the window, as a video player's controls do, and leaves
+/// the picture above it uncovered. `title` sits at its right end, cut short
+/// to fit, and a click on it copies it to the clipboard. A fullscreen
+/// toggle follows it. Returns the rect of the bar, so the caller can stack
+/// panels on top of it.
+pub(crate) fn bottom_bar(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> egui::Rect {
+    let bar = bottom_bar_rect(ctx);
+    egui::Area::new(egui::Id::unique(id))
+        .fixed_pos(bar.min)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            // The bar is black whatever the system theme, so its widgets are
+            // the dark ones.
+            *ui.visuals_mut() = egui::Visuals::dark();
+            ui.painter().rect_filled(bar, 0.0, egui::Color32::BLACK);
+            let layout = egui::Layout::left_to_right(egui::Align::Center);
+            let inner = bar.shrink2(egui::vec2(10.0, 0.0));
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(inner).layout(layout),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    contents(ui);
+                    let end = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(end, |ui| bar_end(ui, ctx, title));
+                },
+            );
+        });
+    bar
+}
+
+/// Draws the fullscreen toggle and `title`, right to left, at the end of the bottom bar.
+fn bar_end(ui: &mut egui::Ui, ctx: &egui::Context, title: &str) {
+    let fullscreen = is_fullscreen(ctx);
+    let label = if fullscreen {
+        "Exit fullscreen"
+    } else {
+        "Fullscreen"
+    };
+    if ui.button(label).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+    }
+    let text = egui::RichText::new(title)
+        .monospace()
+        .color(egui::Color32::GRAY);
+    let title_label = egui::Label::new(text)
+        .truncate()
+        .sense(egui::Sense::click());
+    if ui.add(title_label).on_hover_text("Click to copy").clicked() {
+        ctx.copy_text(title.to_string());
+    }
+}
+
+/// Returns whether the window is in fullscreen.
+fn is_fullscreen(ctx: &egui::Context) -> bool {
+    ctx.input(|input| input.viewport().fullscreen.unwrap_or(false))
+}
+
 /// Draws the fullscreen toggle at the right end of the top bar.
 fn fullscreen_button(ui: &mut egui::Ui, ctx: &egui::Context, bar: egui::Rect) {
     let size = egui::vec2(20.0, 16.0);
@@ -103,8 +181,7 @@ fn fullscreen_button(ui: &mut egui::Ui, ctx: &egui::Context, bar: egui::Rect) {
         color,
     );
     if response.clicked() {
-        let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fullscreen(ctx)));
     }
 }
 
