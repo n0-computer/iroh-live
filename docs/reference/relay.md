@@ -94,8 +94,10 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   bound the media relay sends an iroh client a GOAWAY, and the client dials
   a new session with its token while the old one serves for up to five
   seconds. The client sees no refusal. A browser gets no GOAWAY: moq-relay
-  closes its session as expired, and the viewer dials again. A session whose
-  token expires first closes as expired.
+  closes its session as expired, and the viewer dials again. The bound runs
+  from the session's first admission, so a fresh token a browser presents
+  in band does not extend it. A session whose token expires first closes as
+  expired.
 - A token valid for longer than `--max-token-lifetime` is refused, and so is
   a token without an expiry. The bound holds for every link of a chain,
   since each holder can delegate until its own link expires: a chain with a
@@ -162,13 +164,14 @@ is decided again:
 - A session keeps serving while its policy decides it again. A policy that
   does not answer within ten seconds leaves the session as it was, and the
   next change asks again.
-- A browser session keeps its grant until its token or `--max-session`
-  expires.
+- A browser session whose token no longer verifies loses its grant, and
+  moq-relay closes it. Otherwise it keeps its grant until its token or
+  `--max-session` expires.
 
 Browsers and iroh clients verify with the same keys, which the media relay
 reads from the file itself, so a JWK and a JWK set are both fine and a
 rotation from one to the other needs no restart. A file that is gone refuses
-every JWT and closes the iroh sessions it admitted. A file that is there but
+every JWT and closes the sessions it admitted, browser and iroh alike. A file that is there but
 does not parse, as it may be for a moment while an editor rewrites it,
 refuses new tokens and keeps the live sessions, which are decided again with
 the keys last read. To revoke every token, remove the file or write a set

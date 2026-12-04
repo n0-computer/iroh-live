@@ -263,9 +263,13 @@ impl Access {
         SystemTime::now().checked_add(self.max_session)
     }
 
-    /// Returns when a session admitted with a token that `expires` ends, and whether `--max-session` ends it first.
-    pub(crate) fn session_end(&self, expires: Option<SystemTime>) -> (Option<SystemTime>, bool) {
-        session_end(expires, self.session_bound())
+    /// Returns when a session first admitted at `start` ends on a token that `expires`, and whether `--max-session` ends it first.
+    pub(crate) fn session_end(
+        &self,
+        expires: Option<SystemTime>,
+        start: SystemTime,
+    ) -> (Option<SystemTime>, bool) {
+        session_end(expires, start.checked_add(self.max_session))
     }
 
     /// Starts the pull of `ticket` for a session that named it as `name`, if the session may pull.

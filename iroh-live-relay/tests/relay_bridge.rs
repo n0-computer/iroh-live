@@ -2194,6 +2194,45 @@ async fn a_key_file_that_breaks_or_goes_refuses_new_tokens_alike() {
     new.shutdown().await;
 }
 
+/// A live browser session loses its grant once the key file no longer verifies its token.
+///
+/// A file that does not parse keeps it, as it keeps an iroh client's. A file
+/// rotated to other keys, or removed, ends it.
+#[tokio::test]
+async fn a_removed_or_rotated_key_file_ends_live_browser_sessions() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let file = relay
+        .keys_file
+        .as_ref()
+        .expect("a key file")
+        .path()
+        .to_owned();
+    let token = || jwt(&keys, claims(&["studio"], &[""]));
+    let mut updates = relay.cluster.origin.consume().announced();
+    let _first = browser_publishing(&relay, "studio/first", &token()).await;
+    routed(&relay.cluster.origin.consume(), "studio/first").await;
+
+    std::fs::write(&file, "").expect("empties the file");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        routed_soon(&relay.cluster.origin, "studio/first").await,
+        "a file that does not parse ended a live browser session"
+    );
+
+    relay.rotate_keys(&signing_keys());
+    retracted(&mut updates, "studio/first").await;
+
+    // The relay reads the file once a second.
+    relay.rotate_keys(&keys);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let _second = browser_publishing(&relay, "studio/second", &token()).await;
+    routed(&relay.cluster.origin.consume(), "studio/second").await;
+    std::fs::remove_file(&file).expect("removes the file");
+    retracted(&mut updates, "studio/second").await;
+}
+
 /// With a key, an iroh client's session closes when its token expires, and its broadcast leaves.
 #[tokio::test]
 async fn an_iroh_clients_session_closes_when_its_token_expires() {
