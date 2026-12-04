@@ -53,6 +53,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 toml = "1"
 # Parses `--max-session`, and formats it for the startup line.
 humantime = "2.3"
+humantime-serde = "1.1.1"
 
 [features]
 # aws-lc-rs until kixel-ai/rind#1278 is released, then `crypto-rind`. See

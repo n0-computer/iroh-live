@@ -268,7 +268,7 @@ pub struct AuthConfig {
     /// dials a new session with the same token. A browser's session closes as
     /// expired, and the viewer dials again.
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
-    #[serde(deserialize_with = "duration")]
+    #[serde(with = "humantime_serde")]
     pub max_session: Duration,
 }
 
@@ -476,12 +476,6 @@ fn toml_error(text: &str, err: &toml::de::Error) -> String {
         .map_or(0, |last| last.chars().count())
         + 1;
     format!("line {line}, column {column}: {}", err.message())
-}
-
-/// Parses a duration as `--max-session` does, such as `12h`.
-fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    humantime::parse_duration(&text).map_err(serde::de::Error::custom)
 }
 
 /// Parses `auth.url`, with an error that does not quote the URL.
