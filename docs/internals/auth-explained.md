@@ -551,8 +551,8 @@ key file, the revocations and the token verifier.
   under `live/<id>/` and `rooms/<id>/`. On a private one the policy is a
   `Verify` over the crate-internal `IrohTokens`, with the public prefixes
   as its fallback, or a refusal without them. `IrohTokens` sends a JWT to
-  the keys of the key file, and an `rcan2:` chain to the principal whose
-  key issued its first link, read before any signature. Every token must
+  the keys of the key file, and an `rcan2:` chain to the principal that
+  issued its first link. Every token must
   expire within `--max-token-lifetime`. A chain may also end at the media
   relay's own endpoint id, in a link the client signed.
 - The media relay reads the key file and the revocation file once a second,

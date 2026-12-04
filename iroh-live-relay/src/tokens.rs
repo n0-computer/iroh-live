@@ -1,7 +1,6 @@
 //! The relay's token verifier for iroh clients: JWTs and rcan capability chains.
 
 use std::{
-    collections::BTreeMap,
     fmt,
     str::FromStr,
     sync::Arc,
@@ -109,10 +108,8 @@ impl TryFrom<String> for RcanPrincipal {
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
-/// A token that starts with `rcan2:` is a capability chain. Its first issuer
-/// is read before any signature, so a chain from no principal costs no
-/// signature check, and the first principal that accepts it decides. Any
-/// other token is a JWT. A token the relay has no verifier for is a
+/// A token that starts with `rcan2:` is a capability chain, and the first
+/// principal that accepts it decides. Any other token is a JWT. A token the relay has no verifier for is a
 /// rejection, so a client cannot get the anonymous rules by sending one.
 ///
 /// Every token, and every link of a chain, must expire within
@@ -123,8 +120,7 @@ pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
     /// Whether a JWT rooted at `/` also lets the client publish at its own paths.
     own_paths: bool,
-    /// The principals' verifiers, by the principal's key.
-    principals: BTreeMap<[u8; 32], Vec<Principal>>,
+    principals: Vec<Principal>,
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
     pulls: bool,
@@ -150,22 +146,24 @@ impl IrohTokens {
     ) -> Self {
         // `everyone` gets them without a token, so with one too.
         let own_paths = config.auth.own_paths != OwnPaths::None;
-        let mut principals: BTreeMap<[u8; 32], Vec<Principal>> = BTreeMap::new();
-        for principal in &config.auth.rcan.principals {
-            let mut verifier = RcanVerifier::new(principal.key.as_verifying_key())
-                .with_root(principal.root.clone())
-                .with_service(relay_id.as_verifying_key());
-            if let Some(revoked) = &revoked {
-                verifier = verifier.with_revocations(revoked.clone());
-            }
-            principals
-                .entry(*principal.key.as_bytes())
-                .or_default()
-                .push(Principal {
+        let principals = config
+            .auth
+            .rcan
+            .principals
+            .iter()
+            .map(|principal| {
+                let mut verifier = RcanVerifier::new(principal.key.as_verifying_key())
+                    .with_root(principal.root.clone())
+                    .with_service(relay_id.as_verifying_key());
+                if let Some(revoked) = &revoked {
+                    verifier = verifier.with_revocations(revoked.clone());
+                }
+                Principal {
                     verifier,
                     own_paths: own_paths && principal.root.is_empty(),
-                });
-        }
+                }
+            })
+            .collect();
         Self {
             keys,
             own_paths,
@@ -216,11 +214,6 @@ impl IrohTokens {
                 "this relay verifies no rcan chains, only JWTs",
             ));
         }
-        let principal = Chain::peek_principal(token)?;
-        let candidates = self
-            .principals
-            .get(principal.as_bytes())
-            .ok_or_else(|| Rejection::new("no rcan principal of this relay issued the chain"))?;
         let chain: Chain = token.parse()?;
         if self.max_lifetime != Duration::MAX && !chain.every_link_expires() {
             return Err(Rejection::new(
@@ -234,7 +227,7 @@ impl IrohTokens {
             Purpose::Session
         };
         let (mut expired, mut last) = (None, None);
-        for principal in candidates {
+        for principal in &self.principals {
             match principal
                 .verifier
                 .verify_chain(&chain, request.peer(), purpose)
@@ -413,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chain_from_no_principal_is_refused_before_any_verifier() {
+    fn a_chain_from_no_principal_is_refused() {
         let (team, stranger, device) = (key(1), key(3), key(2));
         let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
         let rejection = verifier

@@ -674,17 +674,41 @@ impl Chain {
 
     /// Decodes the binary form, within the size limits.
     ///
-    /// The limits, the link versions and that the links follow each other
-    /// from one principal are checked before any signature.
-    ///
     /// # Errors
     ///
     /// Fails with the [`ChainError`] that names the first problem.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChainError> {
-        let raw = checked_links(bytes)?;
-        let mut links = Vec::with_capacity(raw.len());
-        for link in raw {
-            links.push(Delegation::<ResourceCap>::decode(link).map_err(decode_error)?);
+        if bytes.len() > MAX_CHAIN_BYTES {
+            return Err(ChainError::TooLarge);
+        }
+        let (raw, rest) = postcard::take_from_bytes::<Vec<&[u8]>>(bytes)
+            .map_err(|err| ChainError::malformed(format!("not a sequence of links: {err}")))?;
+        if !rest.is_empty() {
+            return Err(ChainError::malformed("trailing bytes after the last link"));
+        }
+        if raw.is_empty() {
+            return Err(ChainError::Empty);
+        }
+        if raw.len() > MAX_LINKS {
+            return Err(ChainError::TooManyLinks { links: raw.len() });
+        }
+        if raw.iter().any(|link| link.len() > MAX_LINK_BYTES) {
+            return Err(ChainError::TooLarge);
+        }
+        let links = raw
+            .into_iter()
+            .map(|link| Delegation::<ResourceCap>::decode(link).map_err(decode_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        let principal = links[0].issuer();
+        let follows = links
+            .windows(2)
+            .all(|pair| pair[1].issuer() == pair[0].audience());
+        let owned = links.iter().all(|link| {
+            link.capability_owner()
+                .is_none_or(|owner| owner == principal)
+        });
+        if !follows || !owned {
+            return Err(ChainError::Broken);
         }
         let meet = links
             .iter()
@@ -692,21 +716,6 @@ impl Chain {
             .reduce(|meet, cap| meet.meet(&cap))
             .expect("a chain has a link");
         Ok(Self { links, meet })
-    }
-
-    /// Returns the key that issued the first link of `token`, before checking any signature.
-    ///
-    /// A verifier can so refuse a chain from a principal it does not trust
-    /// without verifying a signature.
-    ///
-    /// # Errors
-    ///
-    /// Fails as [`FromStr`] does, except for the signature and capability checks.
-    pub fn peek_principal(token: &str) -> Result<VerifyingKey, ChainError> {
-        let bytes = token_bytes(token)?;
-        let raw = checked_links(&bytes)?;
-        VerifyingKey::from_bytes(&header(raw[0])?.issuer)
-            .map_err(|_| ChainError::malformed("the first issuer is not an ed25519 key"))
     }
 
     /// Reports whether `token` starts like a chain, `rcan1:` included, without decoding it.
@@ -777,117 +786,6 @@ fn token_bytes(token: &str) -> Result<Vec<u8>, ChainError> {
     data_encoding::BASE32_NOPAD_NOCASE
         .decode(encoded.as_bytes())
         .map_err(|err| ChainError::malformed(format!("not base32: {err}")))
-}
-
-/// The fields of a link's header, read at their fixed offsets before its signature is checked.
-struct Header {
-    issuer: [u8; 32],
-    audience: [u8; 32],
-    /// The capability's owner: the issuer, the named root, or `None` for an auto-delegation.
-    owner: Option<[u8; 32]>,
-}
-
-/// Splits the binary form of a chain into its links, and checks their shape before any signature.
-fn checked_links(bytes: &[u8]) -> Result<Vec<&[u8]>, ChainError> {
-    let mut rest = bytes;
-    let count = take_varint(&mut rest)?;
-    if count == 0 {
-        return Err(ChainError::Empty);
-    }
-    if count > MAX_LINKS as u64 {
-        return Err(ChainError::TooManyLinks {
-            links: usize::try_from(count).unwrap_or(usize::MAX),
-        });
-    }
-    let mut links = Vec::with_capacity(count as usize);
-    for _ in 0..count {
-        let len = take_varint(&mut rest)?;
-        if len > MAX_LINK_BYTES as u64 {
-            return Err(ChainError::TooLarge);
-        }
-        let (link, after) = rest
-            .split_at_checked(len as usize)
-            .ok_or_else(|| ChainError::malformed("the chain is truncated"))?;
-        links.push(link);
-        rest = after;
-    }
-    if !rest.is_empty() {
-        return Err(ChainError::malformed("trailing bytes after the last link"));
-    }
-    let headers = links
-        .iter()
-        .map(|link| header(link))
-        .collect::<Result<Vec<_>, _>>()?;
-    let principal = headers[0].issuer;
-    for (nth, header) in headers.iter().enumerate() {
-        let follows = nth == 0 || header.issuer == headers[nth - 1].audience;
-        let owned = header.owner.is_none_or(|owner| owner == principal);
-        if !follows || !owned {
-            return Err(ChainError::Broken);
-        }
-    }
-    Ok(links)
-}
-
-/// Reads the header of one encoded link at its fixed offsets.
-///
-/// rcan has no way to read a link's keys without checking its signature, so
-/// this reads them itself, to refuse a malformed or foreign chain first.
-///
-/// The layout is `0x02 || issuer[32] || audience[32] || origin`, where the
-/// origin is `0` for the issuer's own capability, `1` and the owner's key for
-/// a delegation, and `2` for an auto-delegation.
-fn header(link: &[u8]) -> Result<Header, ChainError> {
-    let truncated = || ChainError::malformed("a link is truncated");
-    match link.first() {
-        Some(0x02) => {}
-        Some(0x01 | 0x20) => return Err(ChainError::Version1),
-        Some(version) => {
-            return Err(ChainError::malformed(format!(
-                "unknown link version {version:#x}"
-            )));
-        }
-        None => return Err(truncated()),
-    }
-    let key = |at: usize| -> Result<[u8; 32], ChainError> {
-        link.get(at..at + 32)
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or_else(truncated)
-    };
-    let issuer = key(1)?;
-    let audience = key(33)?;
-    // The origin tags are single-byte varints.
-    let owner = match link.get(65) {
-        Some(0) => Some(issuer),
-        Some(1) => Some(key(66)?),
-        Some(2) => None,
-        Some(tag) => {
-            return Err(ChainError::malformed(format!(
-                "unknown capability origin {tag}"
-            )));
-        }
-        None => return Err(truncated()),
-    };
-    Ok(Header {
-        issuer,
-        audience,
-        owner,
-    })
-}
-
-/// Takes one canonical postcard varint from the front of `buf`.
-fn take_varint(buf: &mut &[u8]) -> Result<u64, ChainError> {
-    let (value, rest) = postcard::take_from_bytes::<u64>(buf)
-        .map_err(|err| ChainError::malformed(format!("invalid varint: {err}")))?;
-    let consumed = &buf[..buf.len() - rest.len()];
-    let canonical = postcard::to_stdvec(&value).expect("a u64 encodes");
-    if consumed != canonical.as_slice() {
-        return Err(ChainError::malformed(
-            "a varint is not in its shortest form",
-        ));
-    }
-    *buf = rest;
-    Ok(value)
 }
 
 /// Maps rcan's error from decoding one link.
