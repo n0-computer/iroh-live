@@ -527,9 +527,20 @@ async fn browser_session_grant(
 ) -> Result<moq_auth::Grant, moq_relay::auth::Error> {
     let request = &admission.request;
     let forbidden = |reason: String| moq_relay::auth::Error::Forbidden(reason);
-    let Browsers::Reference(reference) = &access.browsers else {
-        return browser_grant(path.unwrap_or(&request.path))
-            .map_err(|err| forbidden(err.to_string()));
+    let reference = match &access.browsers {
+        Browsers::Reference(reference) => reference,
+        Browsers::Open => {
+            return browser_grant(path.unwrap_or(&request.path))
+                .map_err(|err| forbidden(err.to_string()));
+        }
+        // moq-relay asks the auth server itself, and the relay never runs
+        // `admit` then. A session that gets here anyway is refused, never
+        // given the open grant.
+        Browsers::AuthServer => {
+            return Err(forbidden(
+                "the auth server decides browser sessions, not the relay".to_owned(),
+            ));
+        }
     };
     let request = decided_request(request, admission.attached(), path).map_err(forbidden)?;
     let token = presented_token(&request);
