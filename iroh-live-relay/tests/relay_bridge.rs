@@ -21,7 +21,7 @@ use iroh_live_relay::{
     pull::{Client, Limits, Pulls},
 };
 use moq_auth::{Algorithm, Claims, Key, KeySet};
-use moq_ext_access::policy::{Chain, Closed, DEFAULT_MOUNT, MoqCapability, Policy};
+use moq_ext_access::policy::{Chain, Closed, MoqCapability, Policy};
 use moq_net::origin;
 use moq_relay::cluster::Cluster;
 use n0_future::task::AbortOnDropHandle;
@@ -2349,12 +2349,12 @@ fn delegated_chain(
         principal.as_signing_key(),
         account.public().as_verifying_key(),
         &capability,
-        DEFAULT_MOUNT,
         now + Duration::from_secs(3600),
     )
     .delegate(
         account.as_signing_key(),
         device.as_verifying_key(),
+        None,
         now + ttl,
     )
     .expect("the account holds the chain")
@@ -2746,12 +2746,12 @@ async fn a_chain_addressed_to_the_relay_admits_its_signer() {
         team.as_signing_key(),
         device.id().as_verifying_key(),
         &capability,
-        DEFAULT_MOUNT,
         now + Duration::from_secs(3600),
     )
     .delegate(
         device_endpoint.secret_key().as_signing_key(),
         relay.iroh_id.as_verifying_key(),
+        None,
         now + Duration::from_secs(60),
     )
     .expect("the device holds the chain")

@@ -19,7 +19,7 @@ use iroh::{Endpoint, SecretKey, protocol::Router};
 use iroh_live_node::{
     Audience, ConnectOptions, Grant, MoqPreset, Node, NodeConfig, Reach,
     moq_net::Prefix,
-    policy::{Chain, DEFAULT_MOUNT, MoqCapability, Open, RcanVerifier, Verify},
+    policy::{Chain, MoqCapability, Open, RcanVerifier, Verify},
 };
 
 #[tokio::main]
@@ -52,12 +52,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         alice_account.as_signing_key(),
         bob_account.public().as_verifying_key(),
         &capability,
-        DEFAULT_MOUNT,
         now + Duration::from_secs(24 * 3600),
     );
     let to_device = to_bob.delegate(
         bob_account.as_signing_key(),
         device.id().as_verifying_key(),
+        None,
         now + Duration::from_secs(3600),
     )?;
     let token = to_device.to_token();

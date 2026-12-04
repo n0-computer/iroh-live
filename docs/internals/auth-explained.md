@@ -370,8 +370,8 @@ Two verifiers ship behind features:
 | | `JwtVerifier` (`jwt`) | `RcanVerifier` (`rcan`) |
 |---|---|---|
 | Token | a JWT, as moq-relay reads it | an `rcan2:` capability chain |
-| Checked against | a moq-auth `KeySet` | a principal's ed25519 key, a mount and a root path |
-| Grant | the claims' prefixes, rooted at the requested path | what every link grants, on the moq paths under the mount, within the verifier's root |
+| Checked against | a moq-auth `KeySet` | a principal's ed25519 key and a root path |
+| Grant | the claims' prefixes, rooted at the requested path | what every link grants, on the moq paths under `moq/`, within the verifier's root |
 | Expiry | the `exp` claim | one second after the last second the earliest link names |
 | Bound to the peer | no: whoever holds it may use it | yes: the last link names the peer's endpoint id, or the peer signed it to the verifier's service key |
 
@@ -406,17 +406,16 @@ refused. In the text form, `read,write:moq/live/` grants `read` and `write`
 over every key that starts with `moq/live/`, `read:moq/live/alice` over that
 single key, and `all:*` every verb over every key.
 
-A moq node reads the resources under its mount, `moq` by default. The moq
-path `P` is the resource `<mount>/P/`, and the empty path the resource
-`<mount>/`:
+A moq node reads the resources under `moq/`. The moq path `P` is the
+resource `moq/P/`, and the empty path the resource `moq/`:
 
-| Verbs on `<mount>/P/` | The holder may |
+| Verbs on `moq/P/` | The holder may |
 |---|---|
 | `read` | subscribe under `P` |
 | `write` | publish under `P` |
 | `read` and `use` | have a node pull a ticket under `P` |
 
-A range that holds the whole subtree of `<mount>/P/` grants `P`. A resource
+A range that holds the whole subtree of `moq/P/` grants `P`. A resource
 without the trailing `/` names one key, and grants nothing on a moq node.
 Neither do a range that is no whole subtree, other verbs, or the admin byte,
 so a chain may carry grants for other services alongside.

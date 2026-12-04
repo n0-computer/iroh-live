@@ -10,8 +10,8 @@ use std::{
 
 use iroh::{EndpointId, PublicKey};
 use moq_ext_access::policy::{
-    Authorization, Chain, Decision, PeerRequest, RcanVerifier, Rejection, Revocations,
-    TokenVerifier,
+    Authorization, Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, Revocations,
+    TokenVerifier, parse_principal,
 };
 use moq_net::Prefix;
 use n0_error::e;
@@ -87,25 +87,14 @@ impl fmt::Display for RcanPrincipal {
 impl FromStr for RcanPrincipal {
     type Err = Error;
 
-    /// Parses `KEY[@ROOT]`, splitting at the first `@`, which a key never holds.
-    ///
-    /// The root may start and end with `/`.
+    /// Parses `KEY[@ROOT]`, as [`parse_principal`] does.
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let invalid = |why: String| {
+        let (key, root) = parse_principal::<PublicKey>(value).map_err(|err| {
             e!(Error::AccessConfig {
-                message: format!("--rcan-principal `{value}`: {why}"),
+                // Reads "--rcan-principal `KEY`: why".
+                message: format!("--rcan-{err}"),
             })
-        };
-        let (key, root) = value.split_once('@').unwrap_or((value, ""));
-        let key = key
-            .parse::<PublicKey>()
-            .map_err(|err| invalid(format!("the key is not an endpoint id: {err}")))?;
-        let root = match root.trim_matches('/') {
-            "" => Prefix::all(),
-            root => root
-                .parse::<Prefix>()
-                .map_err(|err| invalid(format!("the root is not a literal path: {err}")))?,
-        };
+        })?;
         Ok(Self::new(key).with_root(root))
     }
 }
@@ -239,15 +228,17 @@ impl IrohTokens {
                  --max-token-lifetime is never",
             ));
         }
+        let purpose = if self.pulls {
+            Purpose::Pull
+        } else {
+            Purpose::Session
+        };
         let (mut expired, mut last) = (None, None);
         for principal in candidates {
-            let verifier = &principal.verifier;
-            let decision = if self.pulls {
-                verifier.verify_pull(&chain, request.peer())
-            } else {
-                verifier.verify_chain(&chain, request.peer())
-            };
-            match decision {
+            match principal
+                .verifier
+                .verify_chain(&chain, request.peer(), purpose)
+            {
                 Ok(authorization) => return Ok((authorization, principal.own_paths)),
                 Err(rejection) => {
                     debug!(
@@ -320,7 +311,7 @@ impl TokenVerifier<EndpointId> for IrohTokens {
 mod tests {
     use iroh::SecretKey;
     use iroh_live_node::SessionRequest;
-    use moq_ext_access::policy::{DEFAULT_MOUNT, Event, MoqCapability};
+    use moq_ext_access::policy::{Event, MoqCapability};
 
     use super::*;
 
@@ -348,7 +339,6 @@ mod tests {
             principal.as_signing_key(),
             holder.public().as_verifying_key(),
             &capability,
-            DEFAULT_MOUNT,
             in_hours(1),
         )
         .to_token()
@@ -474,7 +464,6 @@ mod tests {
             team.as_signing_key(),
             device.public().as_verifying_key(),
             &capability,
-            DEFAULT_MOUNT,
             SystemTime::UNIX_EPOCH + Duration::from_secs(1),
         )
         .to_token();
@@ -530,7 +519,6 @@ mod tests {
                 team.as_signing_key(),
                 device.public().as_verifying_key(),
                 &capability,
-                DEFAULT_MOUNT,
                 expires,
             )
             .to_token()
@@ -600,7 +588,6 @@ mod tests {
             team.as_signing_key(),
             device.public().as_verifying_key(),
             &capability,
-            DEFAULT_MOUNT,
             in_hours(1),
         )
         .to_token();
@@ -650,12 +637,12 @@ mod tests {
                 team.as_signing_key(),
                 alice.public().as_verifying_key(),
                 &MoqCapability::new().with_subscribe(Prefix::all()),
-                DEFAULT_MOUNT,
                 in_hours(1),
             )
             .delegate(
                 alice.as_signing_key(),
                 audience.public().as_verifying_key(),
+                None,
                 SystemTime::now() + Duration::from_secs(60),
             )
             .expect("alice holds the chain")
@@ -681,12 +668,12 @@ mod tests {
             team.as_signing_key(),
             alice.public().as_verifying_key(),
             &MoqCapability::new().with_subscribe(Prefix::all()),
-            DEFAULT_MOUNT,
             in_hours(2),
         )
         .delegate(
             alice.as_signing_key(),
             device.public().as_verifying_key(),
+            None,
             in_hours(1),
         )
         .expect("alice holds the chain");

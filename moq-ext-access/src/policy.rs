@@ -40,8 +40,8 @@ use n0_future::future;
 pub use self::jwt::JwtVerifier;
 #[cfg(feature = "rcan")]
 pub use self::rcan::{
-    Chain, ChainError, DEFAULT_MOUNT, LinkSummary, MAX_LINK_BYTES, MAX_LINKS, MoqCapability,
-    RcanVerifier, Revocations,
+    Chain, ChainError, InvalidPrincipal, LinkSummary, MAX_LINK_BYTES, MAX_LINKS, MOUNT,
+    MoqCapability, Purpose, RcanVerifier, Revocations, parse_principal,
 };
 pub use self::{
     queue::{Pending, Queue},

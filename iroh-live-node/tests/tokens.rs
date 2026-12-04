@@ -17,7 +17,7 @@ use iroh_live_node::{
     Audience, ConnectOptions, Error, Grant, Node, NodeConfig, Reach,
     policy::{Authorization, Decision, Open, PeerRequest, Policy},
 };
-use moq_ext_access::policy::{Chain, Closed, DEFAULT_MOUNT, MoqCapability, RcanVerifier, Verify};
+use moq_ext_access::policy::{Chain, Closed, MoqCapability, RcanVerifier, Verify};
 use moq_net::auth::Token;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
@@ -54,10 +54,14 @@ fn chain_to(device: &Peer, valid: Duration) -> String {
         &alice_account(),
         bob_account().verifying_key(),
         &capability,
-        DEFAULT_MOUNT,
         now + Duration::from_secs(3600),
     )
-    .delegate(&bob_account(), device.id().as_verifying_key(), now + valid)
+    .delegate(
+        &bob_account(),
+        device.id().as_verifying_key(),
+        None,
+        now + valid,
+    )
     .expect("bob holds the chain")
     .to_token()
 }
@@ -273,7 +277,6 @@ fn viewer_token(viewer: &Peer, publisher: &Peer) -> Token {
         &alice_account(),
         viewer.id().as_verifying_key(),
         &capability,
-        DEFAULT_MOUNT,
         std::time::SystemTime::now() + Duration::from_secs(3600),
     )
     .to_token()

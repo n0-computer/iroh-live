@@ -55,8 +55,8 @@ pub use moq_ext_access::policy::{
 };
 #[cfg(feature = "rcan")]
 pub use moq_ext_access::policy::{
-    Chain, ChainError, DEFAULT_MOUNT, LinkSummary, MAX_LINK_BYTES, MAX_LINKS, MoqCapability,
-    RcanVerifier, Revocations,
+    Chain, ChainError, InvalidPrincipal, LinkSummary, MAX_LINK_BYTES, MAX_LINKS, MOUNT,
+    MoqCapability, Purpose, RcanVerifier, Revocations, parse_principal,
 };
 
 /// A peer's request for a session with this node, as a policy sees it.

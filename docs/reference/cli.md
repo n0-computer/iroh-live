@@ -190,21 +190,20 @@ that a media relay's `--rcan-principal` accepts. See
 
 ```text
 irl rcan mint --key <NAME> --to <KEY> [--subscribe <PREFIX>]... [--publish <PREFIX>]... \
-  [--all] [--pull] [--mount <NAME>] [--ttl <DURATION>] [--out <PATH>]
+  [--all] [--pull] [--ttl <DURATION>] [--out <PATH>]
 irl rcan delegate <PATH> --key <NAME> --to <KEY> [--subscribe <PREFIX>]... \
-  [--publish <PREFIX>]... [--pull] [--mount <NAME>] [--ttl <DURATION>] [--out <PATH>]
-irl rcan inspect <PATH> [--principal <KEY[@ROOT]>] [--peer <ID>] [--mount <NAME>]
+  [--publish <PREFIX>]... [--pull] [--ttl <DURATION>] [--out <PATH>]
+irl rcan inspect <PATH> [--principal <KEY[@ROOT]>] [--peer <ID>]
 irl rcan revoke <PATH> --link <N>
 ```
 
-`mint` issues a new chain, signed with the principal's stored key `--key`, to
-the key `--to`. It needs `--subscribe`, `--publish` or `--all`, which grants
-both everywhere. Prefixes are absolute paths, and the empty prefix `''`
-covers every path. `--pull` lets the holder have a media relay pull tickets
-under its `--subscribe` prefixes. In the chain, each prefix `P` is the resource
-`<mount>/P/`, with `read` for subscribing, `write` for publishing and `use`
-for pulling. `--mount` names the first segment, as the media relay's
-`--rcan-mount` does (default: `moq`).
+`mint` issues a new chain, signed with the principal's stored key
+`--key`, to the key `--to`. It needs `--subscribe`, `--publish` or
+`--all`, which grants both everywhere. Prefixes are absolute paths, and
+the empty prefix `''` covers every path. `--pull` lets the holder have a
+media relay pull tickets under its `--subscribe` prefixes. In the chain,
+each prefix `P` is the resource `moq/P/`, with `read` for subscribing,
+`write` for publishing and `use` for pulling.
 
 `delegate` adds a link to the chain in `<PATH>`, a file or `-` for standard
 input, signed with the stored key its last link names. Without `--subscribe`
@@ -219,13 +218,14 @@ relay refuses a chain valid for longer than its `--max-token-lifetime`, 30
 days by default. Every command that reads a chain, `irl publish
 --relay-token-file` too, takes either form.
 
-`inspect` prints each link: its issuer, its audience, its expiry, and its
-grants in the text form, such as `read:moq/live/` or `write:moq/live/alice/`.
-It then prints the grant of the whole chain under the mount, which is what
-every link grants, and the grants a media relay ignores because they name no
-moq path. With `--principal`, it also prints the grant, pulls and expiry that
-a media relay with that principal computes for `--peer`, by default the key
-the last link names, or why the media relay refuses it.
+`inspect` prints each link: its issuer, its audience, its expiry,
+and its grants in the text form, such as `read:moq/live/` or
+`write:moq/live/alice/`. It then prints the grant of the whole chain
+under `moq/`, which is what every link grants, and the grants a media
+relay ignores because they name no moq path. With `--principal`, it also
+prints the grant, pulls and expiry that a media relay with that principal
+computes for `--peer`, by default the key the last link names, or why
+the media relay refuses it.
 
 `revoke` prints link `--link` of the chain, counting from 1 as `inspect`
 does, as a line for the media relay's `--rcan-revoked` file. The media relay

@@ -16,8 +16,7 @@ path = "src/main.rs"
 [dependencies]
 bytes = "1.12.2"
 bytesize = "2.7"
-# `env` for `IRL_RELAY_TOKEN`.
-clap = { version = "4.6.10", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive"] }
 derive_more = { version = "2.1.1", features = ["debug", "display"] }
 dirs = "7"
 eframe = { workspace = true, features = ["default_fonts", "wgpu"] }

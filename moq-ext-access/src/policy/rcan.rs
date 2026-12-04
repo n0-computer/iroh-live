@@ -28,10 +28,12 @@ pub const MAX_LINKS: usize = 8;
 /// The most bytes one encoded link of a capability chain may take.
 pub const MAX_LINK_BYTES: usize = 2 * 1024;
 
-/// The first segment of every moq resource, unless a verifier names another.
+/// The first segment of every moq resource.
 ///
-/// The moq path `live/alice` is the resource `moq/live/alice/`.
-pub const DEFAULT_MOUNT: &str = "moq";
+/// The moq path `live/alice` is the resource `moq/live/alice/`. A chain may
+/// carry grants on resources under another first segment, which a moq node
+/// ignores.
+pub const MOUNT: &str = "moq";
 
 /// The prefix of a capability chain token, named after rcan's format version 2.
 const CHAIN_PREFIX: &str = "rcan2:";
@@ -101,7 +103,7 @@ impl From<ChainError> for Rejection {
 
 /// What a holder may publish, subscribe to and have a node pull, as a chain link carries it.
 ///
-/// Each absolute prefix `P` becomes the resource `<mount>/P/`. Subscribing is
+/// Each absolute prefix `P` becomes the resource `moq/P/`. Subscribing is
 /// the `read` verb, publishing `write`, and pulling `use`. A node pulls only
 /// where `read` and `use` hold together, since a pull makes it dial an
 /// endpoint the holder chose, so a pull prefix counts only where a subscribe
@@ -211,6 +213,67 @@ pub trait Revocations: fmt::Debug + Send + Sync + 'static {
     fn is_revoked(&self, link: &[u8]) -> bool;
 }
 
+/// What a [`RcanVerifier`] verifies a chain for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// A session: the grant holds the paths the chain lets the holder subscribe to and publish.
+    Session,
+    /// A pull: the grant's subscribe half holds the paths where the chain grants `read` and `use` together.
+    Pull,
+}
+
+/// An error returned when a principal's `KEY[@ROOT]` does not parse.
+#[stack_error(derive)]
+#[error("principal `{text}`: {reason}")]
+pub struct InvalidPrincipal {
+    /// The text that was given.
+    pub text: String,
+    /// Why it does not parse.
+    pub reason: String,
+}
+
+/// Parses a principal as a node's settings name it: `KEY[@ROOT]`.
+///
+/// The text splits at the first `@`, which a key never holds. `KEY` parses
+/// as `K`, such as an iroh public key. `ROOT` is a literal path that limits
+/// what the principal's chains grant, and may start and end with `/`.
+/// Without it the principal's chains may grant every path.
+///
+/// # Errors
+///
+/// Fails if the key does not parse as `K`, or the root is no literal path.
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_access::policy::parse_principal;
+///
+/// let (key, root) = parse_principal::<String>("team@/spaces/team/")?;
+/// assert_eq!((key.as_str(), root.as_str()), ("team", "spaces/team"));
+/// # Ok::<_, moq_ext_access::policy::InvalidPrincipal>(())
+/// ```
+pub fn parse_principal<K>(text: &str) -> Result<(K, Prefix), InvalidPrincipal>
+where
+    K: FromStr,
+    K::Err: fmt::Display,
+{
+    let invalid = |reason: String| InvalidPrincipal {
+        text: text.to_owned(),
+        reason,
+    };
+    let (key, root) = text.split_once('@').unwrap_or((text, ""));
+    let key = key
+        .parse::<K>()
+        .map_err(|err| invalid(format!("the key does not parse: {err}")))?;
+    let root = match root.trim_matches('/') {
+        "" => Prefix::all(),
+        root => root
+            .parse::<Prefix>()
+            .map_err(|err| invalid(format!("the root is not a literal path: {err}")))?,
+    };
+    Ok((key, root))
+}
+
 /// A [`TokenVerifier`] of rcan capability chains that a principal issued.
 ///
 /// A chain starts with a link the principal issued, and grants the meet of
@@ -229,7 +292,7 @@ pub trait Revocations: fmt::Debug + Send + Sync + 'static {
 /// use std::time::{Duration, SystemTime};
 ///
 /// use ed25519_dalek::SigningKey;
-/// use moq_ext_access::policy::{Chain, DEFAULT_MOUNT, MoqCapability, RcanVerifier};
+/// use moq_ext_access::policy::{Chain, MoqCapability, RcanVerifier};
 ///
 /// let alice = SigningKey::from_bytes(&[1; 32]);
 /// let device = SigningKey::from_bytes(&[2; 32]);
@@ -239,7 +302,6 @@ pub trait Revocations: fmt::Debug + Send + Sync + 'static {
 ///     &alice,
 ///     device.verifying_key(),
 ///     &capability,
-///     DEFAULT_MOUNT,
 ///     SystemTime::now() + Duration::from_secs(3600),
 /// );
 /// // The device presents this as its token:
@@ -254,19 +316,17 @@ pub trait Revocations: fmt::Debug + Send + Sync + 'static {
 pub struct RcanVerifier {
     principal: VerifyingKey,
     root: Prefix,
-    mount: String,
     service: Option<VerifyingKey>,
     revocations: Option<Arc<dyn Revocations>>,
 }
 
 impl RcanVerifier {
-    /// Creates a verifier for the chains `principal` issued, over every path under [`DEFAULT_MOUNT`].
+    /// Creates a verifier for the chains `principal` issued, over every path.
     #[must_use]
     pub fn new(principal: VerifyingKey) -> Self {
         Self {
             principal,
             root: Prefix::all(),
-            mount: DEFAULT_MOUNT.to_owned(),
             service: None,
             revocations: None,
         }
@@ -276,13 +336,6 @@ impl RcanVerifier {
     #[must_use]
     pub fn with_root(mut self, root: Prefix) -> Self {
         self.root = root;
-        self
-    }
-
-    /// Returns this verifier reading moq resources under `mount` instead of [`DEFAULT_MOUNT`].
-    #[must_use]
-    pub fn with_mount(mut self, mount: impl Into<String>) -> Self {
-        self.mount = mount.into();
         self
     }
 
@@ -308,22 +361,31 @@ impl RcanVerifier {
         self.principal
     }
 
-    /// Verifies `chain` as presented by `holder`, and returns what it authorizes.
+    /// Verifies `chain` as presented by `holder`, and returns what it authorizes for `purpose`.
     ///
-    /// This is [`TokenVerifier::verify`] for a chain decoded already, so a
-    /// caller that picks a verifier by [`Chain::principal`] decodes it once.
-    /// A chain that grants nothing under the mount and root is a rejection.
-    pub fn verify_chain<H>(&self, chain: &Chain, holder: &H) -> Decision
+    /// For a [`Purpose::Session`] this is [`TokenVerifier::verify`] for a
+    /// chain decoded already, so a caller that picks a verifier by
+    /// [`Chain::principal`] decodes it once. A chain that grants nothing for
+    /// `purpose` under the root is a rejection.
+    pub fn verify_chain<H>(&self, chain: &Chain, holder: &H, purpose: Purpose) -> Decision
     where
         H: Borrow<[u8; 32]>,
     {
         let capability = self.check(chain, holder.borrow())?;
-        let grant = capability.grant();
+        let grant = match purpose {
+            Purpose::Session => capability.grant(),
+            Purpose::Pull => Grant {
+                subscribe: capability.pull,
+                publish: Prefixes::new(),
+            },
+        };
         if grant.subscribe.is_empty() && grant.publish.is_empty() {
-            return Err(Rejection::new(format!(
-                "the capability chain grants no path under the mount {:?}",
-                self.mount
-            )));
+            return Err(Rejection::new(match purpose {
+                Purpose::Session => "the capability chain grants no path under the root",
+                Purpose::Pull => {
+                    "the capability chain allows no pulls: it grants read and use together on no path"
+                }
+            }));
         }
         Ok(Authorization {
             grant,
@@ -331,30 +393,7 @@ impl RcanVerifier {
         })
     }
 
-    /// Verifies `chain` as [`verify_chain`](Self::verify_chain) does, for a pull.
-    ///
-    /// The grant's subscribe half holds the paths where the chain grants
-    /// `read` and `use` together, and its publish half is empty.
-    pub fn verify_pull<H>(&self, chain: &Chain, holder: &H) -> Decision
-    where
-        H: Borrow<[u8; 32]>,
-    {
-        let capability = self.check(chain, holder.borrow())?;
-        if capability.pull.is_empty() {
-            return Err(Rejection::new(
-                "the capability chain allows no pulls: it grants read and use together on no path",
-            ));
-        }
-        Ok(Authorization {
-            grant: Grant {
-                subscribe: capability.pull,
-                publish: Prefixes::new(),
-            },
-            expires: chain.expires(),
-        })
-    }
-
-    /// Checks `chain` as presented by `holder`, and returns its capability under the mount and root.
+    /// Checks `chain` as presented by `holder`, and returns its capability under the root.
     fn check(&self, chain: &Chain, holder: &[u8; 32]) -> Result<MoqCapability, Rejection> {
         let peer = VerifyingKey::from_bytes(holder)
             .map_err(|_| Rejection::new("the holder is not an ed25519 key"))?;
@@ -394,7 +433,7 @@ impl RcanVerifier {
                 index + 1
             )));
         }
-        Ok(MoqCapability::from_resource(&chain.meet, &self.mount).within(&self.root))
+        Ok(MoqCapability::from_resource(&chain.meet, MOUNT).within(&self.root))
     }
 
     /// Returns the key the chain is invoked as when `peer` presents it.
@@ -417,7 +456,7 @@ where
     P: PeerId + Borrow<[u8; 32]>,
 {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
-        self.verify_chain(&token.parse()?, request.peer())
+        self.verify_chain(&token.parse()?, request.peer(), Purpose::Session)
     }
 }
 
@@ -434,7 +473,7 @@ where
 /// use std::time::{Duration, SystemTime};
 ///
 /// use ed25519_dalek::SigningKey;
-/// use moq_ext_access::policy::{Chain, DEFAULT_MOUNT, MoqCapability};
+/// use moq_ext_access::policy::{Chain, MoqCapability};
 ///
 /// let team = SigningKey::from_bytes(&[1; 32]);
 /// let alice = SigningKey::from_bytes(&[2; 32]);
@@ -445,12 +484,11 @@ where
 ///     &team,
 ///     alice.verifying_key(),
 ///     &member,
-///     DEFAULT_MOUNT,
 ///     in_days(30),
 /// );
 /// // Alice hands the same grant on to her camera, for a day.
 /// let to_camera = to_alice
-///     .delegate(&alice, camera.verifying_key(), in_days(1))
+///     .delegate(&alice, camera.verifying_key(), None, in_days(1))
 ///     .expect("alice holds the chain");
 /// let token = to_camera.to_token();
 /// assert_eq!(token.parse::<Chain>().expect("decodes"), to_camera);
@@ -476,12 +514,12 @@ pub struct LinkSummary {
     pub auto: bool,
     /// The link's grants that name moq paths, in the text form, such as `read,write:moq/live/`.
     pub grants: Vec<String>,
-    /// The link's grants that name no moq path under the mount, which a moq node ignores.
+    /// The link's grants that name no moq path, which a moq node ignores.
     pub foreign: Vec<String>,
 }
 
 impl Chain {
-    /// Returns a chain of one link: `principal` issues `capability` under `mount` to `to`.
+    /// Returns a chain of one link: `principal` issues `capability` to `to`.
     ///
     /// The link is valid through the second of `expires`.
     #[must_use]
@@ -489,10 +527,9 @@ impl Chain {
         principal: &SigningKey,
         to: VerifyingKey,
         capability: &MoqCapability,
-        mount: &str,
         expires: SystemTime,
     ) -> Self {
-        let cap = capability.to_resource(mount);
+        let cap = capability.to_resource(MOUNT);
         let link = Delegation::issue(principal, to, &cap, link_expiry(expires));
         Self {
             links: vec![link],
@@ -500,51 +537,31 @@ impl Chain {
         }
     }
 
-    /// Returns this chain with one more link, from its holder to `to`, that passes on the chain's whole grant.
+    /// Returns this chain with one more link, from its holder to `to`, that passes on `capability`.
+    ///
+    /// With `None` the link passes on the chain's whole grant, including
+    /// grants on resources outside [`MOUNT`].
     ///
     /// # Errors
     ///
     /// Fails with [`ChainError::NotHolder`] if `holder` is not the key the
-    /// last link names, and with [`ChainError::TooManyLinks`] if the chain
-    /// already has [`MAX_LINKS`] links.
+    /// last link names, with [`ChainError::TooManyLinks`] if the chain
+    /// already has [`MAX_LINKS`] links, and with [`ChainError::Wider`] if
+    /// `capability` grants more than the chain.
     pub fn delegate(
         &self,
         holder: &SigningKey,
         to: VerifyingKey,
+        capability: Option<&MoqCapability>,
         expires: SystemTime,
     ) -> Result<Self, ChainError> {
-        self.extend(holder, to, self.meet.clone(), expires)
-    }
-
-    /// Returns this chain with one more link, from its holder to `to`, that passes on `capability` under `mount`.
-    ///
-    /// # Errors
-    ///
-    /// Fails as [`delegate`](Self::delegate) does, and with
-    /// [`ChainError::Wider`] if `capability` grants more than the chain.
-    pub fn delegate_narrowed(
-        &self,
-        holder: &SigningKey,
-        to: VerifyingKey,
-        capability: &MoqCapability,
-        mount: &str,
-        expires: SystemTime,
-    ) -> Result<Self, ChainError> {
-        let cap = capability.to_resource(mount);
+        let cap = match capability {
+            Some(capability) => capability.to_resource(MOUNT),
+            None => self.meet.clone(),
+        };
         if !self.meet.permits(&cap) {
             return Err(ChainError::Wider);
         }
-        self.extend(holder, to, cap, expires)
-    }
-
-    /// Returns this chain with a link from `holder` to `to` that carries `cap`.
-    fn extend(
-        &self,
-        holder: &SigningKey,
-        to: VerifyingKey,
-        cap: ResourceCap,
-        expires: SystemTime,
-    ) -> Result<Self, ChainError> {
         if self.links.len() >= MAX_LINKS {
             return Err(ChainError::TooManyLinks {
                 links: self.links.len() + 1,
@@ -605,21 +622,21 @@ impl Chain {
             .all(|link| matches!(link.expires(), Expires::At(_)))
     }
 
-    /// Returns what the chain grants on the moq paths under `mount`: the meet of all links.
+    /// Returns what the chain grants on moq paths: the meet of all links.
     #[must_use]
-    pub fn capability(&self, mount: &str) -> MoqCapability {
-        MoqCapability::from_resource(&self.meet, mount)
+    pub fn capability(&self) -> MoqCapability {
+        MoqCapability::from_resource(&self.meet, MOUNT)
     }
 
     /// Returns each link, with its grants in the text form, for display.
     #[must_use]
-    pub fn describe(&self, mount: &str) -> Vec<LinkSummary> {
+    pub fn describe(&self) -> Vec<LinkSummary> {
         self.links
             .iter()
             .map(|link| {
                 let (grants, foreign): (Vec<_>, Vec<_>) = link
                     .capability()
-                    .spell(mount)
+                    .spell(MOUNT)
                     .into_iter()
                     .partition(|(_, moq)| *moq);
                 LinkSummary {
@@ -706,7 +723,7 @@ impl fmt::Debug for Chain {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let grants: Vec<String> = self
             .meet
-            .spell(DEFAULT_MOUNT)
+            .spell(MOUNT)
             .into_iter()
             .map(|(text, _)| text)
             .collect();
@@ -816,6 +833,9 @@ fn checked_links(bytes: &[u8]) -> Result<Vec<&[u8]>, ChainError> {
 }
 
 /// Reads the header of one encoded link at its fixed offsets.
+///
+/// rcan has no way to read a link's keys without checking its signature, so
+/// this reads them itself, to refuse a malformed or foreign chain first.
 ///
 /// The layout is `0x02 || issuer[32] || audience[32] || origin`, where the
 /// origin is `0` for the issuer's own capability, `1` and the owner's key for

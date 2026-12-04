@@ -655,13 +655,13 @@ pub(crate) enum RcanCommand {
 pub(crate) struct RcanGrantArgs {
     /// A path prefix the holder may subscribe under. Repeatable.
     ///
-    /// In the chain it is the resource `<mount>/<prefix>/` with the `read` verb.
+    /// In the chain it is the resource `moq/<prefix>/` with the `read` verb.
     #[arg(long, value_name = "PREFIX")]
     pub(crate) subscribe: Vec<moq_net::Prefix>,
 
     /// A path prefix the holder may publish under. Repeatable.
     ///
-    /// In the chain it is the resource `<mount>/<prefix>/` with the `write` verb.
+    /// In the chain it is the resource `moq/<prefix>/` with the `write` verb.
     #[arg(long, value_name = "PREFIX")]
     pub(crate) publish: Vec<moq_net::Prefix>,
 
@@ -670,10 +670,6 @@ pub(crate) struct RcanGrantArgs {
     /// In the chain it is the `use` verb next to `read` on the same resources.
     #[arg(long)]
     pub(crate) pull: bool,
-
-    /// The first segment of the chain's resources, as the relay's --rcan-mount names it.
-    #[arg(long, value_name = "NAME", default_value = iroh_live::node::policy::DEFAULT_MOUNT)]
-    pub(crate) mount: String,
 
     /// How long the new link is valid, such as 8h or 7d.
     ///
@@ -744,10 +740,6 @@ pub(crate) struct RcanInspectArgs {
     /// The endpoint id that presents the chain. Defaults to the one its last link names.
     #[arg(long, value_name = "ID", requires = "principal")]
     pub(crate) peer: Option<EndpointId>,
-
-    /// The first segment of the chain's resources, as the relay's --rcan-mount names it.
-    #[arg(long, value_name = "NAME", default_value = iroh_live::node::policy::DEFAULT_MOUNT)]
-    pub(crate) mount: String,
 }
 
 /// Arguments for `irl rcan revoke`.

@@ -10,7 +10,9 @@ use std::{
 };
 
 use iroh::{EndpointId, PublicKey};
-use iroh_live::node::policy::{Chain, ChainError, MoqCapability, RcanVerifier};
+use iroh_live::node::policy::{
+    Chain, ChainError, MoqCapability, Purpose, RcanVerifier, parse_principal,
+};
 use moq_net::{Prefix, Prefixes};
 use n0_error::{Result, anyerr};
 
@@ -92,7 +94,6 @@ fn mint(key: &iroh::SecretKey, args: &RcanMintArgs) -> Result<Chain> {
         key.as_signing_key(),
         args.to.as_verifying_key(),
         &capability,
-        &args.grant.mount,
         expiry_after(args.grant.ttl)?,
     ))
 }
@@ -105,21 +106,15 @@ fn delegate(key: &iroh::SecretKey, args: &RcanDelegateArgs) -> Result<Chain> {
     let to = args.to.as_verifying_key();
     let narrowed = !grant.subscribe.is_empty() || !grant.publish.is_empty();
     let delegated = if narrowed {
-        warn_dropped(&chain.capability(&grant.mount), grant);
-        chain.delegate_narrowed(
-            key.as_signing_key(),
-            to,
-            &capability(grant),
-            &grant.mount,
-            expires,
-        )
+        warn_dropped(&chain.capability(), grant);
+        chain.delegate(key.as_signing_key(), to, Some(&capability(grant)), expires)
     } else if grant.pull {
         return Err(anyerr!(
             "--pull narrows a chain only together with --subscribe; without them the new link \
              passes on the chain's whole grant, pulls included"
         ));
     } else {
-        chain.delegate(key.as_signing_key(), to, expires)
+        chain.delegate(key.as_signing_key(), to, None, expires)
     };
     delegated.map_err(|err| anyerr!("cannot delegate the chain: {err}"))
 }
@@ -154,10 +149,9 @@ fn capability(grant: &RcanGrantArgs) -> MoqCapability {
 /// Returns the description of the chain `args` names, and of the grant a relay computes.
 fn inspect(args: &RcanInspectArgs) -> Result<String> {
     let chain = read_chain(&args.chain)?;
-    let mount = &args.mount;
     let mut out = String::new();
     let mut ignored = Vec::new();
-    for (index, link) in chain.describe(mount).iter().enumerate() {
+    for (index, link) in chain.describe().iter().enumerate() {
         let issuer = public_key(link.issuer.as_bytes())?;
         let audience = public_key(link.audience.as_bytes())?;
         let expires = link.expires.map_or_else(|| "never".to_owned(), expiry);
@@ -176,9 +170,9 @@ fn inspect(args: &RcanInspectArgs) -> Result<String> {
         out.push_str(&format!("  {grants}\n"));
         ignored.extend(link.foreign.iter().cloned());
     }
-    let capability = chain.capability(mount);
+    let capability = chain.capability();
     out.push_str(&format!(
-        "grant under {mount}/: subscribe {}, publish {}, pull {}\n",
+        "grant under moq/: subscribe {}, publish {}, pull {}\n",
         prefixes(&capability.subscribe),
         prefixes(&capability.publish),
         prefixes(&capability.pull)
@@ -187,29 +181,23 @@ fn inspect(args: &RcanInspectArgs) -> Result<String> {
     ignored.dedup();
     if !ignored.is_empty() {
         out.push_str(&format!(
-            "not a moq grant under {mount}/, ignored: {}\n",
+            "not a moq grant, ignored: {}\n",
             ignored.join(", ")
         ));
     }
     let Some(principal) = &args.principal else {
         return Ok(out);
     };
-    let (key, root) = principal.split_once('@').unwrap_or((principal, ""));
-    let key: PublicKey = key.parse().map_err(|err| {
-        anyerr!("--principal {principal:?}: the key is not an endpoint id: {err}")
-    })?;
+    let (key, root) = parse_principal::<PublicKey>(principal).map_err(|err| anyerr!("--{err}"))?;
     let peer: EndpointId = match args.peer {
         Some(peer) => peer,
         None => public_key(chain.holder().as_bytes())?,
     };
-    let root = principal_root(principal, root)?;
-    let verifier = RcanVerifier::new(key.as_verifying_key())
-        .with_root(root)
-        .with_mount(mount.clone());
-    match verifier.verify_chain(&chain, &peer) {
+    let verifier = RcanVerifier::new(key.as_verifying_key()).with_root(root);
+    match verifier.verify_chain(&chain, &peer, Purpose::Session) {
         Ok(authorization) => {
             let pulls = verifier
-                .verify_pull(&chain, &peer)
+                .verify_chain(&chain, &peer, Purpose::Pull)
                 .map(|pull| pull.grant.subscribe)
                 .unwrap_or_default();
             out.push_str(&format!(
@@ -250,27 +238,6 @@ fn revoke(args: &RcanRevokeArgs) -> Result<String> {
 /// Returns the ed25519 key with these bytes as an iroh public key.
 fn public_key(key: &[u8; 32]) -> Result<PublicKey> {
     PublicKey::from_bytes(key).map_err(|err| anyerr!("{err}"))
-}
-
-/// Returns the root of `--principal`, refused where the relay refuses `--rcan-principal`.
-fn principal_root(principal: &str, root: &str) -> Result<Prefix> {
-    let root = root.trim_matches('/');
-    let why = if root.contains('*') {
-        Some("a root is a literal path, without * or **".to_owned())
-    } else if root.contains('\\') {
-        Some("a root holds no `\\`".to_owned())
-    } else if !root.is_empty() {
-        moq_net::Path::new(root)
-            .err()
-            .map(|err| format!("the root is not a valid path: {err}"))
-    } else {
-        None
-    };
-    if let Some(why) = why {
-        return Err(anyerr!("--principal {principal:?}: {why}"));
-    }
-    root.parse()
-        .map_err(|err| anyerr!("--principal {principal:?}: {err}"))
 }
 
 /// Returns the token in the file at `path`, or `-` for standard input.
@@ -352,8 +319,6 @@ fn expiry(at: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
-    use iroh_live::node::policy::DEFAULT_MOUNT;
-
     use super::*;
 
     /// Writes `bytes` to a file in `dir` and returns its path.
@@ -368,7 +333,6 @@ mod tests {
             subscribe: Vec::new(),
             publish: Vec::new(),
             pull: false,
-            mount: DEFAULT_MOUNT.to_owned(),
             ttl: Duration::from_secs(3600),
             out: None,
         }
@@ -390,22 +354,6 @@ mod tests {
             to,
             grant: grant(),
         }
-    }
-
-    /// A principal root the relay refuses is refused by `inspect` too.
-    #[test]
-    fn a_principal_root_the_relay_refuses_is_refused() {
-        assert_eq!(
-            principal_root("k", "/spaces/alice/").unwrap().as_str(),
-            "spaces/alice"
-        );
-        assert_eq!(principal_root("k", "").unwrap(), Prefix::all());
-        let err = principal_root("k@spaces/*", "spaces/*").unwrap_err();
-        assert!(
-            err.to_string().contains("literal path"),
-            "unexpected: {err}"
-        );
-        assert!(principal_root("k", "a\\b").is_err());
     }
 
     /// Mints a membership, delegates it to a device, and checks what a relay grants the device.
@@ -431,7 +379,7 @@ mod tests {
 
         let verifier = RcanVerifier::new(team.public().as_verifying_key());
         let authorization = verifier
-            .verify_chain(&delegated, &device.public())
+            .verify_chain(&delegated, &device.public(), Purpose::Session)
             .expect("admitted");
         assert!(authorization.grant.allows_subscribe("live/someone/cam"));
         assert!(authorization.grant.publish.is_empty());
@@ -453,7 +401,6 @@ mod tests {
             chain: chain_file(dir.path(), "device.rcan", delegated.to_token().as_bytes()),
             principal: Some(team.public().to_string()),
             peer: None,
-            mount: DEFAULT_MOUNT.to_owned(),
         })
         .expect("shown");
         assert!(shown.contains("link 2"), "{shown}");
@@ -495,7 +442,7 @@ mod tests {
         issue.grant.pull = true;
         let issued = mint(&team, &issue).expect("minted");
         assert_eq!(
-            issued.capability(DEFAULT_MOUNT).pull,
+            issued.capability().pull,
             Prefixes::from("live".parse::<Prefix>().expect("a prefix"))
         );
         let path = chain_file(dir.path(), "alice.rcan", issued.to_token().as_bytes());
@@ -503,7 +450,7 @@ mod tests {
         let mut reader = delegate_args(device.public(), path.clone());
         reader.grant.subscribe = vec!["live/alice".parse().expect("a prefix")];
         let narrowed = delegate(&alice, &reader).expect("narrower");
-        assert!(narrowed.capability(DEFAULT_MOUNT).pull.is_empty());
+        assert!(narrowed.capability().pull.is_empty());
 
         let mut pull_only = delegate_args(device.public(), path);
         pull_only.grant.pull = true;
@@ -520,7 +467,7 @@ mod tests {
         issue.all = true;
         let chain = mint(&team, &issue).expect("minted");
         assert_eq!(
-            chain.capability(DEFAULT_MOUNT).grant(),
+            chain.capability().grant(),
             iroh_live::node::Grant::everything()
         );
         let path = chain_file(dir.path(), "alice.rcan", &chain.to_bytes());

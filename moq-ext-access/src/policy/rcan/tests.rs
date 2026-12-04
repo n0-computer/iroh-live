@@ -52,13 +52,7 @@ fn hours(hours: u64) -> SystemTime {
 
 /// Returns a chain of one link from `principal` to `to`, under the default mount.
 fn issue(principal: &SigningKey, to: &SigningKey, capability: &MoqCapability) -> Chain {
-    Chain::issue(
-        principal,
-        to.verifying_key(),
-        capability,
-        DEFAULT_MOUNT,
-        hours(2),
-    )
+    Chain::issue(principal, to.verifying_key(), capability, hours(2))
 }
 
 /// Verifies `token` as presented by the holder of `peer` at its connect.
@@ -111,11 +105,10 @@ fn a_one_link_chain_admits_its_holder() {
 fn a_two_link_chain_admits_the_device_with_the_narrower_grant() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
     let chain = issue(&alice, &bob, &publish_under("bob"))
-        .delegate_narrowed(
+        .delegate(
             &bob,
             phone.verifying_key(),
-            &publish_under("bob/phone"),
-            DEFAULT_MOUNT,
+            Some(&publish_under("bob/phone")),
             hours(1),
         )
         .expect("bob holds the chain");
@@ -138,7 +131,7 @@ fn a_wider_later_link_is_narrowed_to_the_meet() {
         &bob,
         phone.verifying_key(),
         alice.verifying_key(),
-        &MoqCapability::all().to_resource(DEFAULT_MOUNT),
+        &MoqCapability::all().to_resource(MOUNT),
         link_expiry(hours(1)),
     );
     let chain = raw_chain(vec![issued.links[0].clone(), wider]);
@@ -162,7 +155,7 @@ fn a_chain_presented_by_another_peer_rejects() {
 fn a_chain_addressed_to_the_service_admits_its_signer() {
     let (alice, bob, relay, mallory) = (key(1), key(2), key(7), key(9));
     let gate = issue(&alice, &bob, &publish_under("bob"))
-        .delegate(&bob, relay.verifying_key(), hours(1))
+        .delegate(&bob, relay.verifying_key(), None, hours(1))
         .expect("bob holds the chain");
     let token = gate.to_token();
     verify(&alice_verifier(), &bob, &token).expect_err("no service, no gate form");
@@ -183,7 +176,6 @@ fn an_expired_link_rejects_as_expired() {
         &alice,
         bob.verifying_key(),
         &publish_under("bob"),
-        DEFAULT_MOUNT,
         SystemTime::UNIX_EPOCH + Duration::from_secs(1),
     );
     let rejection = verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("rejected");
@@ -197,7 +189,6 @@ fn an_expired_chain_from_someone_else_is_unauthorized_not_expired() {
         &mallory,
         bob.verifying_key(),
         &publish_under("bob"),
-        DEFAULT_MOUNT,
         SystemTime::UNIX_EPOCH + Duration::from_secs(1),
     );
     let rejection = verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("rejected");
@@ -238,7 +229,7 @@ fn a_broken_chain_is_refused_before_any_signature() {
         &mallory,
         phone.verifying_key(),
         alice.verifying_key(),
-        &publish_under("bob").to_resource(DEFAULT_MOUNT),
+        &publish_under("bob").to_resource(MOUNT),
         link_expiry(hours(1)),
     );
     let err =
@@ -249,7 +240,7 @@ fn a_broken_chain_is_refused_before_any_signature() {
         &bob,
         phone.verifying_key(),
         mallory.verifying_key(),
-        &publish_under("bob").to_resource(DEFAULT_MOUNT),
+        &publish_under("bob").to_resource(MOUNT),
         link_expiry(hours(1)),
     );
     let err = Chain::from_bytes(&chain_bytes(&[issued, forged(&regrafted)])).expect_err("broken");
@@ -331,7 +322,6 @@ fn a_chain_round_trips_through_its_token_and_its_bytes() {
         &alice,
         bob.verifying_key(),
         &publish_under("bob"),
-        DEFAULT_MOUNT,
         SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_000),
     );
     let parsed: Chain = chain.to_token().parse().expect("decodes");
@@ -362,7 +352,7 @@ fn a_chain_round_trips_through_its_token_and_its_bytes() {
 #[test]
 fn the_binary_form_is_a_sequence_of_encoded_links() {
     let chain = issue(&key(1), &key(2), &publish_under("bob"))
-        .delegate(&key(2), key(3).verifying_key(), hours(1))
+        .delegate(&key(2), key(3).verifying_key(), None, hours(1))
         .expect("delegated");
     let links: Vec<Delegation> = postcard::from_bytes(&chain.to_bytes()).expect("opaque links");
     assert_eq!(links.len(), 2);
@@ -380,12 +370,12 @@ fn the_earliest_link_sets_the_expiry() {
         &alice,
         bob.verifying_key(),
         &publish_under("bob"),
-        DEFAULT_MOUNT,
         SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_000),
     )
     .delegate(
         &bob,
         phone.verifying_key(),
+        None,
         SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_000),
     )
     .expect("delegated");
@@ -401,7 +391,7 @@ fn the_earliest_link_sets_the_expiry() {
 #[test]
 fn a_link_that_never_expires_is_reported() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
-    let cap = publish_under("bob").to_resource(DEFAULT_MOUNT);
+    let cap = publish_under("bob").to_resource(MOUNT);
     let forever = Delegation::issue(&alice, bob.verifying_key(), &cap, Expires::Never);
     let chain = raw_chain(vec![forever.clone()]);
     assert!(!chain.every_link_expires());
@@ -445,22 +435,21 @@ fn a_root_limits_the_grant() {
     assert!(rejection.reason().contains("grants no path"), "{rejection}");
 }
 
+/// A grant under another first segment rides in the chain, and grants nothing on a moq node.
 #[test]
 fn a_chain_for_another_mount_grants_nothing() {
     let (alice, bob) = (key(1), key(2));
-    let chain = Chain::issue(
+    let link = Delegation::issue(
         &alice,
         bob.verifying_key(),
-        &publish_under("live"),
-        "moq-eu",
-        hours(1),
+        &publish_under("live").to_resource("moq-eu"),
+        link_expiry(hours(1)),
     );
-    let token = chain.to_token();
-    verify(&alice_verifier(), &bob, &token).expect_err("another mount");
-    let grant = verify(&alice_verifier().with_mount("moq-eu"), &bob, &token)
-        .expect("admitted")
-        .grant;
-    assert!(grant.allows_publish("live/cam"));
+    let chain = raw_chain(vec![link]);
+    verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("another mount");
+    let summary = &chain.describe()[0];
+    assert!(summary.grants.is_empty());
+    assert_eq!(summary.foreign.len(), 1);
 }
 
 /// A grant without the trailing slash names one key, which is no moq path.
@@ -482,7 +471,7 @@ fn a_grant_without_the_trailing_slash_grants_nothing() {
         link_expiry(hours(1)),
     )]);
     verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("no moq path");
-    let summary = &chain.describe(DEFAULT_MOUNT)[0];
+    let summary = &chain.describe()[0];
     assert!(summary.grants.is_empty());
     assert_eq!(summary.foreign, ["read,write:moq/live/alice"]);
     // A byte prefix without the slash, which reaches `moq/live/alicea/` too, grants nothing either.
@@ -501,7 +490,7 @@ fn a_grant_without_the_trailing_slash_grants_nothing() {
 #[test]
 fn grants_on_other_resources_are_ignored() {
     let (alice, bob) = (key(1), key(2));
-    let mut cap = publish_under("live/bob").to_resource(DEFAULT_MOUNT);
+    let mut cap = publish_under("live/bob").to_resource(MOUNT);
     cap.grant_prefix(b"secret/app/", Verb::Read | Verb::List);
     let chain = raw_chain(vec![Delegation::issue(
         &alice,
@@ -514,7 +503,7 @@ fn grants_on_other_resources_are_ignored() {
         .grant;
     assert_eq!(grant.publish, Prefixes::from(prefix("live/bob")));
     assert!(grant.subscribe.is_empty());
-    let summary = &chain.describe(DEFAULT_MOUNT)[0];
+    let summary = &chain.describe()[0];
     assert_eq!(summary.grants, ["write:moq/live/bob/"]);
     assert_eq!(summary.foreign, ["read,list:secret/app/"]);
 }
@@ -527,7 +516,11 @@ fn a_pull_needs_read_and_use() {
     let puller = reader.clone().with_pull(prefix("live/alice"));
     let token = issue(&alice, &bob, &puller).to_token();
     let pulls = alice_verifier()
-        .verify_pull(&token.parse::<Chain>().expect("decodes"), &device(&bob))
+        .verify_chain(
+            &token.parse::<Chain>().expect("decodes"),
+            &device(&bob),
+            Purpose::Pull,
+        )
         .expect("may pull")
         .grant;
     assert!(pulls.allows_subscribe("live/alice/cam"));
@@ -542,7 +535,7 @@ fn a_pull_needs_read_and_use() {
     // Reading alone allows no pull.
     let chain = issue(&alice, &bob, &reader);
     let rejection = alice_verifier()
-        .verify_pull(&chain, &device(&bob))
+        .verify_chain(&chain, &device(&bob), Purpose::Pull)
         .expect_err("no use");
     assert!(rejection.reason().contains("no pulls"), "{rejection}");
     // Nor does `use` without `read`.
@@ -554,20 +547,14 @@ fn a_pull_needs_read_and_use() {
             .with_pull(prefix("live")),
     );
     alice_verifier()
-        .verify_pull(&chain, &device(&bob))
+        .verify_chain(&chain, &device(&bob), Purpose::Pull)
         .expect_err("use without read");
     // A narrowed link without `use` drops the pull, though the first link has it.
     let narrowed = issue(&alice, &bob, &puller)
-        .delegate_narrowed(
-            &bob,
-            phone.verifying_key(),
-            &reader,
-            DEFAULT_MOUNT,
-            hours(1),
-        )
+        .delegate(&bob, phone.verifying_key(), Some(&reader), hours(1))
         .expect("narrower");
     alice_verifier()
-        .verify_pull(&narrowed, &device(&phone))
+        .verify_chain(&narrowed, &device(&phone), Purpose::Pull)
         .expect_err("the second link drops use");
 }
 
@@ -585,7 +572,7 @@ impl Revocations for Revoked {
 fn a_revoked_link_rejects_the_chain() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
     let chain = issue(&alice, &bob, &publish_under("bob"))
-        .delegate(&bob, phone.verifying_key(), hours(1))
+        .delegate(&bob, phone.verifying_key(), None, hours(1))
         .expect("delegated");
     let revoked = Arc::new(Revoked::default());
     let verifier = alice_verifier().with_revocations(revoked.clone());
@@ -608,11 +595,11 @@ fn an_auto_delegation_forwards_the_grant() {
     let auto = Delegation::auto_delegate(
         &bob,
         phone.verifying_key(),
-        &publish_under("bob").to_resource(DEFAULT_MOUNT),
+        &publish_under("bob").to_resource(MOUNT),
         link_expiry(hours(1)),
     );
     let chain = raw_chain(vec![issued.links[0].clone(), auto]);
-    assert!(chain.describe(DEFAULT_MOUNT)[1].auto);
+    assert!(chain.describe()[1].auto);
     let grant = verify(&alice_verifier(), &phone, &chain.to_token())
         .expect("admitted")
         .grant;
@@ -624,17 +611,16 @@ fn a_chain_refuses_a_wider_delegation_and_a_foreign_signer() {
     let (alice, bob, phone, mallory) = (key(1), key(2), key(3), key(9));
     let issued = issue(&alice, &bob, &publish_under("bob"));
     let wider = issued
-        .delegate_narrowed(
+        .delegate(
             &bob,
             phone.verifying_key(),
-            &publish_under("carol"),
-            DEFAULT_MOUNT,
+            Some(&publish_under("carol")),
             hours(1),
         )
         .expect_err("wider");
     assert!(matches!(wider, ChainError::Wider), "{wider}");
     let foreign = issued
-        .delegate(&mallory, phone.verifying_key(), hours(1))
+        .delegate(&mallory, phone.verifying_key(), None, hours(1))
         .expect_err("not the holder");
     assert!(matches!(foreign, ChainError::NotHolder), "{foreign}");
 }
@@ -645,13 +631,13 @@ fn a_chain_refuses_a_link_past_the_limit() {
     let mut chain = issue(&keys[0], &keys[1], &publish_under("bob"));
     for pair in keys[1..].windows(2).take(MAX_LINKS - 1) {
         chain = chain
-            .delegate(&pair[0], pair[1].verifying_key(), hours(1))
+            .delegate(&pair[0], pair[1].verifying_key(), None, hours(1))
             .expect("below the limit");
     }
     assert_eq!(chain.link_count(), MAX_LINKS);
     verify(&alice_verifier(), &keys[MAX_LINKS], &chain.to_token()).expect("at the limit");
     let err = chain
-        .delegate(&keys[MAX_LINKS], keys[0].verifying_key(), hours(1))
+        .delegate(&keys[MAX_LINKS], keys[0].verifying_key(), None, hours(1))
         .expect_err("past the limit");
     assert!(
         matches!(err, ChainError::TooManyLinks { links } if links == MAX_LINKS + 1),
@@ -691,18 +677,15 @@ fn a_capability_maps_to_its_resources_and_back() {
         .with_subscribe(prefix("live"))
         .with_publish(prefix("live/alice"))
         .with_pull(prefix("live/alice"));
-    let cap = capability.to_resource(DEFAULT_MOUNT);
+    let cap = capability.to_resource(MOUNT);
+    assert_eq!(MoqCapability::from_resource(&cap, MOUNT), capability);
     assert_eq!(
-        MoqCapability::from_resource(&cap, DEFAULT_MOUNT),
-        capability
-    );
-    assert_eq!(
-        cap.spell(DEFAULT_MOUNT)
+        cap.spell(MOUNT)
             .into_iter()
             .map(|(text, _)| text)
             .collect::<Vec<_>>(),
         ["read:moq/live/", "write,use:moq/live/alice/"]
     );
-    let all = MoqCapability::all().to_resource(DEFAULT_MOUNT);
+    let all = MoqCapability::all().to_resource(MOUNT);
     assert_eq!(all, ResourceCap::prefix(b"moq/", Verb::Read | Verb::Write));
 }

@@ -66,26 +66,26 @@ let policy = Verify::new(verifier).with_fallback(Open(Grant::subscribe_only()));
 ```
 
 A chain carries its capability in the resource form: verbs over resources
-named by path. The moq path `P` is the resource `moq/P/`, where `moq` is the
-mount. `read` lets the holder subscribe under `P`, `write` publish under it,
-and `read` together with `use` have a media relay pull a ticket under it. A
-resource without the trailing `/`, such as `moq/live/alice`, names a single
-key and grants nothing on a moq node, and grants over other resources are
+named by path. The moq path `P` is the resource `moq/P/`. `read` lets
+the holder subscribe under `P`, `write` publish under it, and `read`
+together with `use` have a media relay pull a ticket under it. A resource
+without the trailing `/`, such as `moq/live/alice`, names a single key
+and grants nothing on a moq node, and grants over other resources are
 ignored. Any tool that writes this form can mint chains a node accepts.
-[Capability chains](../internals/auth-explained.md#capability-chains) has
-the byte layout.
+[Capability chains](../internals/auth-explained.md#capability-chains)
+has the byte layout.
 
 `Chain` builds and reads chains, and `MoqCapability` names what a link
 grants, with absolute prefixes. `Chain::issue` makes the first link.
-`Chain::delegate` adds one from the key the last link names that passes on
-the chain's whole grant, and `Chain::delegate_narrowed` one that grants
-less, which fails with `ChainError::Wider` for a grant wider than the
+`Chain::delegate` adds one from the key the last link names. With `None`
+it passes on the chain's whole grant, and with a capability it grants
+that, which fails with `ChainError::Wider` for a grant wider than the
 chain's. `Chain::expires` says when to sign the next device link:
 
 ```rust,ignore
 use std::time::{Duration, SystemTime};
 
-use iroh_live::node::policy::{Chain, DEFAULT_MOUNT, MoqCapability};
+use iroh_live::node::policy::{Chain, MoqCapability};
 
 let member = MoqCapability::new().with_subscribe(iroh_live::moq_net::Prefix::all());
 let now = SystemTime::now();
@@ -93,12 +93,12 @@ let to_alice = Chain::issue(
     team.as_signing_key(),
     alice.public().as_verifying_key(),
     &member,
-    DEFAULT_MOUNT,
     now + Duration::from_secs(30 * 24 * 3600),
 );
 let to_camera = to_alice.delegate(
     alice.as_signing_key(),
     camera_id.as_verifying_key(),
+    None,
     now + Duration::from_secs(8 * 3600),
 )?;
 let token: String = to_camera.to_token();
