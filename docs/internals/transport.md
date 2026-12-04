@@ -268,8 +268,8 @@ held bandwidth cap that starved a rendition switch. The replacement's first
 group waited behind the old rendition's backlog, which never drained.
 
 iroh schedules a stream by an `i32` urgency, higher first. Streams of one
-urgency are sent round robin while the connection's send fairness is on,
-which is the default of noq, the QUIC implementation inside iroh.
+urgency are sent round robin while they are incremental in the sense of
+RFC 9218, which is the default of noq, the QUIC implementation inside iroh.
 `moq_transport_iroh::SendGroup` packs moq-net's two levels into the urgency:
 
 | Stream | Urgency |
@@ -288,7 +288,7 @@ queues them apart from streams.
 The mapping has these limits:
 
 - A new urgency reaches data a stream already queued only at that stream's
-  next turn, since noq 1.4 keeps a queued stream at its old urgency. A
+  next turn, since noq keeps a queued stream at its old urgency. A
   lowered urgency applies after one more turn. A raised one may wait as long
   as anything above the old urgency has data queued, as on a link held at
   its cap. A rendition switch is not affected, since it opens new streams,
@@ -300,12 +300,12 @@ The mapping has these limits:
   tier. When a group's head has nothing queued, its next stream waits behind
   the other groups' heads. For live media that holds back a group's backlog
   first, which the newest-first order asks for anyway.
-- The sharing rests on send fairness. An application that sets
-  `send_fairness(false)` in iroh's transport config gets streams of one
-  urgency in write order, and the older of two equal-priority groups goes
-  first again. RFC 9218's per-stream incremental flag, which
-  [n0-computer/noq#859](https://github.com/n0-computer/noq/pull/859) adds to
-  noq, would let each group stream ask for round robin whatever that setting.
+- The sharing rests on noq's default incremental flag. An application that
+  calls the deprecated `send_fairness(false)` in iroh's transport config makes
+  streams non-incremental by default. noq then sends streams of one urgency
+  lowest stream ID first, and the older of two equal-priority groups goes
+  first again. Setting the flag per stream with `SendStream::set_incremental`,
+  new in noq 1.6, would keep the round robin whatever that setting.
 
 ## Errors
 
