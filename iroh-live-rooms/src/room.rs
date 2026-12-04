@@ -136,6 +136,11 @@ impl WeakRoom {
         })
     }
 
+    /// Returns whether every handle dropped, so the room leaves or has left.
+    pub(crate) fn is_dropped(&self) -> bool {
+        self.joined.strong_count() == 0
+    }
+
     /// Returns the room's shared state while its actor runs, including while it leaves.
     pub(crate) fn inner(&self) -> Option<Arc<Inner>> {
         self.inner.upgrade()

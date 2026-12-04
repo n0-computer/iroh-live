@@ -164,7 +164,8 @@ impl Rooms {
     /// Joins the room `ticket` names, as `display_name` if given.
     ///
     /// Subscribes to the room's gossip topic and starts announcing this
-    /// member.
+    /// member. If the last handle of this room dropped and the room is still
+    /// leaving, the join waits for the leave first, within seconds.
     ///
     /// # Errors
     ///
@@ -180,6 +181,21 @@ impl Rooms {
             warn!("rooms are not mounted on a router: peers cannot reach this member's gossip");
         }
         let topic = ticket.topic_id();
+        // The leave writes this member's announcement too. Written after the
+        // new one, it would show this member as gone until the next refresh.
+        let leaving: Vec<Arc<Inner>> = {
+            let joined = self.joined.lock().expect("poisoned");
+            joined
+                .iter()
+                .filter(|room| room.is_dropped())
+                .filter_map(WeakRoom::inner)
+                .filter(|inner| inner.ticket.topic_id() == topic)
+                .collect()
+        };
+        if !leaving.is_empty() {
+            debug!(topic = %topic.fmt_short(), "waiting for the dropped room to leave");
+            join_all(leaving.iter().map(|room| room.leave())).await;
+        }
         let me = self.node.endpoint().id();
         let gossip_topic = self
             .gossip
