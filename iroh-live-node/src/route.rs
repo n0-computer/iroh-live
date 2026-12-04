@@ -979,6 +979,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn broadcasts_yields_the_current_one_then_each_takeover_and_ends() {
+        let table = moq_tokio::origin::spawn();
+        let first = route(&table, "cam", 5);
+        let path = Path::new("cam").expect("a path");
+        let consumer = table.consume();
+        let broadcast = tokio::time::timeout(TIMEOUT, consumer.request(&path, None))
+            .await
+            .expect("resolved in time")
+            .expect("a route serves the path");
+        let subscription = Subscription::new(path, consumer, broadcast, None, None, Weak::new());
+        let mut broadcasts = subscription.broadcasts();
+        let next = async |broadcasts: &mut (dyn Stream<Item = broadcast::Consumer> + Unpin)| {
+            tokio::time::timeout(TIMEOUT, n0_future::StreamExt::next(broadcasts))
+                .await
+                .expect("the stream yields in time")
+                .and_then(|broadcast| broadcast.info().identity.clone())
+        };
+
+        assert_eq!(next(&mut broadcasts).await, Some(first.identity()));
+        let second = route(&table, "cam", 1);
+        assert_eq!(next(&mut broadcasts).await, Some(second.identity()));
+        drop((first, second));
+        assert_eq!(next(&mut broadcasts).await, None);
+    }
+
+    #[tokio::test]
     async fn the_subscription_ends_once_nothing_serves_the_path() {
         let table = moq_tokio::origin::spawn();
         let only = route(&table, "cam", 1);
