@@ -9,8 +9,8 @@ them. `record` and `run` never open a window.
 
 Every command reads its key from `IROH_SECRET` when it is set, so its
 tickets survive a restart, and its log filter from `RUST_LOG`. Logs go to
-stderr. Without `RUST_LOG`, only errors are logged, and `irl devices` logs
-nothing. See [Environment variables](#environment-variables).
+stderr. Without `RUST_LOG`, `irl` logs its own warnings and every error, and
+`irl devices` logs nothing. See [Environment variables](#environment-variables).
 
 Every command stops on Ctrl+C, also with its window hidden. The first Ctrl+C
 leaves rooms, closes the broadcasts and then the endpoint, so peers learn at
@@ -447,8 +447,9 @@ key in a file with `iroh_live::load_or_create_secret_key(path)`.
 `RUST_LOG` takes a
 [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html):
 a default level, and levels per crate or module, separated by commas. Without
-it, `irl` and the examples log only errors, `irl devices` logs nothing, and
-the media relay logs at `info`.
+it, `irl` logs its own warnings and every error, as `error,irl=warn` does,
+`irl devices` logs nothing, the examples log only errors, and the media relay
+logs at `info`.
 
 ```sh
 RUST_LOG=info irl publish

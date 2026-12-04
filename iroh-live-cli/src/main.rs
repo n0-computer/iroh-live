@@ -79,20 +79,31 @@ fn main() -> n0_error::Result {
     result
 }
 
+/// The log filter without `RUST_LOG`: errors, and the warnings of `irl` itself.
+///
+/// The CLI warns of what its user can act on, such as a build without echo
+/// cancellation, `--no-serve` without `--relay`, or a shutdown that ran out of
+/// time, and most of those warnings have no other output. Dependencies warn of
+/// conditions they recover from, too often to show by default.
+const DEFAULT_LOG_FILTER: &str = "error,irl=warn";
+
 /// Sets up logging to stderr, with the filter from `RUST_LOG`.
 ///
-/// Without `RUST_LOG`, only errors are logged, and `irl devices` logs
-/// nothing: its listing on stdout already says which enumeration failed.
+/// Without `RUST_LOG`, the filter is [`DEFAULT_LOG_FILTER`], and `irl devices`
+/// logs nothing: its listing on stdout already says which enumeration failed.
 /// Logs go to stderr so they never mix with what a command prints for its
 /// user.
 fn init_logging(command: &Command) {
-    let default = match command {
-        Command::Devices => LevelFilter::OFF,
-        _ => LevelFilter::ERROR,
-    };
+    let filter = std::env::var("RUST_LOG")
+        .ok()
+        .filter(|filter| !filter.trim().is_empty())
+        .unwrap_or_else(|| match command {
+            Command::Devices => "off".to_string(),
+            _ => DEFAULT_LOG_FILTER.to_string(),
+        });
     let filter = EnvFilter::builder()
-        .with_default_directive(default.into())
-        .from_env_lossy();
+        .with_default_directive(LevelFilter::ERROR.into())
+        .parse_lossy(filter);
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
