@@ -497,3 +497,41 @@ fn a_principal_listed_twice_is_refused() {
     ]);
     assert!(message.contains("more than once"), "{message}");
 }
+
+/// Returns the warnings of a relay with `args` and the `[moq]` table `moq`.
+fn warnings_with_moq(args: &[&str], moq: &str) -> Vec<String> {
+    let mut config = parse(args);
+    config.moq = toml::from_str(moq).expect("moq settings");
+    Access::load(&config, iroh::SecretKey::generate().public())
+        .expect("valid access")
+        .warnings
+}
+
+#[test]
+fn an_internal_listener_beyond_loopback_warns() {
+    let warns = |listen: &str| {
+        warnings_with_moq(
+            &["--auth-open"],
+            &format!("[internal]\nlisten = \"{listen}\"\n"),
+        )
+        .iter()
+        .any(|warning| warning.contains("internal listener"))
+    };
+    assert!(warns("0.0.0.0:9100"));
+    assert!(!warns("127.0.0.1:9100"));
+}
+
+#[test]
+fn cluster_peers_on_a_private_relay_warn() {
+    let keys = KeysFile::new();
+    let peers = "[cluster]\nconnect = [\"https://peer.example\"]\n";
+    let warns = |args: &[&str], moq: &str| {
+        warnings_with_moq(args, moq)
+            .iter()
+            .any(|warning| warning.contains("cluster peers"))
+    };
+    assert!(warns(&["--auth-key", keys.arg()], peers));
+    assert!(!warns(&["--auth-key", keys.arg()], ""));
+    // An open relay already lets everyone read everything.
+    assert!(!warns(&["--auth-open"], peers));
+}

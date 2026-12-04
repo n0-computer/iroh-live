@@ -590,6 +590,28 @@ impl Config {
                      and --tls-key, put a TLS proxy in front, or use a trusted network"
                 ));
             }
+            // A dialed peer is offered the whole origin, as moq-relay clusters do.
+            let cluster = &self.moq.cluster;
+            if !cluster.connect.is_empty() || cluster.api.url.is_some() {
+                warnings.push(
+                    "the cluster peers in [moq.cluster] read every broadcast on this private \
+                     relay, and publish at any path, whatever their tokens grant; list only \
+                     relays you trust as much as this one"
+                        .to_owned(),
+                );
+            }
+        }
+        if let Some(internal) = self
+            .moq
+            .internal
+            .listen
+            .filter(|internal| !internal.ip().is_loopback())
+        {
+            warnings.push(format!(
+                "moq-relay's internal listener on {internal} asks for no credential, and lists \
+                 every session with its address and path; bind it to loopback or a private \
+                 network"
+            ));
         }
         let pulls = if self.open_pulls {
             "any session that may read the ticket's path"

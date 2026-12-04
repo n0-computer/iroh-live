@@ -103,7 +103,8 @@ file. The ones that matter most:
   signal, 10 seconds by default.
 - `[moq.internal] listen`: an ops listener with Prometheus `/metrics`,
   `/health`, `/nodes` and `/sessions`. Bind it to loopback or a private
-  network, since it asks for no credential.
+  network, since it asks for no credential and lists every session; the
+  media relay warns otherwise.
 - `[moq.stats]`: live stats published as MoQ broadcasts.
 - `[moq.quic]`, `[moq.runtime]`: QUIC tuning and worker threads.
 - `[moq.cluster]` and `[moq.connect]`: the peers the media relay dials to
@@ -132,8 +133,11 @@ auth server weighs the certificates they verify, and the media relay
 refuses them without it. moq-relay's
 [config reference](https://doc.moq.dev/bin/relay/config) documents the rest.
 
-A clustered media relay reads the broadcasts of the peers it dials, as
-moq-relay does. A peer that dials this media relay is admitted like any
+A clustered media relay shares its broadcasts with the peers it dials, as
+moq-relay does: each peer reads every broadcast on it and publishes at any
+path, whatever the access settings say, and the media relay warns about
+this when it is private. List only relays you trust as much as this one.
+A peer that dials this media relay is admitted like any
 session, by its token or the public area. It becomes a cluster peer, whose
 broadcasts count as routes rather than ingest, only with a grant that names
 a link, which only an `--auth-url` server such as `moq auth serve
