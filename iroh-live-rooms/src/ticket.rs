@@ -2,7 +2,7 @@
 
 use std::{fmt, str::FromStr};
 
-use iroh::EndpointId;
+use iroh::{EndpointId, PublicKey};
 use iroh_gossip::TopicId;
 use iroh_live_node::{Ticket, moq_net::Path};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ const TOPIC_CONTEXT: &str = "iroh-live room gossip topic v1";
 /// The key derivation context of a room's public id.
 const ROOM_ID_CONTEXT: &str = "iroh-live room id v1";
 
-/// A room: its secret, and the peers to contact first.
+/// A room: its secret, its owner if it has one, and the peers to contact first.
 ///
 /// The secret is random. Two values are derived from it: the gossip topic,
 /// which stays secret, and the public [`RoomId`], which names the room in
@@ -30,6 +30,7 @@ const ROOM_ID_CONTEXT: &str = "iroh-live room id v1";
 #[derive(Clone, PartialEq, Eq)]
 pub struct RoomTicket {
     secret: [u8; 32],
+    owner: Option<PublicKey>,
     bootstrap: Vec<EndpointId>,
 }
 
@@ -38,6 +39,7 @@ impl fmt::Debug for RoomTicket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RoomTicket")
             .field("room_id", &self.room_id())
+            .field("owner", &self.owner)
             .field("bootstrap", &self.bootstrap)
             .finish_non_exhaustive()
     }
@@ -52,6 +54,7 @@ impl RoomTicket {
     pub fn new(secret: [u8; 32], bootstrap: impl IntoIterator<Item = EndpointId>) -> Self {
         Self {
             secret,
+            owner: None,
             bootstrap: bootstrap.into_iter().collect(),
         }
     }
@@ -62,10 +65,30 @@ impl RoomTicket {
         Self::new(rand::random(), [])
     }
 
+    /// Returns this ticket with `owner` as the room's owner.
+    ///
+    /// A room with an owner is not supported yet: [`Rooms::join`] fails with
+    /// [`Error::OwnerModeUnsupported`] for it. The ticket carries the owner
+    /// already, so its format stays the same once owners are supported.
+    ///
+    /// [`Rooms::join`]: crate::Rooms::join
+    /// [`Error::OwnerModeUnsupported`]: crate::Error::OwnerModeUnsupported
+    #[must_use]
+    pub fn with_owner(mut self, owner: PublicKey) -> Self {
+        self.owner = Some(owner);
+        self
+    }
+
     /// Returns the public room id, the path segment of the room's root.
     #[must_use]
     pub fn room_id(&self) -> RoomId {
         RoomId(blake3::derive_key(ROOM_ID_CONTEXT, &self.secret))
+    }
+
+    /// Returns the room's owner, if it has one.
+    #[must_use]
+    pub fn owner(&self) -> Option<PublicKey> {
+        self.owner
     }
 
     /// Returns the peers a joiner contacts first.
@@ -131,6 +154,7 @@ impl From<RoomTicket> for Ticket {
     fn from(ticket: RoomTicket) -> Self {
         Self::Room {
             secret: ticket.secret,
+            owner: ticket.owner,
             bootstrap: ticket.bootstrap,
         }
     }
@@ -148,7 +172,15 @@ impl FromStr for RoomTicket {
     /// Parses the string form, as [`Ticket`] does, and refuses a ticket of another kind.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.parse::<Ticket>()? {
-            Ticket::Room { secret, bootstrap } => Ok(Self { secret, bootstrap }),
+            Ticket::Room {
+                secret,
+                owner,
+                bootstrap,
+            } => Ok(Self {
+                secret,
+                owner,
+                bootstrap,
+            }),
             _ => Err(n0_error::e!(iroh_live_node::Error::InvalidTicket {
                 reason: "a broadcast ticket, not a room ticket",
             })),
@@ -176,11 +208,15 @@ mod tests {
     #[test]
     fn a_ticket_round_trips_through_its_string() {
         let peer = iroh::SecretKey::from_bytes(&[5; 32]).public();
-        let ticket = RoomTicket::generate().with_bootstrap(peer);
+        let owner = iroh::SecretKey::from_bytes(&[6; 32]).public();
+        let ticket = RoomTicket::generate()
+            .with_owner(owner)
+            .with_bootstrap(peer);
         let parsed: RoomTicket = ticket.to_string().parse().expect("parse");
         assert_eq!(parsed, ticket);
         assert!(ticket.to_string().starts_with("irl:"));
         assert_eq!(parsed.bootstrap(), [peer]);
+        assert_eq!(parsed.owner(), Some(owner));
     }
 
     /// Two tickets of one secret name one room, and the room id hides the topic.

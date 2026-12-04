@@ -7,7 +7,7 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{Audience, Node, PublishBuilder, Subscription, peer_group::PeerGroup};
+use iroh_live_node::{Audience, Node, PublishBuilder, Reach, Subscription, peer_group::PeerGroup};
 use moq_net::Path;
 use n0_error::e;
 use n0_watcher::{Watchable, Watcher};
@@ -161,6 +161,8 @@ pub(crate) struct Inner {
     /// The room ends its peer group when the last handle drops, and its
     /// publications then reach nobody.
     pub(crate) peer_group: PeerGroup,
+    /// Whether members behind one egress pull each remote broadcast once.
+    pub(crate) forwarding: bool,
     /// Asks the actor to leave, and hears back once it did.
     #[debug(skip)]
     pub(crate) leave: mpsc::Sender<oneshot::Sender<()>>,
@@ -258,11 +260,15 @@ impl Room {
             .to_peer_group(&self.inner.peer_group)
     }
 
-    /// Resolves `peer`'s broadcast `name` over the session with that member.
+    /// Resolves `peer`'s broadcast `name`.
     ///
-    /// Reads what the member itself announces on that session, so no other
-    /// peer can stand in for it. Waits until the member announces `name`, so
-    /// bound the wait if the member may never publish it.
+    /// Without forwarding, it reads what the member itself announces on the
+    /// session with it, so no other peer can stand in for it. With
+    /// [`JoinOptions::with_forwarding`](crate::JoinOptions::with_forwarding),
+    /// it reads through the node's route table, so another member of this
+    /// node's site may serve the broadcast: the member that pulls it across
+    /// the site's uplink. Waits until the broadcast is announced, so bound
+    /// the wait if the member may never publish it.
     ///
     /// # Errors
     ///
@@ -277,6 +283,9 @@ impl Room {
             return Err(e!(Error::Left));
         }
         let path = self.path_for(peer, name)?;
+        if self.inner.forwarding {
+            return Ok(self.inner.node.subscribe(path, Reach::Direct(peer)).await?);
+        }
         let session = self.inner.node.connect(peer).await?;
         Ok(session.subscribe(path).await?)
     }
