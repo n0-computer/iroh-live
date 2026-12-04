@@ -414,6 +414,13 @@ impl Config {
             }
             _ => {}
         }
+        if auth.url.is_some() && !(auth.public.publish.is_empty() && auth.public.subscribe.is_empty())
+        {
+            return Err(config_error(
+                "--auth-url conflicts with the --auth-public-* prefixes, as in moq-relay; pass one \
+                 or the other",
+            ));
+        }
         for (flag, prefixes) in [
             ("--auth-public-publish", &auth.public.publish),
             ("--auth-public-subscribe", &auth.public.subscribe),

@@ -146,7 +146,8 @@ each other:
 
 - No access setting at all.
 - `--auth-open` with any setting of a private media relay.
-
+- `--auth-url` with an `--auth-public-*` prefix, on the command line or in a
+  config file.
 - A public publish prefix that reaches `live/<id>/...` or `rooms/<id>/...`,
   such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for

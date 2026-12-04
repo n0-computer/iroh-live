@@ -441,8 +441,8 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Fails if the file cannot be read or parsed, or sets `auth.url` next to
-    /// public prefixes, which the command line refuses too.
+    /// Fails if the file cannot be read or parsed. [`Config::validate`]
+    /// checks the merged settings.
     pub fn merge_file(mut self, matches: &ArgMatches) -> Result<Self, Error> {
         let Some(path) = self.config_file.take() else {
             return Ok(self);
@@ -457,12 +457,6 @@ impl Config {
         let file: Self =
             toml::from_str(&text).map_err(|err| file_error(toml_error(&text, &err)))?;
         self.take_file_settings(file, matches);
-        let public = &self.auth.public;
-        if self.auth.url.is_some() && !(public.publish.is_empty() && public.subscribe.is_empty()) {
-            return Err(file_error(
-                "auth.url takes no public prefixes, as on the command line".to_owned(),
-            ));
-        }
         Ok(self)
     }
 }
@@ -1184,6 +1178,12 @@ mod tests {
             .map(|()| parse_with_file(&["--config", file]));
         let conflict = std::fs::write(&path, "[auth]\nurl = \"https://auth.example\"\n")
             .map(|()| parse_with_file(&["--config", file, "--auth-public-subscribe", "anon"]));
+        let in_code = {
+            let mut config = Config::default();
+            config.auth.url = Some("https://auth.example".parse().expect("a URL"));
+            config.auth.public.subscribe = vec!["anon".parse().expect("a prefix")];
+            config.validate()
+        };
         let config = config.expect("merged");
         assert_eq!(config.auth.max_session, Duration::from_secs(3600));
         assert_eq!(
@@ -1197,8 +1197,15 @@ mod tests {
         assert!(config.config_file.is_none(), "merged once");
         let err = unknown.unwrap().expect_err("an unknown key");
         assert!(err.to_string().contains("keys"), "{err}");
-        let err = conflict.unwrap().expect_err("a URL and public prefixes");
-        assert!(matches!(err, Error::ConfigFile { .. }), "{err}");
+        let err = conflict
+            .unwrap()
+            .expect("merged")
+            .validate()
+            .expect_err("a URL and public prefixes");
+        assert!(matches!(err, Error::AccessConfig { .. }), "{err}");
+        // An embedder's config that never saw the command line is refused too.
+        let err = in_code.expect_err("a URL and public prefixes");
+        assert!(err.to_string().contains("--auth-url"), "{err}");
     }
 
     /// An `auth.url` that is no URL is reported without its text, which may hold the auth server's password.
