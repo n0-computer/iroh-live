@@ -189,7 +189,19 @@ impl Ticket {
     ///
     /// A broadcast ticket with an rcan chain of the most links a relay accepts fits.
     pub const MAX_LEN: usize = 64 * 1024;
+
+    /// The most bootstrap peers a room ticket may name.
+    pub const MAX_BOOTSTRAP: usize = 64;
 }
+
+/// The most bytes of a token in a broadcast ticket that is no rcan chain, such as a JWT.
+const MAX_TEXT_TOKEN: usize = 8 * 1024;
+
+/// The most bytes of an rcan chain in a broadcast ticket: a chain of the most links, each of the most bytes, a verifier accepts.
+///
+/// The `rcan` feature's `MAX_LINKS` and `MAX_LINK_BYTES`, which a build
+/// without it lacks.
+const MAX_CHAIN_TOKEN: usize = 1 + 8 * (2 + 2 * 1024);
 
 /// The binary payload of a ticket string, one variant per kind and version.
 ///
@@ -254,6 +266,12 @@ impl TryFrom<WireToken> for Token {
 
     fn try_from(token: WireToken) -> Result<Self, Self::Error> {
         let text = match token {
+            WireToken::Text(text) if text.len() > MAX_TEXT_TOKEN => {
+                return Err(invalid("the token is too long"));
+            }
+            WireToken::RcanChain(bytes) if bytes.len() > MAX_CHAIN_TOKEN => {
+                return Err(invalid("the token is too long"));
+            }
             WireToken::Text(text) => text,
             WireToken::RcanChain(bytes) => chain_token(&bytes),
         };
@@ -298,6 +316,9 @@ impl TryFrom<Wire> for Ticket {
 
     fn try_from(wire: Wire) -> Result<Self, Self::Error> {
         let (peer, path, relay, token) = match wire {
+            Wire::RoomV1 { bootstrap, .. } if bootstrap.len() > Self::MAX_BOOTSTRAP => {
+                return Err(invalid("too many bootstrap peers"));
+            }
             Wire::RoomV1 { topic, bootstrap } => return Ok(Self::Room { topic, bootstrap }),
             Wire::BroadcastV1 {
                 peer,
@@ -306,6 +327,9 @@ impl TryFrom<Wire> for Ticket {
                 token,
             } => (peer, path, relay, token),
         };
+        if path.len() > Path::MAX_PARTS {
+            return Err(invalid("too many path segments"));
+        }
         let own = peer.to_string();
         let mut segments = Vec::with_capacity(path.len());
         for segment in &path {
@@ -316,6 +340,10 @@ impl TryFrom<Wire> for Ticket {
                 }
                 Segment::Name(name) if name.contains('/') => {
                     return Err(invalid("a path segment holds a slash"));
+                }
+                // The publisher's id is always written as such, so one spelling remains.
+                Segment::Name(name) if *name == own => {
+                    return Err(invalid("not the canonical form of the ticket"));
                 }
                 Segment::Name(name) => segments.push(name.as_str()),
             }
@@ -374,7 +402,10 @@ impl FromStr for Ticket {
     /// Fails with [`Error::NewerTicket`] for a ticket of a kind or version
     /// this build does not know, and with [`Error::InvalidTicket`] if the
     /// string is no ticket, comes from an earlier iroh-live, is longer than
-    /// [`MAX_LEN`](Self::MAX_LEN), or names an invalid path.
+    /// [`MAX_LEN`](Self::MAX_LEN), names an invalid path, has more
+    /// bootstrap peers than [`MAX_BOOTSTRAP`](Self::MAX_BOOTSTRAP) or a token
+    /// longer than a verifier accepts, or spells its payload other than this
+    /// build writes it.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
         if s.len() > Self::MAX_LEN {
@@ -405,7 +436,14 @@ impl FromStr for Ticket {
         if !rest.is_empty() {
             return Err(invalid("trailing bytes"));
         }
-        Self::try_from(wire)
+        let ticket = Self::try_from(wire)?;
+        // One ticket has one string, up to case, so what keys on the string
+        // keys on the ticket. A respelled payload, such as an overlong
+        // varint, reads back as another string.
+        if !ticket.to_string()[PREFIX.len()..].eq_ignore_ascii_case(&s[PREFIX.len()..]) {
+            return Err(invalid("not the canonical form of the ticket"));
+        }
+        Ok(ticket)
     }
 }
 
@@ -486,6 +524,93 @@ mod tests {
         assert_eq!(parsed.token().map(Token::as_str), Some("a.signed.jwt"));
         assert_eq!(parsed.relay(), relayed.relay());
         assert_eq!(with_token.without_token(), relayed);
+    }
+
+    /// Reports whether `text` fails to parse as a ticket with `reason`.
+    fn refused(text: &str, reason: &str) -> bool {
+        matches!(
+            text.parse::<Ticket>(),
+            Err(Error::InvalidTicket { reason: got, .. }) if got.contains(reason)
+        )
+    }
+
+    #[test]
+    fn a_ticket_beyond_the_bounds_is_refused() {
+        let peer = id();
+        let segments = (0..=Path::MAX_PARTS)
+            .map(|n| Segment::Name(format!("s{n}")))
+            .collect();
+        let long_path = Wire::BroadcastV1 {
+            peer,
+            path: segments,
+            relay: None,
+            token: None,
+        };
+        assert!(refused(&encode(&long_path), "too many path segments"));
+
+        let room = Wire::RoomV1 {
+            topic: [7; 32],
+            bootstrap: (0..=Ticket::MAX_BOOTSTRAP).map(|_| peer).collect(),
+        };
+        assert!(refused(&encode(&room), "too many bootstrap peers"));
+
+        let path = format!("live/{peer}/cam");
+        let jwt = ticket(peer, &path).with_token(token(&"j".repeat(MAX_TEXT_TOKEN + 1)));
+        assert!(refused(&jwt.to_string(), "too long"));
+        let chain = Wire::BroadcastV1 {
+            peer,
+            path: vec![Segment::Name("cam".into())],
+            relay: None,
+            token: Some(WireToken::RcanChain(vec![0; MAX_CHAIN_TOKEN + 1])),
+        };
+        assert!(refused(&encode(&chain), "too long"));
+    }
+
+    #[test]
+    fn a_ticket_has_one_spelling_up_to_case() {
+        let peer = id();
+        let plain = ticket(peer, &format!("live/{peer}/cam"));
+        let text = plain.to_string();
+        let mixed: String = text
+            .chars()
+            .enumerate()
+            .map(|(n, c)| {
+                if n % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        assert_eq!(mixed.parse::<BroadcastTicket>().expect("mixed case"), plain);
+
+        // The publisher's id spelled as a name, where the canonical form names the publisher.
+        let respelled = Wire::BroadcastV1 {
+            peer,
+            path: vec![
+                Segment::Name("live".into()),
+                Segment::Name(peer.to_string()),
+                Segment::Name("cam".into()),
+            ],
+            relay: None,
+            token: None,
+        };
+        assert!(refused(&encode(&respelled), "canonical"));
+
+        // An overlong varint for the kind: 0 as two bytes.
+        let bytes = data_encoding::BASE32_NOPAD
+            .decode(text[PREFIX.len()..].to_ascii_uppercase().as_bytes())
+            .expect("base32");
+        let overlong = [&[0x80, 0x00][..], &bytes[1..]].concat();
+        let overlong = format!("irl:{}", data_encoding::BASE32_NOPAD.encode(&overlong));
+        assert!(overlong.parse::<Ticket>().is_err(), "{overlong}");
+    }
+
+    #[cfg(feature = "rcan")]
+    #[test]
+    fn the_chain_bound_is_the_verifiers() {
+        use moq_ext_access::policy::{MAX_LINK_BYTES, MAX_LINKS};
+        assert_eq!(MAX_CHAIN_TOKEN, 1 + MAX_LINKS * (2 + MAX_LINK_BYTES));
     }
 
     #[test]
