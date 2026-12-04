@@ -167,6 +167,14 @@ impl Access {
     /// admit no reader, or a file cannot be read.
     pub(crate) fn load(config: &Config, relay_id: EndpointId) -> Result<Self, Error> {
         config.validate()?;
+        // Its secret key sits in the relay's data directory, so whoever reads
+        // that, from a backup or a shared volume, could mint any chain.
+        if config.auth.rcan.principals.contains(&relay_id) {
+            return Err(config_error(
+                "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
+                 relay's data directory; use a key kept apart from any node",
+            ));
+        }
         let mode = config.mode();
         let key_file = config.auth.key.as_deref().map(KeyFile::load).transpose()?;
         // A private relay verifies every token, so one it has no key or
@@ -202,7 +210,7 @@ impl Access {
             .map(|tokens| {
                 Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
             });
-        let (summary, warnings) = config.describe(mode, relay_id);
+        let (summary, warnings) = config.describe(mode);
         Ok(Self {
             mode,
             browsers,
@@ -263,23 +271,29 @@ impl Access {
         SystemTime::now().checked_add(self.max_session)
     }
 
-    /// Returns when a session admitted with a token that `expires` ends, and whether `--max-session` ends it first.
-    pub(crate) fn session_end(&self, expires: Option<SystemTime>) -> (Option<SystemTime>, bool) {
-        session_end(expires, self.session_bound())
+    /// Returns when a session first admitted at `start` ends on a token that `expires`, and whether `--max-session` ends it first.
+    pub(crate) fn session_end(
+        &self,
+        expires: Option<SystemTime>,
+        start: SystemTime,
+    ) -> (Option<SystemTime>, bool) {
+        session_end(expires, start.checked_add(self.max_session))
     }
 
     /// Starts the pull of `ticket` for a session that named it as `name`, if the session may pull.
     ///
-    /// With `--open-pulls` a session that reads the ticket's path may pull.
-    /// Without, the relay's pull policy must accept `request` at the ticket's
-    /// path, which takes an rcan chain. A browser has no request to pass,
-    /// since a JWT never pulls. Returns `None` for a session that reads the
-    /// path but may not pull: it reads what the publisher pushed there.
+    /// A session pulls only if it reads the ticket's path. With
+    /// `--open-pulls` that is enough. Without, the relay's pull policy must
+    /// also accept `request` at the ticket's path, which takes an rcan chain.
+    /// So a session policy that narrows what a chain reads also keeps it
+    /// from pulling. A browser has no request to pass, since a JWT never
+    /// pulls. Returns `None` for a session that reads the path but may not
+    /// pull: it reads what the publisher pushed there.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::PullDenied`] for a session that may neither pull
-    /// nor read the path, and as [`Pulls::start`] does.
+    /// Fails with [`Error::PullDenied`] for a session that may not read the
+    /// path, and as [`Pulls::start`] does.
     pub(crate) async fn start_pull(
         &self,
         pulls: &Pulls,
@@ -289,8 +303,13 @@ impl Access {
         reads_ticket: bool,
         request: Option<&PeerRequest>,
     ) -> Result<Option<PullGuard>, Error> {
+        if !reads_ticket {
+            return Err(e!(Error::PullDenied {
+                path: ticket.path().clone()
+            }));
+        }
         let may_pull = if self.open_pulls {
-            reads_ticket
+            true
         } else if let (Some(policy), Some(request)) = (&self.pull_tokens, request) {
             decide_within(&**policy, request, DECIDE_TIMEOUT)
                 .await
@@ -298,16 +317,11 @@ impl Access {
         } else {
             false
         };
-        match (may_pull, reads_ticket) {
-            (true, _) => pulls.start(client, name, ticket).map(Some),
-            (false, true) => {
-                debug!(path = %ticket.path(), "serving the ticket's path without a pull");
-                Ok(None)
-            }
-            (false, false) => Err(e!(Error::PullDenied {
-                path: ticket.path().clone()
-            })),
+        if !may_pull {
+            debug!(path = %ticket.path(), "serving the ticket's path without a pull");
+            return Ok(None);
         }
+        pulls.start(client, name, ticket).map(Some)
     }
 }
 
@@ -420,18 +434,11 @@ impl Config {
         Ok(())
     }
 
-    /// Returns the startup line that names the access mode of the relay at `relay_id`, and the warnings.
-    fn describe(&self, mode: AccessMode, relay_id: EndpointId) -> (String, Vec<String>) {
+    /// Returns the startup line that names the access mode, and the warnings.
+    fn describe(&self, mode: AccessMode) -> (String, Vec<String>) {
         let auth = &self.auth;
         let summary;
         let mut warnings = Vec::new();
-        if auth.rcan.principals.contains(&relay_id) {
-            warnings.push(
-                "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
-                 relay's data directory; use a key kept apart from any node"
-                    .to_owned(),
-            );
-        }
         if mode == AccessMode::Open {
             summary = format!(
                 "access: open; every session reads everything, browsers publish under {ANON}/ \

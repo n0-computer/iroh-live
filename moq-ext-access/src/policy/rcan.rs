@@ -346,6 +346,12 @@ where
     P: PeerId + Borrow<[u8; 32]>,
 {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
+        // Checked before decoding, which verifies every link's signature.
+        if Chain::principal_of(token)? != self.principal {
+            return Err(Rejection::new(
+                "another principal issued the capability chain",
+            ));
+        }
         self.verify_chain(&token.parse()?, request.peer(), Purpose::Session)
     }
 }
@@ -561,6 +567,36 @@ impl Chain {
             .reduce(|meet, cap| meet.meet(&cap))
             .expect("a chain has a link");
         Ok(Self { links, meet })
+    }
+
+    /// Returns the key that issued the first link of the chain `token`, without verifying a signature.
+    ///
+    /// A verifier refuses a chain of a principal it does not know with this,
+    /// before decoding it verifies every link's signature. The key is only a
+    /// claim until the chain decodes.
+    ///
+    /// # Errors
+    ///
+    /// Fails as decoding does for a token that is not a chain, too large,
+    /// empty or malformed up to its first link's issuer.
+    pub fn principal_of(token: &str) -> Result<VerifyingKey, ChainError> {
+        let bytes = token_bytes(token)?;
+        if bytes.len() > MAX_CHAIN_BYTES {
+            return Err(ChainError::TooLarge);
+        }
+        let (raw, _) = postcard::take_from_bytes::<Vec<&[u8]>>(&bytes)
+            .map_err(|err| ChainError::malformed(format!("not a sequence of links: {err}")))?;
+        let first = raw.first().ok_or(ChainError::Empty)?;
+        // An encoded link is its version byte 2, then the issuer's key.
+        let issuer = match first.split_first() {
+            Some((2, rest)) => rest
+                .get(..32)
+                .and_then(|key| <[u8; 32]>::try_from(key).ok()),
+            _ => None,
+        }
+        .ok_or_else(|| ChainError::malformed("the first link names no issuer"))?;
+        VerifyingKey::from_bytes(&issuer)
+            .map_err(|_| ChainError::malformed("the first link's issuer is not an ed25519 key"))
     }
 
     /// Reports whether `token` starts like a chain, without decoding it.

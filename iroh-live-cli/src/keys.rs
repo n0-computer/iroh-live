@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use iroh::SecretKey;
 use iroh_live::load_or_create_secret_key;
 use n0_error::{Result, anyerr};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::args::KeyArgs;
 
@@ -53,7 +53,7 @@ fn key_path() -> Result<PathBuf> {
 
 /// Returns the directory the stored keys live in, creating it if needed.
 ///
-/// A directory it creates is accessible by this user only.
+/// The directory is accessible by this user only, also one that existed.
 fn key_dir() -> Result<PathBuf> {
     let dir = key_path()?;
     let mut builder = std::fs::DirBuilder::new();
@@ -63,7 +63,35 @@ fn key_dir() -> Result<PathBuf> {
     builder
         .create(&dir)
         .map_err(|err| anyerr!("failed to create {}: {err}", dir.display()))?;
+    restrict(&dir)?;
     Ok(dir)
+}
+
+/// Makes `dir` accessible by this user only, if others may access it.
+///
+/// The keys in it are readable by this user only, but a directory others may
+/// write lets them swap a key, and one they may list shows which keys exist.
+fn restrict(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir)
+            .map_err(|err| anyerr!("failed to read {}: {err}", dir.display()))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            warn!(
+                dir = %dir.display(),
+                mode = format_args!("{:o}", mode & 0o777),
+                "others may access the key directory, restricting it to this user",
+            );
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|err| anyerr!("failed to restrict {}: {err}", dir.display()))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Loads the named secret key, which `irl key` created.
@@ -94,6 +122,23 @@ mod tests {
         let err = stored_secret_key(&name).expect_err("a key nobody created");
         assert!(err.to_string().contains("irl key"), "{err}");
         assert!(!key_path().expect("a dir").join(key_file(&name)).exists());
+    }
+
+    /// An existing key directory that others may access is restricted to this user.
+    #[cfg(unix)]
+    #[test]
+    fn an_open_key_directory_is_restricted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let keys = dir.path().join("secret_keys");
+        std::fs::create_dir(&keys).expect("creates");
+        std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o755)).expect("opens");
+        restrict(&keys).expect("restricts");
+        let mode = std::fs::metadata(&keys)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
     }
 
     /// A key name that would escape the key directory is refused.

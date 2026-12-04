@@ -18,7 +18,7 @@ use std::{
 
 use iroh::EndpointId;
 use moq_net::{
-    Path, Prefix, Prefixes, Reconnect, auth,
+    Path, Prefix, Reconnect, auth,
     auth::Token,
     origin::{self, Link},
     reconnect::{self, Action, Attempt, Verdict},
@@ -39,6 +39,7 @@ use crate::{
     handshake::Hop,
     link::{self, LatestSample},
     node::{Shared, Tasks},
+    route::TicketOrigin,
     state::{LinkEntry, LinkRole, served},
     transport,
 };
@@ -292,8 +293,7 @@ impl RelayLink {
 /// closes the session and removes the link.
 pub(crate) struct TicketLink {
     link: RelayLink,
-    origin: origin::Producer,
-    _origin_driver: AbortOnDropHandle<()>,
+    origin: TicketOrigin,
 }
 
 impl TicketLink {
@@ -411,25 +411,14 @@ pub(crate) fn attach_ticket(
     let prefix = name.as_str().parse::<Prefix>().map_err(|_| invalid())?;
     let mut config = RelayConfig::new(url);
     config.tokens = token.into_iter().collect();
-    let (origin, driver) =
-        origin::Producer::new(origin::Config::new(Hop::of(&node.shared.id).id()));
-    let driver = tokio::spawn(async move {
-        moq_net::time::run(driver).await;
-    });
-    let subscriber = origin
-        .scope("", &Prefixes::from(prefix.clone()))
-        .map_err(|source| e!(Error::Moq { source }))?;
+    let origin = TicketOrigin::new(&node.shared, name)?;
     let carries = Carries {
         role: LinkRole::Ticket { prefix },
         publisher: None,
-        subscriber: Some(subscriber),
+        subscriber: Some(origin.scoped()),
     };
     let link = attach_with(node, config, carries)?;
-    Ok(TicketLink {
-        link,
-        origin,
-        _origin_driver: AbortOnDropHandle::new(driver),
-    })
+    Ok(TicketLink { link, origin })
 }
 
 /// What a relay link carries between the node and its media relay.
