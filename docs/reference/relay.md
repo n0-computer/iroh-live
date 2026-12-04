@@ -122,8 +122,11 @@ connect = ["https://relay-eu.example.com"]
 
 The media relay sets the listeners, TLS and auth itself, so the table
 refuses `listen.bind`, `listen.tls.cert`, `listen.tls.key`,
-`listen.tls.generate`, `web.http`, `web.https`, `web.ws`, `auth`, `file`,
-`log` and `handoff`, and names the flag to use instead. moq-relay's
+`listen.tls.generate`, `web.http.listen`, `web.https.listen`,
+`web.https.cert`, `web.https.key`, `web.ws`, `auth`, `file`, `log` and
+`handoff`, and names the flag to use instead. It refuses `cluster.lan`
+too: moq-relay lets a LAN peer read and publish every path, past the media
+relay's access settings. moq-relay's
 [config reference](https://doc.moq.dev/bin/relay/config) documents the rest.
 
 A clustered media relay reads the broadcasts of the peers it dials, as

@@ -265,7 +265,7 @@ impl Relay {
 }
 
 /// Returns moq-relay's config: the `[moq]` settings, with the listeners, TLS and auth the relay sets.
-fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
+pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
     let mut moq = config.moq.clone();
     // `admit` decides browsers unless an auth server does. The public
     // prefixes stay with `admit`, which applies them to browsers and iroh
@@ -274,6 +274,8 @@ fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
     moq.auth.url = config.auth.url.clone();
     moq.file = None;
     moq.handoff = moq_relay::handoff::Config::default();
+    // moq-relay admits a LAN peer to every path itself, without asking `admit`.
+    moq.cluster.lan = moq_relay::cluster::LanConfig::default();
     // The viewer serves `/` and every other path, which the WebSocket
     // fallback would take.
     moq.web.ws = false;

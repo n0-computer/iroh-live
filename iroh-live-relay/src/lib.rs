@@ -199,7 +199,9 @@ pub struct Config {
     /// The table takes the keys of moq-relay's config file, such as `cache`,
     /// `limits`, `quic`, `internal`, `stats`, `cluster` and `drain_timeout`,
     /// and refuses the ones the relay sets itself: the listeners, TLS, auth,
-    /// logging and socket handoff. [`Relay::bind`] replaces those in code too.
+    /// logging and socket handoff. It refuses LAN discovery too, whose peers
+    /// moq-relay admits to every path without the relay's access settings.
+    /// [`Relay::bind`] replaces those in code too.
     #[arg(skip)]
     #[serde(deserialize_with = "moq_settings")]
     pub moq: moq_relay::Config,
@@ -493,38 +495,43 @@ impl Config {
     }
 }
 
-/// The keys of moq-relay's config that the relay sets itself, each with what sets it instead.
-const OWNED_MOQ_SETTINGS: &[(&[&str], &str)] = &[
-    (&["listen", "bind"], "--bind"),
-    (&["listen", "tls", "cert"], "--tls-cert"),
-    (&["listen", "tls", "key"], "--tls-key"),
+/// The keys of moq-relay's config that the `[moq]` table refuses, each with why.
+const REFUSED_MOQ_SETTINGS: &[(&[&str], &str)] = &[
+    (&["listen", "bind"], "is set by --bind"),
+    (&["listen", "tls", "cert"], "is set by --tls-cert"),
+    (&["listen", "tls", "key"], "is set by --tls-key"),
     (
         &["listen", "tls", "generate"],
-        "the relay, which generates a certificate without --tls-cert",
+        "is set by the relay, which generates a certificate without --tls-cert",
     ),
-    (&["web", "http", "listen"], "--http-bind"),
-    (&["web", "https", "listen"], "--https-bind"),
-    (&["web", "https", "cert"], "--tls-cert"),
-    (&["web", "https", "key"], "--tls-key"),
+    (&["web", "http", "listen"], "is set by --http-bind"),
+    (&["web", "https", "listen"], "is set by --https-bind"),
+    (&["web", "https", "cert"], "is set by --tls-cert"),
+    (&["web", "https", "key"], "is set by --tls-key"),
     (
         &["web", "ws"],
-        "the relay, whose web viewer shares the WebSocket routes",
+        "is set by the relay, whose web viewer shares the WebSocket routes",
     ),
-    (&["auth"], "the --auth-* and --rcan-* settings"),
-    (&["file"], "--config"),
-    (&["log"], "RUST_LOG"),
+    (&["auth"], "is set by the --auth-* and --rcan-* settings"),
+    (&["file"], "is set by --config"),
+    (&["log"], "is set by RUST_LOG"),
     (
         &["handoff"],
-        "nothing: the relay's iroh endpoint cannot be handed on",
+        "is not supported: the relay's iroh endpoint cannot be handed on",
+    ),
+    (
+        &["cluster", "lan"],
+        "is not supported: moq-relay lets a LAN peer read and publish every path, past the \
+         relay's access settings",
     ),
 ];
 
-/// Parses the `[moq]` table into moq-relay's config, and refuses a key the relay sets itself.
+/// Parses the `[moq]` table into moq-relay's config, and refuses the keys in [`REFUSED_MOQ_SETTINGS`].
 fn moq_settings<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<moq_relay::Config, D::Error> {
     let table = toml::Table::deserialize(deserializer)?;
-    for (key, instead) in OWNED_MOQ_SETTINGS {
+    for (key, why) in REFUSED_MOQ_SETTINGS {
         let (first, rest) = key.split_first().expect("a key");
         let mut value = table.get(*first);
         for part in rest {
@@ -532,7 +539,7 @@ fn moq_settings<'de, D: serde::Deserializer<'de>>(
         }
         if value.is_some() {
             return Err(serde::de::Error::custom(format!(
-                "moq.{} is set by {instead}",
+                "moq.{} {why}",
                 key.join(".")
             )));
         }
@@ -1232,6 +1239,18 @@ mod tests {
             assert!(err.contains(flag), "{table}: {err}");
         }
         assert!(toml::from_str::<Config>("[moq]\nnot_a_setting = 1").is_err());
+    }
+
+    /// LAN discovery is refused, since moq-relay grants a LAN peer every path without asking `admit`.
+    #[test]
+    fn the_moq_table_refuses_lan_discovery() {
+        let err = toml::from_str::<Config>("[moq.cluster.lan]\nenabled = true")
+            .expect_err("LAN discovery")
+            .to_string();
+        assert!(err.contains("moq.cluster.lan"), "{err}");
+        let mut config = Config::default();
+        config.moq.cluster.lan.enabled = true;
+        assert!(!relay::moq_config(&config).unwrap().cluster.lan.enabled);
     }
 
     /// The `[moq]` example in the relay reference parses.
