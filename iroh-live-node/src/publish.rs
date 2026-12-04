@@ -453,7 +453,7 @@ impl<B> Publication<B> {
             &entry.path,
             &core.shared,
         );
-        state.set_audience(core.id, AudienceKind::from(&audience));
+        state.set_audience(core.id, AudienceKind::of(&audience, |_| BTreeSet::new()));
     }
 
     /// Withdraws the publication from every link and from the route table.
@@ -625,7 +625,7 @@ where
         PublicationEntry {
             path: path.clone(),
             publication,
-            audience: AudienceKind::from(&audience),
+            audience: AudienceKind::of(&audience, |_| BTreeSet::new()),
             peers_task: peers_task(&audience, id, 0, &path, &weak),
             audience_generation: 0,
             _closed_task: AbortOnDropHandle::new(closed_task),

@@ -626,12 +626,12 @@ impl State {
     pub(crate) fn link_view(&self, viewer: Viewer<'_, EndpointId>, base: &Grant) -> auth::Grant {
         let peer = match viewer {
             Viewer::Direct(peer) => Some(peer),
-            Viewer::Relay => None,
+            _ => None,
         };
         let base = &self.effective_grant(peer, base);
-        let publish = match viewer {
-            Viewer::Direct(_) => base.publish.clone(),
-            Viewer::Relay => Prefixes::all(),
+        let publish = match peer {
+            Some(_) => base.publish.clone(),
+            None => Prefixes::all(),
         };
         let subscribe = moq_ext_access::visible_paths(
             self.publications
@@ -714,13 +714,20 @@ fn beneath(path: &Path, upper: &Path) -> bool {
 /// Reports whether a publication for `lower` beneath one for `upper` hides
 /// the upper one from a link that `upper` admits.
 ///
-/// A media relay sees only `Granted` publications, so a `Peers` one beneath a
-/// `Granted` one always hides it from media relays.
+/// A media relay sees only `Granted` publications, so a `Peers` or
+/// `PeerGroup` one beneath a `Granted` one always hides it from media relays.
+/// Beneath a `Peers` or `PeerGroup` one, it hides the upper one from the
+/// peers that the upper one admits and the lower one does not.
 fn hides(lower: &AudienceKind, upper: &AudienceKind) -> bool {
-    match (lower, upper) {
-        (AudienceKind::Granted, _) => false,
-        (AudienceKind::Peers(_), AudienceKind::Granted) => true,
-        (AudienceKind::Peers(lower), AudienceKind::Peers(upper)) => !upper.is_subset(lower),
+    let lower = match lower {
+        AudienceKind::Granted => return false,
+        AudienceKind::Peers(lower) | AudienceKind::PeerGroup(_, lower) => lower,
+        // An audience this node does not know may admit anyone, so assume it hides.
+        _ => return true,
+    };
+    match upper {
+        AudienceKind::Peers(upper) | AudienceKind::PeerGroup(_, upper) => !upper.is_subset(lower),
+        _ => true,
     }
 }
 
