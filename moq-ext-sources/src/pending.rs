@@ -120,13 +120,7 @@ impl<T: Send + 'static> Pending<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-        time::Duration,
-    };
+    use std::time::Duration;
 
     use super::*;
 
@@ -190,18 +184,15 @@ mod tests {
     /// Dropping the handle aborts the task.
     #[tokio::test]
     async fn dropping_the_handle_aborts_the_task() {
-        let ran = Arc::new(AtomicBool::new(false));
-        let (go_tx, go_rx) = oneshot::channel::<()>();
-        let pending = Pending::spawn({
-            let ran = ran.clone();
-            async move {
-                go_rx.await.ok();
-                ran.store(true, Ordering::Relaxed);
-            }
+        // The task only ends early if aborted, which drops `go_rx` and so
+        // closes the channel the test holds open.
+        let (mut go_tx, go_rx) = oneshot::channel::<()>();
+        let pending = Pending::spawn(async move {
+            go_rx.await.ok();
         });
         drop(pending);
-        go_tx.send(()).ok();
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(!ran.load(Ordering::Relaxed));
+        tokio::time::timeout(Duration::from_secs(1), go_tx.closed())
+            .await
+            .expect("the task was aborted");
     }
 }
