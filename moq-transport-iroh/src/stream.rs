@@ -42,6 +42,10 @@ pub struct SendStream {
 impl SendStream {
     /// Wraps `stream`, scheduled by `options`.
     pub(crate) fn new(stream: endpoint::SendStream, options: SendOptions<'_, SendGroup>) -> Self {
+        // RFC 9218 incremental: streams of one urgency share the bytes round
+        // robin even when the transport config makes streams non-incremental
+        // by default.
+        stream.set_incremental(true).ok();
         let stream = Arc::new(Mutex::new(stream));
         let membership = options
             .group
@@ -240,6 +244,53 @@ mod tests {
         group::lock(&send.stream).priority().expect("open")
     }
 
+    /// Returns a QUIC transport config builder whose streams are not
+    /// incremental by default, so noq sends streams of one urgency lowest
+    /// stream ID first unless a stream sets the flag itself.
+    #[expect(deprecated, reason = "the test needs non-incremental default streams")]
+    fn unfair() -> endpoint::QuicTransportConfigBuilder {
+        endpoint::QuicTransportConfig::builder().send_fairness(false)
+    }
+
+    /// Every send stream sets RFC 9218's incremental flag, opened or
+    /// accepted, grouped or not, even when the transport config makes streams
+    /// non-incremental by default.
+    #[tokio::test]
+    async fn send_streams_are_incremental_without_send_fairness() {
+        let (client, server, _endpoints) = pair_configured(unfair().build()).await;
+        let ungrouped = client.open_uni(SendOptions::default()).await.expect("open");
+        let group = client.send_group(0).expect("a send group");
+        let grouped = client
+            .open_uni(SendOptions {
+                group: Some(&group),
+                priority: 0,
+            })
+            .await
+            .expect("open");
+        let (mut opened, _recv) = client
+            .open_bi(SendOptions::default())
+            .await
+            .expect("open bi");
+        // The peer learns of a stream from its first frame.
+        opened
+            .write_chunk(Bytes::from_static(b"ping"))
+            .await
+            .expect("write");
+        let (accepted, _request) = tokio::time::timeout(TIMEOUT, server.accept_bi())
+            .await
+            .expect("accept in time")
+            .expect("accept");
+        for (what, send) in [
+            ("ungrouped", &ungrouped),
+            ("grouped", &grouped),
+            ("opened bi", &opened),
+            ("accepted bi", &accepted),
+        ] {
+            let incremental = group::lock(&send.stream).incremental().expect("open");
+            assert!(incremental, "the {what} stream is incremental");
+        }
+    }
+
     /// An ungrouped stream opens at its option's priority, above every group,
     /// and a priority past the ungrouped range saturates.
     #[tokio::test]
@@ -367,10 +418,12 @@ mod tests {
     /// had arrived when the other finished.
     ///
     /// The flow control windows exceed what the streams send, so only the
-    /// sender's scheduler decides which goes first.
+    /// sender's scheduler decides which goes first. Streams are not
+    /// incremental by default here, so the groups share only because every
+    /// stream sets the flag.
     async fn progress_of_the_lagging_stream(grouped: bool) -> usize {
         let window = 2 * LEN as u32;
-        let config = endpoint::QuicTransportConfig::builder()
+        let config = unfair()
             .stream_receive_window(endpoint::VarInt::from_u32(window))
             .receive_window(endpoint::VarInt::from_u32(2 * window))
             .send_window(2 * window as u64)

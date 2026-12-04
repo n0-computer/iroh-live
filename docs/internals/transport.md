@@ -269,7 +269,8 @@ group waited behind the old rendition's backlog, which never drained.
 
 iroh schedules a stream by an `i32` urgency, higher first. Streams of one
 urgency are sent round robin while they are incremental in the sense of
-RFC 9218, which is the default of noq, the QUIC implementation inside iroh.
+RFC 9218. noq, the QUIC implementation inside iroh, makes streams incremental
+by default, and moq-transport-iroh sets the flag on every send stream.
 `moq_transport_iroh::SendGroup` packs moq-net's two levels into the urgency:
 
 | Stream | Urgency |
@@ -300,12 +301,6 @@ The mapping has these limits:
   tier. When a group's head has nothing queued, its next stream waits behind
   the other groups' heads. For live media that holds back a group's backlog
   first, which the newest-first order asks for anyway.
-- The sharing rests on noq's default incremental flag. An application that
-  calls the deprecated `send_fairness(false)` in iroh's transport config makes
-  streams non-incremental by default. noq then sends streams of one urgency
-  lowest stream ID first, and the older of two equal-priority groups goes
-  first again. Setting the flag per stream with `SendStream::set_incremental`,
-  new in noq 1.6, would keep the round robin whatever that setting.
 
 ## Errors
 

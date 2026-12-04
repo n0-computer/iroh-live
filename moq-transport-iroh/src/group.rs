@@ -62,8 +62,8 @@ pub(crate) fn lock(stream: &SharedStream) -> MutexGuard<'_, endpoint::SendStream
 ///
 /// iroh's QUIC stack has one level instead: an `i32` urgency per stream,
 /// higher first. Streams of one urgency are sent round robin while they are
-/// incremental in the sense of RFC 9218, which is noq's default, so they share
-/// the bytes. The two levels are packed into the urgency:
+/// incremental in the sense of RFC 9218, which every send stream here is, so
+/// they share the bytes. The two levels are packed into the urgency:
 ///
 /// ```text
 /// ungrouped:  2^29 + priority                          above every group
@@ -98,12 +98,12 @@ pub(crate) fn lock(stream: &SharedStream) -> MutexGuard<'_, endpoint::SendStream
 /// turn. For live media that holds back a group's backlog first, as the
 /// newest-first order asks anyway.
 ///
-/// The sharing rests on noq's default incremental flag. With the deprecated
-/// `send_fairness(false)` in iroh's transport config, streams default to
-/// non-incremental, noq sends those of one urgency lowest stream ID first, and
-/// the older of two equal-priority groups goes first again. Setting the flag on
-/// each stream with `SendStream::set_incremental`, new in noq 1.6, would keep
-/// the round robin whatever that setting.
+/// Every send stream of this crate sets RFC 9218's incremental flag with
+/// noq's `SendStream::set_incremental`, so the sharing holds even when
+/// iroh's transport config calls the deprecated `send_fairness(false)`. That
+/// makes streams non-incremental by default, and noq would then send streams
+/// of one urgency lowest stream ID first, the older of two equal-priority
+/// groups before the newer.
 ///
 /// Clones share the group. It lives as long as a handle or a member stream
 /// does.
