@@ -9,13 +9,18 @@ relay does, and [Run a media relay](../guides/run-relay.md) how to deploy one.
 cargo run -p iroh-live-relay -- [FLAGS]
 ```
 
+The media relay needs an access setting to start: `--auth-open`, or a
+setting of a private relay such as `--auth-key`, `--rcan-principal` or
+`--auth-public-subscribe`. Without one it exits with an error that names
+them, as moq-relay does without `--auth-url` or `--auth-public`.
+
 On start, the media relay prints its endpoint id, its access mode, any
 warnings about it, and the addresses it listens at:
 
 ```text
 iroh endpoint: <ENDPOINT_ID>
 access: open; every session reads everything, browsers publish under anon/ and iroh clients at their own paths
-warning: access is open: anyone who reaches the relay ...
+warning: access is open: anyone who reaches the relay reads every broadcast on it; ...
 http port: 4443
 iroh-live relay listening at http://localhost:4443
   WebTransport on UDP 4443; the page above connects to it for you
@@ -31,6 +36,7 @@ the media relay at once.
 |---|---|---|
 | `--bind <ADDR>` | `[::]:4443` | WebTransport bind address, over UDP. With port 0, the media relay picks a port that is free over both UDP and TCP, so the web viewer can share it |
 | `--http-bind <ADDR>` | the address `--bind` bound, over TCP | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
+| `--auth-open` | off | Opens the media relay: anyone who reaches it reads every broadcast, see [Open](#open) |
 | `--auth-key <PATH>` | none | Verifies JWTs from browsers and iroh clients with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
 | `--rcan-principal <KEY>` | none | Accepts rcan capability chains that this key issued, from iroh clients. Repeatable |
 | `--auth-url <URL>` | none | Asks this auth server about every browser session, as moq-relay does |
@@ -46,7 +52,8 @@ The prefix flags take a comma-separated list, such as `anon,demo`. A prefix
 covers its path and every path beneath it, and the empty prefix `""` covers
 every path. A wildcard such as `anon/**` is refused. `--auth-url` conflicts
 with the `--auth-public-*` flags, as in moq-relay. Every `--auth-*` and
-`--rcan-*` flag makes the media relay private, except `--auth-own-paths none`.
+`--rcan-*` flag makes the media relay private, except `--auth-open`, the
+duration flags and `--auth-own-paths none`.
 
 TLS certificates are self-signed and generated at startup. There is no ACME.
 
@@ -57,18 +64,19 @@ TLS certificates are self-signed and generated at startup. There is no ACME.
 
 ### Open
 
-Without any `--auth-*` or `--rcan-*` flag the media relay is open, and
-verifies no tokens:
+With `--auth-open` the media relay is open, and verifies no tokens:
 
 - An iroh client reads the whole media relay and publishes at its own paths.
 - A browser reads the whole media relay and publishes under `anon/`, which
   keeps it out of `live/` and `rooms/`.
 
-The media relay warns at every start that it is open.
+Anyone who reaches an open media relay reads every broadcast on it, so it
+suits local and development use. The media relay warns at every start that
+it is open.
 
 ### Private
 
-With any `--auth-*` or `--rcan-*` setting the media relay is private:
+With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 
 - A session with a valid token gets what the token grants, and nothing more.
   A token that does not verify is refused. It never falls back to the public
@@ -92,7 +100,11 @@ A private media relay with public prefixes has a *public area*. For example,
 `--auth-key public.jwk --auth-public-subscribe demo` lets anyone watch
 `demo/`, and only token holders read the rest.
 
-The media relay refuses to start when the flags contradict each other:
+The media relay refuses to start when the flags are missing or contradict
+each other:
+
+- No access setting at all.
+- `--auth-open` with any setting of a private media relay.
 
 - A public publish prefix that reaches `live/<id>/...` or `rooms/<id>/...`,
   such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
@@ -264,10 +276,10 @@ the file is readable by its user only.
 
 ## Examples
 
-Run a media relay for local development, which pulls any ticket:
+Run an open media relay for local development, which pulls any ticket:
 
 ```sh
-cargo run -p iroh-live-relay -- --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls
 ```
 
 Run a private media relay for token holders, with its key in a persistent

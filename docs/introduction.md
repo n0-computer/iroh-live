@@ -85,8 +85,9 @@ what it does not have.
 - Linux, macOS, Windows and Android are tested, with Linux as the main
   target. A specific feature may still have gaps on one platform, see
   [Platform support](reference/platforms.md).
-- The media relay is open by default: anyone who reaches it reads every
-  broadcast on it. `--auth-key` or `--rcan-principal` makes it private. See
+- The media relay needs an access setting. `--auth-key` or
+  `--rcan-principal` makes it private, and `--auth-open` lets anyone who
+  reaches it read every broadcast on it. See
   [Run a media relay](guides/run-relay.md).
 - There is no recording service, no telephony, and no prebuilt call
   interface. [Record a broadcast](advanced/record.md) writes files in your own

@@ -1,4 +1,4 @@
-//! Checks that every relay command in a shell block of the docs parses.
+//! Checks that every relay command in a shell block of the docs parses, and sets the access.
 //!
 //! The `doc_commands` test of `iroh-live-cli` checks every other command, and
 //! leaves these to this test, which links the relay's [`Config`]. Both share
@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use clap::Parser;
-use iroh_live_relay::Config;
+use iroh_live_relay::{Config, OwnPaths};
 
 #[path = "../../iroh-live-cli/src/doc_commands/scan.rs"]
 mod scan;
@@ -20,6 +20,18 @@ mod scan;
 struct Cli {
     #[command(flatten)]
     relay: Config,
+}
+
+/// Reports whether `config` sets the access, without which the relay refuses to start.
+fn sets_access(config: &Config) -> bool {
+    let auth = &config.auth;
+    auth.open
+        || auth.key.is_some()
+        || auth.url.is_some()
+        || auth.own_paths != OwnPaths::None
+        || !auth.public.publish.is_empty()
+        || !auth.public.subscribe.is_empty()
+        || !auth.rcan.principals.is_empty()
 }
 
 #[test]
@@ -43,22 +55,26 @@ fn every_relay_command_in_the_docs_parses() {
                     }
                 })
                 .collect();
-            match Cli::try_parse_from(&args) {
-                Ok(_) => parsed += 1,
-                Err(err) => failures.push(format!(
-                    "{}:{}: `{}`\n    {}",
-                    page.file.display(),
-                    page.line,
-                    page.text,
-                    err.to_string().lines().next().unwrap_or("")
-                )),
-            }
+            let failure = match Cli::try_parse_from(&args) {
+                Ok(cli) if sets_access(&cli.relay) => {
+                    parsed += 1;
+                    continue;
+                }
+                Ok(_) => "no access setting, so the relay refuses to start".to_owned(),
+                Err(err) => err.to_string().lines().next().unwrap_or("").to_owned(),
+            };
+            failures.push(format!(
+                "{}:{}: `{}`\n    {failure}",
+                page.file.display(),
+                page.line,
+                page.text,
+            ));
         }
     }
     assert!(parsed > 0, "found no relay commands");
     assert!(
         failures.is_empty(),
-        "{} relay commands in the docs do not parse:\n{}",
+        "{} relay commands in the docs do not parse or set no access:\n{}",
         failures.len(),
         failures.join("\n")
     );

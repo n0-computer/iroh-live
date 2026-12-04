@@ -539,8 +539,8 @@ before the old ones expire.
 
 **`iroh-live-relay` itself.** It has two doors.
 
-The media relay is open without auth settings, and private with any
-`--auth-*` or `--rcan-*` setting. `Relay::bind` builds the media relay's
+The media relay is open with `--auth-open`, private with any other
+`--auth-*` or `--rcan-*` setting, and refuses to start without either. `Relay::bind` builds the media relay's
 `Access` from the flags. It is the one owner of both doors' rules, the
 key file and the token verifier.
 
