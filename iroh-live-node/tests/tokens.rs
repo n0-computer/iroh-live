@@ -69,7 +69,7 @@ fn chain_to(device: &Peer, valid: Duration) -> String {
 
 /// Connects `from` to `to` presenting `token`.
 async fn connect_with_token(from: &Peer, to: &Peer, token: String) -> Result<(), Error> {
-    let options = ConnectOptions::default().with_token(token);
+    let options = ConnectOptions::default().with_token(token.parse().expect("a token"));
     step(
         "connect",
         from.node.connect_with(to.endpoint.addr(), options),
@@ -222,7 +222,11 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
 
     // Bob's device opens a session of its own with the chain.
     let tokened = Node::new(bob.endpoint.clone(), NodeConfig::default());
-    let options = ConnectOptions::default().with_token(chain_to(&bob, Duration::from_secs(3600)));
+    let options = ConnectOptions::default().with_token(
+        chain_to(&bob, Duration::from_secs(3600))
+            .parse()
+            .expect("a token"),
+    );
     step(
         "bob presents the chain",
         tokened.connect_with(alice.endpoint.addr(), options),
@@ -386,7 +390,7 @@ impl Policy<EndpointId> for GoodToken {
 
 /// Connects `from` to `to` presenting `token`, without a bound.
 async fn connect_presenting(from: &Peer, to: &Peer, token: &str) -> Result<Session, Error> {
-    let options = ConnectOptions::default().with_token(token);
+    let options = ConnectOptions::default().with_token(token.parse().expect("a token"));
     from.node.connect_with(to.endpoint.addr(), options).await
 }
 
@@ -573,7 +577,7 @@ async fn an_inbound_session_does_not_answer_a_connect_with_a_token() {
     let alice = Peer::bare(NodeConfig::default().with_policy(GoodToken)).await;
     let policy = SlowDials::default();
     let bob = Peer::bare(NodeConfig::default().with_policy(policy.clone())).await;
-    let options = ConnectOptions::default().with_token("good");
+    let options = ConnectOptions::default().with_token("good".parse().expect("a token"));
     let dial = {
         let (node, addr) = (bob.node.clone(), alice.endpoint.addr());
         AbortOnDropHandle::new(tokio::spawn(async move {

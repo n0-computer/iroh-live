@@ -60,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
         now + Duration::from_secs(3600),
     )?;
-    let token = to_device.to_token();
+    let token = to_device.to_token().parse()?;
 
     // The device publishes in alice's space and dials alice with the chain.
     let publication = device.publish("spaces/alice/bob/cam", Audience::Granted)?;

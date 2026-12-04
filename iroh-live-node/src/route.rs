@@ -377,7 +377,7 @@ pub(crate) async fn subscribe_ticket(
     let claim = node.claim_path(peer, path)?;
     let mut options = ConnectOptions::default();
     if let Some(token) = ticket.token() {
-        options = options.with_token(token.as_str());
+        options = options.with_token(token.clone());
     }
     let subscription = subscribe_with(node, path.clone(), Reach::Both(peer), options).await?;
     Ok(subscription.holding(claim))

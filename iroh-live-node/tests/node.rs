@@ -548,7 +548,7 @@ async fn a_queue_admits_a_token_within_the_grant_it_answers() {
         "bob connects with the token",
         bob.node.connect_with(
             alice.endpoint.addr(),
-            ConnectOptions::default().with_token("letmein"),
+            ConnectOptions::default().with_token("letmein".parse().expect("a token")),
         ),
     )
     .await

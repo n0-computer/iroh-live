@@ -515,12 +515,25 @@ fn attach_with(node: &Node, config: RelayConfig, carries: Carries) -> Result<Rel
     })
 }
 
-/// Returns `url` without its query and fragment, which may hold a token, for logs.
+/// Returns `url` without its user info, query and fragment, which may hold a credential, for logs.
 fn redacted(url: &Url) -> Url {
     let mut url = url.clone();
     url.set_query(None);
     url.set_fragment(None);
+    // Fails only for a URL that cannot have user info, which then has none.
+    url.set_username("").ok();
+    url.set_password(None).ok();
     url
+}
+
+/// Returns the error for `url`, which names no media relay this node can attach to.
+///
+/// The error holds the URL [`redacted`], since its text reaches logs.
+fn invalid_url(url: &Url, reason: &'static str) -> Error {
+    e!(Error::InvalidRelayUrl {
+        url: Box::new(redacted(url)),
+        reason,
+    })
 }
 
 /// Returns the endpoint id an `iroh://` media relay URL names, or `None` for another scheme.
@@ -530,17 +543,12 @@ fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
             .host_str()
             .and_then(|host| host.parse::<EndpointId>().ok())
             .map(Some)
-            .ok_or_else(|| {
-                e!(Error::InvalidRelayUrl {
-                    url: Box::new(url.clone()),
-                    reason: "the host is not an endpoint id",
-                })
-            }),
+            .ok_or_else(|| invalid_url(url, "the host is not an endpoint id")),
         "https" | "http" | "moqt" | "moql" => Ok(None),
-        _ => Err(e!(Error::InvalidRelayUrl {
-            url: Box::new(url.clone()),
-            reason: "unsupported scheme, use iroh:// or https://",
-        })),
+        _ => Err(invalid_url(
+            url,
+            "unsupported scheme, use iroh:// or https://",
+        )),
     }
 }
 
@@ -1013,10 +1021,10 @@ async fn dial_relay(
     let relay = iroh_relay(attempt.target())
         .map_err(unusable)?
         .ok_or_else(|| {
-            unusable(e!(Error::InvalidRelayUrl {
-                url: Box::new(attempt.target().clone()),
-                reason: "a GOAWAY moved an iroh link to another scheme",
-            }))
+            unusable(invalid_url(
+                attempt.target(),
+                "a GOAWAY moved an iroh link to another scheme",
+            ))
         })?;
     let transport = transport::Transport::connect(&endpoint, relay)
         .await
@@ -1127,12 +1135,24 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_url_is_logged_without_its_token() {
+    fn a_relay_url_is_logged_without_its_credentials() {
         let id = SecretKey::generate().public();
         let url: Url = format!("iroh://{id}/live?jwt=secret.token#jwt=other.secret")
             .parse()
             .expect("url");
         assert_eq!(redacted(&url).as_str(), format!("iroh://{id}/live"));
+        let url: Url = "https://user:secret@relay.example/live?jwt=secret"
+            .parse()
+            .expect("url");
+        assert_eq!(redacted(&url).as_str(), "https://relay.example/live");
+        for url in [
+            "ftp://user:secret@relay.example/?jwt=secret",
+            "iroh://relay.example/?jwt=secret",
+        ] {
+            let url: Url = url.parse().expect("url");
+            let err = iroh_relay(&url).expect_err("an invalid relay URL");
+            assert!(!err.to_string().contains("secret"), "{err}");
+        }
         let config = RelayConfig::new(url);
         let debug = format!("{config:?}");
         assert!(!debug.contains("secret"), "{debug}");

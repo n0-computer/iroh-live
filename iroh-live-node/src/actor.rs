@@ -228,11 +228,15 @@ impl Actor {
             reply.send(Err(e!(Error::ShutDown))).ok();
             return;
         }
-        if let Some(session) = self.compatible_session(&id, &options.token) {
+        let token = options
+            .token
+            .as_ref()
+            .map(|token| token.as_str().to_owned());
+        if let Some(session) = self.compatible_session(&id, &token) {
             reply.send(Ok(session)).ok();
             return;
         }
-        if let Some(token) = &options.token {
+        if let Some(token) = &token {
             if self.other_token(&id, token) {
                 info!(peer = %id.fmt_short(), "a session with the peer presents another token");
                 reply.send(Err(e!(Error::TokenConflict { peer: id }))).ok();
@@ -242,7 +246,7 @@ impl Actor {
                 debug!(peer = %id.fmt_short(), "no live session presented the token, dialing one that does");
             }
         }
-        let key = (id, options.token.clone());
+        let key = (id, token);
         let waiting = self.pending.entry(key.clone()).or_default();
         waiting.push(reply);
         if waiting.len() > 1 {
