@@ -198,7 +198,7 @@ impl Access {
             let revoked = revoked
                 .clone()
                 .map(|file| Arc::new(file) as Arc<dyn Revocations>);
-            IrohTokens::new(key_file.clone(), revoked, config, relay_id)
+            IrohTokens::new(key_file.clone(), revoked, config)
         });
         let anonymous = config.anonymous();
         let browsers = match (config.auth.url.is_some(), mode) {

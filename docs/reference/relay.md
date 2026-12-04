@@ -176,8 +176,7 @@ present an rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first
 of the client's `RelayConfig::tokens`, and a chain needs an `iroh://` relay
-link. A client may also sign one more link of its chain to the media relay's
-endpoint id, which only that media relay accepts.
+link.
 
 An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is
 refused: the media relay does not enforce rate caps on iroh sessions, and

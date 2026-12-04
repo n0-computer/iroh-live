@@ -114,8 +114,7 @@ impl TryFrom<String> for RcanPrincipal {
 /// rejection, so a client cannot get the anonymous rules by sending one.
 ///
 /// Every token, and every link of a chain, must expire within
-/// `--max-token-lifetime`, unless that is `never`. A client may address the
-/// last link of its chain to the relay's endpoint id, if it signed that link.
+/// `--max-token-lifetime`, unless that is `never`.
 #[derive(Debug, Clone)]
 pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
@@ -170,13 +169,10 @@ struct Principal {
 
 impl IrohTokens {
     /// Creates a verifier of JWTs with `keys`, and of chains that the config's principals issued.
-    ///
-    /// A chain may end at `relay_id`, the relay's endpoint id.
     pub(crate) fn new(
         keys: Option<KeyFile>,
         revoked: Option<Arc<dyn Revocations>>,
         config: &Config,
-        relay_id: EndpointId,
     ) -> Self {
         // `everyone` gets them without a token, so with one too.
         let own_paths = config.auth.own_paths != OwnPaths::None;
@@ -187,8 +183,7 @@ impl IrohTokens {
             .iter()
             .map(|principal| {
                 let mut verifier = RcanVerifier::new(principal.key.as_verifying_key())
-                    .with_root(principal.root.clone())
-                    .with_service(relay_id.as_verifying_key());
+                    .with_root(principal.root.clone());
                 if let Some(revoked) = &revoked {
                     verifier = verifier.with_revocations(revoked.clone());
                 }
@@ -409,13 +404,8 @@ mod tests {
         config
     }
 
-    /// The endpoint id of the relay the verifiers in these tests run on.
-    fn relay() -> SecretKey {
-        key(7)
-    }
-
     fn tokens(principals: &[RcanPrincipal], own_paths: bool) -> IrohTokens {
-        IrohTokens::new(None, None, &config(principals, own_paths), relay().public())
+        IrohTokens::new(None, None, &config(principals, own_paths))
     }
 
     /// A principal's key and root must parse, and the root must be a literal path.
@@ -552,7 +542,7 @@ mod tests {
         };
         let mut limited = config(&principals, false);
         limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
-        let verifier = IrohTokens::new(None, None, &limited, relay().public());
+        let verifier = IrohTokens::new(None, None, &limited);
         verifier
             .verify(&chain_until(in_hours(7 * 24)), &request(&device))
             .expect("exactly the limit");
@@ -633,7 +623,7 @@ mod tests {
         let renewed = long
             .delegate(alice.as_signing_key(), holder, None, in_hours(1))
             .expect("alice holds the chain");
-        IrohTokens::new(None, None, &limited, relay().public())
+        IrohTokens::new(None, None, &limited)
             .verify(&renewed.to_token(), &request(&alice))
             .expect_err("the first link is valid for longer than the limit");
     }
@@ -656,7 +646,7 @@ mod tests {
         let keys = KeyFile::load(&path).expect("keys");
         (
             key,
-            IrohTokens::new(Some(keys), None, &config, relay().public()),
+            IrohTokens::new(Some(keys), None, &config),
         )
     }
 
@@ -704,7 +694,7 @@ mod tests {
         let mut config = config(&[], true);
         config.auth.key = Some(path.clone());
         let keys = KeyFile::load(&path).expect("keys");
-        let verifier = IrohTokens::new(Some(keys), None, &config, relay().public());
+        let verifier = IrohTokens::new(Some(keys), None, &config);
         let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
         // The scope's subtree, spelled from the root `/`.
         let claims = moq_auth::Claims::default()
@@ -717,9 +707,12 @@ mod tests {
         assert!(!admitted.grant.allows_publish(&own), "{admitted:?}");
     }
 
-    /// A client may address the last link of its chain to the relay, and to no other endpoint.
+    /// A chain whose last link names another key is refused, even when the client signed that link.
+    ///
+    /// A link to the relay would make the relay a holder of the chain at
+    /// every other verifier of the same principal.
     #[test]
-    fn a_chain_may_end_at_the_relay() {
+    fn a_chain_that_ends_at_another_key_is_refused() {
         let (team, alice) = (key(1), key(2));
         let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
         let gate_to = |audience: &SecretKey| {
@@ -738,16 +731,12 @@ mod tests {
             .expect("alice holds the chain")
             .to_token()
         };
-        let gate = gate_to(&relay());
-        verifier
-            .verify(&gate_to(&key(8)), &request(&alice))
-            .expect_err("addressed to another endpoint");
-        verifier
-            .verify(&gate, &request(&alice))
-            .expect("addressed to the relay");
-        verifier
-            .verify(&gate, &request(&key(9)))
-            .expect_err("another client");
+        for audience in [key(7), key(8)] {
+            let rejection = verifier
+                .verify(&gate_to(&audience), &request(&alice))
+                .expect_err("addressed to another key");
+            assert!(rejection.reason().contains("bound to another key"), "{rejection}");
+        }
     }
 
     /// A chain of an unknown principal is refused before its signatures are checked, and a known one decodes once.

@@ -70,8 +70,8 @@ impl Relay {
     /// It logs the access summary and its warnings, such as that the relay
     /// is open.
     ///
-    /// The relay's id is `endpoint`'s, so clients may address chains to it.
-    /// The relay pulls tickets over `endpoint` too. It runs moq-relay on
+    /// The relay's id is `endpoint`'s, and it pulls tickets over `endpoint`
+    /// too. It runs moq-relay on
     /// [`iroh_live_node::crypto_provider`], the backend the `crypto-*`
     /// features select, or on a provider the process installed before.
     ///
