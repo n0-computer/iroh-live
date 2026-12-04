@@ -114,7 +114,7 @@ use clap::{ArgMatches, Args, FromArgMatches, parser::ValueSource};
 use include_dir::{Dir, include_dir};
 use iroh::protocol::Router;
 use iroh_live_node::BroadcastTicket;
-use moq_auth::{KeySet, lease, serve};
+use moq_auth::lease;
 use moq_ext_access::policy::Chain;
 use moq_net::Prefix;
 use moq_relay::auth::Admissions;
@@ -126,11 +126,10 @@ use tracing::{debug, info, warn};
 mod access;
 mod error;
 mod iroh_sessions;
-mod keys;
 pub mod pull;
 mod relay;
-mod revoked;
 mod tokens;
+mod watched;
 
 use self::access::BrowserPolicy;
 pub use self::{
@@ -790,25 +789,6 @@ fn presented_token(request: &moq_auth::Request) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
-/// Loads the JWT keys from a file that holds a JWK set or a single JWK.
-///
-/// Returns the keys, and the file as moq-auth's policy reads it again when it changes.
-fn load_keys(path: &std::path::Path) -> Result<(KeySet, serve::Keys), Error> {
-    if let Ok(keys) = KeySet::from_file(path) {
-        return Ok((keys, serve::Keys::Set(path.to_owned())));
-    }
-    let key = moq_auth::Key::from_file(path).map_err(|source| {
-        e!(Error::Keys {
-            path: path.to_owned(),
-            source: Arc::new(source),
-        })
-    })?;
-    let keys = KeySet {
-        keys: vec![Arc::new(key)],
-    };
-    Ok((keys, serve::Keys::File(path.to_owned())))
-}
-
 /// Holds `pull` alongside the session that asked for `name`, and logs a failed dial.
 ///
 /// Runs alongside the session, so a session that names an unreachable ticket
@@ -990,7 +970,8 @@ mod tests {
     /// A flag on the command line replaces the file's value, a list included.
     #[test]
     fn the_command_line_overrides_the_file() {
-        let path = scratch();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("relay.toml");
         std::fs::write(
             &path,
             "[auth]\nkey = \"file.jwk\"\nmax_session = \"12h\"\n[auth.public]\nsubscribe = [\"demo\", \"other\"]\n",
@@ -1009,7 +990,6 @@ mod tests {
             .map(|()| parse_with_file(&["--config", file]));
         let conflict = std::fs::write(&path, "[auth]\nurl = \"https://auth.example\"\n")
             .map(|()| parse_with_file(&["--config", file, "--auth-public", "anon"]));
-        std::fs::remove_file(&path).ok();
         let config = config.expect("merged");
         assert_eq!(config.auth.max_session, Duration::from_secs(3600));
         assert_eq!(
@@ -1025,61 +1005,5 @@ mod tests {
         assert!(err.to_string().contains("keys"), "{err}");
         let err = conflict.unwrap().expect_err("a URL and public prefixes");
         assert!(matches!(err, Error::ConfigFile { .. }), "{err}");
-    }
-
-    /// Returns a path in the temp dir that nothing else uses.
-    fn scratch() -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "iroh-live-relay-keys-{}",
-            SecretKey::generate().public()
-        ))
-    }
-
-    fn generated() -> moq_auth::Key {
-        moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key")
-    }
-
-    #[test]
-    fn a_missing_key_file_is_a_keys_error() {
-        let path = scratch();
-        let Err(err) = load_keys(&path) else {
-            panic!("a missing file loaded");
-        };
-        assert!(
-            matches!(&err, Error::Keys { path: named, .. } if *named == path),
-            "{err:#}"
-        );
-    }
-
-    #[test]
-    fn a_file_that_holds_no_key_is_a_keys_error() {
-        let path = scratch();
-        std::fs::write(&path, b"nowhere near a key").expect("writes the scratch file");
-        let result = load_keys(&path);
-        std::fs::remove_file(&path).expect("removes the scratch file");
-        let Err(err) = result else {
-            panic!("a file without a key loaded");
-        };
-        assert!(matches!(err, Error::Keys { .. }), "{err:#}");
-    }
-
-    #[test]
-    fn a_single_key_and_a_key_set_both_load() {
-        let path = scratch();
-        let key = generated();
-        key.to_file(&path).expect("writes the key");
-        let single = load_keys(&path);
-        let set = KeySet {
-            keys: vec![Arc::new(generated()), Arc::new(generated())],
-        };
-        set.to_file(&path).expect("writes the set");
-        let both = load_keys(&path);
-        std::fs::remove_file(&path).expect("removes the scratch file");
-        let (single, source) = single.expect("one key");
-        assert_eq!(single.keys.len(), 1);
-        assert!(matches!(source, serve::Keys::File(named) if named == path));
-        let (both, source) = both.expect("a set");
-        assert_eq!(both.keys.len(), 2);
-        assert!(matches!(source, serve::Keys::Set(named) if named == path));
     }
 }

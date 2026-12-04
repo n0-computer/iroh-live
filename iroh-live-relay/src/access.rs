@@ -13,13 +13,12 @@ use moq_net::{Prefix, Prefixes};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::{
     Config, Error, IrohTokens,
     iroh_sessions::{anonymous_policy, relay_policy},
-    keys::KeyFile,
-    revoked::RevocationFile,
+    watched::{KeyFile, RevocationFile},
 };
 
 /// Whether a relay admits sessions without a token to everything, or only to its public area.
@@ -221,16 +220,20 @@ impl Access {
     /// or a file cannot be read.
     pub(crate) fn load(config: &Config, relay_id: EndpointId) -> Result<Self, Error> {
         let access = config.checked_access()?;
-        let key_file = config.auth.key.clone().map(KeyFile::load).transpose()?;
+        let (key_file, key_source) = match &config.auth.key {
+            Some(path) => {
+                let (file, source) = KeyFile::load(path)?;
+                (Some(file), Some(source))
+            }
+            None => (None, None),
+        };
         let revoked = config
             .auth
             .rcan
             .revoked
-            .clone()
+            .as_deref()
             .map(RevocationFile::load)
             .transpose()?;
-        // From the same read as the iroh verifier, so both start with one version of the file.
-        let key_source = key_file.as_ref().map(KeyFile::source);
         let tokens = if config.verifies_tokens() {
             let revoked = revoked
                 .clone()
@@ -307,48 +310,24 @@ impl Access {
 
     /// Reads the key file and the revocation file once a second, and counts their changes.
     ///
-    /// Without a tokio runtime it warns and checks nothing.
+    /// Must run within a tokio runtime.
     pub(crate) fn check_files(&mut self) {
         if self.key_file.is_none() && self.revoked.is_none() {
             return;
         }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            warn!(
-                "no tokio runtime: the key file is read again only when a token arrives, and the \
-                 revocation file never"
-            );
-            return;
-        };
         let (keys, revoked, changes) = (
             self.key_file.clone(),
             self.revoked.clone(),
             self.changes.clone(),
         );
-        let task = runtime.spawn(async move {
-            // A key change the verifier notices between two checks reaches
-            // the sessions at the next check.
-            let mut key_changes = keys.as_ref().map(KeyFile::changes);
-            let mut revoked_changes = revoked.as_ref().map(RevocationFile::changes);
+        let task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(FILE_CHECK);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 interval.tick().await;
-                if let Some(keys) = &keys {
-                    keys.refresh();
-                }
-                if let Some(revoked) = &revoked {
-                    revoked.refresh();
-                }
-                let mut changed = false;
-                for receiver in [key_changes.as_mut(), revoked_changes.as_mut()]
-                    .into_iter()
-                    .flatten()
-                {
-                    if receiver.has_changed().unwrap_or(false) {
-                        receiver.mark_unchanged();
-                        changed = true;
-                    }
-                }
+                // `|`, not `||`: both files are read on every tick.
+                let changed = keys.as_ref().is_some_and(KeyFile::refresh)
+                    | revoked.as_ref().is_some_and(RevocationFile::refresh);
                 if changed {
                     changes.send_modify(|count| *count += 1);
                 }

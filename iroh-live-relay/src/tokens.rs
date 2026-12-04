@@ -17,7 +17,7 @@ use moq_net::Prefix;
 use n0_error::e;
 use tracing::debug;
 
-use crate::{Config, Error, iroh_sessions::own_paths, keys::KeyFile};
+use crate::{Config, Error, iroh_sessions::own_paths, watched::KeyFile};
 
 /// A key whose rcan capability chains the relay accepts, and the root that limits them.
 ///
@@ -669,7 +669,7 @@ mod tests {
         let mut config = config(&[], false);
         config.auth.key = Some(path.clone());
         let without = IrohTokens::new(
-            Some(KeyFile::load(&path).expect("keys")),
+            Some(KeyFile::load(&path).expect("keys").0),
             None,
             &config,
             relay().public(),
@@ -688,7 +688,7 @@ mod tests {
         );
         config.auth.key_pulls = true;
         let with = IrohTokens::new(
-            Some(KeyFile::load(&path).expect("keys")),
+            Some(KeyFile::load(&path).expect("keys").0),
             None,
             &config,
             relay().public(),
@@ -760,7 +760,7 @@ mod tests {
             format!("{}\n", chain.link_string(0).expect("a link")),
         )
         .unwrap();
-        let revoked = crate::revoked::RevocationFile::load(&path).expect("readable");
+        let revoked = crate::watched::RevocationFile::load(&path).expect("readable");
         let verifier = IrohTokens::new(
             None,
             Some(Arc::new(revoked)),
