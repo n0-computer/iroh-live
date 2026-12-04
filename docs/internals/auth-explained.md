@@ -428,7 +428,9 @@ there because moq-lite-06, the newest version iroh peers negotiate, has no
 token field in its SETUP.
 `SessionRequest::token` reads the SETUP token first, then the `jwt` query
 parameter, then `token`. A SETUP token counts only if it is out-of-band and
-valid UTF-8.
+valid UTF-8. A session presents one token, so a SETUP token and a query token
+that differ, or two different query tokens, are an unusable credential,
+which `Verify` refuses.
 
 A token is a secret, so the code keeps it out of logs. The `Debug` output of
 `SessionRequest` prints the query keys and `<redacted>` for the token, never a

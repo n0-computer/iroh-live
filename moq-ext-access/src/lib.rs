@@ -198,7 +198,7 @@ enum Credential {
     InQuery,
     /// A token, such as the out-of-band token of a MoQ SETUP.
     Token(String),
-    /// A credential no verifier can read: of another kind, or not UTF-8.
+    /// A credential no verifier can read: of another kind, not UTF-8, or one of two different tokens.
     Unusable,
 }
 
@@ -221,11 +221,31 @@ impl SessionRequest {
         let query = url::form_urlencoded::parse(query.as_bytes())
             .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect();
-        Self {
+        let mut request = Self {
             path: path.trim_matches('/').to_owned(),
             query,
             credential: Credential::InQuery,
+        };
+        if request.query_tokens().nth(1).is_some() {
+            request.credential = Credential::Unusable;
         }
+        request
+    }
+
+    /// Returns the distinct tokens of the query: its `jwt` and `token` values.
+    fn query_tokens(&self) -> impl Iterator<Item = &str> {
+        let mut seen = Vec::new();
+        self.query
+            .iter()
+            .filter(|(key, _)| key == "jwt" || key == "token")
+            .map(|(_, value)| value.as_str())
+            .filter(move |value| {
+                let new = !seen.contains(value);
+                if new {
+                    seen.push(*value);
+                }
+                new
+            })
     }
 
     /// Returns what a client asked for in its MoQ SETUP: a path, and maybe a token.
@@ -243,13 +263,19 @@ impl SessionRequest {
     /// that is valid UTF-8 is the request's token. Any other token is
     /// unusable: the request then has no [`token`](Self::token), not even one
     /// from the query, but still [presents a credential](Self::presents_credential),
-    /// so a policy can refuse it rather than take the peer for anonymous.
+    /// so a policy can refuse it rather than take the peer for anonymous. So
+    /// is a token that differs from one in the query, and two different
+    /// tokens in the query: a session presents one token.
     #[must_use]
     pub fn from_setup(target: &str, token: Option<(u64, &[u8])>) -> Self {
         let mut request = Self::new(target);
         if let Some((kind, value)) = token {
             request.credential = match std::str::from_utf8(value) {
-                Ok(token) if kind == moq_net::setup::Token::OUT_OF_BAND => {
+                Ok(token)
+                    if kind == moq_net::setup::Token::OUT_OF_BAND
+                        && matches!(request.credential, Credential::InQuery)
+                        && request.query_tokens().all(|queried| queried == token) =>
+                {
                     Credential::Token(token.to_owned())
                 }
                 _ => Credential::Unusable,
@@ -687,10 +713,41 @@ mod tests {
     #[test]
     fn a_setup_token_out_of_band_becomes_the_token() {
         let token = token::setup_token("from-setup");
-        let request =
-            SessionRequest::from_setup("/studio?jwt=from-query", Some((token.kind, &token.value)));
-        assert_eq!(request.path(), "studio");
-        assert_eq!(request.token(), Some("from-setup"));
+        for target in [
+            "/studio",
+            "/studio?jwt=from-setup",
+            "/studio?jwt=from-setup&x=1",
+        ] {
+            let request = SessionRequest::from_setup(target, Some((token.kind, &token.value)));
+            assert_eq!(request.path(), "studio");
+            assert_eq!(request.token(), Some("from-setup"), "{target}");
+        }
+    }
+
+    /// A session that presents two different tokens presents an unusable credential, which a policy refuses.
+    #[test]
+    fn two_different_tokens_are_an_unusable_credential() {
+        let token = token::setup_token("from-setup");
+        for target in [
+            "/studio?jwt=from-query",
+            "/studio?token=from-query",
+            "/studio?jwt=from-setup&token=other",
+        ] {
+            let request = SessionRequest::from_setup(target, Some((token.kind, &token.value)));
+            assert_eq!(request.token(), None, "{target}");
+            assert!(request.presents_credential(), "{target}");
+        }
+        for target in ["/studio?jwt=a&token=b", "/studio?jwt=a&jwt=b"] {
+            for request in [
+                SessionRequest::new(target),
+                SessionRequest::from_setup(target, None),
+            ] {
+                assert_eq!(request.token(), None, "{target}");
+                assert!(request.presents_credential(), "{target}");
+            }
+        }
+        let same = SessionRequest::new("/studio?jwt=a&token=a");
+        assert_eq!(same.token(), Some("a"));
     }
 
     /// A SETUP token of another kind, or not UTF-8, is a credential with no token, query or not.

@@ -3760,3 +3760,49 @@ async fn a_ticket_whose_peer_does_not_own_its_path_is_refused() {
     viewer.shutdown().await;
     mallory.shutdown().await;
 }
+
+/// Dials `relay` as a bare iroh client whose setup path carries `query`.
+///
+/// moq-lite-06, which iroh peers negotiate, has no SETUP token, so a token
+/// rides the setup path's query. Returns whether the relay still serves the
+/// session after a second.
+async fn admits_query(relay: &TestRelay, query: &str) -> bool {
+    let endpoint = endpoint().await;
+    let transport = moq_transport_iroh::Transport::connect(&endpoint, relay.iroh_id)
+        .await
+        .expect("dials the relay");
+    let url = format!("moqt://iroh/?{query}").parse().expect("a URL");
+    let connected = moq_net::Client::new()
+        .with_url(url)
+        .connect(moq_net::time::Instant::now(), transport)
+        .await;
+    let Ok((session, driver)) = connected else {
+        return false;
+    };
+    let _driver = AbortOnDropHandle::new(tokio::spawn(async move {
+        moq_net::time::run(driver).await;
+    }));
+    let served = tokio::time::timeout(Duration::from_secs(1), session.closed())
+        .await
+        .is_err();
+    endpoint.close().await;
+    served
+}
+
+/// An iroh client that presents two different tokens is refused, though each verifies.
+#[tokio::test]
+async fn an_iroh_client_that_presents_two_tokens_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let first = jwt(&keys, claims(&["tokens"], &[""]));
+    let second = jwt(&keys, claims(&["other"], &[""]));
+    assert!(
+        admits_query(&relay, &format!("jwt={first}&token={first}")).await,
+        "the same token twice was refused"
+    );
+    assert!(
+        !admits_query(&relay, &format!("jwt={first}&token={second}")).await,
+        "two different tokens were admitted"
+    );
+}
