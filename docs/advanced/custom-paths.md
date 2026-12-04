@@ -135,11 +135,8 @@ audience leaves it out.
 
 To use the convention for one publication only, on a node that keeps
 `live/` as its own, pass it to the builder: `node.publish("cam").paths(StagePaths)`.
-Peers then push into this node at `stage/` only if `with_path_ownership(StagePaths)`
-and `with_publish_own_paths()` let them. Inside the rule's domain, `stage`,
-a ticket for a path that the rule gives no owner is refused. Outside every
-domain, the generic rule decides: a path is a peer's when exactly one
-segment is its endpoint id.
+Peers push into this node at `stage/` only if its policy lets them, such as
+`with_policy(PublishOwnPaths(StagePaths))`.
 
 ## A token space
 

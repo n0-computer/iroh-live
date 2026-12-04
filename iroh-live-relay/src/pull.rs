@@ -382,10 +382,12 @@ impl Pulls {
     /// Panics when called outside a Tokio runtime.
     #[must_use]
     pub fn new(endpoint: iroh::Endpoint, cluster: Cluster) -> Self {
+        // Claims follow the default convention, `live/<peer>/...`, which is
+        // `relay_paths()`. A pull checks that rule itself before it claims,
+        // see `PublisherClaim::new`.
         let config = NodeConfig::default()
             .with_policy(policy::Open(Grant::nothing()))
-            .with_table(cluster.origin.clone())
-            .with_path_ownership(relay_paths());
+            .with_table(cluster.origin.clone());
         Self {
             shared: Shared {
                 node: Node::new(endpoint, config),
