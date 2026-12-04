@@ -3,12 +3,13 @@
 //! Browsers connect over WebTransport, iroh clients over iroh. What each
 //! session may read and publish depends on the relay's access mode.
 //!
-//! An *open* relay, the default, verifies no tokens. Every session reads
-//! every broadcast, an iroh client publishes only at its own paths
-//! ([`relay_policy`]), and a browser only under `anon/`. Any `--auth-*` or
-//! `--rcan-*` flag makes the relay *private*: a session gets what its token
-//! grants, or the `--auth-public-*` prefixes without one. Browsers present
-//! JWTs, and iroh clients JWTs or rcan chains.
+//! A relay needs an access setting to start. Any `--auth-*` or `--rcan-*`
+//! flag makes it *private*: a session gets what its token grants, or the
+//! `--auth-public-*` prefixes without one. Browsers present JWTs, and iroh
+//! clients JWTs or rcan chains. `--auth-open` makes it *open* instead: it
+//! verifies no tokens, every session reads every broadcast, an iroh client
+//! publishes only at its own paths ([`relay_policy`]), and a browser only
+//! under `anon/`.
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`]. The media relay reference in the
@@ -142,9 +143,10 @@ static WEB_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 
 /// Configuration for the media relay server, as clap arguments.
 ///
-/// Any `--auth-*` or `--rcan-*` flag makes the relay private, see the crate
-/// docs. Start from [`Config::default`], which holds the command line's
-/// defaults, to build one in code.
+/// A relay needs an access setting: `--auth-open`, or any other `--auth-*`
+/// or `--rcan-*` flag, which makes it private, see the crate docs. Start
+/// from [`Config::default`], which holds the command line's defaults, to
+/// build one in code, and set an access setting on it.
 #[derive(Args, Debug, Clone)]
 #[non_exhaustive]
 pub struct Config {
@@ -166,7 +168,7 @@ pub struct Config {
     ///
     /// A pull makes the relay dial an endpoint the client chose. Without this
     /// flag only an rcan chain that grants pulling may do that. With it, on an
-    /// open relay anyone may. Meant for local and development use.
+    /// relay opened with --auth-open anyone may. Meant for local and development use.
     #[arg(long)]
     pub open_pulls: bool,
 
@@ -179,6 +181,14 @@ pub struct Config {
 #[derive(Args, Debug, Clone)]
 #[non_exhaustive]
 pub struct AuthConfig {
+    /// Opens the relay: every session reads every broadcast, and no token is verified.
+    ///
+    /// Browsers publish under `anon/`, and iroh clients at their own paths.
+    /// Anyone who reaches the relay reads everything on it, so it suits local
+    /// and development use. It contradicts every other access setting.
+    #[arg(id = "auth_open", long = "auth-open")]
+    pub open: bool,
+
     /// Verifies JWTs with the keys in this file, and makes the relay private.
     ///
     /// The file holds a JWK or a JWK set, as `moq auth` writes them. A JWT is
@@ -303,14 +313,14 @@ fn from_empty_command_line<T: Args + FromArgMatches>() -> T {
 }
 
 impl Default for Config {
-    /// Returns the config of an empty command line: an open relay on port 4443.
+    /// Returns the config of an empty command line, on port 4443 and without an access setting.
     fn default() -> Self {
         from_empty_command_line()
     }
 }
 
 impl Default for AuthConfig {
-    /// Returns the settings of an empty command line, which make the relay open.
+    /// Returns the settings of an empty command line, which set no access.
     fn default() -> Self {
         from_empty_command_line()
     }
@@ -347,8 +357,8 @@ fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
 ///
 /// # Errors
 ///
-/// Fails with [`Error::AccessConfig`] if the access settings contradict each
-/// other, before it binds anything, and as [`bind_endpoint`] and
+/// Fails with [`Error::AccessConfig`] if the access settings are missing or
+/// contradict each other, before it binds anything, and as [`bind_endpoint`] and
 /// [`Relay::bind`] do.
 pub async fn run(config: Config) -> Result<(), Error> {
     config.validate()?;
@@ -664,6 +674,7 @@ mod tests {
         Cli::command().debug_assert();
         let config = parse(&[]).expect("no flags");
         assert!(config.auth.key.is_none() && config.auth.public.publish.is_empty());
+        assert!(!config.auth.open && parse(&["--auth-open"]).unwrap().auth.open);
         let config = parse(&["--auth-key", "keys.jwk"]).expect("a key");
         assert_eq!(
             config.auth.key.as_deref(),

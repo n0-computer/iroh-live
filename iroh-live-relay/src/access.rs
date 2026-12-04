@@ -33,6 +33,7 @@ pub enum AccessMode {
     /// Every session reads every broadcast, and the relay verifies no tokens.
     ///
     /// Browsers publish under `anon/`, and iroh clients at their own paths.
+    /// Only `--auth-open` selects it.
     Open,
     /// Token holders get what their token grants, others the `--auth-public-*` prefixes.
     Private,
@@ -121,13 +122,12 @@ impl Access {
     /// # Errors
     ///
     /// Fails with [`Error::AccessConfig`] on an open relay, which serves
-    /// browsers every broadcast whatever the policy. Any auth setting makes
-    /// the relay private.
+    /// browsers every broadcast whatever the policy.
     pub fn set_iroh_policy(&self, policy: impl Policy<EndpointId>) -> Result<(), Error> {
         if self.mode == AccessMode::Open {
             return Err(config_error(
                 "a custom iroh policy needs a private relay, since an open one serves browsers \
-                 every broadcast; add an auth setting, such as a public prefix",
+                 every broadcast; replace --auth-open with a private setting, such as a public prefix",
             ));
         }
         info!("the relay decides iroh clients with a custom policy");
@@ -163,8 +163,8 @@ impl Access {
     ///
     /// # Errors
     ///
-    /// Fails if the settings contradict each other or would admit no reader,
-    /// or a file cannot be read.
+    /// Fails if the settings are missing, contradict each other or would
+    /// admit no reader, or a file cannot be read.
     pub(crate) fn load(config: &Config, relay_id: EndpointId) -> Result<Self, Error> {
         config.validate()?;
         let mode = config.mode();
@@ -307,20 +307,26 @@ impl Access {
 }
 
 impl Config {
-    /// Returns the access mode the settings imply: private with any auth setting, open without.
+    /// Returns the access mode the settings select: open with `--auth-open`, private without.
+    ///
+    /// [`validate`](Self::validate) refuses settings that select neither.
     fn mode(&self) -> AccessMode {
+        if self.auth.open {
+            AccessMode::Open
+        } else {
+            AccessMode::Private
+        }
+    }
+
+    /// Reports whether any setting of a private relay is set.
+    fn has_private_setting(&self) -> bool {
         let auth = &self.auth;
-        let private = auth.key.is_some()
+        auth.key.is_some()
             || auth.url.is_some()
             || auth.own_paths != OwnPaths::None
             || !auth.public.publish.is_empty()
             || !auth.public.subscribe.is_empty()
-            || !auth.rcan.principals.is_empty();
-        if private {
-            AccessMode::Private
-        } else {
-            AccessMode::Open
-        }
+            || !auth.rcan.principals.is_empty()
     }
 
     /// Returns what a session without a token gets in private mode, rooted at `/`.
@@ -337,9 +343,26 @@ impl Config {
         self.auth.key.is_some() || !self.auth.rcan.principals.is_empty()
     }
 
-    /// Refuses settings that contradict each other or would admit no reader.
+    /// Refuses settings that are missing, contradict each other or would admit no reader.
     pub(crate) fn validate(&self) -> Result<(), Error> {
         let auth = &self.auth;
+        match (auth.open, self.has_private_setting()) {
+            (false, false) => {
+                return Err(config_error(
+                    "no access setting, so nobody could read from this relay; pass --auth-key \
+                     <PATH> or --rcan-principal <KEY> for token holders, --auth-public-subscribe \
+                     <PREFIX> for everyone under a prefix, or --auth-open to let anyone who \
+                     reaches the relay read every broadcast",
+                ));
+            }
+            (true, true) => {
+                return Err(config_error(
+                    "--auth-open contradicts the other --auth-* and --rcan-* settings, which make \
+                     the relay private; pass one or the other",
+                ));
+            }
+            _ => {}
+        }
         if let Some(prefix) = auth
             .public
             .publish
@@ -392,8 +415,8 @@ impl Config {
                  and iroh clients at their own paths"
             );
             warnings.push(
-                "access is open: anyone who reaches the relay reads every broadcast on it; pass \
-                 --auth-key <PATH> or --rcan-principal <KEY> to restrict it"
+                "access is open: anyone who reaches the relay reads every broadcast on it; replace \
+                 --auth-open with --auth-key <PATH> or --rcan-principal <KEY> to restrict it"
                     .to_owned(),
             );
         } else {

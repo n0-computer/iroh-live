@@ -106,6 +106,13 @@ Open the media relay over `http://`, not `https://`. The page pins the media rel
 self-signed certificate, which only works from an `http:` page. See
 [Watch in a browser](../guides/browsers.md).
 
+### The media relay exits with "no access setting"
+
+The media relay needs to know who may read from it. Pass `--auth-key` or
+`--rcan-principal` for token holders, `--auth-public-subscribe` for a public
+area, or `--auth-open` for local use, which lets anyone who reaches the media
+relay read every broadcast. See [Access](relay.md#access).
+
 ### The media relay refuses a ticket
 
 The media relay pulls a ticket only for a session whose token lets it pull

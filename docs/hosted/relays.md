@@ -34,7 +34,8 @@ The media relay checks every token, and your backend decides who gets one.
 [Access control](../concepts/access.md#tokens) explains tokens. The open
 source media relay does the same in its private mode, which
 [Run a media relay](../guides/run-relay.md#choose-an-access-mode) sets up.
-By default it is open, and lets anyone read every broadcast on it.
+It starts only with an access setting, and `--auth-open` lets anyone read
+every broadcast on it.
 
 ## What is not there yet
 

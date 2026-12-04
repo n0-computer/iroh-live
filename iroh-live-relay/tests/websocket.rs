@@ -19,6 +19,7 @@ async fn start() -> Running {
     let endpoint = endpoint().await;
     let mut config = Config::default();
     config.bind = "127.0.0.1:0".parse().expect("an address");
+    config.auth.open = true;
     let relay = Relay::bind(config, endpoint.clone())
         .await
         .expect("the relay binds")
