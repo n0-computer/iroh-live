@@ -10,7 +10,9 @@ use std::{
 };
 
 use iroh::{EndpointId, PublicKey};
-use iroh_live::node::policy::{Chain, ChainError, MoqCapability, Purpose, RcanVerifier};
+use iroh_live::node::policy::{
+    Chain, ChainError, MoqCapability, Purpose, RcanVerifier, escape_untrusted,
+};
 use moq_net::Prefixes;
 use n0_error::{Result, anyerr};
 
@@ -279,7 +281,7 @@ fn inspect(args: &RcanInspectArgs) -> Result<String> {
             out.push_str(&format!(
                 "a relay with --rcan-principal {principal} refuses {}: {}\n",
                 peer.fmt_short(),
-                escaped(&rejection.to_string())
+                escape_untrusted(&rejection.to_string())
             ));
         }
     }
@@ -370,25 +372,10 @@ fn prefixes(prefixes: &Prefixes) -> String {
         .iter()
         .map(|prefix| match prefix.as_str() {
             "" => "everything".to_owned(),
-            text => escaped(text),
+            text => escape_untrusted(text),
         })
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// Returns `text` with its control and format characters escaped, as `\n` or `\u{202e}`.
-///
-/// A chain comes from anyone, so its prefixes must not add lines to the
-/// output or reorder it on a terminal.
-fn escaped(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        match c {
-            '"' | '\'' | '\\' => out.push(c),
-            c => out.extend(c.escape_debug()),
-        }
-    }
-    out
 }
 
 /// Formats an expiry as a UTC time, and how far from now it is.

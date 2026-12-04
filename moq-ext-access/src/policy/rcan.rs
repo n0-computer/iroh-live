@@ -220,6 +220,22 @@ pub enum Purpose {
     Pull,
 }
 
+/// Returns `text` with its control and format characters escaped, as `\n` or `\u{202e}`.
+///
+/// A chain comes from anyone, so text read from one, such as a path it
+/// grants, must not add lines to a terminal's output or reorder it.
+#[must_use]
+pub fn escape_untrusted(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '"' | '\'' | '\\' => out.push(c),
+            c => out.extend(c.escape_debug()),
+        }
+    }
+    out
+}
+
 /// A [`TokenVerifier`] of rcan capability chains that a principal issued.
 ///
 /// A chain starts with a link the principal issued, and grants the meet of

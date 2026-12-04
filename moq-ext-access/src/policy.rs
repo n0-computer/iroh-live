@@ -41,7 +41,7 @@ pub use self::jwt::JwtVerifier;
 #[cfg(feature = "rcan")]
 pub use self::rcan::{
     Chain, ChainError, LinkSummary, MAX_LINK_BYTES, MAX_LINKS, MOUNT, MoqCapability, Purpose,
-    RcanVerifier, Revocations,
+    RcanVerifier, Revocations, escape_untrusted,
 };
 pub use self::{
     queue::{Pending, Queue},
