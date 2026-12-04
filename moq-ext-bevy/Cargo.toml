@@ -51,9 +51,9 @@ default = ["player"]
 player = ["dep:moq-ext-player"]
 
 [dependencies]
-# Bevy 0.20 renders with wgpu 30, the same major as moq-video. No audio: Bevy's
-# alsa-sys clashes with cpal's.
-bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui"] }
+# Bevy 0.20 renders with wgpu 30, the same major as moq-video. Only the parts
+# the plugin draws with, so an app picks its own window, input and audio.
+bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_render", "bevy_pbr"] }
 # `VideoTexture::from_player` and `Volume`, behind the `player` feature.
 moq-ext-player = { path = "../moq-ext-player", default-features = false, optional = true }
 moq-ext-sources = { path = "../moq-ext-sources", default-features = false }
@@ -65,9 +65,11 @@ tracing = "0.1.44"
 wgpu = { version = "30", default-features = false }
 
 [dev-dependencies]
-# The editor example sends `Transform`s over the wire, and copies and pastes
-# room tickets through the desktop's clipboard (on Wayland too).
-bevy = { version = "0.20.1", default-features = false, features = ["serialize", "system_clipboard"] }
+# The examples open a window and draw a 3D scene with a UI. No audio: Bevy's
+# alsa-sys clashes with cpal's. The editor sends `Transform`s over the wire,
+# and copies and pastes room tickets through the desktop's clipboard (on
+# Wayland too).
+bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "serialize", "system_clipboard"] }
 clap = { version = "4.6.7", features = ["derive"] }
 iroh = { version = "1.5.0", default-features = false }
 # rind as the rustls backend, the one iroh-live moves to once rind is released.

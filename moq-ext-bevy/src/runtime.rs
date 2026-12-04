@@ -56,7 +56,7 @@ impl TokioPlugin {
             &mut options.compute,
         ] {
             let handle = self.handle.clone();
-            pool.on_thread_spawn = Some(Arc::new(move || enter_for_good(&handle)));
+            pool.on_thread_spawn = Some(Arc::new(move || enter_until_thread_ends(&handle)));
         }
         TaskPoolPlugin {
             task_pool_options: options,
@@ -71,7 +71,7 @@ impl Plugin for TokioPlugin {
         if Handle::try_current().is_ok() {
             debug!("the main thread is inside a Tokio runtime already");
         } else {
-            enter_for_good(&self.handle);
+            enter_until_thread_ends(&self.handle);
         }
     }
 }
@@ -81,6 +81,6 @@ impl Plugin for TokioPlugin {
 /// Tokio's guard ends the context when dropped, so it is leaked. Guards must
 /// drop in the reverse order of their creation, and this one never drops, so
 /// none created before it may drop while the thread runs.
-fn enter_for_good(handle: &Handle) {
+fn enter_until_thread_ends(handle: &Handle) {
     std::mem::forget(handle.enter());
 }
