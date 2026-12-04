@@ -43,10 +43,10 @@ fn open_lan() -> NodeConfig {
 `NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`.
 `with_publish_own_paths()` sets the policy `PublishOwnPaths(rule)`, where the
 rule is the node's convention together with every rule added with
-`with_path_ownership`. `PublishOwnPaths` admits every peer with the rule's
-`grant_for(peer)`: read everything, and publish at the paths the peer owns. A
-rule of your own implements the `PathOwnership` trait, and overrides
-`grant_for` to give a peer more or less, such as less to read.
+`with_path_ownership`. `PublishOwnPaths` admits every peer to read
+everything and publish at the paths the rule gives it. A rule of your own
+implements the `PathOwnership` trait: its domain, the paths each peer owns,
+and the owner of a path.
 [Publish at your own path](custom-paths.md) has a complete program with one.
 
 A filtered policy, as below, replaces the one `with_publish_own_paths()` sets

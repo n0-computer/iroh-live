@@ -44,9 +44,11 @@ the paths it owns. Rooms add `RoomPaths::all()`, with paths
 `rooms/<endpoint id>/<topic>/<name>`, through `with_path_ownership`. A node
 that runs rooms takes
 `NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`,
-which `RoomsNode` sets up. Once a rule is added this way, the node's rules
-decide ticket claims alone: a path that none of them gives an owner belongs
-to no one.
+which `RoomsNode` sets up. Inside the *domain* of the convention or a rule,
+such as `live`, a path belongs to the peer the rule names or to no one, so a
+bare `live/<id>` is no one's. Only a path outside every domain falls back to
+the generic rule: it is a peer's when exactly one segment is its endpoint
+id.
 
 ## Placing a broadcast
 

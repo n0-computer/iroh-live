@@ -73,6 +73,10 @@ impl PathConvention for StagePaths {
 }
 
 impl PathOwnership<EndpointId> for StagePaths {
+    fn domain(&self) -> Prefixes {
+        Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
+    }
+
     fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
         let prefix: Prefix = format!("stage/{peer}").parse().expect("a valid prefix");
         Prefixes::from(prefix)
@@ -131,10 +135,10 @@ audience leaves it out.
 To use the convention for one publication only, on a node that keeps
 `live/` as its own, pass it to the builder: `node.publish("cam").paths(StagePaths)`.
 Peers then push into this node at `stage/` only if `with_path_ownership(StagePaths)`
-and `with_publish_own_paths()` let them. A rule added with
-`with_path_ownership` makes the node's rules decide ticket claims alone, so a
-ticket for a path that no rule gives an owner, such as `other/<peer>/cam`, is
-refused.
+and `with_publish_own_paths()` let them. Inside the rule's domain, `stage`,
+a ticket for a path that the rule gives no owner is refused. Outside every
+domain, the generic rule decides: a path is a peer's when exactly one
+segment is its endpoint id.
 
 ## A token space
 

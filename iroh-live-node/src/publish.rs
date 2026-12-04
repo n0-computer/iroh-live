@@ -748,6 +748,10 @@ mod tests {
     }
 
     impl PathOwnership<EndpointId> for StagePaths {
+        fn domain(&self) -> Prefixes {
+            Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
+        }
+
         fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
             Prefixes::from(format!("stage/{peer}").parse::<Prefix>().expect("a prefix"))
         }

@@ -287,8 +287,9 @@ impl<P: PeerId> Policy<P> for Closed {
 
 /// A policy that admits every peer to read everything and publish at the paths it owns.
 ///
-/// Each peer gets the [`grant_for`](PathOwnership::grant_for) it under the
-/// rule. Narrow it with [`Policy::filter`].
+/// Each peer gets a grant to read everything and publish under the
+/// [`owned_paths`](PathOwnership::owned_paths) the rule gives it. Narrow it
+/// with [`Policy::filter`].
 ///
 /// # Examples
 ///
@@ -304,6 +305,10 @@ impl<P: PeerId> Policy<P> for Closed {
 /// struct Cams;
 ///
 /// impl PathOwnership<String> for Cams {
+///     fn domain(&self) -> Prefixes {
+///         Prefixes::from("cams".parse::<Prefix>().expect("a prefix"))
+///     }
+///
 ///     fn owned_paths(&self, peer: &String) -> Prefixes {
 ///         Prefixes::from(format!("cams/{peer}").parse::<Prefix>().expect("a prefix"))
 ///     }
@@ -323,7 +328,9 @@ pub struct PublishOwnPaths<R>(pub R);
 
 impl<P: PeerId, R: PathOwnership<P>> Policy<P> for PublishOwnPaths<R> {
     fn decide(&self, request: &PeerRequest<P>) -> impl Future<Output = Decision> + Send {
-        future::ready(Ok(self.0.grant_for(request.peer()).into()))
+        future::ready(Ok(
+            Grant::publish_under(self.0.owned_paths(request.peer())).into()
+        ))
     }
 }
 

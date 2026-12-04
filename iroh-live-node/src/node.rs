@@ -106,11 +106,10 @@ pub struct NodeConfig {
     /// Ownership rules added to the convention's own.
     ///
     /// A ticket claim follows the first of [`paths`](Self::paths) and these
-    /// rules that names an owner for the path. While this list is empty, a
-    /// path that no rule names an owner for falls back to the generic rule: a
-    /// path is a peer's when exactly one of its segments is the peer's
-    /// endpoint id. Once a rule is added, the rules decide alone, and such a
-    /// path belongs to no one.
+    /// rules that names an owner for the path. A path in the domain of one
+    /// of them that none names an owner for belongs to no one. Only a path
+    /// outside every domain falls back to the generic rule: a path is a
+    /// peer's when exactly one of its segments is the peer's endpoint id.
     pub path_ownership: Vec<Arc<dyn PathOwnership<EndpointId>>>,
     /// Whether peers may publish into this node at the paths they own.
     ///
@@ -186,10 +185,9 @@ impl NodeConfig {
 
     /// Adds a rule for which peer owns which paths.
     ///
-    /// The node's convention and the added rules then decide ticket claims
-    /// alone: a path that none of them names an owner for belongs to no
-    /// one, and the generic rule no longer applies. See
-    /// [`path_ownership`](Self::path_ownership).
+    /// The rule decides ticket claims in its
+    /// [`domain`](PathOwnership::domain), where a path it names no owner for
+    /// belongs to no one. See [`path_ownership`](Self::path_ownership).
     #[must_use]
     pub fn with_path_ownership(mut self, rule: impl PathOwnership<EndpointId>) -> Self {
         self.path_ownership.push(Arc::new(rule));
@@ -218,13 +216,6 @@ pub(crate) struct NodeOwnership {
 }
 
 impl NodeOwnership {
-    /// Reports whether the rules decide alone, without the generic rule.
-    ///
-    /// True once a rule was added to the convention.
-    pub(crate) fn is_strict(&self) -> bool {
-        !self.added.is_empty()
-    }
-
     /// Returns every rule, the convention first.
     fn rules(&self) -> impl Iterator<Item = &dyn PathOwnership<EndpointId>> {
         std::iter::once(&*self.paths as &dyn PathOwnership<EndpointId>)
@@ -233,6 +224,10 @@ impl NodeOwnership {
 }
 
 impl PathOwnership<EndpointId> for NodeOwnership {
+    fn domain(&self) -> moq_net::Prefixes {
+        self.rules().flat_map(|rule| rule.domain()).collect()
+    }
+
     fn owned_paths(&self, peer: &EndpointId) -> moq_net::Prefixes {
         self.rules()
             .flat_map(|rule| rule.owned_paths(peer))
@@ -241,13 +236,6 @@ impl PathOwnership<EndpointId> for NodeOwnership {
 
     fn owner_of(&self, path: &str) -> Option<EndpointId> {
         self.rules().find_map(|rule| rule.owner_of(path))
-    }
-
-    fn grant_for(&self, peer: &EndpointId) -> Grant {
-        self.rules()
-            .map(|rule| rule.grant_for(peer))
-            .reduce(|all, grant| all.union(&grant))
-            .unwrap_or_else(Grant::nothing)
     }
 }
 
@@ -962,6 +950,10 @@ mod tests {
     }
 
     impl PathOwnership<EndpointId> for StagePaths {
+        fn domain(&self) -> Prefixes {
+            Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
+        }
+
         fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
             let prefix: Prefix = format!("stage/{peer}").parse().expect("a prefix");
             Prefixes::from(prefix)
@@ -979,6 +971,10 @@ mod tests {
     struct SharedBy(EndpointId);
 
     impl PathOwnership<EndpointId> for SharedBy {
+        fn domain(&self) -> Prefixes {
+            Prefixes::from("shared".parse::<Prefix>().expect("a prefix"))
+        }
+
         fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
             match *peer == self.0 {
                 true => Prefixes::from("shared".parse::<Prefix>().expect("a prefix")),
@@ -1102,9 +1098,9 @@ mod tests {
         node.shutdown().await;
     }
 
-    /// A path follows the rule that names its owner, and an added rule turns the generic rule off.
+    /// Inside a rule's domain the rules decide, and outside every domain the generic rule.
     #[tokio::test]
-    async fn an_added_rule_decides_claims_with_the_convention_alone() {
+    async fn a_rules_domain_decides_where_the_generic_rule_applies() {
         let (alice, bob) = (id(), id());
         let node = spawn_node(NodeConfig::default().with_path_ownership(SharedBy(alice))).await;
 
@@ -1119,19 +1115,16 @@ mod tests {
         node.claim_path(bob, &live)
             .expect("the live paths name bob");
 
-        let uncovered = path(&format!("other/{bob}/cam"));
-        for peer in [alice, bob] {
+        for inside in [format!("live/{bob}"), format!("live/x/{bob}/cam")] {
             let err = node
-                .claim_path(peer, &uncovered)
-                .expect_err("no rule names an owner, and the generic rule is off");
-            assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+                .claim_path(bob, &path(&inside))
+                .expect_err("inside the live domain, the live paths name no owner");
+            assert!(matches!(err, Error::NotOwner { .. }), "{inside}: {err:#}");
         }
-        node.shutdown().await;
 
-        // Without an added rule, the generic rule decides the same path.
-        let node = spawn_node(NodeConfig::default()).await;
+        let uncovered = path(&format!("other/{bob}/cam"));
         node.claim_path(bob, &uncovered)
-            .expect("one segment is bob's id");
+            .expect("outside every domain, one segment is bob's id");
         let err = node
             .claim_path(alice, &uncovered)
             .expect_err("the generic rule names bob");

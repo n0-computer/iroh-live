@@ -77,15 +77,18 @@ impl Node {
     ///
     /// The first rule that names an owner decides: the node's
     /// [`paths`](crate::NodeConfig::paths), then each rule in
-    /// [`path_ownership`](crate::NodeConfig::path_ownership). A path that no
-    /// rule names falls to the generic rule of [`claim_path`](Self::claim_path)
-    /// while no rule was added. Once one was, the rules decide alone, and
-    /// such a path belongs to no one.
-    pub(crate) fn owns(&self, peer: EndpointId, path: &Path) -> bool {
+    /// [`path_ownership`](crate::NodeConfig::path_ownership). A path in the
+    /// [`domain`](PathOwnership::domain) of a rule that no rule names an
+    /// owner for belongs to no one. A path outside every domain falls to the
+    /// generic rule of [`claim_path`](Self::claim_path), unless `generic` is
+    /// false.
+    pub(crate) fn owns(&self, peer: EndpointId, path: &Path, generic: bool) -> bool {
         let ownership = &self.shared.ownership;
         match ownership.owner_of(path.as_str()) {
             Some(owner) => owner == peer,
-            None => !ownership.is_strict() && owns_by_id(&peer, path),
+            None => {
+                generic && !ownership.domain().matches(path.as_str()) && owns_by_id(&peer, path)
+            }
         }
     }
 
@@ -111,12 +114,12 @@ impl Node {
     /// Otherwise the peer has to own the path. The first rule that names an
     /// owner for it decides: the node's
     /// [`paths`](crate::NodeConfig::paths), then each rule in
-    /// [`path_ownership`](crate::NodeConfig::path_ownership). A path that no
-    /// rule names an owner for belongs to no one once a rule was added with
-    /// [`with_path_ownership`](crate::NodeConfig::with_path_ownership).
-    /// Without one, such a path is the peer's when exactly one of its
-    /// segments is the peer's endpoint id, and no other segment parses as
-    /// one. The paths
+    /// [`path_ownership`](crate::NodeConfig::path_ownership). A path in the
+    /// [`domain`](PathOwnership::domain) of a rule that no rule names an
+    /// owner for belongs to no one, such as a bare `live/<id>`. A path
+    /// outside every domain is the peer's when exactly one of its segments
+    /// is the peer's endpoint id, and no other segment parses as one. The
+    /// paths
     /// beneath a claimed path, which the claim also covers, belong to the
     /// peer or to no one, provided each rule's ownership carries down to
     /// sub-paths, as [`PathOwnership`] requires. Hop pinning and the route
@@ -147,7 +150,7 @@ impl Node {
         if peer == self.shared.id {
             return Ok(unrecorded());
         }
-        if !self.owns(peer, path) {
+        if !self.owns(peer, path, true) {
             // The authorization alone allows the path, so there is nothing to keep.
             if granted() {
                 return Ok(unrecorded());

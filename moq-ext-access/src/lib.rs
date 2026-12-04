@@ -443,24 +443,28 @@ pub enum Viewer<'a, P: PeerId> {
 /// segment, such as `<name>/<peer>`, breaks this: a claim on `cam/<bob>`
 /// would let Bob publish `cam/<bob>/<carol>`, which names Carol.
 ///
+/// A rule governs the paths of its [`domain`](Self::domain). Inside them, a
+/// path belongs to the peer [`owner_of`](Self::owner_of) names or to no
+/// one, and the paths a peer owns lie inside them. Outside them the rule
+/// says nothing, and other rules decide.
+///
 /// A pair `(A, B)` is the union of two rules.
 pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
-    /// Returns the prefixes of the paths `peer` owns.
+    /// Returns the prefixes this rule governs.
+    fn domain(&self) -> Prefixes;
+
+    /// Returns the prefixes of the paths `peer` owns, all inside the [`domain`](Self::domain).
     fn owned_paths(&self, peer: &P) -> Prefixes;
 
-    /// Returns the peer that owns `path`, or `None` for a path outside this rule.
+    /// Returns the peer that owns `path`, or `None` for a path no peer owns or outside this rule.
     fn owner_of(&self, path: &str) -> Option<P>;
-
-    /// Returns a grant to read everything and publish only at the paths `peer` owns.
-    ///
-    /// [`policy::PublishOwnPaths`] admits each peer with it. Override it to
-    /// give a peer more or less, such as less to read.
-    fn grant_for(&self, peer: &P) -> Grant {
-        Grant::publish_under(self.owned_paths(peer))
-    }
 }
 
 impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
+    fn domain(&self) -> Prefixes {
+        (**self).domain()
+    }
+
     fn owned_paths(&self, peer: &P) -> Prefixes {
         (**self).owned_paths(peer)
     }
@@ -468,13 +472,15 @@ impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
     fn owner_of(&self, path: &str) -> Option<P> {
         (**self).owner_of(path)
     }
-
-    fn grant_for(&self, peer: &P) -> Grant {
-        (**self).grant_for(peer)
-    }
 }
 
 impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (A, B) {
+    fn domain(&self) -> Prefixes {
+        let mut domain = self.0.domain();
+        domain.extend(self.1.domain().iter().cloned());
+        domain
+    }
+
     fn owned_paths(&self, peer: &P) -> Prefixes {
         let mut owned = self.0.owned_paths(peer);
         owned.extend(self.1.owned_paths(peer).iter().cloned());
@@ -484,9 +490,37 @@ impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (
     fn owner_of(&self, path: &str) -> Option<P> {
         self.0.owner_of(path).or_else(|| self.1.owner_of(path))
     }
+}
 
-    fn grant_for(&self, peer: &P) -> Grant {
-        self.0.grant_for(peer).union(&self.1.grant_for(peer))
+/// A rule for an area that no peer owns, such as paths a service keeps for itself.
+///
+/// Its domain is the prefix. Nobody owns a path in it, so no ticket claim,
+/// own-path grant or public prefix reaches it through this rule.
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_access::{PathOwnership, Reserved};
+///
+/// let rooms = Reserved("rooms".parse()?);
+/// assert!(PathOwnership::<String>::domain(&rooms).matches("rooms/a/b"));
+/// assert_eq!(PathOwnership::<String>::owner_of(&rooms, "rooms/a/b"), None);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reserved(pub Prefix);
+
+impl<P: PeerId> PathOwnership<P> for Reserved {
+    fn domain(&self) -> Prefixes {
+        Prefixes::from(self.0.clone())
+    }
+
+    fn owned_paths(&self, _peer: &P) -> Prefixes {
+        Prefixes::new()
+    }
+
+    fn owner_of(&self, _path: &str) -> Option<P> {
+        None
     }
 }
 
@@ -547,6 +581,10 @@ mod tests {
     struct Under(&'static str);
 
     impl PathOwnership<String> for Under {
+        fn domain(&self) -> Prefixes {
+            Prefixes::from(self.0.parse::<Prefix>().expect("prefix"))
+        }
+
         fn owned_paths(&self, peer: &String) -> Prefixes {
             Prefixes::from(
                 format!("{}/{peer}", self.0)
@@ -575,28 +613,6 @@ mod tests {
         assert_eq!(both.owner_of("other/bob/cam"), None);
     }
 
-    /// A rule like [`Under`] that also reads only under its own paths.
-    #[derive(Debug)]
-    struct ReadsOwn(Under);
-
-    impl PathOwnership<String> for ReadsOwn {
-        fn owned_paths(&self, peer: &String) -> Prefixes {
-            self.0.owned_paths(peer)
-        }
-
-        fn owner_of(&self, path: &str) -> Option<String> {
-            self.0.owner_of(path)
-        }
-
-        fn grant_for(&self, peer: &String) -> Grant {
-            let owned = self.owned_paths(peer);
-            Grant {
-                subscribe: owned.clone(),
-                publish: owned,
-            }
-        }
-    }
-
     /// Returns what `policy` grants `peer` when it connects.
     fn decided(policy: &impl policy::Policy<String>, peer: &str) -> Grant {
         let request = policy::PeerRequest::new(
@@ -610,51 +626,28 @@ mod tests {
     }
 
     #[test]
-    fn publish_own_paths_grants_each_peer_its_grant_for() {
-        let rule = Under("live");
+    fn publish_own_paths_grants_each_peer_its_own_paths() {
         let bob = "bob".to_owned();
         let grant = decided(&policy::PublishOwnPaths(Under("live")), &bob);
-        assert_eq!(grant, rule.grant_for(&bob));
         assert!(grant.allows_publish("live/bob/cam"));
         assert!(!grant.allows_publish("live/carol/cam"));
         assert!(grant.allows_subscribe("anything"));
+        let both = decided(
+            &policy::PublishOwnPaths((Under("live"), Reserved("rooms".parse().expect("prefix")))),
+            &bob,
+        );
+        assert!(both.allows_publish("live/bob/cam"));
+        assert!(!both.allows_publish("rooms/bob/cam"));
     }
 
     #[test]
-    fn a_pairs_grant_for_is_the_union() {
-        let both = (Under("live"), Under("rooms"));
-        let bob = "bob".to_owned();
-        let grant = both.grant_for(&bob);
-        assert_eq!(
-            grant,
-            Under("live")
-                .grant_for(&bob)
-                .union(&Under("rooms").grant_for(&bob))
-        );
-        assert!(grant.allows_publish("live/bob/cam") && grant.allows_publish("rooms/bob/cam"));
-    }
-
-    #[test]
-    fn an_overridden_grant_for_reaches_the_policy() {
-        let alone = decided(&policy::PublishOwnPaths(ReadsOwn(Under("live"))), "bob");
-        assert!(alone.allows_subscribe("live/bob/cam"));
-        assert!(!alone.allows_subscribe("live/carol/cam"));
-
-        let paired = decided(
-            &policy::PublishOwnPaths((ReadsOwn(Under("live")), Arc::new(Under("rooms")))),
-            "bob",
-        );
-        assert!(paired.allows_publish("live/bob/cam") && paired.allows_publish("rooms/bob/cam"));
-        assert!(
-            paired.allows_subscribe("anything"),
-            "the other half reads everything"
-        );
-        let both_own = decided(
-            &policy::PublishOwnPaths((ReadsOwn(Under("live")), ReadsOwn(Under("rooms")))),
-            "bob",
-        );
-        assert!(both_own.allows_subscribe("rooms/bob/cam"));
-        assert!(!both_own.allows_subscribe("anything"));
+    fn a_pairs_domain_is_the_union_and_a_reserved_area_has_no_owner() {
+        let both = (Under("live"), Reserved("rooms".parse().expect("prefix")));
+        let domain = both.domain();
+        assert!(domain.matches("live/x") && domain.matches("rooms/x"));
+        assert!(!domain.matches("other/x"));
+        assert_eq!(both.owner_of("rooms/bob/cam"), None);
+        assert!(!both.owned_paths(&"bob".to_owned()).matches("rooms/bob/cam"));
     }
 
     #[test]

@@ -432,6 +432,10 @@ async fn claims_are_capped_by_bytes_and_repeats_are_free() {
 struct Fleet(EndpointId);
 
 impl PathOwnership<EndpointId> for Fleet {
+    fn domain(&self) -> Prefixes {
+        Prefixes::from("fleet".parse::<Prefix>().expect("a prefix"))
+    }
+
     fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
         if *peer == self.0 {
             Prefixes::from("fleet/cam".parse::<Prefix>().expect("a prefix"))

@@ -182,6 +182,11 @@ impl PathConvention for LivePaths {
 }
 
 impl PathOwnership<EndpointId> for LivePaths {
+    /// Returns the root, which covers every path of the convention.
+    fn domain(&self) -> Prefixes {
+        Prefixes::from(self.root.clone())
+    }
+
     /// Returns `<root>/<peer>`, which covers every path beneath it.
     fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
         let prefix: Prefix = self
@@ -302,7 +307,7 @@ mod tests {
     fn the_grant_matches_only_the_peers_own_paths() {
         let live_paths = LivePaths::default();
         let (a, b) = (id(), id());
-        let grant = live_paths.grant_for(&a);
+        let grant = Grant::publish_under(live_paths.owned_paths(&a));
         assert!(grant.allows_publish(live_paths.path_for(a, "cam").expect("path").as_str()));
         assert!(!grant.allows_publish(live_paths.path_for(b, "cam").expect("path").as_str()));
         assert!(grant.allows_subscribe("anything/at/all"));

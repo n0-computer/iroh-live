@@ -294,12 +294,12 @@ names its publisher.
 
 ```rust,ignore
 pub trait PathOwnership<P: PeerId> {
-    /// The prefixes of the paths `peer` owns.
+    /// The prefixes this rule governs.
+    fn domain(&self) -> Prefixes;
+    /// The prefixes of the paths `peer` owns, inside the domain.
     fn owned_paths(&self, peer: &P) -> Prefixes;
-    /// The peer that owns `path`, or `None` for a path outside this rule.
+    /// The peer that owns `path`, or `None` for a path no peer owns.
     fn owner_of(&self, path: &str) -> Option<P>;
-    /// A grant to read everything and publish at the owned paths.
-    fn grant_for(&self, peer: &P) -> Grant { .. }
 }
 ```
 
@@ -308,11 +308,13 @@ pub trait PathOwnership<P: PeerId> {
 out of a path. `RoomPaths` does the same for
 `rooms/<member id>/<topic>/<name>`, with the prefix `rooms/<member id>`, so
 one prefix covers every room the member is in. A pair of rules is their
-union.
+union. Inside a rule's domain, `live` for `LivePaths`, a path belongs to the
+peer the rule names or to no one. `Reserved(prefix)` is a rule whose domain
+nobody owns.
 
 `PublishOwnPaths(rule)` turns a rule into a policy. It admits every peer with
-`rule.grant_for(peer)`, which is `Grant::publish_under(rule.owned_paths(peer))`
-unless the rule overrides it. That grant lets the peer read anything and publish only at paths that name it. Bob can announce
+`Grant::publish_under(rule.owned_paths(peer))`, which lets the peer read
+anything and publish only at paths that name it. Bob can announce
 `live/<bob>/cam`, but an announcement of `live/<carol>/cam` from Bob never
 enters Alice's route table. `NodeConfig::with_publish_own_paths()` sets this
 policy over the node's convention and every rule added with

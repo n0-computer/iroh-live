@@ -127,7 +127,7 @@ pub mod test_util;
 mod ticket;
 mod value;
 
-pub use moq_ext_access::{Direction, LinkKind, PathOwnership};
+pub use moq_ext_access::{Direction, LinkKind, PathOwnership, Reserved};
 pub use moq_ext_adaptive::NetworkSample;
 pub use moq_ext_json::{ValueError, ValueWriter};
 /// Typed JSON tracks, as [`PublishBuilder::build_value`] and [`Subscription::value_track`] use them.

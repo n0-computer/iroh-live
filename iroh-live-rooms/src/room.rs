@@ -376,6 +376,12 @@ impl PathConvention for RoomPaths {
 }
 
 impl PathOwnership<EndpointId> for RoomPaths {
+    /// Returns `rooms`, or `rooms` for the one room too: a member's paths
+    /// across rooms share `rooms/<member>`.
+    fn domain(&self) -> Prefixes {
+        Prefixes::from(Self::ROOT.parse::<Prefix>().expect("a valid prefix"))
+    }
+
     fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
         let scope = publish_scope(*peer);
         match self.topic {
@@ -497,7 +503,7 @@ mod tests {
     #[test]
     fn the_live_and_room_paths_compose() {
         use iroh_live_node::{
-            LivePaths, SessionRequest,
+            Grant, LivePaths, SessionRequest,
             policy::{Event, PeerRequest, Policy, PublishOwnPaths},
         };
 
@@ -506,7 +512,7 @@ mod tests {
             SecretKey::from_bytes(&[8; 32]).public(),
             SecretKey::from_bytes(&[9; 32]).public(),
         );
-        let granted = both.grant_for(&peer);
+        let granted = Grant::publish_under(both.owned_paths(&peer));
         assert!(granted.allows_publish(&format!("live/{peer}/cam")));
         assert!(granted.allows_publish(&format!("rooms/{peer}/topic/cam")));
         assert!(!granted.allows_publish(&format!("rooms/{other}/topic/cam")));
