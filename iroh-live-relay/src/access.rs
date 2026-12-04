@@ -348,8 +348,13 @@ impl Config {
         self.auth.key.is_some() || !self.auth.rcan.principals.is_empty()
     }
 
-    /// Refuses settings that are missing, contradict each other or would admit no reader.
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    /// Checks the access settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::AccessConfig`] for settings that are missing,
+    /// contradict each other or would admit no reader.
+    pub fn validate(&self) -> Result<(), Error> {
         let auth = &self.auth;
         match (auth.open, self.has_private_setting()) {
             (false, false) => {
