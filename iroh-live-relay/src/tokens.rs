@@ -616,10 +616,11 @@ mod tests {
         let device = key(2);
         let own = format!("live/{}/cam", device.public());
         let dir = tempfile::tempdir().expect("a temp dir");
-        let mut scope = moq_auth::Scope::default();
-        scope.root = "spaces/team".to_owned();
-        scope.publish = moq_net::Prefixes::all();
-        scope.subscribe = moq_net::Prefixes::all();
+        let scope = moq_auth::Scope {
+            root: "spaces/team".to_owned(),
+            publish: moq_net::Prefixes::all(),
+            subscribe: moq_net::Prefixes::all(),
+        };
         let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
             .expect("a key")
             .with_scope(scope)
