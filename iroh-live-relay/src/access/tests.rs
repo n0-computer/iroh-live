@@ -443,10 +443,16 @@ fn an_auth_url_without_an_iroh_verifier_warns() {
 
 #[test]
 fn the_startup_lines_hide_the_auth_servers_secret() {
-    let access = load(&["--auth-url", "https://relay:hunter2@auth.example/"]).expect("private");
+    let access = load(&[
+        "--auth-url",
+        "https://relay:hunter2@auth.example/check?key=q-secret#f-secret",
+    ])
+    .expect("private");
     let text = access.summary.join("\n");
-    assert!(text.contains("https://auth.example/"), "{text}");
-    assert!(!text.contains("hunter2"), "{text}");
+    assert!(text.contains("https://auth.example/check"), "{text}");
+    for secret in ["hunter2", "q-secret", "f-secret"] {
+        assert!(!text.contains(secret), "{text}");
+    }
 }
 
 /// A session's `--max-session` bound runs from its first admission, however late a token comes.

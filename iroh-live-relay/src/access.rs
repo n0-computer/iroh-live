@@ -591,15 +591,18 @@ impl Config {
     }
 }
 
-/// Returns `url` without its user name and password, for the startup line.
+/// Returns `url` without its user name, password, query and fragment, for the startup line.
 ///
 /// moq-relay sends the auth server's secret as the password of `--auth-url`,
-/// and the startup line goes to stdout and the log.
+/// a service may take one in the query or the fragment, and the startup line
+/// goes to stdout and the log.
 fn without_credentials(url: &url::Url) -> url::Url {
     let mut url = url.clone();
     // Fails only for a URL that cannot hold credentials, which then has none.
     url.set_password(None).ok();
     url.set_username("").ok();
+    url.set_query(None);
+    url.set_fragment(None);
     url
 }
 
