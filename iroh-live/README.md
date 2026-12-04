@@ -31,7 +31,7 @@ Publish the camera and the microphone, and share the ticket:
 ```rust,no_run
 # use iroh::protocol::Router;
 # use iroh_live::{EndpointConfig, Node, layout::LiveLayout};
-# use iroh_live::media::{LocalBroadcast, MediaEncoding, spec::MediaSpec};
+# use iroh_live::media::{LocalBroadcast, MediaSpec};
 # async fn publish() -> Result<(), Box<dyn std::error::Error>> {
 let layout = LiveLayout::default();
 let endpoint = EndpointConfig::from_env()?.bind().await?;
@@ -39,7 +39,7 @@ let node = Node::new(endpoint.clone(), layout.config());
 // Accepts the viewers. Keep it: dropping it stops accepting.
 let router = node.mount(Router::builder(endpoint)).spawn();
 let broadcast: LocalBroadcast = layout.publish(&node, "hello")?;
-broadcast.set_spec(&MediaSpec::camera(), MediaEncoding::default()).await?;
+broadcast.set_media(MediaSpec::camera()).await?;
 println!("{}", layout.ticket(node.id(), "hello")?);
 # Ok(())
 # }

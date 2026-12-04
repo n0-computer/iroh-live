@@ -28,6 +28,7 @@ pub enum RenditionState {
 
 /// The state of both slots of a broadcast, and of every rendition.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PublishStatus {
     /// The video slot.
     pub video: SlotState,
@@ -35,6 +36,8 @@ pub struct PublishStatus {
     pub audio: SlotState,
     /// The state of each rendition, video and audio alike, keyed by track name.
     pub renditions: BTreeMap<String, RenditionState>,
+    /// Whether the audio is muted, as `LocalBroadcast::set_audio_muted` set it.
+    pub audio_muted: bool,
 }
 
 /// Which slot a report is about.
@@ -148,6 +151,28 @@ impl StatusCell {
         });
     }
 
+    /// Shows `medium` as failed with `err`, and takes it from its task.
+    ///
+    /// For a slot with no task to report: a later report from the task that
+    /// owned it is dropped. The slot falls back to generation 0, which no
+    /// task has, since a slot's generations count from 1.
+    #[cfg(feature = "file")]
+    pub(crate) fn fail(&self, medium: Medium, err: ByPtr<Error>) {
+        let mut owners = self.owners.lock().expect("poisoned");
+        let owner = std::mem::take(owners.get_mut(medium));
+        send_if_changed(&self.status, |status| {
+            for name in &owner.names {
+                status.renditions.remove(name);
+            }
+            *status.slot(medium) = SlotState::Failed(err);
+        });
+    }
+
+    /// Sets whether the audio is muted, whichever task owns the slot.
+    pub(crate) fn set_audio_muted(&self, muted: bool) {
+        send_if_changed(&self.status, |status| status.audio_muted = muted);
+    }
+
     /// Applies `f` to the status if the task of `generation` still owns `medium`.
     fn write(&self, medium: Medium, generation: u64, f: impl FnOnce(&mut PublishStatus)) {
         let mut owners = self.owners.lock().expect("poisoned");
@@ -231,6 +256,20 @@ mod tests {
         cell.clear(Medium::Video, 1);
         let status = cell.get();
         assert_eq!(status.video, SlotState::Off);
+        assert!(status.renditions.is_empty());
+    }
+
+    /// A slot failed without a task takes the slot from the task that had it.
+    #[cfg(feature = "file")]
+    #[test]
+    fn a_failed_slot_drops_its_old_task_reports() {
+        let cell = StatusCell::default();
+        let old = cell.begin(Medium::Audio, 1, &names(&["opus"]));
+        let err = ByPtr::new(n0_error::e!(Error::Closed));
+        cell.fail(Medium::Audio, err.clone());
+        old.slot(SlotState::Running);
+        let status = cell.get();
+        assert_eq!(status.audio, SlotState::Failed(err));
         assert!(status.renditions.is_empty());
     }
 

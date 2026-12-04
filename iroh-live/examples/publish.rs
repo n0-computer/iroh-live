@@ -9,8 +9,8 @@ use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
     media::{
-        AudioSource, LocalBroadcast, VideoEncoding, VideoRendition, VideoSource, audio,
-        audio_encoding, video,
+        AudioEncoding, AudioSource, LocalBroadcast, VideoEncoding, VideoRendition, VideoSource,
+        audio, video,
     },
 };
 use n0_error::StdResultExt;
@@ -63,7 +63,7 @@ async fn main() -> n0_error::Result {
     broadcast.set_video(source, encoding)?;
 
     match AudioSource::microphone(audio::capture::Config::default()).await {
-        Ok(microphone) => broadcast.set_audio(microphone, audio_encoding::voice())?,
+        Ok(microphone) => broadcast.set_audio(microphone, AudioEncoding::voice())?,
         Err(err) => warn!(error = %err, "no microphone, publishing video only"),
     }
 

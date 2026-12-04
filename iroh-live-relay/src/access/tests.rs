@@ -61,7 +61,7 @@ fn refused(args: &[&str]) -> String {
 
 #[test]
 fn any_auth_setting_makes_the_relay_private() {
-    assert_eq!(parse(&[]).mode(), AccessMode::Open);
+    assert_eq!(parse(&["--auth-open"]).mode(), AccessMode::Open);
     let keys = KeysFile::new();
     let key = principal();
     for args in [
@@ -75,14 +75,45 @@ fn any_auth_setting_makes_the_relay_private() {
         assert_eq!(parse(&args).mode(), AccessMode::Private, "{args:?}");
     }
     // Neither the session bound nor the pull flag is an auth setting.
-    let open = parse(&[
+    let open = load(&[
+        "--auth-open",
         "--max-session",
         "1h",
         "--open-pulls",
         "--auth-own-paths",
         "none",
-    ]);
+    ])
+    .expect("open");
     assert_eq!(open.mode(), AccessMode::Open);
+}
+
+#[test]
+fn a_relay_without_an_access_setting_is_refused() {
+    for args in [
+        &[][..],
+        &["--open-pulls", "--max-session", "1h"],
+        &["--auth-own-paths", "none"],
+    ] {
+        let message = refused(args);
+        assert!(message.contains("no access setting"), "{message}");
+        assert!(message.contains("--auth-open"), "{message}");
+    }
+}
+
+#[test]
+fn auth_open_contradicts_the_private_settings() {
+    let keys = KeysFile::new();
+    let key = principal();
+    for args in [
+        vec!["--auth-key", keys.arg()],
+        vec!["--rcan-principal", key.as_str()],
+        vec!["--auth-url", "https://auth.example"],
+        vec!["--auth-public-subscribe", ""],
+        vec!["--auth-own-paths", "everyone"],
+    ] {
+        let message = refused(&[&["--auth-open"][..], &args].concat());
+        assert!(message.contains("contradicts"), "{args:?}: {message}");
+    }
 }
 
 #[test]
@@ -98,7 +129,7 @@ fn a_relay_that_admits_no_reader_is_refused() {
 
 #[test]
 fn a_custom_iroh_policy_needs_a_private_relay() {
-    let err = load(&[])
+    let err = load(&["--auth-open"])
         .expect("open")
         .set_iroh_policy(relay_policy())
         .expect_err("browsers would read everything");
@@ -174,7 +205,7 @@ fn anonymous_iroh(access: &Access) -> Option<iroh_live_node::Grant> {
 
 #[test]
 fn the_modes_compose_the_iroh_policy() {
-    let open = load(&[]).expect("open");
+    let open = load(&["--auth-open"]).expect("open");
     let grant = anonymous_iroh(&open).expect("an open relay admits anyone");
     assert!(grant.allows_subscribe("live/someone/cam"));
     assert!(open.pull_tokens.is_none());
@@ -205,7 +236,7 @@ fn the_modes_compose_the_iroh_policy() {
 
 #[test]
 fn the_startup_line_names_the_mode_and_the_warnings_follow() {
-    let open = load(&[]).expect("open");
+    let open = load(&["--auth-open"]).expect("open");
     assert!(open.summary.starts_with("access: open"));
     assert!(
         open.warnings

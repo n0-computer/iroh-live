@@ -27,7 +27,9 @@ impl Camera {
     ///
     /// A scan camera on another device leaves the publisher alone.
     pub(super) fn of(args: &CaptureArgs, scan: Option<&Spec>) -> Self {
-        let publishing = args.video_source();
+        let Some(publishing) = args.video_source() else {
+            return Self::Free;
+        };
         let holds_a_camera = match &publishing {
             Spec::Camera(_) => true,
             // `rpicam-vid` goes through libcamera, not V4L2, and the two still
@@ -86,25 +88,31 @@ pub(super) enum Restored {
 /// Opens the publisher's camera once and waits for its video to run.
 ///
 /// Sets the source under the epoch lock, and only if the epoch is still
-/// `mine`, so a scan screen that took the camera meanwhile is never undone.
-/// Fails if the video does not run within [`RESTORE_PATIENCE`].
+/// `mine`. The broadcast keeps the video of the later of two changes, so a
+/// scan screen that clears the video while the camera opens keeps it, and
+/// this returns [`Restored::Superseded`]. Fails if the video does not run
+/// within [`RESTORE_PATIENCE`].
 pub(super) async fn restore_once(
     broadcast: &LocalBroadcast,
     capture: &CaptureArgs,
     epoch: &std::sync::Mutex<u64>,
     mine: u64,
 ) -> Result<Restored> {
-    let opened = crate::source::open_video(capture).await?;
-    let video = {
+    let Some((spec, ladder)) = crate::source::video_spec(capture).await? else {
+        return Ok(Restored::Running(None));
+    };
+    let setting = {
         let current = epoch.lock().expect("poisoned");
         if *current != mine {
             return Ok(Restored::Superseded);
         }
-        match opened {
-            Some(opened) => opened.apply(broadcast)?,
-            None => return Ok(Restored::Running(None)),
-        }
+        crate::source::set(broadcast, spec, capture, ladder)?
     };
+    setting.await?;
+    if *epoch.lock().expect("poisoned") != mine {
+        return Ok(Restored::Superseded);
+    }
+    let video = broadcast.video_source();
     let mut status = broadcast.status();
     let running = tokio::time::timeout(RESTORE_PATIENCE, async {
         loop {

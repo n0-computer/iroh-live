@@ -75,7 +75,7 @@ that keeps grants, the next run shares the same screen without asking.
 There is no software decoder for H.265 or AV1, and no software encoder for
 H.265. They need a hardware backend, such as VA-API, NVIDIA or VideoToolbox.
 Use H.264, the default, where no hardware backend exists. See
-[Platform support](platforms.md).
+[Video codecs](codecs.md).
 
 ### A named encoder or decoder fails instead of falling back
 
@@ -111,6 +111,13 @@ self-signed certificate, which only works from an `http:` page. See
 The browser has no usable WebTransport and fell back to WebSocket, which the
 media relay does not serve. Use Chromium, or Firefox 153 or newer. Safari does not
 work.
+
+### The media relay exits with "no access setting"
+
+The media relay needs to know who may read from it. Pass `--auth-key` or
+`--rcan-principal` for token holders, `--auth-public-subscribe` for a public
+area, or `--auth-open` for local use, which lets anyone who reaches the media
+relay read every broadcast. See [Access](relay.md#access).
 
 ### The media relay refuses a ticket
 

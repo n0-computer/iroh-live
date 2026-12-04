@@ -1,16 +1,21 @@
 //! The audio publish task: a microphone, or PCM from any other source.
+//!
+//! While the broadcast is muted, a raw source's samples encode as silence
+//! and a pre-encoded source's frames are dropped. The track stays open.
 
+use std::sync::atomic::Ordering;
+
+use bytes::Bytes;
 use moq_ext_sources::{
     AudioFormat, AudioKind, AudioSource, ByPtr, EncodedAudio, Error, SlotState, stats::SharedCell,
 };
+use n0_future::StreamExt;
 use tokio::sync::broadcast;
 #[cfg(feature = "capture")]
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-#[cfg(feature = "capture")]
-use super::status::Reporter;
 use super::{
     Job, SourceClock, encoding::AudioEncoding, pump_frames, report_encoded_end,
     status::RenditionState,
@@ -35,7 +40,9 @@ pub(super) async fn run(
         // Opened after `take_over`, because an echo canceller attaches to one
         // microphone at a time, and the publication this one replaces holds
         // it until it stops.
-        AudioKind::Microphone(capture) => microphone(&job, capture.clone(), &encoding, &stop).await,
+        AudioKind::Microphone(capture) => {
+            microphone(&job, &stats, capture.clone(), &encoding, &stop).await
+        }
         AudioKind::Pcm { format, fanout } => match fanout.upgrade() {
             Some(fanout) => {
                 let frames = fanout.subscribe();
@@ -97,6 +104,11 @@ pub(super) async fn run_encoded(mut job: Job, source: EncodedAudio, stop: Cancel
         let import = moq_mux::import::Track::audio(request, job.catalog.reserve(), init)
             .map_err(Error::catalog)?;
         info!(track = %name, "publishing pre-encoded audio");
+        // Muted, the frames are dropped: nothing here can encode silence in AAC.
+        let muted = job.audio_muted.clone();
+        let frames = frames
+            .filter(move |_| !muted.load(Ordering::Relaxed))
+            .boxed();
         pump_frames(&job, &name, frames, import, &stop, |track, _| {
             stats.update(|stats| stats.frames += 1);
             track.cut(None).map_err(Error::decoder)
@@ -118,21 +130,9 @@ async fn pcm(
     encoding: &AudioEncoding,
     stop: &CancellationToken,
 ) -> Result<(), Error> {
-    let track = encoding.track_name();
     let input = moq_audio::encode::Input::new(format.sample_rate, format.layout);
-    let options = encoding.options(track.clone());
-    let mut broadcast = job.producer.clone();
-    let mut encoder =
-        moq_audio::encode::Producer::new(&mut broadcast, job.catalog.clone(), input, &options)
-            .map_err(Error::encoder)?;
-    info!(track = %track, rate = format.sample_rate, "publishing audio");
-    job.reporter.slot(SlotState::Running);
-    job.reporter.rendition(
-        &track,
-        RenditionState::Encoding {
-            encoder: encoding.config.codec.to_string(),
-        },
-    );
+    let mut encoder = start_encoder(job, input, encoding)?;
+    info!(track = %encoder.track_name(), rate = format.sample_rate, "publishing audio");
 
     let mut source_clock = SourceClock::new(job.clock.clone());
     loop {
@@ -150,31 +150,68 @@ async fn pcm(
             Err(broadcast::error::RecvError::Closed) => break,
         };
         frame.timestamp = source_clock.map(frame.timestamp, None);
-        encoder.write(&frame).map_err(Error::encoder)?;
-        stats.update(|stats| stats.frames += 1);
+        write(job, stats, &mut encoder, frame)?;
     }
     // Every packet is out. Dropping the finished track releases it.
     encoder.finish().map(drop).map_err(Error::encoder)
 }
 
-/// Captures and encodes a microphone through moq-audio's publication.
+/// Opens the encoder of `encoding` for samples in `input`, and reports the slot running.
+fn start_encoder(
+    job: &Job,
+    input: moq_audio::encode::Input,
+    encoding: &AudioEncoding,
+) -> Result<moq_audio::encode::Producer, Error> {
+    let track = encoding.track_name();
+    let options = encoding.options(track.clone());
+    let mut broadcast = job.producer.clone();
+    let encoder =
+        moq_audio::encode::Producer::new(&mut broadcast, job.catalog.clone(), input, &options)
+            .map_err(Error::encoder)?;
+    job.reporter.slot(SlotState::Running);
+    job.reporter.rendition(
+        &track,
+        RenditionState::Encoding {
+            encoder: encoding.config.codec.to_string(),
+        },
+    );
+    Ok(encoder)
+}
+
+/// Encodes `frame`, or silence of its length while the broadcast is muted.
 ///
-/// The capture producer owns the device and the publication encodes one of
-/// its consumers. Their futures are not `Send` on macOS, so they run on their
-/// own thread.
+/// Silence keeps the track and its timeline going, and a voice encoding
+/// sends next to nothing for it.
+fn write(
+    job: &Job,
+    stats: &SharedCell<AudioEncodeStats>,
+    encoder: &mut moq_audio::encode::Producer,
+    mut frame: moq_audio::Frame,
+) -> Result<(), Error> {
+    if job.audio_muted.load(Ordering::Relaxed) {
+        frame.data = Bytes::from(vec![0; frame.data.len()]);
+    }
+    encoder.write(&frame).map_err(Error::encoder)?;
+    stats.update(|stats| stats.frames += 1);
+    Ok(())
+}
+
+/// Captures a microphone and encodes it as [`pcm`] does.
+///
+/// The capture producer owns the device. Its future is not `Send` on macOS,
+/// so it runs on a thread of its own, and this task reads one consumer of it.
+// TODO: go back to moq-audio's `publish_capture` once it takes a mute hook.
+// This loop exists only for the mute, and lacks the drift correction, the
+// demand gating, the level and the bandwidth reservation that one has.
 #[cfg(feature = "capture")]
 async fn microphone(
     job: &Job,
+    stats: &SharedCell<AudioEncodeStats>,
     capture: moq_audio::capture::Config,
     encoding: &AudioEncoding,
     stop: &CancellationToken,
 ) -> Result<(), Error> {
-    let track = encoding.track_name();
-    let encode_options = encoding.options(track.clone());
-
-    let (handle_tx, handle) = oneshot::channel();
-    let broadcast = job.producer.clone();
-    let catalog = job.catalog.clone();
+    let (consumer_tx, consumer) = oneshot::channel();
     let driver_stop = stop.child_token();
     let driver = moq_ext_sources::local_task::spawn(
         "audio-capture",
@@ -183,44 +220,31 @@ async fn microphone(
             let capture = match moq_audio::capture::Producer::open(capture).await {
                 Ok(capture) => capture,
                 Err(err) => {
-                    let _ = handle_tx.send(Err(Error::device(err)));
+                    let _ = consumer_tx.send(Err(Error::device(err)));
                     return;
                 }
             };
-            let mut options = moq_audio::encode::Capture::new(capture.consume());
-            options.encode = encode_options;
-            let (publication, driver) =
-                match moq_audio::encode::publish_capture(broadcast, catalog, options) {
-                    Ok(created) => created,
-                    Err(err) => {
-                        let _ = handle_tx.send(Err(Error::device(err)));
-                        return;
-                    }
-                };
-            if handle_tx.send(Ok(publication)).is_err() {
+            if consumer_tx.send(Ok(capture.consume())).is_err() {
                 return;
             }
-            // A capture failure also reaches the publication, which reports it
-            // as `Status::Failed`, so the capture future only logs it.
-            let capture = async move {
-                if let Err(err) = capture.run().await {
-                    debug!(error = %err, "microphone capture stopped");
+            // A failure also reaches the consumer, which reports it.
+            tokio::select! {
+                result = capture.run() => {
+                    if let Err(err) = result {
+                        debug!(error = %err, "microphone capture stopped");
+                    }
                 }
-                std::future::pending::<()>().await;
-            };
-            let run = driver.run();
-            tokio::pin!(capture, run);
-            let result = tokio::select! {
-                result = &mut run => result,
-                () = &mut capture => return,
-                () = stop.cancelled() => return,
-            };
-            if let Err(err) = result {
-                warn!(error = %err, "microphone publication stopped");
+                () = stop.cancelled() => {}
             }
         },
     )?;
-    let result = follow(handle, &job.reporter, &track, encoding, stop).await;
+    let result = async {
+        let consumer = consumer
+            .await
+            .map_err(|_| Error::device_msg("the microphone thread stopped before it started"))??;
+        capture_loop(job, stats, consumer, encoding, stop).await
+    }
+    .await;
     // The capture thread holds the device and the echo canceller. A
     // publication replacing this one asks for them as soon as this returns,
     // so the thread must let go first.
@@ -229,53 +253,54 @@ async fn microphone(
     result
 }
 
-/// Reports the microphone's state changes until it ends or the slot stops.
+/// Encodes the buffers of a microphone's capture until it fails or the slot stops.
 #[cfg(feature = "capture")]
-async fn follow(
-    handle: oneshot::Receiver<Result<moq_audio::encode::Publication, Error>>,
-    reporter: &Reporter,
-    track: &str,
+async fn capture_loop(
+    job: &Job,
+    stats: &SharedCell<AudioEncodeStats>,
+    mut capture: moq_audio::capture::Consumer,
     encoding: &AudioEncoding,
     stop: &CancellationToken,
 ) -> Result<(), Error> {
-    let mut publication = handle
-        .await
-        .map_err(|_| Error::device_msg("the microphone thread stopped before it started"))??;
-    info!(track = %track, "publishing microphone");
-
+    let input = capture.input().clone();
+    let rate = input.sample_rate;
+    let mut encoder = start_encoder(job, input, encoding)?;
+    info!(track = %encoder.track_name(), rate, "publishing microphone");
     loop {
-        let state = tokio::select! {
-            state = publication.changed() => state,
-            () = stop.cancelled() => return Ok(()),
+        let buffer = tokio::select! {
+            buffer = capture.read() => buffer,
+            () = stop.cancelled() => break,
         };
-        let Some(state) = state else {
-            // The driver exited, so the track ended.
-            return Ok(());
-        };
-        match state.status() {
-            moq_audio::encode::Status::Starting => reporter.slot(SlotState::Starting),
-            moq_audio::encode::Status::Waiting => {
-                reporter.slot(SlotState::Running);
-                reporter.rendition(track, RenditionState::Idle);
-            }
-            moq_audio::encode::Status::Live => {
-                reporter.slot(SlotState::Running);
-                reporter.rendition(
-                    track,
-                    RenditionState::Encoding {
-                        encoder: encoding.config.codec.to_string(),
-                    },
-                );
-            }
-            moq_audio::encode::Status::Failed(err) => {
-                // moq-audio does not reopen a failed capture, so the
-                // publication ends here and the caller reports the failure.
-                return Err(Error::device_msg(err.to_string()));
-            }
-            moq_audio::encode::Status::Ended | moq_audio::encode::Status::Cancelled => {
-                return Ok(());
-            }
-            _ => {}
+        // moq-audio does not reopen a failed capture, so the publication
+        // ends here and the caller reports the failure.
+        let buffer = buffer.map_err(|err| Error::device_msg(err.to_string()))?;
+        if buffer.gap {
+            // Samples went missing, so the sample count no longer follows the clock.
+            encoder.reanchor();
         }
+        if buffer.data.is_empty() {
+            continue;
+        }
+        let mut data = Vec::with_capacity(size_of_val(&*buffer.data));
+        for sample in buffer.data.iter() {
+            data.extend_from_slice(&sample.to_le_bytes());
+        }
+        let timestamp = captured_at(&job.clock, buffer.captured);
+        write(
+            job,
+            stats,
+            &mut encoder,
+            moq_audio::Frame::new(timestamp, data.into()),
+        )?;
     }
+    encoder.finish().map(drop).map_err(Error::encoder)
+}
+
+/// Returns `captured` on the broadcast clock, or the clock's now for an instant it cannot name.
+///
+/// A host can stamp a buffer a little after now, and a clock created after
+/// the capture started cannot name an instant before it.
+#[cfg(feature = "capture")]
+fn captured_at(clock: &moq_mux::Clock, captured: moq_net::time::Instant) -> moq_net::Timestamp {
+    clock.capture(captured).unwrap_or_else(|_| clock.now())
 }
