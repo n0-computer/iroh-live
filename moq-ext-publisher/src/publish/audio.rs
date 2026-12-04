@@ -200,6 +200,9 @@ fn write(
 ///
 /// The capture producer owns the device. Its future is not `Send` on macOS,
 /// so it runs on a thread of its own, and this task reads one consumer of it.
+// TODO: go back to moq-audio's `publish_capture` once it takes a mute hook.
+// This loop exists only for the mute, and lacks the drift correction, the
+// demand gating, the level and the bandwidth reservation that one has.
 #[cfg(feature = "capture")]
 async fn microphone(
     job: &Job,

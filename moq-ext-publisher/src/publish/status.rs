@@ -153,7 +153,8 @@ impl StatusCell {
     /// Shows `medium` as failed with `err`, and takes it from its task.
     ///
     /// For a slot with no task to report: a later report from the task that
-    /// owned it is dropped.
+    /// owned it is dropped. The slot falls back to generation 0, which no
+    /// task has, since a slot's generations count from 1.
     #[cfg(feature = "file")]
     pub(crate) fn fail(&self, medium: Medium, err: ByPtr<Error>) {
         let mut owners = self.owners.lock().expect("poisoned");

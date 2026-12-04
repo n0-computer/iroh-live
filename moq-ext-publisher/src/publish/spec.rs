@@ -13,7 +13,7 @@ use tracing::debug;
 
 #[cfg(feature = "file")]
 use super::Medium;
-use super::{AudioEncoding, LocalBroadcast, SlotCell, SlotSource, VideoEncoding};
+use super::{AudioEncoding, LocalBroadcast, SlotCell, VideoEncoding};
 
 /// What [`LocalBroadcast::set_media`] changes: sources by name, how they open, and how they encode.
 ///
@@ -315,7 +315,7 @@ impl LocalBroadcast {
         let video = match video {
             Some(video) => Some(video),
             // An encoding alone encodes the current raw source again.
-            None => raw_video(&video_cell).map(Video::Raw),
+            None => video_cell.source().map(Video::Raw),
         }
         .filter(|_| video_wins);
         if let Some(Video::Raw(source)) = &video {
@@ -327,7 +327,7 @@ impl LocalBroadcast {
         let audio_encoding = spec.audio_encoding.or_else(|| audio_cell.encoding.clone());
         let audio = match audio {
             Some(audio) => Some(audio),
-            None => raw_audio(&audio_cell).map(Audio::Raw),
+            None => audio_cell.source().map(Audio::Raw),
         }
         .filter(|_| audio_wins);
         let raw_audio_encoding = match &audio {
@@ -381,25 +381,9 @@ pub(super) struct Claims {
 }
 
 /// Counts one more claim on `cell` and returns its number.
-fn next_claim<E>(cell: &mut SlotCell<E>) -> u64 {
+fn next_claim<E, S>(cell: &mut SlotCell<E, S>) -> u64 {
     cell.claim += 1;
     cell.claim
-}
-
-/// Returns the raw video source in `cell`, if any.
-fn raw_video(cell: &SlotCell<VideoEncoding>) -> Option<VideoSource> {
-    match &cell.slot.as_ref()?.source {
-        SlotSource::Video(source) => Some(source.clone()),
-        SlotSource::Audio(_) | SlotSource::Encoded => None,
-    }
-}
-
-/// Returns the raw audio source in `cell`, if any.
-fn raw_audio(cell: &SlotCell<AudioEncoding>) -> Option<AudioSource> {
-    match &cell.slot.as_ref()?.source {
-        SlotSource::Audio(source) => Some(source.clone()),
-        SlotSource::Video(_) | SlotSource::Encoded => None,
-    }
 }
 
 /// Opens the video and the audio `spec` names, each `None` if the spec leaves it out.

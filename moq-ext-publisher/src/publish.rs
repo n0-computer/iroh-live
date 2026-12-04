@@ -7,7 +7,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -486,29 +486,31 @@ fn report_encoded_end(reporter: &status::Reporter, result: Result<u64, Error>, m
     }
 }
 
-/// The task a slot is running, with its generation and what it encodes.
+/// The task a slot is running, with its generation and the raw source `S` it encodes.
 #[derive(Debug)]
-struct Slot {
+struct Slot<S> {
     generation: u64,
     task: SlotTask,
-    source: SlotSource,
+    /// The raw source, kept so the broadcast can hand it back. `None` for a pre-encoded stream.
+    source: Option<S>,
 }
 
-/// One slot of a broadcast: its task, the last encoding it was given, and its claim count.
+/// One slot of a broadcast: its task, the last encoding `E` it was given, and its claim count.
 #[derive(Debug)]
-struct SlotCell<E> {
-    slot: Option<Slot>,
+struct SlotCell<E, S> {
+    slot: Option<Slot<S>>,
     /// The last encoding a caller gave this slot, which a later spec reuses.
     encoding: Option<E>,
     /// Counts the calls that changed or claimed this slot.
     ///
     /// [`LocalBroadcast::set_media`] notes the count when it starts, and sets
     /// the slot only if no later call changed or claimed it while it opened
-    /// its sources.
+    /// its sources. The count at a change is also the generation of the task
+    /// it starts, which the status checks each report against.
     claim: u64,
 }
 
-impl<E> Default for SlotCell<E> {
+impl<E, S> Default for SlotCell<E, S> {
     fn default() -> Self {
         Self {
             slot: None,
@@ -518,14 +520,18 @@ impl<E> Default for SlotCell<E> {
     }
 }
 
-/// What a slot encodes, kept so the broadcast can hand it back.
-#[derive(Debug, Clone)]
-enum SlotSource {
-    Video(VideoSource),
-    Audio(AudioSource),
-    /// A pre-encoded stream, which has no raw source.
-    Encoded,
+impl<E, S: Clone> SlotCell<E, S> {
+    /// Returns the raw source the slot encodes, if any.
+    fn source(&self) -> Option<S> {
+        self.slot.as_ref()?.source.clone()
+    }
 }
+
+/// The video slot of a broadcast.
+type VideoCell = SlotCell<VideoEncoding, VideoSource>;
+
+/// The audio slot of a broadcast.
+type AudioCell = SlotCell<AudioEncoding, AudioSource>;
 
 /// The state every clone of a [`LocalBroadcast`] shares.
 #[derive(derive_more::Debug)]
@@ -538,15 +544,14 @@ struct Shared {
     ///
     /// [`LocalBroadcast::video_timing`] reads it.
     video_timestamps: TimestampLog,
-    video: Mutex<SlotCell<VideoEncoding>>,
-    audio: Mutex<SlotCell<AudioEncoding>>,
+    video: Mutex<VideoCell>,
+    audio: Mutex<AudioCell>,
     /// Held by a video task while it owns track names, for a replacement to wait on.
     video_tracks: Arc<tokio::sync::Mutex<()>>,
     /// The same for audio, whose track name does not change on replacement.
     audio_tracks: Arc<tokio::sync::Mutex<()>>,
     /// The tracks a replaced video task left open for its successor.
     video_handovers: video::Handovers,
-    generations: AtomicU64,
     /// Whether the audio is muted, for every audio task now and later.
     audio_muted: Arc<AtomicBool>,
     status: StatusCell,
@@ -641,7 +646,6 @@ impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
                 video_tracks: Default::default(),
                 audio_tracks: Default::default(),
                 video_handovers: Default::default(),
-                generations: AtomicU64::new(0),
                 audio_muted: Arc::default(),
                 status: StatusCell::default(),
                 stats: PublishRecorder::default(),
@@ -698,19 +702,14 @@ impl LocalBroadcast {
     }
 
     /// Starts encoding `source` into `encoding`, which the caller validated.
-    fn start_video(
-        &self,
-        cell: &mut SlotCell<VideoEncoding>,
-        source: VideoSource,
-        encoding: VideoEncoding,
-    ) {
+    fn start_video(&self, cell: &mut VideoCell, source: VideoSource, encoding: VideoEncoding) {
         let names: Vec<String> = encoding
             .renditions
             .iter()
             .map(|rendition| rendition.name.clone())
             .collect();
         info!(parent: &self.shared.span, source = source.label(), renditions = ?names, "video set");
-        let kept = SlotSource::Video(source.clone());
+        let kept = Some(source.clone());
         self.replace(Medium::Video, cell, names, kept, move |job, stop| {
             video::run_raw(job, source, encoding, stop)
         });
@@ -742,13 +741,13 @@ impl LocalBroadcast {
     }
 
     /// Starts publishing the pre-encoded `source`.
-    fn start_encoded_video(&self, cell: &mut SlotCell<VideoEncoding>, source: EncodedVideo) {
+    fn start_encoded_video(&self, cell: &mut VideoCell, source: EncodedVideo) {
         info!(parent: &self.shared.span, "pre-encoded video set");
         self.replace(
             Medium::Video,
             cell,
             vec![video::ENCODED_RENDITION.to_string()],
-            SlotSource::Encoded,
+            None,
             move |job, stop| video::run_encoded(job, source, stop),
         );
     }
@@ -774,13 +773,13 @@ impl LocalBroadcast {
     }
 
     /// Starts publishing the pre-encoded `source`.
-    fn start_encoded_audio(&self, cell: &mut SlotCell<AudioEncoding>, source: EncodedAudio) {
+    fn start_encoded_audio(&self, cell: &mut AudioCell, source: EncodedAudio) {
         info!(parent: &self.shared.span, "pre-encoded audio set");
         self.replace(
             Medium::Audio,
             cell,
             vec![moq_mux::import::AudioFormat::Aac.to_string()],
-            SlotSource::Encoded,
+            None,
             move |job, stop| audio::run_encoded(job, source, stop),
         );
     }
@@ -817,15 +816,10 @@ impl LocalBroadcast {
     }
 
     /// Starts encoding `source` into `encoding`, which the caller validated.
-    fn start_audio(
-        &self,
-        cell: &mut SlotCell<AudioEncoding>,
-        source: AudioSource,
-        encoding: AudioEncoding,
-    ) {
+    fn start_audio(&self, cell: &mut AudioCell, source: AudioSource, encoding: AudioEncoding) {
         let name = encoding.track_name();
         info!(parent: &self.shared.span, source = source.label(), track = %name, "audio set");
-        let kept = SlotSource::Audio(source.clone());
+        let kept = Some(source.clone());
         self.replace(Medium::Audio, cell, vec![name], kept, move |job, stop| {
             audio::run(job, source, encoding, stop)
         });
@@ -885,18 +879,7 @@ impl LocalBroadcast {
     /// here after it fails, until the video is set again or cleared.
     #[must_use]
     pub fn video_source(&self) -> Option<VideoSource> {
-        match &self
-            .shared
-            .video
-            .lock()
-            .expect("poisoned")
-            .slot
-            .as_ref()?
-            .source
-        {
-            SlotSource::Video(source) => Some(source.clone()),
-            SlotSource::Audio(_) | SlotSource::Encoded => None,
-        }
+        self.shared.video.lock().expect("poisoned").source()
     }
 
     /// Returns the audio source this broadcast encodes, if any.
@@ -905,18 +888,7 @@ impl LocalBroadcast {
     /// cleared.
     #[must_use]
     pub fn audio_source(&self) -> Option<AudioSource> {
-        match &self
-            .shared
-            .audio
-            .lock()
-            .expect("poisoned")
-            .slot
-            .as_ref()?
-            .source
-        {
-            SlotSource::Audio(source) => Some(source.clone()),
-            SlotSource::Video(_) | SlotSource::Encoded => None,
-        }
+        self.shared.audio.lock().expect("poisoned").source()
     }
 
     /// Stops publishing video.
@@ -1071,12 +1043,12 @@ impl LocalBroadcast {
     /// status moves to the new generation under the same lock, so a late report
     /// from the old task cannot land on the new slot. Counts as a change of
     /// the slot for [`set_media`](Self::set_media).
-    fn replace<E, F, Fut>(
+    fn replace<E, S, F, Fut>(
         &self,
         medium: Medium,
-        cell: &mut SlotCell<E>,
+        cell: &mut SlotCell<E, S>,
         names: Vec<String>,
-        source: SlotSource,
+        source: Option<S>,
         run: F,
     ) where
         F: FnOnce(Job, CancellationToken) -> Fut,
@@ -1097,7 +1069,7 @@ impl LocalBroadcast {
             ),
         };
         cell.claim += 1;
-        let generation = shared.generations.fetch_add(1, Ordering::Relaxed) + 1;
+        let generation = cell.claim;
         let handing_over = Arc::new(AtomicBool::new(false));
         let job = Job {
             producer: shared.producer.clone(),
@@ -1121,7 +1093,7 @@ impl LocalBroadcast {
     }
 
     /// Stops the task in `cell`, and lets it finish its tracks in the background.
-    fn clear<E>(&self, medium: Medium, cell: &mut SlotCell<E>) {
+    fn clear<E, S>(&self, medium: Medium, cell: &mut SlotCell<E, S>) {
         cell.claim += 1;
         if let Some(previous) = cell.slot.take() {
             self.shared.status.clear(medium, previous.generation);
@@ -1133,7 +1105,7 @@ impl LocalBroadcast {
     ///
     /// For a track [`set_media`](Self::set_media) leaves out of a file.
     #[cfg(feature = "file")]
-    fn leave_out<E>(&self, medium: Medium, cell: &mut SlotCell<E>, reason: Error) {
+    fn leave_out<E, S>(&self, medium: Medium, cell: &mut SlotCell<E, S>, reason: Error) {
         cell.claim += 1;
         warn!(parent: &self.shared.span, ?medium, error = %reason, "left out of the file");
         self.shared.status.fail(medium, ByPtr::new(reason));
@@ -1143,7 +1115,7 @@ impl LocalBroadcast {
     }
 
     /// Lets the task of a removed slot finish its tracks in the background.
-    fn retire(&self, medium: Medium, previous: Slot) {
+    fn retire<S>(&self, medium: Medium, previous: Slot<S>) {
         let mut retiring = self.shared.retiring.lock().expect("poisoned");
         while retiring.try_join_next().is_some() {}
         retiring.spawn(previous.task.finish(FINISH_PATIENCE));
