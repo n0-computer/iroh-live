@@ -127,6 +127,9 @@ each other:
 - A private media relay that would admit no reader: no key, no principal, no
   public subscribe prefix and no `--auth-url`.
 - A `--max-session` under a second, or a zero `--max-token-lifetime`.
+- An `--rcan-principal` that is the media relay's own endpoint id. Its
+  secret key sits in the relay's data directory, so anyone who reads that
+  directory, from a backup or a shared volume, could mint any chain.
 
 ### Which verifier decides a token
 

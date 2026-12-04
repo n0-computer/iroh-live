@@ -167,6 +167,14 @@ impl Access {
     /// admit no reader, or a file cannot be read.
     pub(crate) fn load(config: &Config, relay_id: EndpointId) -> Result<Self, Error> {
         config.validate()?;
+        // Its secret key sits in the relay's data directory, so whoever reads
+        // that, from a backup or a shared volume, could mint any chain.
+        if config.auth.rcan.principals.contains(&relay_id) {
+            return Err(config_error(
+                "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
+                 relay's data directory; use a key kept apart from any node",
+            ));
+        }
         let mode = config.mode();
         let key_file = config.auth.key.as_deref().map(KeyFile::load).transpose()?;
         // A private relay verifies every token, so one it has no key or
@@ -202,7 +210,7 @@ impl Access {
             .map(|tokens| {
                 Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
             });
-        let (summary, warnings) = config.describe(mode, relay_id);
+        let (summary, warnings) = config.describe(mode);
         Ok(Self {
             mode,
             browsers,
@@ -426,18 +434,11 @@ impl Config {
         Ok(())
     }
 
-    /// Returns the startup line that names the access mode of the relay at `relay_id`, and the warnings.
-    fn describe(&self, mode: AccessMode, relay_id: EndpointId) -> (String, Vec<String>) {
+    /// Returns the startup line that names the access mode, and the warnings.
+    fn describe(&self, mode: AccessMode) -> (String, Vec<String>) {
         let auth = &self.auth;
         let summary;
         let mut warnings = Vec::new();
-        if auth.rcan.principals.contains(&relay_id) {
-            warnings.push(
-                "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
-                 relay's data directory; use a key kept apart from any node"
-                    .to_owned(),
-            );
-        }
         if mode == AccessMode::Open {
             summary = format!(
                 "access: open; every session reads everything, browsers publish under {ANON}/ \
