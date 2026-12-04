@@ -5,7 +5,9 @@
 //! authorization. A media relay's subscriber is the table tagged [`Link::Upstream`].
 //! Every link serves the table's local view, which hides both, so no route
 //! learned on one link is offered on another. Which link a route came from is
-//! the route's [`Source`].
+//! the route's [`Source`]. The exception is the media relay a ticket names,
+//! which announces into an origin of the ticket's subscription and is served
+//! nothing.
 
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -25,12 +27,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
 use crate::{
-    BroadcastTicket, ConnectOptions, Error, LinkId, Node, PathClaim, Reach, RelayConfig,
-    RelayStatus, ServingLink, Session, ValueReader,
+    BroadcastTicket, ConnectOptions, Error, LinkId, Node, PathClaim, Reach, RelayStatus,
+    ServingLink, Session, ValueReader,
     handshake::{Hop, Source},
     node::Shared,
     publish::check_path,
-    relay::DetachOnDrop,
+    relay::{self, TicketLink},
     state::{LinkEntry, State},
 };
 
@@ -88,8 +90,8 @@ struct SubscriptionInner {
     shared: Weak<Shared>,
     /// The ticket claim that lets the publisher announce the path, while held.
     claim: OnceLock<PathClaim>,
-    /// The link to the media relay a ticket named, detached with the subscription.
-    relay: OnceLock<DetachOnDrop>,
+    /// The link to the media relay a ticket named, stopped with the subscription.
+    ticket_link: OnceLock<TicketLink>,
 }
 
 /// The route that serves one path, as the route table announces it.
@@ -137,13 +139,15 @@ fn routes_under(table: &origin::Consumer, path: &Path) -> Result<origin::Routes,
 impl Subscription {
     /// Creates a subscription that reads `broadcast`, resolved at `path` in `origin`.
     ///
-    /// `pin` is the link, and the identity it announced, that the subscription
-    /// is limited to. Must run inside a tokio runtime.
+    /// `pin` is the link that serves the subscription, if `origin` holds
+    /// routes of other links too. `identity` is the one the subscription
+    /// follows, if limited to one. Must run inside a tokio runtime.
     pub(crate) fn new(
         path: Path,
         origin: origin::Consumer,
         broadcast: broadcast::Consumer,
-        pin: Option<(LinkId, Identity)>,
+        pin: Option<LinkId>,
+        identity: Option<Identity>,
         shared: Weak<Shared>,
     ) -> Self {
         let routes = Routes::new(&origin, &path);
@@ -152,7 +156,7 @@ impl Subscription {
         let follow = tokio::spawn(follow(
             path.clone(),
             origin.clone(),
-            pin.as_ref().map(|(_, identity)| identity.clone()),
+            identity,
             current.clone(),
             ended.clone(),
         ));
@@ -163,11 +167,11 @@ impl Subscription {
                 current,
                 ended,
                 _follow: AbortOnDropHandle::new(follow),
-                pin: pin.map(|(link, _)| link),
+                pin,
                 routes: Mutex::new(routes),
                 shared,
                 claim: OnceLock::new(),
-                relay: OnceLock::new(),
+                ticket_link: OnceLock::new(),
             }),
         }
     }
@@ -178,9 +182,9 @@ impl Subscription {
         self
     }
 
-    /// Keeps the relay link of `relay` attached for as long as the subscription lives.
-    fn holding_relay(self, relay: DetachOnDrop) -> Self {
-        self.inner.relay.set(relay).ok();
+    /// Keeps `link` attached for as long as the subscription lives.
+    fn holding_ticket_link(self, link: TicketLink) -> Self {
+        self.inner.ticket_link.set(link).ok();
         self
     }
 
@@ -190,7 +194,11 @@ impl Subscription {
         &self.inner.path
     }
 
-    /// Returns the route table the path was resolved in.
+    /// Returns the origin the path was resolved in.
+    ///
+    /// That is the node's route table, or, for a ticket read through its
+    /// media relay, an origin that holds only what that media relay serves
+    /// of the ticket.
     #[must_use]
     pub fn origin(&self) -> origin::Consumer {
         self.inner.origin.clone()
@@ -377,51 +385,50 @@ pub(crate) async fn subscribe_ticket(
 
 /// Resolves the broadcast `ticket` names through the media relay `relay`.
 ///
-/// A link to the relay requests the ticket, without its relay and token, as
-/// its path. The relay serves the broadcast there, pulled from the publisher
-/// or pushed to it, and the subscription reads it at that name.
+/// A receive-only link to the relay requests the ticket, without its relay
+/// and token, as its path. The relay serves the broadcast there, pulled from
+/// the publisher or pushed to it, and the subscription reads it at that
+/// name, from the link alone.
 async fn subscribe_through_relay(
     node: &Node,
     ticket: &BroadcastTicket,
     relay: iroh::EndpointId,
 ) -> Result<Subscription, Error> {
     let name = BroadcastTicket::at(ticket.peer(), ticket.path().clone()).to_string();
-    let url = format!("iroh://{relay}/{name}")
-        .parse()
-        .map_err(|_| invalid_name(&name))?;
-    let mut config = RelayConfig::new(url);
-    if let Some(token) = ticket.token() {
-        config = config.with_token(token.clone());
-    }
-    let link = DetachOnDrop(node.attach_relay(config)?);
-    let path = Path::new(&name).map_err(|_| invalid_name(&name))?;
+    let path = Path::new(&name).map_err(|_| e!(Error::InvalidPath { path: name }))?;
+    let link = relay::attach_ticket(node, relay, &path, ticket.token().cloned())?;
     info!(relay = %relay.fmt_short(), path = %ticket.path(), "watching a ticket through its media relay");
-    let mut status = link.0.status();
-    let refused = async {
+    let origin = link.origin();
+    let mut status = link.status();
+    let failed = async {
         loop {
             match status.get() {
-                RelayStatus::Refused(refusal) => return Some(refusal),
-                RelayStatus::Detached => return None,
+                RelayStatus::Refused(refusal) => return e!(Error::RelayRefused { relay, refusal }),
+                RelayStatus::Detached => return e!(Error::ShutDown),
                 _ => {}
             }
             if status.updated().await.is_err() {
-                return None;
+                return e!(Error::ShutDown);
             }
         }
     };
-    tokio::select! {
-        subscription = node.subscribe(path, Reach::Relays) => {
-            Ok(subscription?.holding_relay(link))
-        }
-        Some(refusal) = refused => Err(e!(Error::RelayRefused { relay, refusal })),
-    }
-}
-
-/// Returns the error for a ticket whose string is no path, which a valid ticket never is.
-fn invalid_name(name: &str) -> Error {
-    e!(Error::InvalidPath {
-        path: name.to_owned()
-    })
+    let broadcast = tokio::select! {
+        resolved = routed(&origin, &path) => match resolved {
+            Ok(broadcast) => broadcast,
+            Err(moq_net::Error::Closed) => return Err(e!(Error::ShutDown)),
+            Err(source) => return Err(e!(Error::Unresolved { path, source })),
+        },
+        err = failed => return Err(err),
+    };
+    let subscription = Subscription::new(
+        path,
+        origin,
+        broadcast,
+        Some(link.id()),
+        None,
+        Arc::downgrade(&node.shared),
+    );
+    Ok(subscription.holding_ticket_link(link))
 }
 
 /// Returns the route table as direct sessions fill it, without media relays' routes.
@@ -594,7 +601,7 @@ fn subscription(
     table: origin::Consumer,
     broadcast: broadcast::Consumer,
 ) -> Subscription {
-    Subscription::new(path, table, broadcast, None, Arc::downgrade(shared))
+    Subscription::new(path, table, broadcast, None, None, Arc::downgrade(shared))
 }
 
 #[cfg(test)]

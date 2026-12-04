@@ -151,7 +151,7 @@ pub(crate) struct LinkEntry {
     pub(crate) latest_sample: LatestSample,
 }
 
-/// What a link is: a session with a peer, or a media relay.
+/// What a link is: a session with a peer, a media relay, or the media relay of a ticket.
 #[derive(Debug)]
 pub(crate) enum LinkRole {
     /// A direct session with `peer`, which takes its rights from the policy.
@@ -168,6 +168,15 @@ pub(crate) enum LinkRole {
         /// Whether the media relay's routes enter the route table.
         consume: bool,
     },
+    /// The media relay a ticket names, which may announce only the ticket's
+    /// broadcast and sees none of the node's publications.
+    ///
+    /// Its routes enter an origin of the ticket's subscription, never the
+    /// route table.
+    Ticket {
+        /// What the media relay may announce: the ticket's name.
+        prefix: Prefix,
+    },
 }
 
 impl LinkEntry {
@@ -175,7 +184,7 @@ impl LinkEntry {
     pub(crate) fn kind(&self) -> LinkKind {
         match self.role {
             LinkRole::Direct { .. } => LinkKind::Direct,
-            LinkRole::Relay { .. } => LinkKind::Relay,
+            LinkRole::Relay { .. } | LinkRole::Ticket { .. } => LinkKind::Relay,
         }
     }
 
@@ -183,7 +192,7 @@ impl LinkEntry {
     fn peer(&self) -> Option<&EndpointId> {
         match &self.role {
             LinkRole::Direct { peer, .. } => Some(peer),
-            LinkRole::Relay { .. } => None,
+            LinkRole::Relay { .. } | LinkRole::Ticket { .. } => None,
         }
     }
 
@@ -191,7 +200,7 @@ impl LinkEntry {
     fn authorized(&self) -> Option<&Authorized> {
         match &self.role {
             LinkRole::Direct { authorized, .. } => authorized.as_ref(),
-            LinkRole::Relay { .. } => None,
+            LinkRole::Relay { .. } | LinkRole::Ticket { .. } => None,
         }
     }
 
@@ -487,13 +496,19 @@ impl State {
 
     /// Returns the moq grant of link `id`, from a session's authorization.
     ///
-    /// A media relay may do everything before audiences. A session without an
+    /// A media relay may do everything before audiences. A ticket's media relay
+    /// may announce the ticket and see nothing. A session without an
     /// authorization, or with a lapsed one, may do nothing. A standby session
     /// may announce nothing (see [`Self::is_standby`]). The grant carries the
     /// authorization's expiry.
     fn link_grant(&self, id: LinkId, link: &LinkEntry) -> auth::Grant {
         match &link.role {
             LinkRole::Relay { .. } => self.link_view(Viewer::Relay, &Grant::everything()),
+            LinkRole::Ticket { prefix } => {
+                let mut grant = auth::Grant::default();
+                grant.publish = Prefixes::from(prefix.clone());
+                grant
+            }
             LinkRole::Direct { peer, authorized } => {
                 let base = authorized
                     .as_ref()
@@ -567,11 +582,11 @@ impl State {
         }
     }
 
-    /// Returns the link whose peer carries `hop`, if any.
+    /// Returns the link whose peer carries `hop` and announces into the route table, if any.
     pub(crate) fn link_with_hop(&self, hop: Hop) -> Option<LinkId> {
         self.links
             .iter()
-            .find(|(_, link)| link.hop == hop)
+            .find(|(_, link)| link.hop == hop && !matches!(link.role, LinkRole::Ticket { .. }))
             .map(|(id, _)| *id)
     }
 
@@ -893,6 +908,28 @@ mod tests {
             grant.publish.matches("anything/at/all"),
             "a relay is trusted with what it forwards"
         );
+    }
+
+    #[tokio::test]
+    async fn a_ticket_relay_may_announce_only_the_ticket_and_sees_nothing() {
+        let table = Table::new();
+        let mut state = State::default();
+        let ticket = link(LinkRole::Ticket {
+            prefix: "irl:ticket".parse().expect("a prefix"),
+        });
+        let hop = ticket.hop;
+        add(&mut state, LinkId(1), ticket);
+        state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
+        let grant = grant_of(&state, LinkId(1));
+        assert!(grant.subscribe.is_empty(), "{grant:?}");
+        assert!(grant.publish.matches("irl:ticket"));
+        assert!(!grant.publish.matches("live/other/cam"));
+        assert_eq!(
+            state.link_with_hop(hop),
+            None,
+            "its routes are not the table's"
+        );
+        assert!(!state.has_relays());
     }
 
     #[tokio::test]

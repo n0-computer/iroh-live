@@ -557,11 +557,15 @@ impl Node {
     /// grant narrows again, and moq ends what local readers read there.
     ///
     /// A ticket that names a [relay](BroadcastTicket::relay) is read from
-    /// that media relay only. The node attaches a link to it that presents
-    /// the ticket's [token](BroadcastTicket::token), and the subscription
-    /// detaches the link when it drops. The relay serves the broadcast at the
-    /// ticket's string without relay and token, which is then the
-    /// subscription's [path](Subscription::path).
+    /// that media relay only, and claims nothing. The node attaches a
+    /// receive-only link to it that presents the ticket's
+    /// [token](BroadcastTicket::token), offers the relay none of this node's
+    /// publications, and brings in only the ticket's broadcast, into an
+    /// [origin](Subscription::origin) of the subscription's own rather than
+    /// the route table. The subscription ends once that relay no longer
+    /// serves the broadcast, and detaches the link when it drops. The relay
+    /// serves the broadcast at the ticket's string without relay and token,
+    /// which is then the subscription's [path](Subscription::path).
     ///
     /// A ticket without a relay that carries a token presents it to the
     /// publisher, as [`connect_with`](Self::connect_with) with
