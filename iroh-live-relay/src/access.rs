@@ -255,13 +255,16 @@ impl Access {
         self.iroh.read().expect("poisoned").clone()
     }
 
+    /// Returns when a session admitted with a token now reaches `--max-session`.
+    ///
+    /// A bound past the clock's range is no bound, `None`.
+    pub(crate) fn session_bound(&self) -> Option<SystemTime> {
+        SystemTime::now().checked_add(self.max_session)
+    }
+
     /// Returns when a session admitted with a token that `expires` ends, and whether `--max-session` ends it first.
     pub(crate) fn session_end(&self, expires: Option<SystemTime>) -> (Option<SystemTime>, bool) {
-        // A bound past the clock's range is no bound.
-        match SystemTime::now().checked_add(self.max_session) {
-            Some(latest) if expires.is_none_or(|expires| latest < expires) => (Some(latest), true),
-            _ => (expires, false),
-        }
+        session_end(expires, self.session_bound())
     }
 
     /// Starts the pull of `ticket` for a session that named it as `name`, if the session may pull.
@@ -449,6 +452,19 @@ impl Config {
             );
         }
         (summary, warnings)
+    }
+}
+
+/// Returns when a session whose authorization `expires` ends under `bound`, and whether the bound ends it first.
+///
+/// `None` is no expiry, and no bound.
+pub(crate) fn session_end(
+    expires: Option<SystemTime>,
+    bound: Option<SystemTime>,
+) -> (Option<SystemTime>, bool) {
+    match bound {
+        Some(bound) if expires.is_none_or(|expires| bound < expires) => (Some(bound), true),
+        _ => (expires, false),
     }
 }
 

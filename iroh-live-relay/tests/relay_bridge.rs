@@ -26,7 +26,9 @@ use iroh_live_relay::{
     pull::{Client, Limits, Pulls},
 };
 use moq_auth::{Algorithm, Claims, Key, KeySet};
-use moq_ext_access::policy::{Chain, Closed, MoqCapability, Policy};
+use moq_ext_access::policy::{
+    Chain, Closed, Decision, DynPolicy, MoqCapability, PeerRequest, Policy,
+};
 use moq_net::origin;
 use moq_relay::cluster::Cluster;
 use n0_future::task::AbortOnDropHandle;
@@ -2567,6 +2569,49 @@ async fn a_custom_iroh_policy_closes_the_sessions_it_refuses() {
     status_becomes(&bob_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
     alice.shutdown().await;
     bob.shutdown().await;
+}
+
+/// A policy that admits as its inner policy does, with the expiry it holds.
+#[derive(Debug, Clone)]
+struct WithExpiry {
+    inner: Arc<dyn DynPolicy<iroh::EndpointId>>,
+    expires: Arc<std::sync::RwLock<Option<SystemTime>>>,
+}
+
+impl Policy<iroh::EndpointId> for WithExpiry {
+    async fn decide(&self, request: &PeerRequest<iroh::EndpointId>) -> Decision {
+        let mut authorization = Policy::decide(&self.inner, request).await?;
+        authorization.expires = *self.expires.read().expect("poisoned");
+        Ok(authorization)
+    }
+}
+
+/// A policy update that keeps a session's rights but sets an expiry ends the session then.
+#[tokio::test]
+async fn a_new_expiry_alone_ends_a_live_session() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::with_config(for_a_custom_policy()).start().await;
+    let expires = Arc::new(std::sync::RwLock::new(None));
+    let access = relay.access();
+    access
+        .set_iroh_policy(WithExpiry {
+            inner: access.default_iroh_policy(),
+            expires: expires.clone(),
+        })
+        .expect("a private relay");
+
+    let (_endpoint, client) = relay_node().await;
+    let (path, _cam) = publish_own(&client, "cam");
+    let mut updates = relay.cluster.origin.consume().announced();
+    let link = attach_with_token(&client, &relay, None);
+    routed(&relay.cluster.origin.consume(), &path).await;
+
+    // The same rights, now until a second from now.
+    *expires.write().expect("poisoned") = Some(SystemTime::now() + Duration::from_secs(1));
+    access.reauthorize_all();
+    retracted(&mut updates, &path).await;
+    status_becomes(&link, RelayStatus::Refused(Refusal::Expired)).await;
+    client.shutdown().await;
 }
 
 /// A session with a token lasts at most `--max-session`, and the client gets back in with the same token.

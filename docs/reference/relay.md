@@ -145,6 +145,10 @@ is decided again:
 - A session whose token still verifies but now grants something else, more
   or less, gets a GOAWAY. The client's new session gets the new grant, and
   the old one serves until then, for at most five seconds.
+- A session whose grant stays the same keeps serving until the new
+  decision's expiry, or `--max-session` if that comes first. An embedded
+  policy that sets an earlier expiry thus ends the session then. A session
+  that names a ticket ends with the earlier of its two decisions.
 - A browser session keeps its grant until its token or `--max-session`
   expires.
 

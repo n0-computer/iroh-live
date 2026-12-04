@@ -8,7 +8,10 @@
 //! Browsers come in through moq-relay's server, and [`browser_grant`] keeps
 //! them to names under [`ANON`].
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use iroh::{
     EndpointId,
@@ -30,6 +33,7 @@ use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
     Access, Error,
+    access::session_end,
     pull::{Client, PullGuard, Pulls},
 };
 
@@ -94,23 +98,16 @@ impl IrohSessions {
         let Admitted {
             session,
             driver,
-            authorization,
-            bounded,
+            expires,
+            bound,
             recheck,
             access_changes,
             pull,
         } = self.admit(connection).await?;
         // Held while the session runs.
         let _pull = pull.map(|(pull, name)| crate::hold_pull(pull, name));
-        self.run(
-            session,
-            driver,
-            &authorization,
-            bounded,
-            &recheck,
-            access_changes,
-        )
-        .await;
+        self.run(session, driver, expires, bound, &recheck, access_changes)
+            .await;
         Ok(())
     }
 
@@ -150,7 +147,7 @@ impl IrohSessions {
             }),
             Some((_, ticket)) => self.decide_ticket(peer, &dialed, ticket).await,
         };
-        let (mut authorization, reads_ticket, decided) = match admitted {
+        let (authorization, reads_ticket, decided) = match admitted {
             Ok(admitted) => admitted,
             Err(rejection) => {
                 info!(
@@ -162,10 +159,10 @@ impl IrohSessions {
                 return Err(AcceptError::from_err(rejection));
             }
         };
-        let mut bounded = false;
-        if session.presents_credential() {
-            (authorization.expires, bounded) = self.access.session_end(authorization.expires);
-        }
+        let bound = session
+            .presents_credential()
+            .then(|| self.access.session_bound())
+            .flatten();
         let recheck = decided
             .into_iter()
             .map(|(grant, request)| Decided {
@@ -249,12 +246,12 @@ impl IrohSessions {
                 .await
                 .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
                 .map_err(AcceptError::from_err)?;
-        info!(%path, grant = ?authorization.grant, reads_ticket, expires = ?authorization.expires, "iroh client admitted");
+        info!(%path, grant = ?authorization.grant, reads_ticket, expires = ?authorization.expires, ?bound, "iroh client admitted");
         Ok(Admitted {
             session,
             driver,
-            authorization,
-            bounded,
+            expires: authorization.expires,
+            bound,
             recheck,
             access_changes,
             pull,
@@ -312,26 +309,25 @@ impl IrohSessions {
         ))
     }
 
-    /// Runs an admitted session until it ends, its authorization expires, or the media relay shuts down.
+    /// Runs an admitted session until it ends, its authorization `expires`, or the media relay shuts down.
     ///
-    /// When the access changes, the decisions in `recheck` are made again.
-    /// A `bounded` session reaches `--max-session` before its token expires,
-    /// so the relay then asks the client to reconnect.
+    /// When the access changes, the decisions in `recheck` are made again,
+    /// and their earliest expiry replaces `expires`. A session that reaches
+    /// its `--max-session` `bound` first is asked to reconnect.
     async fn run(
         &self,
         session: moq_net::Session,
         driver: moq_net::Driver,
-        authorization: &Authorization,
-        bounded: bool,
+        mut expires: Option<SystemTime>,
+        bound: Option<SystemTime>,
         recheck: &[Decided],
         access_changes: watch::Receiver<u64>,
     ) {
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
-        let expiry = expiry(authorization);
-        tokio::pin!(expiry);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
         let ending = loop {
+            let (deadline, bounded) = session_end(expires, bound);
             let changed = async {
                 match access_changes.as_mut() {
                     Some(changes) => changes.changed().await.is_ok(),
@@ -344,7 +340,7 @@ impl IrohSessions {
                     return;
                 }
                 () = self.shutdown.cancelled() => break Ending::Close(moq_net::Error::Cancel),
-                () = &mut expiry => {
+                () = until(deadline) => {
                     if bounded {
                         info!("the iroh client's session reached --max-session, asking it to reconnect");
                         break Ending::Reconnect;
@@ -357,8 +353,13 @@ impl IrohSessions {
                         access_changes = None;
                         continue;
                     }
-                    if let Some(ending) = self.decide_again(recheck).await {
-                        break ending;
+                    match self.decide_again(recheck).await {
+                        Err(ending) => break ending,
+                        Ok(now) if now != expires => {
+                            info!(expires = ?now, "the access changed the session's expiry");
+                            expires = now;
+                        }
+                        Ok(_) => {}
                     }
                 }
             }
@@ -390,30 +391,36 @@ impl IrohSessions {
 }
 
 impl IrohSessions {
-    /// Makes the decisions in `recheck` again, and returns how to end the session if one changed.
-    async fn decide_again(&self, recheck: &[Decided]) -> Option<Ending> {
+    /// Makes the decisions in `recheck` again, and returns their earliest expiry.
+    ///
+    /// # Errors
+    ///
+    /// Returns how to end the session if a decision now rejects it or changed its grant.
+    async fn decide_again(&self, recheck: &[Decided]) -> Result<Option<SystemTime>, Ending> {
+        let mut expires = None;
         for decided in recheck {
             let decision = self.decide(&decided.request).await;
-            match (&decision, ending_for(&decision, &decided.grant)) {
-                (_, None) => debug!("the access changed, and the session's grant did not"),
-                (Err(rejection), Some(ending)) => {
+            match (&decision, reauthorized(&decision, &decided.grant)) {
+                (_, Ok(now)) => expires = [expires, now].into_iter().flatten().min(),
+                (Err(rejection), Err(ending)) => {
                     info!(
                         reason = rejection.reason(),
                         code = %rejection.code(),
                         "the access changed and the policy now rejects the session, closing it",
                     );
-                    return Some(ending);
+                    return Err(ending);
                 }
-                (Ok(authorization), Some(ending)) => {
+                (Ok(authorization), Err(ending)) => {
                     info!(
                         grant = ?authorization.grant,
                         "the access changed the session's grant, asking the client to reconnect",
                     );
-                    return Some(ending);
+                    return Err(ending);
                 }
             }
         }
-        None
+        debug!("the access changed, and the session's grant did not");
+        Ok(expires)
     }
 }
 
@@ -426,16 +433,25 @@ enum Ending {
     Reconnect,
 }
 
-/// Returns how to end a session admitted with `admitted`, given the decision made again now.
+/// Returns until when a session admitted with `admitted` keeps serving, given the decision made again now.
 ///
-/// A rejection closes the session. A token that still verifies is never a
-/// refusal: a changed grant, wider or narrower, asks the client to reconnect.
-/// A narrower grant thus serves for at most [`DRAIN_DEADLINE`] more.
-fn ending_for(decision: &policy::Decision, admitted: &Grant) -> Option<Ending> {
+/// The session keeps serving until the decision's expiry, `None` for never,
+/// if the grant did not change.
+///
+/// # Errors
+///
+/// Returns how to end the session otherwise. A rejection closes it. A token
+/// that still verifies is never a refusal: a changed grant, wider or
+/// narrower, asks the client to reconnect. A narrower grant thus serves for
+/// at most [`DRAIN_DEADLINE`] more.
+fn reauthorized(
+    decision: &policy::Decision,
+    admitted: &Grant,
+) -> Result<Option<SystemTime>, Ending> {
     match decision {
-        Err(rejection) => Some(Ending::Close(rejection.code().clone())),
-        Ok(authorization) if authorization.grant != *admitted => Some(Ending::Reconnect),
-        Ok(_) => None,
+        Err(rejection) => Err(Ending::Close(rejection.code().clone())),
+        Ok(authorization) if authorization.grant != *admitted => Err(Ending::Reconnect),
+        Ok(authorization) => Ok(authorization.expires),
     }
 }
 
@@ -450,9 +466,10 @@ struct Decided {
 struct Admitted {
     session: moq_net::Session,
     driver: moq_net::Driver,
-    authorization: Authorization,
-    /// Whether the session expires at the relay's max-session bound, before its token does.
-    bounded: bool,
+    /// When the decisions that admitted the session expire, `None` for never.
+    expires: Option<SystemTime>,
+    /// When the session reaches the relay's `--max-session`, if it presented a credential.
+    bound: Option<SystemTime>,
     /// The decisions to make again when the access changes.
     recheck: Vec<Decided>,
     /// Sees the access changes since the session was decided.
@@ -461,12 +478,12 @@ struct Admitted {
     pull: Option<(PullGuard, String)>,
 }
 
-/// Waits until `authorization` expires, or forever without an expiry.
-async fn expiry(authorization: &Authorization) {
-    match authorization.expires {
-        Some(expires) => {
-            let left = expires
-                .duration_since(std::time::SystemTime::now())
+/// Waits until `deadline`, or forever without one.
+async fn until(deadline: Option<SystemTime>) {
+    match deadline {
+        Some(deadline) => {
+            let left = deadline
+                .duration_since(SystemTime::now())
                 .unwrap_or_default();
             tokio::time::sleep(left).await;
         }
@@ -647,25 +664,45 @@ mod tests {
         let decided = |grant: &Grant| -> policy::Decision { Ok(grant.clone().into()) };
         for now in [&wider, &Grant::everything(), &Grant::subscribe_only()] {
             assert!(matches!(
-                ending_for(&decided(now), &admitted),
-                Some(Ending::Reconnect)
+                reauthorized(&decided(now), &admitted),
+                Err(Ending::Reconnect)
             ));
         }
         // A narrower grant is not a refusal, since the token still verifies.
         assert!(matches!(
-            ending_for(&decided(&admitted), &wider),
-            Some(Ending::Reconnect)
+            reauthorized(&decided(&admitted), &wider),
+            Err(Ending::Reconnect)
         ));
-        assert!(ending_for(&decided(&admitted), &admitted).is_none());
+        assert!(matches!(
+            reauthorized(&decided(&admitted), &admitted),
+            Ok(None)
+        ));
         let expired = policy::Rejection::new("expired").with_code(moq_net::Error::Expired);
         assert!(matches!(
-            ending_for(&Err(expired), &admitted),
-            Some(Ending::Close(moq_net::Error::Expired))
+            reauthorized(&Err(expired), &admitted),
+            Err(Ending::Close(moq_net::Error::Expired))
         ));
         assert!(matches!(
-            ending_for(&Err(policy::Rejection::new("gone")), &admitted),
-            Some(Ending::Close(moq_net::Error::Unauthorized))
+            reauthorized(&Err(policy::Rejection::new("gone")), &admitted),
+            Err(Ending::Close(moq_net::Error::Unauthorized))
         ));
+    }
+
+    /// The same grant with a new expiry keeps the session, which then serves until that expiry.
+    #[test]
+    fn a_new_expiry_alone_keeps_the_session_until_then() {
+        let grant = Grant::subscribe_only();
+        let soon = SystemTime::now() + Duration::from_secs(60);
+        let decision = Ok(Authorization {
+            grant: grant.clone(),
+            expires: Some(soon),
+        });
+        assert_eq!(reauthorized(&decision, &grant).ok(), Some(Some(soon)));
+        // The bound still ends the session first when it is earlier.
+        let bound = SystemTime::now() + Duration::from_secs(30);
+        assert_eq!(session_end(Some(soon), Some(bound)), (Some(bound), true));
+        assert_eq!(session_end(Some(soon), None), (Some(soon), false));
+        assert_eq!(session_end(None, Some(bound)), (Some(bound), true));
     }
 
     #[test]
