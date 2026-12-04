@@ -168,7 +168,8 @@ impl Session {
             path,
             view,
             broadcast,
-            Some((self.inner.link, instance)),
+            Some(self.inner.link),
+            Some(instance),
             self.inner.shared.clone(),
         ))
     }

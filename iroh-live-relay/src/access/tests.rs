@@ -174,19 +174,74 @@ fn a_public_wildcard_is_refused() {
 fn the_token_bounds_must_be_longer_than_zero() {
     let keys = KeysFile::new();
     let key = principal();
-    let message = refused(&["--auth-key", keys.arg(), "--max-session", "0s"]);
-    assert!(message.contains("--max-session"), "{message}");
+    for short in ["0s", "1ns", "999ms"] {
+        let message = refused(&["--auth-key", keys.arg(), "--max-session", short]);
+        assert!(message.contains("--max-session"), "{short}: {message}");
+    }
+    load(&["--auth-key", keys.arg(), "--max-session", "1s"]).expect("a second");
     let message = refused(&["--rcan-principal", &key, "--max-token-lifetime", "0s"]);
     assert!(message.contains("--max-token-lifetime"), "{message}");
 }
 
 /// Decides an iroh client with no token under `access`.
 fn anonymous_iroh(access: &Access) -> Option<iroh_live_node::Grant> {
-    let peer = iroh::SecretKey::generate().public();
-    let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-    n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+    iroh_client(access, SessionRequest::default())
         .ok()
         .map(|authorization| authorization.grant)
+}
+
+/// Decides an iroh client that asked for `session` under `access`.
+fn iroh_client(access: &Access, session: SessionRequest) -> moq_ext_access::policy::Decision {
+    let peer = iroh::SecretKey::generate().public();
+    let request = PeerRequest::new(peer, session, Event::Connect);
+    n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+}
+
+/// A private relay refuses a credential it cannot verify, and admits only a client without one to its public area.
+#[test]
+fn a_private_relay_never_takes_a_credential_for_none() {
+    let keys = KeysFile::new();
+    let public = [
+        "--auth-public-subscribe",
+        "demo",
+        "--auth-own-paths",
+        "everyone",
+    ];
+    let public_only = load(&public).expect("a public area");
+    let keyed = load(&[&public[..], &["--auth-key", keys.arg()]].concat()).expect("keys");
+    let chains =
+        load(&[&public[..], &["--rcan-principal", &principal()]].concat()).expect("a principal");
+    let other_kind = moq_net::setup::Token::OUT_OF_BAND + 1;
+    let out_of_band = moq_net::setup::Token::OUT_OF_BAND;
+    for (name, access) in [
+        ("public only", &public_only),
+        ("keyed", &keyed),
+        ("chains", &chains),
+    ] {
+        let grant = anonymous_iroh(access).expect("a genuinely anonymous client");
+        assert!(grant.allows_subscribe("demo/stage"), "{name}");
+        for session in [
+            SessionRequest::default().with_token("a.b.c"),
+            SessionRequest::new("/?jwt=a.b.c"),
+            SessionRequest::from_setup("/", Some((other_kind, b"a.b.c"))),
+            SessionRequest::from_setup("/?jwt=a.b.c", Some((out_of_band, &[0xff, 0xfe]))),
+        ] {
+            let rejection = iroh_client(access, session.clone())
+                .expect_err(&format!("{name}: {session:?} took for anonymous"));
+            assert!(
+                matches!(rejection.code(), moq_net::Error::Unauthorized),
+                "{name}: {rejection}"
+            );
+        }
+    }
+    // A chain on a relay that verifies only JWTs, and the other way round.
+    let chain = format!("{}x", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+    let rejection =
+        iroh_client(&keyed, SessionRequest::default().with_token(chain)).expect_err("no principal");
+    assert!(rejection.reason().contains("no rcan chains"), "{rejection}");
+    let rejection =
+        iroh_client(&chains, SessionRequest::default().with_token("a.b.c")).expect_err("no key");
+    assert!(rejection.reason().contains("no JWTs"), "{rejection}");
 }
 
 #[test]
@@ -232,7 +287,10 @@ fn the_startup_line_names_the_mode_and_the_warnings_follow() {
 
     let keys = KeysFile::new();
     let local = load(&["--auth-key", keys.arg(), "--bind", "127.0.0.1:0"]).expect("private");
-    assert_eq!(local.summary, "access: private");
+    assert_eq!(
+        local.summary,
+        "access: private; without a token, subscribe: none; publish: none"
+    );
     assert!(local.warnings.is_empty(), "{:?}", local.warnings);
     let exposed = load(&["--auth-key", keys.arg()]).expect("private");
     assert!(
@@ -242,6 +300,65 @@ fn the_startup_line_names_the_mode_and_the_warnings_follow() {
             .any(|warning| warning.contains("plain HTTP")),
         "{:?}",
         exposed.warnings
+    );
+}
+
+/// The startup line names the public area, a public area that reads everything or iroh paths warns, and a stray empty prefix is refused.
+#[test]
+fn a_public_area_is_named_and_a_wide_one_warns() {
+    let key = principal();
+    let area = |subscribe: &str| {
+        load(&[
+            "--rcan-principal",
+            &key,
+            "--auth-public-subscribe",
+            subscribe,
+            "--bind",
+            "127.0.0.1:0",
+        ])
+    };
+    let warned =
+        |access: &Access, what: &str| access.warnings.iter().any(|warning| warning.contains(what));
+    let demo = area("demo,talks").expect("a public area");
+    assert!(
+        demo.summary
+            .contains("subscribe: \"demo\", \"talks\"; publish: none"),
+        "{}",
+        demo.summary
+    );
+    assert!(demo.warnings.is_empty(), "{:?}", demo.warnings);
+    let everything = area("").expect("everything, spelled out");
+    assert!(
+        everything.summary.contains("subscribe: \"\";"),
+        "{}",
+        everything.summary
+    );
+    assert!(
+        warned(&everything, "read every broadcast"),
+        "{:?}",
+        everything.warnings
+    );
+    let owned = area("live/someone").expect("an iroh path");
+    assert!(
+        warned(&owned, "under live/ or rooms/"),
+        "{:?}",
+        owned.warnings
+    );
+    for list in ["demo,", ",demo", "demo,,talks"] {
+        let Err(Error::AccessConfig { message, .. }) = area(list) else {
+            panic!("{list:?} accepted");
+        };
+        assert!(message.contains("empty prefix"), "{message}");
+    }
+    let message = refused(&[
+        "--auth-public-subscribe",
+        "demo",
+        "--auth-public-publish",
+        "demo,",
+    ]);
+    assert!(
+        message.contains("--auth-public-publish has an empty prefix"),
+        "{message}"
     );
 }
 

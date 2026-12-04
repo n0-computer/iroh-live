@@ -15,7 +15,7 @@ feature:
 ```toml
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
-iroh = "1.5"
+iroh = "1.6"
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full", "aec"] }
 moq-ext-egui = { git = "https://github.com/n0-computer/iroh-live" }
 tokio = { version = "1", features = ["full"] }
