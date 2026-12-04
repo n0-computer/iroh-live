@@ -44,8 +44,8 @@ pub(crate) fn run(args: RunArgs, rt: &tokio::runtime::Runtime) -> Result {
 pub(crate) struct RunConfig {
     /// Name of a stored secret key, so the session's tickets survive a restart.
     ///
-    /// The key lives in `<config dir>/iroh-live/secret_keys/<name>.key` and is
-    /// generated on first use.
+    /// The key lives in `<config dir>/iroh-live/secret_keys/<name>.key`, and
+    /// `irl key <name>` creates it.
     pub(crate) secret_key_name: Option<String>,
 
     /// The broadcasts this session publishes.
