@@ -181,17 +181,17 @@ pub struct Config {
     ///
     /// Needs --tls-key. The relay reads both files again when they change,
     /// so a renewed certificate takes effect without a restart.
-    #[arg(long, value_name = "PATH", requires = "tls_key")]
+    #[arg(long, value_name = "PATH")]
     pub tls_cert: Option<PathBuf>,
 
     /// The private key of --tls-cert, in a PEM file.
-    #[arg(long, value_name = "PATH", requires = "tls_cert")]
+    #[arg(long, value_name = "PATH")]
     pub tls_key: Option<PathBuf>,
 
     /// Bind address for the web viewer over HTTPS, with the --tls-cert certificate.
     ///
     /// Defaults to the --bind address, over TCP, when --tls-cert is set.
-    #[arg(long, requires = "tls_cert")]
+    #[arg(long)]
     pub https_bind: Option<SocketAddr>,
 
     /// moq-relay's own settings, from the `[moq]` table of a config file.
@@ -480,10 +480,10 @@ impl Config {
             })
         };
         let text = std::fs::read_to_string(&path).map_err(|err| file_error(err.to_string()))?;
-        let file: Self =
+        let mut file: Self =
             toml::from_str(&text).map_err(|err| file_error(toml_error(&text, &err)))?;
         // No flag sets the `[moq]` table.
-        self.moq = file.moq.clone();
+        self.moq = std::mem::take(&mut file.moq);
         self.take_file_settings(file, matches);
         let public = &self.auth.public;
         if self.auth.url.is_some() && !(public.publish.is_empty() && public.subscribe.is_empty()) {
@@ -1352,12 +1352,31 @@ mod tests {
             "[::]:443",
         ])
         .expect("with HTTPS");
-        assert!(parse(&["--tls-cert", "c.pem"]).is_err());
-        assert!(parse(&["--https-bind", "[::]:443"]).is_err());
-        let mut config = Config::default();
-        config.auth.open = true;
-        config.tls_key = Some("k.pem".into());
-        assert!(matches!(config.check(), Err(Error::ListenConfig { .. })));
+        for args in [
+            &["--tls-cert", "c.pem"][..],
+            &["--tls-key", "k.pem"],
+            &["--https-bind", "[::]:443"],
+        ] {
+            let mut config = parse(args).expect("checked later, with the file merged");
+            config.auth.open = true;
+            assert!(
+                matches!(config.check(), Err(Error::ListenConfig { .. })),
+                "{args:?}"
+            );
+        }
+    }
+
+    /// The certificate may come from the file while the command line sets its listener.
+    #[test]
+    fn the_tls_settings_may_split_between_file_and_command_line() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("relay.toml");
+        std::fs::write(&path, "tls_cert = \"c.pem\"\ntls_key = \"k.pem\"\n")
+            .expect("writes the file");
+        let file = path.to_str().expect("a UTF-8 path");
+        let config = parse_with_file(&["--config", file, "--https-bind", "[::]:443"])
+            .expect("the file's certificate");
+        assert!(config.tls_cert.is_some() && config.https_bind.is_some());
     }
 
     /// The example in the docs parses, so it stays in sync with the settings.
