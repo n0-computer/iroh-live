@@ -577,7 +577,9 @@ impl Node {
     /// As [`claim_path`](Self::claim_path), and as [`subscribe`](Self::subscribe).
     /// Through a relay, fails with [`Error::RelayRefused`] if the relay
     /// refuses the token, or a viewer without one. Without a relay, fails
-    /// with [`Error::Refused`] if the publisher refuses the session.
+    /// with [`Error::Refused`] if the publisher refuses the session, and with
+    /// [`Error::TokenConflict`] if a session with the publisher presents
+    /// another token.
     pub async fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         route::subscribe_ticket(self, ticket).await
     }
@@ -612,14 +614,20 @@ impl Node {
 
     /// Dials `peer` with a token, a path, a cost, or iroh's connect options.
     ///
-    /// An existing session with the peer, or a dial in flight to it, is
-    /// returned as it is, and the options go unused. A session presents only
-    /// the token it opened with, so a token the existing session did not
-    /// present dials a new session, which replaces the existing one.
+    /// An existing session with the peer, or a dial in flight to it with the
+    /// same token, is returned as it is, and the other options go unused. A
+    /// session presents only the token it opened with, so a token no existing
+    /// session presented dials a new session. Once the peer accepted that
+    /// token, the new session announces for the peer and replaces the
+    /// sessions this node dialed without a token. Sessions the peer opened
+    /// stay open. A peer that refuses the token leaves the existing sessions
+    /// as they were.
     ///
     /// # Errors
     ///
-    /// As [`connect`](Self::connect).
+    /// As [`connect`](Self::connect). Fails with [`Error::TokenConflict`]
+    /// when a session with the peer, or a dial in flight to it, presents
+    /// another token.
     pub async fn connect_with(
         &self,
         peer: impl Into<EndpointAddr>,

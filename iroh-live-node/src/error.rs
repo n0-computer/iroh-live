@@ -132,6 +132,12 @@ pub enum Error {
         relay: EndpointId,
         refusal: crate::Refusal,
     },
+    /// A session with the peer presents another token.
+    ///
+    /// A session presents one token, and a node keeps the sessions with one
+    /// peer to one token. Close the session with the other token first.
+    #[error("a session with {} presents another token", peer.fmt_short())]
+    TokenConflict { peer: EndpointId },
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,

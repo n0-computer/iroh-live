@@ -543,7 +543,8 @@ async fn subscribe_with(
                 });
             }
         }
-        Err(err) if relays => {
+        // A token conflict holds until the application closes the other session.
+        Err(err) if relays && !matches!(err, Error::TokenConflict { .. }) => {
             info!(%path, error = %err, "publisher unreachable, waiting for a relay")
         }
         Err(err) => return Err(err),

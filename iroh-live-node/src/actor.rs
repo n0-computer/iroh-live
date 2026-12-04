@@ -16,7 +16,7 @@ use tokio::{
 use tracing::{Instrument, debug, error, info, info_span, warn};
 
 use crate::{
-    ConnectOptions, Error, LinkId, Session,
+    ConnectOptions, Direction, Error, LinkId, Session,
     admission::decide,
     handshake::{Hop, SessionParts, dial_session},
     link::{self, LatestSample},
@@ -74,6 +74,10 @@ pub(crate) struct Actor {
     decisions: JoinSet<Redecided>,
     /// The link each re-decide task decides, so a task that panics still finishes.
     decision_ids: HashMap<tokio::task::Id, LinkId>,
+    /// Waits, for each dialed session that presented a token, until the peer judged it.
+    ///
+    /// Yields the session's link, and whether the peer accepted the token.
+    judged: JoinSet<(LinkId, bool)>,
 }
 
 impl Drop for Actor {
@@ -96,6 +100,7 @@ impl Actor {
             reauth: Reauth::default(),
             decisions: JoinSet::new(),
             decision_ids: HashMap::new(),
+            judged: JoinSet::new(),
         }
     }
 
@@ -113,6 +118,9 @@ impl Actor {
                 () = sleep_until(deadline) => self.deadline_passed(),
                 Some(decided) = self.decisions.join_next_with_id(), if !self.decisions.is_empty() => {
                     self.redecided(decided);
+                }
+                Some(Ok((link, accepted))) = self.judged.join_next(), if !self.judged.is_empty() => {
+                    self.token_judged(link, accepted);
                 }
                 message = inbox.recv() => match message {
                     Some(message) => self.handle(message),
@@ -204,8 +212,11 @@ impl Actor {
     /// Answers a connect from a live session with the peer, or dials one.
     ///
     /// Callers that ask with the same token while a dial is in flight wait on
-    /// that dial. A token no live session presented is dialed with, and the
-    /// new session replaces the old ones once it opens.
+    /// that dial. A token no live session presented is dialed with, and once
+    /// the peer accepted it, the new session replaces the sessions this node
+    /// dialed without a token. A session presents one token, so a token while
+    /// a session or a dial with another one is live fails with
+    /// [`Error::TokenConflict`].
     fn connect(
         &mut self,
         peer: EndpointAddr,
@@ -221,8 +232,15 @@ impl Actor {
             reply.send(Ok(session)).ok();
             return;
         }
-        if options.token.is_some() && self.peers.contains_key(&id) {
-            debug!(peer = %id.fmt_short(), "no live session presented the token, dialing one that does");
+        if let Some(token) = &options.token {
+            if self.other_token(&id, token) {
+                info!(peer = %id.fmt_short(), "a session with the peer presents another token");
+                reply.send(Err(e!(Error::TokenConflict { peer: id }))).ok();
+                return;
+            }
+            if self.peers.contains_key(&id) {
+                debug!(peer = %id.fmt_short(), "no live session presented the token, dialing one that does");
+            }
         }
         let key = (id, options.token.clone());
         let waiting = self.pending.entry(key.clone()).or_default();
@@ -238,15 +256,53 @@ impl Actor {
         self.dial_ids.insert(handle.id(), key);
     }
 
-    /// Closes the live sessions with `peer` that did not present `token`.
+    /// Reports whether a live session or a dial in flight with `peer` presents a token other than `token`.
+    fn other_token(&self, peer: &EndpointId, token: &str) -> bool {
+        let other = |presented: &Option<String>| {
+            presented
+                .as_deref()
+                .is_some_and(|presented| presented != token)
+        };
+        let live = self
+            .peers
+            .get(peer)
+            .into_iter()
+            .flatten()
+            .any(|session| !session.is_closing() && other(&session.inner.presented));
+        live || self
+            .pending
+            .keys()
+            .any(|(waiting, presented)| waiting == peer && other(presented))
+    }
+
+    /// Applies the peer's judgement of the token the session on `link` presented.
     ///
-    /// A session presents one token, so a dial with another replaces them.
-    /// Once they end, the new session takes over their routes, and the
-    /// subscriptions that read them move to it.
-    fn replace_sessions(&self, peer: &EndpointId, token: &Option<String>) {
-        for session in self.peers.get(peer).into_iter().flatten() {
-            if !session.is_closing() && session.inner.presented != *token {
-                debug!(peer = %peer.fmt_short(), link = %session.inner.link, "replacing the session with one that presents the token");
+    /// An accepted token makes the session the one that announces for the
+    /// peer, and closes the sessions this node dialed without a token. Their
+    /// subscriptions move to the new session. Sessions the peer opened stay.
+    fn token_judged(&mut self, link: LinkId, accepted: bool) {
+        let Some(session) = self.session(link).filter(|session| !session.is_closing()) else {
+            return;
+        };
+        if !accepted {
+            debug!(%link, "the peer did not accept the session's token");
+            return;
+        }
+        let peer = session.inner.peer;
+        info!(peer = %peer.fmt_short(), %link, "the peer accepted the token, replacing the sessions without one");
+        self.shared
+            .state
+            .lock()
+            .expect("poisoned")
+            .token_accepted(link);
+        for session in self.peers.get(&peer).into_iter().flatten() {
+            let inner = &session.inner;
+            if inner.link != link
+                && inner.direction == Direction::Dialed
+                && inner.presented.is_none()
+                && !session.is_closing()
+            {
+                debug!(peer = %peer.fmt_short(), link = %inner.link, "replacing the session with one that presents the token");
                 session.close(moq_net::Error::Cancel);
             }
         }
@@ -278,10 +334,11 @@ impl Actor {
         match result {
             Ok(parts) => {
                 info!(peer = %peer.fmt_short(), "connected");
-                if parts.presented.is_some() {
-                    self.replace_sessions(&peer, &parts.presented);
+                let presented = parts.presented.is_some();
+                let session = self.register(parts);
+                if presented {
+                    self.judged.spawn(judged(session));
                 }
-                self.register(parts);
             }
             Err(err) => {
                 info!(peer = %peer.fmt_short(), error = %err, "dial failed");
@@ -489,6 +546,7 @@ impl Actor {
                 role: LinkRole::Direct {
                     peer,
                     authorized: (!stale).then(|| Authorized::new(authorization.clone())),
+                    accepted_token: false,
                 },
                 hop,
                 auth,
@@ -637,6 +695,19 @@ fn undecided(rejection: &Rejection) -> bool {
         rejection.code(),
         moq_net::Error::Timeout | moq_net::Error::TooManyRequests
     )
+}
+
+/// Waits until the peer judged the token `session` presented, and returns its link and whether the peer accepted it.
+///
+/// moq-lite-06 starts a dialed session before the peer has decided on it, and
+/// the peer sends its SETUP only once it admitted the session. A session
+/// that ends before the SETUP arrived was refused.
+async fn judged(session: Session) -> (LinkId, bool) {
+    let moq = session.moq();
+    let implementation = moq.peer_implementation().await;
+    let accepted =
+        implementation.is_some() || n0_future::future::poll_once(moq.closed()).await.is_none();
+    (session.inner.link, accepted)
 }
 
 /// Waits until `deadline`, or forever without one.
