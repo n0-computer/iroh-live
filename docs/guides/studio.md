@@ -17,7 +17,8 @@ irl watch --relay <RELAY_ENDPOINT_ID> --path channel/main
 ## Issue the sources' rights
 
 The operator keeps a principal key, and each source has its own key. `irl
-key` prints a stored key's public key and creates the key on first use:
+key` prints a stored key's public key and creates the key on first use. No
+other command creates a key, so create each one before you use it:
 
 ```sh
 # On the operator's machine.
@@ -49,11 +50,22 @@ iroh-live-relay --rcan-principal <STUDIO_KEY> --auth-public-subscribe channel
 
 The media relay admits chains from the studio key, and lets anyone read
 under `channel/`, browsers included. It prints its endpoint id, which
-sources and viewers pass as `--relay`. To keep the channel private, leave
-out `--auth-public-subscribe` and give `irl` viewers chains with
-`--subscribe channel` instead. Browsers then need JWTs, which
-[Run a media relay](run-relay.md) covers along with the rest of the setup,
-such as ports and the secret key.
+sources and viewers pass as `--relay`. [Run a media relay](run-relay.md)
+covers the rest of the setup, such as ports and the secret key.
+
+To keep the channel private, leave out `--auth-public-subscribe`. Then
+issue each `irl` viewer a chain that reads under `channel/`, for the key
+that `irl key viewer` prints on the viewer's machine:
+
+```sh
+iroh-live-relay --rcan-principal <STUDIO_KEY>
+irl rcan mint --key studio --to <VIEWER_KEY> --subscribe channel --ttl 8h --out viewer.chain
+```
+
+The viewer then watches with that key and chain, as
+[Watch the channel](#watch-the-channel) shows. Browsers cannot hold a chain,
+so on a private channel they need JWTs from a key that the relay reads with
+`--auth-key`. [Run a media relay](run-relay.md) covers JWTs too.
 
 ## Go on air
 
@@ -65,8 +77,10 @@ irl publish --key cam-b --relay <RELAY_ENDPOINT_ID> --relay-token-file cam-b.cha
 ```
 
 `--path` replaces the default path, `live/<endpoint id>/<name>`, which only
-its own publisher may use. Viewers of the channel use the path, not the
-ticket that `irl publish` prints.
+its own publisher may use. A ticket names one publisher, and a viewer
+refuses a ticket for a path that its publisher does not own. So with
+`--path`, `irl publish` prints no ticket. It prints the `irl watch` command
+for the channel instead.
 
 The sources decide among themselves, out of band, who goes on air. The
 media relay applies one rule: the source that went live last is on air. A
@@ -87,6 +101,12 @@ With `irl`:
 
 ```sh
 irl watch --relay <RELAY_ENDPOINT_ID> --path channel/main
+```
+
+On a private channel, add the viewer's key and chain:
+
+```sh
+irl watch --key viewer --relay <RELAY_ENDPOINT_ID> --relay-token-file viewer.chain --path channel/main
 ```
 
 In a browser, the media relay's viewer takes the path as the name:
