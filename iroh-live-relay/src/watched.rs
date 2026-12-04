@@ -8,8 +8,8 @@ use std::{
 };
 
 use iroh::EndpointId;
-use moq_auth::{KeySet, serve};
-use moq_ext_access::policy::{Decision, JwtVerifier, PeerRequest, Rejection, TokenVerifier};
+use moq_auth::KeySet;
+use moq_ext_access::policy::{Decision, Event, JwtVerifier, PeerRequest, Rejection, TokenVerifier};
 use n0_error::e;
 use tracing::{info, warn};
 
@@ -19,7 +19,8 @@ use crate::Error;
 ///
 /// The parser gets the file's text, or `None` once the file is gone. A file
 /// that cannot be read for another reason, or does not parse, keeps the
-/// value last parsed. Clones share the value.
+/// value last parsed, and a file that does not parse marks it stale until
+/// it parses again. Clones share the value.
 pub(crate) struct WatchedFile<T> {
     path: PathBuf,
     parse: fn(Option<&str>) -> Result<T, String>,
@@ -30,6 +31,8 @@ pub(crate) struct WatchedFile<T> {
 struct Current<T> {
     text: Option<String>,
     value: Arc<T>,
+    /// Whether the text last read did not parse.
+    stale: bool,
 }
 
 impl<T> Clone for WatchedFile<T> {
@@ -64,6 +67,7 @@ impl<T> WatchedFile<T> {
             current: Arc::new(RwLock::new(Current {
                 text: Some(text),
                 value: Arc::new(value),
+                stale: false,
             })),
         }
     }
@@ -91,6 +95,7 @@ impl<T> WatchedFile<T> {
         let parsed = (self.parse)(text.as_deref());
         // Kept even when it does not parse, so the next check does not warn again.
         current.text = text;
+        current.stale = parsed.is_err();
         match parsed {
             Ok(value) => {
                 info!(%path, "read the changed file");
@@ -106,15 +111,21 @@ impl<T> WatchedFile<T> {
 }
 
 /// The JWT keys of `--auth-key`, or `None` once the file is gone, which refuses every JWT.
+///
+/// The relay's one reader of the file: iroh clients and browsers verify
+/// with the same keys, read at the same moment. A file that does not parse,
+/// as it may for a moment while an editor rewrites it, refuses new tokens
+/// and keeps the live sessions it admitted, which are decided again with
+/// the keys last read.
 pub(crate) type KeyFile = WatchedFile<Option<JwtVerifier>>;
 
 impl KeyFile {
-    /// Reads the JWT keys at `path`, and returns them with the file as moq-auth's reference policy reads it.
+    /// Reads the JWT keys at `path`: a JWK set, or a single JWK.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::Keys`] if the file holds neither a JWK nor a JWK set.
-    pub(crate) fn load(path: &Path) -> Result<(Self, serve::Keys), Error> {
+    pub(crate) fn load(path: &Path) -> Result<Self, Error> {
         let keys_error = |source: moq_auth::Error| {
             e!(Error::Keys {
                 path: path.to_owned(),
@@ -122,45 +133,65 @@ impl KeyFile {
             })
         };
         let text = std::fs::read_to_string(path).map_err(|err| keys_error(err.into()))?;
-        let (keys, is_set) = parse_keys(&text).map_err(keys_error)?;
-        let source = if is_set {
-            serve::Keys::Set(path.to_owned())
-        } else {
-            serve::Keys::File(path.to_owned())
-        };
-        let verifier = Some(JwtVerifier::new(keys));
-        let file = Self::new(path.to_owned(), text, verifier, |text| match text {
-            Some(text) => parse_keys(text)
-                .map(|(keys, _)| Some(JwtVerifier::new(keys)))
-                .map_err(|err| err.to_string()),
-            None => Ok(None),
-        });
-        Ok((file, source))
+        let keys = parse_keys(&text).map_err(keys_error)?;
+        Ok(Self::new(
+            path.to_owned(),
+            text,
+            Some(JwtVerifier::new(keys)),
+            |text| match text {
+                Some(text) => parse_keys(text)
+                    .map(|keys| Some(JwtVerifier::new(keys)))
+                    .map_err(|err| err.to_string()),
+                None => Ok(None),
+            },
+        ))
     }
-}
 
-/// Parses a JWK set, or a single JWK, and reports whether it was a set.
-fn parse_keys(text: &str) -> Result<(KeySet, bool), moq_auth::Error> {
-    if let Ok(keys) = text.parse::<KeySet>() {
-        return Ok((keys, true));
-    }
-    let key = text.parse::<moq_auth::Key>()?;
-    Ok((
-        KeySet {
-            keys: vec![Arc::new(key)],
-        },
-        false,
-    ))
-}
-
-impl KeyFile {
-    /// Verifies a JWT with the keys last read.
-    pub(crate) fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
-        match self.get().as_ref() {
-            Some(verifier) => verifier.verify(token, request),
-            None => Err(Rejection::new("the relay cannot read its JWT keys")),
+    /// Returns the keys a new token is verified with.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when the file is gone, or does not parse.
+    pub(crate) fn for_new_tokens(&self) -> Result<JwtVerifier, &'static str> {
+        let current = self.current.read().expect("poisoned");
+        match (current.value.as_ref(), current.stale) {
+            (None, _) => Err(GONE),
+            (Some(_), true) => {
+                Err("the relay's JWT key file does not parse, so it refuses new JWTs until it does")
+            }
+            (Some(verifier), false) => Ok(verifier.clone()),
         }
     }
+
+    /// Verifies a JWT with the keys last read.
+    ///
+    /// A new session is refused while the file does not parse, and a live
+    /// one is decided with the keys last read.
+    pub(crate) fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
+        let verifier = match request.event() {
+            Event::Connect => self.for_new_tokens().map_err(Rejection::new)?,
+            Event::Reauthorize => self
+                .get()
+                .as_ref()
+                .clone()
+                .ok_or_else(|| Rejection::new(GONE))?,
+        };
+        verifier.verify(token, request)
+    }
+}
+
+/// Why a JWT is refused once the key file is gone.
+const GONE: &str = "the relay's JWT key file is gone, so it refuses every JWT";
+
+/// Parses a JWK set, or a single JWK.
+fn parse_keys(text: &str) -> Result<KeySet, moq_auth::Error> {
+    if let Ok(keys) = text.parse::<KeySet>() {
+        return Ok(keys);
+    }
+    let key = text.parse::<moq_auth::Key>()?;
+    Ok(KeySet {
+        keys: vec![Arc::new(key)],
+    })
 }
 
 #[cfg(test)]
@@ -178,22 +209,50 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("keys.jwk");
         std::fs::write(&path, jwk()).expect("writes");
-        let (keys, source) = KeyFile::load(&path).expect("a key");
-        assert!(matches!(source, serve::Keys::File(_)));
+        let keys = KeyFile::load(&path).expect("a key");
         assert!(!keys.refresh(), "unchanged");
+        assert!(keys.for_new_tokens().is_ok());
 
-        // Truncated mid-rewrite: the keys last read stay.
+        // Truncated mid-rewrite: the keys last read stay for live sessions,
+        // and new tokens are refused.
         std::fs::write(&path, "").expect("writes");
         assert!(!keys.refresh());
         assert!(keys.get().is_some());
+        assert!(keys.for_new_tokens().is_err());
 
         std::fs::write(&path, jwk()).expect("writes");
         assert!(keys.refresh(), "another key");
+        assert!(keys.for_new_tokens().is_ok());
 
         // Removed, every token is refused.
         std::fs::remove_file(&path).expect("removes");
         assert!(keys.refresh());
         assert!(keys.get().is_none());
+        assert!(keys.for_new_tokens().is_err());
+    }
+
+    /// While the file does not parse, a new session's JWT is refused and a live one's still verifies.
+    #[test]
+    fn a_file_that_does_not_parse_refuses_new_tokens_and_keeps_live_ones() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("keys.jwk");
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        key.to_file(&path).expect("writes");
+        let keys = KeyFile::load(&path).expect("a key");
+        let claims = moq_auth::Claims::default()
+            .with_subscribe(["".parse::<moq_auth::Prefix>().expect("a prefix")]);
+        let token = key.sign(&claims).expect("signed");
+        let peer = iroh::SecretKey::generate().public();
+        let request =
+            |event| PeerRequest::new(peer, moq_ext_access::SessionRequest::default(), event);
+        keys.verify(&token, &request(Event::Connect))
+            .expect("verifies");
+        std::fs::write(&path, "{").expect("writes");
+        keys.refresh();
+        keys.verify(&token, &request(Event::Connect))
+            .expect_err("a new session while the file does not parse");
+        keys.verify(&token, &request(Event::Reauthorize))
+            .expect("a live session keeps the keys last read");
     }
 
     #[test]
@@ -207,8 +266,7 @@ mod tests {
             ],
         };
         set.to_file(&path).expect("writes the set");
-        let (_, source) = KeyFile::load(&path).expect("a set");
-        assert!(matches!(source, serve::Keys::Set(_)));
+        KeyFile::load(&path).expect("a set");
 
         std::fs::write(&path, "nowhere near a key").expect("writes");
         let err = KeyFile::load(&path).expect_err("no key");

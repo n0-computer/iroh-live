@@ -9,8 +9,8 @@ explains the model.
 ## In short
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls   # a relay on this machine
-irl publish                                                 # then open http://localhost:4443/?name=<TICKET>
+cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443   # a relay on this machine
+irl publish                                                                    # then open http://localhost:4443/?name=<TICKET>
 ```
 
 ## Watch a broadcast in a browser
@@ -21,7 +21,7 @@ own machine, open it with `--auth-open`, which lets anyone who reaches it read
 every broadcast, and allow pulls with `--open-pulls`:
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
 irl publish
 ```
 
