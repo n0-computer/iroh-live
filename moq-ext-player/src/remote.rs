@@ -690,7 +690,7 @@ mod tests {
         );
 
         let broadcast =
-            moq_ext_publisher::LocalBroadcast::new_in(producer).expect("no catalog yet");
+            moq_ext_publisher::LocalBroadcast::try_from(producer).expect("no catalog yet");
         // An empty catalog is written once there is media to describe.
         broadcast
             .set_video(

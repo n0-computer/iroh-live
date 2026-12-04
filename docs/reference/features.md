@@ -160,13 +160,14 @@ The audio server behind `pipewire` and `pulseaudio` is checked at runtime,
 so a build with either still runs on a system without that server, and
 `full` can carry both.
 
-A Linux-only feature compiles to nothing on other platforms. macOS, Windows
-and Android get their capture and codec frameworks without a feature.
+A Linux-only feature compiles to nothing on other platforms. macOS and
+Windows get their capture and codec frameworks without a feature. Android's
+MediaCodec needs moq-video's `mediacodec` feature, see
+[Use iroh-live on Android](../advanced/android.md).
 
 H.265 and AV1 have no software decoder, and H.265 has no software encoder.
 They need a hardware backend, such as `vaapi` or `nvidia` on Linux or
-VideoToolbox on macOS. See
-[Platform support](platforms.md).
+VideoToolbox on macOS. See [Video codecs](codecs.md).
 
 ### iroh-live-cli
 

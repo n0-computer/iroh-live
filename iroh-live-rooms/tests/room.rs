@@ -14,7 +14,7 @@ use std::{
 
 use common::{Peer, TIMEOUT, two_peers_in_room, wait_for_state};
 use iroh::EndpointId;
-use iroh_live_node::{Audience, Reach};
+use iroh_live_node::{Audience, Reach, test_util::step};
 use iroh_live_rooms::{Error, MemberConnection, Room, RoomState, RoomTicket, chat::Chat};
 use moq_net::{Timestamp, announce, broadcast, track};
 use n0_future::task::AbortOnDropHandle;
@@ -536,6 +536,84 @@ async fn dropping_a_room_frees_its_names() {
     let _again = publish_counter(&room, "cam").expect("publish after rejoining");
 
     peer.shutdown().await;
+}
+
+/// Dropping the last room handle leaves the room, which the others see at once.
+///
+/// Without the leave, b would list a until its lease ran out, minutes later.
+#[tokio::test]
+#[traced_test]
+async fn dropping_the_last_handle_leaves_the_room() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let a = peer_a.id();
+    wait_for_state(&room_b, "b sees a", |state| state.members.contains_key(&a)).await;
+
+    drop(room_a);
+    wait_for_state(&room_b, "a is gone", |state| {
+        !state.members.contains_key(&a)
+    })
+    .await;
+
+    peer_a.shutdown().await;
+    peer_b.shutdown().await;
+}
+
+/// `leave_all` waits for the leave of a room whose last handle dropped.
+///
+/// A room clears its member list once it told the others, and drops its
+/// state once it stopped. A list still filled after `leave_all` would mean
+/// the shutdown that follows cuts the leave short.
+#[tokio::test]
+#[traced_test]
+async fn leave_all_waits_for_a_dropped_room() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let (a, b) = (peer_a.id(), peer_b.id());
+    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+    let mut state_a = room_a.state();
+
+    drop(room_a);
+    step("timed out leaving", peer_a.rooms.leave_all()).await;
+    let cleared = state_a.get().members.is_empty();
+    assert!(cleared || !state_a.is_connected(), "a's leave is done");
+    peer_a.rooms.shutdown().await;
+    wait_for_state(&room_b, "a is gone", |state| {
+        !state.members.contains_key(&a)
+    })
+    .await;
+
+    peer_a.shutdown().await;
+    peer_b.shutdown().await;
+}
+
+/// A rejoin right after the last handle dropped waits for the old room's leave, and the others list it again.
+///
+/// The leave writes a's announcement as left. Written after the rejoin's
+/// announcement, it would hide a from b until a's next refresh. In one
+/// process the leave usually wins that race anyway, so this checks that
+/// the wait finishes and its order, not the race itself.
+#[tokio::test]
+#[traced_test]
+async fn a_rejoin_waits_for_the_dropped_room_to_leave() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let (a, b) = (peer_a.id(), peer_b.id());
+    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+    let ticket = room_a.ticket();
+    let mut state_a = room_a.state();
+
+    drop(room_a);
+    let _room_a = peer_a.join(&ticket, "alice").await;
+    let cleared = state_a.get().members.is_empty();
+    assert!(
+        cleared || !state_a.is_connected(),
+        "the old room left first"
+    );
+    wait_for_state(&room_b, "b lists a again", |state| {
+        state.members.contains_key(&a)
+    })
+    .await;
+
+    peer_a.shutdown().await;
+    peer_b.shutdown().await;
 }
 
 /// A counter offset that tells a forged broadcast's frames from the real one's.

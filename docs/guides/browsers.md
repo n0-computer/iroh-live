@@ -9,18 +9,19 @@ explains the model.
 ## In short
 
 ```sh
-cargo run -p iroh-live-relay -- --open-pulls   # a relay on this machine
-irl publish                                     # then open http://localhost:4443/?name=<TICKET>
+cargo run -p iroh-live-relay -- --auth-open --open-pulls   # a relay on this machine
+irl publish                                                 # then open http://localhost:4443/?name=<TICKET>
 ```
 
 ## Watch a broadcast in a browser
 
 The media relay can *pull* a broadcast by its ticket: it dials the publisher
 over iroh, and the publisher does nothing extra. For a media relay on your
-own machine, allow pulls with `--open-pulls`:
+own machine, open it with `--auth-open`, which lets anyone who reaches it read
+every broadcast, and allow pulls with `--open-pulls`:
 
 ```sh
-cargo run -p iroh-live-relay -- --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls
 irl publish
 ```
 
@@ -36,11 +37,11 @@ UDP port 4443. The browser allows that only from an `http:` page. Opening
 `https://localhost:4443` fails inside TLS, and Firefox then reports "SSL
 received a record that exceeded the maximum permissible length".
 
-Do not use `--open-pulls` alone on a media relay that others can reach: on
-an open media relay it lets anyone make the media relay dial any endpoint.
-Add `--auth-key`, which makes it private, so only a session that may read
-the ticket's path makes it pull. Give viewers a JWT that grants reading the
-ticket's path, in the URL's fragment:
+Do not use `--auth-open` on a media relay that others can reach: anyone
+could read every broadcast on it, and with `--open-pulls` make the media
+relay dial any endpoint. Use `--auth-key` instead, which makes it private,
+so only a session that may read the ticket's path makes it pull. Give
+viewers a JWT that grants reading the ticket's path, in the URL's fragment:
 
 ```text
 http://relay.example:4443/?name=<TICKET>#jwt=<TOKEN>

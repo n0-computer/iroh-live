@@ -24,12 +24,12 @@ export interface PrivateRelayInfo extends RelayInfo {
  * tests never collide with running services.
  *
  * Parses startup output to extract the actual bound ports and iroh endpoint ID.
- * The relay is open and pulls for anyone, since the tests pull tickets
- * without a token.
+ * The relay is open (`--auth-open`) and pulls for anyone
+ * (`--open-pulls`), since the tests read and pull tickets without a token.
  */
 export async function startRelay(): Promise<RelayInfo> {
   const dataDir = mkdtempSync(join(tmpdir(), "iroh-live-relay-test-"));
-  return spawnRelay(dataDir, ["--open-pulls"]);
+  return spawnRelay(dataDir, ["--auth-open", "--open-pulls"]);
 }
 
 /**

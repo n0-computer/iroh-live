@@ -78,9 +78,13 @@ impl TestRelay {
         }
     }
 
-    /// Returns a builder for a relay with the admission `iroh_live_relay::run` uses by default.
+    /// Returns a builder for a relay with the admission `iroh_live_relay::run` uses with `--auth-open`.
+    ///
+    /// [`keys`](TestRelayBuilder::keys) makes it private instead.
     fn shipped() -> TestRelayBuilder {
-        Self::with_config(Config::default())
+        let mut config = Config::default();
+        config.auth.open = true;
+        Self::with_config(config)
     }
 
     /// Returns a builder for a relay that decides sessions as `iroh_live_relay::run` does with `config`.
@@ -120,14 +124,16 @@ impl TestRelay {
 }
 
 impl TestRelayBuilder {
-    /// Verifies JWTs with `keys`, as `--auth-key` with a file of them does.
+    /// Verifies JWTs with `keys`, as `--auth-key` with a file of them does, in place of `--auth-open`.
     fn keys(mut self, keys: &KeySet) -> Self {
         let file = tempfile::Builder::new()
             .suffix(".json")
             .tempfile()
             .expect("a temp file");
         keys.to_file(file.path()).expect("writes the keys");
-        self.iroh_live_config().auth.key = Some(file.path().to_owned());
+        let config = self.iroh_live_config();
+        config.auth.key = Some(file.path().to_owned());
+        config.auth.open = false;
         self.keys_file = Some(file);
         self
     }
