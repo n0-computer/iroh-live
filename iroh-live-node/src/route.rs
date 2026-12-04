@@ -5,9 +5,9 @@
 //! authorization. A media relay's subscriber is the table tagged [`Link::Upstream`].
 //! Every link serves the table's local view, which hides both, so no route
 //! learned on one link is offered on another. Which link a route came from is
-//! the route's [`Source`]. The exception is the media relay a ticket names,
-//! which announces into an origin of the ticket's subscription and is served
-//! nothing.
+//! the route's [`Source`]. The exceptions are the media relay a ticket names
+//! and the session a ticket's token opens with its publisher, which announce
+//! into an origin of the ticket's subscription and are served nothing.
 
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -92,6 +92,63 @@ struct SubscriptionInner {
     claim: OnceLock<PathClaim>,
     /// The link to the media relay a ticket named, stopped with the subscription.
     ticket_link: OnceLock<TicketLink>,
+    /// The session a ticket's token opened, closed with the subscription.
+    ticket_session: OnceLock<TicketSession>,
+}
+
+/// An origin of one ticket subscription's own, which only the ticket's broadcast enters.
+pub(crate) struct TicketOrigin {
+    origin: origin::Producer,
+    /// What the ticket's link writes to: the origin, scoped to the ticket's path.
+    scoped: origin::Producer,
+    _driver: AbortOnDropHandle<()>,
+}
+
+impl TicketOrigin {
+    /// Creates an origin for the ticket subscription to `path` on the node `shared`.
+    pub(crate) fn new(shared: &Shared, path: &Path) -> Result<Self, Error> {
+        let prefix = path.as_str().parse::<Prefix>().map_err(|_| {
+            e!(Error::InvalidPath {
+                path: path.to_string()
+            })
+        })?;
+        let (origin, driver) = origin::Producer::new(origin::Config::new(Hop::of(&shared.id).id()));
+        let driver = tokio::spawn(async move {
+            moq_net::time::run(driver).await;
+        });
+        let scoped = origin
+            .scope("", &Prefixes::from(prefix))
+            .map_err(|source| e!(Error::Moq { source }))?;
+        Ok(Self {
+            origin,
+            scoped,
+            _driver: AbortOnDropHandle::new(driver),
+        })
+    }
+
+    /// Returns where the ticket's link writes what it announces.
+    pub(crate) fn scoped(&self) -> origin::Producer {
+        self.scoped.clone()
+    }
+
+    /// Returns the origin the ticket's broadcast enters.
+    pub(crate) fn consume(&self) -> origin::Consumer {
+        self.origin.consume()
+    }
+}
+
+/// The session a ticket's token opened with the publisher, for that ticket's subscription alone.
+///
+/// Dropping it closes the session.
+struct TicketSession {
+    session: Session,
+    origin: TicketOrigin,
+}
+
+impl Drop for TicketSession {
+    fn drop(&mut self) {
+        self.session.close(moq_net::Error::Cancel);
+    }
 }
 
 /// The route that serves one path, as the route table announces it.
@@ -172,6 +229,7 @@ impl Subscription {
                 shared,
                 claim: OnceLock::new(),
                 ticket_link: OnceLock::new(),
+                ticket_session: OnceLock::new(),
             }),
         }
     }
@@ -188,6 +246,12 @@ impl Subscription {
         self
     }
 
+    /// Keeps `session` open for as long as the subscription lives.
+    fn holding_ticket_session(self, session: TicketSession) -> Self {
+        self.inner.ticket_session.set(session).ok();
+        self
+    }
+
     /// Returns the path this subscription resolves.
     #[must_use]
     pub fn path(&self) -> &Path {
@@ -197,8 +261,8 @@ impl Subscription {
     /// Returns the origin the path was resolved in.
     ///
     /// That is the node's route table, or, for a ticket read through its
-    /// media relay, an origin that holds only what that media relay serves
-    /// of the ticket.
+    /// media relay or over a session its token opened, an origin that holds
+    /// only what that link serves of the ticket.
     #[must_use]
     pub fn origin(&self) -> origin::Consumer {
         self.inner.origin.clone()
@@ -375,12 +439,99 @@ pub(crate) async fn subscribe_ticket(
     let (peer, path) = (ticket.peer(), ticket.path());
     // A no-op for a path the node's grant policy already covers.
     let claim = node.claim_path(peer, path)?;
-    let mut options = ConnectOptions::default();
-    if let Some(token) = ticket.token() {
-        options = options.with_token(token.clone());
-    }
-    let subscription = subscribe_with(node, path.clone(), Reach::Both(peer), options).await?;
+    let subscription = match ticket.token() {
+        Some(token) => subscribe_presenting(node, path.clone(), peer, token.clone()).await?,
+        None => subscribe(node, path.clone(), Reach::Both(peer)).await?,
+    };
     Ok(subscription.holding(claim))
+}
+
+/// Resolves `path` for a ticket whose `token` the publisher `peer` is to see.
+///
+/// The token opens a session of the subscription's own, which announces
+/// into an origin of the subscription rather than the route table and
+/// closes with the subscription. A ticket comes from whoever shared it, so
+/// its token must not decide what the node's other sessions with the
+/// publisher may do. As in [`subscribe`], a route the table already
+/// has answers at once, and a media relay the node attached stands in for a
+/// publisher it cannot read from.
+async fn subscribe_presenting(
+    node: &Node,
+    path: Path,
+    peer: iroh::EndpointId,
+    token: moq_net::auth::Token,
+) -> Result<Subscription, Error> {
+    check_path(&path)?;
+    if node.shared.shutdown.is_cancelled() {
+        return Err(e!(Error::ShutDown));
+    }
+    let table = node.shared.table.consume();
+    if let Ok(broadcast) = table.request(&path, None).await {
+        debug!(%path, "resolved through an existing route");
+        return Ok(subscription(&node.shared, path, table, broadcast));
+    }
+    if peer == node.shared.id {
+        return Err(e!(Error::NoRoute { path }));
+    }
+    let relays = node.shared.state.lock().expect("poisoned").has_relays();
+    let resolved = tokio::select! {
+        resolved = routed(&table, &path) => resolved,
+        direct = ticket_session(node, &path, peer, token) => match direct {
+            Ok(subscription) => return Ok(subscription),
+            Err(err) if relays => {
+                info!(%path, error = %err, "publisher unreadable, waiting for a relay");
+                routed(&table, &path).await
+            }
+            Err(err) => return Err(err),
+        },
+    };
+    outcome(&node.shared, path, table, resolved)
+}
+
+/// Opens a session with `peer` that presents `token`, for one ticket subscription to `path`.
+async fn ticket_session(
+    node: &Node,
+    path: &Path,
+    peer: iroh::EndpointId,
+    token: moq_net::auth::Token,
+) -> Result<Subscription, Error> {
+    let origin = TicketOrigin::new(&node.shared, path)?;
+    let options = ConnectOptions::default().with_token(token);
+    let session = node
+        .connect_ticket(peer.into(), options, origin.scoped())
+        .await?;
+    let held = TicketSession { session, origin };
+    let session = &held.session;
+    let grant = session.grant();
+    if !grant.allows_publish(path.as_str()) {
+        return Err(Error::not_granted(path.clone(), peer, &grant));
+    }
+    let origin = held.origin.consume();
+    let broadcast = tokio::select! {
+        resolved = routed(&origin, path) => match resolved {
+            Ok(broadcast) => broadcast,
+            Err(moq_net::Error::Closed) => return Err(e!(Error::ShutDown)),
+            Err(source) => return Err(e!(Error::Unresolved { path: path.clone(), source })),
+        },
+        closed = session.closed() => {
+            return Err(match closed {
+                Error::SessionClosed { source, .. } if refused(&source) => {
+                    e!(Error::Refused { source })
+                }
+                _ => e!(Error::NotAnnounced { path: path.clone() }),
+            });
+        }
+    };
+    debug!(%path, peer = %peer.fmt_short(), link = %session.inner.link, "reading a ticket over its own session");
+    let subscription = Subscription::new(
+        path.clone(),
+        origin,
+        broadcast,
+        Some(session.inner.link),
+        None,
+        Arc::downgrade(&node.shared),
+    );
+    Ok(subscription.holding_ticket_session(held))
 }
 
 /// Resolves the broadcast `ticket` names through the media relay `relay`.
@@ -388,13 +539,21 @@ pub(crate) async fn subscribe_ticket(
 /// A receive-only link to the relay requests the ticket, without its relay
 /// and token, as its path. The relay serves the broadcast there, pulled from
 /// the publisher or pushed to it, and the subscription reads it at that
-/// name, from the link alone. Fails if the first dial of the relay fails.
-/// Once connected, waits until the relay serves the broadcast.
+/// name, from the link alone. Fails if the ticket's peer does not own its
+/// path, since what the relay serves there is taken for that peer's, and
+/// if the first dial of the relay fails. Once connected, waits until the
+/// relay serves the broadcast.
 async fn subscribe_through_relay(
     node: &Node,
     ticket: &BroadcastTicket,
     relay: iroh::EndpointId,
 ) -> Result<Subscription, Error> {
+    if !node.owns(ticket.peer(), ticket.path()) {
+        return Err(e!(Error::NotOwner {
+            path: ticket.path().clone(),
+            peer: ticket.peer(),
+        }));
+    }
     let name = BroadcastTicket::at(ticket.peer(), ticket.path().clone()).to_string();
     let path = Path::new(&name).map_err(|_| e!(Error::InvalidPath { path: name }))?;
     let link = relay::attach_ticket(node, relay, &path, ticket.token().cloned())?;
@@ -480,16 +639,6 @@ pub(crate) async fn subscribe(
     path: Path,
     reach: Reach,
 ) -> Result<Subscription, Error> {
-    subscribe_with(node, path, reach, ConnectOptions::default()).await
-}
-
-/// Resolves `path` in the route table, dialing the publisher with `options` if needed.
-async fn subscribe_with(
-    node: &Node,
-    path: Path,
-    reach: Reach,
-    options: ConnectOptions,
-) -> Result<Subscription, Error> {
     check_path(&path)?;
     if node.shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
@@ -525,7 +674,7 @@ async fn subscribe_with(
     tokio::pin!(routed);
     let connected = tokio::select! {
         resolved = &mut routed => return outcome(&node.shared, path, table, resolved),
-        connected = node.connect_with(peer, options) => connected,
+        connected = node.connect(peer) => connected,
     };
     match connected {
         // The peer's announcement of the path would never enter the table.
@@ -551,8 +700,7 @@ async fn subscribe_with(
                 });
             }
         }
-        // A token conflict holds until the application closes the other session.
-        Err(err) if relays && !matches!(err, Error::TokenConflict { .. }) => {
+        Err(err) if relays => {
             info!(%path, error = %err, "publisher unreachable, waiting for a relay")
         }
         Err(err) => return Err(err),

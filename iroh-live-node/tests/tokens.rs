@@ -4,7 +4,7 @@ mod common;
 
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -15,7 +15,7 @@ use ed25519_dalek::SigningKey;
 use iroh::EndpointId;
 use iroh_live_node::{
     Audience, ConnectOptions, Direction, Error, Grant, Node, NodeConfig, Reach, Session,
-    policy::{Authorization, Decision, Open, PeerRequest, Policy, Rejection},
+    policy::{self, Authorization, Decision, Open, PeerRequest, Policy, Rejection},
 };
 use moq_ext_access::policy::{Chain, Closed, MoqCapability, RcanVerifier, Verify};
 use moq_net::auth::Token;
@@ -274,10 +274,13 @@ fn closed_config() -> NodeConfig {
 
 /// Returns a chain from alice's account to `viewer`, to subscribe to what `publisher` publishes.
 fn viewer_token(viewer: &Peer, publisher: &Peer) -> Token {
-    let own: moq_net::Prefix = format!("live/{}", publisher.id())
-        .parse()
-        .expect("a prefix");
-    let capability = MoqCapability::new().with_subscribe(own);
+    viewer_token_under(viewer, &format!("live/{}", publisher.id()))
+}
+
+/// Returns a chain from alice's account to `viewer`, to subscribe beneath `prefix`.
+fn viewer_token_under(viewer: &Peer, prefix: &str) -> Token {
+    let prefix: moq_net::Prefix = prefix.parse().expect("a prefix");
+    let capability = MoqCapability::new().with_subscribe(prefix);
     Chain::issue(
         &alice_account(),
         viewer.id().as_verifying_key(),
@@ -335,10 +338,10 @@ async fn a_publisher_without_a_policy_ignores_a_tickets_token() {
     bob.shutdown().await;
 }
 
-/// A ticket's token replaces a session with the publisher that did not present it.
+/// A token the application presents replaces a session with the publisher that did not present it.
 #[tokio::test]
 #[traced_test]
-async fn a_tickets_token_replaces_a_session_without_it() {
+async fn an_own_token_replaces_a_session_without_it() {
     let verifier = RcanVerifier::new(alice_account().verifying_key());
     let alice = Peer::bare(
         NodeConfig::default()
@@ -351,12 +354,23 @@ async fn a_tickets_token_replaces_a_session_without_it() {
         .await
         .expect("the fallback admits bob");
 
-    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
-    let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
-        .await
-        .expect("the token admits bob");
-    read_counter(&subscription.broadcast()).await;
+    let options = ConnectOptions::default().with_token(viewer_token(&bob, &alice));
+    let tokened = step(
+        "bob dials alice with a token",
+        bob.node.connect_with(alice.endpoint.addr(), options),
+    )
+    .await
+    .expect("the token admits bob");
     step("the session without the token closes", plain.closed()).await;
+    // Bob's own grant lets alice publish nothing, so he claims the path.
+    let _claim = bob
+        .node
+        .claim_path(alice.id(), cam.path())
+        .expect("alice owns the path");
+    let subscription = step("bob subscribes", tokened.subscribe(cam.path().clone()))
+        .await
+        .expect("the token lets bob read");
+    read_counter(&subscription.broadcast()).await;
     eventually("alice keeps only the session with the token", || {
         let sessions: Vec<_> = alice
             .node
@@ -367,6 +381,94 @@ async fn a_tickets_token_replaces_a_session_without_it() {
             .collect();
         sessions.len() == 1 && sessions[0].request().token().is_some()
     })
+    .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A ticket's token leaves the viewer's other sessions with the publisher as they were.
+///
+/// The publisher accepts the token, which grants less than the viewer's own
+/// session: the camera, but not the microphone the viewer reads already. A
+/// ticket from someone else so must not take that session over.
+#[tokio::test]
+#[traced_test]
+async fn a_tickets_token_leaves_the_viewers_other_sessions() {
+    // Without a token, a viewer may read alice's microphone only, which
+    // names alice's id, known once her node runs.
+    let fallback = Arc::new(OnceLock::<Grant>::new());
+    let decides = fallback.clone();
+    let mic_only = policy::from_fn(move |_: &PeerRequest| {
+        Ok(decides.get().cloned().unwrap_or_else(Grant::nothing).into())
+    });
+    let verifier = RcanVerifier::new(alice_account().verifying_key());
+    let alice = Peer::bare(
+        NodeConfig::default().with_policy(Verify::new(verifier).with_fallback(mic_only)),
+    )
+    .await;
+    let mic_prefix: moq_net::Prefix = alice.path("mic").parse().expect("a prefix");
+    fallback
+        .set(Grant {
+            subscribe: mic_prefix.into(),
+            publish: Default::default(),
+        })
+        .expect("set once");
+    let bob = Peer::bare(NodeConfig::default()).await;
+    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let mic = publish(&alice.node, alice.path("mic"), Audience::Granted).expect("publish");
+    let plain = step(
+        "bob reads the mic",
+        bob.node.subscribe_ticket(&mic.ticket()),
+    )
+    .await
+    .expect("the fallback admits bob");
+    read_counter(&plain.broadcast()).await;
+    let session = plain.session().expect("a direct session");
+
+    let ticket = cam
+        .ticket()
+        .with_token(viewer_token_under(&bob, &alice.path("cam")));
+    let viewing = step("bob opens the ticket", bob.node.subscribe_ticket(&ticket))
+        .await
+        .expect("the token admits bob");
+    read_counter(&viewing.broadcast()).await;
+    let ticket_session = viewing.session().expect("the ticket's session");
+    assert_ne!(
+        ticket_session, session,
+        "the ticket read over the plain session"
+    );
+
+    stays_pending(
+        "the ticket's token closed the plain session",
+        Duration::from_secs(1),
+        session.closed(),
+    )
+    .await;
+    read_counter(&plain.broadcast()).await;
+    let connected = step("bob connects", bob.node.connect(alice.endpoint.addr()))
+        .await
+        .expect("a session with alice");
+    assert_eq!(connected, session, "a connect got the ticket's session");
+    let mic_again = step(
+        "bob reads the mic again",
+        bob.node
+            .subscribe(mic.path().clone(), Reach::Direct(alice.id())),
+    )
+    .await
+    .expect("the plain session still serves the mic");
+    read_counter(&mic_again.broadcast()).await;
+
+    // The application's own token is no conflict with the ticket's.
+    let own = connect_presenting(&bob, &alice, viewer_token(&bob, &alice).as_str()).await;
+    assert!(!conflict(&own), "{own:?}");
+    own.expect("the own token admits bob");
+
+    drop(viewing);
+    step(
+        "the ticket's session closes with its subscription",
+        ticket_session.closed(),
+    )
     .await;
 
     alice.shutdown().await;
@@ -435,10 +537,10 @@ async fn concurrent_connects_with_two_tokens_fail_clearly() {
     carol.shutdown().await;
 }
 
-/// Two tickets with other tokens for one publisher: the second fails at once and the first keeps reading.
+/// Two tickets with other tokens for one publisher each read over a session of their own.
 #[tokio::test]
 #[traced_test]
-async fn a_second_tickets_token_for_one_publisher_fails_clearly() {
+async fn two_tickets_with_other_tokens_for_one_publisher_both_read() {
     let alice = Peer::bare(closed_config()).await;
     let bob = Peer::bare(NodeConfig::default()).await;
     let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
@@ -454,11 +556,26 @@ async fn a_second_tickets_token_for_one_publisher_fails_clearly() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let second = mic.ticket().with_token(viewer_token(&bob, &alice));
     assert_ne!(first.token(), second.token());
-    let err = step("bob subscribes again", bob.node.subscribe_ticket(&second))
+    let other = step("bob subscribes again", bob.node.subscribe_ticket(&second))
         .await
-        .expect_err("a second token for the publisher");
-    assert!(matches!(err, Error::TokenConflict { .. }), "{err:#}");
+        .expect("the second token admits bob");
+    read_counter(&other.broadcast()).await;
     read_counter(&subscription.broadcast()).await;
+    let first_session = subscription.session().expect("a direct session");
+    assert_ne!(
+        Some(first_session.clone()),
+        other.session(),
+        "the tickets share a session"
+    );
+
+    drop(other);
+    read_counter(&subscription.broadcast()).await;
+    drop(subscription);
+    step(
+        "the ticket's session closes with its subscription",
+        first_session.closed(),
+    )
+    .await;
 
     alice.shutdown().await;
     bob.shutdown().await;

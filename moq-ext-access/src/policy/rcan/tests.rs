@@ -639,3 +639,43 @@ fn a_capability_maps_to_its_resources_and_back() {
         ResourceCap::prefix(b"moq/", Verbs::READ | Verbs::WRITE)
     );
 }
+
+#[test]
+fn the_principal_of_a_token_is_read_without_its_signatures() {
+    let (alice, bob, carol) = (key(1), key(2), key(3));
+    let chain = issue(&alice, &bob, &publish_under("bob"))
+        .delegate(&bob, carol.verifying_key(), None, hours(1))
+        .expect("bob holds the chain");
+    assert_eq!(
+        Chain::principal_of(&chain.to_token()).expect("a principal"),
+        alice.verifying_key()
+    );
+    // Read before any signature is checked.
+    let forged = chain_bytes(&[forged(&chain.links[0])]);
+    let token = format!(
+        "{CHAIN_PREFIX}{}",
+        data_encoding::BASE32_NOPAD
+            .encode(&forged)
+            .to_ascii_lowercase()
+    );
+    assert_eq!(
+        Chain::principal_of(&token).expect("a principal"),
+        alice.verifying_key()
+    );
+    assert!(matches!(
+        token.parse::<Chain>(),
+        Err(ChainError::BadSignature)
+    ));
+    for bad in [
+        "a.jwt".to_owned(),
+        CHAIN_PREFIX.to_owned(),
+        format!(
+            "{CHAIN_PREFIX}{}",
+            data_encoding::BASE32_NOPAD
+                .encode(&chain_bytes(&[vec![2; 8]]))
+                .to_ascii_lowercase()
+        ),
+    ] {
+        assert!(Chain::principal_of(&bad).is_err(), "{bad}");
+    }
+}
