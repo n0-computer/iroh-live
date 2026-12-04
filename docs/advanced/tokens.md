@@ -239,6 +239,17 @@ A JWT works the same way from `irl`: `--relay-token-file publisher.jwt`, or
 the `IRL_RELAY_TOKEN` environment variable. Avoid `--relay-token <TOKEN>`,
 since other users of the machine can read a command line.
 
+In a browser, append the token to the viewer's address as a fragment, which
+the browser never sends to a server:
+
+```text
+http://relay.example:4443/?name=<TICKET>#jwt=<TOKEN>
+```
+
+The viewer removes the token from the address bar, and sends it only to the
+media relay that served the page. `?jwt=` still works, but it reaches the
+server and its logs, so do not use it in links you share.
+
 ## Where to go next
 
 - The [`policy` API docs](https://iroh.live/api/iroh_live_node/policy/index.html) list the verifiers and their limits.
