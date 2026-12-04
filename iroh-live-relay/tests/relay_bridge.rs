@@ -3048,3 +3048,203 @@ async fn a_ticket_with_a_token_in_the_path_is_refused() {
     drop(broadcast);
     publisher.shutdown().await;
 }
+
+/// The counter values a viewer read, in order.
+type Readings = Arc<std::sync::Mutex<Vec<u64>>>;
+
+/// Reads the counter at `subscription`'s path for as long as the subscription lives.
+///
+/// Reads the broadcast that serves the path, and moves to the next one as
+/// soon as the subscription does, as a player that follows the subscription
+/// does.
+fn read_counter(subscription: iroh_live_node::Subscription) -> (Readings, AbortOnDropHandle<()>) {
+    let readings = Readings::default();
+    let log = readings.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let broadcast = subscription.broadcast();
+            let identity = broadcast.info().identity.clone();
+            let read = async {
+                loop {
+                    if let Ok(track) = broadcast.track("data")
+                        && let Ok(Ok(mut reader)) =
+                            tokio::time::timeout(Duration::from_secs(2), track.subscribe(None))
+                                .await
+                    {
+                        while let Ok(Some(mut group)) = reader.recv_group().await {
+                            while let Ok(Some(frame)) = group.read_frame().await {
+                                let bytes: [u8; 8] = frame.payload[..].try_into().expect("a u64");
+                                log.lock()
+                                    .expect("poisoned")
+                                    .push(u64::from_be_bytes(bytes));
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            let moved = async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let now = subscription.broadcast();
+                    if now.info().identity != identity
+                        || (broadcast.is_closed() && !now.is_closed())
+                    {
+                        return;
+                    }
+                }
+            };
+            tokio::select! {
+                _ = subscription.closed() => {
+                    info!("the subscription closed");
+                    return;
+                }
+                () = moved => info!("the subscription moved to another broadcast"),
+                () = read => {}
+            }
+        }
+    });
+    (readings, AbortOnDropHandle::new(task))
+}
+
+/// Waits until the viewer reads a value that `wanted` accepts, after its first `skip` readings.
+async fn reads(readings: &Readings, skip: usize, wanted: impl Fn(u64) -> bool, what: &str) {
+    step(what, async {
+        while !readings
+            .lock()
+            .expect("poisoned")
+            .iter()
+            .skip(skip)
+            .any(|value| wanted(*value))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+}
+
+/// Returns how many values the viewer has read.
+fn read_count(readings: &Readings) -> usize {
+    readings.lock().expect("poisoned").len()
+}
+
+/// A device that publishes with a chain a principal minted for it, as `irl rcan mint --to` does.
+struct Source {
+    node: iroh_live::Node,
+    _endpoint: iroh::Endpoint,
+    _link: iroh_live_node::RelayLink,
+}
+
+impl Source {
+    /// Binds a device and attaches it to `relay` with a chain that publishes under `channel`.
+    async fn attach(relay: &TestRelay, studio: &iroh::SecretKey) -> Self {
+        let (endpoint, node) = relay_node().await;
+        // What `irl rcan mint --to <device> --publish channel` issues.
+        let chain = Chain::issue(
+            studio.as_signing_key(),
+            node.id().as_verifying_key(),
+            &MoqCapability::new().with_publish(prefix("channel")),
+            SystemTime::now() + Duration::from_secs(600),
+        )
+        .to_token();
+        let link = attach_with_token(&node, relay, Some(chain));
+        status_becomes(&link, RelayStatus::Connected).await;
+        Self {
+            node,
+            _endpoint: endpoint,
+            _link: link,
+        }
+    }
+
+    /// Publishes the counter from `first` at `path`, until the returned value drops.
+    fn go_live(&self, path: &str, first: u64) -> Box<dyn std::any::Any> {
+        let publication = self
+            .node
+            .publish(path, Audience::Granted)
+            .expect("publish")
+            .unpublish_on_drop();
+        let counter = counter(publication.broadcast(), first);
+        Box::new((publication, counter))
+    }
+}
+
+/// Sources with minted chains take turns at one path, and a viewer without a token follows each handover.
+///
+/// The source that goes live last takes the path over, while the one before
+/// it is still live, and the viewer's subscription moves to it. When it
+/// stops, the path goes back to the source that is still live. The
+/// subscription stays open across the turns.
+#[tokio::test]
+async fn sources_take_turns_at_one_path() {
+    const B: u64 = 1_000_000;
+    const B_AGAIN: u64 = 2_000_000;
+    let _ = tracing_subscriber::fmt::try_init();
+    let studio = iroh::SecretKey::generate();
+    let mut config = principal_config(&studio);
+    config.auth.public.subscribe = vec![prefix("channel")];
+    let relay = TestRelay::with_config(config).start().await;
+    let a = Source::attach(&relay, &studio).await;
+    let b = Source::attach(&relay, &studio).await;
+
+    let on_air = a.go_live("channel/main", 0);
+    routed(&relay.cluster.origin.consume(), "channel/main").await;
+    let (_viewer_endpoint, viewer) = relay_node().await;
+    let _viewer_link = connected(&viewer, RelayConfig::iroh(relay.iroh_id)).await;
+    let subscription = step(
+        "subscribe timeout",
+        viewer.subscribe("channel/main", Reach::Relays),
+    )
+    .await
+    .expect("a viewer without a token reads channel/");
+    let (readings, _reader) = read_counter(subscription.clone());
+    reads(&readings, 0, |_| true, "the viewer never read A").await;
+
+    let joined = b.go_live("channel/main", B);
+    reads(
+        &readings,
+        0,
+        |v| v >= B,
+        "the viewer never moved to B, which joined last",
+    )
+    .await;
+    let seen = read_count(&readings);
+    drop(joined);
+    reads(
+        &readings,
+        seen,
+        |v| v < B,
+        "the viewer never went back to A, still live",
+    )
+    .await;
+
+    // A handover: the next source goes live, then the one on air stops.
+    let _joined = b.go_live("channel/main", B_AGAIN);
+    reads(
+        &readings,
+        0,
+        |v| v >= B_AGAIN,
+        "the viewer never moved to B again",
+    )
+    .await;
+    drop(on_air);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let seen = read_count(&readings);
+    reads(
+        &readings,
+        seen,
+        |v| v >= B_AGAIN,
+        "the viewer left B when A stopped",
+    )
+    .await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), subscription.closed())
+            .await
+            .is_err(),
+        "the subscription ended at a handover"
+    );
+
+    viewer.shutdown().await;
+    a.node.shutdown().await;
+    b.node.shutdown().await;
+}
+
