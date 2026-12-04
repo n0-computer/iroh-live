@@ -118,8 +118,8 @@ impl TryFrom<String> for RcanPrincipal {
 #[derive(Debug, Clone)]
 pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
-    /// Whether an unbounded JWT also lets the client publish at its own paths.
-    own_paths: bool,
+    /// Which tokens also let the client publish at its own paths, as `--auth-own-paths` says.
+    own_paths: OwnPaths,
     principals: Vec<Principal>,
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
@@ -174,8 +174,7 @@ impl IrohTokens {
         revoked: Option<Arc<dyn Revocations>>,
         config: &Config,
     ) -> Self {
-        // `everyone` gets them without a token, so with one too.
-        let own_paths = config.auth.own_paths != OwnPaths::None;
+        let own_paths = config.auth.own_paths;
         let principals = config
             .auth
             .rcan
@@ -189,7 +188,7 @@ impl IrohTokens {
                 }
                 Principal {
                     verifier,
-                    own_paths: own_paths && principal.root.is_empty(),
+                    own_paths: own_paths != OwnPaths::None && principal.root.is_empty(),
                 }
             })
             .collect();
@@ -230,7 +229,14 @@ impl IrohTokens {
             ));
         }
         let (authorization, unbounded) = keys.verify_unbounded(token, request)?;
-        Ok((authorization, self.own_paths && unbounded))
+        let own_paths = match self.own_paths {
+            OwnPaths::None => false,
+            // A JWT is a bearer token that anyone it is shared with presents,
+            // so it adds them only where it already lets its holder publish.
+            OwnPaths::Tokens => unbounded && !authorization.grant.publish.is_empty(),
+            OwnPaths::Everyone => unbounded,
+        };
+        Ok((authorization, own_paths))
     }
 
     /// Verifies a chain with the principal that issued it, and reports whether it adds the client's own paths.
@@ -374,11 +380,19 @@ mod tests {
 
     /// Returns a config with `principals`, and with `--auth-own-paths tokens` if `own_paths`.
     fn config(principals: &[RcanPrincipal], own_paths: bool) -> Config {
+        let mode = if own_paths {
+            OwnPaths::Tokens
+        } else {
+            OwnPaths::None
+        };
+        config_with(principals, mode)
+    }
+
+    /// Returns a config with `principals` and `--auth-own-paths own_paths`.
+    fn config_with(principals: &[RcanPrincipal], own_paths: OwnPaths) -> Config {
         let mut config = Config::default();
         config.auth.rcan.principals = principals.to_vec();
-        if own_paths {
-            config.auth.own_paths = OwnPaths::Tokens;
-        }
+        config.auth.own_paths = own_paths;
         config
     }
 
@@ -594,7 +608,17 @@ mod tests {
         key.sign(&claims).expect("signed")
     }
 
-    /// `--auth-own-paths tokens` adds the own paths to a JWT rooted at `/`, and not to one rooted below it.
+    /// Returns a JWT signed with `key`, rooted at `root`, that reads everything below it and publishes under `demo` for an hour.
+    fn publisher_jwt(key: &moq_auth::Key, root: &str) -> String {
+        let claims = moq_auth::Claims::default()
+            .with_root(root)
+            .with_subscribe([Prefix::all()])
+            .with_publish([prefix("demo")])
+            .with_expires(Some(in_hours(1).try_into().expect("after 1970")));
+        key.sign(&claims).expect("signed")
+    }
+
+    /// `--auth-own-paths tokens` adds the own paths to a publishing JWT rooted at `/`, and not to one rooted below it.
     #[test]
     fn own_paths_reach_only_a_jwt_rooted_at_the_relay_root() {
         let device = key(2);
@@ -602,12 +626,63 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let (key, verifier) = jwt_tokens(dir.path(), config(&[], true));
         let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
-        let whole = verifier.verify(&jwt(&key, ""), &request).expect("admitted");
+        let whole = verifier
+            .verify(&publisher_jwt(&key, ""), &request)
+            .expect("admitted");
         assert!(whole.grant.allows_publish(&own));
         let below = verifier
-            .verify(&jwt(&key, "spaces/team"), &request)
+            .verify(&publisher_jwt(&key, "spaces/team"), &request)
             .expect("admitted");
         assert!(!below.grant.allows_publish(&own));
+    }
+
+    /// A JWT that only reads never publishes under `--auth-own-paths tokens`, as anyone it is shared with presents it.
+    #[test]
+    fn own_paths_never_reach_a_read_only_jwt() {
+        let device = key(2);
+        let own = format!("live/{}/cam", device.public());
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (key, verifier) = jwt_tokens(dir.path(), config(&[], true));
+        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        let viewer = verifier.verify(&jwt(&key, ""), &request).expect("admitted");
+        assert!(viewer.grant.allows_subscribe(&own));
+        assert!(viewer.grant.publish.is_empty(), "{viewer:?}");
+    }
+
+    /// In a key set that mixes keys with and without a scope, only a token of a key without one adds the own paths.
+    #[test]
+    fn own_paths_follow_the_key_that_signed_the_jwt() {
+        let device = key(2);
+        let own = format!("live/{}/cam", device.public());
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let unscoped = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        let scoped = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
+            .expect("a key")
+            .with_scope(moq_auth::Scope {
+                root: String::new(),
+                publish: [prefix("demo")].into_iter().collect(),
+                subscribe: moq_net::Prefixes::all(),
+            })
+            .expect("a scope");
+        let set = moq_auth::KeySet {
+            keys: vec![Arc::new(scoped.clone()), Arc::new(unscoped.clone())],
+        };
+        let path = dir.path().join("keys.json");
+        set.to_file(&path).expect("writes the set");
+        let mut config = config(&[], true);
+        config.auth.key = Some(path.clone());
+        let verifier = IrohTokens::new(Some(KeyFile::load(&path).expect("keys")), None, &config);
+        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        let granted = |key: &moq_auth::Key| {
+            verifier
+                .verify(&publisher_jwt(key, ""), &request)
+                .expect("admitted")
+                .grant
+        };
+        assert!(granted(&unscoped).allows_publish(&own));
+        let scoped_grant = granted(&scoped);
+        assert!(scoped_grant.allows_publish("demo/cam"));
+        assert!(!scoped_grant.allows_publish(&own), "{scoped_grant:?}");
     }
 
     /// A key with a scope never adds the own paths, whatever root its token claims.
