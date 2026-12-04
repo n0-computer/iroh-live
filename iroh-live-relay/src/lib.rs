@@ -546,12 +546,7 @@ async fn browser_session_grant(
         }
     };
     let request = decided_request(request, admission.attached(), path).map_err(forbidden)?;
-    let token = presented_token(&request);
-    if token.as_deref().is_some_and(Chain::is_chain) {
-        return Err(forbidden(
-            "rcan chains are for iroh clients; a browser presents a JWT".to_owned(),
-        ));
-    }
+    let token = presented_token(&request).map_err(forbidden)?;
     let mut grant = match reference.decide(&request).await {
         Ok(grant) => grant,
         // The policy holds no keys, so it refuses a JWT it found well-formed
@@ -616,14 +611,24 @@ fn decided_request(
 }
 
 /// Returns the token a browser session presents: in its SETUP, else as `?jwt=` in its URL.
-fn presented_token(request: &moq_auth::Request) -> Option<String> {
-    if let Some(token) = &request.token {
-        return String::from_utf8(token.value.clone()).ok();
+///
+/// # Errors
+///
+/// Fails for an rcan chain, which a browser cannot hold: it has no key the
+/// chain could be bound to.
+fn presented_token(request: &moq_auth::Request) -> Result<Option<String>, String> {
+    let token = match &request.token {
+        Some(token) => String::from_utf8(token.value.clone()).ok(),
+        None => request.query.as_deref().and_then(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(key, value)| key == "jwt" && !value.is_empty())
+                .map(|(_, value)| value.into_owned())
+        }),
+    };
+    if token.as_deref().is_some_and(Chain::is_chain) {
+        return Err("rcan chains are for iroh clients; a browser presents a JWT".to_owned());
     }
-    let query = request.query.as_deref()?;
-    url::form_urlencoded::parse(query.as_bytes())
-        .find(|(key, value)| key == "jwt" && !value.is_empty())
-        .map(|(_, value)| value.into_owned())
+    Ok(token)
 }
 
 /// Holds `pull` alongside the session that asked for `name`, and logs a failed dial.
@@ -762,6 +767,26 @@ mod tests {
         let mut bare = connection.clone();
         bare.query = None;
         decided_request(&bare, true, None).expect_err("an attachment without a token");
+    }
+
+    /// A browser's chain is refused by name, in its URL and in its SETUP alike.
+    #[test]
+    fn a_browser_presenting_a_chain_is_refused() {
+        let chain = format!("{}abc", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+        let mut in_url = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+        in_url.query = Some(format!("jwt={chain}"));
+        let mut in_setup = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+        in_setup.token = Some(moq_auth::Token {
+            kind: moq_auth::Token::OUT_OF_BAND,
+            value: chain.into_bytes(),
+        });
+        for request in [in_url, in_setup] {
+            let err = presented_token(&request).expect_err("a chain");
+            assert!(err.contains("rcan chains are for iroh clients"), "{err}");
+        }
+        let mut jwt = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+        jwt.query = Some("jwt=a.b.c".to_owned());
+        assert_eq!(presented_token(&jwt).unwrap().as_deref(), Some("a.b.c"));
     }
 
     #[test]
