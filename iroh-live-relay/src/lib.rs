@@ -174,6 +174,8 @@ pub struct Config {
     ///
     /// Defaults to the --bind address, over TCP, unless the relay has a
     /// certificate of its own, which serves the viewer over HTTPS instead.
+    /// Next to --tls-cert, the viewer on this port cannot connect, since
+    /// browsers pin only certificates valid for two weeks at most.
     #[arg(long)]
     pub http_bind: Option<SocketAddr>,
 

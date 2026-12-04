@@ -584,11 +584,20 @@ impl Config {
             let browsers_admitted =
                 auth.url.is_none() && (auth.key.is_some() || !auth.public.subscribe.is_empty());
             if let Some(http) = http.filter(|http| browsers_admitted && !http.ip().is_loopback()) {
-                warnings.push(format!(
-                    "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
-                     loads: a browser's token is only as safe as the network; pass --tls-cert \
-                     and --tls-key, put a TLS proxy in front, or use a trusted network"
-                ));
+                warnings.push(match self.tls_cert {
+                    // Browsers pin only certificates valid for two weeks at most.
+                    Some(_) => format!(
+                        "the web viewer on {http} is plain HTTP, and its page cannot pin the \
+                         --tls-cert certificate, so it cannot connect; send browsers to the \
+                         https:// viewer, and leave out --http-bind unless something else needs it"
+                    ),
+                    None => format!(
+                        "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
+                         loads: a browser's token is only as safe as the network; pass \
+                         --tls-cert and --tls-key, put a TLS proxy in front, or use a trusted \
+                         network"
+                    ),
+                });
             }
             // A dialed peer is offered the whole origin, as moq-relay clusters do.
             let cluster = &self.moq.cluster;

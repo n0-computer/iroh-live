@@ -535,3 +535,26 @@ fn cluster_peers_on_a_private_relay_warn() {
     // An open relay already lets everyone read everything.
     assert!(!warns(&["--auth-open"], peers));
 }
+
+#[test]
+fn plain_http_next_to_a_certificate_warns_that_the_viewer_cannot_pin_it() {
+    let keys = KeysFile::new();
+    let tls = ["--tls-cert", "c.pem", "--tls-key", "k.pem"];
+    let http_warning = |extra: &[&str]| {
+        let args: Vec<&str> = ["--auth-key", keys.arg()]
+            .iter()
+            .chain(&tls)
+            .chain(extra)
+            .copied()
+            .collect();
+        load(&args)
+            .expect("private")
+            .warnings
+            .into_iter()
+            .find(|warning| warning.contains("plain HTTP"))
+    };
+    assert_eq!(http_warning(&[]), None);
+    let warning = http_warning(&["--http-bind", "[::]:80"]).expect("a warning");
+    assert!(!warning.contains("pass --tls-cert"), "{warning}");
+    assert!(warning.contains("https://"), "{warning}");
+}

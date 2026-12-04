@@ -65,7 +65,9 @@ Without `--tls-cert`, the TLS certificate is self-signed and generated at
 startup, and the viewer is on plain HTTP, from where it pins the
 certificate. With `--tls-cert` and `--tls-key`, WebTransport and the viewer
 over HTTPS present that certificate, and plain HTTP is served only with
-`--http-bind`. The media relay reads both files again when they change, so
+`--http-bind`. The viewer on that plain HTTP port cannot connect, since
+browsers pin only certificates valid for two weeks at most, so send
+browsers to the HTTPS one. The media relay reads both files again when they change, so
 a renewed certificate needs no restart. There is no ACME: renew the files
 with a tool such as certbot.
 
