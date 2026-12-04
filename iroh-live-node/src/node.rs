@@ -568,9 +568,15 @@ impl Node {
     /// which is then the subscription's [path](Subscription::path).
     ///
     /// A ticket without a relay that carries a token presents it to the
-    /// publisher, as [`connect_with`](Self::connect_with) with
-    /// [`ConnectOptions::with_token`] does. A publisher that wants no token
-    /// ignores it.
+    /// publisher on a session of the subscription's own, unless the route
+    /// table already serves the path. That session brings the publisher's
+    /// announcements into an [origin](Subscription::origin) of the
+    /// subscription rather than the route table, offers the publisher none of
+    /// this node's publications, and closes when the subscription drops. A
+    /// ticket comes from whoever shared it, so its token never changes what
+    /// this node's other sessions with the publisher may do, and no
+    /// [`connect`](Self::connect) returns that session. A publisher that wants
+    /// no token ignores it.
     ///
     /// # Errors
     ///
@@ -581,9 +587,7 @@ impl Node {
     /// admitted the viewer, this waits until the relay serves the broadcast,
     /// which a relay that neither pulls the ticket nor has it pushed never
     /// does: bound the wait with a timeout. Without a relay, fails
-    /// with [`Error::Refused`] if the publisher refuses the session, and with
-    /// [`Error::TokenConflict`] if a session with the publisher presents
-    /// another token.
+    /// with [`Error::Refused`] if the publisher refuses the session.
     pub async fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         route::subscribe_ticket(self, ticket).await
     }
@@ -625,7 +629,9 @@ impl Node {
     /// token, the new session announces for the peer and replaces the
     /// sessions this node dialed without a token. Sessions the peer opened
     /// stay open. A peer that refuses the token leaves the existing sessions
-    /// as they were.
+    /// as they were. The session a ticket's token opened for
+    /// [`subscribe_ticket`](Self::subscribe_ticket) is never returned here,
+    /// and its token conflicts with none.
     ///
     /// # Errors
     ///
@@ -646,6 +652,33 @@ impl Node {
             .send(ActorMessage::Connect {
                 peer: peer.into(),
                 options,
+                reply,
+            })
+            .await
+            .map_err(|_| e!(Error::ShutDown))?;
+        reply_rx.await.map_err(|_| e!(Error::ShutDown))?
+    }
+
+    /// Dials a session of one ticket subscription's own, whose peer's announcements enter `origin`.
+    ///
+    /// No other connect shares the dial or gets the session, and its token
+    /// leaves the other sessions with the peer as they are.
+    pub(crate) async fn connect_ticket(
+        &self,
+        peer: EndpointAddr,
+        options: ConnectOptions,
+        origin: origin::Producer,
+    ) -> Result<Session, Error> {
+        if self.shared.shutdown.is_cancelled() {
+            return Err(e!(Error::ShutDown));
+        }
+        let (reply, reply_rx) = oneshot::channel();
+        self.shared
+            .actor
+            .send(ActorMessage::ConnectTicket {
+                peer,
+                options,
+                origin,
                 reply,
             })
             .await

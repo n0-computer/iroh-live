@@ -11,7 +11,8 @@
 //!
 //! Of several sessions with one peer, only one may announce into the table:
 //! the oldest whose token the peer accepted, or else the oldest (see
-//! [`State::is_standby`]).
+//! [`State::is_standby`]). A session a ticket opened announces into its
+//! ticket subscription's origin instead, and counts for none of that.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -167,6 +168,12 @@ pub(crate) enum LinkRole {
         ///
         /// Such a session announces in place of older ones with the peer.
         accepted_token: bool,
+        /// Whether a ticket opened the session for its subscription alone.
+        ///
+        /// Such a session announces into the subscription's origin, never
+        /// the route table, sees none of the node's publications, and stands
+        /// in for no other session with the peer.
+        ticket: bool,
     },
     /// A media relay, trusted with every path it forwards.
     Relay {
@@ -207,6 +214,16 @@ impl LinkEntry {
             LinkRole::Direct { authorized, .. } => authorized.as_ref(),
             LinkRole::Relay { .. } | LinkRole::Ticket { .. } => None,
         }
+    }
+
+    /// Reports whether this is a direct session a ticket opened for its subscription alone.
+    fn is_ticket_session(&self) -> bool {
+        matches!(self.role, LinkRole::Direct { ticket: true, .. })
+    }
+
+    /// Returns the peer of a direct link that serves the node, not just one ticket.
+    fn shared_peer(&self) -> Option<&EndpointId> {
+        self.peer().filter(|_| !self.is_ticket_session())
     }
 
     /// Reports whether this is a media relay whose routes enter the route table.
@@ -273,12 +290,12 @@ impl State {
     /// Returns the session with `peer` that may announce.
     ///
     /// That is the oldest session whose token the peer accepted, or else the
-    /// oldest session.
+    /// oldest session. A ticket's session is never one.
     fn primary_session_with(&self, peer: &EndpointId) -> Option<LinkId> {
         let mut sessions = self
             .links
             .iter()
-            .filter(|(_, link)| link.peer() == Some(peer));
+            .filter(|(_, link)| link.shared_peer() == Some(peer));
         let oldest = sessions.clone().next().map(|(id, _)| *id);
         sessions
             .find(|(_, link)| {
@@ -307,8 +324,12 @@ impl State {
     /// accepted, since only it carries what the token grants, or else the
     /// oldest. Link ids grow, so the oldest session has the lowest id.
     fn is_standby(&self, id: LinkId, peer: &EndpointId) -> bool {
-        self.primary_session_with(peer)
-            .is_some_and(|primary| primary != id)
+        self.links
+            .get(&id)
+            .is_some_and(|link| !link.is_ticket_session())
+            && self
+                .primary_session_with(peer)
+                .is_some_and(|primary| primary != id)
     }
 
     /// Adds a publication and re-authorizes every link for it.
@@ -414,11 +435,13 @@ impl State {
     }
 
     /// Returns the authorization of the newest session with `peer` that holds one.
+    ///
+    /// A ticket's session does not count: its token speaks for the ticket alone.
     pub(crate) fn newest_authorization(&self, peer: &EndpointId) -> Option<&Authorization> {
         self.links
             .values()
             .rev()
-            .filter(|link| link.peer() == Some(peer))
+            .filter(|link| link.shared_peer() == Some(peer))
             .find_map(LinkEntry::authorized)
             .map(|authorized| &authorized.authorization)
     }
@@ -539,8 +562,8 @@ impl State {
     /// A media relay may do everything before audiences. A ticket's media relay
     /// may announce the ticket and see nothing. A session without an
     /// authorization, or with a lapsed one, may do nothing. A standby session
-    /// may announce nothing (see [`Self::is_standby`]). The grant carries the
-    /// authorization's expiry.
+    /// may announce nothing (see [`Self::is_standby`]), and a ticket's
+    /// session sees nothing. The grant carries the authorization's expiry.
     fn link_grant(&self, id: LinkId, link: &LinkEntry) -> auth::Grant {
         match &link.role {
             LinkRole::Relay { .. } => self.link_view(Viewer::Relay, &Grant::everything()),
@@ -550,7 +573,10 @@ impl State {
                 grant
             }
             LinkRole::Direct {
-                peer, authorized, ..
+                peer,
+                authorized,
+                ticket,
+                ..
             } => {
                 let base = authorized
                     .as_ref()
@@ -558,6 +584,9 @@ impl State {
                 let mut grant = self.link_view(Viewer::Direct(peer), &base);
                 if self.is_standby(id, peer) {
                     grant.publish = Default::default();
+                }
+                if *ticket {
+                    grant.subscribe = Default::default();
                 }
                 grant.expires = authorized
                     .as_ref()
@@ -628,10 +657,11 @@ impl State {
     ///
     /// Of several sessions with one peer, that is the one that may announce.
     pub(crate) fn link_with_hop(&self, hop: Hop) -> Option<LinkId> {
-        let (id, link) = self
-            .links
-            .iter()
-            .find(|(_, link)| link.hop == hop && !matches!(link.role, LinkRole::Ticket { .. }))?;
+        let (id, link) = self.links.iter().find(|(_, link)| {
+            link.hop == hop
+                && !matches!(link.role, LinkRole::Ticket { .. })
+                && !link.is_ticket_session()
+        })?;
         link.peer()
             .and_then(|peer| self.primary_session_with(peer))
             .or(Some(*id))
@@ -760,6 +790,7 @@ mod tests {
                 peer,
                 authorized: Some(Authorized::new(grant.into())),
                 accepted_token: false,
+                ticket: false,
             })
         }
     }
@@ -864,6 +895,51 @@ mod tests {
 
         state.remove_link(LinkId(2));
         assert!(grant_of(&state, LinkId(1)).publish.matches(&own));
+    }
+
+    #[test]
+    fn a_tickets_session_announces_for_its_ticket_alone() {
+        let mut state = State::default();
+        let peer = SecretKey::generate().public();
+        let own = format!("live/{peer}/cam");
+        add(&mut state, LinkId(1), direct_with(peer, own_paths(peer)));
+        let mut ticket = direct_with(peer, Grant::everything());
+        let LinkRole::Direct { ticket: flag, .. } = &mut ticket.role else {
+            unreachable!("a direct link")
+        };
+        *flag = true;
+        add(&mut state, LinkId(2), ticket);
+        add(&mut state, LinkId(3), direct_with(peer, own_paths(peer)));
+
+        let ticket = grant_of(&state, LinkId(2));
+        assert!(
+            ticket.publish.matches(&own),
+            "the ticket's session is a standby"
+        );
+        assert_eq!(
+            ticket.subscribe,
+            Prefixes::default(),
+            "the ticket's session sees publications"
+        );
+        assert!(grant_of(&state, LinkId(1)).publish.matches(&own));
+        assert!(
+            !grant_of(&state, LinkId(3)).publish.matches(&own),
+            "the ticket's session took the announcing role"
+        );
+        assert_eq!(state.link_with_hop(Hop::of(&peer)), Some(LinkId(1)));
+        assert_eq!(
+            state
+                .newest_authorization(&peer)
+                .map(|authorization| authorization.grant.clone()),
+            Some(own_paths(peer)),
+            "the ticket's token speaks for the peer"
+        );
+
+        state.remove_link(LinkId(1));
+        assert!(grant_of(&state, LinkId(3)).publish.matches(&own));
+        state.remove_link(LinkId(3));
+        assert_eq!(state.link_with_hop(Hop::of(&peer)), None);
+        assert!(state.newest_authorization(&peer).is_none());
     }
 
     #[tokio::test]
@@ -1127,7 +1203,7 @@ mod tests {
         );
         state.remove_link(LinkId(1));
         state.remove_link(LinkId(2));
-        assert_eq!(state.newest_authorization(&peer), None);
+        assert!(state.newest_authorization(&peer).is_none());
     }
 
     #[test]

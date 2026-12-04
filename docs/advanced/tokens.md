@@ -196,9 +196,16 @@ let config = NodeConfig::default().with_policy(Verify::new(verifier).with_fallba
 // Share `publication.ticket().with_token(token)`, with a chain to the viewer.
 ```
 
-A session presents only the token it opened with. If the viewer already has
-a session with the publisher that did not present the ticket's token, the
-node dials a new one that does, and it replaces the old session.
+A session presents only the token it opened with, so the ticket's token
+opens a session of the subscription's own. It brings in only the ticket's
+broadcast, offers the publisher none of the viewer's publications, and
+closes when the subscription drops. Whoever shared the ticket chose its
+token, so it never changes the viewer's other sessions with the publisher,
+and `Node::connect` never returns that session. If the viewer's route table
+already serves the path, the subscription reads it there and the token goes
+unused. A token the application presents itself with
+`ConnectOptions::with_token` is different: once the publisher accepted it,
+that session replaces the ones the node dialed without a token.
 
 ## On the media relay
 
