@@ -45,8 +45,9 @@ sets up a node for rooms on it. The node's config takes the union of
 `LiveLayout` and `RoomsLayout`, so members publish under their room paths,
 and the router accepts both the node's sessions and the rooms' gossip.
 `RoomsNode::shutdown` leaves every joined room, which tells the other members
-at once, and then shuts the node and the router down. A room stops with its
-last `Room` handle and tells nobody, so keep one until the shutdown.
+at once, and then shuts the node and the router down. Dropping the last
+`Room` handle leaves that room in the background, and the shutdown waits for
+such leaves too.
 
 This program creates a room, prints its ticket, publishes the test pattern
 with its beeps, and plays the first broadcast another member announces. Pass
@@ -56,7 +57,7 @@ a ticket to join instead.
 use iroh::Watcher;
 use iroh_live::{
     EndpointConfig, RoomsNode,
-    media::{LocalBroadcast, MediaEncoding, PlayerConfig, RoomExt, spec::MediaSpec},
+    media::{LocalBroadcast, MediaSpec, PlayerConfig, RoomExt},
     rooms::RoomTicket,
 };
 
@@ -72,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("room ticket: {}", room.ticket());
 
     let broadcast: LocalBroadcast = room.publish("cam")?;
-    broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
+    broadcast.set_media(MediaSpec::test()).await?;
 
     let mut state = room.state();
     let (peer, name) = loop {

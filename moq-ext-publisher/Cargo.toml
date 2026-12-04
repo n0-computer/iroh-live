@@ -52,7 +52,7 @@ aec = ["capture", "moq-ext-sources/aec"]
 # libpipewire-0.3. The audio server is checked at runtime, so a build with it
 # still runs without a PipeWire server.
 pipewire = ["capture", "moq-ext-sources/pipewire", "moq-video/pipewire", "moq-audio/pipewire"]
-# LocalBroadcast::set_encoded_file, which publishes an MP4 file as it is.
+# MP4 files: a `file:` spec, passed through as it is or decoded.
 file = ["moq-ext-sources/file"]
 # The Raspberry Pi camera through `rpicam-vid`, which must be on PATH. Linux
 # only.

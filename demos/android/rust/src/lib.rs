@@ -28,9 +28,9 @@ use iroh_live::{
     calls::{Call, Calls},
     layout::LiveLayout,
     media::{
-        AudioMode, AudioSource, Catalog, FrameSender, LocalBroadcast, Player, PlayerConfig,
-        RemoteBroadcast, RenditionMode, SubscriptionExt, VideoEncoding, VideoFormat, VideoFrames,
-        VideoRendition, VideoSource, audio, audio::playback::Engine, audio_encoding,
+        AudioEncoding, AudioMode, AudioSource, Catalog, FrameSender, LocalBroadcast, Player,
+        PlayerConfig, RemoteBroadcast, RenditionMode, SubscriptionExt, VideoEncoding, VideoFormat,
+        VideoFrames, VideoRendition, VideoSource, audio, audio::playback::Engine,
     },
     moq_net::Timestamp,
 };
@@ -306,7 +306,7 @@ async fn set_microphone(broadcast: &LocalBroadcast, echo: Option<&Engine>) {
     }
     let published = AudioSource::microphone(config)
         .await
-        .and_then(|source| broadcast.set_audio(source, audio_encoding::voice()));
+        .and_then(|source| broadcast.set_audio(source, AudioEncoding::voice()));
     if let Err(err) = published {
         warn!(error = format_args!("{err:#}"), "publishing without audio");
     }

@@ -46,6 +46,8 @@
 //!
 //! The crate README lists every feature flag. [`local_task::spawn`] runs a
 //! future on a thread of its own for capture streams that are not `Send`.
+//! [`pending::Pending`] hands a task's result to a frame loop that cannot
+//! await, for the toolkit glue crates.
 //!
 //! Most of this belongs upstream. The pattern and tone generators fit in
 //! `moq-video`, the audio file source in `moq-audio`, and the rpicam source
@@ -85,6 +87,7 @@ mod error;
 pub mod frames;
 #[cfg(any(feature = "capture", all(target_os = "linux", feature = "rpicam")))]
 pub mod local_task;
+pub mod pending;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 mod portal_grant;
 mod source;

@@ -11,7 +11,7 @@ media relay pulls a broadcast from its publisher when a session names its ticket
 ## Running
 
 ```sh
-cargo run -p iroh-live-relay -- --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls
 ```
 
 Then open `http://localhost:4443/?name=<TICKET>`, over `http`, not `https`.
@@ -19,10 +19,11 @@ Then open `http://localhost:4443/?name=<TICKET>`, over `http`, not `https`.
 path make it pull that ticket. On this open media relay that is every
 session, which suits a media relay on your own machine only.
 
-Without auth flags the media relay is open: anyone may connect and read every
-broadcast on it, and it says so at startup. Any `--auth-*` or `--rcan-*` flag
-makes it private, so only token holders read, and sessions without a token
-get only the `--auth-public-*` prefixes. Read
+The media relay needs an access setting, and refuses to start without one.
+`--auth-open` makes it open: anyone may connect and read every broadcast on
+it, and it says so at startup. Any other `--auth-*` or `--rcan-*` flag makes
+it private, so only token holders read, and sessions without a token get only
+the `--auth-public-*` prefixes. Read
 [Run a media relay](../docs/guides/run-relay.md) before you expose a
 media relay.
 

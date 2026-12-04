@@ -15,10 +15,12 @@ cargo build --release -p iroh-live-relay
 
 ```sh
 cargo build --release -p iroh-live-relay
-./target/release/iroh-live-relay
+./target/release/iroh-live-relay --auth-key public.jwk
 ```
 
-It prints its endpoint id, which publishers pass to `irl publish --relay`,
+The media relay needs an access setting, and refuses to start without one.
+[Choose an access mode](#choose-an-access-mode) below makes the key file and
+picks the flags. It prints its endpoint id, which publishers pass to `irl publish --relay`,
 its access mode, and the address of its web viewer. It logs at `info` unless
 `RUST_LOG` says otherwise.
 
@@ -37,11 +39,11 @@ learn again.
 
 ## Choose an access mode
 
-Without auth flags the media relay is *open*: anyone who reaches it reads
-every broadcast on it, and it warns about this at every start. Use it on your
-own machine or a trusted network. Any `--auth-*` or `--rcan-*` flag makes it
-*private*, so a session gets what its token grants, or the public prefixes
-without one. The [access rules](../reference/relay.md#access) say exactly
+The media relay starts only with an access setting. Any `--auth-*` or
+`--rcan-*` flag makes it *private*, so a session gets what its token grants,
+or the public prefixes without one. `--auth-open` makes it *open* instead:
+anyone who reaches it reads every broadcast on it, and it warns about this at
+every start. Use that on your own machine or a trusted network only. The [access rules](../reference/relay.md#access) say exactly
 what each session gets, and the startup line says which mode the media relay
 runs in.
 

@@ -70,6 +70,14 @@ struct AnnouncedMember {
     broadcasts: BTreeSet<String>,
 }
 
+/// How a room's actor stops.
+enum Exit {
+    /// Stops without telling the others, as when the rooms shut down.
+    Stop,
+    /// Tells the others this member left, then answers a waiting [`Room::leave`](crate::Room::leave).
+    Leave(Option<oneshot::Sender<()>>),
+}
+
 /// The task behind a room: it announces this member and follows the others.
 pub(crate) struct Actor {
     pub(crate) inner: Arc<Inner>,
@@ -96,10 +104,13 @@ impl Drop for Actor {
 impl Actor {
     /// Runs until the room is left, the rooms shut down, or the gossip map ends.
     ///
-    /// `restarts` asks the actor to resubscribe to the gossip map, for tests.
+    /// `dropped` resolves once the room's last handle drops, which leaves the
+    /// room as a request in `inbox` does. `restarts` asks the actor to
+    /// resubscribe to the gossip map, for tests.
     pub(crate) async fn run(
         mut self,
         mut inbox: mpsc::Receiver<oneshot::Sender<()>>,
+        mut dropped: oneshot::Receiver<()>,
         mut restarts: mpsc::Receiver<oneshot::Sender<()>>,
     ) {
         let mut updates = Self::subscribe_map(self.kv.clone());
@@ -120,7 +131,7 @@ impl Actor {
         let mut display_name = self.inner.display_name.watch();
         let mut resubscribes = 0;
 
-        let leave = loop {
+        let exit = loop {
             let mut ended = false;
             let mut restarted = None;
             tokio::select! {
@@ -137,18 +148,23 @@ impl Actor {
                 },
                 changed = local_changed.updated() => {
                     if changed.is_err() {
-                        break None;
+                        break Exit::Stop;
                     }
                     desired.set(self.announcement(false)).ok();
                 }
                 changed = display_name.updated() => {
                     if changed.is_err() {
-                        break None;
+                        break Exit::Stop;
                     }
                     desired.set(self.announcement(false)).ok();
                 }
                 Some(list) = sessions.next() => self.apply_sessions(&list),
-                reply = inbox.recv() => break reply,
+                reply = inbox.recv() => break reply.map_or(Exit::Stop, |reply| Exit::Leave(Some(reply))),
+                // The sender never sends: this resolves once it drops.
+                _ = &mut dropped => {
+                    debug!("the last room handle dropped, leaving");
+                    break Exit::Leave(None);
+                }
                 Some(reply) = restarts.recv() => {
                     ended = true;
                     restarted = Some(reply);
@@ -159,11 +175,11 @@ impl Actor {
                 // shut down a room nobody left.
                 if self.closing() {
                     debug!("the rooms shut down, stopping the room");
-                    break None;
+                    break Exit::Stop;
                 }
                 if resubscribes == MAP_RESUBSCRIBES {
                     warn!("the room's gossip map ended");
-                    break None;
+                    break Exit::Stop;
                 }
                 resubscribes += 1;
                 warn!(
@@ -180,9 +196,14 @@ impl Actor {
         // Stopped first, so a refresh cannot write over the announcement that
         // says this member left.
         drop(announcer);
-        self.shut_down(leave.is_some()).await;
-        if let Some(reply) = leave {
-            reply.send(()).ok();
+        match exit {
+            Exit::Stop => self.shut_down(false).await,
+            Exit::Leave(reply) => {
+                self.shut_down(true).await;
+                if let Some(reply) = reply {
+                    reply.send(()).ok();
+                }
+            }
         }
     }
 
