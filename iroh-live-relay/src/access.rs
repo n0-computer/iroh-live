@@ -615,29 +615,8 @@ impl Config {
                     ),
                 });
             }
-            // A dialed peer is offered the whole origin, as moq-relay clusters do.
-            let cluster = &self.moq.cluster;
-            if !cluster.connect.is_empty() || cluster.api.url.is_some() {
-                warnings.push(
-                    "the cluster peers in [moq.cluster] read every broadcast on this private \
-                     relay, and publish at any path, whatever their tokens grant; list only \
-                     relays you trust as much as this one"
-                        .to_owned(),
-                );
-            }
         }
-        if let Some(internal) = self
-            .moq
-            .internal
-            .listen
-            .filter(|internal| !internal.ip().is_loopback())
-        {
-            warnings.push(format!(
-                "moq-relay's internal listener on {internal} asks for no credential, and lists \
-                 every session with its address and path; bind it to loopback or a private \
-                 network"
-            ));
-        }
+        warnings.extend(self.moq_warnings(mode));
         let pulls = if self.open_pulls {
             "any session that may read the ticket's path"
         } else if !auth.rcan.principals.is_empty() {
@@ -655,6 +634,58 @@ impl Config {
             );
         }
         (lines, warnings)
+    }
+}
+
+impl Config {
+    /// Returns the warnings about the `[moq]` settings that reach past the access settings.
+    fn moq_warnings(&self, mode: AccessMode) -> Vec<String> {
+        let moq = &self.moq;
+        let mut warnings = Vec::new();
+        // A dialed peer is offered the whole origin, as moq-relay clusters do.
+        if !moq.cluster.connect.is_empty() || moq.cluster.api.url.is_some() {
+            warnings.push(
+                "the cluster peers in [moq.cluster] read every broadcast on this relay, and \
+                 publish at any path, past its access settings; list only relays you trust as \
+                 much as this one"
+                    .to_owned(),
+            );
+        }
+        if !moq.connect.tls.fingerprint.is_empty() {
+            warnings.push(
+                "moq.connect.tls.fingerprint trusts the cluster peers by their certificate's \
+                 hash instead of a CA, so a peer's renewed certificate fails until the list \
+                 names it too"
+                    .to_owned(),
+            );
+        }
+        if moq.stats.enabled {
+            let stats = moq.stats.prefix.trim_matches('/');
+            let public = match mode {
+                AccessMode::Open => Some("every session of this open relay".to_owned()),
+                AccessMode::Private => self
+                    .auth
+                    .public
+                    .subscribe
+                    .iter()
+                    .find(|prefix| prefix.overlaps(stats))
+                    .map(|prefix| format!("--auth-public-subscribe {prefix:?}")),
+            };
+            if let Some(public) = public {
+                warnings.push(format!(
+                    "[moq.stats] publishes every session's path under {stats}/, which {public} \
+                     reads; move moq.stats.prefix out of the public area"
+                ));
+            }
+        }
+        if let Some(internal) = moq.internal.listen.filter(|addr| !addr.ip().is_loopback()) {
+            warnings.push(format!(
+                "moq-relay's internal listener on {internal} asks for no credential, and lists \
+                 every session with its address and path; bind it to loopback or a private \
+                 network"
+            ));
+        }
+        warnings
     }
 }
 

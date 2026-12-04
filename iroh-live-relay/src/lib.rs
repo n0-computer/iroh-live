@@ -500,6 +500,14 @@ impl Config {
 /// The keys of moq-relay's config that the `[moq]` table refuses, each with why.
 const REFUSED_MOQ_SETTINGS: &[(&[&str], &str)] = &[
     (&["listen", "bind"], "is set by --bind"),
+    (&["listen", "listen"], "is set by --bind"),
+    (&["server"], "is the released name of [moq.listen], which the relay sets"),
+    (&["client"], "is the released name of [moq.connect]"),
+    (
+        &["connect", "tls", "insecure"],
+        "is refused: it would let anyone on the path pose as a cluster peer, which reads and \
+         publishes every path; trust the peers with moq.connect.tls.root or fingerprint",
+    ),
     (
         &["listen", "tcp"],
         "is not supported: the relay's listeners are --bind, --http-bind and --https-bind",
@@ -1259,6 +1267,10 @@ mod tests {
             ("[moq.web]\nws = true", "WebSocket"),
             ("[moq.auth]\npublic = [\"\"]", "--auth-*"),
             ("[moq.log]\nlevel = \"debug\"", "RUST_LOG"),
+            ("[moq.listen]\nlisten = \"[::]:443\"", "--bind"),
+            ("[moq.server]\nbind = \"[::]:443\"", "[moq.listen]"),
+            ("[moq.client.tls]\nroot = [\"ca.pem\"]", "[moq.connect]"),
+            ("[moq.connect.tls]\ninsecure = true", "pose as a cluster peer"),
         ] {
             let err = toml::from_str::<Config>(table)
                 .expect_err(table)

@@ -534,19 +534,41 @@ fn an_internal_listener_beyond_loopback_warns() {
     assert!(!warns("127.0.0.1:9100"));
 }
 
+/// Reports whether a relay with `args` and the `[moq]` table `moq` warns with a line that holds `needle`.
+fn warns_with_moq(args: &[&str], moq: &str, needle: &str) -> bool {
+    warnings_with_moq(args, moq)
+        .iter()
+        .any(|warning| warning.contains(needle))
+}
+
+/// Cluster peers publish at any path past the access settings, so an open relay warns too.
 #[test]
-fn cluster_peers_on_a_private_relay_warn() {
+fn cluster_peers_warn_on_any_relay() {
     let keys = KeysFile::new();
     let peers = "[cluster]\nconnect = [\"https://peer.example\"]\n";
-    let warns = |args: &[&str], moq: &str| {
-        warnings_with_moq(args, moq)
-            .iter()
-            .any(|warning| warning.contains("cluster peers"))
-    };
-    assert!(warns(&["--auth-key", keys.arg()], peers));
-    assert!(!warns(&["--auth-key", keys.arg()], ""));
-    // An open relay already lets everyone read everything.
-    assert!(!warns(&["--auth-open"], peers));
+    assert!(warns_with_moq(&["--auth-key", keys.arg()], peers, "cluster peers"));
+    assert!(!warns_with_moq(&["--auth-key", keys.arg()], "", "cluster peers"));
+    assert!(warns_with_moq(&["--auth-open"], peers, "cluster peers"));
+}
+
+/// Pinning the cluster peers' certificates warns that a renewal needs a new pin.
+#[test]
+fn a_pinned_peer_certificate_warns() {
+    let pinned = "[connect.tls]\nfingerprint = [\"00ff\"]\n";
+    assert!(warns_with_moq(&["--auth-open"], pinned, "fingerprint"));
+    assert!(!warns_with_moq(&["--auth-open"], "", "fingerprint"));
+}
+
+/// Stats under a public subscribe prefix, or on an open relay, warn that anyone reads every session's path.
+#[test]
+fn stats_in_the_public_area_warn() {
+    let stats = |prefix: &str| format!("[stats]\nenabled = true\nprefix = \"{prefix}\"\n");
+    let public = ["--auth-public-subscribe", "demo"];
+    assert!(warns_with_moq(&public, &stats("demo/stats"), "[moq.stats]"));
+    assert!(!warns_with_moq(&public, &stats(".stats"), "[moq.stats]"));
+    assert!(warns_with_moq(&["--auth-open"], &stats(".stats"), "[moq.stats]"));
+    let everything = ["--auth-public-subscribe", ""];
+    assert!(warns_with_moq(&everything, &stats(".stats"), "[moq.stats]"));
 }
 
 #[test]

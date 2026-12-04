@@ -110,7 +110,10 @@ file. The ones that matter most:
   `/health`, `/nodes` and `/sessions`. Bind it to loopback or a private
   network, since it asks for no credential and lists every session; the
   media relay warns otherwise.
-- `[moq.stats]`: live stats published as MoQ broadcasts.
+- `[moq.stats]`: live stats published as MoQ broadcasts under
+  `moq.stats.prefix`, `.stats` by default. They name every session's path,
+  and any session that may read the prefix reads them, so the media relay
+  warns when a public subscribe prefix covers it, or the relay is open.
 - `[moq.quic]`, `[moq.runtime]`: QUIC tuning and worker threads.
 - `[moq.cluster]` and `[moq.connect]`: the peers the media relay dials to
   form a cluster, and how it dials them.
@@ -130,9 +133,14 @@ The media relay sets the listeners, TLS and auth itself, so the table
 refuses `listen.bind`, `listen.tcp`, `listen.unix`, `listen.tls.cert`,
 `listen.tls.key`, `listen.tls.generate`, `web.http.listen`,
 `web.https.listen`, `web.https.cert`, `web.https.key`, `web.ws`, `auth`,
-`file`, `log` and `handoff`, and names the flag to use instead. It refuses `cluster.lan`
-too: moq-relay lets a LAN peer read and publish every path, past the media
-relay's access settings. The client CAs of `listen.tls.root`,
+`file`, `log` and `handoff`, and names the flag to use instead. It refuses
+moq-relay's released `server`, `client` and `listen.listen` keys too. It
+refuses `cluster.lan`: moq-relay lets a LAN peer read and publish every
+path, past the media relay's access settings. It refuses
+`connect.tls.insecure`, which would let anyone on the network path pose as
+a cluster peer. Pin a peer's certificate with `connect.tls.fingerprint`
+instead, or trust its CA with `connect.tls.root`; the media relay warns
+that a pinned certificate must be pinned again when it is renewed. The client CAs of `listen.tls.root`,
 `web.https.root` and `cluster.listen.root` need `--auth-url`, since only an
 auth server weighs the certificates they verify, and the media relay
 refuses them without it. moq-relay's
@@ -141,7 +149,7 @@ refuses them without it. moq-relay's
 A clustered media relay shares its broadcasts with the peers it dials, as
 moq-relay does: each peer reads every broadcast on it and publishes at any
 path, whatever the access settings say, and the media relay warns about
-this when it is private. List only relays you trust as much as this one.
+this, open or private. List only relays you trust as much as this one.
 A peer that dials this media relay is admitted like any
 session, by its token or the public area. It becomes a cluster peer, whose
 broadcasts count as routes rather than ingest, only with a grant that names
