@@ -109,12 +109,20 @@ On a private channel, add the viewer's key and chain:
 irl watch --key viewer --relay <RELAY_ENDPOINT_ID> --relay-token-file viewer.chain --path channel/main
 ```
 
-In a browser, the media relay's viewer takes the path as the name:
+In a browser on the media relay's machine, the media relay's viewer takes
+the path as the name:
 
 ```text
-http://<relay host>:4443/?name=channel/main
+http://localhost:4443/?name=channel/main
 ```
 
+Browsers on other machines cannot watch it this way yet. The viewer needs
+WebTransport, which a browser allows only in a secure context: a page on
+`https://`, or on `localhost`. A plain `http://<relay host>:4443` page from
+another machine is neither, and the media relay can neither serve the page
+over `https://` with a certificate of your own nor offer a WebSocket
+fallback to a page without WebTransport. Watch from other machines with
+`irl watch`, or open the browser on the media relay's machine.
 [Watch in a browser](browsers.md) explains the address and its certificate.
 
 ## Between turns

@@ -91,8 +91,10 @@ pub(crate) struct RelayTokenArgs {
     /// Presents this token to --relay: a JWT, or an rcan capability chain.
     ///
     /// Other users of this machine can read a command line, so prefer
-    /// --relay-token-file or the IRL_RELAY_TOKEN environment variable. The
-    /// variable is read only with --relay and without either flag.
+    /// --relay-token-file. irl publish also reads the IRL_RELAY_TOKEN
+    /// environment variable, only with --relay and without either flag.
+    /// irl watch never reads it, so it goes to no relay a viewer is
+    /// pointed at.
     #[arg(
         long,
         value_name = "TOKEN",
@@ -110,7 +112,7 @@ pub(crate) struct RelayTokenArgs {
 }
 
 impl RelayTokenArgs {
-    /// Returns the token, from --relay-token, its file, or `var`, the variable's value.
+    /// Returns the token, from --relay-token, its file, or `var`, the variable's value if read.
     ///
     /// The flags win over the variable, which counts only with a `relay`.
     pub(crate) fn token(
@@ -128,7 +130,10 @@ impl RelayTokenArgs {
     }
 }
 
-/// The environment variable `irl publish` and `irl watch` read a relay token from.
+/// The environment variable `irl publish` reads a relay token from.
+///
+/// `irl watch` does not, since its `--relay` may be any media relay a
+/// viewer was told to watch, which must not get the publisher's token.
 pub(crate) const RELAY_TOKEN_VAR: &str = "IRL_RELAY_TOKEN";
 
 /// Parses a broadcast path, such as `channel/main`.
