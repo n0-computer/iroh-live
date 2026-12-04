@@ -200,8 +200,8 @@ const TIMESTAMP_HISTORY: usize = 512;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PublishTiming {
-    /// The timestamp the source gave the frame.
-    pub source: moq_net::Timestamp,
+    /// The timestamp the source gave the frame, on the source's own clock.
+    pub source_timestamp: moq_net::Timestamp,
     /// When the frame entered the source, if known.
     ///
     /// That is when the application pushed the frame into a
@@ -250,7 +250,7 @@ impl TimestampLog {
             (
                 published,
                 PublishTiming {
-                    source,
+                    source_timestamp: source,
                     captured_at,
                     encoded_at: None,
                 },

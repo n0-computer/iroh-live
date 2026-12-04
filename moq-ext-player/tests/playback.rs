@@ -1200,7 +1200,7 @@ async fn a_decoded_timestamp_maps_back_to_its_source_frame() {
         let source = broadcast
             .video_timing(frame.timestamp)
             .unwrap_or_else(|| panic!("{:?} was not published", frame.timestamp))
-            .source;
+            .source_timestamp;
         // `push_frames` stamps frame n at n * 33_333 us.
         assert_eq!(
             source.as_micros().expect("a timed frame") % 33_333,
@@ -1265,7 +1265,7 @@ async fn a_decoded_timestamp_maps_back_to_when_its_frame_was_pushed() {
         let timing = broadcast
             .video_timing(frame.timestamp)
             .expect("published here");
-        let source = timing.source;
+        let source = timing.source_timestamp;
         let captured = timing
             .captured_at
             .expect("a pushed frame has a send instant");
