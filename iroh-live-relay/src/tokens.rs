@@ -304,6 +304,11 @@ mod tests {
         prefix.parse().expect("a prefix")
     }
 
+    /// Returns `key`'s public key as a principal of the whole relay.
+    fn principal(key: &SecretKey) -> RcanPrincipal {
+        RcanPrincipal::new(key.public())
+    }
+
     /// Returns a chain from `principal` to `holder` that reads under `root`.
     fn reader_chain(principal: &SecretKey, holder: &SecretKey, root: &str) -> String {
         let capability = MoqCapability::new().with_subscribe(prefix(root));
@@ -359,7 +364,7 @@ mod tests {
     #[test]
     fn iroh_tokens_send_each_kind_to_its_verifier() {
         let (team, device) = (key(1), key(2));
-        let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
+        let verifier = tokens(&[principal(&team)], false);
         let chain = reader_chain(&team, &device, "");
         let grant = verifier
             .verify(&chain, &request(&device))
@@ -380,7 +385,7 @@ mod tests {
     #[test]
     fn a_chain_from_no_principal_is_refused() {
         let (team, stranger, device) = (key(1), key(3), key(2));
-        let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
+        let verifier = tokens(&[principal(&team)], false);
         let rejection = verifier
             .verify(&reader_chain(&stranger, &device, ""), &request(&device))
             .expect_err("a stranger's chain");
@@ -398,16 +403,16 @@ mod tests {
                 .expect("accepted")
                 .grant
         };
-        let off = tokens(&[RcanPrincipal::new(team.public())], false);
+        let off = tokens(&[principal(&team)], false);
         assert!(!granted(&off, &at_root).allows_publish(&own));
-        let on = tokens(&[RcanPrincipal::new(team.public())], true);
+        let on = tokens(&[principal(&team)], true);
         let grant = granted(&on, &at_root);
         assert!(grant.allows_publish(&own));
         assert!(grant.allows_publish(&format!("rooms/{}/topic/cam", device.public())));
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
         // A principal below the relay root never adds them.
         let space = tokens(
-            &[RcanPrincipal::new(team.public())
+            &[principal(&team)
                 .with_root("spaces/team".parse().expect("a prefix"))],
             true,
         );
@@ -419,7 +424,7 @@ mod tests {
     #[test]
     fn a_chain_must_expire_within_the_lifetime_limit() {
         let (team, device) = (key(1), key(2));
-        let principals = [RcanPrincipal::new(team.public())];
+        let principals = [principal(&team)];
         let capability = MoqCapability::new().with_subscribe(Prefix::all());
         let chain_until = |expires: SystemTime| {
             Chain::issue(
@@ -456,7 +461,7 @@ mod tests {
     #[test]
     fn every_link_must_expire_within_the_lifetime_limit() {
         let (team, holder, device) = (key(1), key(2), key(3));
-        let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
+        let verifier = tokens(&[principal(&team)], false);
         let capability = MoqCapability::new().with_subscribe(Prefix::all());
         let parent = Chain::issue(
             team.as_signing_key(),
@@ -505,7 +510,7 @@ mod tests {
     #[test]
     fn a_short_link_does_not_hide_a_long_one() {
         let (team, alice) = (key(1), key(2));
-        let mut limited = config(&[RcanPrincipal::new(team.public())], false);
+        let mut limited = config(&[principal(&team)], false);
         limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
         let reader = MoqCapability::new().with_subscribe(Prefix::all());
         let holder = alice.public().as_verifying_key();
@@ -527,14 +532,28 @@ mod tests {
         assert!(err.contains("never"), "{err}");
     }
 
-    /// Writes a fresh key to a file in `dir`, and returns it with a verifier of `config` that reads it.
-    fn jwt_tokens(dir: &std::path::Path, mut config: Config) -> (moq_auth::Key, IrohTokens) {
-        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
-        let path = dir.join("keys.jwk");
-        key.to_file(&path).expect("writes the key");
+    /// Writes `keys` as a key set to a file in `dir`, and returns a verifier of `config` that reads it.
+    fn verifier_of(dir: &std::path::Path, keys: &[&moq_auth::Key], mut config: Config) -> IrohTokens {
+        let path = dir.join("keys.json");
+        let keys = keys.iter().map(|key| Arc::new((*key).clone())).collect();
+        moq_auth::KeySet { keys }
+            .to_file(&path)
+            .expect("writes the keys");
         config.auth.key = Some(path.clone());
         let keys = KeyFile::load(&path).expect("keys");
-        (key, IrohTokens::new(Some(keys), None, &config))
+        IrohTokens::new(Some(keys), None, &config)
+    }
+
+    /// Writes a fresh key to a file in `dir`, and returns it with a verifier of `config` that reads it.
+    fn jwt_tokens(dir: &std::path::Path, config: Config) -> (moq_auth::Key, IrohTokens) {
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        let verifier = verifier_of(dir, &[&key], config);
+        (key, verifier)
+    }
+
+    /// Returns `device`'s request for a session at the relay root.
+    fn at_root(device: &SecretKey) -> PeerRequest<EndpointId> {
+        PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect)
     }
 
     /// Returns a JWT signed with `key`, rooted at `root`, that reads everything below it for an hour.
@@ -563,7 +582,7 @@ mod tests {
         let own = format!("live/{}/cam", device.public());
         let dir = tempfile::tempdir().expect("a temp dir");
         let (key, verifier) = jwt_tokens(dir.path(), config(&[], true));
-        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        let request = at_root(&device);
         let whole = verifier
             .verify(&publisher_jwt(&key, ""), &request)
             .expect("admitted");
@@ -581,7 +600,7 @@ mod tests {
         let own = format!("live/{}/cam", device.public());
         let dir = tempfile::tempdir().expect("a temp dir");
         let (key, verifier) = jwt_tokens(dir.path(), config(&[], true));
-        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        let request = at_root(&device);
         let viewer = verifier.verify(&jwt(&key, ""), &request).expect("admitted");
         assert!(viewer.grant.allows_subscribe(&own));
         assert!(viewer.grant.publish.is_empty(), "{viewer:?}");
@@ -592,8 +611,8 @@ mod tests {
     fn own_paths_reach_every_token_under_everyone() {
         let (team, device) = (key(1), key(2));
         let own = format!("live/{}/cam", device.public());
-        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
-        let space = RcanPrincipal::new(team.public()).with_root(prefix("spaces/team"));
+        let request = at_root(&device);
+        let space = principal(&team).with_root(prefix("spaces/team"));
         let dir = tempfile::tempdir().expect("a temp dir");
         let (key, verifier) = jwt_tokens(dir.path(), config_with(&[space], OwnPaths::Everyone));
         for token in [
@@ -612,8 +631,11 @@ mod tests {
         let device = key(2);
         let own = format!("live/{}/cam", device.public());
         let dir = tempfile::tempdir().expect("a temp dir");
-        let unscoped = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
-        let scoped = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
+        // A set of several keys verifies only tokens that name their key.
+        let kid = |id: &str| Some(moq_auth::KeyId::decode(id).expect("a key id"));
+        let unscoped =
+            moq_auth::Key::generate(moq_auth::Algorithm::HS256, kid("unscoped")).expect("a key");
+        let scoped = moq_auth::Key::generate(moq_auth::Algorithm::HS256, kid("scoped"))
             .expect("a key")
             .with_scope(moq_auth::Scope {
                 root: String::new(),
@@ -621,15 +643,8 @@ mod tests {
                 subscribe: moq_net::Prefixes::all(),
             })
             .expect("a scope");
-        let set = moq_auth::KeySet {
-            keys: vec![Arc::new(scoped.clone()), Arc::new(unscoped.clone())],
-        };
-        let path = dir.path().join("keys.json");
-        set.to_file(&path).expect("writes the set");
-        let mut config = config(&[], true);
-        config.auth.key = Some(path.clone());
-        let verifier = IrohTokens::new(Some(KeyFile::load(&path).expect("keys")), None, &config);
-        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        let verifier = verifier_of(dir.path(), &[&scoped, &unscoped], config(&[], true));
+        let request = at_root(&device);
         let granted = |key: &moq_auth::Key| {
             verifier
                 .verify(&publisher_jwt(key, ""), &request)
@@ -657,13 +672,8 @@ mod tests {
             .expect("a key")
             .with_scope(scope)
             .expect("a scope");
-        let path = dir.path().join("keys.jwk");
-        key.to_file(&path).expect("writes the key");
-        let mut config = config(&[], true);
-        config.auth.key = Some(path.clone());
-        let keys = KeyFile::load(&path).expect("keys");
-        let verifier = IrohTokens::new(Some(keys), None, &config);
-        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        let verifier = verifier_of(dir.path(), &[&key], config(&[], true));
+        let request = at_root(&device);
         // The scope's subtree, spelled from the root `/`.
         let claims = moq_auth::Claims::default()
             .with_root("")
@@ -682,7 +692,7 @@ mod tests {
     #[test]
     fn a_chain_that_ends_at_another_key_is_refused() {
         let (team, alice) = (key(1), key(2));
-        let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
+        let verifier = tokens(&[principal(&team)], false);
         let gate_to = |audience: &SecretKey| {
             Chain::issue(
                 team.as_signing_key(),
@@ -714,7 +724,7 @@ mod tests {
     #[test]
     fn a_chain_is_matched_to_a_principal_first_and_decoded_once() {
         let (team, stranger, device) = (key(1), key(3), key(2));
-        let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
+        let verifier = tokens(&[principal(&team)], false);
         // A stranger's chain with a broken signature names the principal
         // that issued it, which is all the relay reads of it.
         let mut bytes = reader_chain(&stranger, &device, "")
