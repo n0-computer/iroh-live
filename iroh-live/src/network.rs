@@ -33,7 +33,11 @@ pub trait SubscriptionExt: sealed::Sealed {
     /// session re-resolves through that session only. One that
     /// [keeps open](Subscription::keep_open) reads each broadcast the
     /// subscription moves to, waits through the gaps between them, and
-    /// closes with the subscription. The catalog arrives later: watch
+    /// closes with the subscription. It reads the broadcasts the
+    /// subscription hands it rather than the route table, so its
+    /// `RemoteBroadcast::mux_source` resolves no sibling broadcasts: a
+    /// track that a catalog places in another broadcast is not found. The
+    /// catalog arrives later: watch
     /// [`RemoteBroadcast::catalog`] for it.
     #[must_use]
     fn remote_broadcast(&self) -> RemoteBroadcast;
