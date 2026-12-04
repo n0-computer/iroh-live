@@ -329,7 +329,8 @@ impl IrohSessions {
         // arrives once the drain started is not counted: an iroh-live client
         // dials it on the GOAWAY, and leaves its old session only once the
         // new one is up, so a drain that waited for it would never end
-        // early. It serves until the relay stops.
+        // early. It serves until the drain's deadline, or until the relay
+        // stops.
         let draining = (!self.served.draining()).then(|| self.served.drain.serve());
         // Bounded by the drain's deadline too, so a peer that stalls the
         // reply cannot hold the drain past it.

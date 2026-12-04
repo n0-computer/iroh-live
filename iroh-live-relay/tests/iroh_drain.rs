@@ -191,6 +191,30 @@ fn unauthorized(err: &moq_net::Error) -> bool {
     )
 }
 
+/// Reports whether `err` closed a session because it outlasted the drain's deadline.
+fn cut_by_drain(err: &moq_net::Error) -> bool {
+    matches!(
+        err,
+        moq_net::Error::GoawayTimeout
+            | moq_net::Error::Session(moq_net::SessionError::GoawayTimeout)
+    )
+}
+
+/// moq-relay's drain deadline, which the media relay keeps at its default.
+const DRAIN_TIMEOUT: Duration = moq_relay::DEFAULT_DRAIN_TIMEOUT;
+
+/// Asserts that `took`, from the start of a drain, ends at about its deadline.
+fn ended_at_the_deadline(took: Duration) {
+    assert!(
+        took >= DRAIN_TIMEOUT - Duration::from_millis(500),
+        "ended before the deadline, after {took:?}"
+    );
+    assert!(
+        took < DRAIN_TIMEOUT + Duration::from_secs(4),
+        "ended long after the deadline, after {took:?}"
+    );
+}
+
 /// A drain sends a live iroh session a GOAWAY, and the relay returns once the client left.
 #[tokio::test]
 async fn an_iroh_session_gets_a_goaway_when_the_relay_drains() {
@@ -310,4 +334,63 @@ async fn a_drain_ends_once_a_redialing_iroh_live_node_moved_off() {
     assert!(took < Duration::from_secs(5), "the drain took {took:?}");
     node.shutdown().await;
     endpoint.close().await;
+}
+
+/// An iroh client that ignores the GOAWAY is closed at the drain's deadline, and the relay then returns.
+///
+/// Takes the drain's ten seconds.
+#[tokio::test]
+async fn a_drain_closes_an_iroh_session_that_ignores_its_goaway() {
+    let relay = Running::open().await;
+    let client = endpoint().await;
+    let path = format!("live/{}/stubborn", client.id());
+    let raw = RawClient::connect(&client, relay.relay_id, &path, None).await;
+    relay.routed(&path).await;
+
+    let since = Instant::now();
+    relay.trigger.start();
+    raw.goaway().await;
+    let err = step("the session to close", raw.session.closed()).await;
+    assert!(cut_by_drain(&err), "closed with {err:?}");
+    ended_at_the_deadline(since.elapsed());
+    let took = relay.stopped(since).await;
+    ended_at_the_deadline(took);
+}
+
+/// An iroh session that arrives during the drain gets no GOAWAY, and is closed at the drain's deadline.
+///
+/// A client that ignores its GOAWAY holds the drain open until the
+/// deadline. Takes the drain's ten seconds.
+#[tokio::test]
+async fn an_iroh_session_that_arrives_during_the_drain_is_cut_at_its_deadline() {
+    let relay = Running::open().await;
+    let client = endpoint().await;
+    let path = format!("live/{}/stubborn", client.id());
+    let stubborn = RawClient::connect(&client, relay.relay_id, &path, None).await;
+    relay.routed(&path).await;
+
+    let since = Instant::now();
+    relay.trigger.start();
+    stubborn.goaway().await;
+
+    let late_client = endpoint().await;
+    let late_path = format!("live/{}/late", late_client.id());
+    let late = RawClient::connect(&late_client, relay.relay_id, &late_path, None).await;
+    relay.routed(&late_path).await;
+    // The drain does not ask the late session to move.
+    let goaway = late.session.draining();
+    let asked = tokio::time::timeout(
+        Duration::from_secs(2),
+        kio::wait(|waiter| goaway.poll(waiter)),
+    )
+    .await;
+    assert!(asked.is_err(), "the late session got a GOAWAY");
+
+    let err = step("the late session to close", late.session.closed()).await;
+    assert!(cut_by_drain(&err), "closed with {err:?}");
+    ended_at_the_deadline(since.elapsed());
+    let err = step("the stubborn session to close", stubborn.session.closed()).await;
+    assert!(cut_by_drain(&err), "closed with {err:?}");
+    let took = relay.stopped(since).await;
+    ended_at_the_deadline(took);
 }
