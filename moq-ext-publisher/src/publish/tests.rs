@@ -937,6 +937,39 @@ async fn an_encoding_alone_encodes_the_current_source_again() {
     );
 }
 
+/// An encoding alone does not overtake a call still opening its source, which then uses the encoding.
+#[tokio::test]
+async fn an_encoding_alone_leaves_a_pending_call_its_slot() {
+    let broadcast = LocalBroadcast::new();
+    broadcast
+        .set_media(test_spec("test"))
+        .await
+        .expect("the pattern opens");
+    let pending = MediaSpec::from(test_spec("test:gradient")).with_options(
+        moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(32, 24)),
+    );
+    let claims = broadcast.claim(&pending);
+    let ladder =
+        MediaSpec::default().with_video_encoding(VideoEncoding::single(VideoRendition::p360()));
+    broadcast.set_media(ladder).await.expect("a valid encoding");
+    assert_eq!(renditions(&broadcast), ["360p"]);
+    broadcast
+        .set_claimed(pending, claims)
+        .await
+        .expect("the gradient opens");
+    let video = broadcast.video_source().expect("the gradient");
+    assert_eq!(
+        video.format().size,
+        moq_video::Size::new(32, 24),
+        "the encoding overtook the pending call"
+    );
+    assert_eq!(
+        renditions(&broadcast),
+        ["360p"],
+        "the call lost the encoding"
+    );
+}
+
 /// A call that a later change of its slot overtook drops what it opened.
 ///
 /// The first call claims the video, the second sets it, and the first then

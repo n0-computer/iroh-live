@@ -129,7 +129,9 @@ source that fails to open leaves the broadcast as it was. Then it calls
 - `rpicam` publishes the H.264 the Pi encodes, sized by the options.
 - Each slot counts the calls that change it. `set_media` notes the count
   when it starts and sets a slot only if no later call changed it while it
-  opened its sources, so overlapping calls apply in call order.
+  opened its sources, so overlapping calls apply in call order. An
+  encoding without a source opens nothing and does not count, so a camera
+  that is still opening keeps its slot and starts in the new encoding.
 
 `AudioSource` has these constructors:
 

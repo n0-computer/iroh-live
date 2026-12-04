@@ -495,18 +495,23 @@ struct Slot<S> {
     source: Option<S>,
 }
 
-/// One slot of a broadcast: its task, the last encoding `E` it was given, and its claim count.
+/// One slot of a broadcast: its task, the last encoding `E` it was given, and its last claim.
 #[derive(Debug)]
 struct SlotCell<E, S> {
     slot: Option<Slot<S>>,
     /// The last encoding a caller gave this slot, which a later spec reuses.
     encoding: Option<E>,
-    /// Counts the calls that changed or claimed this slot.
+    /// Numbers the claims on this slot and the tasks it starts, from 1.
     ///
-    /// [`LocalBroadcast::set_media`] notes the count when it starts, and sets
-    /// the slot only if no later call changed or claimed it while it opened
-    /// its sources. The count at a change is also the generation of the task
-    /// it starts, which the status checks each report against.
+    /// A task's number is its generation, which the status checks each
+    /// report against.
+    count: u64,
+    /// The number of the last call that named a source for this slot, set one, or cleared it.
+    ///
+    /// [`LocalBroadcast::set_media`] notes its claim when it is called, and
+    /// sets the slot only if it still holds the last claim once its sources
+    /// are open. An encoding alone starts a task without a claim, so a call
+    /// still opening its source keeps the slot and takes the new encoding.
     claim: u64,
 }
 
@@ -515,8 +520,23 @@ impl<E, S> Default for SlotCell<E, S> {
         Self {
             slot: None,
             encoding: None,
+            count: 0,
             claim: 0,
         }
+    }
+}
+
+impl<E, S> SlotCell<E, S> {
+    /// Returns the next number of this slot.
+    fn next_number(&mut self) -> u64 {
+        self.count += 1;
+        self.count
+    }
+
+    /// Takes the next number as the slot's last claim, which overtakes every earlier one.
+    fn new_claim(&mut self) -> u64 {
+        self.claim = self.next_number();
+        self.claim
     }
 }
 
@@ -699,6 +719,7 @@ impl LocalBroadcast {
         encoding.validate(source.format().rate)?;
         let mut cell = self.shared.video.lock().expect("poisoned");
         self.check_open()?;
+        cell.new_claim();
         cell.encoding = Some(encoding.clone());
         self.start_video(&mut cell, source, encoding);
         Ok(())
@@ -739,6 +760,7 @@ impl LocalBroadcast {
     pub fn set_encoded_video(&self, source: EncodedVideo) -> Result<(), Error> {
         let mut cell = self.shared.video.lock().expect("poisoned");
         self.check_open()?;
+        cell.new_claim();
         self.start_encoded_video(&mut cell, source);
         Ok(())
     }
@@ -771,6 +793,7 @@ impl LocalBroadcast {
     pub fn set_encoded_audio(&self, source: EncodedAudio) -> Result<(), Error> {
         let mut cell = self.shared.audio.lock().expect("poisoned");
         self.check_open()?;
+        cell.new_claim();
         self.start_encoded_audio(&mut cell, source);
         Ok(())
     }
@@ -813,6 +836,7 @@ impl LocalBroadcast {
         encoding.validate()?;
         let mut cell = self.shared.audio.lock().expect("poisoned");
         self.check_open()?;
+        cell.new_claim();
         cell.encoding = Some(encoding.clone());
         self.start_audio(&mut cell, source, encoding);
         Ok(())
@@ -1044,8 +1068,9 @@ impl LocalBroadcast {
     ///
     /// The new task finishes the old one before it takes the track names. The
     /// status moves to the new generation under the same lock, so a late report
-    /// from the old task cannot land on the new slot. Counts as a change of
-    /// the slot for [`set_media`](Self::set_media).
+    /// from the old task cannot land on the new slot. The caller claims the
+    /// slot first if the change should overtake a pending
+    /// [`set_media`](Self::set_media).
     fn replace<E, S, F, Fut>(
         &self,
         medium: Medium,
@@ -1071,8 +1096,7 @@ impl LocalBroadcast {
                 info_span!(parent: &shared.span, "audio"),
             ),
         };
-        cell.claim += 1;
-        let generation = cell.claim;
+        let generation = cell.next_number();
         let handing_over = Arc::new(AtomicBool::new(false));
         let job = Job {
             producer: shared.producer.clone(),
@@ -1097,7 +1121,7 @@ impl LocalBroadcast {
 
     /// Stops the task in `cell`, and lets it finish its tracks in the background.
     fn clear<E, S>(&self, medium: Medium, cell: &mut SlotCell<E, S>) {
-        cell.claim += 1;
+        cell.new_claim();
         if let Some(previous) = cell.slot.take() {
             self.shared.status.clear(medium, previous.generation);
             self.retire(medium, previous);
@@ -1109,7 +1133,7 @@ impl LocalBroadcast {
     /// For a track [`set_media`](Self::set_media) leaves out of a file.
     #[cfg(feature = "file")]
     fn leave_out<E, S>(&self, medium: Medium, cell: &mut SlotCell<E, S>, reason: Error) {
-        cell.claim += 1;
+        cell.new_claim();
         warn!(parent: &self.shared.span, ?medium, error = %reason, "left out of the file");
         self.shared.status.fail(medium, ByPtr::new(reason));
         if let Some(previous) = cell.slot.take() {

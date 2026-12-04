@@ -13,7 +13,7 @@ use tracing::debug;
 
 #[cfg(feature = "file")]
 use super::Medium;
-use super::{AudioEncoding, LocalBroadcast, SlotCell, VideoEncoding};
+use super::{AudioEncoding, LocalBroadcast, VideoEncoding};
 
 /// What [`LocalBroadcast::set_media`] changes: sources by name, how they open, and how they encode.
 ///
@@ -239,14 +239,18 @@ impl LocalBroadcast {
     ///
     /// Every source opens before any is set, so a source that fails to open
     /// leaves the broadcast as it was. The last call wins: the call claims
-    /// the slots its spec names when it is made, before the future runs. A
+    /// the slots its spec names a source for when it is made, before the
+    /// future runs. A
     /// slot that a later `set_media`, a setter or a `clear_*` changes before
     /// the future finishes keeps that change, and the source this call opened
-    /// for it is dropped. The options follow the same rule.
+    /// for it is dropped. The options follow the same rule. An encoding
+    /// without a source claims nothing and applies when the future runs, so
+    /// a call still opening a source for that slot keeps it and uses the new
+    /// encoding.
     ///
     /// Cancellation safe: dropping the future drops the sources it opened.
     /// A dropped call, and one that fails, still counts as the last call of
-    /// the slots it names, so an earlier call still opening for them sets
+    /// the slots it claimed, so an earlier call still opening for them sets
     /// nothing.
     ///
     /// # Errors
@@ -292,15 +296,20 @@ impl LocalBroadcast {
         async move { self.set_claimed(spec, claims?).await }
     }
 
-    /// Notes a call that is about to change the slots `spec` names.
+    /// Notes a call that is about to change the slots whose source `spec` names.
+    ///
+    /// An encoding alone claims nothing: it opens nothing, so a call still
+    /// opening a source for the slot keeps it and reads the new encoding.
     pub(super) fn claim(&self, spec: &MediaSpec) -> Claims {
-        let names_video = spec.video.is_some() || spec.video_encoding.is_some();
-        let names_audio = spec.audio.is_some() || spec.audio_encoding.is_some();
         Claims {
-            video: names_video
-                .then(|| next_claim(&mut self.shared.video.lock().expect("poisoned"))),
-            audio: names_audio
-                .then(|| next_claim(&mut self.shared.audio.lock().expect("poisoned"))),
+            video: spec
+                .video
+                .is_some()
+                .then(|| self.shared.video.lock().expect("poisoned").new_claim()),
+            audio: spec
+                .audio
+                .is_some()
+                .then(|| self.shared.audio.lock().expect("poisoned").new_claim()),
             options: spec.options.is_some().then(|| {
                 let mut kept = self.shared.options.lock().expect("poisoned");
                 kept.claim += 1;
@@ -326,8 +335,15 @@ impl LocalBroadcast {
         let mut video_cell = self.shared.video.lock().expect("poisoned");
         let mut audio_cell = self.shared.audio.lock().expect("poisoned");
         self.check_open()?;
-        let video_wins = claims.video == Some(video_cell.claim);
-        let audio_wins = claims.audio == Some(audio_cell.claim);
+        // An encoding alone applies without a claim.
+        let video_wins = match claims.video {
+            Some(claim) => claim == video_cell.claim,
+            None => spec.video_encoding.is_some(),
+        };
+        let audio_wins = match claims.audio {
+            Some(claim) => claim == audio_cell.claim,
+            None => spec.audio_encoding.is_some(),
+        };
         if claims.video.is_some() && !video_wins {
             debug!(parent: &self.shared.span, "a later call changed the video first");
         }
@@ -420,12 +436,6 @@ pub(super) struct Claims {
 pub(super) struct KeptOptions {
     claim: u64,
     options: OpenOptions,
-}
-
-/// Counts one more claim on `cell` and returns its number.
-fn next_claim<E, S>(cell: &mut SlotCell<E, S>) -> u64 {
-    cell.claim += 1;
-    cell.claim
 }
 
 /// Opens the video and the audio `spec` names with `options`, each `None` if the spec leaves it out.
