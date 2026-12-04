@@ -166,5 +166,4 @@ dependencies cannot be published. See
   [Platform support](platforms.md).
 - No node forwards another node's broadcasts. Only a media relay does.
 - A media relay cannot revoke a JWT before it expires, except by removing its
-  key, and revokes an rcan chain only through its operator's
-  `--rcan-revoked` file.
+  key, nor an rcan chain, except by removing its principal and restarting.

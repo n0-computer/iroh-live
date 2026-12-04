@@ -1,4 +1,4 @@
-//! `irl rcan`: mints, delegates, inspects and revokes rcan capability chains.
+//! `irl rcan`: mints and delegates rcan capability chains.
 //!
 //! A relay with `--rcan-principal <KEY>` admits iroh clients that present a
 //! chain the key issued. The library side is [`Chain`].
@@ -9,15 +9,12 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use iroh::{EndpointId, PublicKey};
-use iroh_live::node::policy::{Chain, ChainError, MoqCapability, Purpose, RcanVerifier};
+use iroh_live::node::policy::{Chain, ChainError, MoqCapability};
 use moq_net::Prefixes;
 use n0_error::{Result, anyerr};
 
 use crate::{
-    args::{
-        RcanCommand, RcanDelegateArgs, RcanGrantArgs, RcanInspectArgs, RcanMintArgs, RcanRevokeArgs,
-    },
+    args::{RcanCommand, RcanDelegateArgs, RcanGrantArgs, RcanMintArgs},
     keys,
 };
 
@@ -31,18 +28,6 @@ pub(crate) fn run(command: &RcanCommand) -> Result {
         RcanCommand::Delegate(args) => {
             let key = keys::stored_secret_key(&args.key)?;
             output(&delegate(&key, args)?, &args.grant)
-        }
-        RcanCommand::Inspect(args) => {
-            print!("{}", inspect(args)?);
-            Ok(())
-        }
-        RcanCommand::Revoke(args) => {
-            println!("{}", revoke(args)?);
-            eprintln!(
-                "note: append the line above to the relay's --rcan-revoked file; it refuses every \
-                 chain that holds the link"
-            );
-            Ok(())
         }
     }
 }
@@ -144,99 +129,6 @@ fn capability(grant: &RcanGrantArgs) -> MoqCapability {
         .with_pull(pull)
 }
 
-/// Returns the description of the chain `args` names, and of the grant a relay computes.
-fn inspect(args: &RcanInspectArgs) -> Result<String> {
-    let chain = read_chain(&args.chain)?;
-    let mut out = String::new();
-    let mut ignored = Vec::new();
-    for (index, link) in chain.describe().iter().enumerate() {
-        let issuer = public_key(link.issuer.as_bytes())?;
-        let audience = public_key(link.audience.as_bytes())?;
-        let expires = link.expires.map_or_else(|| "never".to_owned(), expiry);
-        let auto = if link.auto { ", auto-delegation" } else { "" };
-        out.push_str(&format!(
-            "link {}: {issuer} -> {audience}, until {expires}{auto}\n",
-            index + 1
-        ));
-        let grants = link.grants.iter().chain(&link.foreign).cloned();
-        let grants: Vec<String> = grants.collect();
-        let grants = if grants.is_empty() {
-            "nothing".to_owned()
-        } else {
-            grants.join(", ")
-        };
-        out.push_str(&format!("  {grants}\n"));
-        ignored.extend(link.foreign.iter().cloned());
-    }
-    let capability = chain.capability();
-    out.push_str(&format!(
-        "grant under moq/: subscribe {}, publish {}, pull {}\n",
-        prefixes(&capability.subscribe),
-        prefixes(&capability.publish),
-        prefixes(&capability.pull)
-    ));
-    ignored.sort();
-    ignored.dedup();
-    if !ignored.is_empty() {
-        out.push_str(&format!(
-            "not a moq grant, ignored: {}\n",
-            ignored.join(", ")
-        ));
-    }
-    let Some(principal) = &args.principal else {
-        return Ok(out);
-    };
-    let peer: EndpointId = match args.peer {
-        Some(peer) => peer,
-        None => public_key(chain.holder().as_bytes())?,
-    };
-    let verifier = RcanVerifier::new(principal.as_verifying_key());
-    match verifier.verify_chain(&chain, &peer, Purpose::Session) {
-        Ok(authorization) => {
-            let pulls = verifier
-                .verify_chain(&chain, &peer, Purpose::Pull)
-                .map(|pull| pull.grant.subscribe)
-                .unwrap_or_default();
-            out.push_str(&format!(
-                "a relay with --rcan-principal {principal} admits {}:\n  subscribe {}, publish {}, pull {}\n  until {}\n",
-                peer.fmt_short(),
-                prefixes(&authorization.grant.subscribe),
-                prefixes(&authorization.grant.publish),
-                prefixes(&pulls),
-                authorization.expires.map_or_else(|| "never".to_owned(), expiry),
-            ));
-        }
-        Err(rejection) => {
-            out.push_str(&format!(
-                "a relay with --rcan-principal {principal} refuses {}: {}\n",
-                peer.fmt_short(),
-                rejection
-            ));
-        }
-    }
-    Ok(out)
-}
-
-/// Returns the line that revokes the link of the chain `args` names.
-fn revoke(args: &RcanRevokeArgs) -> Result<String> {
-    let chain = read_chain(&args.chain)?;
-    args.link
-        .checked_sub(1)
-        .and_then(|index| chain.link_string(index))
-        .ok_or_else(|| {
-            anyerr!(
-                "--link {} is not a link of the chain, which has links 1 to {}",
-                args.link,
-                chain.link_count()
-            )
-        })
-}
-
-/// Returns the ed25519 key with these bytes as an iroh public key.
-fn public_key(key: &[u8; 32]) -> Result<PublicKey> {
-    PublicKey::from_bytes(key).map_err(|err| anyerr!("{err}"))
-}
-
 /// Returns the token in the file at `path`, or `-` for standard input.
 ///
 /// A file in a chain's binary form, as `irl rcan mint --out` writes it,
@@ -287,35 +179,10 @@ fn is_binary(bytes: &[u8]) -> bool {
         .is_some_and(|first| first.is_ascii_control() && !first.is_ascii_whitespace())
 }
 
-/// Formats `prefixes` as a comma-separated list, with "everything" for the empty prefix.
-fn prefixes(prefixes: &Prefixes) -> String {
-    if prefixes.is_empty() {
-        return "nothing".to_owned();
-    }
-    prefixes
-        .iter()
-        .map(|prefix| match prefix.as_str() {
-            "" => "everything",
-            text => text,
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// Formats an expiry as a UTC time, and how far from now it is.
-fn expiry(at: SystemTime) -> String {
-    let when = humantime::format_rfc3339_seconds(at);
-    match at.duration_since(SystemTime::now()) {
-        Ok(left) => format!(
-            "{when} (in {})",
-            humantime::format_duration(Duration::from_secs(left.as_secs()))
-        ),
-        Err(_) => format!("{when} (expired)"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use iroh::PublicKey;
+    use iroh_live::node::policy::{Purpose, RcanVerifier};
     use moq_net::Prefix;
 
     use super::*;
@@ -384,6 +251,9 @@ mod tests {
         assert!(authorization.grant.publish.is_empty());
         let expires = authorization.expires.expect("an expiry");
         assert!(expires <= SystemTime::now() + Duration::from_secs(601));
+        // The token form reads as well as the binary one.
+        let token_path = chain_file(dir.path(), "device.rcan", delegated.to_token().as_bytes());
+        assert_eq!(read_chain(&token_path).expect("a token"), delegated);
 
         // Narrowing to something the chain does not cover is refused.
         let mut widen = delegate_args(device.public(), issued_path.clone());
@@ -394,17 +264,6 @@ mod tests {
         // Another key cannot delegate alice's chain.
         let foreign = delegate_args(device.public(), issued_path);
         delegate(&team, &foreign).expect_err("not the holder");
-
-        // The token form reads as well as the binary one.
-        let shown = inspect(&RcanInspectArgs {
-            chain: chain_file(dir.path(), "device.rcan", delegated.to_token().as_bytes()),
-            principal: Some(team.public()),
-            peer: None,
-        })
-        .expect("shown");
-        assert!(shown.contains("link 2"), "{shown}");
-        assert!(shown.contains("read:moq/"), "{shown}");
-        assert!(shown.contains("admits"), "{shown}");
 
         mint(&team, &mint_args(alice.public())).expect_err("grants nothing");
     }
@@ -457,9 +316,9 @@ mod tests {
         assert!(err.to_string().contains("--pull"), "{err}");
     }
 
-    /// `--all` grants every path, and `revoke` prints a link as the relay's file lists it.
+    /// `--all` grants every path, and a binary chain file reads as the chain's token.
     #[test]
-    fn all_grants_everything_and_revoke_prints_a_link() {
+    fn all_grants_everything() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let (team, alice) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
         let mut issue = mint_args(alice.public());
@@ -470,19 +329,6 @@ mod tests {
             iroh_live::node::Grant::everything()
         );
         let path = chain_file(dir.path(), "alice.rcan", &chain.to_bytes());
-        let line = revoke(&RcanRevokeArgs {
-            chain: path.clone(),
-            link: 1,
-        })
-        .expect("a link");
-        assert_eq!(Some(line), chain.link_string(0));
-        for link in [0, 2] {
-            revoke(&RcanRevokeArgs {
-                chain: path.clone(),
-                link,
-            })
-            .expect_err("no such link");
-        }
         assert_eq!(read_token_file(&path).expect("a token"), chain.to_token());
     }
 }

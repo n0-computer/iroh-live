@@ -33,7 +33,6 @@ the media relay at once.
 | `--http-bind <ADDR>` | the address `--bind` bound, over TCP | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
 | `--auth-key <PATH>` | none | Verifies JWTs from browsers and iroh clients with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
 | `--rcan-principal <KEY>` | none | Accepts rcan capability chains that this key issued, from iroh clients. Repeatable |
-| `--rcan-revoked <PATH>` | none | Refuses chains that hold a link this file lists, see [Revocation](#revocation) |
 | `--auth-url <URL>` | none | Asks this auth server about every browser session, as moq-relay does |
 | `--auth-public-publish <PREFIX>` | none | Lets sessions without a token publish under these prefixes |
 | `--auth-public-subscribe <PREFIX>` | none | Lets sessions without a token subscribe under these prefixes |
@@ -101,8 +100,6 @@ The media relay refuses to start when the flags contradict each other:
   read-only access.
 - A private media relay that would admit no reader: no key, no principal, no
   public subscribe prefix and no `--auth-url`.
-- `--rcan-revoked` without `--rcan-principal`, or a file it names that
-  cannot be read.
 - A zero `--max-session` or `--max-token-lifetime`.
 
 ### Which verifier decides a token
@@ -155,21 +152,12 @@ resource `moq/P/`:
 
 A resource without the trailing `/`, a resource outside `moq/`, and a range
 that is no whole subtree grant nothing here. The chain carries them, and the
-media relay ignores them. A chain that grants no path is refused.
+media relay ignores them. A chain that grants no path is refused, and a
+chain stays valid until its earliest link expires.
 [Use tokens](../advanced/tokens.md#delegate-with-rcan) shows how to issue
 chains, and
 [Capability chains](../internals/auth-explained.md#capability-chains) has
 the format.
-
-### Revocation
-
-A chain stays valid until its earliest link expires, unless the media relay
-lists one of its links in its `--rcan-revoked` file. The file holds one link
-per line, as the lowercase base32 of its encoding, which `irl rcan revoke`
-prints. Blank lines and lines starting with `#` are skipped. The media relay
-reads the file again every second, and decides every live iroh session again
-when the list changed, so a session through a newly revoked link closes. A
-file that cannot be read later keeps the links last read.
 
 ## Embedding
 
@@ -267,7 +255,6 @@ The media relay does not read `IROH_SECRET`. Its key lives in a file, see
 |---|---|
 | `$IROH_LIVE_RELAY_DATA/iroh_secret_key`, or `<data dir>/iroh-live-relay/iroh_secret_key` | The media relay's secret key, which fixes its endpoint id |
 | `--auth-key` | The JWT verification keys, read every second |
-| `--rcan-revoked` | Revoked chain links, read every second |
 
 `<data dir>` is the platform's data directory, such as `~/.local/share` on
 Linux. The media relay makes the directory and the key on its first start. A

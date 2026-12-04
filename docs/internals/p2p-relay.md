@@ -36,7 +36,7 @@ private media relay, with any `--auth-*` or `--rcan-*` flag, gives a client
 with a valid JWT or rcan chain what the token grants, and a client without
 one the public prefixes or nothing. The media relay closes a session when
 its authorization expires, and decides live sessions again when the key
-file, the revocations or the policy change, so the client redials with a
+file or the policy changes, so the client redials with a
 fresh token. Browsers go through moq-relay's admissions, which the media
 relay answers with the open grant or the browser's JWT. The
 [`iroh-live-relay` reference](../reference/relay.md) lists the flags, and
