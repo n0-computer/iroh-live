@@ -127,7 +127,7 @@ The media relay is private, and does not accept the token, or there is none.
 Pass a token with `--relay-token-file`: a JWT signed with the media relay's
 key, or an rcan chain from one of its principals. A chain also needs `--key`
 with the key its last link names. An expired token needs a fresh one. The
-media relay's startup line lists what it accepts.
+[access rules](relay.md#access) list what the media relay accepts.
 
 ### `irl watch` cannot play a broadcast that is on the media relay
 

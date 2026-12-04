@@ -1,6 +1,6 @@
 //! The media relay binary: [`iroh_live_relay::run`] behind a command line.
 
-use clap::{CommandFactory, FromArgMatches, Parser};
+use clap::Parser;
 
 /// The media relay's command line.
 #[derive(Parser)]
@@ -21,7 +21,6 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let matches = Cli::command().get_matches();
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
-    Ok(iroh_live_relay::run(cli.relay.merge_file(&matches)?).await?)
+    let cli = Cli::parse();
+    Ok(iroh_live_relay::run(cli.relay).await?)
 }

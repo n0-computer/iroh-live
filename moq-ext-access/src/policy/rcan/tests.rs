@@ -145,25 +145,6 @@ fn a_chain_presented_by_another_peer_rejects() {
     verify(&alice_verifier(), &mallory, &chain.to_token()).expect_err("rejected");
 }
 
-/// With a service, a chain whose last link the peer addressed to the service admits the peer.
-#[test]
-fn a_chain_addressed_to_the_service_admits_its_signer() {
-    let (alice, bob, relay, mallory) = (key(1), key(2), key(7), key(9));
-    let gate = issue(&alice, &bob, &publish_under("bob"))
-        .delegate(&bob, relay.verifying_key(), None, hours(1))
-        .expect("bob holds the chain");
-    let token = gate.to_token();
-    verify(&alice_verifier(), &bob, &token).expect_err("no service, no gate form");
-    let at_relay = alice_verifier().with_service(relay.verifying_key());
-    let grant = verify(&at_relay, &bob, &token).expect("admitted").grant;
-    assert!(grant.allows_publish("bob/cam"));
-    // Only the key that signed the last link may present it.
-    verify(&at_relay, &mallory, &token).expect_err("another signer");
-    // Another service does not accept it.
-    let elsewhere = alice_verifier().with_service(key(8).verifying_key());
-    verify(&elsewhere, &bob, &token).expect_err("addressed to another service");
-}
-
 #[test]
 fn an_expired_link_rejects_as_expired() {
     let (alice, bob) = (key(1), key(2));

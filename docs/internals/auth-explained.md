@@ -373,7 +373,7 @@ Two verifiers ship behind features:
 | Checked against | a moq-auth `KeySet` | a principal's ed25519 key and a root path |
 | Grant | the claims' prefixes, rooted at the requested path | what every link grants, on the moq paths under `moq/`, within the verifier's root |
 | Expiry | the `exp` claim | one second after the last second the earliest link names |
-| Bound to the peer | no: whoever holds it may use it | yes: the last link names the peer's endpoint id, or the peer signed it to the verifier's service key |
+| Bound to the peer | no: whoever holds it may use it | yes: the last link names the peer's endpoint id |
 
 An rcan chain may have up to 8 links of at most 2 KiB each, and grants the
 meet of its links: a later link that names more grants no more. The link

@@ -10,7 +10,9 @@ use std::{
 
 use iroh::EndpointId;
 use moq_auth::{KeySet, serve};
-use moq_ext_access::policy::{Authorization, JwtVerifier, PeerRequest, Rejection, Revocations};
+use moq_ext_access::policy::{
+    Decision, JwtVerifier, PeerRequest, Rejection, Revocations, TokenVerifier,
+};
 use n0_error::e;
 use tracing::{info, warn};
 
@@ -155,14 +157,10 @@ fn parse_keys(text: &str) -> Result<(KeySet, bool), moq_auth::Error> {
 }
 
 impl KeyFile {
-    /// Verifies a JWT with the keys last read, and reports whether it is rooted at `/`.
-    pub(crate) fn verify_rooted(
-        &self,
-        token: &str,
-        request: &PeerRequest<EndpointId>,
-    ) -> Result<(Authorization, bool), Rejection> {
+    /// Verifies a JWT with the keys last read.
+    pub(crate) fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
         match self.get().as_ref() {
-            Some(verifier) => verifier.verify_rooted(token, request),
+            Some(verifier) => verifier.verify(token, request),
             None => Err(Rejection::new("the relay cannot read its JWT keys")),
         }
     }

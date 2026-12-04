@@ -216,9 +216,10 @@ The operator keeps the principal key, and each member and device has its
 own:
 
 ```sh
-# On the operator's machine: the principal. The media relay gets its public key.
+# On the operator's machine: the principal. The media relay gets its public
+# key, and lets anyone publish at their own paths while only members watch.
 irl key team
-iroh-live-relay --rcan-principal <TEAM_KEY> --auth-own-paths tokens
+iroh-live-relay --rcan-principal <TEAM_KEY> --auth-own-paths everyone
 
 # On alice's machine and on her camera: their keys.
 irl key alice

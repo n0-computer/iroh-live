@@ -5,7 +5,6 @@ use iroh_live_node::{
 };
 
 use super::*;
-use crate::RcanPrincipal;
 
 #[derive(Parser)]
 struct Cli {
@@ -95,13 +94,6 @@ fn a_relay_that_admits_no_reader_is_refused() {
         let message = refused(args);
         assert!(message.contains("every reader"), "{message}");
     }
-    let message = refused(&[
-        "--auth-own-paths",
-        "tokens",
-        "--auth-public-subscribe",
-        "demo",
-    ]);
-    assert!(message.contains("--auth-own-paths tokens"), "{message}");
 }
 
 #[test]
@@ -145,14 +137,6 @@ fn a_public_wildcard_is_refused() {
             );
         }
     }
-}
-
-#[test]
-fn a_principal_with_a_wildcard_root_is_refused() {
-    let arg = format!("{}@spaces/*", principal());
-    assert!(Cli::try_parse_from(["relay", "--rcan-principal", &arg]).is_err());
-    let err = arg.parse::<RcanPrincipal>().expect_err("a wildcard root");
-    assert!(err.to_string().contains("literal path"), "{err}");
 }
 
 #[test]
@@ -220,9 +204,9 @@ fn the_modes_compose_the_iroh_policy() {
 }
 
 #[test]
-fn the_startup_lines_describe_the_access() {
+fn the_startup_line_names_the_mode_and_the_warnings_follow() {
     let open = load(&[]).expect("open");
-    assert!(open.summary[0].starts_with("access: open"));
+    assert!(open.summary.starts_with("access: open"));
     assert!(
         open.warnings
             .iter()
@@ -230,39 +214,17 @@ fn the_startup_lines_describe_the_access() {
     );
 
     let keys = KeysFile::new();
-    let key = principal();
-    let private = load(&[
-        "--auth-key",
-        keys.arg(),
-        "--rcan-principal",
-        &format!("{key}@spaces/team"),
-        "--auth-public-subscribe",
-        "demo",
-        "--bind",
-        "127.0.0.1:0",
-    ])
-    .expect("private");
-    let text = private.summary.join("\n");
-    assert!(text.contains("access: private"), "{text}");
+    let local = load(&["--auth-key", keys.arg(), "--bind", "127.0.0.1:0"]).expect("private");
+    assert_eq!(local.summary, "access: private");
+    assert!(local.warnings.is_empty(), "{:?}", local.warnings);
+    let exposed = load(&["--auth-key", keys.arg()]).expect("private");
     assert!(
-        text.contains("without a token: subscribe demo, publish nothing"),
-        "{text}"
-    );
-    assert!(text.contains("rcan chains from"), "{text}");
-    assert!(text.contains("sessions of at most 24h"), "{text}");
-    assert!(text.contains("pulls: rcan chains"), "{text}");
-    assert!(private.warnings.is_empty(), "{:?}", private.warnings);
-
-    let jwts = load(&["--auth-key", keys.arg(), "--max-token-lifetime", "never"]).expect("private");
-    let text = jwts.summary.join("\n");
-    assert!(text.contains("any lifetime"), "{text}");
-    assert!(text.contains("pulls: none"), "{text}");
-    assert!(
-        jwts.warnings
+        exposed
+            .warnings
             .iter()
             .any(|warning| warning.contains("plain HTTP")),
         "{:?}",
-        jwts.warnings
+        exposed.warnings
     );
 }
 
@@ -298,12 +260,4 @@ fn an_auth_url_without_an_iroh_verifier_warns() {
             .iter()
             .any(|warning| warning.contains("--auth-url decides browsers only"))
     );
-}
-
-#[test]
-fn the_startup_lines_hide_the_auth_servers_secret() {
-    let access = load(&["--auth-url", "https://relay:hunter2@auth.example/"]).expect("private");
-    let text = access.summary.join("\n");
-    assert!(text.contains("https://auth.example/"), "{text}");
-    assert!(!text.contains("hunter2"), "{text}");
 }

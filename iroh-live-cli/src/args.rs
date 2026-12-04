@@ -703,9 +703,9 @@ pub(crate) struct RcanInspectArgs {
     /// The chain: a token or binary chain file, or `-` for standard input.
     pub(crate) chain: PathBuf,
 
-    /// Checks the chain as a relay with this `--rcan-principal KEY[@ROOT]` does.
-    #[arg(long, value_name = "KEY[@ROOT]")]
-    pub(crate) principal: Option<String>,
+    /// Checks the chain as a relay with this `--rcan-principal KEY` does.
+    #[arg(long, value_name = "KEY")]
+    pub(crate) principal: Option<iroh::PublicKey>,
 
     /// The endpoint id that presents the chain. Defaults to the one its last link names.
     #[arg(long, value_name = "ID", requires = "principal")]

@@ -213,66 +213,13 @@ pub enum Purpose {
     Pull,
 }
 
-/// An error returned when a principal's `KEY[@ROOT]` does not parse.
-#[stack_error(derive)]
-#[error("principal `{text}`: {reason}")]
-pub struct InvalidPrincipal {
-    /// The text that was given.
-    pub text: String,
-    /// Why it does not parse.
-    pub reason: String,
-}
-
-/// Parses a principal as a node's settings name it: `KEY[@ROOT]`.
-///
-/// The text splits at the first `@`, which a key never holds. `KEY` parses
-/// as `K`, such as an iroh public key. `ROOT` is a literal path that limits
-/// what the principal's chains grant, and may start and end with `/`.
-/// Without it the principal's chains may grant every path.
-///
-/// # Errors
-///
-/// Fails if the key does not parse as `K`, or the root is no literal path.
-///
-/// # Examples
-///
-/// ```
-/// use moq_ext_access::policy::parse_principal;
-///
-/// let (key, root) = parse_principal::<String>("team@/spaces/team/")?;
-/// assert_eq!((key.as_str(), root.as_str()), ("team", "spaces/team"));
-/// # Ok::<_, moq_ext_access::policy::InvalidPrincipal>(())
-/// ```
-pub fn parse_principal<K>(text: &str) -> Result<(K, Prefix), InvalidPrincipal>
-where
-    K: FromStr,
-    K::Err: fmt::Display,
-{
-    let invalid = |reason: String| InvalidPrincipal {
-        text: text.to_owned(),
-        reason,
-    };
-    let (key, root) = text.split_once('@').unwrap_or((text, ""));
-    let key = key
-        .parse::<K>()
-        .map_err(|err| invalid(format!("the key does not parse: {err}")))?;
-    let root = match root.trim_matches('/') {
-        "" => Prefix::all(),
-        root => root
-            .parse::<Prefix>()
-            .map_err(|err| invalid(format!("the root is not a literal path: {err}")))?,
-    };
-    Ok((key, root))
-}
-
 /// A [`TokenVerifier`] of rcan capability chains that a principal issued.
 ///
 /// A chain starts with a link the principal issued, and grants the meet of
 /// its links, so a later link never widens it. The chain is bound to the
-/// peer the transport authenticated: its last link names the peer, or, with
-/// [`with_service`](Self::with_service), the peer signed its last link to
-/// the service's key. Either way a stolen chain is useless without the
-/// peer's key. The authorization expires with the earliest link.
+/// peer the transport authenticated: its last link names the peer, so a
+/// stolen chain is useless without the peer's key. The authorization
+/// expires with the earliest link.
 ///
 /// The peer id must borrow as its 32-byte ed25519 public key, as iroh's
 /// `EndpointId` does.
@@ -307,7 +254,6 @@ where
 pub struct RcanVerifier {
     principal: VerifyingKey,
     root: Prefix,
-    service: Option<VerifyingKey>,
     revocations: Option<Arc<dyn Revocations>>,
 }
 
@@ -318,7 +264,6 @@ impl RcanVerifier {
         Self {
             principal,
             root: Prefix::all(),
-            service: None,
             revocations: None,
         }
     }
@@ -327,15 +272,6 @@ impl RcanVerifier {
     #[must_use]
     pub fn with_root(mut self, root: Prefix) -> Self {
         self.root = root;
-        self
-    }
-
-    /// Returns this verifier also accepting chains whose last link the peer signed to `service`.
-    ///
-    /// The peer can then present a short-lived link that only this service accepts.
-    #[must_use]
-    pub fn with_service(mut self, service: VerifyingKey) -> Self {
-        self.service = Some(service);
         self
     }
 
@@ -393,15 +329,17 @@ impl RcanVerifier {
                 "another principal issued the capability chain",
             ));
         }
-        let invoker = self.invoker(chain, &peer)?;
+        if chain.holder() != peer {
+            return Err(Rejection::new(
+                "the capability chain is bound to another key than the peer's",
+            ));
+        }
         let proofs: Vec<&Delegation<ResourceCap>> = chain.links.iter().collect();
         // Every link permits the meet, so this checks the links' expiry, the
         // principal, the owners and the invoker.
-        if let Err(err) = Authorizer::new(self.principal).check_invocation_from(
-            invoker,
-            chain.meet.clone(),
-            &proofs,
-        ) {
+        if let Err(err) =
+            Authorizer::new(self.principal).check_invocation_from(peer, chain.meet.clone(), &proofs)
+        {
             return Err(match err {
                 // The chain runs from the principal to the peer, which the
                 // checks above and the decoding made sure of, so only a
@@ -425,20 +363,6 @@ impl RcanVerifier {
             )));
         }
         Ok(MoqCapability::from_resource(&chain.meet, MOUNT).within(&self.root))
-    }
-
-    /// Returns the key the chain is invoked as when `peer` presents it.
-    fn invoker(&self, chain: &Chain, peer: &VerifyingKey) -> Result<VerifyingKey, Rejection> {
-        let holder = chain.holder();
-        if holder == *peer {
-            return Ok(holder);
-        }
-        match self.service {
-            Some(service) if holder == service && chain.last_issuer() == *peer => Ok(service),
-            _ => Err(Rejection::new(
-                "the capability chain is bound to another key than the peer's",
-            )),
-        }
     }
 }
 
@@ -580,11 +504,6 @@ impl Chain {
     #[must_use]
     pub fn holder(&self) -> VerifyingKey {
         *self.links[self.links.len() - 1].audience()
-    }
-
-    /// Returns the key that signed the last link.
-    fn last_issuer(&self) -> VerifyingKey {
-        *self.links[self.links.len() - 1].issuer()
     }
 
     /// Returns how many links the chain has, at least one.

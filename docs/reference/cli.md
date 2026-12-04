@@ -193,7 +193,7 @@ irl rcan mint --key <NAME> --to <KEY> [--subscribe <PREFIX>]... [--publish <PREF
   [--all] [--pull] [--ttl <DURATION>] [--out <PATH>]
 irl rcan delegate <PATH> --key <NAME> --to <KEY> [--subscribe <PREFIX>]... \
   [--publish <PREFIX>]... [--pull] [--ttl <DURATION>] [--out <PATH>]
-irl rcan inspect <PATH> [--principal <KEY[@ROOT]>] [--peer <ID>]
+irl rcan inspect <PATH> [--principal <KEY>] [--peer <ID>]
 irl rcan revoke <PATH> --link <N>
 ```
 

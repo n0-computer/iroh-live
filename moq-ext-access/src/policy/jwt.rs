@@ -67,48 +67,20 @@ impl JwtVerifier {
         token: &str,
         path: &str,
     ) -> Result<moq_auth::Grant, moq_auth::Error> {
-        self.verify_claims(token, path).map(|(grant, _)| grant)
-    }
-
-    /// Verifies `token` as [`TokenVerifier::verify`] does, and reports whether the token is rooted at `/`.
-    ///
-    /// Only a token rooted at `/` may grant every path, so a node that adds
-    /// rights beyond a token's claims can keep them to such tokens.
-    ///
-    /// # Errors
-    ///
-    /// Fails as [`TokenVerifier::verify`] does.
-    pub fn verify_rooted<P: PeerId>(
-        &self,
-        token: &str,
-        request: &PeerRequest<P>,
-    ) -> Result<(Authorization, bool), Rejection> {
-        let path = request.path();
-        let (grant, root) = self.verify_claims(token, path).map_err(rejection)?;
-        let authorization = authorization(grant, path)?;
-        Ok((authorization, root.trim_matches('/').is_empty()))
-    }
-
-    /// Verifies `token`, and returns its grant at `path` with the root its claims name.
-    fn verify_claims(
-        &self,
-        token: &str,
-        path: &str,
-    ) -> Result<(moq_auth::Grant, String), moq_auth::Error> {
         let claims = self.keys.verify(token)?;
         let permissions = claims.authorize(path)?;
         let mut grant = moq_auth::Grant::new(permissions.publish, permissions.subscribe);
         grant.publish.rate = claims.publish.rate;
         grant.subscribe.rate = claims.subscribe.rate;
         grant.expires = claims.expires;
-        Ok((grant, claims.root))
+        Ok(grant)
     }
 }
 
 impl<P: PeerId> TokenVerifier<P> for JwtVerifier {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
-        self.verify_rooted(token, request)
-            .map(|(authorization, _)| authorization)
+        let path = request.path();
+        authorization(self.verify_grant(token, path).map_err(rejection)?, path)
     }
 }
 
