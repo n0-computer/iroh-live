@@ -43,8 +43,6 @@ struct Options {
     /// Where the audio plays.
     #[debug(skip)]
     speaker: Option<Speaker>,
-    /// Whether the stats overlay is drawn, from `--debug`.
-    debug: bool,
 }
 
 impl Options {
@@ -61,7 +59,6 @@ impl Options {
             scan_camera: args.scan_camera.clone(),
             playback: args.playback,
             speaker,
-            debug: args.debug,
         }
     }
 }
@@ -783,7 +780,7 @@ mod window {
                     .on_hover_text("Read a new ticket off a QR code")
                     .clicked();
             });
-            if self.options.debug {
+            if self.options.playback.debug {
                 let above_bar = video_rect.with_max_y(bar.min.y);
                 watching.remote.draw_overlay(ui, above_bar);
             }

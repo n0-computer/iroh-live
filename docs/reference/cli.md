@@ -227,13 +227,14 @@ as the broadcast `call` and subscribe to the other's.
 | `<TICKET>` | The peer's call ticket. Omit to wait for a call |
 | `--decoder <KIND>` | As for `irl watch` |
 | `--latency <MODE>` | As for `irl watch` |
+| `--debug` | Show the stats overlay over the peer, as for `irl watch` |
 | `--scan-camera <SPEC>` | The camera the scan screen reads, as for `irl watch` |
 | `--no-qr` | Do not print the QR code |
 | `--fullscreen` | Start in fullscreen |
 
 Every capture and encoding flag of `irl publish` applies too, and describes
-what this node sends. `--decoder` and `--latency` describe how the peer's side
-plays.
+what this node sends. `--decoder`, `--latency` and `--debug` describe how the
+peer's side plays.
 
 The window starts on a waiting screen. It shows this node's ticket, a box to
 paste the peer's ticket into, and the local camera. Scanning the other side's
@@ -255,6 +256,7 @@ microphone into the room, shows the others in a grid, and has a chat panel.
 | `--display-name <NAME>` | The name the others see (default: this node's short endpoint id) |
 | `--decoder <KIND>` | As for `irl watch` |
 | `--latency <MODE>` | As for `irl watch` |
+| `--debug` | Show the stats overlay over each member's tile, as for `irl watch` |
 | `--no-qr` | Do not print the QR code |
 | `--fullscreen` | Start in fullscreen |
 

@@ -211,6 +211,7 @@ impl CallApp {
             screen,
             preview,
             ticket,
+            playback,
             ..
         } = self;
         let Screen::InCall(call) = screen else {
@@ -237,7 +238,9 @@ impl CallApp {
             return;
         }
         crate::ui::top_bar(ui, ctx, ticket);
-        call.remote.draw_overlay(ui, video_rect);
+        if playback.debug {
+            call.remote.draw_overlay(ui, video_rect);
+        }
 
         let mut hang_up = false;
         crate::ui::control_panel(ctx, "call-controls", |ui| {

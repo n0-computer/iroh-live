@@ -354,6 +354,13 @@ pub(crate) struct PlaybackArgs {
     /// Trade between delay and smooth playback.
     #[arg(long, value_enum, default_value_t = LatencyArg::default())]
     pub(crate) latency: LatencyArg,
+
+    /// Show the stats overlay over the video.
+    ///
+    /// It shows the link, decoding, audio and frame timing figures, each a
+    /// section that opens a panel with sparklines.
+    #[arg(long)]
+    pub(crate) debug: bool,
 }
 
 /// How long the player holds frames back to absorb late arrivals.
@@ -506,13 +513,6 @@ pub(crate) struct WatchArgs {
     /// Start in fullscreen.
     #[arg(long)]
     pub(crate) fullscreen: bool,
-
-    /// Show the stats overlay over the video.
-    ///
-    /// It shows the link, decoding, audio and frame timing figures, each a
-    /// section that opens a panel with sparklines.
-    #[arg(long)]
-    pub(crate) debug: bool,
 
     /// Audio output device, by the id `irl devices` lists.
     ///
