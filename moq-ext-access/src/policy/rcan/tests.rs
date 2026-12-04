@@ -346,6 +346,27 @@ fn a_link_that_never_expires_is_reported() {
     );
 }
 
+/// A link whose expiry the system clock cannot hold counts as one that never expires.
+#[test]
+fn an_expiry_past_the_clock_counts_as_never() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let cap = publish_under("bob").to_resource(MOUNT);
+    let far = Delegation::issue(&alice, bob.verifying_key(), &cap, Expires::At(u64::MAX));
+    let bounded = Delegation::delegate(
+        &bob,
+        phone.verifying_key(),
+        alice.verifying_key(),
+        &cap,
+        Expires::At(3_000_000_000),
+    );
+    let chain = raw_chain(vec![far, bounded]);
+    assert_eq!(chain.latest_expiry(), None);
+    assert_eq!(
+        chain.expires(),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
+    );
+}
+
 #[test]
 fn a_root_limits_the_grant() {
     let (alice, bob) = (key(1), key(2));

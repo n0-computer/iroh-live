@@ -340,6 +340,23 @@ mod tests {
         assert!(child.expires() < parent.expires());
     }
 
+    /// A short link at the end does not bring a long link under the limit.
+    #[test]
+    fn a_short_link_does_not_hide_a_long_one() {
+        let (team, alice) = (key(1), key(2));
+        let mut limited = config(&[team.public()], false);
+        limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
+        let reader = MoqCapability::new().with_subscribe(Prefix::all());
+        let holder = alice.public().as_verifying_key();
+        let long = Chain::issue(team.as_signing_key(), holder, &reader, in_hours(365 * 24));
+        let renewed = long
+            .delegate(alice.as_signing_key(), holder, None, in_hours(1))
+            .expect("alice holds the chain");
+        IrohTokens::new(None, &limited)
+            .verify(&renewed.to_token(), &request(&alice))
+            .expect_err("the first link is valid for longer than the limit");
+    }
+
     /// A lifetime limit of `never` accepts any expiry and none, without overflowing.
     #[test]
     fn a_limit_of_never_accepts_tokens_that_never_expire() {

@@ -471,6 +471,9 @@ impl Chain {
 
     /// Returns when the chain's last link to expire stops being valid, or `None` if a link never expires.
     ///
+    /// A link whose expiry the system clock cannot hold counts as one that
+    /// never expires.
+    ///
     /// The chain stops authorizing at [`expires`](Self::expires), but each
     /// link holder can keep delegating until its own link expires. A bound on
     /// how long a token may live must therefore hold for this one.
