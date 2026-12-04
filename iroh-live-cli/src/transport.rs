@@ -101,13 +101,18 @@ pub(crate) async fn bind_node(inbound: Inbound) -> Result<SharedNode> {
 
 /// Binds an endpoint for `args`, with the stored key `--key` names if set.
 pub(crate) async fn bind_transport(args: &TransportArgs) -> Result<SharedNode> {
-    let config = match &args.key {
+    bind_keyed(args.key.as_deref(), args.inbound()).await
+}
+
+/// Binds an endpoint with the stored key `key` if set, and from the environment otherwise.
+pub(crate) async fn bind_keyed(key: Option<&str>, inbound: Inbound) -> Result<SharedNode> {
+    let config = match key {
         Some(name) => {
             EndpointConfig::default().with_secret_key(crate::keys::stored_secret_key(name)?)
         }
         None => EndpointConfig::from_env()?,
     };
-    bind_node_with(config, args.inbound()).await
+    bind_node_with(config, inbound).await
 }
 
 /// Binds an endpoint with `config` and starts the MoQ transport on it.

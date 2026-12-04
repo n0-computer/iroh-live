@@ -658,6 +658,13 @@ pub(crate) struct WatchArgs {
     #[command(flatten)]
     pub(crate) relay_token: RelayTokenArgs,
 
+    /// Binds with the stored key of this name, in `<config dir>/iroh-live/secret_keys`.
+    ///
+    /// Create it first with `irl key <NAME>`. A viewer that presents an rcan
+    /// chain binds with the key the chain names.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) key: Option<String>,
+
     /// Video decoding. Unused under `--no-video`.
     #[command(flatten)]
     pub(crate) playback: PlaybackArgs,

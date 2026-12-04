@@ -179,7 +179,8 @@ fn start(args: &WatchArgs) -> Result<Start> {
 /// endpoint cannot bind.
 async fn setup(args: &WatchArgs) -> Result<(SharedNode, Option<Speaker>)> {
     let speaker = crate::playback::open_speaker(args.audio_output.clone()).await?;
-    Ok((transport::bind_node(Inbound::Refuse).await?, speaker))
+    let node = transport::bind_keyed(args.key.as_deref(), Inbound::Refuse).await?;
+    Ok((node, speaker))
 }
 
 /// Connects to `target` and starts playing.
@@ -938,7 +939,17 @@ mod tests {
     #[test]
     fn a_path_on_a_relay_is_dialed_before_the_window_opens() {
         let (relay, _) = endpoint_and_name();
-        let start = start(&watch_args(&["--relay", &relay, "--path", "channel/main"]));
+        let args = watch_args(&[
+            "--relay",
+            &relay,
+            "--path",
+            "channel/main",
+            "--key",
+            "viewer",
+        ]);
+        // The key a viewer's chain names.
+        assert_eq!(args.key.as_deref(), Some("viewer"));
+        let start = start(&args);
         let Ok(Start::Dial(Target::Path { path, .. })) = start else {
             panic!("expected a path to dial, got {start:?}");
         };

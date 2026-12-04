@@ -183,7 +183,7 @@ of a node bound with it. The key lives in
 and `irl key` creates it on first use. It is the only command that creates
 a key, so a mistyped name elsewhere fails instead of making a new key. `irl
 run` takes the same names in `secret_key_name`, and `irl publish --key`
-binds with one.
+and `irl watch --key` bind with one.
 
 ## `irl rcan`
 
@@ -237,6 +237,7 @@ Subscribes to a broadcast and plays it. `irl play` is an alias.
 | `--path <PATH>` | Watch whatever `--relay` serves at this path, instead of one publisher's broadcast. Keeps watching when the publisher stops, and plays the next one to publish there |
 | `--relay-token-file <PATH>` | Present the token in this file to `--relay`: a JWT or an rcan chain |
 | `--relay-token <TOKEN>` | Present this token to `--relay`, as `irl publish` does |
+| `--key <NAME>` | Bind with the stored key of this name, which `irl key <NAME>` creates. A viewer that presents an rcan chain binds with the key the chain names |
 | `--no-video` | Play audio only. No window opens |
 | `--rendition <NAME>` | Play this rendition only, instead of adapting to the link |
 | `--fullscreen` | Start in fullscreen |
@@ -546,7 +547,7 @@ Linux.
 
 | File | Written by | Holds |
 |---|---|---|
-| `<config dir>/iroh-live/secret_keys/<name>.key` | `irl key`, which `irl publish --key`, `irl rcan` and `irl run` with `secret_key_name` read | A stored secret key, readable by this user only |
+| `<config dir>/iroh-live/secret_keys/<name>.key` | `irl key`, which `irl publish --key`, `irl watch --key`, `irl rcan` and `irl run` with `secret_key_name` read | A stored secret key, readable by this user only |
 | `<config dir>/iroh-live/portal/screen.token`, `window.token` | `irl publish --video screen` or `window` on Linux | The desktop portal's restore token, so a later run can skip the picker |
 
 On Unix, each file is readable by its user only.
