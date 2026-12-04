@@ -75,6 +75,13 @@ pub enum ChainError {
     /// The signature of a link does not verify.
     #[error("a link of the capability chain has an invalid signature")]
     BadSignature,
+    /// A link is an rcan auto-delegation, which names no principal.
+    ///
+    /// Signed once, such a link would extend any later chain that ends at
+    /// its issuer, whichever principal that chain starts at. Nothing here
+    /// issues one, so a chain that holds one is refused.
+    #[error("a link of the capability chain is an auto-delegation, which names no principal")]
+    AutoDelegation,
 }
 
 impl ChainError {
@@ -420,8 +427,6 @@ pub struct LinkSummary {
     pub audience: VerifyingKey,
     /// When the link stops being valid, or `None` if it never does.
     pub expires: Option<SystemTime>,
-    /// Whether the link is an auto-delegation, which forwards what its issuer gets from any principal.
-    pub auto: bool,
     /// The link's grants that name moq paths, in the text form, such as `read,write:moq/live/`.
     pub grants: Vec<String>,
     /// The link's grants that name no moq path, which a moq node ignores.
@@ -519,12 +524,22 @@ impl Chain {
             .min()
     }
 
-    /// Reports whether every link of the chain expires.
+    /// Returns when the chain's last link to expire stops being valid, or `None` if a link never expires.
+    ///
+    /// A link whose expiry the system clock cannot hold counts as one that
+    /// never expires.
+    ///
+    /// The chain stops authorizing at [`expires`](Self::expires), but each
+    /// link holder can keep delegating until its own link expires. A bound on
+    /// how long a token may live must therefore hold for this one.
     #[must_use]
-    pub fn every_link_expires(&self) -> bool {
+    pub fn latest_expiry(&self) -> Option<SystemTime> {
         self.links
             .iter()
-            .all(|link| matches!(link.expires(), Expires::At(_)))
+            .map(|link| expiry_time(link.expires()))
+            .try_fold(SystemTime::UNIX_EPOCH, |latest, expires| {
+                expires.map(|expires| latest.max(expires))
+            })
     }
 
     /// Returns what the chain grants on moq paths: the meet of all links.
@@ -548,7 +563,6 @@ impl Chain {
                     issuer: *link.issuer(),
                     audience: *link.audience(),
                     expires: expiry_time(link.expires()),
-                    auto: link.capability_owner().is_none(),
                     grants: grants.into_iter().map(|(text, _)| text).collect(),
                     foreign: foreign.into_iter().map(|(text, _)| text).collect(),
                 }
@@ -611,10 +625,12 @@ impl Chain {
         let follows = links
             .windows(2)
             .all(|pair| pair[1].issuer() == pair[0].audience());
-        let owned = links.iter().all(|link| {
-            link.capability_owner()
-                .is_none_or(|owner| owner == principal)
-        });
+        if links.iter().any(|link| link.capability_owner().is_none()) {
+            return Err(ChainError::AutoDelegation);
+        }
+        let owned = links
+            .iter()
+            .all(|link| link.capability_owner() == Some(principal));
         if !follows || !owned {
             return Err(ChainError::Broken);
         }

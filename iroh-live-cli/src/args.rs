@@ -79,8 +79,8 @@ pub(crate) struct TransportArgs {
 
     /// Binds with the stored key of this name, in `<config dir>/iroh-live/secret_keys`.
     ///
-    /// The key is created on first use. A node that presents an rcan chain
-    /// binds with the key the chain names.
+    /// Create it first with `irl key <NAME>`. A node that presents an rcan
+    /// chain binds with the key the chain names.
     #[arg(long, value_name = "NAME")]
     pub(crate) key: Option<String>,
 }
@@ -108,13 +108,23 @@ impl TransportArgs {
     }
 
     /// Returns the token for viewers to present to the relay, from --viewer-token or its file.
+    ///
+    /// Refuses the token this node presents to the relay, which the ticket
+    /// would hand to every viewer.
     pub(crate) fn viewer_token(&self) -> Result<Option<Token>> {
-        read_token(
+        let viewer = read_token(
             self.viewer_token.as_ref(),
             self.viewer_token_file.as_deref(),
             None,
             "viewer",
-        )
+        )?;
+        if viewer.is_some() && viewer == self.relay_token()? {
+            return Err(anyerr!(
+                "the viewer token is this node's own relay token, which the ticket would \
+                 hand to every viewer; give viewers a token of their own"
+            ));
+        }
+        Ok(viewer)
     }
 
     /// Returns whether the node accepts subscribers, which `--no-serve` turns off.
@@ -637,31 +647,69 @@ pub(crate) struct RcanGrantArgs {
     /// A path prefix the holder may subscribe under. Repeatable.
     ///
     /// In the chain it is the resource `moq/<prefix>/` with the `read` verb.
-    #[arg(long, value_name = "PREFIX")]
+    /// An empty prefix is refused, since it covers every path: use
+    /// --subscribe-all for that.
+    #[arg(long, value_name = "PREFIX", value_parser = prefix_arg)]
     pub(crate) subscribe: Vec<moq_net::Prefix>,
+
+    /// Lets the holder subscribe under every path.
+    #[arg(long, conflicts_with = "subscribe")]
+    pub(crate) subscribe_all: bool,
 
     /// A path prefix the holder may publish under. Repeatable.
     ///
     /// In the chain it is the resource `moq/<prefix>/` with the `write` verb.
-    #[arg(long, value_name = "PREFIX")]
+    /// An empty prefix is refused, since it covers every path.
+    #[arg(long, value_name = "PREFIX", value_parser = prefix_arg)]
     pub(crate) publish: Vec<moq_net::Prefix>,
 
     /// Lets the holder have a relay pull tickets under its --subscribe prefixes.
     ///
     /// In the chain it is the `use` verb next to `read` on the same resources.
+    /// It needs --subscribe or --subscribe-all.
     #[arg(long)]
     pub(crate) pull: bool,
 
-    /// How long the new link is valid, such as 8h or 7d.
+    /// How long the new link is valid, such as 15m, 8h or 7d.
     ///
-    /// A relay refuses a chain valid for longer than its
-    /// --max-token-lifetime, 30 days by default.
-    #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = humantime::parse_duration)]
+    /// `M` is refused, since it reads as months. A relay refuses a chain
+    /// valid for longer than its --max-token-lifetime, 30 days by default.
+    #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = ttl_arg)]
     pub(crate) ttl: std::time::Duration,
 
     /// Writes the chain to this file in its binary form, instead of printing its token.
     #[arg(long, value_name = "PATH")]
     pub(crate) out: Option<PathBuf>,
+}
+
+/// Parses a non-empty path prefix, for `--subscribe` and `--publish`.
+///
+/// The empty prefix covers every path, and an empty shell variable spells
+/// it by accident.
+fn prefix_arg(text: &str) -> std::result::Result<moq_net::Prefix, String> {
+    if text.trim().is_empty() {
+        return Err("an empty prefix covers every path; name a prefix, or use \
+                    --subscribe-all or --all"
+            .to_owned());
+    }
+    text.parse().map_err(|err| format!("{err}"))
+}
+
+/// Parses a duration for `--ttl`, refusing the unit `M`.
+///
+/// humantime reads `M` as months and `m` as minutes, and `15M` meant as
+/// minutes would make a link valid for over a year.
+fn ttl_arg(text: &str) -> std::result::Result<std::time::Duration, String> {
+    let months = text
+        .split(|c: char| c.is_ascii_digit() || c.is_whitespace())
+        .any(|unit| unit == "M");
+    if months {
+        return Err(
+            "`M` reads as months; write `m` for minutes, `d` for days or `months` in full"
+                .to_owned(),
+        );
+    }
+    humantime::parse_duration(text).map_err(|err| err.to_string())
 }
 
 /// Arguments for `irl rcan mint`.
@@ -679,7 +727,7 @@ pub(crate) struct RcanMintArgs {
     pub(crate) to: iroh::PublicKey,
 
     /// Grants subscribing and publishing under every path.
-    #[arg(long, conflicts_with_all = ["subscribe", "publish"])]
+    #[arg(long, conflicts_with_all = ["subscribe", "subscribe_all", "publish"])]
     pub(crate) all: bool,
 
     #[command(flatten)]
@@ -702,8 +750,9 @@ pub(crate) struct RcanDelegateArgs {
 
     /// Narrows the new link to the --subscribe, --publish and --pull it names.
     ///
-    /// Without --subscribe and --publish the new link passes on the chain's
-    /// whole grant. With them, a grant wider than the chain's is refused.
+    /// Without --subscribe, --subscribe-all and --publish the new link
+    /// passes on the chain's whole grant. With them, a grant wider than the
+    /// chain's is refused.
     #[command(flatten)]
     pub(crate) grant: RcanGrantArgs,
 }

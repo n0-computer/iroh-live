@@ -121,6 +121,18 @@ impl<P: PeerId> PeerRequest<P> {
     pub fn token(&self) -> Option<&str> {
         self.request.token()
     }
+
+    /// Reports whether the peer presented a credential, as [`SessionRequest::presents_credential`] does.
+    #[must_use]
+    pub fn presents_credential(&self) -> bool {
+        self.request.presents_credential()
+    }
+
+    /// Returns the session's request.
+    #[must_use]
+    pub fn request(&self) -> &SessionRequest {
+        &self.request
+    }
 }
 
 /// Why a node asks its policy.

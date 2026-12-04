@@ -4,7 +4,7 @@
 //! chain the key issued. The library side is [`Chain`].
 
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::Path,
     time::{Duration, SystemTime},
 };
@@ -48,16 +48,79 @@ pub(crate) fn run(command: &RcanCommand) -> Result {
 }
 
 /// Prints the token of `chain`, or writes its binary form to `--out`.
+///
+/// Describes the chain on stderr first: its holder, what it grants and when
+/// it expires. A file is new, readable by this user only, and never
+/// overwritten.
 fn output(chain: &Chain, grant: &RcanGrantArgs) -> Result {
     check_decodes(chain)?;
+    eprint!("{}", describe(chain, grant.ttl, SystemTime::now()));
     match &grant.out {
-        Some(path) => std::fs::write(path, chain.to_bytes())
-            .map_err(|err| anyerr!("failed to write {}: {err}", path.display())),
+        Some(path) => write_new(path, &chain.to_bytes()),
         None => {
             println!("{}", chain.to_token());
             Ok(())
         }
     }
+}
+
+/// Returns what `chain` grants to whom and until when, for a link valid for `ttl` from `now`.
+fn describe(chain: &Chain, ttl: Duration, now: SystemTime) -> String {
+    let holder = iroh::PublicKey::from_bytes(chain.holder().as_bytes())
+        .map_or_else(|_| "an invalid key".to_owned(), |key| key.to_string());
+    let capability = chain.capability();
+    let prefixes = |prefixes: &Prefixes| {
+        if prefixes.is_empty() {
+            return "nothing".to_owned();
+        }
+        prefixes
+            .iter()
+            .map(|prefix| match prefix.as_str() {
+                "" => "every path".to_owned(),
+                prefix => format!("{prefix:?}"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut text = format!(
+        "holder: {holder}\nsubscribe: {}\npublish: {}\npull: {}\n",
+        prefixes(&capability.subscribe),
+        prefixes(&capability.publish),
+        prefixes(&capability.pull),
+    );
+    match chain.expires() {
+        Some(expires) => {
+            let left = expires.duration_since(now).unwrap_or_default();
+            let left = Duration::from_secs(left.as_secs());
+            text += &format!(
+                "expires: {} (in {})\n",
+                humantime::format_rfc3339_seconds(expires),
+                humantime::format_duration(left),
+            );
+            if left + Duration::from_secs(1) < ttl {
+                text += "note: the chain expires before the new link would, so it is valid for less than --ttl\n";
+            }
+        }
+        None => text += "expires: never\n",
+    }
+    text
+}
+
+/// Writes `bytes` to a new file at `path`, readable by this user only.
+fn write_new(path: &Path, bytes: &[u8]) -> Result {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path).map_err(|err| match err.kind() {
+        std::io::ErrorKind::AlreadyExists => anyerr!(
+            "{} exists; remove it first, or write the chain elsewhere",
+            path.display()
+        ),
+        _ => anyerr!("failed to create {}: {err}", path.display()),
+    })?;
+    file.write_all(bytes)
+        .map_err(|err| anyerr!("failed to write {}: {err}", path.display()))
 }
 
 /// Refuses a chain that no verifier decodes, such as one with more prefixes than a link holds.
@@ -76,16 +139,14 @@ fn expiry_after(ttl: Duration) -> Result<SystemTime> {
 
 /// Returns the chain `args` describe, issued with the principal's `key`.
 fn mint(key: &iroh::SecretKey, args: &RcanMintArgs) -> Result<Chain> {
-    let mut capability = capability(&args.grant);
-    if args.all {
-        capability = MoqCapability::all();
-        if args.grant.pull {
-            capability = capability.with_pull(Prefixes::all());
-        }
-    }
+    let capability = match args.all {
+        true if args.grant.pull => MoqCapability::all().with_pull(Prefixes::all()),
+        true => MoqCapability::all(),
+        false => capability(&args.grant)?,
+    };
     if capability.subscribe.is_empty() && capability.publish.is_empty() {
         return Err(anyerr!(
-            "a new chain grants nothing without --subscribe, --publish or --all"
+            "a new chain grants nothing without --subscribe, --subscribe-all, --publish or --all"
         ));
     }
     Ok(Chain::issue(
@@ -102,10 +163,10 @@ fn delegate(key: &iroh::SecretKey, args: &RcanDelegateArgs) -> Result<Chain> {
     let grant = &args.grant;
     let expires = expiry_after(grant.ttl)?;
     let to = args.to.as_verifying_key();
-    let narrowed = !grant.subscribe.is_empty() || !grant.publish.is_empty();
+    let narrowed = !grant.subscribe.is_empty() || grant.subscribe_all || !grant.publish.is_empty();
     let delegated = if narrowed {
         warn_dropped(&chain.capability(), grant);
-        chain.delegate(key.as_signing_key(), to, Some(&capability(grant)), expires)
+        chain.delegate(key.as_signing_key(), to, Some(&capability(grant)?), expires)
     } else if grant.pull {
         return Err(anyerr!(
             "--pull narrows a chain only together with --subscribe; without them the new link \
@@ -119,7 +180,7 @@ fn delegate(key: &iroh::SecretKey, args: &RcanDelegateArgs) -> Result<Chain> {
 
 /// Notes on stderr each right of `held` that a narrowed link from `grant` drops.
 fn warn_dropped(held: &MoqCapability, grant: &RcanGrantArgs) {
-    if !held.subscribe.is_empty() && grant.subscribe.is_empty() {
+    if !held.subscribe.is_empty() && grant.subscribe.is_empty() && !grant.subscribe_all {
         eprintln!("note: the new link grants no --subscribe, so its holder reads nothing");
     }
     if !held.publish.is_empty() && grant.publish.is_empty() {
@@ -131,17 +192,26 @@ fn warn_dropped(held: &MoqCapability, grant: &RcanGrantArgs) {
 }
 
 /// Returns the capability with the prefixes `grant` names, and pulls under its subscribe prefixes with `--pull`.
-fn capability(grant: &RcanGrantArgs) -> MoqCapability {
-    let subscribe: Prefixes = grant.subscribe.iter().cloned().collect();
-    let pull = if grant.pull {
-        subscribe.clone()
-    } else {
-        Prefixes::new()
+///
+/// Refuses `--pull` without a subscribe prefix, which would grant no pull.
+fn capability(grant: &RcanGrantArgs) -> Result<MoqCapability> {
+    let subscribe: Prefixes = match grant.subscribe_all {
+        true => Prefixes::all(),
+        false => grant.subscribe.iter().cloned().collect(),
     };
-    MoqCapability::new()
+    let pull = match grant.pull {
+        true if subscribe.is_empty() => {
+            return Err(anyerr!(
+                "--pull grants pulls under the --subscribe prefixes, and there are none"
+            ));
+        }
+        true => subscribe.clone(),
+        false => Prefixes::new(),
+    };
+    Ok(MoqCapability::new()
         .with_subscribe(subscribe)
         .with_publish(grant.publish.iter().cloned().collect::<Prefixes>())
-        .with_pull(pull)
+        .with_pull(pull))
 }
 
 /// Returns the description of the chain `args` names, and of the grant a relay computes.
@@ -153,9 +223,8 @@ fn inspect(args: &RcanInspectArgs) -> Result<String> {
         let issuer = public_key(link.issuer.as_bytes())?;
         let audience = public_key(link.audience.as_bytes())?;
         let expires = link.expires.map_or_else(|| "never".to_owned(), expiry);
-        let auto = if link.auto { ", auto-delegation" } else { "" };
         out.push_str(&format!(
-            "link {}: {issuer} -> {audience}, until {expires}{auto}\n",
+            "link {}: {issuer} -> {audience}, until {expires}\n",
             index + 1
         ));
         let grants = link.grants.iter().chain(&link.foreign).cloned();
@@ -330,6 +399,7 @@ mod tests {
     fn grant() -> RcanGrantArgs {
         RcanGrantArgs {
             subscribe: Vec::new(),
+            subscribe_all: false,
             publish: Vec::new(),
             pull: false,
             ttl: Duration::from_secs(3600),
@@ -366,7 +436,7 @@ mod tests {
         );
 
         let mut issue = mint_args(alice.public());
-        issue.grant.subscribe = vec![Prefix::all()];
+        issue.grant.subscribe_all = true;
         let issued = mint(&team, &issue).expect("minted");
         // The binary form, as `--out` writes it.
         let issued_path = chain_file(dir.path(), "alice.chain", &issued.to_bytes());
@@ -457,7 +527,61 @@ mod tests {
         assert!(err.to_string().contains("--pull"), "{err}");
     }
 
-    /// `--all` grants every path, and `revoke` prints a link as the relay's file lists it.
+    /// `--pull` without a subscribe prefix grants no pull, so it is refused.
+    #[test]
+    fn pull_without_subscribe_is_refused() {
+        let (team, alice) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+        let mut issue = mint_args(alice.public());
+        issue.grant.publish = vec!["live/alice".parse().expect("a prefix")];
+        issue.grant.pull = true;
+        let err = mint(&team, &issue).expect_err("a pull under no prefix");
+        assert!(err.to_string().contains("--pull"), "{err}");
+        issue.grant.subscribe_all = true;
+        let chain = mint(&team, &issue).expect("pulls everywhere");
+        assert_eq!(chain.capability().pull, Prefixes::all());
+    }
+
+    /// The description names the holder, the grant and the expiry, and a link that outlives its chain.
+    #[test]
+    fn the_chain_is_described_on_stderr() {
+        let (team, alice) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+        let mut issue = mint_args(alice.public());
+        issue.grant.subscribe = vec!["live".parse().expect("a prefix")];
+        let chain = mint(&team, &issue).expect("minted");
+        let text = describe(&chain, Duration::from_secs(3600), SystemTime::now());
+        assert!(text.contains(&alice.public().to_string()), "{text}");
+        assert!(text.contains("subscribe: \"live\""), "{text}");
+        assert!(text.contains("publish: nothing"), "{text}");
+        assert!(text.contains("expires: "), "{text}");
+        assert!(!text.contains("note:"), "{text}");
+        let longer = describe(&chain, Duration::from_secs(7200), SystemTime::now());
+        assert!(
+            longer.contains("note: the chain expires before"),
+            "{longer}"
+        );
+    }
+
+    /// `--out` writes a new file, readable by this user only, and never overwrites one.
+    #[test]
+    fn a_chain_file_is_new_and_private() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("alice.chain");
+        write_new(&path, b"first").expect("a new file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let err = write_new(&path, b"second").expect_err("an existing file");
+        assert!(err.to_string().contains("exists"), "{err}");
+        assert_eq!(std::fs::read(&path).expect("reads"), b"first");
+    }
+
+    /// `--all` grants every path, `revoke` prints a link as the relay's file lists it, and a binary chain file reads as the chain's token.
     #[test]
     fn all_grants_everything_and_revoke_prints_a_link() {
         let dir = tempfile::tempdir().expect("a temp dir");

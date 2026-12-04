@@ -11,7 +11,7 @@ media relay pulls a broadcast from its publisher when a session names its ticket
 ## Running
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
 ```
 
 Then open `http://localhost:4443/?name=<TICKET>`, over `http`, not `https`.

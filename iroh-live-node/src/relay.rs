@@ -5,6 +5,9 @@
 //! link. moq-tokio has no iroh transport, so `iroh://` media relays are dialed
 //! through the node's own endpoint by [`iroh_uplink`], which drives moq's
 //! connect policy, [`Reconnect`], as moq-tokio does for the other schemes.
+//!
+//! The media relay a ticket names gets a [`TicketLink`] instead, which only
+//! receives the ticket's broadcast, into an origin of its own.
 
 use std::{
     pin::Pin,
@@ -15,7 +18,7 @@ use std::{
 
 use iroh::EndpointId;
 use moq_net::{
-    Reconnect, auth,
+    Path, Prefix, Prefixes, Reconnect, auth,
     auth::Token,
     origin::{self, Link},
     reconnect::{self, Action, Attempt, Verdict},
@@ -140,8 +143,9 @@ pub enum RelayStatus {
     /// A relay that only renews a session sends a GOAWAY instead, which is
     /// no refusal. The link keeps redialing with backoff and the tokens set
     /// through [`RelayLink::tokens`], since the relay's keys may change.
-    /// Only `iroh://` links report it. An `https://` link reports
-    /// [`Reconnecting`](Self::Reconnecting) instead.
+    /// Only `iroh://` links report it. An `https://` link that the relay
+    /// refuses stops redialing and ends [`Detached`](Self::Detached), since
+    /// moq-tokio gives up on tokens the relay refused.
     Refused(Refusal),
     /// The link was detached, or the node shut down.
     Detached,
@@ -280,15 +284,39 @@ impl RelayLink {
     }
 }
 
-/// Detaches a relay link when dropped, for a subscription that attached it.
-pub(crate) struct DetachOnDrop(pub(crate) RelayLink);
+/// A receive-only link to the media relay a ticket names, for the subscription that reads the ticket.
+///
+/// The link offers the media relay none of the node's publications, and
+/// brings in only the ticket's broadcast, into an origin of its own rather
+/// than the node's route table. Dropping it stops the link, whose task then
+/// closes the session and removes the link.
+pub(crate) struct TicketLink {
+    link: RelayLink,
+    origin: origin::Producer,
+    _origin_driver: AbortOnDropHandle<()>,
+}
 
-impl Drop for DetachOnDrop {
+impl TicketLink {
+    /// Returns the link's id.
+    pub(crate) fn id(&self) -> LinkId {
+        self.link.id()
+    }
+
+    /// Returns the link's status, as it changes.
+    pub(crate) fn status(&self) -> n0_watcher::Direct<RelayStatus> {
+        self.link.status()
+    }
+
+    /// Returns the origin the media relay's broadcast of the ticket enters.
+    pub(crate) fn origin(&self) -> origin::Consumer {
+        self.origin.consume()
+    }
+}
+
+impl Drop for TicketLink {
     fn drop(&mut self) {
-        let link = self.0.clone();
-        // Without a runtime the node's shutdown detaches the link.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { link.detach().await });
+        if let Uplink::Iroh { stop, .. } = &self.link.inner.uplink {
+            stop.cancel();
         }
     }
 }
@@ -350,6 +378,72 @@ impl RelayTask {
 
 /// Attaches `node` to a media relay, for [`Node::attach_relay`].
 pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Error> {
+    let table = &node.shared.table;
+    let carries = Carries {
+        role: LinkRole::Relay {
+            consume: config.consume,
+        },
+        publisher: Some(served(table)),
+        subscriber: config
+            .consume
+            .then(|| table.clone().with_link(Link::Upstream)),
+    };
+    attach_with(node, config, carries)
+}
+
+/// Attaches `node` to the media relay `relay` a ticket names, to read the broadcast at `name`.
+///
+/// The link requests `name` as its path and presents `token`. See [`TicketLink`].
+pub(crate) fn attach_ticket(
+    node: &Node,
+    relay: EndpointId,
+    name: &Path,
+    token: Option<Token>,
+) -> Result<TicketLink, Error> {
+    let invalid = || {
+        e!(Error::InvalidPath {
+            path: name.to_string()
+        })
+    };
+    let url = format!("iroh://{relay}/{name}")
+        .parse()
+        .map_err(|_| invalid())?;
+    let prefix = name.as_str().parse::<Prefix>().map_err(|_| invalid())?;
+    let mut config = RelayConfig::new(url);
+    config.tokens = token.into_iter().collect();
+    let (origin, driver) =
+        origin::Producer::new(origin::Config::new(Hop::of(&node.shared.id).id()));
+    let driver = tokio::spawn(async move {
+        moq_net::time::run(driver).await;
+    });
+    let subscriber = origin
+        .scope("", &Prefixes::from(prefix.clone()))
+        .map_err(|source| e!(Error::Moq { source }))?;
+    let carries = Carries {
+        role: LinkRole::Ticket { prefix },
+        publisher: None,
+        subscriber: Some(subscriber),
+    };
+    let link = attach_with(node, config, carries)?;
+    Ok(TicketLink {
+        link,
+        origin,
+        _origin_driver: AbortOnDropHandle::new(driver),
+    })
+}
+
+/// What a relay link carries between the node and its media relay.
+struct Carries {
+    /// What the link is, which sets the grant moq enforces on its sessions.
+    role: LinkRole,
+    /// What the link offers the media relay, if anything.
+    publisher: Option<origin::Consumer>,
+    /// Where the media relay's announcements go, if anywhere.
+    subscriber: Option<origin::Producer>,
+}
+
+/// Attaches `node` to the media relay `config` names, carrying what `carries` says.
+fn attach_with(node: &Node, config: RelayConfig, carries: Carries) -> Result<RelayLink, Error> {
     let shared = &node.shared;
     if shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
@@ -357,25 +451,31 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     let iroh_relay = iroh_relay(&config.url)?;
     // A relay that declares a hop of its own is matched by kind instead.
     let hop = Hop::of(&iroh_relay.unwrap_or_else(|| iroh::SecretKey::generate().public()));
-    let subscriber = config
-        .consume
-        .then(|| shared.table.clone().with_link(Link::Upstream));
-    let (uplink, tokens) = uplink(shared, &config, iroh_relay, &hop, subscriber.clone())?;
+    let Carries {
+        role,
+        publisher,
+        subscriber,
+    } = carries;
+    let url = redacted(&config.url);
+    info!(%url, ?role, "attaching relay");
+    let (uplink, tokens) = uplink(
+        &config,
+        iroh_relay,
+        &hop,
+        publisher.clone(),
+        subscriber.clone(),
+    )?;
     let latest_sample = LatestSample::default();
     let link = register(
         shared,
         &uplink,
         LinkEntry {
-            role: LinkRole::Relay {
-                consume: config.consume,
-            },
+            role,
             hop,
             auth: tokens.handle(),
             latest_sample: latest_sample.clone(),
         },
     )?;
-    let url = redacted(&config.url);
-    info!(%url, consume = config.consume, "attaching relay");
     let status = Watchable::new(RelayStatus::Connecting);
     let task = spawn_uplink(
         &uplink,
@@ -383,6 +483,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
             shared: shared.clone(),
             config,
             tokens: tokens.clone(),
+            publisher,
             subscriber,
             link,
             latest_sample,
@@ -415,12 +516,25 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     })
 }
 
-/// Returns `url` without its query and fragment, which may hold a token, for logs.
+/// Returns `url` without its user info, query and fragment, which may hold a credential, for logs.
 fn redacted(url: &Url) -> Url {
     let mut url = url.clone();
     url.set_query(None);
     url.set_fragment(None);
+    // Fails only for a URL that cannot have user info, which then has none.
+    url.set_username("").ok();
+    url.set_password(None).ok();
     url
+}
+
+/// Returns the error for `url`, which names no media relay this node can attach to.
+///
+/// The error holds the URL [`redacted`], since its text reaches logs.
+fn invalid_url(url: &Url, reason: &'static str) -> Error {
+    e!(Error::InvalidRelayUrl {
+        url: Box::new(redacted(url)),
+        reason,
+    })
 }
 
 /// Returns the endpoint id an `iroh://` media relay URL names, or `None` for another scheme.
@@ -430,17 +544,12 @@ fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
             .host_str()
             .and_then(|host| host.parse::<EndpointId>().ok())
             .map(Some)
-            .ok_or_else(|| {
-                e!(Error::InvalidRelayUrl {
-                    url: Box::new(url.clone()),
-                    reason: "the host is not an endpoint id",
-                })
-            }),
+            .ok_or_else(|| invalid_url(url, "the host is not an endpoint id")),
         "https" | "http" | "moqt" | "moql" => Ok(None),
-        _ => Err(e!(Error::InvalidRelayUrl {
-            url: Box::new(url.clone()),
-            reason: "unsupported scheme, use iroh:// or https://",
-        })),
+        _ => Err(invalid_url(
+            url,
+            "unsupported scheme, use iroh:// or https://",
+        )),
     }
 }
 
@@ -450,10 +559,10 @@ fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
 /// across redials. The tokens' handle is the authorization every session of
 /// the link shares.
 fn uplink(
-    shared: &Arc<Shared>,
     config: &RelayConfig,
     iroh_relay: Option<EndpointId>,
     hop: &Hop,
+    publisher: Option<origin::Consumer>,
     subscriber: Option<origin::Producer>,
 ) -> Result<(Uplink, auth::Tokens), Error> {
     if let Some(relay) = iroh_relay {
@@ -476,9 +585,11 @@ fn uplink(
                 source: Arc::new(AnyError::from_std(err))
             })
         })?
-        .with_publisher(served(&shared.table))
         .with_peer_node(hop.id())
         .with_cost(RELAY_COST);
+    if let Some(publisher) = publisher {
+        client = client.with_publisher(publisher);
+    }
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
     }
@@ -509,6 +620,8 @@ struct LinkParts {
     config: RelayConfig,
     /// The tokens the link's sessions present, and the authorization they share.
     tokens: auth::Tokens,
+    /// What the link offers the media relay, if anything.
+    publisher: Option<origin::Consumer>,
     /// Where the media relay's announcements go, if the link consumes them.
     subscriber: Option<origin::Producer>,
     link: LinkId,
@@ -642,21 +755,24 @@ fn policy_config() -> reconnect::Config {
 /// the media relay refuses tokens that did not change since. This starts it again
 /// after a pause instead, so the link stays attached to a media relay that is down
 /// at attach time. The pause doubles up to [`REDIAL_MAX`], and resets when a
-/// run established a session.
+/// run ends a session that lasted [`STABLE_SESSION`] (see [`next_pause`]).
 async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToken) {
     let LinkParts {
         shared,
         config,
         tokens,
+        publisher,
         subscriber,
         link,
         latest_sample,
         status,
     } = parts;
     let mut client = moq_net::Client::new()
-        .with_publisher(served(&shared.table))
         .with_peer_node(Hop::of(&relay).id())
         .with_cost(RELAY_COST);
+    if let Some(publisher) = publisher {
+        client = client.with_publisher(publisher);
+    }
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
     }
@@ -668,7 +784,7 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
         status: status.clone(),
         monitor: None,
         drivers: JoinSet::new(),
-        established: false,
+        established: None,
     };
     let mut pause = REDIAL_MIN;
     loop {
@@ -685,9 +801,13 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
             uplink.close(&policy).await;
             break;
         };
-        if std::mem::take(&mut uplink.established) {
-            pause = REDIAL_MIN;
-        }
+        // The run's session is gone, so its last reading is too.
+        uplink.offline();
+        pause = next_pause(
+            pause,
+            uplink.established.take(),
+            tokio::time::Instant::now(),
+        );
         // Equal jitter, half the pause plus a random half, so relays that
         // dropped together do not redial together.
         let jittered = pause.mul_f64(jitter_factor());
@@ -759,8 +879,8 @@ struct IrohUplink {
     monitor: Option<AbortOnDropHandle<()>>,
     /// The drivers of the live session and of one draining after a GOAWAY.
     drivers: JoinSet<()>,
-    /// Whether the current run of the policy established a session.
-    established: bool,
+    /// When the current run of the policy last established a session.
+    established: Option<tokio::time::Instant>,
 }
 
 impl IrohUplink {
@@ -809,7 +929,7 @@ impl IrohUplink {
                 // The relay accepted the session's credential, so a refusal is ruled out.
                 Action::Established(_) => {
                     debug!("the relay accepted the session");
-                    self.established = true;
+                    self.established = Some(tokio::time::Instant::now());
                     self.status.set(RelayStatus::Connected).ok();
                 }
                 Action::Migrating => info!("the relay sent a GOAWAY, migrating"),
@@ -902,10 +1022,10 @@ async fn dial_relay(
     let relay = iroh_relay(attempt.target())
         .map_err(unusable)?
         .ok_or_else(|| {
-            unusable(e!(Error::InvalidRelayUrl {
-                url: Box::new(attempt.target().clone()),
-                reason: "a GOAWAY moved an iroh link to another scheme",
-            }))
+            unusable(invalid_url(
+                attempt.target(),
+                "a GOAWAY moved an iroh link to another scheme",
+            ))
         })?;
     let transport = transport::Transport::connect(&endpoint, relay)
         .await
@@ -935,6 +1055,23 @@ fn handshake_verdict(err: &moq_net::Error) -> Verdict {
     match Refusal::of(err) {
         Some(_) => Verdict::Settled,
         None => Verdict::Retry,
+    }
+}
+
+/// Returns the pause before the next run, after a run that waited `pause` before it.
+///
+/// Resets to [`REDIAL_MIN`] only when the run's last session, established at
+/// `established`, lasted [`STABLE_SESSION`] by `now`. A relay that accepts
+/// each session and drops it at once, such as with a GOAWAY whose redirect
+/// the policy refuses, so still meets a growing pause.
+fn next_pause(
+    pause: Duration,
+    established: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+) -> Duration {
+    match established {
+        Some(at) if now.saturating_duration_since(at) >= STABLE_SESSION => REDIAL_MIN,
+        _ => pause,
     }
 }
 
@@ -999,12 +1136,24 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_url_is_logged_without_its_token() {
+    fn a_relay_url_is_logged_without_its_credentials() {
         let id = SecretKey::generate().public();
         let url: Url = format!("iroh://{id}/live?jwt=secret.token#jwt=other.secret")
             .parse()
             .expect("url");
         assert_eq!(redacted(&url).as_str(), format!("iroh://{id}/live"));
+        let url: Url = "https://user:secret@relay.example/live?jwt=secret"
+            .parse()
+            .expect("url");
+        assert_eq!(redacted(&url).as_str(), "https://relay.example/live");
+        for url in [
+            "ftp://user:secret@relay.example/?jwt=secret",
+            "iroh://relay.example/?jwt=secret",
+        ] {
+            let url: Url = url.parse().expect("url");
+            let err = iroh_relay(&url).expect_err("an invalid relay URL");
+            assert!(!err.to_string().contains("secret"), "{err}");
+        }
         let config = RelayConfig::new(url);
         let debug = format!("{config:?}");
         assert!(!debug.contains("secret"), "{debug}");
@@ -1054,6 +1203,22 @@ mod tests {
             Some(Refusal::Unauthorized)
         );
         assert_eq!(LinkFailure::Moq(moq_net::Error::Timeout).refusal(), None);
+    }
+
+    #[test]
+    fn only_a_session_that_lasted_resets_the_redial_pause() {
+        let now = tokio::time::Instant::now() + STABLE_SESSION * 2;
+        let grown = REDIAL_MIN * 8;
+        assert_eq!(next_pause(grown, None, now), grown);
+        assert_eq!(
+            next_pause(grown, Some(now - Duration::from_millis(50)), now),
+            grown,
+            "a session dropped at once reset the pause"
+        );
+        assert_eq!(
+            next_pause(grown, Some(now - STABLE_SESSION), now),
+            REDIAL_MIN
+        );
     }
 
     #[test]

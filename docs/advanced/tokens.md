@@ -226,7 +226,7 @@ irl key alice
 irl key cam
 
 # The operator issues membership to alice for 30 days.
-irl rcan mint --key team --to <ALICE_KEY> --subscribe '' --ttl 30d --out alice.chain
+irl rcan mint --key team --to <ALICE_KEY> --subscribe-all --ttl 30d --out alice.chain
 
 # Alice delegates it to her camera for 8 hours.
 irl rcan delegate alice.chain --key alice --to <CAM_KEY> --ttl 8h --out cam.chain
