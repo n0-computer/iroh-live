@@ -504,6 +504,23 @@ fn a_chain_refuses_a_link_past_the_limit() {
     );
 }
 
+/// The link count and sizes are checked before any link decodes, so no signature is verified past them.
+#[test]
+fn the_limits_hold_before_any_signature() {
+    // Links whose signatures are broken: decoding one would fail as a bad signature.
+    let (alice, bob) = (key(1), key(2));
+    let link = forged(&issue(&alice, &bob, &publish_under("bob")).links[0]);
+    let err = Chain::from_bytes(&chain_bytes(&vec![link.clone(); MAX_LINKS + 1]))
+        .expect_err("too many links");
+    assert!(matches!(err, ChainError::TooManyLinks { .. }), "{err}");
+    let mut long = link.clone();
+    long.resize(MAX_LINK_BYTES + 1, 0);
+    let err = Chain::from_bytes(&chain_bytes(&[link.clone(), long])).expect_err("a long link");
+    assert!(matches!(err, ChainError::TooLarge), "{err}");
+    let err = Chain::from_bytes(&chain_bytes(&[link])).expect_err("a bad signature");
+    assert!(matches!(err, ChainError::BadSignature), "{err}");
+}
+
 #[test]
 fn a_chain_from_another_principal_rejects() {
     let (eve, bob) = (key(8), key(2));

@@ -3365,3 +3365,135 @@ async fn a_ticket_with_a_token_in_the_path_is_refused() {
     drop(broadcast);
     publisher.shutdown().await;
 }
+
+/// Over WebTransport and HTTP too, the relay refuses a session whose path is a ticket that holds a token.
+#[tokio::test]
+async fn a_ticket_with_a_token_in_the_path_is_refused_on_every_transport() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::shipped().open_pulls().http().start().await;
+    let (publisher, broadcast, ticket) = start_publisher("leaky").await;
+    let leaky = ticket.with_token("a.signed.jwt".parse().expect("a token"));
+    let name = leaky.to_string();
+
+    let _browser = browser_at(&relay, &name, None).await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, leaky.path().as_str()).await,
+        "a browser pulled a ticket with a token in its path"
+    );
+    for path in [
+        format!("/announced/{name}"),
+        format!("/fetch/{name}/catalog.json"),
+    ] {
+        let (status, body) = http_get(&relay, &path).await;
+        assert!(
+            (400..500).contains(&status),
+            "{path} answered {status}: {body}"
+        );
+    }
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// On a relay with a public area, a token that does not verify is refused, never given the public area.
+///
+/// Without a public area a refusal and a fallback to it look the same, so
+/// this checks iroh clients, WebTransport and the HTTP routes with one.
+#[tokio::test]
+async fn a_bad_token_never_falls_back_to_the_public_area() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let mut config = Config::default();
+    config.auth.public.publish = vec!["demo".parse().expect("a prefix")];
+    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+    let relay = TestRelay::with_config(config)
+        .keys(&keys)
+        .http()
+        .start()
+        .await;
+    let _stage = relay
+        .cluster
+        .origin
+        .route("demo/stage", origin::RouteOptions::default())
+        .expect("a route");
+    let forged = jwt(&signing_keys(), claims(&["demo"], &[""]));
+
+    // Without a token, each transport gets the public area.
+    let (status, body) = http_get(&relay, "/announced/demo").await;
+    assert_eq!(status, 200, "{body}");
+    let (_anonymous_endpoint, anonymous) = relay_node().await;
+    let _anonymous_cam = publish_at(&anonymous, "demo/anonymous");
+    let _anonymous_link = attach_with_token(&anonymous, &relay, None);
+    routed(&relay.cluster.origin.consume(), "demo/anonymous").await;
+
+    // With a forged one, none does.
+    let (status, body) = http_get(&relay, &format!("/announced/demo?jwt={forged}")).await;
+    assert!((400..500).contains(&status), "answered {status}: {body}");
+    let _browser = browser_publishing(&relay, "demo/browser", &forged).await;
+    assert!(!routed_soon(&relay.cluster.origin, "demo/browser").await);
+    let (_endpoint, client) = relay_node().await;
+    let _cam = publish_at(&client, "demo/forged");
+    let link = attach_with_token(&client, &relay, Some(forged));
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    assert!(!routed_soon(&relay.cluster.origin, "demo/forged").await);
+    anonymous.shutdown().await;
+    client.shutdown().await;
+}
+
+/// A chain bound to one device is refused from another, which holds no key it names.
+#[tokio::test]
+async fn a_chain_for_another_device_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let relay = TestRelay::with_config(principal_config(&team))
+        .start()
+        .await;
+    let (_owner_endpoint, owner) = relay_node().await;
+    let (_thief_endpoint, thief) = relay_node().await;
+    let capability = MoqCapability::new().with_publish(prefix("tokens"));
+    let chain = delegated_chain(&team, owner.id(), capability, Duration::from_secs(600));
+
+    let _stolen_cam = publish_at(&thief, "tokens/stolen");
+    let stolen = attach_with_token(&thief, &relay, Some(chain.clone()));
+    status_becomes(&stolen, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    assert!(!routed_soon(&relay.cluster.origin, "tokens/stolen").await);
+    let _owned_cam = publish_at(&owner, "tokens/owned");
+    let _owned = attach_with_token(&owner, &relay, Some(chain));
+    routed(&relay.cluster.origin.consume(), "tokens/owned").await;
+    owner.shutdown().await;
+    thief.shutdown().await;
+}
+
+/// A browser's token session ends at `--max-session`, and a browser JWT valid past `--max-token-lifetime` is refused.
+#[tokio::test]
+async fn a_browser_keeps_to_the_token_bounds() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let mut config = Config::default();
+    config.auth.max_session = Duration::from_secs(2);
+    config.auth.max_token_lifetime = Duration::from_secs(2 * 3600);
+    let relay = TestRelay::with_config(config).keys(&keys).start().await;
+    let mut updates = relay.cluster.origin.consume().announced();
+
+    let _bounded = browser_publishing(
+        &relay,
+        "studio/bounded",
+        &jwt(&keys, claims(&["studio"], &[""])),
+    )
+    .await;
+    routed(&relay.cluster.origin.consume(), "studio/bounded").await;
+    // moq-relay closes the session as expired at the bound; no reconnect here.
+    retracted(&mut updates, "studio/bounded").await;
+
+    let long = jwt(
+        &keys,
+        expiring_at(
+            claims(&["studio"], &[""]),
+            SystemTime::now() + Duration::from_secs(3 * 3600),
+        ),
+    );
+    let _long = browser_publishing(&relay, "studio/long", &long).await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, "studio/long").await,
+        "a token past --max-token-lifetime was admitted"
+    );
+}
