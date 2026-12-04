@@ -121,10 +121,11 @@ impl BroadcastTicket {
         self
     }
 
-    /// Returns this ticket with `token` for the viewer to present to the ticket's relay.
+    /// Returns this ticket with `token` for the viewer to present.
     ///
-    /// The token is a JWT or an rcan chain. A ticket without a relay keeps
-    /// it, but a viewer presents it nowhere.
+    /// The token is a JWT or an rcan chain. The viewer presents it to the
+    /// ticket's relay, or, for a ticket without a relay, to the publisher
+    /// when it dials it, as [`ConnectOptions::with_token`](crate::ConnectOptions::with_token) does.
     #[must_use]
     pub fn with_token(mut self, token: Token) -> Self {
         self.token = Some(token);

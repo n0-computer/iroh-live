@@ -576,7 +576,11 @@ impl Node {
     ///
     /// As [`claim_path`](Self::claim_path), and as [`subscribe`](Self::subscribe).
     /// Through a relay, fails with [`Error::RelayRefused`] if the relay
-    /// refuses the token, or a viewer without one. Without a relay, fails
+    /// refuses the token, or a viewer without one, and with
+    /// [`Error::RelayUnreachable`] if its first dial fails. Once the relay
+    /// admitted the viewer, this waits until the relay serves the broadcast,
+    /// which a relay that neither pulls the ticket nor has it pushed never
+    /// does: bound the wait with a timeout. Without a relay, fails
     /// with [`Error::Refused`] if the publisher refuses the session, and with
     /// [`Error::TokenConflict`] if a session with the publisher presents
     /// another token.

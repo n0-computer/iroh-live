@@ -143,8 +143,9 @@ pub enum RelayStatus {
     /// A relay that only renews a session sends a GOAWAY instead, which is
     /// no refusal. The link keeps redialing with backoff and the tokens set
     /// through [`RelayLink::tokens`], since the relay's keys may change.
-    /// Only `iroh://` links report it. An `https://` link reports
-    /// [`Reconnecting`](Self::Reconnecting) instead.
+    /// Only `iroh://` links report it. An `https://` link that the relay
+    /// refuses stops redialing and ends [`Detached`](Self::Detached), since
+    /// moq-tokio gives up on tokens the relay refused.
     Refused(Refusal),
     /// The link was detached, or the node shut down.
     Detached,

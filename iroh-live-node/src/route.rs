@@ -388,7 +388,8 @@ pub(crate) async fn subscribe_ticket(
 /// A receive-only link to the relay requests the ticket, without its relay
 /// and token, as its path. The relay serves the broadcast there, pulled from
 /// the publisher or pushed to it, and the subscription reads it at that
-/// name, from the link alone.
+/// name, from the link alone. Fails if the first dial of the relay fails.
+/// Once connected, waits until the relay serves the broadcast.
 async fn subscribe_through_relay(
     node: &Node,
     ticket: &BroadcastTicket,
@@ -400,11 +401,18 @@ async fn subscribe_through_relay(
     info!(relay = %relay.fmt_short(), path = %ticket.path(), "watching a ticket through its media relay");
     let origin = link.origin();
     let mut status = link.status();
+    // The link redials a relay it lost, but a relay it never reached fails
+    // the subscribe, as a publisher that cannot be dialed does.
     let failed = async {
+        let mut connected = false;
         loop {
             match status.get() {
                 RelayStatus::Refused(refusal) => return e!(Error::RelayRefused { relay, refusal }),
                 RelayStatus::Detached => return e!(Error::ShutDown),
+                RelayStatus::Reconnecting if !connected => {
+                    return e!(Error::RelayUnreachable { relay });
+                }
+                RelayStatus::Connected => connected = true,
                 _ => {}
             }
             if status.updated().await.is_err() {
