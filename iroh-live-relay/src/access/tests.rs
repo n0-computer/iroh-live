@@ -54,7 +54,7 @@ fn principal() -> String {
 /// Returns the message of the access error `args` fail with.
 fn refused(args: &[&str]) -> String {
     match load(args) {
-        Err(Error::AccessConfig { message, .. }) => message,
+        Err(Error::InvalidConfig { message, .. }) => message,
         Err(other) => panic!("not an access error: {other:#}"),
         Ok(access) => panic!("accepted as {:?}", access.mode),
     }
@@ -404,7 +404,7 @@ fn a_public_area_is_named_and_a_wide_one_warns() {
         owned.warnings
     );
     for list in ["demo,", ",demo", "demo,,talks"] {
-        let Err(Error::AccessConfig { message, .. }) = area(list) else {
+        let Err(Error::InvalidConfig { message, .. }) = area(list) else {
             panic!("{list:?} accepted");
         };
         assert!(message.contains("empty prefix"), "{message}");
@@ -489,7 +489,7 @@ fn the_relays_own_id_is_no_principal() {
     let relay = iroh::SecretKey::generate().public();
     let config = parse(&["--rcan-principal", &relay.to_string()]);
     match Access::load(&config, relay) {
-        Err(Error::AccessConfig { message, .. }) => {
+        Err(Error::InvalidConfig { message, .. }) => {
             assert!(message.contains("own endpoint id"), "{message}");
         }
         Err(other) => panic!("not an access error: {other:#}"),

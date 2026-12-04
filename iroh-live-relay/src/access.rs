@@ -123,7 +123,7 @@ impl Access {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] on an open relay, which serves
+    /// Fails with [`Error::InvalidConfig`] on an open relay, which serves
     /// browsers every broadcast whatever the policy.
     pub fn set_iroh_policy(&self, policy: impl Policy<EndpointId>) -> Result<(), Error> {
         if self.mode == AccessMode::Open {
@@ -389,13 +389,34 @@ impl Config {
         self.auth.key.is_some() || !self.auth.rcan.principals.is_empty()
     }
 
-    /// Checks the access settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
+    /// Checks the settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] for settings that are missing,
-    /// contradict each other or would admit no reader.
+    /// Fails with [`Error::InvalidConfig`] for access settings that are
+    /// missing, contradict each other or would admit no reader, and for
+    /// listener or TLS settings that contradict each other.
     pub fn validate(&self) -> Result<(), Error> {
+        if self.tls_cert.is_some() != self.tls_key.is_some() {
+            return Err(config_error("--tls-cert and --tls-key go together"));
+        }
+        if self.https_bind.is_some() && self.tls_cert.is_none() {
+            return Err(config_error("--https-bind needs --tls-cert and --tls-key"));
+        }
+        // moq-relay reports a verified client certificate to whoever decides,
+        // and only an auth server reads it: `admit` would let a client in
+        // without one, as though the CA were not there.
+        let moq = &self.moq;
+        let client_ca = !(moq.listen.tls.root.is_empty()
+            && moq.web.https.root.is_empty()
+            && moq.cluster.listen.root.is_empty());
+        if client_ca && self.auth.url.is_none() {
+            return Err(config_error(
+                "moq.listen.tls.root, moq.web.https.root and moq.cluster.listen.root verify \
+                 client certificates, which only an --auth-url server weighs; remove them, or \
+                 decide sessions with --auth-url",
+            ));
+        }
         let auth = &self.auth;
         match (auth.open, self.has_private_setting()) {
             (false, false) => {
@@ -739,9 +760,9 @@ fn list(prefixes: &[Prefix]) -> String {
         .join(", ")
 }
 
-/// Returns an [`Error::AccessConfig`] with `message`.
+/// Returns an [`Error::InvalidConfig`] with `message`.
 fn config_error(message: impl Into<String>) -> Error {
-    e!(Error::AccessConfig {
+    e!(Error::InvalidConfig {
         message: message.into(),
     })
 }

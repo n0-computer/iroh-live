@@ -614,38 +614,6 @@ fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
     }
 }
 
-impl Config {
-    /// Refuses a config whose access or listener settings contradict each other.
-    fn check(&self) -> Result<(), Error> {
-        let listen_error = |message: &str| {
-            Err(e!(Error::ListenConfig {
-                message: message.to_owned()
-            }))
-        };
-        if self.tls_cert.is_some() != self.tls_key.is_some() {
-            return listen_error("--tls-cert and --tls-key go together");
-        }
-        if self.https_bind.is_some() && self.tls_cert.is_none() {
-            return listen_error("--https-bind needs --tls-cert and --tls-key");
-        }
-        // moq-relay reports a verified client certificate to whoever decides,
-        // and only an auth server reads it: `admit` would let a client in
-        // without one, as though the CA were not there.
-        let moq = &self.moq;
-        let client_ca = !(moq.listen.tls.root.is_empty()
-            && moq.web.https.root.is_empty()
-            && moq.cluster.listen.root.is_empty());
-        if client_ca && self.auth.url.is_none() {
-            return listen_error(
-                "moq.listen.tls.root, moq.web.https.root and moq.cluster.listen.root verify \
-                 client certificates, which only an --auth-url server weighs; remove them, or \
-                 decide sessions with --auth-url",
-            );
-        }
-        self.validate()
-    }
-}
-
 /// Runs a relay with `config` on the [default endpoint](bind_endpoint), as the CLI does.
 ///
 /// It is [`Relay::bind`], [`Relay::mount`] on a router of its own, and
@@ -655,12 +623,11 @@ impl Config {
 ///
 /// # Errors
 ///
-/// Fails with [`Error::AccessConfig`] if the access settings are missing or
-/// contradict each other, and with [`Error::ListenConfig`] if the listener or
-/// TLS settings do, before it binds anything, and as [`bind_endpoint`] and
-/// [`Relay::bind`] do.
+/// Fails with [`Error::InvalidConfig`] if the access settings are missing,
+/// or the access, listener or TLS settings contradict each other, before it
+/// binds anything, and as [`bind_endpoint`] and [`Relay::bind`] do.
 pub async fn run(config: Config) -> Result<(), Error> {
-    config.check()?;
+    config.validate()?;
     let endpoint = bind_endpoint().await?;
     let relay = Relay::bind(config, endpoint.clone()).await?;
     print_startup(&relay);
@@ -1295,7 +1262,7 @@ mod tests {
                 None => config.auth.open = true,
             }
             set(&mut config.moq);
-            config.check()
+            config.validate()
         };
         let roots: [fn(&mut moq_relay::Config); 3] = [
             |moq| moq.listen.tls.root = vec!["ca.pem".into()],
@@ -1304,7 +1271,7 @@ mod tests {
         ];
         for set in roots {
             let err = with_root(None, set).expect_err("a CA that nothing weighs");
-            assert!(matches!(err, Error::ListenConfig { .. }), "{err:#}");
+            assert!(matches!(err, Error::InvalidConfig { .. }), "{err:#}");
             assert!(err.to_string().contains("--auth-url"), "{err:#}");
             with_root(Some("https://auth.example"), set).expect("a CA for the auth server");
         }
@@ -1345,7 +1312,7 @@ mod tests {
             let mut config = parse(args).expect("checked later, with the file merged");
             config.auth.open = true;
             assert!(
-                matches!(config.check(), Err(Error::ListenConfig { .. })),
+                matches!(config.validate(), Err(Error::InvalidConfig { .. })),
                 "{args:?}"
             );
         }
@@ -1464,7 +1431,7 @@ mod tests {
             .expect("merged")
             .validate()
             .expect_err("a URL and public prefixes");
-        assert!(matches!(err, Error::AccessConfig { .. }), "{err}");
+        assert!(matches!(err, Error::InvalidConfig { .. }), "{err}");
         // An embedder's config that never saw the command line is refused too.
         let err = in_code.expect_err("a URL and public prefixes");
         assert!(err.to_string().contains("--auth-url"), "{err}");

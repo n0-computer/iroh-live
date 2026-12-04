@@ -249,11 +249,11 @@ impl RevocationFile {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] if the file cannot be read, or a
+    /// Fails with [`Error::InvalidConfig`] if the file cannot be read, or a
     /// line is no link.
     pub(crate) fn load(path: &Path) -> Result<Self, Error> {
         let config_error = |reason: String| {
-            e!(Error::AccessConfig {
+            e!(Error::InvalidConfig {
                 message: format!("--rcan-revoked {}: {reason}", path.display()),
             })
         };
@@ -431,11 +431,11 @@ mod tests {
         ] {
             std::fs::write(&path, &bad).expect("writes");
             let err = RevocationFile::load(&path).expect_err("a bad line");
-            assert!(matches!(err, Error::AccessConfig { .. }), "{err}");
+            assert!(matches!(err, Error::InvalidConfig { .. }), "{err}");
             assert!(err.to_string().contains("line 2"), "{err}");
         }
         let missing = RevocationFile::load(&dir.path().join("missing")).expect_err("no file");
-        assert!(matches!(missing, Error::AccessConfig { .. }), "{missing}");
+        assert!(matches!(missing, Error::InvalidConfig { .. }), "{missing}");
     }
 
     /// A reload adds links at once, keeps every link on a bad line, and drops links only once the file is stable.
