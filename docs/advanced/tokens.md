@@ -247,7 +247,8 @@ irl rcan delegate alice.chain --key alice --to <CAM_KEY> --ttl 8h --out cam.chai
 # The links, and what a media relay with this principal grants the camera.
 irl rcan inspect cam.chain --principal <TEAM_KEY>
 
-# Should the camera's link leak: the line for the --rcan-revoked file.
+# Should the camera's key leak: the line for the --rcan-revoked file. It
+# revokes this link only, so alice must not delegate to that key again.
 irl rcan revoke cam.chain --link 2
 
 # The camera publishes with its key and the chain.

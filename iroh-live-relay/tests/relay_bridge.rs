@@ -3194,6 +3194,50 @@ async fn a_token_that_only_reads_the_ticket_path_does_not_pull() {
     publisher.shutdown().await;
 }
 
+/// A chain with read and use pulls nothing once one of its links is revoked.
+#[tokio::test]
+async fn a_revoked_chain_does_not_pull() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let (publisher, broadcast, ticket) = start_publisher("guarded").await;
+    let name = ticket.to_string();
+    let path = ticket.path().to_string();
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
+    let (_revoked_endpoint, revoked_holder) = relay_node().await;
+    let chain = delegated_chain(
+        &team,
+        revoked_holder.id(),
+        capability.clone(),
+        Duration::from_secs(600),
+    );
+    let revoked = NamedTempFile::new().expect("a temp file");
+    revoke_first_link(revoked.path(), &chain);
+    let mut config = principal_config(&team);
+    config.auth.rcan.revoked = Some(revoked.path().to_owned());
+    let relay = TestRelay::with_config(config).start().await;
+
+    let _revoked_link = attach_at_ticket(&revoked_holder, &relay, &name, Some(chain));
+    assert!(
+        !routed_soon(&relay.cluster.origin, &path).await,
+        "the relay pulled for a revoked chain"
+    );
+
+    let (_puller_endpoint, puller) = relay_node().await;
+    let chain = delegated_chain(&team, puller.id(), capability, Duration::from_secs(600));
+    let _puller_link = attach_at_ticket(&puller, &relay, &name, Some(chain));
+    assert!(
+        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
+        "the relay did not pull for a chain that is not revoked"
+    );
+
+    revoked_holder.shutdown().await;
+    puller.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
 /// A session policy that admits what the relay's default admits, and lets nobody read.
 #[derive(Debug)]
 struct NoReads(Arc<dyn DynPolicy<iroh::EndpointId>>);

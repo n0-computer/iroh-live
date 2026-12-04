@@ -275,7 +275,16 @@ applies only when the next check reads the same file, and a file that is
 gone or cannot be read keeps the links last read, so a file caught
 mid-rewrite lifts no revocation. Write the new list to another file, such
 as `revoked.txt.new`, and rename it over the old one with
-`mv revoked.txt.new revoked.txt`, which replaces it at once.
+`mv revoked.txt.new revoked.txt`, so the media relay never reads it
+half-written: its new links still apply at once, and the links it drops on
+the second check. A byte order mark at the start of the file and Windows
+line endings are fine.
+
+A line revokes one link, not a key. A link names the key it delegates to,
+and the holder of the link before it can sign a new link to that same key,
+which no line in the file covers. When a device's key leaks, revoke its
+link, and have whoever delegated to it stop doing so, or revoke their link
+too and issue the rest of the chain again.
 
 ## Embedding
 
