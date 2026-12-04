@@ -63,16 +63,20 @@ pub struct Relay {
 impl Relay {
     /// Checks `config`, reads its files, and binds the browser listeners, with `endpoint` for iroh.
     ///
-    /// The relay's id is `endpoint`'s. The relay pulls tickets over `endpoint` too. It runs moq-relay on
+    /// The relay's id is `endpoint`'s, so clients may address chains to it.
+    /// The relay pulls tickets over `endpoint` too. It runs moq-relay on
     /// [`iroh_live_node::crypto_provider`], the backend the `crypto-*`
     /// features select, or on a provider the process installed before.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::AccessConfig`] if the access settings contradict
-    /// each other, and with [`Error::Relay`] if a listener does not bind.
+    /// each other, with [`Error::ConfigFile`] if the config names a file that
+    /// [`Config::merge_file`] did not merge, and with [`Error::Relay`] if a
+    /// listener does not bind.
     pub async fn bind(config: Config, endpoint: Endpoint) -> Result<Self, Error> {
         iroh_live_node::crypto_provider();
+        config.check()?;
         let endpoint_id = endpoint.id();
         let mut access = Access::load(&config, endpoint_id)?;
         access.check_files();

@@ -47,8 +47,11 @@ include_dir = "0.7"
 dirs = "7"
 # Decodes the broadcast name in a request path. Already in the tree through `url`.
 percent-encoding = "2"
-url = "2"
-# Parses `--max-session` and `--max-token-lifetime`, and formats a lifetime in a refusal.
+url = { version = "2", features = ["serde"] }
+# The `--config` file.
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1"
+# Parses `--max-session`, and formats it for the startup line.
 humantime = "2.3"
 
 [features]
@@ -78,7 +81,7 @@ iroh-live = { workspace = true, features = ["media", "rooms"] }
 n0-watcher = "1.0.1"
 data-encoding = "2.11.1"
 serial_test = "4"
-# Scratch directories for key and revocation files.
+# Scratch directories for key, revocation and config files.
 tempfile = "3"
 # Splits the shell lines of the docs in the `doc_commands` test.
 shlex = "1.3"

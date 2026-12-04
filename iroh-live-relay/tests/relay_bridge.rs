@@ -2224,7 +2224,7 @@ fn public_area() -> Config {
 /// Returns the config of a private relay that verifies the chains `principal` issued.
 fn principal_config(principal: &iroh::SecretKey) -> Config {
     let mut config = Config::default();
-    config.auth.rcan.principals = vec![principal.public()];
+    config.auth.rcan.principals = vec![iroh_live_relay::RcanPrincipal::new(principal.public())];
     config
 }
 
@@ -2386,6 +2386,32 @@ async fn public_own_paths_admit_publishing_and_no_reads() {
     holder.shutdown().await;
 }
 
+/// A subscribe-only token publishes at the client's own paths only under `--auth-own-paths`.
+#[tokio::test]
+async fn a_reader_token_publishes_at_own_paths_only_when_the_relay_allows_it() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    for own_paths in [false, true] {
+        let mut config = Config::default();
+        if own_paths {
+            config.auth.own_paths = OwnPaths::Tokens;
+        }
+        let relay = TestRelay::with_config(config).keys(&keys).start().await;
+        let (_endpoint, client) = relay_node().await;
+        let (own, _own) = publish_own(&client, "cam");
+        let _other = publish_at(&client, "tokens/cam");
+        let link = attach_with_token(&client, &relay, Some(jwt(&keys, claims(&[], &["live"]))));
+        status_becomes(&link, RelayStatus::Connected).await;
+        assert_eq!(
+            routed_soon(&relay.cluster.origin, &own).await,
+            own_paths,
+            "own paths with --auth-own-paths tokens: {own_paths}"
+        );
+        assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
+        client.shutdown().await;
+    }
+}
+
 /// A token that never expires is refused unless the relay allows it, for iroh clients and browsers.
 #[tokio::test]
 async fn a_token_that_never_expires_is_refused_unless_allowed() {
@@ -2431,14 +2457,13 @@ async fn a_token_that_never_expires_is_refused_unless_allowed() {
 async fn a_delegated_chain_admits_an_iroh_client_to_a_private_relay() {
     let _ = tracing_subscriber::fmt::try_init();
     let team = iroh::SecretKey::generate();
-    let relay = TestRelay::with_config(principal_config(&team))
-        .start()
-        .await;
+    let mut config = principal_config(&team);
+    config.auth.own_paths = OwnPaths::Tokens;
+    let relay = TestRelay::with_config(config).start().await;
 
     let (_camera_endpoint, camera) = relay_node().await;
     let (own, _own) = publish_own(&camera, "cam");
-    let capability = membership().with_publish(prefix(&format!("live/{}", camera.id())));
-    let chain = delegated_chain(&team, camera.id(), capability, Duration::from_secs(600));
+    let chain = delegated_chain(&team, camera.id(), membership(), Duration::from_secs(600));
     let _camera_link = attach_with_token(&camera, &relay, Some(chain));
     routed(&relay.cluster.origin.consume(), &own).await;
 

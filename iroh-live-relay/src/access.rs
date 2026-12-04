@@ -75,8 +75,8 @@ pub struct Access {
     pub(crate) max_token_lifetime: Duration,
     key_file: Option<KeyFile>,
     revoked: Option<RevocationFile>,
-    /// The startup line that names the access mode.
-    summary: String,
+    /// The startup lines that describe the access.
+    summary: Vec<String>,
     /// What the operator should know about the access at startup.
     warnings: Vec<String>,
     /// Counts the changes that decide the live sessions again.
@@ -147,9 +147,9 @@ impl Access {
         self.changes.send_modify(|count| *count += 1);
     }
 
-    /// Returns the startup line that names the access mode.
+    /// Returns the startup lines that describe the access.
     #[must_use]
-    pub fn summary(&self) -> &str {
+    pub fn summary(&self) -> &[String] {
         &self.summary
     }
 
@@ -188,7 +188,7 @@ impl Access {
             let revoked = revoked
                 .clone()
                 .map(|file| Arc::new(file) as Arc<dyn Revocations>);
-            IrohTokens::new(key_file.clone(), revoked, config)
+            IrohTokens::new(key_file.clone(), revoked, config, relay_id)
         });
         let anonymous = config.anonymous();
         let browsers = match (config.auth.url.is_some(), mode) {
@@ -217,7 +217,7 @@ impl Access {
             .map(|tokens| {
                 Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
             });
-        let (summary, warnings) = config.describe(mode, relay_id);
+        let (summary, warnings) = config.describe(mode, &anonymous, relay_id);
         Ok(Self {
             mode,
             browsers,
@@ -388,6 +388,12 @@ impl Config {
                 "--rcan-revoked applies to rcan chains, but no --rcan-principal verifies them",
             ));
         }
+        if auth.own_paths == OwnPaths::Tokens && !self.verifies_tokens() {
+            return Err(config_error(
+                "--auth-own-paths tokens applies to the tokens the relay verifies, but nothing \
+                 verifies them; add --auth-key <PATH> or --rcan-principal <KEY>",
+            ));
+        }
         let admits_a_reader =
             self.verifies_tokens() || auth.url.is_some() || !auth.public.subscribe.is_empty();
         if self.mode() == AccessMode::Private && !admits_a_reader {
@@ -399,12 +405,22 @@ impl Config {
         Ok(())
     }
 
-    /// Returns the startup line that names the access mode of the relay at `relay_id`, and the warnings.
-    fn describe(&self, mode: AccessMode, relay_id: EndpointId) -> (String, Vec<String>) {
+    /// Returns the startup lines that describe the access of the relay at `relay_id`, and the warnings.
+    fn describe(
+        &self,
+        mode: AccessMode,
+        anonymous: &Permissions,
+        relay_id: EndpointId,
+    ) -> (Vec<String>, Vec<String>) {
         let auth = &self.auth;
-        let summary;
+        let mut lines = Vec::new();
         let mut warnings = Vec::new();
-        if auth.rcan.principals.contains(&relay_id) {
+        if auth
+            .rcan
+            .principals
+            .iter()
+            .any(|principal| principal.key() == relay_id)
+        {
             warnings.push(
                 "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
                  relay's data directory; use a key kept apart from any node"
@@ -412,17 +428,52 @@ impl Config {
             );
         }
         if mode == AccessMode::Open {
-            summary = format!(
+            lines.push(format!(
                 "access: open; every session reads everything, browsers publish under {ANON}/ \
                  and iroh clients at their own paths"
-            );
+            ));
             warnings.push(
                 "access is open: anyone who reaches the relay reads every broadcast on it; pass \
                  --auth-key <PATH> or --rcan-principal <KEY> to restrict it"
                     .to_owned(),
             );
         } else {
-            summary = "access: private".to_owned();
+            lines.push("access: private".to_owned());
+            let mut anonymous = describe(anonymous);
+            if auth.own_paths == OwnPaths::Everyone {
+                anonymous.push_str(", and iroh clients publish at their own paths");
+            }
+            match &auth.url {
+                Some(url) => lines.push(format!(
+                    "  without a token: browsers as {} decides, iroh clients {anonymous}",
+                    without_credentials(url)
+                )),
+                None => lines.push(format!("  without a token: {anonymous}")),
+            }
+            let mut verifiers = Vec::new();
+            if let Some(path) = &auth.key {
+                verifiers.push(format!("JWTs checked with {}", path.display()));
+            }
+            if !auth.rcan.principals.is_empty() {
+                let principals: Vec<String> = auth
+                    .rcan
+                    .principals
+                    .iter()
+                    .map(|principal| principal.key().fmt_short().to_string())
+                    .collect();
+                verifiers.push(format!("rcan chains from {}", principals.join(", ")));
+            }
+            if !verifiers.is_empty() {
+                let lifetime = match auth.max_token_lifetime {
+                    Duration::MAX => "any lifetime".to_owned(),
+                    max => format!("a lifetime of at most {}", format_duration(max)),
+                };
+                lines.push(format!(
+                    "  tokens: {}; {lifetime}, sessions of at most {}",
+                    verifiers.join(", "),
+                    format_duration(auth.max_session)
+                ));
+            }
             if auth.url.is_some() && !self.verifies_tokens() {
                 warnings.push(
                     "--auth-url decides browsers only, so iroh clients without a public prefix \
@@ -441,6 +492,14 @@ impl Config {
                 ));
             }
         }
+        let pulls = if self.open_pulls {
+            "any session that may read the ticket's path"
+        } else if !auth.rcan.principals.is_empty() {
+            "rcan chains that grant read and use on the ticket's path"
+        } else {
+            "none; see --open-pulls"
+        };
+        lines.push(format!("  pulls: {pulls}"));
         let anonymous_pulls =
             mode == AccessMode::Open || auth.public.subscribe.iter().any(reaches_owned);
         if self.open_pulls && anonymous_pulls {
@@ -449,7 +508,54 @@ impl Config {
                     .to_owned(),
             );
         }
-        (summary, warnings)
+        (lines, warnings)
+    }
+}
+
+/// Describes what `permissions` grant, as the startup line says it.
+fn describe(permissions: &Permissions) -> String {
+    let list = |prefixes: &Prefixes| {
+        if prefixes.is_empty() {
+            "nothing".to_owned()
+        } else {
+            prefixes
+                .iter()
+                .map(|prefix| match prefix.as_str() {
+                    "" => "everything",
+                    text => text,
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    if permissions.is_empty() {
+        return "refused".to_owned();
+    }
+    format!(
+        "subscribe {}, publish {}",
+        list(&permissions.subscribe),
+        list(&permissions.publish)
+    )
+}
+
+/// Returns `url` without its user name and password, for the startup line.
+///
+/// moq-relay sends the auth server's secret as the password of `--auth-url`,
+/// and the startup line goes to stdout and the log.
+fn without_credentials(url: &url::Url) -> url::Url {
+    let mut url = url.clone();
+    // Fails only for a URL that cannot hold credentials, which then has none.
+    url.set_password(None).ok();
+    url.set_username("").ok();
+    url
+}
+
+/// Formats `duration` in whole hours, minutes or seconds, as `--max-session` takes it.
+fn format_duration(duration: Duration) -> String {
+    match duration.as_secs() {
+        secs if secs > 0 && secs % 3600 == 0 => format!("{}h", secs / 3600),
+        secs if secs > 0 && secs % 60 == 0 => format!("{}m", secs / 60),
+        _ => humantime::format_duration(duration).to_string(),
     }
 }
 

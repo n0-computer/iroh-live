@@ -20,7 +20,7 @@
 //! by flattening [`Config`] into its arguments:
 //!
 //! ```no_run
-//! use clap::Parser;
+//! use clap::{CommandFactory, FromArgMatches, Parser};
 //!
 //! #[derive(Parser)]
 //! struct Cli {
@@ -29,7 +29,10 @@
 //! }
 //!
 //! # async fn main_() -> Result<(), iroh_live_relay::Error> {
-//! iroh_live_relay::run(Cli::parse().relay).await
+//! let matches = Cli::command().get_matches();
+//! let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
+//! // Reads `--config`, under the flags given on the command line.
+//! iroh_live_relay::run(cli.relay.merge_file(&matches)?).await
 //! # }
 //! ```
 //!
@@ -56,10 +59,10 @@
 //!
 //! use iroh::{EndpointId, protocol::Router};
 //! use iroh_live_node::policy::Policy;
-//! use iroh_live_relay::{Config, Relay};
+//! use iroh_live_relay::{Config, RcanPrincipal, Relay};
 //!
 //! let mut config = Config::default();
-//! config.auth.rcan.principals = vec![team];
+//! config.auth.rcan.principals = vec![RcanPrincipal::new(team)];
 //! config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
 //! let endpoint = iroh_live_relay::bind_endpoint().await?;
 //! let relay = Relay::bind(config, endpoint.clone()).await?;
@@ -103,7 +106,7 @@ use std::{
 };
 
 use axum::response::IntoResponse;
-use clap::{Args, FromArgMatches};
+use clap::{ArgMatches, Args, FromArgMatches, parser::ValueSource};
 use include_dir::{Dir, include_dir};
 use iroh::protocol::Router;
 use moq_auth::lease;
@@ -112,6 +115,7 @@ use moq_net::Prefix;
 use moq_relay::auth::Admissions;
 use n0_error::{AnyError, e};
 use n0_future::task::{AbortOnDropHandle, JoinSet};
+use serde::Deserialize;
 use tracing::{debug, info, warn};
 
 mod access;
@@ -135,6 +139,7 @@ pub use self::{
     iroh_sessions::relay_policy,
     pull::Limits as PullLimits,
     relay::{Relay, ShutdownTrigger, bind_endpoint},
+    tokens::RcanPrincipal,
 };
 
 /// The bundled web viewer, embedded at build time.
@@ -145,9 +150,19 @@ static WEB_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 /// Any `--auth-*` or `--rcan-*` flag makes the relay private, see the crate
 /// docs. Start from [`Config::default`], which holds the command line's
 /// defaults, to build one in code.
-#[derive(Args, Debug, Clone)]
+#[derive(Args, Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Config {
+    /// Reads settings from this TOML file, below the flags on the command line.
+    ///
+    /// The auth settings go in an `[auth]` table, see [`AuthConfig`], and
+    /// an unknown key is an error. A flag on the command line replaces the
+    /// file's value, a list included. Applied by [`Config::merge_file`].
+    #[arg(long = "config", value_name = "PATH")]
+    #[serde(skip)]
+    pub config_file: Option<PathBuf>,
+
     /// Bind address for WebTransport over QUIC.
     #[arg(long, default_value = "[::]:4443")]
     pub bind: SocketAddr,
@@ -172,11 +187,17 @@ pub struct Config {
 
     /// Bounds the pulls the media relay holds and starts.
     #[arg(skip)]
+    #[serde(skip)]
     pub pull_limits: PullLimits,
 }
 
-/// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags.
-#[derive(Args, Debug, Clone)]
+/// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags, or the `[auth]` table of a config file.
+///
+/// In the file each key is a field's name, so `--auth-own-paths` is
+/// `own_paths`. The `--auth-public-*` flags go in an `[auth.public]` table
+/// and the `--rcan-*` flags in `[auth.rcan]`.
+#[derive(Args, Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct AuthConfig {
     /// Verifies JWTs with the keys in this file, and makes the relay private.
@@ -228,6 +249,7 @@ pub struct AuthConfig {
     /// tokens that never expire, which leaves --max-session as the only bound.
     /// In code, `never` is [`Duration::MAX`].
     #[arg(long, value_name = "DURATION", default_value = "30d", value_parser = parse_lifetime)]
+    #[serde(deserialize_with = "lifetime")]
     pub max_token_lifetime: Duration,
 
     /// Bounds how long a session admitted with a token lasts.
@@ -235,6 +257,7 @@ pub struct AuthConfig {
     /// At this bound the relay sends a GOAWAY, and an iroh client dials a new
     /// session with the same token.
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
+    #[serde(deserialize_with = "duration")]
     pub max_session: Duration,
 }
 
@@ -242,23 +265,27 @@ pub struct AuthConfig {
 ///
 /// Their own paths are `live/<id>/...` and `rooms/<id>/...`, which name the
 /// client's endpoint id.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum OwnPaths {
     /// No client: a token grants exactly what it states.
     #[default]
     None,
+    /// Clients whose token may grant every path: a JWT rooted at `/`, or a chain from a principal without a root.
+    Tokens,
     /// Every client, with a token or without. Anyone can make a new endpoint id, so anyone may publish.
     Everyone,
 }
 
-/// What sessions without a token may do: the `--auth-public-*` flags.
+/// What sessions without a token may do: the `--auth-public-*` flags, or the `[auth.public]` table.
 ///
 /// Any of them makes the relay private. A prefix covers its path and every
 /// path beneath it, and `""` covers every path. Wildcards are refused. A
 /// publish prefix may not reach `live/<id>/...` or `rooms/<id>/...`, whose
 /// paths name an iroh publisher.
-#[derive(Args, Debug, Clone)]
+#[derive(Args, Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PublicArea {
     /// Lets sessions without a token publish under these prefixes, and makes the relay private.
@@ -280,17 +307,23 @@ pub struct PublicArea {
     pub subscribe: Vec<Prefix>,
 }
 
-/// The rcan capability chains the relay accepts: the `--rcan-*` flags.
-#[derive(Args, Debug, Clone)]
+/// The rcan capability chains the relay accepts: the `--rcan-*` flags, or the `[auth.rcan]` table.
+#[derive(Args, Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RcanConfig {
     /// Accepts rcan capability chains that this key issued, from iroh clients, and makes the relay private.
     ///
-    /// `KEY` is the principal's key as `irl key` prints it. Repeatable. A
-    /// chain grants the moq path `P` as the resource `moq/P/`: `read`
+    /// `KEY` is the principal's key as `irl key` prints it, and `ROOT` an
+    /// optional literal path that limits what its chains grant. Repeatable.
+    /// A chain grants the moq path `P` as the resource `moq/P/`: `read`
     /// subscribes, `write` publishes, and `read` with `use` pulls.
-    #[arg(id = "rcan_principal", long = "rcan-principal", value_name = "KEY")]
-    pub principals: Vec<iroh::PublicKey>,
+    #[arg(
+        id = "rcan_principal",
+        long = "rcan-principal",
+        value_name = "KEY[@ROOT]"
+    )]
+    pub principals: Vec<RcanPrincipal>,
 
     /// Refuses rcan capability chains that hold a link this file lists.
     ///
@@ -337,11 +370,106 @@ impl Default for RcanConfig {
     }
 }
 
+/// Defines the merge of a config file's settings, and lists them for a test.
+macro_rules! file_settings {
+    ($($id:literal => $($field:ident).+),* $(,)?) => {
+        /// The settings a config file sets, by their clap ids.
+        #[cfg(test)]
+        const FILE_SETTINGS: &[&str] = &[$($id),*];
+
+        impl Config {
+            /// Takes each setting from `file` that `matches` did not set on the command line.
+            fn take_file_settings(&mut self, file: Self, matches: &ArgMatches) {
+                $(
+                    if matches.value_source($id) != Some(ValueSource::CommandLine) {
+                        self.$($field).+ = file.$($field).+;
+                    }
+                )*
+            }
+        }
+    };
+}
+
+file_settings!(
+    "bind" => bind,
+    "http_bind" => http_bind,
+    "auth_key" => auth.key,
+    "auth_url" => auth.url,
+    "auth_own_paths" => auth.own_paths,
+    "auth_public_publish" => auth.public.publish,
+    "auth_public_subscribe" => auth.public.subscribe,
+    "rcan_principal" => auth.rcan.principals,
+    "rcan_revoked" => auth.rcan.revoked,
+    "max_token_lifetime" => auth.max_token_lifetime,
+    "max_session" => auth.max_session,
+    "open_pulls" => open_pulls,
+);
+
+impl Config {
+    /// Fills in the settings of [`config_file`](Self::config_file) that the command line did not set.
+    ///
+    /// `matches` is the command line this config was parsed from, which tells
+    /// the flags given from the defaults. [`run`] refuses a config whose file
+    /// was not merged.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be read or parsed, or sets `auth.url` next to
+    /// public prefixes, which the command line refuses too.
+    pub fn merge_file(mut self, matches: &ArgMatches) -> Result<Self, Error> {
+        let Some(path) = self.config_file.take() else {
+            return Ok(self);
+        };
+        let file_error = |message: String| {
+            e!(Error::ConfigFile {
+                path: path.clone(),
+                message
+            })
+        };
+        let text = std::fs::read_to_string(&path).map_err(|err| file_error(err.to_string()))?;
+        let file: Self = toml::from_str(&text).map_err(|err| file_error(err.to_string()))?;
+        self.take_file_settings(file, matches);
+        let public = &self.auth.public;
+        if self.auth.url.is_some() && !(public.publish.is_empty() && public.subscribe.is_empty()) {
+            return Err(file_error(
+                "auth.url takes no public prefixes, as on the command line".to_owned(),
+            ));
+        }
+        Ok(self)
+    }
+}
+
+/// Parses a duration as `--max-session` does, such as `12h`.
+fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    humantime::parse_duration(&text).map_err(serde::de::Error::custom)
+}
+
+/// Parses a token lifetime as `--max-token-lifetime` does: a duration, or `never`.
+fn lifetime<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    parse_lifetime(&text).map_err(serde::de::Error::custom)
+}
+
 /// Parses a duration such as `7d`, or `never` for [`Duration::MAX`].
 fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
     match text {
         "never" => Ok(Duration::MAX),
         text => humantime::parse_duration(text),
+    }
+}
+
+impl Config {
+    /// Refuses a config whose file was not merged, or whose access settings contradict each other.
+    fn check(&self) -> Result<(), Error> {
+        if let Some(path) = &self.config_file {
+            return Err(e!(Error::ConfigFile {
+                path: path.clone(),
+                message: "not read yet; call Config::merge_file with the command line first"
+                    .to_owned(),
+            }));
+        }
+        self.validate()
     }
 }
 
@@ -358,7 +486,7 @@ fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
 /// other, before it binds anything, and as [`bind_endpoint`] and
 /// [`Relay::bind`] do.
 pub async fn run(config: Config) -> Result<(), Error> {
-    config.validate()?;
+    config.check()?;
     let endpoint = bind_endpoint().await?;
     let relay = Relay::bind(config, endpoint.clone()).await?;
     print_startup(&relay);
@@ -374,8 +502,10 @@ pub async fn run(config: Config) -> Result<(), Error> {
 fn print_startup(relay: &Relay) {
     let access = relay.access();
     println!("iroh endpoint: {}", relay.endpoint_id());
-    println!("{}", access.summary());
-    info!(access = ?access.mode(), "{}", access.summary());
+    for line in access.summary() {
+        println!("{line}");
+    }
+    info!(access = ?access.mode(), summary = %access.summary().join("\n"), "access");
     for warning in access.warnings() {
         warn!("{warning}");
         println!("warning: {warning}");
@@ -629,6 +759,8 @@ fn mime_from_path(path: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
+    use iroh::SecretKey;
+    use moq_net::Prefix;
 
     use super::*;
 
@@ -702,5 +834,100 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    /// Returns the first TOML example of the guide on running a media relay.
+    fn documented_config() -> String {
+        let page = include_str!("../../docs/guides/run-relay.md");
+        let (_, rest) = page.split_once("```toml\n").expect("a TOML example");
+        let (example, _) = rest.split_once("```").expect("a closed block");
+        example.to_owned()
+    }
+
+    /// Parses `args` and merges the config file they name.
+    fn parse_with_file(args: &[&str]) -> Result<Config, Error> {
+        let matches = Cli::command()
+            .try_get_matches_from(std::iter::once("relay").chain(args.iter().copied()))
+            .expect("valid flags");
+        let cli = Cli::from_arg_matches(&matches).expect("valid flags");
+        cli.relay.merge_file(&matches)
+    }
+
+    /// The example in the docs parses, so it stays in sync with the settings.
+    #[test]
+    fn the_documented_config_file_parses() {
+        let team = SecretKey::from_bytes(&[3; 32]).public();
+        let text = documented_config().replace("TEAM_KEY", &team.to_string());
+        let config: Config = toml::from_str(&text).expect("the example parses");
+        assert!(config.auth.key.is_some());
+        assert_eq!(config.auth.rcan.principals, [RcanPrincipal::new(team)]);
+        assert!(config.auth.rcan.revoked.is_some());
+        assert_eq!(config.auth.own_paths, OwnPaths::Tokens);
+        assert_eq!(
+            config.auth.public.subscribe,
+            ["demo".parse::<Prefix>().unwrap()]
+        );
+        assert_eq!(config.auth.max_session, Duration::from_secs(12 * 3600));
+        assert_eq!(
+            config.auth.max_token_lifetime,
+            Duration::from_secs(7 * 24 * 3600)
+        );
+        // Left out, a setting keeps the command line's default.
+        assert_eq!(config.bind, Config::default().bind);
+    }
+
+    /// Every flag but `--config` itself is a setting of the file.
+    #[test]
+    fn every_flag_is_a_file_setting() {
+        let command = <Config as Args>::augment_args(clap::Command::new("relay"));
+        let mut flags: Vec<&str> = command
+            .get_arguments()
+            .map(|arg| arg.get_id().as_str())
+            .filter(|id| *id != "config_file")
+            .collect();
+        let mut settings = FILE_SETTINGS.to_vec();
+        flags.sort_unstable();
+        settings.sort_unstable();
+        assert_eq!(flags, settings);
+    }
+
+    /// A flag on the command line replaces the file's value, a list included.
+    #[test]
+    fn the_command_line_overrides_the_file() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("relay.toml");
+        std::fs::write(
+            &path,
+            "[auth]\nkey = \"file.jwk\"\nmax_session = \"12h\"\n[auth.public]\nsubscribe = [\"demo\", \"other\"]\n",
+        )
+        .expect("writes the file");
+        let file = path.to_str().expect("a UTF-8 path");
+        let config = parse_with_file(&[
+            "--config",
+            file,
+            "--max-session",
+            "1h",
+            "--auth-public-subscribe",
+            "live",
+        ]);
+        let unknown = std::fs::write(&path, "[auth]\nkeys = \"typo.jwk\"\n")
+            .map(|()| parse_with_file(&["--config", file]));
+        let conflict = std::fs::write(&path, "[auth]\nurl = \"https://auth.example\"\n")
+            .map(|()| parse_with_file(&["--config", file, "--auth-public-subscribe", "anon"]));
+        let config = config.expect("merged");
+        assert_eq!(config.auth.max_session, Duration::from_secs(3600));
+        assert_eq!(
+            config.auth.public.subscribe,
+            ["live".parse::<Prefix>().unwrap()]
+        );
+        assert_eq!(
+            config.auth.key.as_deref(),
+            Some(std::path::Path::new("file.jwk"))
+        );
+        assert!(config.config_file.is_none(), "merged once");
+        let err = unknown.unwrap().expect_err("an unknown key");
+        assert!(err.to_string().contains("keys"), "{err}");
+        let err = conflict.unwrap().expect_err("a URL and public prefixes");
+        assert!(matches!(err, Error::ConfigFile { .. }), "{err}");
     }
 }
