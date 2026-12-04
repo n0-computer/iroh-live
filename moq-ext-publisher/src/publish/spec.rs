@@ -466,7 +466,11 @@ async fn open(
     Ok((video, audio))
 }
 
-/// Opens the video `video` names, a file passed through unless `spec` has a video encoding.
+/// Opens the video `video` names, a file passed through unless `spec` has an encoding.
+#[cfg_attr(
+    not(any(feature = "file", all(target_os = "linux", feature = "rpicam"))),
+    expect(unused_variables, reason = "only a file and rpicam read the spec")
+)]
 async fn open_video(
     video: &VideoSourceSpec,
     spec: &MediaSpec,

@@ -162,6 +162,14 @@ open, and a voice encoding sends next to nothing. A pre-encoded source's
 frames are dropped. The flag holds across `set_audio` and `set_media`, and
 `PublishStatus::audio_muted` reports it.
 
+To support the mute, a microphone goes through the same encode loop as any
+PCM source, not through moq-audio's capture publication. That loop has no
+drift correction: the audio timestamps follow the sample count, so a
+microphone whose clock runs 100 ppm off the host's moves about 0.36 s an
+hour against the video, until a capture gap anchors it again. It also
+encodes while nobody subscribes. The microphone goes back to the capture
+publication once moq-audio can mute it.
+
 Video has no mute yet. `clear_video` ends the rendition tracks, and players
 subscribe again on the next set, so a "camera off" button clears the video
 for now. A video mute belongs next to `set_audio_muted`, not in a second
