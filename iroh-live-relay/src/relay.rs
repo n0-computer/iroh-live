@@ -215,8 +215,8 @@ impl Relay {
     ///
     /// Add routes to them and pass the result to [`with_web`](Self::with_web).
     /// moq-relay's routes serve `/certificate.sha256`, the WebSocket fallback
-    /// on every other path, and apply CORS to GETs. A plain GET of `/` or of
-    /// a file of the viewer gets the viewer instead.
+    /// on every other path, and apply CORS to GETs. A plain GET or HEAD of `/`
+    /// or of a file of the viewer gets the viewer instead.
     pub fn web_routes(&self) -> axum::Router {
         self.moq
             .web()

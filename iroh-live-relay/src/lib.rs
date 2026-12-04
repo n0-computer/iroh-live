@@ -650,7 +650,7 @@ pub(crate) fn hold_pull(
     }))
 }
 
-/// Serves the embedded web viewer to a plain GET of `/` or of one of its files.
+/// Serves the embedded web viewer to a plain GET or HEAD of `/` or of one of its files.
 ///
 /// Every other request, a WebSocket upgrade included, goes on to moq-relay's
 /// routes, whose catch-all serves the WebSocket fallback on any path.
@@ -659,7 +659,9 @@ pub(crate) async fn serve_viewer(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let upgrade = request.headers().contains_key(axum::http::header::UPGRADE);
-    if request.method() == axum::http::Method::GET && !upgrade {
+    let method = request.method();
+    let reads = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
+    if reads && !upgrade {
         let path = match request.uri().path().trim_start_matches('/') {
             "" => "index.html",
             path => path,

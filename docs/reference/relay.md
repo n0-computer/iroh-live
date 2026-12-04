@@ -57,10 +57,10 @@ duration flags and `--auth-own-paths none`.
 
 TLS certificates are self-signed and generated at startup. There is no ACME.
 
-The HTTP port serves the web viewer to a plain GET of `/` or of one of its
-files, and moq-relay's routes otherwise: `/certificate.sha256`, `/health`,
-`/announced`, `/fetch`, and the WebSocket fallback on every other path, for
-browsers without WebTransport.
+The HTTP port serves the web viewer to a plain GET or HEAD of `/` or of one
+of its files, and moq-relay's routes otherwise: `/certificate.sha256`,
+`/health`, `/announced`, `/fetch`, and the WebSocket fallback on every other
+path, for browsers without WebTransport.
 
 ## Access
 

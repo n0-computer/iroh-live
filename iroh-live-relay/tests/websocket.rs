@@ -51,10 +51,16 @@ fn client() -> moq_tokio::Client {
 
 /// Sends a plain HTTP/1.1 GET for `path` and returns the response head and body.
 async fn get(port: u16, path: &str) -> String {
+    request(port, "GET", path).await
+}
+
+/// Sends a plain HTTP/1.1 request with `method` for `path` and returns the response head and body.
+async fn request(port: u16, method: &str, path: &str) -> String {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connects");
-    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let request =
+        format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).await.expect("writes");
     let mut response = String::new();
     stream.read_to_string(&mut response).await.expect("reads");
@@ -72,6 +78,18 @@ async fn a_plain_get_serves_the_viewer() {
     }
     let response = step("the fingerprint", get(relay.port, "/certificate.sha256")).await;
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+/// A HEAD of the viewer answers as its GET does, without the body.
+#[tokio::test]
+async fn a_head_of_the_viewer_answers_like_its_get() {
+    let relay = start().await;
+    for path in ["/", "/index.html"] {
+        let response = step("the viewer", request(relay.port, "HEAD", path)).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        assert!(response.contains("text/html"), "{path}: {response}");
+        assert!(!response.contains("<html"), "{path}: {response}");
+    }
 }
 
 /// A client without WebTransport reads over the WebSocket fallback what another published over WebTransport.
