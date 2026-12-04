@@ -272,6 +272,11 @@ named it.
 | New dials one client may start in a burst | 8 |
 | Time to earn one more dial | 5 s |
 
+The per-client limits slow down one ordinary client, but they do not hold
+off a determined one: a new endpoint id costs nothing to make, and many
+browsers behind one proxy share its address and so its limits. The limit
+on the pulls the media relay holds at once is the bound that always holds.
+
 ## Ports
 
 | Port | Protocol | Carries |

@@ -189,6 +189,20 @@ impl IrohSessions {
                 grant,
             })
             .collect();
+        // The ticket's broadcast, mounted at the name the session asked for.
+        // A session that cannot have it there is refused rather than served
+        // the cluster at that name, where others may publish.
+        let mounted = match &requested {
+            Some((name, ticket)) => match crate::pull::mounted(&self.cluster, name, ticket) {
+                Some(mounted) => Some(mounted),
+                None => {
+                    info!("refusing an iroh client whose ticket cannot be mounted");
+                    handshake.close(moq_net::Error::InvalidPath);
+                    return Err(AcceptError::from_err(moq_net::Error::InvalidPath));
+                }
+            },
+            None => None,
+        };
         let pull = match &requested {
             Some((name, ticket)) => {
                 let at_ticket = PeerRequest::new(
@@ -232,15 +246,15 @@ impl IrohSessions {
         // A session that names a ticket reads the pulled broadcast at that
         // name, if the decision at the ticket's path lets it read there.
         let mut reads = grant.subscribe.clone();
-        let source = requested.as_ref().and_then(|(name, ticket)| {
-            if reads_ticket && let Ok(alias) = name.parse::<Prefix>() {
-                reads.extend([alias]);
-            }
-            crate::pull::mounted(&self.cluster, name, ticket)
-        });
+        if let Some((name, _)) = &requested
+            && reads_ticket
+            && let Ok(alias) = name.parse::<Prefix>()
+        {
+            reads.extend([alias]);
+        }
         let serving = (!reads.is_empty())
             .then(|| {
-                source
+                mounted
                     .map_or_else(
                         || self.cluster.origin.consume(),
                         |cluster| cluster.origin.consume(),
