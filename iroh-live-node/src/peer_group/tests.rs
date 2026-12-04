@@ -9,10 +9,11 @@ use n0_watcher::Watcher;
 
 use super::{PeerGroupId, PeerGroupOptions, peer_group_id};
 use crate::{
-    Audience, Error, Grant, NodeConfig, Publication, Reach,
+    Audience, ConnectOptions, Error, Grant, NodeConfig, Publication, Reach,
     policy::Open,
     publish::AudienceKind,
-    test_util::{TestNode, step},
+    state::SessionKind,
+    test_util::{TestNode, eventually, step},
 };
 
 /// The root of the test peer group.
@@ -243,4 +244,32 @@ async fn members_read_each_other_and_an_outsider_reads_nothing() {
     for node in [alice, bob, outsider] {
         node.shutdown().await;
     }
+}
+
+/// A forwarder dial opens a forwarder session on both sides, apart from the plain one.
+#[tokio::test]
+#[traced_test]
+async fn a_forwarder_dial_opens_a_forwarder_session_on_both_sides() {
+    let (a, b) = (open_node().await, open_node().await);
+    let options = ConnectOptions::default().with_forwarder(true);
+    let forwarder = step("dial as a forwarder", a.node.connect_with(b.id(), options))
+        .await
+        .expect("connect");
+    assert_eq!(forwarder.inner.kind, SessionKind::ForwarderDialed);
+    eventually("the peer sees a forwarder session", || {
+        b.node
+            .sessions()
+            .get()
+            .iter()
+            .filter(|session| session.peer() == a.id())
+            .map(|session| session.inner.kind)
+            .eq([SessionKind::ForwarderAccepted])
+    })
+    .await;
+    let plain = step("dial plainly", a.node.connect(b.id()))
+        .await
+        .expect("connect");
+    assert_eq!(plain.inner.kind, SessionKind::Plain, "a separate session");
+    a.shutdown().await;
+    b.shutdown().await;
 }

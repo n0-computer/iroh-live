@@ -193,12 +193,42 @@ pub(crate) struct LinkEntry {
     pub(crate) latest_sample: LatestSample,
 }
 
+/// Whether a direct session is a forwarder session, and which side dialed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SessionKind {
+    /// A session as any peer opens it.
+    Plain,
+    /// A session this node dialed as a forwarder, such as a media relay's pull.
+    ForwarderDialed,
+    /// A session the peer dialed as a forwarder, which sees `Granted` publications only.
+    ForwarderAccepted,
+}
+
+impl SessionKind {
+    /// Returns the kind of a session this node dials with `options`.
+    pub(crate) fn dialed(options: &crate::ConnectOptions) -> Self {
+        match options.forwarder {
+            true => Self::ForwarderDialed,
+            false => Self::Plain,
+        }
+    }
+
+    /// Reports whether sessions of this kind and `other` compete for one announcing role.
+    ///
+    /// A forwarder session this node dialed is a class of its own: it has a
+    /// standby rule of its own, and a plain session never stands in for it.
+    fn same_class(self, other: Self) -> bool {
+        (self == Self::ForwarderDialed) == (other == Self::ForwarderDialed)
+    }
+}
+
 /// What a link is: a session with a peer, a media relay, or the media relay of a ticket.
 #[derive(Debug)]
 pub(crate) enum LinkRole {
     /// A direct session with `peer`, which takes its rights from the policy.
     Direct {
         peer: EndpointId,
+        kind: SessionKind,
         /// What the policy decided for the session.
         ///
         /// `None` for a session that may do nothing: after a rejection, while
@@ -248,6 +278,19 @@ impl LinkEntry {
         }
     }
 
+    /// Returns the peer and the session kind of a direct link, or `None` for a relay.
+    fn session(&self) -> Option<(&EndpointId, SessionKind)> {
+        match &self.role {
+            LinkRole::Direct { peer, kind, .. } => Some((peer, *kind)),
+            LinkRole::Relay { .. } | LinkRole::Ticket { .. } => None,
+        }
+    }
+
+    /// Returns [`session`](Self::session) for a direct link that serves the node, not just one ticket.
+    fn shared_session(&self) -> Option<(&EndpointId, SessionKind)> {
+        self.session().filter(|_| !self.is_ticket_session())
+    }
+
     /// Returns what the policy decided for a direct link's session.
     fn authorized(&self) -> Option<&Authorized> {
         match &self.role {
@@ -292,10 +335,10 @@ impl State {
         let Some(link) = self.links.remove(&id) else {
             return;
         };
-        let Some(peer) = link.peer() else {
+        let Some((peer, kind)) = link.session() else {
             return;
         };
-        if let Some(next) = self.primary_session_with(peer) {
+        if let Some(next) = self.primary_session_with(peer, kind) {
             debug!(
                 peer = %peer.fmt_short(),
                 removed = %id,
@@ -327,15 +370,17 @@ impl State {
         self.authorize_peer(&peer);
     }
 
-    /// Returns the session with `peer` that may announce.
+    /// Returns the session with `peer` in the class of `kind` that may announce.
     ///
-    /// That is the oldest session whose token the peer accepted, or else the
-    /// oldest session. A ticket's session is never one.
-    fn primary_session_with(&self, peer: &EndpointId) -> Option<LinkId> {
-        let mut sessions = self
-            .links
-            .iter()
-            .filter(|(_, link)| link.shared_peer() == Some(peer));
+    /// That is the oldest session of the class whose token the peer accepted,
+    /// or else the oldest session of the class. A ticket's session is never
+    /// one. The forwarder sessions this node dialed form a class of their
+    /// own, see [`SessionKind::same_class`].
+    fn primary_session_with(&self, peer: &EndpointId, kind: SessionKind) -> Option<LinkId> {
+        let mut sessions = self.links.iter().filter(|(_, link)| {
+            link.shared_session()
+                .is_some_and(|(other, other_kind)| other == peer && kind.same_class(other_kind))
+        });
         let oldest = sessions.clone().next().map(|(id, _)| *id);
         sessions
             .find(|(_, link)| {
@@ -363,12 +408,12 @@ impl State {
     /// nothing. The session that announces is the oldest whose token the peer
     /// accepted, since only it carries what the token grants, or else the
     /// oldest. Link ids grow, so the oldest session has the lowest id.
-    fn is_standby(&self, id: LinkId, peer: &EndpointId) -> bool {
+    fn is_standby(&self, id: LinkId, peer: &EndpointId, kind: SessionKind) -> bool {
         self.links
             .get(&id)
             .is_some_and(|link| !link.is_ticket_session())
             && self
-                .primary_session_with(peer)
+                .primary_session_with(peer, kind)
                 .is_some_and(|primary| primary != id)
     }
 
@@ -513,19 +558,11 @@ impl State {
         let Some(link) = self.links.get(&id) else {
             return Grant::nothing();
         };
-        let base = self.admitted_grant(link.peer(), link.authorized());
-        self.effective_grant(link.peer(), &base)
-    }
-
-    /// Returns what an authorization grants a session with `peer`, with its peer groups.
-    ///
-    /// Nothing without an authorization or once it lapsed. A peer group never
-    /// widens a session that the policy rejected.
-    fn admitted_grant(&self, peer: Option<&EndpointId>, authorized: Option<&Authorized>) -> Grant {
-        match (peer, authorized.filter(|authorized| !authorized.lapsed)) {
-            (Some(peer), Some(authorized)) => self.member_grant(peer, &authorized.grant()),
+        let base = match (link.peer(), admitted(link.authorized())) {
+            (Some(peer), Some(base)) => self.member_grant(peer, &base),
             _ => Grant::nothing(),
-        }
+        };
+        self.effective_grant(link.peer(), &base)
     }
 
     /// Returns `base` widened for each peer group that lists `peer`.
@@ -668,13 +705,16 @@ impl State {
             }
             LinkRole::Direct {
                 peer,
+                kind,
                 authorized,
                 ticket,
                 ..
             } => {
-                let base = self.admitted_grant(Some(peer), authorized.as_ref());
-                let mut grant = self.link_view(Viewer::Direct(peer), &base);
-                if self.is_standby(id, peer) {
+                let mut grant = match admitted(authorized.as_ref()) {
+                    Some(base) => self.session_view(peer, *kind, &base),
+                    None => self.link_view(Viewer::Direct(peer), &Grant::nothing()),
+                };
+                if self.is_standby(id, peer, *kind) {
                     grant.publish = Default::default();
                 }
                 if *ticket {
@@ -688,6 +728,31 @@ impl State {
         }
     }
 
+    /// Returns the moq grant of an admitted direct session of `kind` with `peer`, before standby and expiry.
+    ///
+    /// `base` is the session's admitted grant, which each peer group that
+    /// lists the peer widens. A session the peer dialed as a forwarder sees
+    /// `Granted` publications only. On a session this node dialed as a
+    /// forwarder, the peer may publish only at the paths claimed for it, as a
+    /// media relay's pull claims the pulled path.
+    pub(crate) fn session_view(
+        &self,
+        peer: &EndpointId,
+        kind: SessionKind,
+        base: &Grant,
+    ) -> auth::Grant {
+        let base = self.member_grant(peer, base);
+        match kind {
+            SessionKind::Plain => self.link_view(Viewer::Direct(peer), &base),
+            SessionKind::ForwarderAccepted => self.link_view(Viewer::Forwarder(peer), &base),
+            SessionKind::ForwarderDialed => {
+                let mut grant = self.link_view(Viewer::Direct(peer), &base);
+                grant.publish = self.effective_grant(Some(peer), &Grant::nothing()).publish;
+                grant
+            }
+        }
+    }
+
     /// Returns the moq grant of a link, from the publications it may see.
     ///
     /// Its subscribe half lists the paths of the publications whose
@@ -696,7 +761,7 @@ impl State {
     /// forwards.
     pub(crate) fn link_view(&self, viewer: Viewer<'_, EndpointId>, base: &Grant) -> auth::Grant {
         let peer = match viewer {
-            Viewer::Direct(peer) => Some(peer),
+            Viewer::Direct(peer) | Viewer::Forwarder(peer) => Some(peer),
             _ => None,
         };
         let base = &self.effective_grant(peer, base);
@@ -850,8 +915,8 @@ impl State {
                 && !matches!(link.role, LinkRole::Ticket { .. })
                 && !link.is_ticket_session()
         })?;
-        link.peer()
-            .and_then(|peer| self.primary_session_with(peer))
+        link.session()
+            .and_then(|(peer, kind)| self.primary_session_with(peer, kind))
             .or(Some(*id))
     }
 
@@ -867,6 +932,13 @@ impl State {
 /// never carries traffic between two of its links.
 pub(crate) fn served(table: &origin::Producer) -> origin::Consumer {
     table.consume().local()
+}
+
+/// Returns the grant of an admitted session: `None` without an authorization or once it lapsed.
+fn admitted(authorized: Option<&Authorized>) -> Option<Grant> {
+    authorized
+        .filter(|authorized| !authorized.lapsed)
+        .map(Authorized::grant)
 }
 
 /// Returns the prefix of `root`, which covers it and every path below it.
@@ -988,6 +1060,7 @@ mod tests {
             hop: Hop::of(&peer),
             ..link(LinkRole::Direct {
                 peer,
+                kind: SessionKind::Plain,
                 authorized: Some(Authorized::new(grant.into())),
                 accepted_token: false,
                 ticket: false,
@@ -1519,5 +1592,53 @@ mod tests {
         assert!(sees(&state), "a member");
         assert!(state.remove_peer_group(PEER_GROUP, 1));
         assert!(!sees(&state), "the peer group ended");
+    }
+
+    #[tokio::test]
+    async fn a_forwarder_session_lists_granted_publications_only() {
+        let table = Table::new();
+        let mut state = State::default();
+        let peer = SecretKey::generate().public();
+        add_peer_group(&mut state, &[peer]);
+        let mut link = direct_with(peer, Grant::everything());
+        if let LinkRole::Direct { kind, .. } = &mut link.role {
+            *kind = SessionKind::ForwarderAccepted;
+        }
+        add(&mut state, LinkId(1), link);
+        let members = BTreeSet::from([peer]);
+        state.add_publication(
+            10,
+            table.publication(
+                "party/me/cam",
+                AudienceKind::PeerGroup(PEER_GROUP, members.clone()),
+            ),
+        );
+        state.add_publication(
+            11,
+            table.publication("private", AudienceKind::Peers(members)),
+        );
+        state.add_publication(12, table.publication("public", AudienceKind::Granted));
+        let grant = grant_of(&state, LinkId(1));
+        assert!(!grant.subscribe.matches("party/me/cam"));
+        assert!(!grant.subscribe.matches("private"));
+        assert!(grant.subscribe.matches("public"));
+    }
+
+    #[test]
+    fn a_forwarder_session_this_node_dialed_publishes_only_claimed_paths() {
+        let mut state = State::default();
+        let peer = SecretKey::generate().public();
+        let mut link = direct_with(peer, Grant::everything());
+        if let LinkRole::Direct { kind, .. } = &mut link.role {
+            *kind = SessionKind::ForwarderDialed;
+        }
+        add(&mut state, LinkId(1), link);
+        let path = format!("live/{peer}/cam");
+        assert!(!grant_of(&state, LinkId(1)).publish.matches(&path));
+        state
+            .claim_path(peer, &Path::new(&path).expect("a path"))
+            .expect("claim");
+        assert!(grant_of(&state, LinkId(1)).publish.matches(&path));
+        assert!(!grant_of(&state, LinkId(1)).publish.matches("other/cam"));
     }
 }

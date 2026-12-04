@@ -728,6 +728,10 @@ impl Node {
     /// [`subscribe_ticket`](Self::subscribe_ticket) is never returned here,
     /// and its token conflicts with none.
     ///
+    /// With [`ConnectOptions::forwarder`], the session is a forwarder session,
+    /// separate from the plain session that [`connect`](Self::connect)
+    /// returns.
+    ///
     /// # Errors
     ///
     /// As [`connect`](Self::connect). Fails with [`Error::TokenConflict`]
