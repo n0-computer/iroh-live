@@ -104,7 +104,8 @@ pub enum MemberConnection {
 /// Dropping the last clone leaves it too, in the background: the other
 /// members are told and this member's publications are withdrawn, within
 /// seconds even if every other member is gone.
-/// [`Rooms::leave_all`](crate::Rooms::leave_all) waits for such leaves.
+/// [`Rooms::leave_all`](crate::Rooms::leave_all) waits for such leaves, and
+/// dropping the last [`Rooms`](crate::Rooms) clone cuts them short.
 #[derive(Debug, Clone)]
 pub struct Room {
     pub(crate) inner: Arc<Inner>,
