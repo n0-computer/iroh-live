@@ -764,6 +764,10 @@ pub(crate) struct RcanInspectArgs {
     pub(crate) chain: PathBuf,
 
     /// Checks the chain as a relay with this `--rcan-principal KEY` does.
+    ///
+    /// The check leaves out the relay's other settings: its
+    /// --max-token-lifetime, its --rcan-revoked file, and the own paths it
+    /// may add. A relay may so refuse a chain this admits, or grant more.
     #[arg(long, value_name = "KEY")]
     pub(crate) principal: Option<iroh::PublicKey>,
 

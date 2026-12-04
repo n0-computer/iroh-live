@@ -283,8 +283,12 @@ fn inspect(args: &RcanInspectArgs) -> Result<String> {
             ));
         }
     }
+    out.push_str(NOT_CHECKED);
     Ok(out)
 }
+
+/// What `inspect --principal` leaves out of a relay's decision, as its last line says.
+const NOT_CHECKED: &str = "not checked: the relay's --max-token-lifetime, --rcan-revoked and own paths\n";
 
 /// Returns the line that revokes the link of the chain `args` names.
 fn revoke(args: &RcanRevokeArgs) -> Result<String> {
@@ -513,6 +517,7 @@ mod tests {
         assert!(!shown.contains("\nlink 9"), "{shown}");
         assert!(!shown.contains('\u{202e}') && !shown.contains('\u{200b}'), "{shown}");
         assert!(shown.contains("\\u{202e}"), "{shown}");
+        assert!(shown.contains("not checked: "), "{shown}");
     }
 
     /// A chain with more prefixes than a link holds, or an endless TTL, is refused, not written.
