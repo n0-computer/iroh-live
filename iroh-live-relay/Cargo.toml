@@ -27,8 +27,6 @@ iroh = { workspace = true }
 iroh-live-node = { workspace = true }
 # Plain MoQ over iroh for the relay's own sessions: dial, accept, ALPNs.
 moq-transport-iroh = { workspace = true }
-# The room paths' part of the grant that keeps a peer to its own paths.
-iroh-live-rooms = { workspace = true }
 # `anyhow` for the errors of moq-relay, which returns anyhow errors.
 n0-error = { version = "1.0.3", features = ["anyhow"] }
 n0-future = "0.3.2"

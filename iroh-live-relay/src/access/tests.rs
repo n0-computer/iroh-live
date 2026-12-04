@@ -259,16 +259,14 @@ fn an_anonymous_client_with_public_own_paths_reads_nothing() {
         n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
             .expect("an anonymous publisher is admitted")
             .grant;
-    for own in [
-        format!("live/{peer}/cam"),
-        format!("rooms/{peer}/topic/cam"),
-    ] {
-        assert!(grant.allows_publish(&own), "{own}");
-        assert!(!grant.allows_subscribe(&own), "{own}");
-    }
+    let own = format!("live/{peer}/cam");
+    assert!(grant.allows_publish(&own), "{own}");
+    assert!(!grant.allows_subscribe(&own), "{own}");
+    // Room broadcasts never go to a relay, so no room path is anyone's own.
     for foreign in [
         format!("live/{other}/cam"),
-        format!("rooms/{other}/topic/cam"),
+        format!("rooms/room/{peer}/cam"),
+        format!("rooms/{peer}/topic/cam"),
         "demo/cam".to_owned(),
     ] {
         assert!(!grant.allows_publish(&foreign), "{foreign}");
@@ -459,11 +457,10 @@ fn the_relays_own_id_is_no_principal() {
 }
 
 #[test]
-fn the_owned_roots_are_the_roots_of_relay_paths() {
-    let (live_paths, _room_paths) = relay_paths();
+fn the_owned_roots_are_the_live_root_and_the_rooms_root() {
     assert_eq!(
         owned_roots(),
-        [live_paths.root().to_string(), RoomPaths::ROOT.to_owned()]
+        [relay_paths().root().to_string(), ROOMS_ROOT.to_owned()]
     );
     assert_eq!(owned_roots(), ["live".to_owned(), "rooms".to_owned()]);
 }

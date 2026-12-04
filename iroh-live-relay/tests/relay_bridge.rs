@@ -1703,13 +1703,15 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
     let room_a = alice
         .rooms
         .join(
-            &iroh_live_rooms::RoomTicket::generate(),
+            &iroh_live::rooms::RoomTicket::generate(),
             Some("alice".into()),
         )
         .await
         .expect("join");
-    let topic = room_a.ticket().topic_id();
-    let cam_path = format!("rooms/{}/{topic}/cam", bob.node.id());
+    let cam_path = room_a
+        .path_for(bob.node.id(), "cam")
+        .expect("a path")
+        .to_string();
 
     // Mallory publishes Bob's camera into the relay before Bob is there.
     let mallory = moq_tokio::origin::spawn();
@@ -1746,6 +1748,19 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
         .expect("join");
     let cam: iroh_live::Publication = room_b.publish("cam").build().expect("publish");
     let _writer = counter(cam.broadcast(), 0);
+    // A room reads only its members, so Alice waits until she lists Bob's cam.
+    let mut state = room_a.state();
+    step("alice lists bob's cam", async {
+        while !state
+            .get()
+            .members
+            .get(&bob.node.id())
+            .is_some_and(|member| member.broadcasts.contains("cam"))
+        {
+            state.updated().await.expect("the room is there");
+        }
+    })
+    .await;
     let subscription = step("subscribe timeout", room_a.subscribe(bob.node.id(), "cam"))
         .await
         .expect("subscribe");

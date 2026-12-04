@@ -33,7 +33,7 @@ A publication stays published while its handle lives, wherever it is placed.
 | Form | Path | For |
 |---|---|---|
 | `node.publish(name)` | the node's convention, `live/<id>/<name>` by default | most programs |
-| `.paths(convention)` | what the convention says, `<root>/<id>/<name>` for `LivePaths::with_root(root)` | a part of an app that keeps its broadcasts apart, rooms, and any convention of your own |
+| `.paths(convention)` | what the convention says, `<root>/<id>/<name>` for `LivePaths::with_root(root)` | a part of an app that keeps its broadcasts apart, and any convention of your own |
 | `.to_peer_group(&group)` | `<root>/<id>/<name>` under the peer group's root | a [peer group](../concepts/peer-groups.md), for its members only |
 | `node.publish_at(path)` | exactly `path` | a path that names no publisher, such as a token space |
 

@@ -1,4 +1,4 @@
-//! The room handle, and the path convention of room broadcasts.
+//! The room handle, and the paths of room broadcasts.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -7,16 +7,16 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_gossip::TopicId;
-use iroh_live_node::{
-    Audience, Error as NodeError, Node, PathConvention, PathOwnership, PublishBuilder, Subscription,
-};
-use moq_net::{Path, Prefix, Prefixes};
+use iroh_live_node::{Audience, Node, PublishBuilder, Subscription, peer_group::PeerGroup};
+use moq_net::Path;
 use n0_error::e;
 use n0_watcher::{Watchable, Watcher};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{rooms::Error, ticket::RoomTicket};
+use crate::{
+    rooms::Error,
+    ticket::{RoomId, RoomTicket},
+};
 
 /// Who is in a room, and what each member publishes into it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -156,8 +156,11 @@ pub(crate) struct Inner {
     #[debug(skip)]
     pub(crate) node: Node,
     pub(crate) state: Watchable<RoomState>,
-    /// The members' ids, which every publication into the room is offered to.
-    pub(crate) members: Watchable<BTreeSet<EndpointId>>,
+    /// The peer group the room runs on, whose members are the room's members.
+    ///
+    /// The room ends its peer group when the last handle drops, and its
+    /// publications then reach nobody.
+    pub(crate) peer_group: PeerGroup,
     /// Asks the actor to leave, and hears back once it did.
     #[debug(skip)]
     pub(crate) leave: mpsc::Sender<oneshot::Sender<()>>,
@@ -197,10 +200,36 @@ impl Room {
         self.inner.state.watch()
     }
 
+    /// Returns the room's public id, the path segment of its root.
+    #[must_use]
+    pub fn id(&self) -> RoomId {
+        self.inner.ticket.room_id()
+    }
+
+    /// Returns the audience of the room's members, for a publication under the room's root.
+    ///
+    /// The room runs on a peer group at `rooms/<room id>`, and this is that
+    /// peer group's audience. It follows the room's membership, which the
+    /// room alone sets. [`publish`](Self::publish) uses it, and so may a
+    /// publication at a path from [`path_for`](Self::path_for).
+    #[must_use]
+    pub fn audience(&self) -> Audience {
+        self.inner.peer_group.audience()
+    }
+
+    /// Returns the path of `member`'s broadcast `name`: `rooms/<room id>/<member>/<name>`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::Node`] for a name that is empty or holds a `/`.
+    pub fn path_for(&self, member: EndpointId, name: &str) -> Result<Path, Error> {
+        Ok(self.inner.peer_group.path_for(member, name)?)
+    }
+
     /// Publishes `name` into the room, to its members only.
     ///
-    /// The path is `rooms/<this member>/<topic>/<name>`, and the audience is
-    /// the room's membership as it changes. Build the broadcast with the
+    /// The path is `rooms/<room id>/<this member>/<name>`, and the audience
+    /// is the room's membership as it changes. Build the broadcast with the
     /// returned builder, such as `room.publish("cam").build::<LocalBroadcast>()`,
     /// or `build_value` for a latest-value JSON track that members read with
     /// [`read_values`](Self::read_values). The other members see `name` in
@@ -214,7 +243,7 @@ impl Room {
     /// # fn run(room: iroh_live_rooms::Room) -> Result<(), Box<dyn std::error::Error>> {
     /// use iroh_live_node::Publication;
     ///
-    /// // rooms/<this member>/<topic>/cam, for the members only.
+    /// // rooms/<room id>/<this member>/cam, for the members only.
     /// let cam: Publication = room.publish("cam").build()?;
     /// let presence = room.publish("presence").build_value::<String>("status")?;
     /// presence.broadcast().update(&"typing".to_owned())?;
@@ -226,8 +255,7 @@ impl Room {
         self.inner
             .node
             .publish(name)
-            .paths(RoomPaths::in_room(self.inner.ticket.topic_id()))
-            .audience(Audience::Peers(self.inner.members.clone()))
+            .to_peer_group(&self.inner.peer_group)
     }
 
     /// Resolves `peer`'s broadcast `name` over the session with that member.
@@ -239,14 +267,16 @@ impl Room {
     /// # Errors
     ///
     /// Fails with [`Error::Left`] once the room was left, and with
-    /// [`Error::Node`] if the member cannot be dialed, the node's policy does
-    /// not grant the member its [`RoomPaths`] scope, or the session ends
-    /// before the member announces `name`.
+    /// [`Error::Node`] for a name that is empty or holds a `/`, if the member
+    /// cannot be dialed, or if the session ends before the member announces
+    /// `name`. A peer that [`state`](Self::state) does not list yet is not a
+    /// member to this node, and the node then refuses its room paths with
+    /// [`NotGranted`](iroh_live_node::Error::NotGranted).
     pub async fn subscribe(&self, peer: EndpointId, name: &str) -> Result<Subscription, Error> {
         if self.inner.done.get() {
             return Err(e!(Error::Left));
         }
-        let path = room_path(self.inner.ticket.topic_id(), peer, name);
+        let path = self.path_for(peer, name)?;
         let session = self.inner.node.connect(peer).await?;
         Ok(session.subscribe(path).await?)
     }
@@ -283,7 +313,7 @@ impl Drop for Inner {
     /// get there, such as one that panicked. The publications stay while
     /// their handles live, and reach nobody.
     fn drop(&mut self) {
-        self.members.set(BTreeSet::new()).ok();
+        self.peer_group.set_members([]);
     }
 }
 
@@ -308,124 +338,23 @@ impl Inner {
 
     /// Returns the names this member publishes into the room.
     ///
-    /// They are the node's publications under `rooms/<me>/<topic>/`.
+    /// They are the node's publications under `rooms/<room id>/<me>/`.
     pub(crate) fn local_names(&self) -> BTreeSet<String> {
-        let topic = self.ticket.topic_id();
+        let Ok(own) = Path::new(&format!("{}/{}", self.peer_group.root(), self.me)) else {
+            return BTreeSet::new();
+        };
         self.node
             .publications()
             .get()
             .iter()
             .filter_map(|path| {
-                let (in_topic, member, name) = parse_room_path(path.as_str())?;
-                (in_topic == topic && member == self.me).then(|| name.to_owned())
+                let rest = path.strip_prefix(&own)?;
+                let mut parts = rest.parts();
+                let name = parts.next()?;
+                (parts.next().is_none() && !name.is_empty()).then(|| name.to_owned())
             })
             .collect()
     }
-}
-
-/// The paths of room broadcasts, `rooms/<member>/<topic>/<name>`.
-///
-/// [`in_room`](Self::in_room) is the convention of one room, which
-/// [`Room::publish`] places its broadcasts with. [`all`](Self::all) is the
-/// ownership rule over every room: a member owns `rooms/<member>`, which
-/// names it before the topic so that one prefix covers every room it is in.
-/// A node that runs rooms lets every peer publish there, with
-/// `NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RoomPaths {
-    /// The one room these paths are of, or `None` for every room.
-    topic: Option<TopicId>,
-}
-
-impl RoomPaths {
-    /// The first segment of every room path.
-    pub const ROOT: &str = "rooms";
-
-    /// Returns the ownership rule over every room.
-    ///
-    /// Naming a broadcast with it fails, since it names no room.
-    #[must_use]
-    pub fn all() -> Self {
-        Self { topic: None }
-    }
-
-    /// Returns the convention of the room with `topic`.
-    ///
-    /// As an ownership rule, a member owns `rooms/<member>/<topic>`.
-    #[must_use]
-    pub fn in_room(topic: TopicId) -> Self {
-        Self { topic: Some(topic) }
-    }
-}
-
-impl PathConvention for RoomPaths {
-    /// Returns `rooms/<publisher>/<topic>/<name>`.
-    ///
-    /// Fails with [`InvalidPath`](iroh_live_node::Error::InvalidPath) for
-    /// [`RoomPaths::all`], which names no room, and for a name that makes no
-    /// valid path.
-    fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, NodeError> {
-        let invalid = || {
-            e!(NodeError::InvalidPath {
-                path: name.to_owned()
-            })
-        };
-        let topic = self.topic.ok_or_else(invalid)?;
-        Path::new(&room_path(topic, publisher, name)).map_err(|_| invalid())
-    }
-}
-
-impl PathOwnership<EndpointId> for RoomPaths {
-    /// Returns `rooms`, or `rooms` for the one room too: a member's paths
-    /// across rooms share `rooms/<member>`.
-    fn domain(&self) -> Prefixes {
-        Prefixes::from(Self::ROOT.parse::<Prefix>().expect("a valid prefix"))
-    }
-
-    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
-        let scope = publish_scope(*peer);
-        match self.topic {
-            None => Prefixes::from(scope),
-            Some(topic) => Prefixes::from(
-                format!("{scope}/{topic}")
-                    .parse::<Prefix>()
-                    .expect("a topic is a valid path segment"),
-            ),
-        }
-    }
-
-    fn owner_of(&self, path: &str) -> Option<EndpointId> {
-        let (topic, member, _name) = parse_room_path(path)?;
-        self.topic.is_none_or(|own| own == topic).then_some(member)
-    }
-}
-
-/// Returns the prefix `member` publishes room broadcasts under, `rooms/<member>`.
-fn publish_scope(member: EndpointId) -> Prefix {
-    format!("{}/{member}", RoomPaths::ROOT)
-        .parse()
-        .expect("an endpoint id is a valid path segment")
-}
-
-/// Returns the path a room broadcast lives at: `rooms/<publisher>/<topic>/<name>`.
-pub(crate) fn room_path(topic: TopicId, publisher: EndpointId, name: &str) -> String {
-    format!("{}/{publisher}/{topic}/{name}", RoomPaths::ROOT)
-}
-
-/// Returns the topic, publisher and name of a room broadcast's path.
-///
-/// Returns `None` for any other path, and for a topic or publisher that is
-/// not spelled canonically.
-fn parse_room_path(path: &str) -> Option<(TopicId, EndpointId, &str)> {
-    let (publisher_str, rest) = path
-        .strip_prefix(RoomPaths::ROOT)?
-        .strip_prefix('/')?
-        .split_once('/')?;
-    let (topic_str, name) = rest.split_once('/')?;
-    let topic: TopicId = topic_str.parse().ok()?;
-    let publisher: EndpointId = publisher_str.parse().ok()?;
-    let canonical = topic.to_string() == topic_str && publisher.to_string() == publisher_str;
-    (canonical && !name.is_empty()).then_some((topic, publisher, name))
 }
 
 #[cfg(test)]
@@ -465,109 +394,5 @@ mod tests {
         assert!(member(MemberConnection::Connected).is_present());
         let since = Instant::now();
         assert!(!member(MemberConnection::Disconnected { since }).is_present());
-    }
-
-    #[test]
-    fn a_room_path_names_topic_and_publisher() {
-        let topic = TopicId::from_bytes([7; 32]);
-        let publisher = SecretKey::from_bytes(&[3; 32]).public();
-        let path = room_path(topic, publisher, "cam");
-        assert_eq!(path, format!("rooms/{publisher}/{topic}/cam"));
-        assert!(publish_scope(publisher).matches(&path));
-        assert!(!publish_scope(SecretKey::from_bytes(&[4; 32]).public()).matches(&path));
-    }
-
-    #[test]
-    fn the_room_paths_own_what_they_give() {
-        let topic = TopicId::from_bytes([5; 32]);
-        let (member, other) = (
-            SecretKey::from_bytes(&[6; 32]).public(),
-            SecretKey::from_bytes(&[7; 32]).public(),
-        );
-        let scope = RoomPaths::all().owned_paths(&member);
-        for name in ["cam", "cam/hd"] {
-            let path = room_path(topic, member, name);
-            assert!(scope.matches(&path), "{path}");
-            assert_eq!(RoomPaths::all().owner_of(&path), Some(member), "{path}");
-            assert!(
-                !RoomPaths::all().owned_paths(&other).matches(&path),
-                "{path}"
-            );
-        }
-        assert_eq!(
-            RoomPaths::all().owner_of(&format!("live/{member}/cam")),
-            None
-        );
-    }
-
-    #[test]
-    fn the_live_and_room_paths_compose() {
-        use iroh_live_node::{
-            Grant, LivePaths, SessionRequest,
-            policy::{Event, PeerRequest, Policy, PublishOwnPaths},
-        };
-
-        let both = (LivePaths::default(), RoomPaths::all());
-        let (peer, other) = (
-            SecretKey::from_bytes(&[8; 32]).public(),
-            SecretKey::from_bytes(&[9; 32]).public(),
-        );
-        let granted = Grant::publish_under(both.owned_paths(&peer));
-        assert!(granted.allows_publish(&format!("live/{peer}/cam")));
-        assert!(granted.allows_publish(&format!("rooms/{peer}/topic/cam")));
-        assert!(!granted.allows_publish(&format!("rooms/{other}/topic/cam")));
-        assert!(!granted.allows_publish(&format!("live/{other}/cam")));
-        let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-        let decided = n0_future::future::block_on(Policy::decide(&PublishOwnPaths(both), &request))
-            .expect("admitted")
-            .grant;
-        assert_eq!(decided, granted);
-    }
-
-    #[test]
-    fn one_room_names_and_owns_its_own_paths() {
-        let (topic, other_topic) = (TopicId::from_bytes([1; 32]), TopicId::from_bytes([2; 32]));
-        let member = SecretKey::from_bytes(&[3; 32]).public();
-        let paths = RoomPaths::in_room(topic);
-        let path = paths.path_for(member, "cam").expect("a path");
-        assert_eq!(path.as_str(), room_path(topic, member, "cam"));
-        assert_eq!(paths.owner_of(path.as_str()), Some(member));
-        assert!(paths.owned_paths(&member).matches(path.as_str()));
-
-        let elsewhere = room_path(other_topic, member, "cam");
-        assert_eq!(paths.owner_of(&elsewhere), None, "another room");
-        assert!(!paths.owned_paths(&member).matches(&elsewhere));
-        assert_eq!(RoomPaths::all().owner_of(&elsewhere), Some(member));
-    }
-
-    #[test]
-    fn all_rooms_name_no_broadcast() {
-        let member = SecretKey::from_bytes(&[3; 32]).public();
-        let err = RoomPaths::all()
-            .path_for(member, "cam")
-            .expect_err("no room to put it in");
-        assert!(matches!(err, NodeError::InvalidPath { .. }), "{err:#}");
-    }
-
-    #[test]
-    fn a_room_path_parses_back() {
-        let topic = TopicId::from_bytes([3; 32]);
-        let publisher = SecretKey::from_bytes(&[4; 32]).public();
-        let path = room_path(topic, publisher, "cam/hd");
-        assert_eq!(parse_room_path(&path), Some((topic, publisher, "cam/hd")));
-        assert_eq!(
-            parse_room_path(&format!("rooms/{publisher}/{topic}/")),
-            None
-        );
-        assert_eq!(
-            parse_room_path(&format!("rooms/{publisher}/topic/cam")),
-            None
-        );
-        assert_eq!(
-            parse_room_path(&format!("live/{publisher}/{topic}/cam")),
-            None
-        );
-        let upper = publisher.to_string().to_uppercase();
-        assert_eq!(parse_room_path(&format!("rooms/{upper}/{topic}/cam")), None);
     }
 }

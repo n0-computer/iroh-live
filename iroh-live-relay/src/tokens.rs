@@ -316,7 +316,7 @@ mod tests {
         assert!(!granted(&tokens(&[team.public()], false)).allows_publish(&own));
         let grant = granted(&tokens(&[team.public()], true));
         assert!(grant.allows_publish(&own));
-        assert!(grant.allows_publish(&format!("rooms/{}/topic/cam", device.public())));
+        assert!(!grant.allows_publish(&format!("rooms/room/{}/cam", device.public())));
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
     }
 
@@ -331,10 +331,10 @@ mod tests {
             .expect("accepted")
             .grant;
         assert!(grant.allows_subscribe("a/cam"));
-        for own in [format!("live/{id}/cam"), format!("rooms/{id}/topic/cam")] {
-            assert!(grant.allows_publish(&own), "{own}");
-            assert!(!grant.allows_subscribe(&own), "{own}");
-        }
+        let own = format!("live/{id}/cam");
+        assert!(grant.allows_publish(&own), "{own}");
+        assert!(!grant.allows_subscribe(&own), "{own}");
+        assert!(!grant.allows_publish(&format!("rooms/room/{id}/cam")));
         assert!(!grant.allows_subscribe("b/cam"));
         assert!(!grant.allows_subscribe(&format!("live/{}/cam", key(9).public())));
         assert!(!grant.allows_publish("a/cam"), "the chain only reads");
@@ -366,7 +366,7 @@ mod tests {
         let peer = anonymous.public();
         let own = decide(&request(&anonymous));
         assert!(own.allows_publish(&format!("live/{peer}/cam")));
-        assert!(own.allows_publish(&format!("rooms/{peer}/topic/cam")));
+        assert!(!own.allows_publish(&format!("rooms/room/{peer}/cam")));
         assert!(!own.allows_publish(&format!("live/{}/cam", device.public())));
         assert!(own.allows_subscribe("b/cam"));
     }

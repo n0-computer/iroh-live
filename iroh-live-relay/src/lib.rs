@@ -215,7 +215,7 @@ pub struct AuthConfig {
     )]
     pub url: Option<url::Url>,
 
-    /// Lets iroh clients also publish at their own paths, `live/<id>/...` and `rooms/<id>/...`.
+    /// Lets iroh clients also publish at their own paths, `live/<id>/...`.
     ///
     /// Any value but `none` makes the relay private.
     #[arg(
@@ -255,8 +255,8 @@ pub struct AuthConfig {
 
 /// Which iroh clients also publish at their own paths, as `--auth-own-paths` takes it.
 ///
-/// Their own paths are `live/<id>/...` and `rooms/<id>/...`, which name the
-/// client's endpoint id.
+/// Their own paths are `live/<id>/...`, which name the client's endpoint
+/// id. Room broadcasts never go to a relay.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum OwnPaths {
@@ -271,8 +271,8 @@ pub enum OwnPaths {
 ///
 /// Any of them makes the relay private. A prefix covers its path and every
 /// path beneath it, and `""` covers every path. Wildcards are refused. A
-/// publish prefix may not reach `live/<id>/...` or `rooms/<id>/...`, whose
-/// paths name an iroh publisher.
+/// publish prefix may not reach `live/` or `rooms/`, whose paths name an
+/// iroh publisher or a room member.
 #[derive(Args, Debug, Clone)]
 #[non_exhaustive]
 pub struct PublicArea {

@@ -2,15 +2,16 @@
 
 use iroh::{Endpoint, protocol::Router};
 use iroh_live_node::{EndpointConfig, EndpointError, Node, NodeConfig};
-use iroh_live_rooms::{RoomPaths, Rooms};
+use iroh_live_rooms::Rooms;
 use tracing::warn;
 
 /// A node that serves both live broadcasts and rooms, with its router.
 ///
-/// The node adds [`RoomPaths`] to its [`LivePaths`](iroh_live_node::LivePaths), so a
-/// member publishes under its room paths and under its own live paths. The
-/// router accepts the node's sessions and the rooms' gossip, so other
-/// members can reach this one.
+/// The node lets every peer publish at its own
+/// [`LivePaths`](iroh_live_node::LivePaths), which calls need. Each room's
+/// peer group grants its members their room paths, so rooms need nothing in
+/// the node's config. The router accepts the node's sessions and the rooms'
+/// gossip, so other members can reach this one.
 ///
 /// # Examples
 ///
@@ -32,7 +33,7 @@ use tracing::warn;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RoomsNode {
-    /// The node, configured with the live and the room paths.
+    /// The node, which lets every peer publish at its own live paths.
     pub node: Node,
     /// The room service on the node's endpoint.
     pub rooms: Rooms,
@@ -61,9 +62,7 @@ impl RoomsNode {
     pub fn new(endpoint: Endpoint) -> Self {
         let node = Node::new(
             endpoint.clone(),
-            NodeConfig::default()
-                .with_path_ownership(RoomPaths::all())
-                .with_publish_own_paths(),
+            NodeConfig::default().with_publish_own_paths(),
         );
         let rooms = Rooms::new(&node);
         let router = rooms.mount(node.mount(Router::builder(endpoint))).spawn();

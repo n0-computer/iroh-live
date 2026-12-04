@@ -56,10 +56,11 @@ The builder that `publish` returns places a broadcast in one of four ways:
 
 - `node.publish(name)` uses the node's convention.
 - `.paths(convention)` puts it where another convention says, such as
-  `LivePaths::with_root(root)` for `<root>/<endpoint id>/<name>`,
-  `RoomPaths::in_room(topic)`, or one of your own.
+  `LivePaths::with_root(root)` for `<root>/<endpoint id>/<name>`, or one of
+  your own.
 - `.to_peer_group(&group)` puts it at `<root>/<endpoint id>/<name>` under a
-  [peer group](peer-groups.md)'s root, for its members only.
+  [peer group](peer-groups.md)'s root, for its members only. `Room::publish`
+  does this with the room's peer group.
 - `node.publish_at(path)` publishes at exactly `path`, such as a space that
   a token grants.
 

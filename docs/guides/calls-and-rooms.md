@@ -40,12 +40,14 @@ strangers from ringing.
 
 A room is an [iroh-gossip](https://github.com/n0-computer/iroh-gossip) topic.
 Its members announce themselves and the names of the broadcasts they publish
-into the room. Each member publishes at `rooms/<endpoint id>/<topic>/<name>`,
-to an audience of the current members, and subscribes to the members it
-wants to show.
+into the room. Each room runs on a [peer group](../concepts/peer-groups.md)
+at `rooms/<room id>`. Each member publishes at
+`rooms/<room id>/<endpoint id>/<name>`, to an audience of the current
+members, and subscribes to the members it wants to show.
 
-- A *room ticket* holds the topic and some bootstrap members. Anyone who
-  has it can join and read the room, so it is a secret.
+- A *room ticket* holds the room's secret and some bootstrap members. The
+  gossip topic and the public room id are derived from the secret. Anyone
+  who has the ticket can join and read the room, so it is a secret.
 - A member that leaves, or stops renewing its announcement, drops out, and
   loses access to the others' room broadcasts at once.
 - A member that vanishes without leaving stays listed until its lease runs

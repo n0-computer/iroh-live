@@ -10,7 +10,6 @@ use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT,
     policy::{DynPolicy, PeerRequest, Policy, PublishOwnPaths},
 };
-use iroh_live_rooms::RoomPaths;
 use moq_auth::{Permissions, serve};
 use moq_ext_access::policy::{Verify, decide_within};
 use moq_net::{Prefix, Prefixes};
@@ -43,12 +42,18 @@ pub enum AccessMode {
 /// How often the relay checks its JWT key file for changes.
 const FILE_CHECK: Duration = Duration::from_secs(1);
 
-/// Returns the roots of the paths that name an iroh publisher, as [`relay_paths`] owns them.
+/// The root of room broadcasts, `rooms/<room id>/<member>/...`.
 ///
-/// That is `live` for `live/<id>/...` and `rooms` for `rooms/<id>/...`.
+/// Only a room's members publish there, never to a media relay, so no
+/// public prefix may reach it.
+pub(crate) const ROOMS_ROOT: &str = "rooms";
+
+/// Returns the roots of the paths that name an iroh publisher or a room.
+///
+/// That is `live` for `live/<id>/...`, as [`relay_paths`] owns it, and
+/// [`ROOMS_ROOT`].
 fn owned_roots() -> [String; 2] {
-    let (live_paths, _room_paths) = relay_paths();
-    [live_paths.root().to_string(), RoomPaths::ROOT.to_owned()]
+    [relay_paths().root().to_string(), ROOMS_ROOT.to_owned()]
 }
 
 /// Reports whether `prefix` covers a path beneath one of the [`owned_roots`].
@@ -413,9 +418,9 @@ impl Config {
             .find(|prefix| reaches_owned(prefix))
         {
             return Err(config_error(format!(
-                "--auth-public-publish {prefix:?} lets sessions without a token publish at \
-                 live/<id>/... or rooms/<id>/..., where viewers cannot tell them from the real \
-                 publisher; use a prefix outside live/ and rooms/, such as demo"
+                "--auth-public-publish {prefix:?} lets sessions without a token publish under \
+                 live/ or rooms/, where viewers cannot tell them from the real publisher or a \
+                 room member; use a prefix outside live/ and rooms/, such as demo"
             )));
         }
         if auth.max_token_lifetime.is_zero() {

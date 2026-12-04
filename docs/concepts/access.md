@@ -85,8 +85,8 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   authentic unless a token signs it.
 - A peer that may publish only under its own id cannot pose as another
   publisher. The ownership rules keep peers to their *own paths*, the paths
-  that name its endpoint id: `live/<id>/...` and `rooms/<id>/...`. A peer
-  group keeps each member to `<root>/<member id>/...`.
+  that name its endpoint id, such as `live/<id>/...`. A peer group keeps
+  each member to `<root>/<member id>/...`.
 - A relay link sees every `Granted` publication, and may forward it to anyone
   the media relay admits. Attach only media relays that keep each publisher
   to its own paths. `iroh-live-relay` admits anyone when it is open, and

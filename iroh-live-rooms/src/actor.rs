@@ -400,10 +400,11 @@ impl Actor {
         }
     }
 
-    /// Publishes the membership to the state watcher and the audience set.
+    /// Publishes the membership to the state watcher and the peer group's member list.
     fn publish_state(&self) {
-        let members: BTreeSet<EndpointId> = self.members.keys().copied().collect();
-        self.inner.members.set(members).ok();
+        self.inner
+            .peer_group
+            .set_members(self.members.keys().copied());
         self.inner
             .state
             .set(RoomState {

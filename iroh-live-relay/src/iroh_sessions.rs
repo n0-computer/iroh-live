@@ -4,8 +4,8 @@
 //! would carry no peer identity anyway. So the media relay accepts iroh sessions
 //! itself with [`IrohSessions`], and asks a [`Policy`] about each. On an open
 //! relay, `PublishOwnPaths(relay_paths())` lets each client publish only at its
-//! own paths, the paths that name it: `live/<its id>/...` and
-//! `rooms/<its id>/...` (see [`relay_paths`]).
+//! own paths, the paths that name it: `live/<its id>/...` (see
+//! [`relay_paths`]).
 //! Browsers come in through moq-relay's server, and [`browser_grant`] keeps
 //! them to names under [`ANON`].
 
@@ -24,7 +24,6 @@ use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT, Grant, LivePaths, PathOwnership, SessionRequest,
     policy::{self, Authorization, DynPolicy, Event, PeerRequest},
 };
-use iroh_live_rooms::RoomPaths;
 use moq_net::{Prefix, Prefixes};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
@@ -655,7 +654,11 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
     Ok(Some((name, ticket)))
 }
 
-/// Returns the paths the relay accepts as a peer's own: `live/<id>/...` and `rooms/<id>/...`.
+/// Returns the paths the relay accepts as a peer's own: `live/<id>/...`.
+///
+/// Room broadcasts are not among them. They go to the members of a room's
+/// peer group only, and never to a media relay, so `rooms/` stays reserved
+/// on the relay: no own-path rule and no public prefix reaches it.
 ///
 /// An open relay admits every iroh client with
 /// [`PublishOwnPaths(relay_paths())`](iroh_live_node::policy::PublishOwnPaths): it
@@ -666,8 +669,8 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
 /// publishes its named broadcasts here only where a token or a public
 /// prefix grants them.
 #[must_use]
-pub fn relay_paths() -> (LivePaths, RoomPaths) {
-    (LivePaths::default(), RoomPaths::all())
+pub fn relay_paths() -> LivePaths {
+    LivePaths::default()
 }
 
 /// Returns the policy for iroh clients without a token on a private relay.
@@ -722,7 +725,7 @@ mod tests {
         assert!(decide(&*anonymous_policy(&none, false), id).is_none());
         let grant = decide(&*anonymous_policy(&none, true), id).expect("admitted");
         assert!(grant.allows_publish(&own));
-        assert!(grant.allows_publish(&format!("rooms/{id}/topic/cam")));
+        assert!(!grant.allows_publish(&format!("rooms/room/{id}/cam")));
         assert!(!grant.allows_subscribe(&own));
         let demo = moq_auth::Permissions::new(
             "demo".parse::<Prefix>().unwrap(),
@@ -799,9 +802,10 @@ mod tests {
         .grant
         .publish;
         assert!(scope.matches(&format!("live/{id}/cam")));
-        assert!(scope.matches(&format!("rooms/{id}/topic/cam")));
         assert!(!scope.matches(&format!("live/{other}/cam")));
-        assert!(!scope.matches(&format!("rooms/{other}/topic/cam")));
+        // Room broadcasts never go to a relay, not even at a client's own room path.
+        assert!(!scope.matches(&format!("rooms/room/{id}/cam")));
+        assert!(!scope.matches(&format!("rooms/{id}/topic/cam")));
         assert!(!scope.matches("cam"));
     }
 

@@ -60,8 +60,9 @@ TLS certificates are self-signed and generated at startup. There is no ACME.
 ## Access
 
 *Own paths* are the paths that name a client's endpoint id:
-`live/<id>/...` and `rooms/<id>/...`, as `relay_paths().owned_paths(id)`
-returns them. Only iroh clients have an endpoint id. A node whose convention
+`live/<id>/...`, as `relay_paths().owned_paths(id)` returns them. Room
+broadcasts never go to a media relay, so no client owns a path under
+`rooms/`. Only iroh clients have an endpoint id. A node whose convention
 is not `live/` publishes its named broadcasts here only where a token or a
 public prefix grants their paths.
 
@@ -120,8 +121,8 @@ each other:
 - No access setting at all.
 - `--auth-open` with any setting of a private media relay.
 
-- A public publish prefix that reaches `live/<id>/...` or `rooms/<id>/...`,
-  such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
+- A public publish prefix that reaches under `live/` or `rooms/`, such as
+  `live`, `rooms/<room id>` or `""`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for
   read-only access.
 - An empty prefix next to others in a public prefix list, such as the
@@ -260,8 +261,8 @@ it may publish, are decided at the path it dialed, the ticket's string.
 Whether it reads the pulled broadcast is decided at the ticket's path. So a
 token for `live/<id>/cam` lets it read that ticket and nothing else.
 
-The media relay serves only a ticket whose path is its peer's own, such as
-`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`. It refuses a session
+The media relay serves only a ticket whose path is its peer's own,
+`live/<peer>/<name>`. It refuses a session
 that names any other ticket with `NotOwner`, whether it would pull the ticket
 or read what was pushed there, since a viewer takes what it reads for the
 ticket peer's broadcast. A viewer's node refuses such a ticket too, before it

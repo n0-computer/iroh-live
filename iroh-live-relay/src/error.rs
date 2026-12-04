@@ -48,8 +48,8 @@ pub enum Error {
     PullDenied { path: Path },
     /// A session asked for a ticket whose peer does not own the ticket's path.
     ///
-    /// The relay serves only a ticket whose path is its peer's own, such as
-    /// `live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`.
+    /// The relay serves only a ticket whose path is its peer's own,
+    /// `live/<peer>/<name>`.
     #[error("{} does not own {path}", peer.fmt_short())]
     NotOwner { path: Path, peer: EndpointId },
     /// A session asked for a ticket that holds a token.
