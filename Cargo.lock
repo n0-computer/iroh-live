@@ -4779,6 +4779,7 @@ name = "moq-ext-access"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "bitflags 2.13.2",
  "data-encoding",
  "ed25519-dalek",
  "moq-auth",
@@ -4789,7 +4790,6 @@ dependencies = [
  "postcard",
  "rcan",
  "serde",
- "strum",
  "tokio",
  "url",
 ]

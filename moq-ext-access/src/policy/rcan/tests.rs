@@ -415,7 +415,10 @@ fn a_grant_without_the_trailing_slash_grants_nothing() {
     let key_bytes = b"moq/live/alice";
     let mut bytes = vec![1, 0, 2, key_bytes.len() as u8];
     bytes.extend_from_slice(key_bytes);
-    bytes.extend_from_slice(&[(Verb::Read | Verb::Write).bits(), key_bytes.len() as u8 + 1]);
+    bytes.extend_from_slice(&[
+        (Verbs::READ | Verbs::WRITE).bits(),
+        key_bytes.len() as u8 + 1,
+    ]);
     bytes.extend_from_slice(key_bytes);
     bytes.extend_from_slice(&[0, 0]);
     let cap = <ResourceCap as rcan::CapabilityEncoding>::decode(&bytes).expect("canonical");
@@ -431,7 +434,7 @@ fn a_grant_without_the_trailing_slash_grants_nothing() {
     assert_eq!(summary.foreign, ["read,write:moq/live/alice"]);
     // A byte prefix without the slash, which reaches `moq/live/alicea/` too, grants nothing either.
     let mut cap = ResourceCap::default();
-    cap.grant_prefix(key_bytes, Verb::Read | Verb::Write);
+    cap.grant_prefix(key_bytes, Verbs::READ | Verbs::WRITE);
     let chain = raw_chain(vec![Delegation::issue(
         &alice,
         bob.verifying_key(),
@@ -446,7 +449,7 @@ fn a_grant_without_the_trailing_slash_grants_nothing() {
 fn grants_on_other_resources_are_ignored() {
     let (alice, bob) = (key(1), key(2));
     let mut cap = publish_under("live/bob").to_resource(MOUNT);
-    cap.grant_prefix(b"secret/app/", Verb::Read | Verb::List);
+    cap.grant_prefix(b"secret/app/", Verbs::READ | Verbs::LIST);
     let chain = raw_chain(vec![Delegation::issue(
         &alice,
         bob.verifying_key(),
@@ -642,5 +645,8 @@ fn a_capability_maps_to_its_resources_and_back() {
         ["read:moq/live/", "write,use:moq/live/alice/"]
     );
     let all = MoqCapability::all().to_resource(MOUNT);
-    assert_eq!(all, ResourceCap::prefix(b"moq/", Verb::Read | Verb::Write));
+    assert_eq!(
+        all,
+        ResourceCap::prefix(b"moq/", Verbs::READ | Verbs::WRITE)
+    );
 }

@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 # A bounded multi-consumer channel, for the queue policy.
 async-channel = "2.5.0"
+# The verb sets of the resource form.
+bitflags = { version = "2.13", optional = true }
 data-encoding = { version = "2.11.1", optional = true }
 ed25519-dalek = { version = "3", optional = true }
 moq-auth = { workspace = true, optional = true }
@@ -25,8 +27,6 @@ postcard = { version = "1.2.0", default-features = false, features = ["use-std"]
 # Capability chains in rcan's delegation format version 2.
 rcan = { workspace = true, optional = true }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
-# The verbs of the resource form, and their names in its text form.
-strum = { workspace = true, optional = true }
 url = "2.5.9"
 
 [features]
@@ -35,11 +35,11 @@ jwt = ["dep:moq-auth"]
 # Verifies rcan capability chains bound to the peer's ed25519 key.
 rcan = [
     "dep:rcan",
+    "dep:bitflags",
     "dep:data-encoding",
     "dep:ed25519-dalek",
     "dep:postcard",
     "dep:serde",
-    "dep:strum",
 ]
 
 [dev-dependencies]

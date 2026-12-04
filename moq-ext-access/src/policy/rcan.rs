@@ -16,7 +16,7 @@ use moq_net::{Prefix, Prefixes};
 use n0_error::stack_error;
 use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
-use self::resource::{ResourceCap, Verb, moq_resource};
+use self::resource::{ResourceCap, Verbs, moq_resource};
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
 use crate::{Grant, PeerId, token::RCAN_CHAIN_PREFIX as CHAIN_PREFIX};
 
@@ -162,9 +162,9 @@ impl MoqCapability {
     fn to_resource(&self, mount: &str) -> ResourceCap {
         let mut cap = ResourceCap::default();
         for (prefixes, verb) in [
-            (&self.subscribe, Verb::Read),
-            (&self.publish, Verb::Write),
-            (&self.pull, Verb::Use),
+            (&self.subscribe, Verbs::READ),
+            (&self.publish, Verbs::WRITE),
+            (&self.pull, Verbs::USE),
         ] {
             for prefix in prefixes {
                 cap.grant_prefix(&moq_resource(mount, prefix), verb);
@@ -176,9 +176,9 @@ impl MoqCapability {
     /// Returns what `cap` grants on the moq paths under `mount`.
     fn from_resource(cap: &ResourceCap, mount: &str) -> Self {
         Self {
-            subscribe: cap.moq_prefixes(mount, Verb::Read),
-            publish: cap.moq_prefixes(mount, Verb::Write),
-            pull: cap.moq_prefixes(mount, Verb::Read | Verb::Use),
+            subscribe: cap.moq_prefixes(mount, Verbs::READ),
+            publish: cap.moq_prefixes(mount, Verbs::WRITE),
+            pull: cap.moq_prefixes(mount, Verbs::READ | Verbs::USE),
         }
     }
 

@@ -36,7 +36,6 @@ iroh = { version = "1.5.0", default-features = false, features = ["metrics", "po
 iroh-gossip = "0.103.0"
 noq-proto = { version = "1.5", default-features = false }
 iroh-smol-kv = { version = "0.5.0", default-features = false }
-strum = { version = "0.28", features = ["derive"] }
 hang = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
 moq-net = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", features = ["async"] }
 moq-mux = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
