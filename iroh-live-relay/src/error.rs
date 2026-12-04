@@ -70,7 +70,7 @@ pub enum Error {
     /// The pull ended before its dial reported an outcome.
     #[error("the pull was dropped before it connected")]
     Dropped,
-    /// The platform has no data directory to keep the media relay's identity in.
+    /// The platform has no data directory to keep the media relay's identity or ACME cache in.
     #[error("no platform data directory, set IROH_LIVE_RELAY_DATA")]
     NoDataDir,
     /// The media relay's identity could not be loaded or stored.

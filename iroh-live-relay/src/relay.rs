@@ -15,6 +15,7 @@ use iroh_live_node::{EndpointConfig, Mdns};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
+use rustls::server::ResolvesServerCert;
 use tokio_util::sync::DropGuard;
 use tracing::{info, warn};
 
@@ -63,13 +64,20 @@ pub struct Relay {
     /// Stops the mounted iroh session handler when the relay drops, as [`run`](Self::run) returns or is cancelled.
     #[debug(skip)]
     _stop_sessions: DropGuard,
+    /// The domains of the ACME certificate, empty without --tls-acme.
+    acme_domains: Vec<String>,
+    /// Orders and renews the ACME certificate.
+    #[cfg(feature = "acme")]
+    _acme: Option<crate::acme::Acme>,
 }
 
 impl Relay {
     /// Checks `config`, reads its files, and binds the browser listeners, with `endpoint` for iroh.
     ///
     /// It logs the access summary and its warnings, such as that the relay
-    /// is open.
+    /// is open. With `--tls-acme` it starts ordering the certificate, which
+    /// the listeners serve once the CA issued it, and renews it while the
+    /// relay lives.
     ///
     /// The relay's id is `endpoint`'s, and it pulls tickets over `endpoint`
     /// too. It runs moq-relay on
@@ -81,7 +89,8 @@ impl Relay {
     /// Fails with [`Error::AccessConfig`] if the access settings contradict
     /// each other, with [`Error::ListenConfig`] if the listener or TLS
     /// settings do, with [`Error::ConfigFile`] if the config names a file that
-    /// [`Config::merge_file`] did not merge, and with [`Error::Relay`] if a
+    /// [`Config::merge_file`] did not merge, with [`Error::NoDataDir`] if
+    /// `--tls-acme` has no cache directory, and with [`Error::Relay`] if a
     /// listener does not bind.
     pub async fn bind(config: Config, endpoint: Endpoint) -> Result<Self, Error> {
         iroh_live_node::crypto_provider();
@@ -96,13 +105,31 @@ impl Relay {
             warn!("{warning}");
         }
 
-        let mut moq = moq_relay::Relay::load(moq_config(&config)?)
+        #[cfg(feature = "acme")]
+        let acme = config
+            .acme_settings()?
+            .map(|settings| crate::acme::Acme::start(&settings))
+            .transpose()?;
+        #[cfg(feature = "acme")]
+        let resolver = acme.as_ref().map(crate::acme::Acme::resolver);
+        #[cfg(not(feature = "acme"))]
+        let resolver = None;
+        let mut moq = moq_relay::Relay::load(moq_config(&config, resolver)?)
             .await
             .map_err(relay_error)?;
         let quic_addr = moq
             .quic_addr()
             .ok_or_else(|| relay_error(anyhow::anyhow!("the QUIC listener is not bound")))?;
         let web_addrs = moq.web_addrs();
+        if let Some(https) = web_addrs.https.filter(|_| !config.tls_acme.is_empty())
+            && https.port() != 443
+        {
+            warn!(
+                port = https.port(),
+                "the ACME CA validates each domain on TCP port 443, and the HTTPS listener is \
+                 not on it: forward port 443 to it, or bind it with --https-bind"
+            );
+        }
 
         let pulls =
             pull::Pulls::new(endpoint, moq.cluster().clone()).with_limits(config.pull_limits);
@@ -135,6 +162,9 @@ impl Relay {
             https_addr: web_addrs.https,
             mounted: AtomicBool::new(false),
             _admit_task: admit_task,
+            acme_domains: config.tls_acme.clone(),
+            #[cfg(feature = "acme")]
+            _acme: acme,
         };
         let routes = relay.web_routes();
         relay.moq = relay.moq.with_web(routes);
@@ -180,6 +210,11 @@ impl Relay {
     #[must_use]
     pub fn https_addr(&self) -> Option<SocketAddr> {
         self.https_addr
+    }
+
+    /// Returns the domains of the certificate the relay gets over ACME, empty without --tls-acme.
+    pub fn acme_domains(&self) -> &[String] {
+        &self.acme_domains
     }
 
     /// Returns the address of moq-relay's internal listener, with `/metrics` and `/sessions`, if it has one.
@@ -265,8 +300,24 @@ impl Relay {
     }
 }
 
+/// The certificate the relay's QUIC and HTTPS listeners serve.
+enum Certificate {
+    /// Self-signed, which the page pins through `/certificate.sha256`.
+    Generated,
+    /// The --tls-cert and --tls-key files.
+    Files { cert: PathBuf, key: PathBuf },
+    /// What a resolver picks, such as the ACME certificate.
+    Resolver(Arc<dyn ResolvesServerCert>),
+}
+
 /// Returns moq-relay's config: the `[moq]` settings, with the listeners, TLS and auth the relay sets.
-pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
+///
+/// `resolver` serves the certificate in place of --tls-cert, and answers
+/// the ACME challenge on the HTTPS listener.
+pub(crate) fn moq_config(
+    config: &Config,
+    resolver: Option<Arc<dyn ResolvesServerCert>>,
+) -> Result<moq_relay::Config, Error> {
     let mut moq = config.moq.clone();
     // `admit` decides browsers unless an auth server does. The public
     // prefixes stay with `admit`, which applies them to browsers and iroh
@@ -280,14 +331,21 @@ pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
     // The viewer serves `/` and every other path, which the WebSocket
     // fallback would take.
     moq.web.ws = false;
-    let tls = config.tls_cert.clone().zip(config.tls_key.clone());
+    let certificate = match (
+        resolver,
+        config.tls_cert.clone().zip(config.tls_key.clone()),
+    ) {
+        (Some(resolver), _) => Certificate::Resolver(resolver),
+        (None, Some((cert, key))) => Certificate::Files { cert, key },
+        (None, None) => Certificate::Generated,
+    };
     // The web listener the page comes from shares the QUIC port unless told
     // otherwise. On port 0 moq-relay would draw a separate port for each, and
     // the page, which dials the port it was served from, would find no QUIC
     // listener there.
-    let page_bind = match tls {
-        Some(_) => config.https_bind,
-        None => config.http_bind,
+    let page_bind = match certificate {
+        Certificate::Generated => config.http_bind,
+        Certificate::Files { .. } | Certificate::Resolver(_) => config.https_bind,
     };
     let quic_bind = match page_bind {
         Some(_) => config.bind,
@@ -303,8 +361,8 @@ pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
     {
         moq.listen.unix = moq_tokio::unix::Config::default();
     }
-    match tls {
-        Some((cert, key)) => {
+    match certificate {
+        Certificate::Files { cert, key } => {
             // moq-relay reloads both files when they change, for QUIC and HTTPS alike.
             moq.listen.tls.cert = vec![cert.clone()];
             moq.listen.tls.key = vec![key.clone()];
@@ -314,7 +372,24 @@ pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
             moq.web.https.listen = Some(page_bind.unwrap_or(quic_bind));
             moq.web.http.listen = config.http_bind;
         }
-        None => {
+        Certificate::Resolver(resolver) => {
+            moq.listen.tls.cert = Vec::new();
+            moq.listen.tls.key = Vec::new();
+            moq.listen.tls.generate = Vec::new();
+            moq.listen.tls.resolver = Some(resolver.clone());
+            moq.web.https.cert = Vec::new();
+            moq.web.https.key = Vec::new();
+            moq.web.https.resolver = Some(resolver);
+            // The ACME CA's TLS-ALPN-01 challenge comes in over TCP, never
+            // QUIC, so the HTTPS listener answers it.
+            #[cfg(feature = "acme")]
+            {
+                moq.web.https.handshake_alpn = vec![crate::acme::CHALLENGE_ALPN.to_vec()];
+            }
+            moq.web.https.listen = Some(page_bind.unwrap_or(quic_bind));
+            moq.web.http.listen = config.http_bind;
+        }
+        Certificate::Generated => {
             // Self-signed: the page pins it through `/certificate.sha256`.
             moq.listen.tls.cert = Vec::new();
             moq.listen.tls.key = Vec::new();
@@ -374,12 +449,7 @@ pub async fn bind_endpoint() -> Result<Endpoint, Error> {
 /// Every ticket through this relay names its endpoint id, so a file that does
 /// not hold a key is an error, and never a reason to make a new identity.
 fn secret_key() -> Result<SecretKey, Error> {
-    let dir = match std::env::var_os("IROH_LIVE_RELAY_DATA") {
-        Some(dir) => PathBuf::from(dir),
-        None => dirs::data_dir()
-            .ok_or_else(|| e!(Error::NoDataDir))?
-            .join("iroh-live-relay"),
-    };
+    let dir = data_dir()?;
     let path = dir.join("iroh_secret_key");
     std::fs::create_dir_all(&dir)
         .and_then(|()| iroh_live_node::load_or_create_secret_key(&path))
@@ -389,4 +459,14 @@ fn secret_key() -> Result<SecretKey, Error> {
                 source: Arc::new(source)
             })
         })
+}
+
+/// Returns the relay's data directory: `IROH_LIVE_RELAY_DATA`, or else `iroh-live-relay/` in the platform's.
+pub(crate) fn data_dir() -> Result<PathBuf, Error> {
+    match std::env::var_os("IROH_LIVE_RELAY_DATA") {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(dirs::data_dir()
+            .ok_or_else(|| e!(Error::NoDataDir))?
+            .join("iroh-live-relay")),
+    }
 }
