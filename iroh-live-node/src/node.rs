@@ -568,6 +568,13 @@ impl Node {
     /// serves the broadcast at the ticket's string without relay and token,
     /// which is then the subscription's [path](Subscription::path).
     ///
+    /// Nothing signs a broadcast end to end, so the relay a ticket names
+    /// decides what the viewer sees at the ticket's path, and it learns this
+    /// node's endpoint id. Such a ticket is only as trustworthy as that relay
+    /// and whoever sent the ticket. To read from the publisher instead, pass
+    /// `BroadcastTicket::at(ticket.peer(), ticket.path().clone())`, which
+    /// drops the relay and the token.
+    ///
     /// A ticket without a relay that carries a token presents it to the
     /// publisher on a session of the subscription's own, unless the route
     /// table already serves the path. That session brings the publisher's

@@ -229,7 +229,7 @@ Subscribes to a broadcast and plays it. `irl play` is an alias.
 
 | Flag | Description |
 |---|---|
-| `<TICKET>` | The ticket `irl publish` printed. A ticket that names a media relay is watched through it, with the ticket's token |
+| `<TICKET>` | The ticket `irl publish` printed. A ticket that names a media relay is watched through it, with the ticket's token, and that relay decides what is shown, so open such a ticket only from someone you trust |
 | `--endpoint-id <ID>` | The publisher's endpoint id, instead of a ticket. Needs `--name` |
 | `--name <NAME>` | The broadcast name, with `--endpoint-id` |
 | `--no-video` | Play audio only. No window opens |
@@ -337,7 +337,7 @@ encoded frames go straight into the container.
 
 | Flag | Description |
 |---|---|
-| `<TICKET>` | The ticket `irl publish` printed. A ticket that names a media relay is watched through it, with the ticket's token |
+| `<TICKET>` | The ticket `irl publish` printed. A ticket that names a media relay is watched through it, with the ticket's token, and that relay decides what is shown, so open such a ticket only from someone you trust |
 | `--endpoint-id <ID>` | The publisher's endpoint id, instead of a ticket. Needs `--name` |
 | `--name <NAME>` | The broadcast name, with `--endpoint-id` |
 | `-o`, `--output <PATH>` | The file to write (default: `recording.mp4`) |

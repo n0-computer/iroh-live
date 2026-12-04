@@ -172,6 +172,13 @@ let subscription = node.subscribe_ticket(&shared.parse()?).await?;
 # }
 ```
 
+A viewer trusts the media relay a ticket names with the broadcast itself:
+nothing signs a broadcast end to end, so that relay decides what the viewer
+sees at the ticket's path, and it learns the viewer's endpoint id. Open a
+ticket with a relay only from someone you trust to pick the relay, or read
+from the publisher with `BroadcastTicket::at(ticket.peer(),
+ticket.path().clone())`, which drops the relay and the token.
+
 Anyone who has such a ticket can present its token, so give the token a
 short lifetime and only the right to read that one path. A JWT that only
 reads lets the media relay serve what the publisher pushed. A chain with
