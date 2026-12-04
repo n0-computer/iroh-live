@@ -56,8 +56,43 @@ pub(crate) struct IrohSessions {
     /// Pulls the broadcasts that sessions name by ticket.
     pulls: Pulls,
     access: Access,
+    /// moq-relay's session machinery, which iroh sessions share with browsers.
+    #[debug(skip)]
+    served: Served,
     /// Cancelled when the router shuts down or the relay stops, which closes every session.
     shutdown: CancellationToken,
+}
+
+/// The parts of moq-relay that bound, count and drain its own sessions.
+#[derive(Clone)]
+pub(crate) struct Served {
+    /// The per-session limits moq-relay gives a client, `[limits.client]`.
+    limits: moq_net::session::Limits,
+    /// moq-relay's drain: a session counted here gets a GOAWAY when it starts.
+    drain: moq_relay::shutdown::Observer,
+    /// moq-relay's table of live sessions, which its internal listener lists and nudges.
+    sessions: moq_relay::session::Registry,
+}
+
+impl Served {
+    /// Takes the limits, drain and session table of `relay`.
+    pub(crate) fn new(relay: &moq_relay::Relay) -> Self {
+        Self {
+            limits: client_limits(&relay.config().limits.client),
+            drain: relay.shutdown().clone(),
+            sessions: relay.sessions().clone(),
+        }
+    }
+}
+
+/// Returns the session limits of `[limits.client]`, as moq-relay applies them to its clients.
+// TODO(upstream): moq-relay resolves these in `limits::Client::resolve`,
+// which is crate-private. Call it once it is public.
+fn client_limits(config: &moq_relay::limits::Client) -> moq_net::session::Limits {
+    let mut limits = moq_net::session::Limits::default();
+    limits.announces = config.announces;
+    limits.live_edges = (config.live_edges > 0).then_some(config.live_edges);
+    limits
 }
 
 impl IrohSessions {
@@ -67,11 +102,16 @@ impl IrohSessions {
     /// broadcast, as a browser's does, if `pulls` let it. A session that may
     /// not pull, or would exceed the pulls' [`Limits`](crate::pull::Limits),
     /// is refused.
-    pub(crate) fn new(cluster: Cluster, pulls: Pulls, access: Access) -> Self {
+    ///
+    /// Each session gets moq-relay's client limits, counts in its stats and
+    /// its session table, and drains with a GOAWAY when moq-relay drains, as
+    /// [`Served`] holds them.
+    pub(crate) fn new(cluster: Cluster, pulls: Pulls, access: Access, served: Served) -> Self {
         Self {
             cluster,
             pulls,
             access,
+            served,
             shutdown: CancellationToken::new(),
         }
     }
@@ -99,6 +139,8 @@ impl IrohSessions {
             recheck,
             access_changes,
             pull,
+            serving,
+            registration,
         } = self.admit(connection).await?;
         // Held while the session runs.
         let _pull = pull.map(|(pull, name)| crate::hold_pull(pull, name));
@@ -109,8 +151,11 @@ impl IrohSessions {
             bounded,
             &recheck,
             access_changes,
+            &registration,
         )
         .await;
+        // Counted in moq-relay's drain until the session ended.
+        drop(serving);
         Ok(())
     }
 
@@ -241,18 +286,34 @@ impl IrohSessions {
             })
             .transpose()
             .map_err(AcceptError::from_err)?;
-        let mut handshake = handshake;
+        // moq-relay's own client sessions count in its default tier, unlabelled.
+        let stats = self
+            .cluster
+            .stats
+            .tier(Default::default())
+            .session(moq_net::stats::SessionInfo::new(moq_net::Path::default()));
+        let mut handshake = handshake
+            .with_limits(self.served.limits)
+            .with_stats(stats.clone());
         if let Some(serving) = serving {
-            handshake = handshake.with_publisher(serving);
+            handshake = handshake.with_publisher(serving.with_stats(stats.clone()));
         }
         if let Some(publish) = publish {
-            handshake = handshake.with_subscriber(publish);
+            handshake = handshake.with_subscriber(publish.with_stats(stats));
         }
+        // Counted before the reply, as moq-relay counts its sessions, so a
+        // drain that starts meanwhile waits for this one.
+        let draining = self.served.drain.serve();
         let (session, driver) =
             tokio::time::timeout(moq_transport_iroh::HANDSHAKE_TIMEOUT, handshake.ok())
                 .await
                 .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
                 .map_err(AcceptError::from_err)?;
+        let registration = self.served.sessions.register(moq_auth::Request::new(
+            String::new(),
+            moq_auth::Transport::Quic,
+            path.clone(),
+        ));
         info!(%path, grant = ?authorization.grant, reads_ticket, expires = ?authorization.expires, "iroh client admitted");
         Ok(Admitted {
             session,
@@ -262,6 +323,8 @@ impl IrohSessions {
             recheck,
             access_changes,
             pull,
+            serving: draining,
+            registration,
         })
     }
 
@@ -317,7 +380,13 @@ impl IrohSessions {
     ///
     /// When the access changes, the decisions in `recheck` are made again.
     /// A `bounded` session reaches `--max-session` before its token expires,
-    /// so the relay then asks the client to reconnect.
+    /// so the relay then asks the client to reconnect. A push on moq-relay's
+    /// `/sessions/revalidate` makes the decisions again too, and its drain
+    /// sends the client a GOAWAY.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one admitted session"
+    )]
     async fn run(
         &self,
         session: moq_net::Session,
@@ -326,12 +395,14 @@ impl IrohSessions {
         bounded: bool,
         recheck: &[Decided],
         access_changes: watch::Receiver<u64>,
+        registration: &moq_relay::session::Registration,
     ) {
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
         let expiry = expiry(authorization);
         tokio::pin!(expiry);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
+        let mut drain = self.served.drain.clone();
         let ending = loop {
             let changed = async {
                 match access_changes.as_mut() {
@@ -345,6 +416,12 @@ impl IrohSessions {
                     return;
                 }
                 () = self.shutdown.cancelled() => break Ending::Close(moq_net::Error::Cancel),
+                () = drain.started() => break Ending::Drain,
+                () = registration.nudged() => {
+                    if let Some(ending) = self.decide_again(recheck).await {
+                        break ending;
+                    }
+                }
                 () = &mut expiry => {
                     if bounded {
                         info!("the iroh client's session reached --max-session, asking it to reconnect");
@@ -364,6 +441,15 @@ impl IrohSessions {
                 }
             }
         };
+        if matches!(ending, Ending::Drain) {
+            info!("the relay is draining, asking the iroh client to reconnect");
+            // moq-relay's drain sends the GOAWAY, and closes the session at its deadline.
+            tokio::select! {
+                _ = &mut run => return,
+                () = self.served.drain.drain_session(&session) => {}
+                () = self.shutdown.cancelled() => {}
+            }
+        }
         if matches!(ending, Ending::Reconnect) {
             let goaway = moq_net::goaway::Goaway::new().with_timeout(Some(DRAIN_DEADLINE));
             match session.goaway(goaway) {
@@ -380,7 +466,7 @@ impl IrohSessions {
         }
         let code = match ending {
             Ending::Close(code) => code,
-            Ending::Reconnect => moq_net::Error::Cancel,
+            Ending::Reconnect | Ending::Drain => moq_net::Error::Cancel,
         };
         // The driver keeps running, so the session can tell its peer.
         session.abort(code);
@@ -443,6 +529,8 @@ enum Ending {
     Close(moq_net::Error),
     /// Sends a GOAWAY, so the client dials a new session with the same token.
     Reconnect,
+    /// Leaves the GOAWAY to moq-relay's drain, which the relay started.
+    Drain,
 }
 
 /// Returns how to end a session admitted with `admitted`, given the decision made again now.
@@ -478,6 +566,10 @@ struct Admitted {
     access_changes: watch::Receiver<u64>,
     /// The pull of the ticket the session named, with that name.
     pull: Option<(PullGuard, String)>,
+    /// Counts the session in moq-relay's drain while it runs.
+    serving: moq_relay::shutdown::Serving,
+    /// Lists the session in moq-relay's session table while it runs.
+    registration: moq_relay::session::Registration,
 }
 
 /// Waits until `authorization` expires, or forever without an expiry.

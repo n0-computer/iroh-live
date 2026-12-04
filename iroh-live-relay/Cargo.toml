@@ -80,6 +80,8 @@ data-encoding = "2.11.1"
 serial_test = "4"
 # Scratch directories for key and revocation files.
 tempfile = "3"
+# Waits on a session's GOAWAY, which moq-net reports by polling.
+kio = { workspace = true }
 # Splits the shell lines of the docs in the `doc_commands` test.
 shlex = "1.3"
 url = "2"
