@@ -1,6 +1,17 @@
 # Use cargo-make to run tasks here: https://crates.io/crates/cargo-make
 
+# The Bevy crate is a workspace of its own, which `--all` leaves out.
 [tasks.format]
+# Replaces cargo-make's own `format` task, which would also run `cargo fmt`.
+clear = true
+workspace = false
+dependencies = ["format-workspace", "format-bevy"]
+
+[tasks.format-check]
+workspace = false
+dependencies = ["format-check-workspace", "format-check-bevy"]
+
+[tasks.format-workspace]
 workspace = false
 command = "cargo"
 args = [
@@ -13,12 +24,41 @@ args = [
      "imports_granularity=Crate,group_imports=StdExternalCrate,reorder_imports=true,format_code_in_doc_comments=true",
 ]
 
-[tasks.format-check]
+[tasks.format-bevy]
+workspace = false
+command = "cargo"
+args = [
+     "fmt",
+     "--manifest-path",
+     "moq-ext-bevy/Cargo.toml",
+     "--",
+     "--config",
+     "unstable_features=true",
+     "--config",
+     "imports_granularity=Crate,group_imports=StdExternalCrate,reorder_imports=true,format_code_in_doc_comments=true",
+]
+
+[tasks.format-check-workspace]
 workspace = false
 command = "cargo"
 args = [
      "fmt",
      "--all",
+     "--check",
+     "--",
+     "--config",
+     "unstable_features=true",
+     "--config",
+     "imports_granularity=Crate,group_imports=StdExternalCrate,reorder_imports=true,format_code_in_doc_comments=true",
+]
+
+[tasks.format-check-bevy]
+workspace = false
+command = "cargo"
+args = [
+     "fmt",
+     "--manifest-path",
+     "moq-ext-bevy/Cargo.toml",
      "--check",
      "--",
      "--config",

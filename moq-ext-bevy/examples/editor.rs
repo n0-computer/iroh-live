@@ -35,8 +35,10 @@ use bevy::{
     },
     log::LogPlugin,
     math::Affine2,
-    picking::events::PointerClick,
-    picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
+    picking::{
+        events::PointerClick,
+        mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings},
+    },
     prelude::*,
 };
 use clap::Parser;
