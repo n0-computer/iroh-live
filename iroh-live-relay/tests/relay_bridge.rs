@@ -3166,6 +3166,25 @@ impl Source {
         let counter = counter(publication.broadcast(), first);
         Box::new((publication, counter))
     }
+
+    /// Publishes a test pattern of `width` by `height` at `path`, until the returned value drops.
+    fn go_live_video(&self, path: &str, width: u32, height: u32) -> Box<dyn std::any::Any> {
+        let (publication, broadcast) = self
+            .node
+            .publish_with(path, Audience::Granted, |producer| {
+                iroh_live::media::LocalBroadcast::try_from(producer.clone())
+            })
+            .expect("publish");
+        let source = VideoSource::test_pattern(
+            video::Size::new(width, height),
+            video::FrameRate::new(30, 1).expect("a valid rate"),
+        )
+        .expect("the pattern thread starts");
+        broadcast
+            .set_video(source, VideoEncoding::single(VideoRendition::new("video")))
+            .expect("set video");
+        Box::new((publication.unpublish_on_drop(), broadcast))
+    }
 }
 
 /// Sources with minted chains take turns at one path, and a viewer without a token follows each handover.
@@ -3248,3 +3267,64 @@ async fn sources_take_turns_at_one_path() {
     b.node.shutdown().await;
 }
 
+/// A viewer that keeps its subscription open plays the next source after a gap.
+///
+/// The gap is longer than a remote broadcast waits for a change of route, so
+/// without [`keep_open`](iroh_live_node::Subscription::keep_open) both the
+/// subscription and its remote broadcast would close in it.
+#[tokio::test]
+async fn a_viewer_kept_open_plays_the_next_source_after_a_gap() {
+    const GAP: Duration = Duration::from_secs(4);
+    let _ = tracing_subscriber::fmt::try_init();
+    let studio = iroh::SecretKey::generate();
+    let mut config = principal_config(&studio);
+    config.auth.public.subscribe = vec![prefix("channel")];
+    let relay = TestRelay::with_config(config).start().await;
+    let a = Source::attach(&relay, &studio).await;
+    let b = Source::attach(&relay, &studio).await;
+
+    let on_air = a.go_live_video("channel/main", 320, 240);
+    routed(&relay.cluster.origin.consume(), "channel/main").await;
+    let (_viewer_endpoint, viewer) = relay_node().await;
+    let _viewer_link = connected(&viewer, RelayConfig::iroh(relay.iroh_id)).await;
+    let subscription = step(
+        "subscribe timeout",
+        viewer.subscribe("channel/main", Reach::Relays),
+    )
+    .await
+    .expect("a viewer without a token reads channel/")
+    .keep_open();
+    let remote = subscription.remote_broadcast();
+    let player = remote.play(PlayerConfig::default()).expect("play");
+    let mut frames = player.video_frames();
+    let frame = step("no frame from A", frames.next())
+        .await
+        .expect("the frames ended");
+    assert_eq!(frame.size().width, 320);
+
+    drop(on_air);
+    tokio::time::sleep(GAP).await;
+    assert!(
+        !remote.is_closed(),
+        "the remote broadcast closed in the gap"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), subscription.closed())
+            .await
+            .is_err(),
+        "the subscription closed in the gap"
+    );
+    // Frames decoded before the gap are not B's.
+    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(100), frames.next()).await {}
+
+    let _on_air = b.go_live_video("channel/main", 160, 120);
+    let frame = step("no frame from B after the gap", frames.next())
+        .await
+        .expect("the frames ended");
+    assert_eq!(frame.size().width, 160, "the frame is not B's");
+
+    drop((player, remote, subscription));
+    viewer.shutdown().await;
+    a.node.shutdown().await;
+    b.node.shutdown().await;
+}

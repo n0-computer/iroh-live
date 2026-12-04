@@ -30,8 +30,11 @@ pub trait SubscriptionExt: sealed::Sealed {
     /// The broadcast follows the subscription's path through the route table
     /// it was resolved in, so a change of route does not end it, and its
     /// players adapt to the link that serves it. A subscription on one
-    /// session re-resolves through that session only. The catalog arrives
-    /// later: watch [`RemoteBroadcast::catalog`] for it.
+    /// session re-resolves through that session only. One that
+    /// [keeps open](Subscription::keep_open) reads each broadcast the
+    /// subscription moves to, waits through the gaps between them, and
+    /// closes with the subscription. The catalog arrives later: watch
+    /// [`RemoteBroadcast::catalog`] for it.
     #[must_use]
     fn remote_broadcast(&self) -> RemoteBroadcast;
 }
@@ -50,8 +53,13 @@ pub(crate) mod sealed {
 
 impl SubscriptionExt for Subscription {
     fn remote_broadcast(&self) -> RemoteBroadcast {
-        let remote =
-            RemoteBroadcast::from_resolved(self.origin(), self.path().clone(), self.broadcast());
+        let remote = if self.keeps_open() {
+            // The subscription waits through gaps, which the route table's
+            // patience in `from_resolved` would end.
+            RemoteBroadcast::from_consumers(self.broadcasts())
+        } else {
+            RemoteBroadcast::from_resolved(self.origin(), self.path().clone(), self.broadcast())
+        };
         let subscription = self.clone();
         remote.set_network(signals(move || subscription.serving_link()));
         remote
