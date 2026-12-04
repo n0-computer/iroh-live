@@ -105,8 +105,8 @@ pub(super) struct CallApp {
     pub(super) camera_owed: bool,
     /// Bumped under its lock each time the scan screen takes the camera.
     ///
-    /// A restore still opening the device checks it, so it cannot set the
-    /// video after the scan screen cleared it.
+    /// A restore sets the video under the same lock, and only if the epoch
+    /// is unchanged, so it cannot take the camera back from the scan screen.
     pub(super) camera_epoch: Arc<std::sync::Mutex<u64>>,
     /// A message for the waiting screen that arrived while another was up.
     pub(super) notice: Option<String>,

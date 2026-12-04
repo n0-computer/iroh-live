@@ -22,7 +22,7 @@ const QLOG_PREFIX: &str = "iroh-live";
 /// iroh's N0 preset with BBR3 congestion control.
 ///
 /// It sets what iroh's `presets::N0` sets: n0's pkarr publisher and resolver,
-/// its DNS address lookup and the default relays. The crypto provider is
+/// its DNS address lookup and the default iroh relays. The crypto provider is
 /// [`crypto_provider`](crate::crypto_provider), the backend this crate's
 /// features select, where iroh's preset would pick one by iroh's own `tls-*`
 /// features.

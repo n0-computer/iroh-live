@@ -1,0 +1,349 @@
+/* The docs theme: mdBook's stock templates, restyled to match the iroh.live
+   docs design (the Dioxus iroh-live-docs site) and the front page's header.
+   index.hbs lays out the page, header.hbs (styled by header.css) is the
+   header, and `site build` fills in the breadcrumb, the "On this page"
+   column, the code labels and the active tab.
+
+   mdBook's own variables (--bg, --fg, --sidebar-*, ...) are set from the
+   palette below, so its search, popups and print styles follow along. If an
+   mdBook upgrade renames a class or a variable, the fix is here. */
+
+/* -- Tokens ------------------------------------------------------------------
+   The palette, fonts and radii come from site.css. mdBook's own variables
+   are set from them, so its search, popups and help follow along. */
+
+/* `:is()` outranks mdBook's `.light` and `.coal` blocks in variables.css. */
+:root:is(.light, .rust, .coal, .navy, .ayu) {
+    --nav: var(--fg);
+    --mono-font: var(--mono);
+    --sidebar-width: 232px;
+    --toc-width: 184px;
+    --main-width: 720px;
+    --layout-gap: 40px;
+
+    --sidebar-bg: var(--bg);
+    --sidebar-fg: var(--nav);
+    --sidebar-non-existant: var(--quiet);
+    --sidebar-active: var(--accent);
+    --sidebar-spacer: var(--line);
+    --scrollbar: var(--line);
+    --icons: var(--muted);
+    --icons-hover: var(--accent);
+    --links: var(--accent);
+    --inline-code-color: var(--fg);
+    --theme-popup-bg: var(--bg);
+    --theme-popup-border: var(--line);
+    --theme-hover: var(--panel);
+    --quote-bg: var(--subtle);
+    --quote-border: var(--accent);
+    --table-border-color: var(--line);
+    --table-header-bg: transparent;
+    --table-alternate-bg: transparent;
+    --searchbar-border-color: var(--line);
+    --searchbar-bg: var(--bg);
+    --searchbar-fg: var(--fg);
+    --searchbar-shadow-color: transparent;
+    --searchresults-header-fg: var(--quiet);
+    --searchresults-border-color: var(--line);
+    --searchresults-li-bg: var(--subtle);
+    --search-mark-bg: var(--subtle);
+    --blockquote-note-color: var(--accent);
+    --blockquote-tip-color: var(--green);
+    --blockquote-important-color: var(--accent);
+    --blockquote-warning-color: var(--yellow);
+    --blockquote-caution-color: var(--accent);
+    font-family: var(--sans);
+}
+body {
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--accent); color: var(--bg); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+/* -- Layout ---------------------------------------------------------------
+   index.hbs puts the header above a grid of sidebar, page and "On this
+   page". The header is sticky, so a heading that a link scrolls to keeps a
+   margin below it. */
+
+:target, #mdbook-content main [id] { scroll-margin-top: calc(var(--header-height) + 20px); }
+.irl-layout {
+    display: grid;
+    grid-template-columns: var(--sidebar-width) minmax(0, var(--main-width)) var(--toc-width);
+    justify-content: space-between;
+    column-gap: var(--layout-gap);
+    width: calc(100% - 2 * var(--layout-pad)); max-width: var(--layout-max); margin: 0 auto;
+}
+.irl-sidebar {
+    position: sticky; top: var(--header-height); align-self: start;
+    height: calc(100dvh - var(--header-height)); overflow-y: auto;
+    border-right: 1px solid var(--line);
+    font-size: 14px;
+}
+.irl-sidebar .sidebar-scrollbox { padding: 28px 20px 24px 0; overflow: visible; }
+.irl-sidebar .sidebar-iframe-outer { border: 0; width: 100%; height: 100%; }
+.irl-content { min-width: 0; }
+.irl-content main { padding: 28px 0 24px; }
+
+@media (max-width: 1150px) {
+    .irl-layout { grid-template-columns: var(--sidebar-width) minmax(0, var(--main-width)); justify-content: start; }
+    .irl-toc { display: none; }
+}
+@media (max-width: 1079px) {
+    .irl-layout { display: block; width: auto; max-width: calc(var(--main-width) + 48px); padding: 0 24px; }
+    /* The sidebar slides in over the page from the header's pages button. */
+    .irl-sidebar {
+        position: fixed; z-index: 110; left: 0; top: var(--header-height);
+        width: min(310px, 90vw); padding: 0 24px;
+        background: var(--bg); box-shadow: 20px 0 80px var(--shadow);
+        transition: transform .2s ease;
+    }
+    #mdbook-sidebar-toggle-anchor:not(:checked) ~ .irl-layout .irl-sidebar { transform: translateX(-110%); box-shadow: none; }
+}
+
+/* -- Sidebar -------------------------------------------------------------- */
+
+#mdbook-sidebar ol.chapter { padding: 0; margin: 0; }
+#mdbook-sidebar ol.chapter li { color: var(--nav); }
+#mdbook-sidebar .chapter li.chapter-item { margin: 1px 0; line-height: 1.5; }
+#mdbook-sidebar .chapter-link-wrapper { display: flex; align-items: center; }
+#mdbook-sidebar .chapter li a {
+    display: block; flex: 1;
+    padding: 7px 10px; border-radius: var(--radius-sm);
+    color: var(--nav); text-decoration: none;
+}
+#mdbook-sidebar .chapter li a:hover { background: var(--panel); color: var(--accent); }
+#mdbook-sidebar .chapter li a.active { color: var(--accent); background: var(--subtle); font-weight: 600; }
+#mdbook-sidebar .chapter li.part-title {
+    margin: 24px 10px 8px; padding: 0 0 8px;
+    border-bottom: 1px solid var(--line);
+    color: var(--accent); font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+}
+#mdbook-sidebar .chapter li.part-title:first-child { margin-top: 0; }
+/* A part that iroh-live.js folds: the title is a button with a chevron. */
+#mdbook-sidebar .part-title button {
+    display: flex; align-items: center; justify-content: space-between; width: 100%;
+    padding: 0; border: 0; background: none; cursor: pointer;
+    font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit;
+}
+#mdbook-sidebar .part-title button::after {
+    content: ""; width: 6px; height: 6px; margin-right: 4px;
+    border-right: 1.5px solid; border-bottom: 1.5px solid;
+    transform: rotate(45deg); transition: transform .15s;
+}
+#mdbook-sidebar .part-title button[aria-expanded="false"]::after { transform: rotate(-45deg); }
+/* A group of pages that is not a page itself, a draft chapter in SUMMARY.md
+   such as "Media": a small dimmed label, aligned with the page names. */
+#mdbook-sidebar .chapter-link-wrapper > span {
+    display: block; flex: 1;
+    padding: 14px 10px 4px;
+    color: var(--quiet); font-size: 14px; font-weight: 600; letter-spacing: .04em;
+    font-variant-caps: all-small-caps;
+}
+#mdbook-sidebar .chapter li.spacer { display: none; }
+#mdbook-sidebar ol.section { margin: 2px 0 6px 15px; padding-left: 8px; border-left: 1px solid var(--line); }
+#mdbook-sidebar ol.section a { padding: 6px 8px; }
+#mdbook-sidebar .chapter-fold-toggle { flex: 0 0 auto; padding: 7px 8px; color: var(--quiet); background: none; }
+#mdbook-sidebar code { font-size: .9em; }
+
+/* -- Page heading ----------------------------------------------------------- */
+
+.irl-breadcrumb { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; font-size: 13px; color: var(--quiet); line-height: 1.6; }
+#mdbook-content main .irl-breadcrumb a { color: var(--quiet); text-decoration: none; }
+#mdbook-content main .irl-breadcrumb a:hover { color: var(--accent); }
+.irl-breadcrumb > :last-child { color: var(--muted); }
+.irl-eyebrow { margin: 0 0 12px; font-size: 14px; color: var(--accent); }
+#mdbook-content main h1 { margin: 0 0 20px; font-size: 36px; font-weight: 650; letter-spacing: -.9px; line-height: 1.25; color: var(--fg); }
+#mdbook-content main h1 + p { margin: 0 0 33px; font-size: 18px; line-height: 1.75; color: var(--muted); max-width: 65ch; }
+
+/* -- Prose ------------------------------------------------------------------ */
+
+#mdbook-content main { font-size: 17px; line-height: 1.8; color: var(--body); overflow-wrap: break-word; }
+#mdbook-content main > :not(pre, .table-wrapper, .irl-pagination, .irl-page-footer, .irl-breadcrumb) { max-width: 70ch; }
+#mdbook-content main h2 { margin: 44px 0 18px; font-size: 26px; font-weight: 600; letter-spacing: -.4px; line-height: 1.4; color: var(--fg); }
+#mdbook-content main h3 { margin: 26px 0 10px; font-size: 21px; font-weight: 600; line-height: 1.4; color: var(--fg); }
+#mdbook-content main h4 { margin: 22px 0 8px; font-size: 18px; font-weight: 600; color: var(--fg); }
+#mdbook-content main a.header, #mdbook-content main a.header:visited { color: inherit; text-decoration: none; }
+#mdbook-content main p { margin: 18px 0; }
+#mdbook-content main strong { color: var(--fg); font-weight: 600; }
+#mdbook-content main a:not(.header):not(.irl-pagination a):not(.irl-breadcrumb a),
+#mdbook-content main a:not(.header):not(.irl-pagination a):not(.irl-breadcrumb a):visited {
+    color: var(--accent);
+    text-decoration: underline; text-underline-offset: 4px; text-decoration-color: var(--accent);
+}
+#mdbook-content main ul, #mdbook-content main ol { padding-left: 22px; }
+#mdbook-content main li { padding: 3px 0; }
+#mdbook-content main li::marker { color: var(--accent); }
+#mdbook-content main hr { border: 0; border-top: 1px solid var(--line); margin: 36px 0; }
+#mdbook-content main img { max-width: 100%; }
+#mdbook-content main kbd { font: 12px var(--mono); border: 1px solid var(--line); border-radius: 3px; padding: 1px 5px; background: var(--panel); box-shadow: none; color: var(--fg); }
+
+/* Inline code. */
+#mdbook-content main :not(pre) > code {
+    font: .875em/1.75 var(--mono);
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-sm);
+    padding: 2px 5px; color: var(--fg); overflow-wrap: anywhere;
+}
+#mdbook-content main a > code { color: inherit; }
+
+/* Code blocks: a block in the code colours of the current theme, with a label bar. */
+#mdbook-content main pre {
+    position: relative;
+    margin: 24px 0; padding: 0;
+    background: var(--code-bg); color: var(--code-fg);
+    border: 1px solid var(--line); border-radius: var(--radius-lg);
+    overflow: hidden;
+}
+#mdbook-content main pre::before {
+    content: attr(data-lang);
+    display: block; padding: 8px 16px;
+    border-bottom: 1px solid var(--code-line);
+    font: 12px/1.5 var(--mono); color: var(--code-fg);
+}
+#mdbook-content main pre > code {
+    display: block; padding: 18px 22px 20px; overflow-x: auto;
+    background: none; color: var(--code-fg);
+    font: 14px/1.75 var(--mono);
+}
+#mdbook-content main pre > .buttons {
+    visibility: visible; opacity: 1; position: absolute; top: 4px; right: 8px; margin: 0; z-index: 1;
+}
+#mdbook-content main pre > .buttons button {
+    width: auto; height: auto; margin: 0; padding: 2px 8px;
+    border: 1px solid var(--code-line); border-radius: 3px;
+    background: var(--code-bg); color: var(--code-fg);
+    font: 12px/1.5 var(--mono); cursor: pointer;
+}
+#mdbook-content main pre > .buttons button:hover { border-color: var(--accent); color: var(--code-bright); }
+#mdbook-content main pre > .buttons button.clip-button::before { display: none; }
+#mdbook-content main pre > .buttons button.clip-button::after { content: "Copy"; }
+#mdbook-content main pre > .buttons button.clip-button.tooltipped::after { content: none; }
+#mdbook-content main pre > .buttons .tooltiptext { position: static; visibility: visible; display: inline; font-style: normal; background: none; color: inherit; padding: 0; width: auto; }
+#mdbook-content main pre > .buttons .tooltiptext::after { display: none; }
+#mdbook-content main pre > .buttons .tooltiptext:empty { display: none; }
+/* rustdoc's hidden doctest lines. */
+#mdbook-content main pre .boring { opacity: .5; }
+
+/* Tables: rules between rows, a heavier one under the header, no fills. */
+#mdbook-content main .table-wrapper { overflow-x: auto; margin: 22px 0; }
+#mdbook-content main table { border-collapse: collapse; width: 100%; margin: 0; font-size: 15px; }
+#mdbook-content main table thead,
+#mdbook-content main table tr { background: none; border: 0; }
+#mdbook-content main table th,
+#mdbook-content main table td {
+    padding: 12px 16px 12px 0; min-width: 110px;
+    text-align: left; vertical-align: top;
+    border: 0; border-bottom: 1px solid var(--line);
+}
+#mdbook-content main table th { border-bottom-width: 2px; color: var(--fg); font-weight: 600; }
+#mdbook-content main table td:first-child code { white-space: nowrap; }
+
+/* Blockquotes and callouts. A plain quote takes the docs design's quote; a
+   GitHub alert (`> [!NOTE]`, `[!WARNING]`, `[!CAUTION]`), which mdBook 0.5
+   renders as `.blockquote-tag`, takes its <Note>, <Warning> and <Danger>. */
+#mdbook-content main blockquote {
+    margin: 26px 0; padding: 4px 18px;
+    background: var(--subtle); border: 0; border-left: 2px solid var(--accent); border-radius: 0 4px 4px 0;
+    color: var(--body);
+}
+#mdbook-content main blockquote p { font-size: 16px; }
+#mdbook-content main blockquote.blockquote-tag {
+    padding: 15px 20px; margin: 24px 0;
+    background: var(--panel);
+    border: 1px solid var(--line); border-left: 3px solid var(--blockquote-note-color); border-radius: var(--radius-lg);
+}
+#mdbook-content main .blockquote-tag-important { border-left-color: var(--blockquote-important-color); }
+#mdbook-content main .blockquote-tag-tip { border-left-color: var(--blockquote-tip-color); }
+#mdbook-content main .blockquote-tag-warning { border-left-color: var(--blockquote-warning-color); }
+#mdbook-content main .blockquote-tag-caution { border-left-color: var(--blockquote-caution-color); }
+#mdbook-content main .blockquote-tag .blockquote-tag-title {
+    display: block; margin: 0; color: var(--fg); font-size: 14px; font-weight: 600; line-height: 1.6;
+}
+#mdbook-content main .blockquote-tag-title svg { display: none; }
+#mdbook-content main .blockquote-tag p:nth-child(2) { margin-top: 8px; }
+#mdbook-content main .blockquote-tag p:last-child { margin-bottom: 0; }
+
+/* -- "On this page" ----------------------------------------------------------- */
+
+.irl-toc { position: sticky; top: var(--header-height); align-self: start; padding-top: 32px; font-size: 14px; max-height: calc(100dvh - var(--header-height)); overflow-y: auto; }
+.irl-toc-heading { display: flex; align-items: center; gap: 9px; margin-bottom: 16px; color: var(--fg); }
+.irl-toc-heading svg { color: var(--quiet); }
+.irl-toc ol { list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+.irl-toc li.irl-toc-h3 a { padding-left: 27px; font-size: 13px; }
+.irl-toc a {
+    display: block; margin-left: -1px; padding: 5px 0 5px 15px;
+    border-left: 1px solid transparent; color: var(--muted); text-decoration: none; line-height: 1.5;
+}
+.irl-toc a:hover, .irl-toc a.current { color: var(--accent); border-left-color: var(--accent); }
+.irl-toc code { font: .9em var(--mono); }
+
+/* -- Pagination and footer ------------------------------------------------------ */
+
+.irl-pagination {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 16px;
+    margin-top: 48px; padding-top: 25px; border-top: 1px solid var(--line);
+}
+#mdbook-content main .irl-pagination a { display: flex; flex-direction: column; gap: 5px; font-size: 15px; color: var(--fg); text-decoration: none; }
+#mdbook-content main .irl-pagination a:hover { color: var(--accent); }
+.irl-pagination span { font-size: 13px; color: var(--quiet); }
+#mdbook-content main .irl-pagination strong { font-weight: 500; color: inherit; }
+.irl-pagination .irl-next { text-align: right; }
+.irl-page-footer {
+    display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+    margin-top: 50px; padding-top: 20px; border-top: 1px solid var(--line);
+    font-size: 12px; color: var(--quiet);
+}
+.irl-page-footer div { display: flex; gap: 14px; flex-wrap: wrap; }
+#mdbook-content main .irl-page-footer a { color: var(--quiet); text-decoration: none; }
+#mdbook-content main .irl-page-footer a:hover { color: var(--accent); }
+
+/* -- Search, as a dialog over the page ---------------------------------------- */
+
+#mdbook-search-wrapper:not(.hidden) {
+    position: fixed; z-index: 200;
+    top: 15vh; left: 50%; transform: translateX(-50%);
+    width: min(620px, calc(100% - 32px)); max-height: 70vh;
+    display: flex; flex-direction: column;
+    background: var(--bg); color: var(--fg);
+    border: 1px solid var(--line); border-radius: var(--radius-lg);
+    box-shadow: 0 30px 100px var(--shadow), 0 0 0 100vmax var(--scrim);
+    overflow: hidden;
+}
+#mdbook-searchbar-outer { max-width: none; margin: 0; padding: 0; border-bottom: 1px solid var(--line); }
+#mdbook-searchbar-outer .search-wrapper { position: relative; }
+#mdbook-searchbar {
+    width: 100%; margin: 0; padding: 18px 22px;
+    border: 0; border-radius: 0; background: none; color: var(--fg);
+    font: 16px var(--sans); box-shadow: none; outline: none;
+}
+#mdbook-searchbar:focus { box-shadow: none; }
+#mdbook-searchresults-outer { max-width: none; margin: 0; padding: 8px 12px 12px; overflow-y: auto; border: 0; }
+.searchresults-header { padding: 8px 12px 12px; font: 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--quiet); }
+ul#mdbook-searchresults li { margin: 0; padding: 10px 12px; border-radius: 5px; }
+ul#mdbook-searchresults li.focus, ul#mdbook-searchresults li:hover { background: var(--subtle); }
+#mdbook-searchresults a { color: var(--fg); font-weight: 600; text-decoration: none; }
+ul#mdbook-searchresults span.teaser { color: var(--muted); font-size: 14px; }
+ul#mdbook-searchresults span.teaser em { color: var(--accent); font-style: normal; font-weight: 600; }
+
+/* -- Odds and ends -------------------------------------------------------------- */
+
+#mdbook-help-container { font-family: var(--sans); }
+mark { background: var(--subtle); color: inherit; }
+.footnote-definition { font-size: 15px; }
+
+@media (max-width: 800px) {
+    #mdbook-content main h1 { font-size: 32px; letter-spacing: -.6px; }
+    #mdbook-content main h1 + p { font-size: 17px; }
+}
+@media (max-width: 440px) {
+    #mdbook-content main h1 { font-size: 30px; }
+    #mdbook-content main pre > code { padding-inline: 16px; }
+    .irl-pagination { gap: 24px; }
+}
+@media print {
+    #mdbook-sidebar, .irl-toc, .irl-pagination, #mdbook-search-wrapper { display: none; }
+    .irl-layout { display: block; }
+    #mdbook-content main pre { white-space: pre-wrap; }
+}

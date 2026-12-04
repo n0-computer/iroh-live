@@ -585,6 +585,37 @@ async fn leave_all_waits_for_a_dropped_room() {
     peer_b.shutdown().await;
 }
 
+/// A rejoin right after the last handle dropped waits for the old room's leave, and the others list it again.
+///
+/// The leave writes a's announcement as left. Written after the rejoin's
+/// announcement, it would hide a from b until a's next refresh. In one
+/// process the leave usually wins that race anyway, so this checks that
+/// the wait finishes and its order, not the race itself.
+#[tokio::test]
+#[traced_test]
+async fn a_rejoin_waits_for_the_dropped_room_to_leave() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let (a, b) = (peer_a.id(), peer_b.id());
+    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+    let ticket = room_a.ticket();
+    let mut state_a = room_a.state();
+
+    drop(room_a);
+    let _room_a = peer_a.join(&ticket, "alice").await;
+    let cleared = state_a.get().members.is_empty();
+    assert!(
+        cleared || !state_a.is_connected(),
+        "the old room left first"
+    );
+    wait_for_state(&room_b, "b lists a again", |state| {
+        state.members.contains_key(&a)
+    })
+    .await;
+
+    peer_a.shutdown().await;
+    peer_b.shutdown().await;
+}
+
 /// A counter offset that tells a forged broadcast's frames from the real one's.
 const FORGED: u32 = 1_000_000;
 

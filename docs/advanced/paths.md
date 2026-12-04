@@ -1,0 +1,100 @@
+# Paths, layouts and tickets
+
+A *path* names a broadcast, such as `live/<endpoint id>/hello`. A *layout* is
+the rule that says where each peer publishes, and which peer owns a path. A
+*ticket* is a string that carries a path, and its publisher, to a viewer.
+
+## Why paths name their publisher
+
+The path of a broadcast is the same on every link, direct or through a
+media relay. A node therefore has to stop one peer from publishing at another
+peer's path. Otherwise a viewer could read the wrong stream. iroh-live puts
+the publisher's endpoint id into the path, and lets each peer publish only
+under its own id.
+
+## `LiveLayout`
+
+`LiveLayout` is the layout iroh-live ships. It puts a peer's broadcasts at
+`live/<endpoint id>/<name>`, and its policy lets each peer publish there
+only. `LiveLayout::config` returns a node config with that policy, and
+`LiveLayout::publish`, `LiveLayout::path` and `LiveLayout::ticket` build on
+the same rule:
+
+```rust,no_run
+# use iroh_live::{EndpointConfig, Node, layout::LiveLayout, media::LocalBroadcast};
+# async fn f() -> Result<(), Box<dyn std::error::Error>> {
+# let endpoint = EndpointConfig::from_env()?.bind().await?;
+let layout = LiveLayout::default();
+let node = Node::new(endpoint, layout.config());
+let broadcast: LocalBroadcast = layout.publish(&node, "hello")?; // live/<endpoint id>/hello
+# Ok(())
+# }
+```
+
+Rooms use a second layout, `RoomsLayout`, with paths
+`rooms/<endpoint id>/<topic>/<name>`. A node that runs both takes the union:
+`iroh_live::layout::config((LiveLayout::default(), RoomsLayout))`.
+
+## Your own paths
+
+The node itself takes any path. `Node::publish(path, audience)` and
+`Node::subscribe(path, reach)` apply no layout. A layout of your own
+implements the [`Layout`](https://iroh.live/api/moq_ext_access/trait.Layout.html) trait: `scope` returns the
+prefixes a peer may publish under, and `owner` returns the peer that owns a
+path. The two must agree: the owner of any path in `scope(peer)` is `peer` or
+no one. Ownership must also carry down: every path beneath one that a peer
+owns is owned by that peer or by no one. A grant covers a whole subtree, so a
+peer allowed to publish at its own path may publish beneath it too. Keep the
+owner in a leading segment, as `live/<peer>/...` does, not a trailing one.
+The agreement matters for [ticket claims](../concepts/access.md).
+[Publish at your own path](custom-paths.md) is a complete program.
+
+A grant is a set of path prefixes. A prefix such as `stage/<id>` covers its
+own path and every path beneath it, the empty prefix covers every path, and a
+prefix holds no wildcard. Token claims from moq-auth are written as path
+patterns instead, where `*` matches one segment and `**` the rest of the
+path. iroh-live reads `foo/**` as the prefix `foo`, and refuses a claim with
+any other wildcard, as [Use tokens](tokens.md) explains.
+
+## Broadcast tickets
+
+A `BroadcastTicket` holds a publisher's endpoint id and the path of one of its
+broadcasts. `LiveLayout::ticket(id, name)` builds the ticket for
+`live/<id>/<name>`, and `Publication::ticket()` returns the ticket of any
+publication. `Node::subscribe_ticket` subscribes to it from any node, whatever
+that node's policy.
+
+```rust,no_run
+# use iroh_live::{BroadcastTicket, Node, layout::LiveLayout};
+# fn f(node: Node, layout: LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
+let ticket = layout.ticket(node.id(), "hello")?;
+println!("{ticket}"); // ilv1:<endpoint id>/live/~/hello
+let parsed: BroadcastTicket = ticket.to_string().parse()?;
+# Ok(())
+# }
+```
+
+A broadcast ticket is not a secret. It names a publisher and a path, and the
+publisher's policy and the publication's audience decide who may read it.
+
+The ticket holds no network addresses. iroh finds them from the endpoint id:
+through DNS and [pkarr](https://pkarr.org) (signed records published to a
+DHT) on the internet, and through mDNS on a local network. That also keeps
+the QR code small.
+
+A *call ticket* is a broadcast ticket for the `call` path. `irl call` prints
+one.
+
+## Room tickets
+
+A `RoomTicket` holds a gossip topic and a list of *bootstrap members*, the
+members a new member joins through. `Room::ticket()` returns the room's ticket
+with this member listed, so share that one with the people who join.
+
+A room ticket is a bearer secret: anyone who has it can join the room and
+read its broadcasts. Share it only with the people you invite.
+
+## Where to go next
+
+- [Access control](../concepts/access.md) explains how a layout becomes a policy.
+- [Calls and rooms](../guides/calls-and-rooms.md)

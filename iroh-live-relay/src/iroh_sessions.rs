@@ -1,7 +1,7 @@
 //! Sessions from iroh clients, decided by a policy on their endpoint id.
 //!
 //! moq-tokio's server has no iroh backend, and an iroh session's auth request
-//! would carry no peer identity anyway. So the relay accepts iroh sessions
+//! would carry no peer identity anyway. So the media relay accepts iroh sessions
 //! itself with [`IrohSessions`], and asks a [`Policy`] about each. The
 //! default, [`relay_policy`], lets each client publish only at the paths that
 //! name it: `live/<its id>/...` and `rooms/<its id>/...`. Browsers come in
@@ -29,7 +29,7 @@ use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::pull::{Access, Client, PullGuard, Pulls};
 
-/// How long a closing session gets to tell its peer when the relay shuts down.
+/// How long a closing session gets to tell its peer when the media relay shuts down.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 /// The protocol handler that accepts iroh clients' MoQ sessions into the cluster.
@@ -71,10 +71,10 @@ impl IrohSessions {
 
     /// Returns this handler with `policy` deciding sessions.
     ///
-    /// The relay asks it after a client's MoQ SETUP. A rejection closes the
+    /// The media relay asks it after a client's MoQ SETUP. A rejection closes the
     /// session with the rejection's code. An authorization's grant bounds
     /// what the client publishes into the cluster and what it reads from it,
-    /// and the session closes when the authorization expires. The relay does
+    /// and the session closes when the authorization expires. The media relay does
     /// not decide again: a client whose session closed reconnects.
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
@@ -84,7 +84,7 @@ impl IrohSessions {
 
     /// Returns this handler with `policy` deciding who may pull under [`Access::Authorized`].
     ///
-    /// The relay asks it about the session's peer and token at the path of the
+    /// The media relay asks it about the session's peer and token at the path of the
     /// ticket's broadcast, and the session may pull if the authorization lets
     /// it read that path. Without one, no session pulls under
     /// [`Access::Authorized`]. It should require a token, as a
@@ -107,7 +107,7 @@ impl IrohSessions {
         router
     }
 
-    /// Runs one session until it closes or the relay shuts down.
+    /// Runs one session until it closes or the media relay shuts down.
     async fn serve(&self, connection: Connection) -> Result<(), AcceptError> {
         let Admitted {
             session,
@@ -240,7 +240,7 @@ impl IrohSessions {
         Ok(Some((pull, name.to_owned())))
     }
 
-    /// Runs an admitted session until it ends, its authorization expires, or the relay shuts down.
+    /// Runs an admitted session until it ends, its authorization expires, or the media relay shuts down.
     async fn run(
         &self,
         session: moq_net::Session,
@@ -358,7 +358,7 @@ pub(crate) fn requested_name(path: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.into_owned())
 }
 
-/// Returns the relay's default policy for iroh clients.
+/// Returns the media relay's default policy for iroh clients.
 ///
 /// It admits every client to read the whole cluster and to publish its own
 /// `live/` broadcasts and its room broadcasts, at the paths that name its

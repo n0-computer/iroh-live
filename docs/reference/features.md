@@ -1,10 +1,67 @@
-# Cargo features
+# Crates and features
 
-This page is the single list of the workspace's Cargo features. Most
+Most applications depend on `iroh-live` alone. It re-exports the node as
+`iroh_live::node`, the media crates as `iroh_live::media`, moq-net as
+`iroh_live::moq_net`, the value-track writer as `iroh_live::ValueWriter`, and
+the rooms crate as `iroh_live::rooms` behind the `rooms` feature.
+
+```text
+  irl (CLI)          your application           iroh-live-relay
+       \                    |                    /      (browsers)
+        +------------ iroh-live (facade) -------+
+           |                |                  |
+    media: moq-ext-*    iroh-live-node     iroh-live-rooms
+    (publisher, player,  (routes, access,   (gossip rooms)
+     sources, adaptive)   relay links)
+           |                |
+    moq-video, moq-audio  moq-transport-iroh -- iroh
+```
+
+| Crate | What it is | Depends on iroh |
+|---|---|---|
+| [`iroh-live`](../../iroh-live) | The facade: `Calls`, `SubscriptionExt`, `RoomExt`, `RoomsNode`, and the re-exports of the crates below | yes |
+| [`iroh-live-node`](../../iroh-live-node) | The node: route table, publications and audiences, sessions, relay links, policies, link statistics, `BroadcastTicket`, `LiveLayout`, `EndpointConfig`, `MoqPreset` | yes |
+| [`moq-transport-iroh`](../../moq-transport-iroh) | MoQ sessions over iroh connections: dial, accept, ALPN negotiation | yes |
+| [`iroh-live-rooms`](../../iroh-live-rooms) | Rooms: gossip membership and members-only broadcasts. No media | yes |
+| [`moq-ext-access`](../../moq-ext-access) | Grants, policies, token verifiers, the `Layout` trait and audiences | no |
+| [`moq-ext-publisher`](../../moq-ext-publisher) | `LocalBroadcast`: encodes sources into a ladder of renditions | no |
+| [`moq-ext-player`](../../moq-ext-player) | `RemoteBroadcast` and `Player`: rendition choice, A/V sync, recording input | no |
+| [`moq-ext-adaptive`](../../moq-ext-adaptive) | Rendition choice and decoder handover as pure state machines | no |
+| [`moq-ext-json`](../../moq-ext-json) | `ValueWriter`: a latest-value JSON track writer that stamps each update | no |
+| [`moq-ext-sources`](../../moq-ext-sources) | Video and audio sources: test pattern, files, capture, push senders | no |
+| [`moq-ext-egui`](../../moq-ext-egui) | egui video views and the debug overlay | no |
+| [`iroh-live-cli`](../../iroh-live-cli) | The `irl` binary | yes |
+| [`iroh-live-relay`](../../iroh-live-relay) | The media relay server | yes |
+
+The `moq-ext-*` crates have no iroh dependency, so each could move into moq
+upstream.
+
+Capture, codecs and rendering come from moq's
+[moq-video and moq-audio](https://doc.moq.dev/lib/rs/), which
+`iroh_live::media::video` and `iroh_live::media::audio` re-export.
+
+## API docs
+
+The crates are not on crates.io yet, so docs.rs has no pages for them. The
+documentation site hosts the [API docs](https://iroh.live/api/), built from `main` with every
+feature on. Start at [`iroh_live`](https://iroh.live/api/iroh_live/). To build them from a
+checkout:
+
+```sh
+cargo doc --workspace --all-features --no-deps --open
+```
+
+The crate-level docs of `iroh-live` list which futures are cancellation safe
+and what dropping each one leaves behind.
+
+## Cargo features
+
+This section is the single list of the workspace's Cargo features. Most
 applications depend on `iroh-live` and pick features there. It passes each one
-through to the crates below it.
+through to the crates below it. The crates without a table here have no
+features.
 
-## iroh-live
+### iroh-live
 
 Only `crypto-aws-lc-rs` is on by default. `player` is the receive side,
 `publisher` the send side. A device feature turns on its side; a backend or codec feature
@@ -43,11 +100,11 @@ vendors OpenH264 as one library.
 
 `player` decodes without a speaker; `playback` adds the speaker.
 
-## Crypto backend
+### Crypto backend
 
 The `crypto-*` features pick one rustls `CryptoProvider` for iroh's QUIC and
-TLS, its relay and DNS clients, and moq's QUIC, WebTransport and relay
-listeners. `iroh_live::crypto_provider` installs it as rustls's process
+TLS, its iroh relay and DNS clients, and moq's QUIC, WebTransport and media
+relay listeners. `iroh_live::crypto_provider` installs it as rustls's process
 default on first use, before an endpoint or a moq config is built, and every
 endpoint `MoqPreset`, `MinimalPreset` and `EndpointConfig` build runs on that
 same provider. A provider the process installed before is kept and used
@@ -55,6 +112,13 @@ instead, and a warning names it if it is not the selected backend. Two such
 installs come without the application asking: moq code that runs first
 installs rind, and rustls installs ring on the first `ClientConfig::builder()`
 when it has only its `ring` feature on, as through reqwest's `rustls-tls`.
+
+iroh seals its QUIC tokens with the first TLS 1.3 suite of the provider,
+under a 32-byte key. rind lists AES-128-GCM first on CPUs with AES
+instructions, so the rind that `crypto_provider` installs lists AES-256-GCM
+first. If the provider installed before lists a suite with a shorter key
+first, iroh gets a copy with AES-256-GCM moved to the front, and moq keeps
+the process default.
 
 Features are additive, so a build can end up with more than one. ring wins
 over aws-lc-rs, as in iroh's own presets, and both win over rind. A build with
@@ -93,15 +157,16 @@ The audio server behind `pipewire` and `pulseaudio` is checked at runtime,
 so a build with either still runs on a system without that server, and
 `full` can carry both.
 
-A Linux-only feature compiles to nothing on other platforms. macOS, Windows
-and Android get their capture and codec frameworks without a feature.
+A Linux-only feature compiles to nothing on other platforms. macOS and
+Windows get their capture and codec frameworks without a feature. Android's
+MediaCodec needs moq-video's `mediacodec` feature, see
+[Use iroh-live on Android](../advanced/android.md).
 
 H.265 and AV1 have no software decoder, and H.265 has no software encoder.
 They need a hardware backend, such as `vaapi` or `nvidia` on Linux or
-VideoToolbox on macOS. See
-[Platform support](platforms.md).
+VideoToolbox on macOS. See [Video codecs](codecs.md).
 
-## iroh-live-cli
+### iroh-live-cli
 
 `irl` always has `capture`, `file`, `playback`, `render`, `rooms` and
 `record`. Every other feature is on by default, so
@@ -121,7 +186,7 @@ reach.
 On Linux, the default build needs `libpipewire` and `libclang`, see
 [Install](../getting-started/install.md#build-irl-from-source).
 
-## The lower crates
+### The lower crates
 
 Applications that skip the facade pick the same features on the crates that
 define them:
@@ -141,7 +206,7 @@ all. They cannot open a device or draw until `capture`, `playback` or
 `moq-ext-player` and `iroh-live-rooms` hold test helpers and are not a public
 API.
 
-## qlog
+### qlog
 
 With `qlog` on, every endpoint bound with `MoqPreset` or `EndpointConfig`, or
 given `Congestion::transport_config`, writes one qlog file per QUIC connection
@@ -151,7 +216,7 @@ read, and the directory created, when the transport config is built: as
 Without `QLOGDIR` nothing is written, and setting it later has no effect on an
 endpoint already built.
 `iroh-live`, `irl` (`iroh-live-cli`) and `iroh-live-relay` forward the
-feature. The relay traces its iroh connections, but not the browsers'.
+feature. The media relay traces its iroh connections, but not the browsers'.
 
 Each file is named `iroh-live-<unix ms>-<connection id>-<client|server>.qlog`.
 The connection id is the client's first destination id, so the client and

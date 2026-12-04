@@ -2,7 +2,7 @@
 name = "iroh-live-node"
 version = "0.1.0"
 edition = "2024"
-description = "The iroh-live node: MoQ over iroh with one route table fed by direct sessions and relays"
+description = "The iroh-live node: MoQ over iroh with one route table fed by direct sessions and media relay links"
 authors = ["Franz Heinzmann <frando@n0.computer>"]
 repository = "https://github.com/n0-computer/iroh-live"
 license = "MIT OR Apache-2.0"
@@ -43,6 +43,9 @@ n0-watcher = "1.0.1"
 # CUBIC and NewReno a `Congestion` names.
 noq-proto = { workspace = true }
 percent-encoding = "2.3.2"
+# The rind provider `crypto_provider` installs, built here to reorder its
+# suites. moq compiles it in either way.
+rind-rustls = "0.23.4"
 # The crypto provider iroh and moq share, see `crypto-*` below. The ring and
 # aws-lc-rs providers come with their features.
 rustls = { version = "0.23.46", default-features = false, features = ["std"] }

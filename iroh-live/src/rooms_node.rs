@@ -19,7 +19,10 @@ use tracing::warn;
 ///
 /// # async fn run() -> Result<(), iroh_live::Error> {
 /// let live = RoomsNode::bind(EndpointConfig::from_env()?).await?;
-/// let room = live.rooms.join(&RoomTicket::generate(), Some("ada".into())).await?;
+/// let room = live
+///     .rooms
+///     .join(&RoomTicket::generate(), Some("ada".into()))
+///     .await?;
 /// println!("room ticket: {}", room.ticket());
 /// // At exit.
 /// live.shutdown().await;

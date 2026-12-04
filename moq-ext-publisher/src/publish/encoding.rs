@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use moq_ext_sources::{AudioFormat, Error};
+use moq_ext_sources::{AudioFormat, AudioKind, AudioSource, Error};
 use moq_net::bandwidth::Rate;
 
 /// The frame durations Opus accepts, in microseconds.
@@ -17,17 +17,15 @@ const OPUS_FRAMES_MICROS: [u128; 6] = [2_500, 5_000, 10_000, 20_000, 40_000, 60_
 pub struct VideoEncoding {
     /// The renditions, which a subscriber chooses among.
     pub renditions: Vec<VideoRendition>,
-    /// Whether the broadcast records each published frame's source timestamp and capture instant.
+    /// Whether the broadcast records when each published frame was captured and encoded.
     ///
     /// The broadcast moves source timestamps onto its own clock, so a
     /// subscriber only ever sees broadcast timestamps. The record maps one
-    /// back, for
-    /// [`LocalBroadcast::video_source_timestamp`](crate::LocalBroadcast::video_source_timestamp)
-    /// and
-    /// [`LocalBroadcast::video_captured_at`](crate::LocalBroadcast::video_captured_at):
-    /// a round-trip measurement such as capture-to-result latency. It keeps
-    /// 64 bytes for each of the last 512 frames, no pixels. Off by default.
-    pub record_timestamps: bool,
+    /// back for [`LocalBroadcast::video_timing`](crate::LocalBroadcast::video_timing),
+    /// for a round-trip measurement such as capture-to-result latency. It
+    /// keeps 64 bytes for each of the last 512 frames, no pixels. Off by
+    /// default.
+    pub record_timing: bool,
 }
 
 impl VideoEncoding {
@@ -42,14 +40,14 @@ impl VideoEncoding {
     pub fn ladder(renditions: impl IntoIterator<Item = VideoRendition>) -> Self {
         Self {
             renditions: renditions.into_iter().collect(),
-            record_timestamps: false,
+            record_timing: false,
         }
     }
 
-    /// Turns on [`record_timestamps`](Self::record_timestamps).
+    /// Returns this encoding with [`record_timing`](Self::record_timing) set to `record`.
     #[must_use]
-    pub fn with_recorded_timestamps(mut self) -> Self {
-        self.record_timestamps = true;
+    pub fn with_record_timing(mut self, record: bool) -> Self {
+        self.record_timing = record;
         self
     }
 
@@ -107,6 +105,13 @@ impl VideoEncoding {
             }
         }
         Ok(())
+    }
+}
+
+impl Default for VideoEncoding {
+    /// Returns one rendition named `video` at the source's size and rate.
+    fn default() -> Self {
+        Self::single(VideoRendition::default())
     }
 }
 
@@ -214,10 +219,18 @@ impl VideoRendition {
     }
 }
 
+impl Default for VideoRendition {
+    /// Returns a rendition named `video` at the source's size and rate.
+    fn default() -> Self {
+        Self::new("video")
+    }
+}
+
 /// How an audio source is encoded: moq-audio's encoder settings and the span of each group.
 ///
-/// Build one from a preset in [`audio_encoding`](crate::audio_encoding), or
-/// from any moq-audio [`Config`] through `From`.
+/// Build one from a preset such as [`voice`](Self::voice), or from any
+/// moq-audio [`Config`] through `From`. Each preset has moq-audio's default
+/// group span of 100 ms.
 ///
 /// [`Config`]: moq_audio::encode::Config
 #[derive(Debug, Clone)]
@@ -230,7 +243,7 @@ pub struct AudioEncoding {
     /// Each group is a stream of its own on the wire. A shorter span loses
     /// less audio when a packet is lost, since a loss stalls only the rest of
     /// its group, and lets a new subscriber start closer to the live edge. A
-    /// longer one opens fewer streams, which matters most at a relay that
+    /// longer one opens fewer streams, which matters most at a media relay that
     /// fans out to many subscribers. moq-audio's default is 100 ms; 20 ms, one
     /// Opus frame per group, was its default before. It cannot be zero.
     pub group_span: Duration,
@@ -243,6 +256,69 @@ impl AudioEncoding {
         Self {
             config,
             group_span: moq_audio::encode::Options::default().join,
+        }
+    }
+
+    /// Returns Opus mono at 32 kbit/s in 20 ms frames, for speech.
+    #[must_use]
+    pub fn voice() -> Self {
+        Self::opus(moq_audio::Layout::Mono, 32)
+    }
+
+    /// Returns Opus stereo at 128 kbit/s in 20 ms frames, for music.
+    #[must_use]
+    pub fn music() -> Self {
+        Self::opus(moq_audio::Layout::Stereo, 128)
+    }
+
+    /// Returns uncompressed PCM in 20 ms frames at the rate and layout of `format`.
+    ///
+    /// Pass the source's own format, so the samples go out as they come in. A
+    /// microphone's format is known only once it opens, and is resampled to
+    /// whatever is passed here.
+    #[must_use]
+    pub fn pcm(format: AudioFormat) -> Self {
+        let input = moq_audio::encode::Input::new(format.sample_rate, format.layout);
+        moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Pcm, &input).into()
+    }
+
+    /// Returns Opus at 48 kHz in `layout` at `kbps`.
+    fn opus(layout: moq_audio::Layout, kbps: u64) -> Self {
+        let mut config = moq_audio::encode::Config::new(48_000, layout);
+        config.codec = moq_audio::encode::Codec::Opus;
+        config.bitrate = Some(Rate::from_kbps(kbps));
+        config.into()
+    }
+
+    /// Returns the encoding of `source` when nobody gave one.
+    ///
+    /// [`voice`](Self::voice) for a microphone, [`music`](Self::music) for
+    /// any other source, such as a file or the system's audio.
+    pub(crate) fn default_for(source: &AudioSource) -> Self {
+        let microphone = match source.kind() {
+            #[cfg(feature = "capture")]
+            AudioKind::Microphone(config) => config.source != moq_audio::capture::Source::System,
+            AudioKind::Pcm { .. } => false,
+            #[allow(
+                unreachable_patterns,
+                reason = "a microphone without this crate's `capture` feature"
+            )]
+            _ => true,
+        };
+        if microphone {
+            Self::voice()
+        } else {
+            Self::music()
+        }
+    }
+
+    /// Returns this encoding for `source`: PCM at the source's own format, any other as it is.
+    pub(crate) fn for_source(self, source: &AudioSource) -> Self {
+        match source.format() {
+            Some(format) if self.config.codec == moq_audio::encode::Codec::Pcm => {
+                Self::pcm(format).with_group_span(self.group_span)
+            }
+            _ => self,
         }
     }
 
@@ -299,37 +375,6 @@ impl From<moq_audio::encode::Config> for AudioEncoding {
     fn from(config: moq_audio::encode::Config) -> Self {
         Self::new(config)
     }
-}
-
-/// Returns Opus mono at 32 kbit/s in 20 ms frames, for speech.
-#[must_use]
-pub fn voice() -> AudioEncoding {
-    opus(moq_audio::Layout::Mono, 32)
-}
-
-/// Returns Opus stereo at 128 kbit/s in 20 ms frames, for music.
-#[must_use]
-pub fn music() -> AudioEncoding {
-    opus(moq_audio::Layout::Stereo, 128)
-}
-
-/// Returns uncompressed PCM in 20 ms frames at the rate and layout of `format`.
-///
-/// Pass the source's own format, so the samples go out as they come in. A
-/// microphone's format is known only once it opens, and is resampled to
-/// whatever is passed here.
-#[must_use]
-pub fn pcm(format: AudioFormat) -> AudioEncoding {
-    let input = moq_audio::encode::Input::new(format.sample_rate, format.layout);
-    moq_audio::encode::Config::from_input(moq_audio::encode::Codec::Pcm, &input).into()
-}
-
-/// Returns Opus at 48 kHz in `layout` at `kbps`.
-fn opus(layout: moq_audio::Layout, kbps: u64) -> AudioEncoding {
-    let mut config = moq_audio::encode::Config::new(48_000, layout);
-    config.codec = moq_audio::encode::Codec::Opus;
-    config.bitrate = Some(Rate::from_kbps(kbps));
-    config.into()
 }
 
 #[cfg(test)]
@@ -404,8 +449,24 @@ mod tests {
     }
 
     #[test]
+    fn the_default_encoding_is_one_rendition_at_the_source() {
+        let encoding = VideoEncoding::default();
+        assert_eq!(encoding.renditions.len(), 1);
+        let rendition = &encoding.renditions[0];
+        assert_eq!(rendition.name, "video");
+        assert_eq!(rendition.size, None);
+        assert_eq!(rendition.rate, None);
+        assert!(!encoding.record_timing);
+        assert!(encoding.validate(fps(30)).is_ok());
+        let source = moq_video::Size::new(854, 480);
+        let config = rendition.encode_config(source, fps(24), None);
+        assert_eq!(config.size(), source);
+        assert_eq!(config.framerate, fps(24));
+    }
+
+    #[test]
     fn voice_is_mono_opus() {
-        let encoding = voice();
+        let encoding = AudioEncoding::voice();
         assert_eq!(encoding.config.layout, moq_audio::Layout::Mono);
         assert_eq!(encoding.config.codec, moq_audio::encode::Codec::Opus);
         assert!(encoding.validate().is_ok());
@@ -413,7 +474,7 @@ mod tests {
 
     #[test]
     fn pcm_follows_the_source() {
-        let mut encoding = pcm(AudioFormat {
+        let mut encoding = AudioEncoding::pcm(AudioFormat {
             sample_rate: 44_100,
             layout: moq_audio::Layout::Stereo,
         });
@@ -427,14 +488,14 @@ mod tests {
     /// The group span defaults to moq-audio's and reaches its publication options.
     #[test]
     fn the_group_span_sets_the_audio_join() {
-        let default = voice();
+        let default = AudioEncoding::voice();
         assert_eq!(default.group_span, Duration::from_millis(100));
         assert_eq!(
             default.options("opus".to_string()).join,
             moq_audio::encode::Options::default().join
         );
 
-        let short = voice().with_group_span(Duration::from_millis(20));
+        let short = AudioEncoding::voice().with_group_span(Duration::from_millis(20));
         let options = short.options("opus".to_string());
         assert_eq!(options.join, Duration::from_millis(20));
         assert_eq!(options.track.as_deref(), Some("opus"));
@@ -443,7 +504,7 @@ mod tests {
 
     #[test]
     fn a_zero_group_span_is_refused() {
-        let encoding = voice().with_group_span(Duration::ZERO);
+        let encoding = AudioEncoding::voice().with_group_span(Duration::ZERO);
         assert!(matches!(
             encoding.validate(),
             Err(Error::InvalidConfig { .. })

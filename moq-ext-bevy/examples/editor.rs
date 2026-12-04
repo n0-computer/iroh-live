@@ -44,10 +44,10 @@ use iroh::EndpointId;
 use iroh_live::{
     EndpointConfig, RoomsNode, ValueWriter,
     media::{
-        AudioMode, LocalBroadcast, Player, PlayerConfig, RemoteBroadcast, RoomExt, VideoEncoding,
-        VideoRendition,
+        AudioMode, FileEnd, LocalBroadcast, MediaSpec, Player, PlayerConfig, RemoteBroadcast,
+        RoomExt, VideoEncoding, VideoRendition,
         audio::playback::Engine,
-        spec::{AudioSourceSpec, MediaSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
+        spec::{AudioSourceSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
         video,
     },
     rooms::{MemberValues, Room, RoomState, RoomTicket, chat::Chat},
@@ -418,16 +418,19 @@ async fn publish_video(
     name: String,
 ) -> Result<(Player, LocalBroadcast)> {
     let broadcast: LocalBroadcast = room.publish(&name)?;
-    let beeps = matches!(video, VideoSourceSpec::Test(_));
-    let mut spec = MediaSpec::new(video);
-    if beeps {
-        spec = spec.with_audio(AudioSourceSpec::Test(TestTone::Beeps));
-    }
+    let p360 = VideoEncoding::single(VideoRendition::p360());
+    let spec = match video {
+        // Without an encoding, the file's video and sound pass through.
+        VideoSourceSpec::File { path, .. } => MediaSpec::file(path, FileEnd::Restart),
+        video @ VideoSourceSpec::Test(_) => MediaSpec::from(video)
+            .with_audio(AudioSourceSpec::Test(TestTone::Beeps))
+            .with_video_encoding(p360),
+        video => MediaSpec::from(video).with_video_encoding(p360),
+    };
     let options = OpenOptions::default()
         .with_size(video::Size::new(640, 360))
         .with_portal_grants("iroh-live-editor");
-    let encoding = VideoEncoding::single(VideoRendition::p360());
-    broadcast.set_spec(&spec, &options, encoding).await?;
+    broadcast.set_media(spec.with_options(options)).await?;
     let player = RemoteBroadcast::from_local(&broadcast).play(playback)?;
     Ok((player, broadcast))
 }

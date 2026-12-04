@@ -147,7 +147,7 @@ impl DebugOverlay {
 
     /// Sets the link details shown in a player's NET section.
     ///
-    /// The section already shows whether the path is relayed and the rate
+    /// The section already shows whether the path goes through an iroh relay and the rate
     /// media arrives at, from the player's network sample. These lines add
     /// what the player does not know, such as addresses. The first line also
     /// joins the section summary.

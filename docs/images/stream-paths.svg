@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 420" width="720" height="420" role="img" aria-labelledby="title desc">
+  <title id="title">How a stream reaches its viewers</title>
+  <desc id="desc">A publisher sends a stream directly over iroh to native viewers, and through a media relay to browsers and large audiences.</desc>
+  <style>
+    .bg { fill: #ffffff; }
+    .box { fill: #f6f6f4; stroke: #c9c9c4; stroke-width: 1.5; }
+    .relay { fill: #fdf0ef; stroke: #d0342c; stroke-width: 1.5; }
+    .title { font: 600 16px "Space Grotesk", system-ui, sans-serif; fill: #1b1b1a; }
+    .body { font: 13px system-ui, sans-serif; fill: #4a4a46; }
+    .label { font: 12px "IBM Plex Mono", ui-monospace, monospace; fill: #6b6b66; }
+    .arrow { stroke: #8a8a84; stroke-width: 1.5; fill: none; }
+    .head { fill: #8a8a84; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #161615; }
+      .box { fill: #22221f; stroke: #44443f; }
+      .relay { fill: #2a1a19; stroke: #ff7a73; }
+      .title { fill: #f1f1ee; }
+      .body { fill: #b9b9b3; }
+      .label { fill: #9a9a94; }
+      .arrow { stroke: #77776f; }
+      .head { fill: #77776f; }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path class="head" d="M0 0 L10 5 L0 10 z"/>
+    </marker>
+  </defs>
+  <rect class="bg" x="0" y="0" width="720" height="420" rx="12"/>
+
+  <rect class="box" x="210" y="20" width="300" height="76" rx="10"/>
+  <text class="title" x="360" y="50" text-anchor="middle">Publisher</text>
+  <text class="body" x="360" y="74" text-anchor="middle">An app on the SDK, or irl: a laptop,</text>
+  <text class="body" x="360" y="90" text-anchor="middle">a phone, a Raspberry Pi, a robot</text>
+
+  <path class="arrow" d="M300 96 L180 150" marker-end="url(#arrow)"/>
+  <path class="arrow" d="M420 96 L540 150" marker-end="url(#arrow)"/>
+  <text class="label" x="210" y="134" text-anchor="end">direct, over iroh</text>
+  <text class="label" x="510" y="134">pushed or pulled once</text>
+
+  <rect class="box" x="30" y="156" width="300" height="84" rx="10"/>
+  <text class="title" x="180" y="186" text-anchor="middle">Direct path</text>
+  <text class="body" x="180" y="210" text-anchor="middle">iroh connects through most NATs,</text>
+  <text class="body" x="180" y="226" text-anchor="middle">encrypted end to end</text>
+
+  <rect class="relay" x="390" y="156" width="300" height="84" rx="10"/>
+  <text class="title" x="540" y="186" text-anchor="middle">Media relay</text>
+  <text class="body" x="540" y="210" text-anchor="middle">Reads the stream once and serves</text>
+  <text class="body" x="540" y="226" text-anchor="middle">every viewer. Self-hosted or hosted</text>
+
+  <path class="arrow" d="M180 240 L180 296" marker-end="url(#arrow)"/>
+  <path class="arrow" d="M540 240 L540 296" marker-end="url(#arrow)"/>
+  <text class="label" x="550" y="274">iroh or WebTransport</text>
+
+  <rect class="box" x="30" y="302" width="300" height="84" rx="10"/>
+  <text class="title" x="180" y="332" text-anchor="middle">Native viewers</text>
+  <text class="body" x="180" y="356" text-anchor="middle">Apps built on the SDK,</text>
+  <text class="body" x="180" y="372" text-anchor="middle">and the irl command line tool</text>
+
+  <rect class="box" x="390" y="302" width="300" height="84" rx="10"/>
+  <text class="title" x="540" y="332" text-anchor="middle">Browsers and large audiences</text>
+  <text class="body" x="540" y="356" text-anchor="middle">Browsers connect over WebTransport.</text>
+  <text class="body" x="540" y="372" text-anchor="middle">Native viewers can read here too</text>
+</svg>

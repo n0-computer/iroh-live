@@ -10,8 +10,8 @@ use moq_ext_sources::pending::Pending as Task;
 /// open with [`spawn`](Self::spawn), and asks [`poll`](Self::poll) on each
 /// frame until the result is there. The task repaints the window when it
 /// finishes, so the window draws the result at once. Dropping the handle
-/// aborts the task. It is moq-ext-sources' `pending::Pending` with the
-/// repaint added.
+/// aborts the task. It wraps [`moq_ext_sources::pending::Pending`] and
+/// adds the repaint.
 ///
 /// # Examples
 ///
@@ -82,8 +82,9 @@ impl<T: Send + 'static> Pending<T> {
 
     /// Waits for the result, keeping the task alive until it is there.
     ///
-    /// As `pending::Pending::wait` in moq-ext-sources. Cancel safe: dropping
-    /// the future aborts the task, as dropping the handle does.
+    /// See [`moq_ext_sources::pending::Pending::wait`] for when to use it.
+    /// Cancel safe: dropping the future aborts the task, as dropping the
+    /// handle does.
     pub async fn wait(self) -> Option<T> {
         self.0.wait().await
     }

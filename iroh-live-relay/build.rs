@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-/// Installs the web client's dependencies and bundles it into `web/dist`.
+/// Installs the web client's locked dependencies and bundles it into `web/dist`.
 fn main() {
     let manifest_dir =
         PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -17,7 +17,7 @@ fn main() {
     println!("cargo:rerun-if-changed=web/vite.config.ts");
     println!("cargo:rerun-if-changed=web/src");
     if needs_install(&ui_dir) {
-        run_npm(&ui_dir, &["install"]);
+        run_npm(&ui_dir, &["ci", "--no-fund", "--no-audit"]);
     }
     run_npm(&ui_dir, &["run", "build"]);
 }
@@ -26,8 +26,7 @@ fn main() {
 ///
 /// npm records the tree it installed in `node_modules/.package-lock.json`.
 /// That file is older than `package.json` or `package-lock.json` only when
-/// one of them changed since. The lockfile is not checked in, so a missing
-/// one also needs an install.
+/// one of them changed since.
 fn needs_install(ui_dir: &Path) -> bool {
     let modified =
         |name: &str| std::fs::metadata(ui_dir.join(name)).and_then(|meta| meta.modified());

@@ -10,9 +10,12 @@
 //! written out reads back the same. With the `serde` feature they also
 //! deserialize from, and serialize to, the same string.
 //! [`VideoSourceSpec::open`] and [`AudioSourceSpec::open`] open the source a
-//! specifier names.
-//! [`MediaSpec`] pairs a video with the audio that goes with it, which
-//! `LocalBroadcast::set_spec` in `moq-ext-publisher` opens and publishes.
+//! specifier names. `MediaSpec` in `moq-ext-publisher` pairs a video with the
+//! audio that goes with it, and `LocalBroadcast::set_media` opens and
+//! publishes both.
+//!
+//! There is no specifier for "no source": a spec leaves a medium out, and
+//! `clear_video` or `clear_audio` stops it.
 //!
 //! # Examples
 //!
@@ -92,8 +95,6 @@ pub enum VideoSourceSpec {
         /// Restart at the beginning on end of file.
         looping: bool,
     },
-    /// Publish no video.
-    None,
 }
 
 impl FromStr for VideoSourceSpec {
@@ -142,10 +143,10 @@ impl FromStr for VideoSourceSpec {
                     looping,
                 })
             }
-            "none" => Ok(Self::None),
+            "none" => Err(NO_SOURCE.into()),
             other => Err(format!(
                 "unknown video source '{other}': expected cam, screen, window, app, \
-                 rpicam, rpicam:raw, file, test, or none"
+                 rpicam, rpicam:raw, file, or test"
             )
             .into()),
         }
@@ -222,8 +223,6 @@ pub enum AudioSourceSpec {
         /// Restart at the beginning on end of file.
         looping: bool,
     },
-    /// Publish no audio.
-    None,
 }
 
 /// The generated tone `test` and `test:<name>` publish.
@@ -260,7 +259,7 @@ impl FromStr for AudioSourceSpec {
                 )
                 .into()),
             },
-            "none" => Ok(Self::None),
+            "none" => Err(NO_SOURCE.into()),
             "file" => {
                 let rest = rest.ok_or("file: needs a path (e.g. file:music.mp3)")?;
                 let (path, looping) = split_loop(rest);
@@ -290,7 +289,6 @@ impl fmt::Display for VideoSourceSpec {
             Self::Test(TestPattern::Gradient) => f.write_str("test:gradient"),
             Self::Test(TestPattern::Bounce) => f.write_str("test:bounce"),
             Self::File { path, looping } => file(f, path, *looping),
-            Self::None => f.write_str("none"),
         }
     }
 }
@@ -304,7 +302,6 @@ impl fmt::Display for AudioSourceSpec {
             Self::Test(TestTone::Beeps) => f.write_str("test"),
             Self::Test(TestTone::Tone) => f.write_str("test:tone"),
             Self::File { path, looping } => file(f, path, *looping),
-            Self::None => f.write_str("none"),
         }
     }
 }
@@ -333,6 +330,10 @@ macro_rules! serde_as_string {
 serde_as_string!(VideoSourceSpec);
 #[cfg(feature = "serde")]
 serde_as_string!(AudioSourceSpec);
+
+/// Why `none` does not parse: no specifier names "no source".
+const NO_SOURCE: &str = "'none' names no source: leave the medium out of the spec to keep it, \
+     or clear it to stop it";
 
 /// Writes `kind`, then `:id` if there is an id.
 fn with_id(f: &mut fmt::Formatter<'_>, kind: &str, id: Option<&str>) -> fmt::Result {
@@ -401,78 +402,6 @@ const TEST_TONE_HZ: f32 = 440.0;
 /// The channel layout of the test tones.
 #[cfg(feature = "pattern")]
 const TEST_TONE_LAYOUT: audio::Layout = audio::Layout::Stereo;
-
-/// A video source and the audio that goes with it, which a broadcast publishes together.
-///
-/// `LocalBroadcast::set_spec` in `moq-ext-publisher` opens and publishes
-/// one. A `file:` video brings its own audio unless [`audio`](Self::audio)
-/// names another source, and goes out as it is stored unless
-/// [`reencode`](Self::reencode) is set.
-///
-/// # Examples
-///
-/// ```
-/// use moq_ext_sources::spec::{AudioSourceSpec, MediaSpec, TestTone};
-///
-/// # fn main() -> Result<(), moq_ext_sources::spec::ParseSpecError> {
-/// let spec =
-///     MediaSpec::new("test:bounce".parse()?).with_audio(AudioSourceSpec::Test(TestTone::Beeps));
-/// let file = MediaSpec::new("file:clip.mp4:loop".parse()?);
-/// assert!(file.audio.is_none());
-/// # drop(spec);
-/// # Ok(())
-/// # }
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct MediaSpec {
-    /// The video source. [`VideoSourceSpec::None`] stops the video.
-    pub video: VideoSourceSpec,
-    /// The audio source, or `None` to leave the audio to the video.
-    ///
-    /// With `None`, a `file:` video publishes the file's own audio, or none
-    /// if the file has none, and any other video leaves the current audio
-    /// alone. [`AudioSourceSpec::None`] stops the audio.
-    pub audio: Option<AudioSourceSpec>,
-    /// Whether a `file:` video and its own audio are decoded and encoded again.
-    ///
-    /// Off by default: the file's H.264 and AAC go out as they are stored,
-    /// at no CPU cost but in one rendition at the file's size, bitrate and
-    /// keyframe interval.
-    pub reencode: bool,
-}
-
-impl MediaSpec {
-    /// Creates a spec of `video`, leaving the audio to the video.
-    #[must_use]
-    pub fn new(video: VideoSourceSpec) -> Self {
-        Self {
-            video,
-            audio: None,
-            reencode: false,
-        }
-    }
-
-    /// Returns this spec with `audio` as the audio source.
-    #[must_use]
-    pub fn with_audio(mut self, audio: AudioSourceSpec) -> Self {
-        self.audio = Some(audio);
-        self
-    }
-
-    /// Returns this spec with `reencode` as whether a `file:` video and its own audio are decoded and encoded again.
-    #[must_use]
-    pub fn with_reencode(mut self, reencode: bool) -> Self {
-        self.reencode = reencode;
-        self
-    }
-}
-
-impl From<VideoSourceSpec> for MediaSpec {
-    fn from(video: VideoSourceSpec) -> Self {
-        Self::new(video)
-    }
-}
 
 /// How [`VideoSourceSpec::open`] and [`AudioSourceSpec::open`] open a source.
 ///
@@ -597,11 +526,12 @@ impl OpenOptions {
 
     /// Plays `file` for a `file:` source of its path, instead of opening the path again.
     ///
-    /// Applies to audio sources too: `LocalBroadcast::set_spec` opens a
+    /// Applies to audio sources too: `LocalBroadcast::set_media` opens a
     /// `file:` audio source through these options. Clones of a
     /// [`MediaFile`](crate::MediaFile) share its clock, so a video that opens
     /// again, or an audio source of the same file, plays in sync with the
-    /// streams the file already feeds.
+    /// streams the file already feeds. A broadcast keeps the options, and the
+    /// file with them, for its later `set_media` calls without options.
     #[cfg(feature = "file")]
     #[must_use]
     pub fn with_file(mut self, file: crate::MediaFile) -> Self {
@@ -613,15 +543,18 @@ impl OpenOptions {
     ///
     /// Builds the canceller once, so every microphone these options open,
     /// such as a new one that replaces the last, attaches to the same one as
-    /// soon as the last has closed. A microphone opened without it lets the
-    /// other side hear itself through this speaker. `None` leaves the options
-    /// as they are, which suits a speaker that may not have opened.
+    /// soon as the last has closed. `LocalBroadcast::set_media` keeps the
+    /// options it was given, so build them once: a later microphone switch
+    /// without options cancels the echo too. A microphone opened without it
+    /// lets the other side hear itself through this speaker. `None` leaves
+    /// the options as they are, which suits a speaker that may not have
+    /// opened.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::Device`] if the speaker already cancels the echo
     /// of a microphone, as `Engine::canceller` does, until that canceller and
-    /// its clones are dropped.
+    /// its clones are dropped. Options a broadcast keeps hold a clone.
     #[cfg(feature = "aec")]
     pub fn with_echo_cancellation(
         mut self,
@@ -667,11 +600,32 @@ impl OpenOptions {
         path: &Path,
         end: crate::FileEnd,
     ) -> Result<crate::MediaFile, Error> {
-        let file = match &self.file {
-            Some(HeldFile(file)) if file.path() == path => file.clone(),
-            _ => crate::MediaFile::open(path).await?,
+        let file = match self.held_file(path) {
+            Some(file) => file,
+            None => crate::MediaFile::open(path).await?,
         };
         Ok(file.with_end(end))
+    }
+
+    /// Returns the file [`with_file`](Self::with_file) holds, if its path is `path`.
+    #[cfg(feature = "file")]
+    fn held_file(&self, path: &Path) -> Option<crate::MediaFile> {
+        match &self.file {
+            Some(HeldFile(file)) if file.path() == path => Some(file.clone()),
+            _ => None,
+        }
+    }
+
+    /// Returns the config of the Raspberry Pi camera at the size and rate these options ask for.
+    ///
+    /// 640x360 at 30 fps without them.
+    // Shared with moq-ext-publisher, not public API.
+    #[doc(hidden)]
+    #[cfg(all(target_os = "linux", feature = "rpicam"))]
+    #[must_use]
+    pub fn rpicam_config(&self) -> crate::RpicamConfig {
+        let rate = self.generated_rate().rounded().max(1);
+        crate::RpicamConfig::new(self.size_or(RPICAM_SIZE), rate)
     }
 
     /// Returns the size these options ask for, filling in from `default`.
@@ -691,7 +645,7 @@ impl OpenOptions {
 }
 
 impl VideoSourceSpec {
-    /// Opens the source this specifier names, or returns `None` for [`None`](Self::None).
+    /// Opens the source this specifier names.
     ///
     /// A camera, display, window or app opens through
     /// [`VideoSource::capture`], so the default camera follows its rules. The
@@ -714,40 +668,30 @@ impl VideoSourceSpec {
     /// A file decodes through [`MediaFile::video`](crate::MediaFile::video),
     /// at its own size and rate, which the options do not change. It plays
     /// the file [`OpenOptions::with_file`] holds if the paths match.
-    pub async fn open(&self, options: &OpenOptions) -> Result<Option<VideoSource>, Error> {
-        let source = match self {
-            Self::None => return Ok(None),
-            Self::Test(pattern) => test_pattern(*pattern, options)?,
+    pub async fn open(&self, options: &OpenOptions) -> Result<VideoSource, Error> {
+        match self {
+            Self::Test(pattern) => test_pattern(*pattern, options),
             #[cfg(feature = "file")]
             Self::File { path, looping } => {
                 let file = options.open_file(path, crate::FileEnd::looping(*looping));
-                return file.await?.video(Default::default()).await.map(Some);
+                file.await?.video(Default::default()).await
             }
             #[cfg(not(feature = "file"))]
-            Self::File { path, .. } => {
-                return Err(Error::invalid(format!(
-                    "this build cannot decode {}; it needs the `file` feature",
-                    path.display()
-                )));
-            }
+            Self::File { path, .. } => Err(Error::invalid(format!(
+                "this build cannot decode {}; it needs the `file` feature",
+                path.display()
+            ))),
             #[cfg(all(target_os = "linux", feature = "rpicam"))]
-            Self::Rpicam(RpicamMode::Raw) => {
-                let rate = options.generated_rate().rounded().max(1);
-                let config = crate::RpicamConfig::new(options.size_or(RPICAM_SIZE), rate);
-                VideoSource::rpicam(config).await?
-            }
+            Self::Rpicam(RpicamMode::Raw) => VideoSource::rpicam(options.rpicam_config()).await,
             #[cfg(all(target_os = "linux", feature = "rpicam"))]
-            Self::Rpicam(RpicamMode::Encoded) => {
-                return Err(Error::invalid(
-                    "rpicam delivers H.264 that rpicam-vid encoded; read it with \
-                     rpicam_h264, or use rpicam:raw for raw pictures",
-                ));
-            }
+            Self::Rpicam(RpicamMode::Encoded) => Err(Error::invalid(
+                "rpicam delivers H.264 that rpicam-vid encoded; read it with \
+                 rpicam_h264, or use rpicam:raw for raw pictures",
+            )),
             Self::Camera(_) | Self::Display(_) | Self::Window(_) | Self::App(_) => {
-                return capture(self.capture_source()?, options).await.map(Some);
+                capture(self.capture_source()?, options).await
             }
-        };
-        Ok(Some(source))
+        }
     }
 
     /// Returns the capture source of a camera, display, window or app specifier.
@@ -901,12 +845,13 @@ fn test_pattern(_pattern: TestPattern, options: &OpenOptions) -> Result<VideoSou
 }
 
 impl AudioSourceSpec {
-    /// Opens the source this specifier names, or returns `None` for [`None`](Self::None).
+    /// Opens the source this specifier names.
     ///
     /// A microphone opens with the default capture config, and cancels the
     /// echo of the speaker that [`OpenOptions::with_echo_cancellation`]
-    /// names. The test tones are stereo. The other options are video hints
-    /// and do not apply.
+    /// names. The test tones are stereo. A file plays the one
+    /// [`OpenOptions::with_file`] holds if the paths match, and shares its
+    /// clock. The other options are video hints and do not apply.
     ///
     /// Cancellation safe.
     ///
@@ -916,22 +861,22 @@ impl AudioSourceSpec {
     /// open, such as a microphone without the `capture` feature or a file
     /// without the `file` feature, and with [`Error::Device`] if the device
     /// or the file does not open.
-    pub async fn open(&self, options: &OpenOptions) -> Result<Option<AudioSource>, Error> {
-        match self {
-            Self::None => Ok(None),
-            spec => open_audio(spec, options).await.map(Some),
-        }
+    pub async fn open(&self, options: &OpenOptions) -> Result<AudioSource, Error> {
+        open_audio(self, options).await
     }
 }
 
-/// Opens the audio source `spec` names, which is not [`AudioSourceSpec::None`].
+/// Opens the audio source `spec` names.
 #[cfg_attr(
     not(any(feature = "capture", feature = "file")),
     expect(clippy::unused_async, reason = "only devices and files await")
 )]
 #[cfg_attr(
-    not(feature = "capture"),
-    expect(unused_variables, reason = "only a microphone reads the options")
+    not(any(feature = "capture", feature = "file")),
+    expect(
+        unused_variables,
+        reason = "only a microphone and a file read the options"
+    )
 )]
 async fn open_audio(spec: &AudioSourceSpec, options: &OpenOptions) -> Result<AudioSource, Error> {
     match spec {
@@ -953,7 +898,11 @@ async fn open_audio(spec: &AudioSourceSpec, options: &OpenOptions) -> Result<Aud
         AudioSourceSpec::Test(TestTone::Tone) => AudioSource::tone(TEST_TONE_HZ, TEST_TONE_LAYOUT),
         #[cfg(feature = "file")]
         AudioSourceSpec::File { path, looping } => {
-            AudioSource::file(path, crate::FileEnd::looping(*looping)).await
+            let end = crate::FileEnd::looping(*looping);
+            match options.held_file(path) {
+                Some(file) => file.with_end(end).audio(),
+                None => AudioSource::file(path, end).await,
+            }
         }
         #[allow(
             unreachable_patterns,
@@ -975,18 +924,14 @@ mod tests {
     #[tokio::test]
     async fn a_test_pattern_opens_at_the_size_asked_for() {
         let spec: VideoSourceSpec = "test:gradient".parse().unwrap();
-        let source = spec
-            .open(&OpenOptions::default())
-            .await
-            .unwrap()
-            .expect("a source");
+        let source = spec.open(&OpenOptions::default()).await.unwrap();
         assert_eq!(source.format().size, TEST_SIZE);
         let options = OpenOptions {
             width: Some(320),
             height: Some(240),
             ..Default::default()
         };
-        let source = spec.open(&options).await.unwrap().expect("a source");
+        let source = spec.open(&options).await.unwrap();
         assert_eq!(source.format().size, video::Size::new(320, 240));
     }
 
@@ -1000,7 +945,7 @@ mod tests {
             height: Some(180),
             ..Default::default()
         };
-        let source = spec.open(&options).await.unwrap().expect("a source");
+        let source = spec.open(&options).await.unwrap();
         let frame = source.frames().next().await.expect("a frame");
         let video::Surface::I420(image) = &frame.surface else {
             panic!("not I420");
@@ -1008,24 +953,12 @@ mod tests {
         assert_eq!(image.size(), video::Size::new(320, 180));
     }
 
-    /// `none` opens nothing.
-    #[tokio::test]
-    async fn none_opens_nothing() {
-        let options = OpenOptions::default();
-        assert!(
-            VideoSourceSpec::None
-                .open(&options)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            AudioSourceSpec::None
-                .open(&options)
-                .await
-                .unwrap()
-                .is_none()
-        );
+    /// `none` parses as neither specifier, and says how to keep or stop a medium.
+    #[test]
+    fn none_is_no_specifier() {
+        let err = "none".parse::<VideoSourceSpec>().unwrap_err();
+        assert!(err.to_string().contains("leave the medium out"), "{err}");
+        assert!("none".parse::<AudioSourceSpec>().is_err());
     }
 
     /// Without a speaker, the options stay as they were and a microphone cancels no echo.
@@ -1046,7 +979,7 @@ mod tests {
     async fn a_file_video_decodes() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/source/test_data/clip.mp4");
         let spec: VideoSourceSpec = format!("file:{path}").parse().unwrap();
-        let source = spec.open(&Default::default()).await.unwrap().unwrap();
+        let source = spec.open(&Default::default()).await.unwrap();
         assert_eq!(source.format().size, video::Size::new(64, 48));
     }
 
@@ -1056,8 +989,7 @@ mod tests {
     async fn the_test_tones_open() {
         for spec in ["test", "test:tone"] {
             let spec: AudioSourceSpec = spec.parse().unwrap();
-            let opened = spec.open(&OpenOptions::default()).await.unwrap();
-            assert!(opened.is_some(), "{spec}");
+            assert!(spec.open(&OpenOptions::default()).await.is_ok(), "{spec}");
         }
     }
 
@@ -1074,10 +1006,6 @@ mod tests {
         assert_eq!(
             "test".parse::<VideoSourceSpec>().unwrap(),
             VideoSourceSpec::Test(TestPattern::Timing)
-        );
-        assert_eq!(
-            "none".parse::<VideoSourceSpec>().unwrap(),
-            VideoSourceSpec::None
         );
     }
 
@@ -1203,7 +1131,6 @@ mod tests {
             "test:gradient",
             "test:bounce",
             "file:C:/clips/demo.mp4:loop",
-            "none",
         ] {
             let parsed: VideoSourceSpec = spec.parse().expect(spec);
             assert_eq!(parsed.to_string(), spec);
@@ -1216,7 +1143,6 @@ mod tests {
             "test",
             "test:tone",
             "file:a.mp3",
-            "none",
         ] {
             let parsed: AudioSourceSpec = spec.parse().expect(spec);
             assert_eq!(parsed.to_string(), spec);
@@ -1234,10 +1160,6 @@ mod tests {
         assert_eq!(
             "test".parse::<AudioSourceSpec>().unwrap(),
             AudioSourceSpec::Test(TestTone::Beeps)
-        );
-        assert_eq!(
-            "none".parse::<AudioSourceSpec>().unwrap(),
-            AudioSourceSpec::None
         );
         assert_eq!(
             "system".parse::<AudioSourceSpec>().unwrap(),

@@ -1,28 +1,28 @@
-//! A relay that serves iroh-live broadcasts to browsers.
+//! A media relay that serves iroh-live broadcasts to browsers.
 //!
 //! Browsers connect over WebTransport, iroh clients over iroh. Anyone may
 //! subscribe to anything. An iroh client may publish only at paths that name
-//! its endpoint id ([`relay_policy`]), and a browser only at names of one
-//! segment.
+//! its endpoint id ([`relay_policy`]), and a browser without a token only
+//! under `anon/`.
 //!
 //! A session that names a broadcast ticket gets it pulled, see [`pull`]: the
-//! relay dials the ticket's publisher over iroh. Since that makes the relay
+//! media relay dials the ticket's publisher over iroh. Since that makes the media relay
 //! dial an endpoint the client chose, only a session whose token grants
-//! reading the ticket's path may pull, and a relay without `--auth-key`
+//! reading the ticket's path may pull, and a media relay without `--auth-key`
 //! pulls nothing. `--open-pulls` lets any session pull, which suits a local
-//! or development relay and is unsafe on a public one. Either way the pulls
+//! or development media relay and is unsafe on a public one. Either way the pulls
 //! are capped in total and per client, and each client's new dials are rate
 //! limited ([`pull::Limits`]).
 //!
 //! With `--auth-key`, a session that presents a valid JWT gets what the token
 //! grants instead. A session without a token keeps the rules above, so the
-//! flag grants token holders more but does not make the relay private. Browsers are decided by moq-auth's reference policy, and
+//! flag grants token holders more but does not make the media relay private. Browsers are decided by moq-auth's reference policy, and
 //! iroh clients by a [`KeyFile`]. Both read the key file again when it
 //! changes, so a rotated or removed key takes effect for new sessions without
 //! a restart. `--auth-url` and the `--auth-public` flags hand browser
 //! sessions to moq-relay's own auth, which then pulls no tickets.
 //!
-//! Another CLI can embed the relay by flattening [`Config`] into its arguments.
+//! Another CLI can embed the media relay by flattening [`Config`] into its arguments.
 //!
 //! # Examples
 //!
@@ -78,7 +78,7 @@ pub use self::{
 /// The bundled web viewer, embedded at build time.
 static WEB_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 
-/// Configuration for the relay server, as clap arguments.
+/// Configuration for the media relay server, as clap arguments.
 #[derive(Args, Debug, Clone)]
 pub struct Config {
     /// Bind address for WebTransport over QUIC.
@@ -100,7 +100,7 @@ pub struct Config {
     /// and lets the session pull the tickets whose paths it may read.
     ///
     /// The file holds a JWK or a JWK set, as `moq auth` writes them. An
-    /// invalid token is refused. The relay reads the file again when it
+    /// invalid token is refused. The media relay reads the file again when it
     /// changes, so a rotated or removed key applies to new sessions without a
     /// restart. Sessions already admitted keep their grant until their token
     /// expires.
@@ -126,18 +126,18 @@ pub struct Config {
     #[arg(long, value_name = "PREFIX", value_delimiter = ',')]
     pub auth_public_subscribe: Vec<Prefix>,
 
-    /// Lets any session pull a ticket, with or without a token. Unsafe on a public relay.
+    /// Lets any session pull a ticket, with or without a token. Unsafe on a public media relay.
     ///
-    /// A session that names a broadcast ticket makes the relay dial the
+    /// A session that names a broadcast ticket makes the media relay dial the
     /// ticket's iroh endpoint. Without this flag, only a session whose token,
     /// verified with --auth-key, grants reading the ticket's path may do that,
-    /// so a relay without --auth-key pulls nothing. With it, anyone who
-    /// reaches the relay can make it dial any endpoint, within the pull
+    /// so a media relay without --auth-key pulls nothing. With it, anyone who
+    /// reaches the media relay can make it dial any endpoint, within the pull
     /// limits. Meant for local and development use.
     #[arg(long)]
     pub open_pulls: bool,
 
-    /// Bounds the pulls the relay holds and starts.
+    /// Bounds the pulls the media relay holds and starts.
     ///
     /// Defaults to [`pull::Limits::default`].
     #[arg(skip)]
@@ -151,21 +151,21 @@ pub struct Config {
     pub iroh_policy: Option<Arc<dyn DynPolicy<EndpointId>>>,
 }
 
-/// Runs the relay server until a shutdown signal or an error.
+/// Runs the media relay server until a shutdown signal or an error.
 ///
 /// The first SIGINT or SIGTERM drains the browser sessions, and a second one
-/// ends the relay at once. It runs iroh and moq-relay on
+/// ends the media relay at once. It runs iroh and moq-relay on
 /// [`iroh_live_node::crypto_provider`], the backend the `crypto-*` features
-/// select, or on a provider the process installed before. The relay prints
+/// select, or on a provider the process installed before. The media relay prints
 /// its endpoint id and the addresses it listens at to stdout, for an
 /// operator and for the browser tests.
 ///
 /// # Errors
 ///
-/// Fails with [`Error::NoDataDir`] or [`Error::Identity`] if the relay's
+/// Fails with [`Error::NoDataDir`] or [`Error::Identity`] if the media relay's
 /// identity cannot be loaded, [`Error::Bind`] if the iroh endpoint cannot
 /// bind, [`Error::Keys`] if the JWT keys cannot be read, and
-/// [`Error::Relay`] if the moq relay cannot start or one of its listeners
+/// [`Error::Relay`] if the media relay cannot start or one of its listeners
 /// fails.
 pub async fn run(config: Config) -> Result<(), Error> {
     // moq-relay builds its TLS configs on the process default, and moq
@@ -306,7 +306,7 @@ pub async fn run(config: Config) -> Result<(), Error> {
 /// Returns `bind` with a port that is free over both UDP and TCP, when `bind` asks for any port.
 ///
 /// The probe sockets close before moq-relay binds the port, so another
-/// process can take it in between, and the relay then fails to start rather
+/// process can take it in between, and the media relay then fails to start rather
 /// than serve QUIC and HTTP on different ports.
 fn shared_port(bind: SocketAddr) -> std::io::Result<SocketAddr> {
     if bind.port() != 0 {
@@ -331,7 +331,7 @@ fn relay_error(err: anyhow::Error) -> Error {
     })
 }
 
-/// Answers the relay's admissions until the relay drops its auth.
+/// Answers the media relay's admissions until the media relay drops its auth.
 ///
 /// A session gets [`browser_grant`] for its path. With `keys`, moq-auth's
 /// reference policy decides it instead: a session that presents a JWT gets
@@ -345,7 +345,7 @@ fn relay_error(err: anyhow::Error) -> Error {
 /// the pulls' [`Access`](pull::Access) lets it pull and their
 /// [`Limits`](pull::Limits) have room. A session that may not pull is refused.
 ///
-/// [`run`] calls it. It is public for a binary that embeds the relay with a
+/// [`run`] calls it. It is public for a binary that embeds the media relay with a
 /// moq-relay of its own, and for the tests.
 pub async fn admit(
     mut admissions: Admissions,
@@ -535,9 +535,9 @@ pub(crate) fn hold_pull(
     }))
 }
 
-/// Loads the relay's iroh identity, generating and storing one on first run.
+/// Loads the media relay's iroh identity, generating and storing one on first run.
 ///
-/// Every ticket through this relay names its endpoint id, so a file that does
+/// Every ticket through this media relay names its endpoint id, so a file that does
 /// not hold a key is an error, and never a reason to make a new identity.
 fn secret_key() -> Result<SecretKey, Error> {
     let dir = match std::env::var_os("IROH_LIVE_RELAY_DATA") {

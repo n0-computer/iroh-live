@@ -25,7 +25,7 @@ pub(crate) fn run(mut args: PublishArgs, rt: &tokio::runtime::Runtime) -> Result
         match args.capture.video_source() {
             // `rpicam:raw` captures raw frames, so it can be previewed.
             #[cfg(all(target_os = "linux", feature = "rpicam"))]
-            VideoSourceSpec::Rpicam(crate::source_spec::RpicamMode::Encoded) => {
+            Some(VideoSourceSpec::Rpicam(crate::source_spec::RpicamMode::Encoded)) => {
                 return Err(n0_error::anyerr!(
                     "--preview is not available for --video rpicam: rpicam-vid hands \
                      over H.264 it has already encoded, so there are no raw frames to \
@@ -33,13 +33,13 @@ pub(crate) fn run(mut args: PublishArgs, rt: &tokio::runtime::Runtime) -> Result
                 ));
             }
             // A preview draws decoded pictures.
-            VideoSourceSpec::File { .. } if args.capture.no_reencode => {
+            Some(VideoSourceSpec::File { .. }) if args.capture.no_reencode => {
                 return Err(n0_error::anyerr!(
                     "--no-reencode publishes the file as it is, so there are no \
                      pictures for --preview to draw"
                 ));
             }
-            VideoSourceSpec::File { .. } if !args.capture.reencode => {
+            Some(VideoSourceSpec::File { .. }) if !args.capture.reencode => {
                 info!("--preview decodes and encodes the file, as --reencode does");
                 args.capture.reencode = true;
             }
@@ -60,8 +60,8 @@ async fn setup_capture(args: &PublishArgs) -> Result<(SharedNode, LocalBroadcast
         // `--test-source` overrides both flags, so log what was opened.
         info!(
             name = %args.transport.name,
-            video = %args.capture.video_source(),
-            audio = %args.capture.audio_source(),
+            video = %args.capture.video_arg(),
+            audio = %args.capture.audio_arg(),
             "publishing"
         );
         Ok((broadcast, ticket))
@@ -77,7 +77,7 @@ fn publish_capture(args: &PublishArgs, rt: &tokio::runtime::Runtime) -> Result {
     if !args.preview {
         let plays_once = matches!(
             args.capture.video_source(),
-            VideoSourceSpec::File { looping: false, .. }
+            Some(VideoSourceSpec::File { looping: false, .. })
         );
         return wait_for_ctrl_c(rt, node, broadcast, plays_once);
     }
@@ -132,7 +132,7 @@ mod preview {
         args::{CaptureArgs, PublishArgs},
         shutdown::Teardown,
         source,
-        source_spec::{TestPattern, VideoSourceSpec},
+        source_spec::{SourceArg, TestPattern, VideoSourceSpec},
         transport::SharedNode,
         ui::Pending,
     };
@@ -237,26 +237,26 @@ mod preview {
             }
         }
 
-        /// Returns the `--video` specifier of this entry.
-        fn spec(self) -> VideoSourceSpec {
+        /// Returns the `--video` value of this entry.
+        fn arg(self) -> SourceArg<VideoSourceSpec> {
             match self {
-                Self::Camera => VideoSourceSpec::Camera(None),
-                Self::Screen => VideoSourceSpec::Display(None),
-                Self::Test => VideoSourceSpec::Test(TestPattern::default()),
-                Self::None => VideoSourceSpec::None,
+                Self::Camera => VideoSourceSpec::Camera(None).into(),
+                Self::Screen => VideoSourceSpec::Display(None).into(),
+                Self::Test => VideoSourceSpec::Test(TestPattern::default()).into(),
+                Self::None => SourceArg::None,
             }
         }
 
-        /// Returns the entry matching a `--video` specifier, if any.
+        /// Returns the entry matching a `--video` value, if any.
         ///
         /// Specific devices, windows, and apps have no entry. The picker then
         /// shows the flag text.
-        fn from_spec(spec: &VideoSourceSpec) -> Option<Self> {
-            match spec {
-                VideoSourceSpec::Camera(None) => Some(Self::Camera),
-                VideoSourceSpec::Display(None) => Some(Self::Screen),
-                VideoSourceSpec::Test(_) => Some(Self::Test),
-                VideoSourceSpec::None => Some(Self::None),
+        fn from_arg(arg: &SourceArg<VideoSourceSpec>) -> Option<Self> {
+            match arg.spec() {
+                Some(VideoSourceSpec::Camera(None)) => Some(Self::Camera),
+                Some(VideoSourceSpec::Display(None)) => Some(Self::Screen),
+                Some(VideoSourceSpec::Test(_)) => Some(Self::Test),
+                None => Some(Self::None),
                 _ => None,
             }
         }
@@ -282,7 +282,7 @@ mod preview {
     impl SourcePicker {
         /// Creates a picker that starts on the source `capture` names.
         fn new(capture: CaptureArgs) -> Self {
-            let selected = PickedSource::from_spec(&capture.video_source());
+            let selected = PickedSource::from_arg(&capture.video_arg());
             Self {
                 selected,
                 capture,
@@ -342,13 +342,14 @@ mod preview {
 
         /// Opens the selected source in a task and publishes it.
         ///
-        /// A new switch aborts one still opening.
+        /// A new switch drops the task of one still opening, which aborts
+        /// it. The broadcast keeps the video of the last switch either way.
         fn apply(&mut self, ctx: &egui::Context, broadcast: &LocalBroadcast) {
             let Some(selected) = self.selected else {
                 return;
             };
             let capture = CaptureArgs {
-                video: selected.spec(),
+                video: selected.arg(),
                 test_source: false,
                 ..self.capture.clone()
             };

@@ -2,7 +2,7 @@
 //!
 //! Every link announces straight into the node's route table. A session's
 //! subscriber is the table tagged [`Link::Peer`], gated by the session's
-//! authorization. A relay's subscriber is the table tagged [`Link::Upstream`].
+//! authorization. A media relay's subscriber is the table tagged [`Link::Upstream`].
 //! Every link serves the table's local view, which hides both, so no route
 //! learned on one link is offered on another. Which link a route came from is
 //! the route's [`Source`].
@@ -42,7 +42,7 @@ const REASK_PAUSE: Duration = Duration::from_millis(100);
 /// moq moves the broadcast between routes of one identity without ending it.
 /// When another identity takes the path over, [`broadcast`](Self::broadcast)
 /// switches to what serves it now. moq-lite-06 names no identity on the wire,
-/// so each session mints its own: a move between a direct link and a relay is
+/// so each session mints its own: a move between a direct link and a media relay is
 /// such a switch, and readers of the old broadcast start over on the new. Cheap
 /// to clone. For media, `iroh_live::media::SubscriptionExt::remote_broadcast` reads it
 /// as a `RemoteBroadcast` that adapts to the serving link.
@@ -240,7 +240,7 @@ impl Subscription {
     /// ([`Session::connection`]) and the latest reading of the link
     /// ([`Session::sample`]). Asking the subscription each time, rather than
     /// keeping a session from an earlier dial, follows the subscription when
-    /// another link takes over. `None` while a relay serves the broadcast.
+    /// another link takes over. `None` while a media relay serves the broadcast.
     #[must_use]
     pub fn session(&self) -> Option<Session> {
         let shared = self.inner.shared.upgrade()?;
@@ -256,9 +256,9 @@ impl Subscription {
     /// Returns the link serving the broadcast now, and its latest reading.
     ///
     /// `None` before the table announces a route, for a publication of this
-    /// node, and once the serving link is gone. Also `None` when a relay
-    /// serves the route and several relays feed the table, since a relay's
-    /// route does not say which relay it came from.
+    /// node, and once the serving link is gone. Also `None` when a media relay
+    /// serves the route and several media relays feed the table, since a media relay's
+    /// route does not say which media relay it came from.
     ///
     /// For the iroh connection and its paths, use [`session`](Self::session).
     #[must_use]
@@ -356,7 +356,7 @@ pub(crate) async fn subscribe_ticket(
     Ok(subscription.holding(claim))
 }
 
-/// Returns the route table as direct sessions fill it, without relays' routes.
+/// Returns the route table as direct sessions fill it, without media relays' routes.
 pub(crate) fn direct_view(table: &origin::Producer) -> origin::Consumer {
     table.clone().with_link(Link::Upstream).consume()
 }

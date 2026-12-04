@@ -1,0 +1,355 @@
+/* The hero illustration: one scene of a laptop, a media relay and three
+   viewers. `data-step` on `.peer-explorer` cycles through "direct", "fanout"
+   and "site" (landing.js). An element with `data-in` belongs to the steps it
+   lists, and fades or hides in the others. Elements without it stay. Without
+   motion the scene shows every step at once. */
+
+.peer-explorer {
+    margin: 0 0 0 12px;
+    align-self: center;
+    min-width: 0;
+    --peer-route: var(--accent);
+    --peer-lan: var(--green);
+    --peer-viewer: var(--green);
+}
+
+.peer-scene {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 3 / 2;
+    isolation: isolate;
+}
+
+.peer-routes {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+}
+
+.peer-route {
+    stroke: var(--peer-route);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+}
+
+.peer-packet {
+    fill: var(--peer-route);
+    offset-rotate: 0deg;
+    --dur: 3.2s;
+    animation: peer-travel var(--dur) linear infinite;
+    animation-delay: calc(var(--p, 0) * var(--dur) * -1);
+}
+
+.peer-route-lan {
+    stroke: var(--peer-lan);
+    stroke-width: 1.5;
+}
+
+.peer-packet-lan {
+    fill: var(--peer-lan);
+}
+
+.peer-explorer[data-playing=false] .peer-packet {
+    animation-play-state: paused;
+}
+
+/* Steps. Elements of other steps disappear, and their routes and devices
+   fade. With reduced motion none of this applies, so every step shows. */
+@media (prefers-reduced-motion: no-preference) {
+    [data-in] {
+        transition: opacity .6s;
+    }
+    .peer-explorer[data-step=direct] [data-in]:not([data-in~=direct]),
+    .peer-explorer[data-step=fanout] [data-in]:not([data-in~=fanout]),
+    .peer-explorer[data-step=site] [data-in]:not([data-in~=site]) {
+        opacity: 0;
+    }
+    .peer-explorer[data-step=direct] :is(.peer-device, .peer-relay)[data-in]:not([data-in~=direct]),
+    .peer-explorer[data-step=fanout] :is(.peer-device, .peer-relay)[data-in]:not([data-in~=fanout]),
+    .peer-explorer[data-step=site] :is(.peer-device, .peer-relay)[data-in]:not([data-in~=site]) {
+        opacity: .3;
+    }
+    .peer-explorer[data-step=direct] .peer-route:not([data-in~=direct]),
+    .peer-explorer[data-step=fanout] .peer-route:not([data-in~=fanout]),
+    .peer-explorer[data-step=site] .peer-route:not([data-in~=site]) {
+        opacity: .14;
+    }
+}
+
+/* The phone and tablet's shared network, for the "site" step. */
+.peer-network {
+    position: absolute;
+    left: 70%;
+    top: 9%;
+    width: 28.5%;
+    height: 56%;
+    border: 1px dashed color-mix(in srgb, var(--peer-lan) 70%, transparent);
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--panel) 75%, transparent);
+}
+
+.peer-network > span {
+    position: absolute;
+    top: -9px;
+    left: 10px;
+    padding-inline: 5px;
+    background: var(--bg);
+    font: .75rem/1.4 var(--display);
+    color: var(--peer-lan);
+    white-space: nowrap;
+}
+
+.peer-route-label {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    padding: 1px 5px;
+    background: var(--bg);
+    color: var(--peer-route);
+    font: .75rem/1.4 var(--display);
+    text-align: center;
+    white-space: nowrap;
+}
+
+.peer-route-label-direct {
+    left: 45%;
+    top: 18.125%;
+}
+
+.peer-route-label-site {
+    left: 45%;
+    top: 18.125%;
+}
+
+.peer-route-label > small {
+    display: block;
+    font-size: .6875rem;
+    color: var(--muted);
+}
+
+.peer-device {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    width: 34px;
+    height: 34px;
+    text-align: center;
+}
+
+.peer-device > span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    background: var(--bg);
+    color: var(--peer-route);
+    border: 1px solid var(--peer-route);
+    border-radius: 50%;
+    font: .8125rem/1 var(--display);
+    box-shadow: 0 0 0 5px var(--panel);
+}
+
+.peer-device > strong {
+    position: absolute;
+    left: 50%;
+    top: 41px;
+    transform: translateX(-50%);
+    font-size: .875rem;
+    font-weight: 400;
+    line-height: 1.4;
+    color: var(--fg);
+    white-space: nowrap;
+}
+
+.peer-viewer > span {
+    color: var(--peer-viewer);
+    border-color: var(--peer-viewer);
+}
+
+/* Viewers stand in a column, so their names sit to the right. */
+.peer-viewer > strong {
+    left: calc(100% + 8px);
+    top: 50%;
+    transform: translateY(-50%);
+}
+
+.peer-laptop {
+    left: 16.6667%;
+    top: 50%;
+}
+
+.peer-phone {
+    left: 78.3333%;
+    top: 20%;
+}
+
+.peer-tablet {
+    left: 78.3333%;
+    top: 50%;
+}
+
+.peer-browser {
+    left: 78.3333%;
+    top: 80%;
+}
+
+.peer-relay {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+}
+
+.peer-relay > span {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border: 1px solid var(--peer-route);
+    background: var(--bg);
+    color: var(--peer-route);
+    font: .8125rem/1 var(--display);
+    box-shadow: 0 0 0 5px var(--panel);
+}
+
+.peer-relay > small {
+    position: absolute;
+    top: 41px;
+    left: 50%;
+    transform: translateX(-50%);
+    font: .875rem/1.4 var(--display);
+    color: var(--fg);
+    white-space: nowrap;
+}
+
+.peer-path-label {
+    min-width: 144px;
+    text-align: right;
+    white-space: nowrap;
+    font: .75rem/1.5 var(--display);
+    color: var(--accent);
+}
+
+.peer-explorer-controls {
+    display: flex;
+    width: fit-content;
+    align-items: center;
+    gap: 18px;
+    margin: 14px 0 0 auto;
+}
+
+.peer-explorer-controls button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 7px;
+    border: 0;
+    padding: 10px 0;
+    min-width: 58px;
+    min-height: 44px;
+    font: .75rem/1.5 var(--display);
+    color: var(--muted);
+}
+
+.peer-explorer-controls button svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+}
+
+.peer-explorer-controls button[aria-pressed=true] {
+    color: var(--accent);
+}
+
+.peer-explorer-controls button:hover {
+    color: var(--fg);
+}
+
+.peer-explorer-controls button:focus-visible {
+    outline-offset: 3px;
+}
+
+@keyframes peer-travel {
+    from {
+        offset-distance: 0%;
+    }
+    to {
+        offset-distance: 100%;
+    }
+}
+
+@supports not (offset-path: path('M0 0 L1 1')) {
+    .peer-packet {
+        display: none;
+    }
+}
+
+@media (max-width: 1150px) {
+    .peer-explorer {
+        margin-left: 0;
+    }
+}
+
+@media (min-width: 721px) and (max-width: 1050px) {
+    .hero {
+        grid-template-columns: 1fr;
+    }
+    .hero-copy {
+        max-width: 650px;
+    }
+    .peer-explorer {
+        width: 100%;
+        max-width: 680px;
+        justify-self: center;
+        margin-top: 42px;
+    }
+}
+
+@media (max-width: 720px) {
+    .peer-explorer {
+        width: 100%;
+        max-width: 600px;
+        margin: 35px 0 15px;
+    }
+    .peer-device,
+    .peer-device > span,
+    .peer-relay > span {
+        width: 28px;
+        height: 28px;
+    }
+    .peer-device > strong,
+    .peer-relay > small {
+        top: 34px;
+        font-size: .8125rem;
+    }
+    .peer-viewer > strong {
+        top: 50%;
+    }
+    .peer-route-label {
+        font-size: .6875rem;
+    }
+}
+
+/* Without motion one still picture shows all three steps. The label of the
+   last step replaces "Direct", which sits in the same place. */
+@media (prefers-reduced-motion: reduce) {
+    .peer-packet {
+        animation: none;
+        offset-distance: calc(var(--p, 0) * 100%);
+    }
+    .peer-route-label-direct {
+        display: none;
+    }
+    .peer-explorer-controls {
+        display: none;
+    }
+}
+
+@media print {
+    .peer-explorer-controls,
+    .peer-packet {
+        display: none;
+    }
+}

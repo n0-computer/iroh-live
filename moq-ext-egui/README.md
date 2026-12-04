@@ -9,12 +9,14 @@
 the window when a frame arrives. Call `render` in the update loop to draw the
 newest frame and get an `egui::Image`:
 
-```rust
+```rust,no_run
 use moq_ext_egui::VideoView;
 
+# fn run(ctx: &egui::Context, ui: &mut egui::Ui, player: &moq_ext_player::Player, render_state: egui_wgpu::RenderState) {
 let mut view = VideoView::new(&ctx, "remote", player.video_frames(), Some(&render_state));
 
 ui.add(view.render());
+# }
 ```
 
 `FrameView` is the lower level. It draws the frames you hand it with
@@ -31,11 +33,12 @@ adapter supports it, so screen capture frames reach the GPU without a CPU
 copy. On every platform the device requests only the adapter's own limits.
 egui's defaults are too high for some drivers, such as the Raspberry Pi 4.
 
-```rust
+```rust,no_run
 let options = eframe::NativeOptions {
     wgpu_options: moq_ext_egui::egui_wgpu_config(),
     ..Default::default()
 };
+# drop(options);
 ```
 
 A view logs once at INFO when its device could import DMA-BUF frames but was

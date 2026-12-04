@@ -17,7 +17,7 @@ use iroh_gossip::Gossip;
 use iroh_live_node::Node;
 use iroh_smol_kv::ExpiryConfig;
 use n0_error::stack_error;
-use n0_future::join_all;
+use n0_future::{join_all, task::AbortOnDropHandle};
 use n0_watcher::Watchable;
 use tokio::sync::{OnceCell, mpsc, oneshot};
 use tracing::{Instrument, debug, info, info_span, warn};
@@ -52,8 +52,11 @@ pub enum Error {
 
 /// Rooms on one endpoint.
 ///
-/// Owns the gossip instance all rooms on the endpoint share. Cheap to clone,
-/// and [`shutdown`](Self::shutdown) ends it for every clone.
+/// Owns the gossip instance all rooms on the endpoint share, and the tasks
+/// behind the rooms joined here. Cheap to clone, and
+/// [`shutdown`](Self::shutdown) ends it for every clone. Dropping the last
+/// clone stops every room joined here at once, including a leave still in
+/// progress, so call [`leave_all`](Self::leave_all) first.
 ///
 /// # Examples
 ///
@@ -86,7 +89,29 @@ pub struct Rooms {
     /// Set once a join has warned that the service is not mounted.
     warned_unmounted: Arc<AtomicBool>,
     /// The rooms joined here, for [`leave_all`](Self::leave_all).
-    joined: Arc<Mutex<Vec<WeakRoom>>>,
+    ///
+    /// Owns every room's actor task: dropping the last clone aborts those
+    /// still running, and an entry goes once its actor has stopped.
+    joined: Arc<Mutex<Vec<JoinedRoom>>>,
+}
+
+/// A room joined on a [`Rooms`], with the task running its actor.
+#[derive(Debug)]
+struct JoinedRoom {
+    room: WeakRoom,
+    /// Runs on after the room's last handle drops, until the leave is done.
+    actor: AbortOnDropHandle<()>,
+}
+
+impl JoinedRoom {
+    /// Returns the room's shared state while its actor runs.
+    fn running(&self) -> Option<Arc<Inner>> {
+        if self.actor.is_finished() {
+            None
+        } else {
+            self.room.inner()
+        }
+    }
 }
 
 impl Rooms {
@@ -138,8 +163,8 @@ impl Rooms {
     pub async fn leave_all(&self) {
         let rooms: Vec<Arc<Inner>> = {
             let mut joined = self.joined.lock().expect("poisoned");
-            joined.retain(|room| room.inner().is_some());
-            joined.iter().filter_map(WeakRoom::inner).collect()
+            joined.retain(|room| !room.actor.is_finished());
+            joined.iter().filter_map(JoinedRoom::running).collect()
         };
         join_all(rooms.iter().map(|room| room.leave())).await;
     }
@@ -164,7 +189,8 @@ impl Rooms {
     /// Joins the room `ticket` names, as `display_name` if given.
     ///
     /// Subscribes to the room's gossip topic and starts announcing this
-    /// member.
+    /// member. If the last handle of this room dropped and the room is still
+    /// leaving, the join waits for the leave first, within seconds.
     ///
     /// # Errors
     ///
@@ -180,6 +206,21 @@ impl Rooms {
             warn!("rooms are not mounted on a router: peers cannot reach this member's gossip");
         }
         let topic = ticket.topic_id();
+        // The leave writes this member's announcement too. Written after the
+        // new one, it would show this member as gone until the next refresh.
+        let leaving: Vec<Arc<Inner>> = {
+            let joined = self.joined.lock().expect("poisoned");
+            joined
+                .iter()
+                .filter(|room| room.room.is_dropped())
+                .filter_map(JoinedRoom::running)
+                .filter(|inner| inner.ticket.topic_id() == topic)
+                .collect()
+        };
+        if !leaving.is_empty() {
+            debug!(topic = %topic.fmt_short(), "waiting for the dropped room to leave");
+            join_all(leaving.iter().map(|room| room.leave())).await;
+        }
         let me = self.node.endpoint().id();
         let gossip_topic = self
             .gossip
@@ -228,18 +269,23 @@ impl Rooms {
             rooms_closing: self.closing.clone(),
         };
         let span = info_span!("room", topic = %topic.fmt_short(), me = %me.fmt_short());
-        // Not aborted with the last handle: the actor then leaves and stops
-        // by itself, within seconds.
+        // Not aborted with the last handle, but with the last `Rooms` clone:
+        // the actor leaves and stops by itself, within seconds.
         let (joined, dropped) = oneshot::channel();
-        tokio::spawn(actor.run(inbox, dropped, restarts).instrument(span));
+        let actor = AbortOnDropHandle::new(tokio::spawn(
+            actor.run(inbox, dropped, restarts).instrument(span),
+        ));
         info!(topic = %topic.fmt_short(), "joined room");
         let room = Room {
             inner,
             _joined: Arc::new(Joined { _dropped: joined }),
         };
         let mut joined = self.joined.lock().expect("poisoned");
-        joined.retain(|room| room.inner().is_some());
-        joined.push(room.downgrade());
+        joined.retain(|room| !room.actor.is_finished());
+        joined.push(JoinedRoom {
+            room: room.downgrade(),
+            actor,
+        });
         Ok(room)
     }
 }
@@ -278,5 +324,30 @@ mod tests {
         let router = rooms.mount(Router::builder(endpoint)).spawn();
         assert!(rooms.mounted.load(Ordering::Relaxed));
         router.shutdown().await.expect("the router shuts down");
+    }
+
+    /// Dropping the last `Rooms` clone aborts a leave still in progress.
+    ///
+    /// The room's last handle and the service drop together, before the
+    /// actor runs its leave, so only the abort can stop it. Waiting on the
+    /// room's state then returns at once rather than hanging.
+    #[tokio::test]
+    async fn dropping_the_rooms_aborts_a_pending_leave() {
+        let endpoint = Endpoint::bind(iroh_live_node::MinimalPreset)
+            .await
+            .expect("binds");
+        let node = Node::new(endpoint, NodeConfig::default());
+        let rooms = Rooms::new(&node);
+        let room = rooms
+            .join(&RoomTicket::generate(), None)
+            .await
+            .expect("joins");
+        let inner = room.inner.clone();
+        drop(room);
+        drop(rooms);
+        tokio::time::timeout(iroh_live_node::test_util::TIMEOUT, inner.leave())
+            .await
+            .expect("the aborted actor stopped");
+        assert!(inner.done.get());
     }
 }

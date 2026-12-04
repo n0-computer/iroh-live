@@ -6,8 +6,8 @@
 use std::{path::Path, sync::Mutex, time::Duration};
 
 use iroh_live::media::{
-    AudioEncoding, AudioFormat, Error as MediaError, FileEnd, LocalBroadcast, MediaEncoding,
-    MediaFile, Rate, VideoFileConfig, VideoSource, audio, audio_encoding, spec::MediaSpec, video,
+    AudioEncoding, AudioFormat, Error as MediaError, FileEnd, LocalBroadcast, MediaFile, MediaSpec,
+    Rate, VideoSource, audio, video,
 };
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 use iroh_live::media::{EncodedVideo, RpicamConfig, rpicam_h264, video::Size};
@@ -35,18 +35,6 @@ const RPICAM_SIZE: Size = Size {
 /// A keyframe interval past which a passthrough file keeps new viewers waiting.
 const LONG_GOP: Duration = Duration::from_secs(4);
 
-/// An opened video source.
-#[derive(Debug)]
-enum Video {
-    /// Raw pictures, encoded into the ladder.
-    Raw(VideoSource),
-    /// Pre-encoded H.264, published as it is.
-    #[cfg(all(target_os = "linux", feature = "rpicam"))]
-    Encoded(EncodedVideo),
-    /// A file, published as it is.
-    File(MediaFile),
-}
-
 /// Opens the video and audio `args` asks for, and sets them on `broadcast`.
 ///
 /// The microphone cancels the echo of `speaker`. Without `--audio`, a `file:`
@@ -61,131 +49,116 @@ pub(crate) async fn configure(
     speaker: Option<&Speaker>,
 ) -> Result<()> {
     let video = args.video_source();
-    let ladder = rendition::ladder(&video, args)?;
-    let mut options = open_options(args, ladder.framerate);
-    let reencode = args.reencodes()?;
-    let own_audio = args.audio.is_none() && matches!(video, VideoSourceSpec::File { .. });
-    let file = match &video {
-        VideoSourceSpec::File { path, looping } => {
-            let file = media_file(path, FileEnd::looping(*looping)).await?;
-            check_file(&file, args, reencode)?;
-            options = options.with_file(file.clone());
-            Some(file)
+    let ladder = rendition::ladder(video.as_ref(), args)?;
+    let mut spec = MediaSpec::default().with_options(open_options(args, ladder.framerate));
+    if let Some(video) = video {
+        spec = with_video(spec, video, args, &ladder).await?;
+    }
+    if let Some(audio) = args.audio_source() {
+        if matches!(audio, AudioSourceSpec::Microphone(_)) {
+            let options = spec.options.take().unwrap_or_default();
+            spec = spec.with_options(cancel_echo(options, speaker)?);
         }
-        _ => None,
-    };
-    let mut spec = MediaSpec::new(video).with_reencode(reencode);
-    if !own_audio {
-        spec = spec.with_audio(args.audio_source());
-        if is_microphone(args) {
-            options = cancel_echo(options, speaker)?;
+        spec = spec.with_audio(audio);
+        if let Some(encoding) = audio_encoding_for(args) {
+            spec = spec.with_audio_encoding(encoding);
         }
     }
-    #[cfg(all(target_os = "linux", feature = "rpicam"))]
-    let rpicam = match spec.video {
-        VideoSourceSpec::Rpicam(RpicamMode::Encoded) => {
-            spec.video = VideoSourceSpec::None;
-            Some(rpicam_h264_source(args, ladder.framerate)?)
-        }
-        _ => None,
-    };
-    let encoding = MediaEncoding::new(ladder.encoding.clone()).with_audio(audio_encoding_for(args));
-    broadcast
-        .set_spec(&spec, &options, encoding)
-        .await
-        .map_err(|err| match &file {
-            Some(file) => file_error(file.path(), err),
-            None => err.into(),
-        })?;
-    if broadcast.video_source().is_some() {
-        ladder.report();
-    }
-    #[cfg(all(target_os = "linux", feature = "rpicam"))]
-    if let Some(rpicam) = rpicam {
-        broadcast.set_encoded_video(rpicam)?;
-    }
-    Ok(())
+    set(broadcast, spec, args, ladder)?.await
 }
 
 /// Opens the video `args` asks for and sets it, leaving the audio alone.
 ///
-/// Returns the raw source, if any, for a preview.
+/// Returns the raw source, if any, for a preview. Does nothing for
+/// `--video none`. A switch that a later one overtakes leaves the later
+/// one's video in place.
 pub(crate) async fn configure_video(
     broadcast: &LocalBroadcast,
     args: &CaptureArgs,
 ) -> Result<Option<VideoSource>> {
-    match open_video(args).await? {
-        Some(opened) => opened.apply(broadcast),
-        None => Ok(None),
-    }
+    let Some((spec, ladder)) = video_spec(args).await? else {
+        return Ok(None);
+    };
+    set(broadcast, spec, args, ladder)?.await?;
+    Ok(broadcast.video_source())
 }
 
-/// A video source opened and not yet set on a broadcast.
+/// Returns the spec of the video `args` asks for, with its ladder, or `None` for `--video none`.
 ///
-/// Opening is async and setting is sync, so a caller can decide at the last
-/// moment whether to set it.
-#[derive(Debug)]
-pub(crate) struct OpenedVideo {
-    source: Video,
-    ladder: rendition::Ladder,
+/// Opens a `file:` video's file, and nothing else.
+pub(crate) async fn video_spec(
+    args: &CaptureArgs,
+) -> Result<Option<(MediaSpec, rendition::Ladder)>> {
+    let Some(video) = args.video_source() else {
+        return Ok(None);
+    };
+    let ladder = rendition::ladder(Some(&video), args)?;
+    let spec = MediaSpec::default().with_options(open_options(args, ladder.framerate));
+    let spec = with_video(spec, video, args, &ladder).await?;
+    Ok(Some((spec, ladder)))
 }
 
-/// Opens the video `args` asks for without setting it.
+/// Returns `spec` with `video`, encoded into `ladder` unless it is a file `args` passes through.
 ///
-/// Returns `None` for `--video none`.
-pub(crate) async fn open_video(args: &CaptureArgs) -> Result<Option<OpenedVideo>> {
-    let spec = args.video_source();
-    let ladder = rendition::ladder(&spec, args)?;
-    let source = match &spec {
+/// A file opens here, so its video and audio share the copy [`media_file`]
+/// keeps.
+async fn with_video(
+    mut spec: MediaSpec,
+    video: VideoSourceSpec,
+    args: &CaptureArgs,
+    ladder: &rendition::Ladder,
+) -> Result<MediaSpec> {
+    let reencode = match &video {
         VideoSourceSpec::File { path, looping } => {
             let file = media_file(path, FileEnd::looping(*looping)).await?;
-            file_video(file, args).await?
+            let reencode = args.reencodes()?;
+            check_file(&file, args, reencode)?;
+            let options = spec.options.take().unwrap_or_default();
+            spec = spec.with_options(options.with_file(file));
+            reencode
         }
-        spec => video_source(spec, args, ladder.framerate).await?,
+        // `rpicam-vid` encodes on the Pi, with `--bitrate`.
+        #[cfg(all(target_os = "linux", feature = "rpicam"))]
+        VideoSourceSpec::Rpicam(RpicamMode::Encoded) => return Ok(spec.with_video(video)),
+        _ => true,
     };
-    Ok(source.map(|source| OpenedVideo { source, ladder }))
-}
-
-impl OpenedVideo {
-    /// Sets the source on `broadcast` and returns it if raw, for a preview.
-    pub(crate) fn apply(self, broadcast: &LocalBroadcast) -> Result<Option<VideoSource>> {
-        let Self { source, ladder } = self;
-        match source {
-            Video::Raw(source) => {
-                ladder.report();
-                broadcast.set_video(source.clone(), ladder.encoding)?;
-                return Ok(Some(source));
-            }
-            #[cfg(all(target_os = "linux", feature = "rpicam"))]
-            Video::Encoded(source) => broadcast.set_encoded_video(source)?,
-            Video::File(file) => {
-                let source = file
-                    .encoded_video()
-                    .map_err(|err| codec_hint(file.path(), err))?;
-                broadcast.set_encoded_video(source)?;
-            }
-        }
-        Ok(None)
-    }
-}
-
-/// Opens the video of `file`: decoded if `args` encodes it, as it is otherwise.
-///
-/// Returns `None` for a file without video whose audio comes along.
-async fn file_video(file: MediaFile, args: &CaptureArgs) -> Result<Option<Video>> {
-    let reencode = args.reencodes()?;
-    check_file(&file, args, reencode)?;
-    if file.info().video.is_none() {
-        return Ok(None);
-    }
+    spec = spec.with_video(video);
     if reencode {
-        let source = file
-            .video(VideoFileConfig::default())
-            .await
-            .map_err(|err| codec_hint(file.path(), err))?;
-        return Ok(Some(Video::Raw(source)));
+        spec = spec.with_video_encoding(ladder.encoding.clone());
     }
-    Ok(Some(Video::File(file)))
+    Ok(spec)
+}
+
+/// Starts to publish `spec` on `broadcast`, and returns the future that opens its sources.
+///
+/// The broadcast takes the call's place in line now, so a later change of
+/// a slot wins over this one. The future reports the ladder of a raw video.
+pub(crate) fn set<'a>(
+    broadcast: &'a LocalBroadcast,
+    spec: MediaSpec,
+    args: &CaptureArgs,
+    ladder: rendition::Ladder,
+) -> Result<impl Future<Output = Result> + Send + 'a> {
+    #[cfg(all(target_os = "linux", feature = "rpicam"))]
+    let spec = set_rpicam(broadcast, spec, args, ladder.framerate)?;
+    #[cfg(not(all(target_os = "linux", feature = "rpicam")))]
+    let _ = args;
+    let file = match &spec.video {
+        Some(VideoSourceSpec::File { path, .. }) => Some(path.clone()),
+        _ => None,
+    };
+    let raw = spec.video_encoding.is_some();
+    let setting = broadcast.set_media(spec);
+    Ok(async move {
+        setting.await.map_err(|err| match &file {
+            Some(path) => file_error(path, err),
+            None => err.into(),
+        })?;
+        if raw && broadcast.video_source().is_some() {
+            ladder.report();
+        }
+        Ok(())
+    })
 }
 
 /// Checks that `file` suits the flags, and says what they do to it.
@@ -291,25 +264,6 @@ fn file_error(path: &Path, err: MediaError) -> n0_error::AnyError {
     }
 }
 
-/// Opens the video source `spec` names, or `None` for `--video none`.
-async fn video_source(
-    spec: &VideoSourceSpec,
-    args: &CaptureArgs,
-    framerate: CaptureFramerate,
-) -> Result<Option<Video>> {
-    let source = match spec {
-        #[cfg(all(target_os = "linux", feature = "rpicam"))]
-        VideoSourceSpec::Rpicam(RpicamMode::Encoded) => {
-            Video::Encoded(rpicam_h264_source(args, framerate)?)
-        }
-        spec => match spec.open(&open_options(args, framerate)).await? {
-            Some(source) => Video::Raw(source),
-            None => return Ok(None),
-        },
-    };
-    Ok(Some(source))
-}
-
 /// Returns the open options the capture flags ask for.
 fn open_options(args: &CaptureArgs, framerate: CaptureFramerate) -> OpenOptions {
     let mut options = OpenOptions::default();
@@ -322,6 +276,23 @@ fn open_options(args: &CaptureArgs, framerate: CaptureFramerate) -> OpenOptions 
     options.cursor = !args.no_cursor;
     // The portal keeps its grant for the next run, as the CLI reference says.
     options.with_portal_grants("iroh-live")
+}
+
+/// Publishes the Raspberry Pi camera's own H.264 if `spec` names it, and returns the rest of `spec`.
+///
+/// `set_media` opens `rpicam` too, but `--bitrate` goes to `rpicam-vid`.
+#[cfg(all(target_os = "linux", feature = "rpicam"))]
+fn set_rpicam(
+    broadcast: &LocalBroadcast,
+    mut spec: MediaSpec,
+    args: &CaptureArgs,
+    framerate: CaptureFramerate,
+) -> Result<MediaSpec> {
+    if let Some(VideoSourceSpec::Rpicam(RpicamMode::Encoded)) = spec.video {
+        spec.video = None;
+        broadcast.set_encoded_video(rpicam_h264_source(args, framerate)?)?;
+    }
+    Ok(spec)
 }
 
 /// Starts `rpicam-vid`, which encodes H.264 itself.
@@ -372,32 +343,33 @@ fn cancel_echo(options: OpenOptions, speaker: Option<&Speaker>) -> Result<OpenOp
     }
 }
 
-/// Returns the encoding for `--audio-codec` and `--audio-bitrate`.
+/// Returns the encoding `--audio-codec` and `--audio-bitrate` ask for, or `None` without them.
 ///
-/// A microphone gets the voice preset. Any other source may be music and
-/// keeps its channels. PCM is 48 kHz stereo here and ignores
-/// `--audio-bitrate`. `set_spec` gives PCM the format of the source it opens,
-/// where the source reports one.
-fn audio_encoding_for(args: &CaptureArgs) -> AudioEncoding {
+/// Without them, `set_media` picks the voice preset for a microphone and
+/// the music preset for any other source. PCM is 48 kHz stereo here and
+/// ignores `--audio-bitrate`. `set_media` gives PCM the format of the source
+/// it opens, where the source reports one.
+fn audio_encoding_for(args: &CaptureArgs) -> Option<AudioEncoding> {
     let mut encoding = match (args.audio_codec, is_microphone(args)) {
         (AudioCodecArg::Pcm, _) => {
-            return audio_encoding::pcm(AudioFormat {
+            return Some(AudioEncoding::pcm(AudioFormat {
                 sample_rate: 48_000,
                 layout: audio::Layout::Stereo,
-            });
+            }));
         }
-        (AudioCodecArg::Opus, true) => audio_encoding::voice(),
-        (AudioCodecArg::Opus, false) => audio_encoding::music(),
+        _ if args.audio_bitrate.is_none() => return None,
+        (AudioCodecArg::Opus, true) => AudioEncoding::voice(),
+        (AudioCodecArg::Opus, false) => AudioEncoding::music(),
     };
     if let Some(bps) = args.audio_bitrate {
         encoding.config.bitrate = Some(Rate::from_bps(bps.into()));
     }
-    encoding
+    Some(encoding)
 }
 
 /// Returns whether `--audio` names a microphone.
 fn is_microphone(args: &CaptureArgs) -> bool {
-    matches!(args.audio_source(), AudioSourceSpec::Microphone(_))
+    matches!(args.audio_source(), Some(AudioSourceSpec::Microphone(_)))
 }
 
 #[cfg(test)]
@@ -433,7 +405,7 @@ mod tests {
         }
         // An `--audio` of its own takes the audio flags, which leave the file alone.
         let mic = CaptureArgs {
-            audio: Some(AudioSourceSpec::Microphone(None)),
+            audio: Some(AudioSourceSpec::Microphone(None).into()),
             audio_bitrate: Some(64_000),
             no_reencode: true,
             ..Default::default()

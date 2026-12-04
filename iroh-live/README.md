@@ -3,7 +3,7 @@
 Live audio and video over [iroh](https://github.com/n0-computer/iroh).
 
 A `Node` publishes broadcasts at paths and subscribes to paths, over a direct
-session with a peer or an attached relay. `LiveLayout` puts each peer's
+session with a peer or an attached media relay. `LiveLayout` puts each peer's
 broadcasts at `live/<endpoint id>/<name>`, and a `BroadcastTicket` names one
 for a viewer. The crate re-exports the node as `iroh_live::node`, moq-net as
 `iroh_live::moq_net`, the media crates as `iroh_live::media`, and the rooms
@@ -26,31 +26,40 @@ iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["pla
 
 ## Example
 
-Publish a camera, and share the ticket:
+Publish the camera and the microphone, and share the ticket:
 
-```rust,ignore
+```rust,no_run
+# use iroh::protocol::Router;
+# use iroh_live::{EndpointConfig, Node, layout::LiveLayout};
+# use iroh_live::media::{LocalBroadcast, MediaSpec};
+# async fn publish() -> Result<(), Box<dyn std::error::Error>> {
 let layout = LiveLayout::default();
 let endpoint = EndpointConfig::from_env()?.bind().await?;
 let node = Node::new(endpoint.clone(), layout.config());
 // Accepts the viewers. Keep it: dropping it stops accepting.
 let router = node.mount(Router::builder(endpoint)).spawn();
 let broadcast: LocalBroadcast = layout.publish(&node, "hello")?;
-let camera = VideoSource::camera(None).await?;
-broadcast.set_video(camera, VideoEncoding::single(VideoRendition::new("video")))?;
+broadcast.set_media(MediaSpec::camera()).await?;
 println!("{}", layout.ticket(node.id(), "hello")?);
+# Ok(())
+# }
 ```
 
 On the other side, subscribe and play:
 
-```rust,ignore
+```rust,no_run
 use iroh_live::media::SubscriptionExt;
+# use iroh_live::{BroadcastTicket, Node, media::PlayerConfig};
+# async fn watch(node: Node, ticket: BroadcastTicket) -> Result<(), Box<dyn std::error::Error>> {
 
 let subscription = node.subscribe_ticket(&ticket).await?;
 let player = subscription.remote_broadcast().play(PlayerConfig::default())?;
 let mut frames = player.video_frames();
+# Ok(())
+# }
 ```
 
-The [library quickstart](../docs/getting-started/library-quickstart.md) has
+The [Rust quickstart](../docs/getting-started/library-quickstart.md) has
 both sides as complete programs, with their imports.
 
 ## Examples
@@ -66,8 +75,8 @@ both sides as complete programs, with their imports.
 
 ## More
 
-- The [how-to guides](../docs/SUMMARY.md) cover calls, rooms, custom paths,
-  relays, recording, access control and data tracks.
+- The [guides](../docs/SUMMARY.md) cover calls, rooms, custom paths,
+  media relays, recording, access control and data tracks.
 - [Cargo features](../docs/reference/features.md) lists this crate's
   features. None is on by default.
 - The crate docs list the main types and which futures are cancellation safe.

@@ -1,0 +1,52 @@
+# mdBook configuration for the iroh-live documentation site.
+#
+# The Markdown lives in `../docs` and stays the single source: this directory
+# only adds the theme, the front page and the build glue. `site build` (the
+# tool in `tool/`) builds the docs into `build/docs/` and puts the front page
+# at `build/`.
+
+[book]
+title = "iroh-live docs"
+description = "Live audio and video between devices over iroh, peer to peer."
+authors = ["n0 contributors"]
+language = "en"
+src = "../docs"
+
+[build]
+build-dir = "build/docs"
+create-missing = false
+
+[preprocessor.repo-links]
+# Points links that leave `docs/` (examples, crate directories) at GitHub.
+# `site build` runs its own binary here instead, through an environment variable.
+command = "cargo run --quiet --locked -p iroh-live-site -- preprocess"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/n0-computer/iroh-live"
+git-repository-icon = "fab-github"
+# `{path}` is relative to this directory (`../docs/...`); URLs resolve the
+# `..`, so the link opens `docs/<page>.md`.
+edit-url-template = "https://github.com/n0-computer/iroh-live/edit/main/site/{path}"
+# Only the 404 page uses it. `site build` sets it from SITE_BASE.
+site-url = "/docs/"
+additional-css = ["theme/iroh-live.css"]
+# "On this page" is rendered by `site build`, not in the sidebar.
+sidebar-header-nav = false
+additional-js = ["theme/iroh-live.js"]
+no-section-label = true
+smart-punctuation = true
+
+# The print page would repeat every page; the site has search instead.
+[output.html.print]
+enable = false
+
+[output.html.search]
+enable = true
+limit-results = 20
+boost-title = 2
+boost-hierarchy = 2
+
+[output.html.playground]
+runnable = false

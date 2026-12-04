@@ -1,0 +1,187 @@
+# Deploys main to production and same-repo pull requests to a preview.
+# Only the deploy job holds secrets, and it runs no code from the checkout.
+name: Site
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    # Not Cargo.*: ci.yml's clippy run compiles the site tool on those.
+    paths:
+      - 'docs/**'
+      - 'site/**'
+      - '.github/workflows/site.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # rust-cache hashes CARGO* and RUST* vars into its key, so these match
+  # ci.yml, whose docs job restores this workflow's cache.
+  RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Only the full build has the API docs.
+  FULL: ${{ github.event_name != 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Cancels stale pull request runs. Main runs queue, so no deploy is cut off.
+concurrency:
+  group: site-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-make,mdbook@0.5.2
+      # Only the full build compiles the library crates.
+      - if: env.FULL == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: site-api
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The media relay's build script also needs npm, which the runner has.
+      - name: Install system deps
+        if: env.FULL == 'true'
+        run: .github/scripts/install-system-deps.sh
+      # SITE_PREVIEW keeps a preview out of search indexes. The tasks pass --locked.
+      - name: Build the site
+        run: |
+          if [[ "$FULL" == true ]]; then
+            cargo make site
+          else
+            SITE_PREVIEW=1 cargo make site-no-api
+          fi
+      - name: Upload the site
+        if: >-
+          ((github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+           && github.ref == 'refs/heads/main')
+          || (github.event_name == 'pull_request'
+              && github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: site/build
+          retention-days: 1
+
+  deploy:
+    name: Deploy
+    needs: build
+    # Dependabot's pull requests get no repository secrets.
+    if: >-
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+       && github.ref == 'refs/heads/main')
+      || (github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.event.pull_request.user.login != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: ${{ runner.temp }}/vercel/public
+
+      # Keeps only the routing keys, so a pull request cannot set build commands.
+      # `trailingSlash` stays unset: it breaks rustdoc's links.
+      - name: Stage the site
+        working-directory: ${{ runner.temp }}/vercel
+        run: |
+          set -euo pipefail
+          config='{}'
+          if [[ -f public/vercel.json ]]; then config="$(cat public/vercel.json)"; fi
+          rm -f public/vercel.json
+          jq '{cleanUrls, redirects, rewrites, headers}
+              | with_entries(select(.value != null))
+              + {framework: null, buildCommand: "true", installCommand: "true", outputDirectory: "public"}' \
+            <<< "$config" > vercel.json
+          cat vercel.json
+
+      # Only the Vercel CLI's lockfile. Forks never reach this job, and a
+      # same-repo branch could edit this workflow anyway.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: /site/vercel/
+          sparse-checkout-cone-mode: false
+
+      # Runs before any step has the secrets. The CLI needs no install scripts.
+      - name: Install the Vercel CLI
+        working-directory: site/vercel
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-fund --no-audit
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+
+      # `--archive=tgz` uploads one file: more than 15000 files fail.
+      # The deployment URL is the last line that `vercel deploy` prints.
+      - name: Deploy
+        id: deploy
+        working-directory: ${{ runner.temp }}/vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERCEL_TOKEN" || -z "$VERCEL_ORG_ID" || -z "$VERCEL_PROJECT_ID" ]]; then
+            echo "::error::VERCEL_TOKEN, VERCEL_ORG_ID and VERCEL_PROJECT_ID must be set"
+            exit 1
+          fi
+          if [[ "$EVENT" == pull_request ]]; then
+            environment=preview prod=()
+          else
+            environment=production prod=(--prod)
+          fi
+          vercel pull --yes --environment="$environment"
+          vercel build "${prod[@]}"
+          vercel deploy --prebuilt --archive=tgz "${prod[@]}" | tee deploy.log
+          url="$(grep -Eo '^https://[^[:space:]]+' deploy.log | tail -1)"
+          [[ -n "$url" ]] || { echo "::error::vercel deploy printed no URL"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployed to $url ($environment)" >> "$GITHUB_STEP_SUMMARY"
+
+  # One sticky comment, found by its marker. Only this job may write to the PR.
+  comment:
+    name: Comment
+    needs: deploy
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          URL: ${{ needs.deploy.outputs.url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          marker="<!-- site-preview -->"
+          body="$marker"$'\n'"Site preview: $URL (built from $SHA)"
+          id="$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\"
+              and (.body | startswith(\"$marker\"))) | .id" | sed -n 1p)"
+          if [[ -z "$id" ]]; then
+            gh api --method POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+          else
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+          fi

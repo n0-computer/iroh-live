@@ -29,9 +29,6 @@ pub(crate) const DEFAULT_FRAMERATE: u32 = 30;
 /// The PipeWire backend's ceiling. A larger number is a typo.
 const MAX_FRAMERATE: u32 = 1_000;
 
-/// The rendition name a publish without `--renditions` uses.
-const SINGLE_RENDITION: &str = "video";
-
 /// The capture frame rate a publish runs at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CaptureFramerate {
@@ -103,7 +100,7 @@ struct UnmetRate {
 
 /// One rung of `--renditions`, as it was typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Rung {
+pub(crate) struct Rung {
     /// The catalog name for this rendition.
     name: String,
     /// The encoded size, or `None` for the source's own resolution.
@@ -156,8 +153,9 @@ impl Ladder {
 
 /// Builds the ladder and capture frame rate for `spec` from `args`.
 ///
-/// Fails if a rung does not parse or a frame rate is out of range.
-pub(crate) fn ladder(spec: &VideoSourceSpec, args: &CaptureArgs) -> Result<Ladder> {
+/// `spec` is `None` for `--video none`. Fails if a rung does not parse or a
+/// frame rate is out of range.
+pub(crate) fn ladder(spec: Option<&VideoSourceSpec>, args: &CaptureArgs) -> Result<Ladder> {
     let rungs = rungs(spec, args)?;
     let framerate = capture_framerate(spec, args, &rungs)?;
     Ok(Ladder {
@@ -169,18 +167,19 @@ pub(crate) fn ladder(spec: &VideoSourceSpec, args: &CaptureArgs) -> Result<Ladde
 
 /// Parses `--renditions`, or returns one rung when it is empty.
 ///
-/// The one rung keeps the source's size. A file plays at its own size, so
-/// `--width` and `--height` size the rung instead.
-fn rungs(spec: &VideoSourceSpec, args: &CaptureArgs) -> Result<Vec<Rung>> {
+/// The one rung is named as [`VideoRendition::default`] and keeps the
+/// source's size. A file plays at its own size, so `--width` and `--height`
+/// size the rung instead.
+fn rungs(spec: Option<&VideoSourceSpec>, args: &CaptureArgs) -> Result<Vec<Rung>> {
     if args.renditions.is_empty() {
         let size = match (spec, args.width, args.height) {
-            (VideoSourceSpec::File { .. }, Some(width), Some(height)) => {
+            (Some(VideoSourceSpec::File { .. }), Some(width), Some(height)) => {
                 Some(Size::new(even(width), even(height)))
             }
             _ => None,
         };
         return Ok(vec![Rung {
-            name: SINGLE_RENDITION.to_string(),
+            name: VideoRendition::default().name,
             size,
             framerate: None,
         }]);
@@ -189,7 +188,7 @@ fn rungs(spec: &VideoSourceSpec, args: &CaptureArgs) -> Result<Vec<Rung>> {
 }
 
 /// Parses one rung: `[<name>:]<geometry>[@<fps>]`.
-fn rung(spec: &str) -> Result<Rung> {
+pub(crate) fn rung(spec: &str) -> Result<Rung> {
     // Splitting on the first `@` makes `a@b@60` fail on `b@60` instead of
     // accepting `a@b` as a name.
     let (geometry, framerate) = match spec.split_once('@') {
@@ -244,7 +243,7 @@ fn flag_framerate(fps: u32) -> Result<u32> {
 
 /// Settles the capture frame rate and its origin.
 fn capture_framerate(
-    spec: &VideoSourceSpec,
+    spec: Option<&VideoSourceSpec>,
     args: &CaptureArgs,
     rungs: &[Rung],
 ) -> Result<CaptureFramerate> {
@@ -276,10 +275,12 @@ fn capture_framerate(
 ///
 /// The AVFoundation camera backend ignores it and warns. We skip the default
 /// there to avoid that warning, but still pass an explicit `--fps`. A file
-/// plays at its own rate.
-fn takes_framerate(spec: &VideoSourceSpec) -> bool {
-    !(cfg!(target_os = "macos") && matches!(spec, VideoSourceSpec::Camera(_))
-        || matches!(spec, VideoSourceSpec::File { .. }))
+/// plays at its own rate, and no video has none.
+fn takes_framerate(spec: Option<&VideoSourceSpec>) -> bool {
+    spec.is_some_and(|spec| {
+        !(cfg!(target_os = "macos") && matches!(spec, VideoSourceSpec::Camera(_))
+            || matches!(spec, VideoSourceSpec::File { .. }))
+    })
 }
 
 /// Returns the rungs whose `@<fps>` differs from the capture rate.
@@ -505,15 +506,15 @@ mod tests {
             ..CaptureArgs::default()
         };
         assert_eq!(
-            rungs(&file, &sized).unwrap()[0].size,
+            rungs(Some(&file), &sized).unwrap()[0].size,
             Some(Size::new(640, 360))
         );
-        assert_eq!(rungs(&TEST_SOURCE, &sized).unwrap()[0].size, None);
+        assert_eq!(rungs(Some(&TEST_SOURCE), &sized).unwrap()[0].size, None);
     }
 
     #[test]
     fn a_ladder_without_a_rate_captures_at_the_default() {
-        let ladder = ladder(&TEST_SOURCE, &args(&["720p", "low:640x360"], None)).unwrap();
+        let ladder = ladder(Some(&TEST_SOURCE), &args(&["720p", "low:640x360"], None)).unwrap();
         assert_eq!(
             ladder.framerate,
             CaptureFramerate::Requested {
@@ -527,7 +528,7 @@ mod tests {
     #[test]
     fn the_highest_rung_rate_sets_the_capture_rate() {
         let ladder = ladder(
-            &TEST_SOURCE,
+            Some(&TEST_SOURCE),
             &args(&["high:1280x720@60", "low:640x360@30"], None),
         )
         .unwrap();
@@ -549,7 +550,7 @@ mod tests {
 
     #[test]
     fn the_fps_flag_outranks_the_ladder() {
-        let ladder = ladder(&TEST_SOURCE, &args(&["720p@30"], Some(60))).unwrap();
+        let ladder = ladder(Some(&TEST_SOURCE), &args(&["720p@30"], Some(60))).unwrap();
         assert_eq!(
             ladder.framerate,
             CaptureFramerate::Requested {
@@ -568,7 +569,7 @@ mod tests {
 
     #[test]
     fn the_fps_flag_caps_a_rung_asking_for_more() {
-        let ladder = ladder(&TEST_SOURCE, &args(&["720p@60"], Some(30))).unwrap();
+        let ladder = ladder(Some(&TEST_SOURCE), &args(&["720p@60"], Some(30))).unwrap();
         assert_eq!(
             ladder.framerate,
             CaptureFramerate::Requested {
@@ -587,28 +588,35 @@ mod tests {
 
     #[test]
     fn a_rung_that_matches_the_capture_rate_is_not_reported() {
-        let ladder = ladder(&TEST_SOURCE, &args(&["720p@60", "low:640x360@60"], None)).unwrap();
+        let ladder = ladder(
+            Some(&TEST_SOURCE),
+            &args(&["720p@60", "low:640x360@60"], None),
+        )
+        .unwrap();
         assert_eq!(ladder.framerate.request(), Some(60));
         assert!(ladder.unmet.is_empty());
     }
 
     #[test]
     fn an_unusable_fps_flag_is_refused() {
-        assert!(ladder(&TEST_SOURCE, &args(&[], Some(0))).is_err());
-        assert!(ladder(&TEST_SOURCE, &args(&[], Some(MAX_FRAMERATE + 1))).is_err());
+        assert!(ladder(Some(&TEST_SOURCE), &args(&[], Some(0))).is_err());
+        assert!(ladder(Some(&TEST_SOURCE), &args(&[], Some(MAX_FRAMERATE + 1))).is_err());
     }
 
     #[test]
     fn a_ladder_without_the_flag_is_one_unscaled_rendition() {
-        let ladder = ladder(&TEST_SOURCE, &args(&[], None)).unwrap();
+        let ladder = ladder(Some(&TEST_SOURCE), &args(&[], None)).unwrap();
         assert_eq!(ladder.encoding.renditions.len(), 1);
-        assert_eq!(ladder.encoding.renditions[0].name, SINGLE_RENDITION);
+        assert_eq!(
+            ladder.encoding.renditions[0].name,
+            VideoRendition::default().name
+        );
         assert_eq!(ladder.encoding.renditions[0].size, None);
     }
 
     #[test]
     fn a_rate_does_not_reach_the_rendition_the_encoder_is_built_from() {
-        let ladder = ladder(&TEST_SOURCE, &args(&["high:1280x720@60"], None)).unwrap();
+        let ladder = ladder(Some(&TEST_SOURCE), &args(&["high:1280x720@60"], None)).unwrap();
         assert_eq!(ladder.encoding.renditions.len(), 1);
         assert_eq!(ladder.encoding.renditions[0].name, "high");
         assert_eq!(

@@ -1,7 +1,7 @@
 //! Helpers for tests that run nodes on endpoints in one process.
 //!
 //! The endpoints find each other through one in-memory address lookup, so no
-//! test needs a relay server or DNS.
+//! test needs an iroh relay server or DNS.
 
 use std::{future::Future, sync::OnceLock, time::Duration};
 

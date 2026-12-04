@@ -2,7 +2,7 @@
 //!
 //! A [`Node`] publishes broadcasts at paths and subscribes to paths. It
 //! keeps one route table fed by every link it has: direct sessions with peers,
-//! and moq relays it is attached to. A path resolves to its cheapest route,
+//! and media relays it is attached to. A path resolves to its cheapest route,
 //! and moq moves a subscription to another route of the same instance when
 //! that route dies.
 //!
@@ -16,7 +16,10 @@
 //!
 //! // Publish a broadcast this process writes, created in the route table.
 //! let publication = node.publish("demo/studio", Audience::Granted)?;
-//! let _track = publication.broadcast().create_track("video", None).ok_or("the track exists")?;
+//! let _track = publication
+//!     .broadcast()
+//!     .create_track("video", None)
+//!     .ok_or("the track exists")?;
 //!
 //! // Resolve a peer's broadcast, dialing the peer if no route exists yet.
 //! let subscription = node.subscribe("demo/camera", Reach::Both(peer)).await?;
@@ -35,7 +38,7 @@
 //! - [`Subscription`]: a path resolved in the route table.
 //! - [`Session`]: a direct session with a peer. Its [`Grant`] says what the
 //!   peer may subscribe to and publish.
-//! - [`RelayLink`]: a moq relay the node stays attached to.
+//! - [`RelayLink`]: a media relay the node stays attached to.
 //! - [`MoqPreset`]: iroh's N0 preset with BBR3, to bind the node's endpoint
 //!   with. [`Congestion`] names the controllers to compare it against.
 //!   [`EndpointConfig`] binds an endpoint with it, a secret key and mDNS.
@@ -72,13 +75,13 @@
 //!
 //! The grants also keep one publisher from taking over another's readers. moq
 //! moves a reader between routes that claim the same instance, so a peer or
-//! relay that announces another publisher's instance could take over its
+//! media relay that announces another publisher's instance could take over its
 //! readers. The table's contents prevent it:
 //!
 //! - A direct peer announces only paths its grant lets it publish.
 //! - An instance is a random string that only reaches the links whose grant
 //!   lets them see the publication.
-//! - A relay is trusted with the paths it forwards. Attach only relays that
+//! - A media relay is trusted with the paths it forwards. Attach only media relays that
 //!   keep each publisher to its own paths, as moq-relay's tokens do.
 //!
 //! The futures differ in what dropping them leaves behind:

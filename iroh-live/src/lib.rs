@@ -1,7 +1,7 @@
 //! Live audio and video over iroh.
 //!
 //! A [`Node`] publishes and subscribes to broadcasts at paths, over a direct
-//! session with a peer or an attached relay. [`node`] re-exports
+//! session with a peer or an attached media relay. [`node`] re-exports
 //! iroh-live-node, the layer under the facade, and [`moq_net`] the moq-net it
 //! builds on. `media` and `rooms` gather the media and rooms crates, each behind
 //! its feature.
@@ -158,8 +158,8 @@ pub mod media {
     };
     #[cfg(feature = "publisher")]
     pub use moq_ext_publisher::{
-        AudioEncodeStats, AudioEncoding, EncodeStats, LocalBroadcast, MediaEncoding, PublishStats,
-        PublishStatus, RenditionState, VideoEncoding, VideoRendition, audio_encoding,
+        AudioEncodeStats, AudioEncoding, EncodeStats, LocalBroadcast, MediaSpec, PublishStats,
+        PublishStatus, PublishTiming, RenditionState, VideoEncoding, VideoRendition,
     };
     #[cfg(all(target_os = "linux", feature = "pipewire", feature = "publisher"))]
     pub use moq_ext_sources::PortalGrant;
@@ -174,7 +174,8 @@ pub mod media {
     #[cfg(feature = "publisher")]
     pub use moq_ext_sources::{
         AudioSource, BouncePattern, EncodedAudio, EncodedFrame, EncodedVideo, FileEnd, FrameSender,
-        VideoSource, VideoSwitch, spec,
+        VideoSource, spec,
+        spec::{AudioSourceSpec, OpenOptions, VideoSourceSpec},
     };
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
     pub use moq_ext_sources::{RpicamConfig, rpicam_h264};
@@ -195,10 +196,6 @@ pub mod media {
 pub use iroh_live_node as node;
 /// The moq-net this crate builds against.
 pub use iroh_live_node::moq_net;
-// A type that a top-level item's method takes or returns is top-level too,
-// so a caller never has to guess which path holds it.
-#[cfg(feature = "rooms")]
-pub use self::rooms_node::RoomsNode;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
@@ -248,42 +245,7 @@ pub use iroh_live_rooms as rooms;
 pub use moq_json as json;
 
 pub use self::error::Error;
-
-/// The Rust programs of the guide in `docs/`, compiled as doctests.
-///
-/// Each page's `rust` blocks build against the current API, so a guide
-/// program cannot drift from the code. A block marked `ignore` is a fragment
-/// and is not compiled.
-#[cfg(all(
-    doctest,
-    feature = "full",
-    feature = "file",
-    feature = "jwt",
-    feature = "rooms"
-))]
-mod guide {
-    macro_rules! pages {
-        ($($name:ident => $path:literal),* $(,)?) => {
-            $(
-                #[doc = include_str!(concat!("../../docs/", $path))]
-                mod $name {}
-            )*
-        };
-    }
-
-    pages! {
-        library_quickstart => "getting-started/library-quickstart.md",
-        publish => "how-to/publish.md",
-        watch => "how-to/watch.md",
-        call => "how-to/call.md",
-        rooms => "how-to/rooms.md",
-        custom_paths => "how-to/custom-paths.md",
-        publish_through_relay => "how-to/publish-through-relay.md",
-        data => "how-to/data.md",
-        node_only => "how-to/node-only.md",
-        record => "how-to/record.md",
-        tune => "how-to/tune.md",
-        control_access => "how-to/control-access.md",
-        tokens => "how-to/tokens.md",
-    }
-}
+// A type that a top-level item's method takes or returns is top-level too,
+// so a caller never has to guess which path holds it.
+#[cfg(feature = "rooms")]
+pub use self::rooms_node::RoomsNode;

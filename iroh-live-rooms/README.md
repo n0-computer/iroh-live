@@ -15,13 +15,16 @@ that publishes a name, and `Room::subscriptions` subscribes to one member's
 broadcast again after each end. `chat::Chat` publishes and reads the room's
 text chat. Most applications get this through `iroh_live::rooms`.
 
-```rust
+```rust,no_run
 use iroh_live_rooms::{RoomTicket, Rooms};
 
+# async fn run(node: iroh_live_node::Node) -> Result<(), Box<dyn std::error::Error>> {
 let rooms = Rooms::new(&node);
 // Mount it on the router with `rooms.mount(router_builder)`.
 let room = rooms.join(&RoomTicket::generate(), Some("ada".into())).await?;
 let _cam: moq_net::broadcast::Producer = room.publish("cam")?;
+# Ok(())
+# }
 ```
 
 The node's policy has to let each peer publish under its `RoomsLayout` scope.

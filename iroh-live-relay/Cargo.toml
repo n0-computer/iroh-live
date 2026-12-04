@@ -2,7 +2,7 @@
 name = "iroh-live-relay"
 version = "0.1.0"
 edition = "2024"
-description = "A relay that serves iroh-live broadcasts to browsers and bridges them to iroh"
+description = "A media relay that serves iroh-live broadcasts to browsers and bridges them to iroh"
 authors = ["Franz Heinzmann <frando@n0.computer>"]
 repository = "https://github.com/n0-computer/iroh-live"
 license = "MIT OR Apache-2.0"
@@ -72,6 +72,8 @@ iroh-live = { workspace = true, features = ["media", "rooms"] }
 n0-watcher = "1.0.1"
 data-encoding = "2.11.1"
 serial_test = "4"
+# Splits the shell lines of the docs in the `doc_commands` test.
+shlex = "1.3"
 url = "2"
 
 [lints]

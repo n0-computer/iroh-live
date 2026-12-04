@@ -21,9 +21,9 @@ use iroh::EndpointId;
 use iroh_live::{
     EndpointConfig, RoomsNode,
     media::{
-        AudioMode, LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoRendition,
+        AudioMode, LocalBroadcast, MediaSpec, PlayerConfig, RoomExt, VideoEncoding, VideoRendition,
         audio::playback::Engine,
-        spec::{AudioSourceSpec, MediaSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
+        spec::{AudioSourceSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
         video,
     },
     rooms::{Room, RoomMember, RoomTicket},
@@ -120,17 +120,19 @@ async fn join(args: &Args) -> Result<(RoomsNode, RoomView)> {
         .ok();
     let cam: LocalBroadcast = room.publish(CAM)?;
     let spec = if args.test {
-        MediaSpec::new(VideoSourceSpec::Test(TestPattern::Bounce))
+        MediaSpec::from(VideoSourceSpec::Test(TestPattern::Bounce))
             .with_audio(AudioSourceSpec::Test(TestTone::Beeps))
     } else {
-        MediaSpec::new(VideoSourceSpec::Camera(None)).with_audio(AudioSourceSpec::Microphone(None))
+        MediaSpec::camera()
     };
     // The microphone cancels the speaker's echo, so the others do not hear themselves.
     let options = OpenOptions::default()
         .with_size(video::Size::new(640, 360))
         .with_echo_cancellation(speaker.as_ref())?;
-    let encoding = VideoEncoding::single(VideoRendition::p360());
-    cam.set_spec(&spec, &options, encoding).await?;
+    let spec = spec
+        .with_video_encoding(VideoEncoding::single(VideoRendition::p360()))
+        .with_options(options);
+    cam.set_media(spec).await?;
     let view = RoomView {
         playback: PlayerConfig::default().with_audio(AudioMode::play_or_decode(speaker)),
         room,

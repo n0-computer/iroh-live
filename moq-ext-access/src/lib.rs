@@ -48,7 +48,7 @@ impl<T: Clone + Eq + Ord + Hash + Debug + Display + Send + Sync + 'static> PeerI
 /// What a session may subscribe to from a node, and publish into it.
 ///
 /// The shape of a moq-auth grant, so a token means the same thing to a node
-/// and to a moq relay. Each member is a path prefix that covers the path and
+/// and to a media relay. Each member is a path prefix that covers the path and
 /// every path beneath it; the empty prefix covers everything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
@@ -272,11 +272,11 @@ impl SessionRequest {
 /// Who may see a publication.
 #[derive(Debug, Clone)]
 pub enum Audience<P: PeerId> {
-    /// Every session whose grant covers the path, relays included.
+    /// Every session whose grant covers the path, media relays included.
     Granted,
     /// These peers, as the set changes.
     ///
-    /// Never offered to relays. The publication holds the set: change it
+    /// Never offered to media relays. The publication holds the set: change it
     /// through a clone of the watchable.
     Peers(n0_watcher::Watchable<BTreeSet<P>>),
 }
@@ -332,14 +332,14 @@ pub enum Direction {
     Dialed,
 }
 
-/// What kind of link a session or a relay attachment is.
+/// What kind of link a session or a media relay attachment is.
 ///
 /// The kind decides which publications a link may be offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LinkKind {
     /// A session with a peer, dialed or accepted.
     Direct,
-    /// A moq relay, which gets the [`Audience::Granted`] publications.
+    /// A media relay, which gets the [`Audience::Granted`] publications.
     Relay,
 }
 
@@ -348,7 +348,7 @@ pub enum LinkKind {
 pub enum Viewer<'a, P: PeerId> {
     /// A session with this peer, dialed or accepted.
     Direct(&'a P),
-    /// A moq relay, which gets the [`Audience::Granted`] publications.
+    /// A media relay, which gets the [`Audience::Granted`] publications.
     Relay,
 }
 
@@ -398,8 +398,8 @@ impl<P: PeerId, A: Layout<P>, B: Layout<P>> Layout<P> for (A, B) {
 /// Returns the paths of `publications` that `viewer` may see, as prefixes.
 ///
 /// A publication is visible when the link's `grant` covers its path and its
-/// audience admits the link. A relay sees `Granted` publications, and never a
-/// `Peers` one, which a relay would forward to anyone. A direct link is in a
+/// audience admits the link. A media relay sees `Granted` publications, and never a
+/// `Peers` one, which a media relay would forward to anyone. A direct link is in a
 /// `Peers` audience when its peer is in the set.
 ///
 /// A moq grant is a set of prefixes, each covering its whole subtree, so a

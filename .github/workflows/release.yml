@@ -1,6 +1,11 @@
-# Rolling release. Every push to `main` rebuilds the `irl` CLI for four desktop
-# targets plus the Android demo APK, then re-points the `rolling-release` tag at
-# the new commit and replaces the assets attached to it.
+# Rolling release. Every push to `main` that touches code rebuilds the `irl` CLI
+# for four desktop targets plus the Android demo APK, then re-points the
+# `rolling-release` tag at the new commit and replaces the assets attached to it.
+#
+# Pull requests do not run this workflow. ci.yml compiles the Rust code for
+# Linux x86_64, macOS, Windows and Android; the aarch64 cross build and the
+# APK's Gradle half are first built here, on main. To try a change to this
+# pipeline before it merges, run it by hand on the branch: only main publishes.
 #
 # Every build uses the CLI's default features, which are all of them: the
 # Linux-only backends (NVENC/NVDEC, VAAPI, the V4L2 memory-to-memory codecs,
@@ -12,13 +17,19 @@ name: Release
 on:
   push:
     branches: [main]
-  # A change to the pipeline itself has to build before it merges. Ordinary pull
-  # requests do not run these jobs.
-  pull_request:
-    paths:
-      - '.github/workflows/release.yml'
-      - 'cross/**'
-      - 'demos/android/**'
+    # Docs, site and lint config. All of site/ goes, as no release ships the site tool.
+    paths-ignore:
+      - 'docs/**'
+      - 'plans/**'
+      - 'site/**'
+      - '**/*.md'
+      - '.github/workflows/site.yml'
+      - '.github/workflows/zizmor.yaml'
+      - '.github/zizmor.yaml'
+      - '.github/dependabot.yml'
+      - '.pinact.yaml'
+      - '.githooks/**'
+      - 'LICENSE-*'
   workflow_dispatch:
 
 env:
@@ -28,6 +39,11 @@ env:
 # Default to read-only; the publish job grants itself more.
 permissions:
   contents: read
+
+# One release at a time; a newer push replaces a queued one, so the rolling release ends at the latest main.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -70,17 +86,13 @@ jobs:
         with:
           cache-on-failure: true
           key: release-${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # libclang is bindgen, which pipewire-sys and the V4L2 bindings need;
-      # libva headers are for moq-vaapi. Both features are Linux-only, so this
-      # list only has to serve the one Linux entry in the matrix.
+      # The same list ci.yml builds against, so a pull request that passes there
+      # has the headers it needs here.
       - name: Install system deps (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-            libasound2-dev libpipewire-0.3-dev libjack-jackd2-dev libspa-0.2-dev libclang-dev \
-            libegl-dev libgbm-dev libdrm-dev libfontconfig-dev \
-            libva-dev nasm
+        run: .github/scripts/install-system-deps.sh
 
       - name: Install system deps (macOS)
         if: runner.os == 'macOS'
@@ -97,6 +109,13 @@ jobs:
 
       - name: Build irl
         run: cargo build --locked --profile release-dist -p iroh-live-cli --target ${{ matrix.target }}
+
+      # Each target here is native to its runner, so the binary runs.
+      - name: Smoke-test the binary
+        shell: bash
+        env:
+          BIN: target/${{ matrix.target }}/release-dist/${{ matrix.bin }}
+        run: '"$BIN" --version'
 
       - name: Stage the binary
         shell: bash
@@ -138,6 +157,7 @@ jobs:
         with:
           cache-on-failure: true
           key: release-linux-aarch64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install dpkg-deb (for sysroot creation)
         run: |
@@ -204,6 +224,7 @@ jobs:
         with:
           cache-on-failure: true
           key: release-android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Gradle
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -264,7 +285,7 @@ jobs:
     name: Publish rolling release
     needs: [build, linux-aarch64, android]
     # A manual run from a feature branch still builds; only main publishes.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

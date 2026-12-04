@@ -74,7 +74,7 @@ impl RoomMember {
 ///
 /// Only direct sessions count, dialed or accepted, as [`Node::sessions`]
 /// lists them. The room's gossip connections do not count, and neither does
-/// a route through a relay. A member that had no direct session with this
+/// a route through a media relay. A member that had no direct session with this
 /// node while listed is [`Unknown`](Self::Unknown). It may be present or
 /// gone, and only its lease tells which.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -104,7 +104,8 @@ pub enum MemberConnection {
 /// Dropping the last clone leaves it too, in the background: the other
 /// members are told and this member's publications are withdrawn, within
 /// seconds even if every other member is gone.
-/// [`Rooms::leave_all`](crate::Rooms::leave_all) waits for such leaves.
+/// [`Rooms::leave_all`](crate::Rooms::leave_all) waits for such leaves, and
+/// dropping the last [`Rooms`](crate::Rooms) clone cuts them short.
 #[derive(Debug, Clone)]
 pub struct Room {
     pub(crate) inner: Arc<Inner>,
@@ -134,6 +135,11 @@ impl WeakRoom {
             inner: self.inner.upgrade()?,
             _joined: self.joined.upgrade()?,
         })
+    }
+
+    /// Returns whether every handle dropped, so the room leaves or has left.
+    pub(crate) fn is_dropped(&self) -> bool {
+        self.joined.strong_count() == 0
     }
 
     /// Returns the room's shared state while its actor runs, including while it leaves.

@@ -16,7 +16,7 @@ goes to the terminal only.
 
 ## Commands
 
-```sh
+```text
 ./pi-zero-demo publish [--epaper] [--relay <ENDPOINT_ID>] [--name pi-zero]
                        [--width 640] [--height 360] [--fps 30] [--bitrate 500000]
 ./pi-zero-demo watch <TICKET> [--fb] [--fullscreen]
@@ -26,7 +26,7 @@ goes to the terminal only.
 
 `publish` runs `rpicam-vid`, publishes the H.264 it writes, and prints a
 ticket. `--epaper` also draws the ticket as a QR code on the HAT. `--relay`
-also pushes the broadcast to a relay and redials it if the session drops, so
+also pushes the broadcast to a media relay and redials it if the session drops, so
 browsers can watch it there.
 
 `watch` subscribes and renders. Without `--fb` it opens a window through

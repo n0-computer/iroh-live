@@ -106,6 +106,10 @@ async fn a_claim_widens_a_session_bob_accepted() {
         .await
         .expect("alice dials bob");
     assert_eq!(session.direction(), Direction::Dialed);
+    // Alice's dial returns before bob registers his side, and a subscribe that
+    // finds no session with alice dials one of its own.
+    let accepted = step("bob accepts", session_with(&bob.node, alice.id())).await;
+    assert_eq!(accepted.direction(), Direction::Accepted);
 
     let _claim = bob
         .node

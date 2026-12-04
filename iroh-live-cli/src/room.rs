@@ -10,7 +10,7 @@ use std::sync::Arc;
 use iroh_live::{
     EndpointConfig, RoomsNode,
     media::LocalBroadcast,
-    rooms::{Room, RoomTicket, Rooms},
+    rooms::{Room, RoomTicket, Rooms, chat},
 };
 use n0_error::Result;
 use tracing::info;
@@ -21,8 +21,6 @@ use crate::{
     source,
     transport::{self, SharedNode},
 };
-
-use iroh_live::rooms::chat;
 
 /// The name this node publishes its camera under in the room.
 ///
