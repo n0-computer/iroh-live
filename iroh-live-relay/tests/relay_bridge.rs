@@ -3769,7 +3769,14 @@ async fn sources_take_turns_at_one_path() {
     )
     .await;
     drop(on_air);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Long past the moment the subscription asks the table again after an
+    // end, so a subscription that ended at the handover has done so.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), subscription.closed())
+            .await
+            .is_err(),
+        "the subscription ended at a handover"
+    );
     let seen = read_count(&readings);
     reads(
         &readings,
@@ -3778,12 +3785,6 @@ async fn sources_take_turns_at_one_path() {
         "the viewer left B when A stopped",
     )
     .await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(1), subscription.closed())
-            .await
-            .is_err(),
-        "the subscription ended at a handover"
-    );
 
     viewer.shutdown().await;
     a.node.shutdown().await;
@@ -3826,16 +3827,15 @@ async fn a_viewer_kept_open_plays_the_next_source_after_a_gap() {
     assert_eq!(frame.size().width, 320);
 
     drop(on_air);
-    tokio::time::sleep(GAP).await;
     assert!(
-        !remote.is_closed(),
-        "the remote broadcast closed in the gap"
-    );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(1), subscription.closed())
+        tokio::time::timeout(GAP, subscription.closed())
             .await
             .is_err(),
         "the subscription closed in the gap"
+    );
+    assert!(
+        !remote.is_closed(),
+        "the remote broadcast closed in the gap"
     );
     // Frames decoded before the gap are not B's.
     while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(100), frames.next()).await {}
@@ -3850,6 +3850,47 @@ async fn a_viewer_kept_open_plays_the_next_source_after_a_gap() {
     viewer.shutdown().await;
     a.node.shutdown().await;
     b.node.shutdown().await;
+}
+
+/// A subscription kept open through a gap, and its remote broadcast, close once the viewer's node shuts down.
+#[tokio::test]
+async fn a_viewer_kept_open_closes_when_its_node_shuts_down() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let studio = iroh::SecretKey::generate();
+    let mut config = principal_config(&studio);
+    config.auth.public.subscribe = vec![prefix("channel")];
+    let relay = TestRelay::with_config(config).start().await;
+    let a = Source::attach(&relay, &studio).await;
+
+    let on_air = a.go_live("channel/main", 0);
+    routed(&relay.cluster.origin.consume(), "channel/main").await;
+    let (_viewer_endpoint, viewer) = relay_node().await;
+    let _viewer_link = connected(&viewer, RelayConfig::iroh(relay.iroh_id)).await;
+    let subscription = step(
+        "subscribe timeout",
+        viewer.subscribe("channel/main", Reach::Relays),
+    )
+    .await
+    .expect("a viewer without a token reads channel/")
+    .keep_open();
+    assert!(subscription.keeps_open());
+    let remote = subscription.remote_broadcast();
+
+    drop(on_air);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), subscription.closed())
+            .await
+            .is_err(),
+        "the subscription closed in the gap"
+    );
+    viewer.shutdown().await;
+    step("the subscription stayed open", subscription.closed()).await;
+    assert!(
+        !subscription.keeps_open(),
+        "a closed subscription keeps open"
+    );
+    step("the remote broadcast stayed open", remote.closed()).await;
+    a.node.shutdown().await;
 }
 
 /// Over WebTransport and HTTP too, the relay refuses a session whose path is a ticket that holds a token.
