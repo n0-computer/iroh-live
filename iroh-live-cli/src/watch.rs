@@ -2,13 +2,16 @@
 //!
 //! Unless `--rendition` pins one, the player switches renditions to follow the
 //! downlink. `--scan` opens the window on the camera and connects to the ticket
-//! in a QR code held up to it (see [`crate::scan`]).
+//! in a QR code held up to it (see [`crate::scan`]). `--path` watches a path
+//! on a media relay instead of one publisher's broadcast.
 
 use std::time::Duration;
 
+use iroh::EndpointId;
 use iroh_live::{
     BroadcastTicket, Node,
     media::{Player, RenditionMode},
+    moq_net::Path,
 };
 use n0_error::{Result, anyerr};
 
@@ -20,11 +23,40 @@ use crate::{
     transport::{self, Inbound, SharedNode, Subscribed},
 };
 
-/// Where the first ticket comes from, and who dials it.
+/// What `irl watch` reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// The broadcast a ticket names.
+    Ticket(BroadcastTicket),
+    /// Whatever the media relay `relay` serves at `path`, from any publisher.
+    ///
+    /// The relay is attached once, before the first dial.
+    Path { relay: EndpointId, path: Path },
+}
+
+impl Target {
+    /// Returns the path that is read, as titles show it.
+    fn path(&self) -> &Path {
+        match self {
+            Self::Ticket(ticket) => ticket.path(),
+            Self::Path { path, .. } => path,
+        }
+    }
+
+    /// Returns the endpoint that answers: the ticket's publisher, or the relay.
+    fn peer(&self) -> EndpointId {
+        match self {
+            Self::Ticket(ticket) => ticket.peer(),
+            Self::Path { relay, .. } => *relay,
+        }
+    }
+}
+
+/// Where the first broadcast comes from, and who dials it.
 #[derive(Debug)]
 enum Start {
-    /// A ticket the terminal dials before any window opens.
-    Ticket(BroadcastTicket),
+    /// A broadcast the terminal dials before any window opens.
+    Dial(Target),
     /// A ticket the window dials, so `--scan` has a screen to cancel into.
     TicketInWindow(BroadcastTicket),
     /// No ticket: the camera reads one.
@@ -70,7 +102,7 @@ pub(crate) fn run(args: WatchArgs, rt: &tokio::runtime::Runtime) -> Result {
     let (node, speaker) = rt.block_on(setup(&args))?;
     let options = Options::new(&args, speaker);
 
-    let ticket = match start {
+    let target = match start {
         // eframe takes the main thread. The guard lets it spawn onto the runtime.
         Start::Scan => {
             let _guard = rt.enter();
@@ -81,11 +113,18 @@ pub(crate) fn run(args: WatchArgs, rt: &tokio::runtime::Runtime) -> Result {
             let opening = window::Opening::Connecting(Box::new(ticket));
             return window::run(node, opening, options, args.fullscreen);
         }
-        Start::Ticket(ticket) => ticket,
+        Start::Dial(target) => target,
     };
 
     let (node, (sub, player)) = rt.block_on(transport::with_node(node, async |node| {
-        connect(node, &ticket, &options, None).await
+        if let Target::Path { relay, .. } = &target {
+            let token = args.relay_token.token(
+                Some(*relay),
+                std::env::var(crate::args::RELAY_TOKEN_VAR).ok(),
+            )?;
+            transport::attach_viewer(node, *relay, token)?;
+        }
+        connect(node, &target, &options, None).await
     }))?;
 
     if args.no_video {
@@ -94,7 +133,7 @@ pub(crate) fn run(args: WatchArgs, rt: &tokio::runtime::Runtime) -> Result {
 
     let _guard = rt.enter();
     let connected = window::Connected {
-        ticket,
+        target,
         sub,
         player,
     };
@@ -111,6 +150,13 @@ pub(crate) fn run(args: WatchArgs, rt: &tokio::runtime::Runtime) -> Result {
 ///
 /// Fails if nothing names a broadcast and `--scan` is not set.
 fn start(args: &WatchArgs) -> Result<Start> {
+    // clap requires `--relay` with `--path`, and rejects it with a ticket or `--scan`.
+    if let (Some(path), Some(relay)) = (&args.path, args.relay) {
+        return Ok(Start::Dial(Target::Path {
+            relay,
+            path: path.clone(),
+        }));
+    }
     // clap rejects `--scan` with `--no-video`, so both paths open a window.
     if args.scan {
         return Ok(args
@@ -119,11 +165,10 @@ fn start(args: &WatchArgs) -> Result<Start> {
             .map_or(Start::Scan, Start::TicketInWindow));
     }
 
-    let ticket = args
-        .remote
-        .ticket()
-        .map_err(|err| anyerr!("{err}, or pass --scan to read one off a QR code"))?;
-    Ok(Start::Ticket(ticket))
+    let ticket = args.remote.ticket().map_err(|err| {
+        anyerr!("{err}, or --relay and --path, or pass --scan to read one off a QR code")
+    })?;
+    Ok(Start::Dial(Target::Ticket(ticket)))
 }
 
 /// Opens the speaker and binds the endpoint every subscription runs on.
@@ -137,7 +182,7 @@ async fn setup(args: &WatchArgs) -> Result<(SharedNode, Option<Speaker>)> {
     Ok((transport::bind_node(Inbound::Refuse).await?, speaker))
 }
 
-/// Connects to `ticket` and starts playing.
+/// Connects to `target` and starts playing.
 ///
 /// `dial_deadline` bounds only the subscribe, not the wait for the catalog.
 ///
@@ -147,18 +192,23 @@ async fn setup(args: &WatchArgs) -> Result<(SharedNode, Option<Speaker>)> {
 /// or if the broadcast does not offer the pinned rendition.
 async fn connect(
     node: &Node,
-    ticket: &BroadcastTicket,
+    target: &Target,
     options: &Options,
     dial_deadline: Option<Duration>,
 ) -> Result<(Subscribed, Player)> {
-    let subscribing = transport::subscribe(node, ticket);
+    let subscribing = async {
+        match target {
+            Target::Ticket(ticket) => transport::subscribe(node, ticket).await,
+            Target::Path { relay, path } => transport::subscribe_path(node, *relay, path).await,
+        }
+    };
     let sub = match dial_deadline {
         Some(deadline) => tokio::time::timeout(deadline, subscribing)
             .await
             .map_err(|_| {
                 anyerr!(
                     "no answer from {} within {}s: is the publisher running?",
-                    ticket.peer().fmt_short(),
+                    target.peer().fmt_short(),
                     deadline.as_secs()
                 )
             })??,
@@ -204,7 +254,7 @@ mod window {
     use n0_future::task::AbortOnDropHandle;
     use tracing::{info, warn};
 
-    use super::{Options, connect};
+    use super::{Options, Target, connect};
     use crate::{
         scan::{ScanView, Skip},
         shutdown::Teardown,
@@ -244,9 +294,13 @@ mod window {
                 Opening::Watching(connected) => {
                     watching(ctx, *connected, &options, render_state.as_ref())
                 }
-                Opening::Connecting(ticket) => {
-                    Mode::Connecting(Box::new(connecting(ctx, &node, &options, *ticket, None)))
-                }
+                Opening::Connecting(ticket) => Mode::Connecting(Box::new(connecting(
+                    ctx,
+                    &node,
+                    &options,
+                    Target::Ticket(*ticket),
+                    None,
+                ))),
                 Opening::Scanning => scanning(
                     ctx,
                     render_state.as_ref(),
@@ -288,7 +342,7 @@ mod window {
     /// Going back dials the ticket again. [`WatchApp::enter_scan`] says why.
     #[derive(Debug, Clone)]
     struct Previous {
-        ticket: BroadcastTicket,
+        target: Target,
         /// The broadcast name, for the button label.
         name: String,
     }
@@ -344,8 +398,8 @@ mod window {
 
     /// A dial in flight.
     struct Connecting {
-        /// The ticket being dialed.
-        ticket: BroadcastTicket,
+        /// The broadcast being dialed.
+        target: Target,
         /// What the stopped screen offers to go back to if this is cancelled.
         previous: Option<Previous>,
         attempt: Pending<Attempt>,
@@ -361,8 +415,8 @@ mod window {
 
     /// An open subscription and its player.
     pub(super) struct Connected {
-        /// The dialed ticket, kept to dial again after a trip to the scanner.
-        pub(super) ticket: BroadcastTicket,
+        /// The dialed broadcast, kept to dial again after a trip to the scanner.
+        pub(super) target: Target,
         pub(super) sub: Subscribed,
         pub(super) player: Player,
     }
@@ -382,8 +436,8 @@ mod window {
     struct Watching {
         /// The broadcast name, shown in the top bar.
         title: String,
-        /// The dialed ticket, to come back to after a trip to the scanner.
-        ticket: BroadcastTicket,
+        /// The dialed broadcast, to come back to after a trip to the scanner.
+        target: Target,
         sub: Subscribed,
         remote: RemoteView,
     }
@@ -392,7 +446,7 @@ mod window {
         /// Returns what a screen replacing this one can go back to.
         fn previous(&self) -> Previous {
             Previous {
-                ticket: self.ticket.clone(),
+                target: self.target.clone(),
                 name: self.title.clone(),
             }
         }
@@ -412,7 +466,7 @@ mod window {
         }))
     }
 
-    /// Starts a dial for `ticket` and returns the state that waits on it.
+    /// Starts a dial for `target` and returns the state that waits on it.
     ///
     /// Dropping the returned [`Connecting`] aborts the dial. A dial that
     /// finishes after its receiver is gone closes the subscription it opened.
@@ -420,24 +474,24 @@ mod window {
         ctx: &egui::Context,
         node: &Node,
         options: &Options,
-        ticket: BroadcastTicket,
+        target: Target,
         previous: Option<Previous>,
     ) -> Connecting {
         info!(
-            peer = %ticket.peer().fmt_short(),
-            broadcast = %ticket.path(),
+            peer = %target.peer().fmt_short(),
+            broadcast = %target.path(),
             "dialing"
         );
         let node = node.clone();
         let options = options.clone();
-        let dialing = ticket.clone();
+        let dialing = target.clone();
         let dial = async move {
             // Bounded here because the terminal can wait for Ctrl+C, but a
             // touchscreen would otherwise spin until someone taps Cancel.
             let dial = connect(&node, &dialing, &options, Some(DIAL_DEADLINE));
             match dial.await {
                 Ok((sub, player)) => Attempt::Connected(Box::new(Connected {
-                    ticket: dialing,
+                    target: dialing,
                     sub,
                     player,
                 })),
@@ -451,7 +505,7 @@ mod window {
             }
         });
         Connecting {
-            ticket,
+            target,
             previous,
             attempt,
         }
@@ -465,11 +519,11 @@ mod window {
         render_state: Option<&RenderState>,
     ) -> Mode {
         let Connected {
-            ticket,
+            target,
             sub,
             player,
         } = connected;
-        let title = ticket.path().to_string();
+        let title = target.path().to_string();
         let mut remote =
             RemoteView::new(ctx, "video", player, options.playback.decoder, render_state);
         if let RenditionMode::Pinned(_) = &options.rendition {
@@ -478,7 +532,7 @@ mod window {
         info!(broadcast = %title, "playing");
         Mode::Watching(Box::new(Watching {
             title,
-            ticket,
+            target,
             sub,
             remote,
         }))
@@ -540,7 +594,7 @@ mod window {
                 return;
             };
             let previous = screen.previous.clone();
-            self.dial(ctx, ticket, previous);
+            self.dial(ctx, Target::Ticket(ticket), previous);
         }
 
         /// Takes the outcome of a dial that finished since the last pass.
@@ -554,7 +608,7 @@ mod window {
             let attempt = attempt
                 .unwrap_or_else(|| Attempt::Failed("the connection attempt stopped".to_string()));
             let previous = pending.previous.clone();
-            let ticket = pending.ticket.clone();
+            let target = pending.target.clone();
             match attempt {
                 Attempt::Connected(connected) => {
                     self.message = None;
@@ -563,34 +617,35 @@ mod window {
                         watching(ctx, *connected, &self.options, self.render_state.as_ref());
                 }
                 Attempt::Failed(message) => {
-                    let strikes = match self.refused.take() {
-                        Some(refused) if refused.ticket == ticket => refused.strikes + 1,
-                        _ => 0,
-                    };
-                    warn!(%message, strikes, "the subscription failed");
+                    let refused = self.refused.take();
+                    // The scanner only holds off tickets, which it reads.
+                    if let Target::Ticket(ticket) = target {
+                        let strikes = match refused {
+                            Some(refused) if refused.ticket == ticket => refused.strikes + 1,
+                            _ => 0,
+                        };
+                        warn!(%message, strikes, "the subscription failed");
+                        self.refused = Some(Refused { ticket, strikes });
+                    } else {
+                        warn!(%message, "the subscription failed");
+                    }
                     self.message = Some(message);
-                    self.refused = Some(Refused { ticket, strikes });
                     self.enter_scan(ctx, previous);
                 }
             }
         }
 
-        /// Subscribes to `ticket`, replacing whatever is on screen.
+        /// Subscribes to `target`, replacing whatever is on screen.
         ///
         /// `previous` is the broadcast that played before this dial.
-        fn dial(
-            &mut self,
-            ctx: &egui::Context,
-            ticket: BroadcastTicket,
-            previous: Option<Previous>,
-        ) {
+        fn dial(&mut self, ctx: &egui::Context, target: Target, previous: Option<Previous>) {
             self.close_mode();
             self.message = None;
             self.mode = Mode::Connecting(Box::new(connecting(
                 ctx,
                 &self.node,
                 &self.options,
-                ticket,
+                target,
                 previous,
             )));
         }
@@ -689,7 +744,7 @@ mod window {
 
             match (back, rescan, previous) {
                 (true, _, Some(previous)) => {
-                    self.dial(ctx, previous.ticket.clone(), Some(previous));
+                    self.dial(ctx, previous.target.clone(), Some(previous));
                 }
                 (_, true, previous) => self.enter_scan(ctx, previous),
                 _ => {}
@@ -721,7 +776,7 @@ mod window {
                 }
             });
             if back && let Some(previous) = previous {
-                self.dial(ctx, previous.ticket.clone(), Some(previous));
+                self.dial(ctx, previous.target.clone(), Some(previous));
             }
         }
 
@@ -730,7 +785,7 @@ mod window {
             let Mode::Connecting(pending) = &self.mode else {
                 return;
             };
-            let name = pending.ticket.path().to_string();
+            let name = pending.target.path().to_string();
             let previous = pending.previous.clone();
 
             let mut cancel = false;
@@ -840,7 +895,7 @@ mod window {
 mod tests {
     use clap::Parser;
 
-    use super::{Start, start};
+    use super::{Start, Target, start};
 
     /// Parses a `watch` command line.
     fn watch_args(args: &[&str]) -> crate::args::WatchArgs {
@@ -864,7 +919,7 @@ mod tests {
     fn a_ticket_on_its_own_is_dialed_before_the_window_opens() {
         let (id, name) = endpoint_and_name();
         let start = start(&watch_args(&["--endpoint-id", &id, "--name", &name]));
-        assert!(matches!(start, Ok(Start::Ticket(_))));
+        assert!(matches!(start, Ok(Start::Dial(Target::Ticket(_)))));
     }
 
     #[test]
@@ -878,6 +933,39 @@ mod tests {
             &name,
         ]));
         assert!(matches!(start, Ok(Start::TicketInWindow(_))));
+    }
+
+    #[test]
+    fn a_path_on_a_relay_is_dialed_before_the_window_opens() {
+        let (relay, _) = endpoint_and_name();
+        let start = start(&watch_args(&["--relay", &relay, "--path", "channel/main"]));
+        let Ok(Start::Dial(Target::Path { path, .. })) = start else {
+            panic!("expected a path to dial, got {start:?}");
+        };
+        assert_eq!(path.as_str(), "channel/main");
+    }
+
+    #[test]
+    fn a_path_needs_a_relay_and_no_other_broadcast() {
+        let (id, name) = endpoint_and_name();
+        for line in [
+            vec!["--path", "channel/main"],
+            vec!["--relay", &id],
+            vec![
+                "--relay",
+                &id,
+                "--path",
+                "a",
+                "--endpoint-id",
+                &id,
+                "--name",
+                &name,
+            ],
+            vec!["--relay", &id, "--path", "a", "--scan"],
+        ] {
+            let args = ["irl", "watch"].into_iter().chain(line.iter().copied());
+            assert!(crate::Cli::try_parse_from(args).is_err(), "{line:?}");
+        }
     }
 
     #[test]

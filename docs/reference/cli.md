@@ -106,6 +106,7 @@ Transport:
 | Flag | Description |
 |---|---|
 | `--name <NAME>` | Broadcast name, as the ticket carries it (default: `hello`) |
+| `--path <PATH>` | Publish at this path instead of at `live/<endpoint id>/<name>`, such as a path several publishers share on a media relay. Conflicts with `--name` |
 | `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay, and name it in the ticket, so viewers watch through it |
 | `--relay-token-file <PATH>` | Present the token in this file to `--relay`: a JWT or an rcan chain |
 | `--relay-token <TOKEN>` | Present this token to `--relay`. Prefer the file or the `IRL_RELAY_TOKEN` variable, since other users can read a command line. The variable counts only with `--relay` and without either flag |
@@ -225,6 +226,10 @@ Subscribes to a broadcast and plays it. `irl play` is an alias.
 | `<TICKET>` | The ticket `irl publish` printed. A ticket that names a media relay is watched through it, with the ticket's token |
 | `--endpoint-id <ID>` | The publisher's endpoint id, instead of a ticket. Needs `--name` |
 | `--name <NAME>` | The broadcast name, with `--endpoint-id` |
+| `--relay <ENDPOINT_ID>` | The media relay that serves `--path`. Needs `--path` |
+| `--path <PATH>` | Watch whatever `--relay` serves at this path, instead of one publisher's broadcast. Keeps watching when the publisher stops, and plays the next one to publish there |
+| `--relay-token-file <PATH>` | Present the token in this file to `--relay`: a JWT or an rcan chain |
+| `--relay-token <TOKEN>` | Present this token to `--relay`, as `irl publish` does |
 | `--no-video` | Play audio only. No window opens |
 | `--rendition <NAME>` | Play this rendition only, instead of adapting to the link |
 | `--fullscreen` | Start in fullscreen |
@@ -243,6 +248,12 @@ raw sensor and never delivers a picture, which is why the default camera is
 not the first choice there. Pass
 `--scan-camera cam` on a Pi with a USB webcam. If a camera opens and sends
 nothing for five seconds, the window says so.
+
+With `--relay` and `--path`, the player attaches to the media relay and reads
+the path whoever publishes there, as [Run a studio](../guides/studio.md)
+shows. When one publisher stops, it waits for the next, however long that
+takes. A refused token ends the command, as for
+`irl publish`.
 
 Without `--rendition`, the player picks renditions from the link that serves
 the broadcast, a direct session or a media relay. A switch opens the new decoder next
@@ -474,7 +485,7 @@ that `irl` writes. The media relay's variables are in the
 | Variable | Read by | Effect |
 |---|---|---|
 | `IROH_SECRET` | `irl`, `EndpointConfig::from_env()`, the examples and demos | The endpoint's secret key. Keeps the endpoint id, and so the tickets, across restarts |
-| `IRL_RELAY_TOKEN` | `irl publish --relay` | The token to present to the media relay, unless `--relay-token` or `--relay-token-file` gives one |
+| `IRL_RELAY_TOKEN` | `irl publish --relay`, `irl watch --relay` | The token to present to the media relay, unless `--relay-token` or `--relay-token-file` gives one |
 | `RUST_LOG` | `irl`, `iroh-live-relay`, the examples | The log filter, see below |
 
 ### `IROH_SECRET`

@@ -4,11 +4,13 @@ use std::{ops::Deref, sync::Arc, time::Duration};
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Mdns, Node, RelayConfig, RelayLink, RelayStatus, Subscription,
+    BroadcastTicket, EndpointConfig, Mdns, Node, Reach, RelayConfig, RelayLink, RelayStatus,
+    Subscription, Token,
     layout::LiveLayout,
     media::{RemoteBroadcast, SubscriptionExt},
     node::Refusal,
 };
+use moq_net::Path;
 use n0_error::Result;
 use n0_watcher::Watcher;
 use tracing::{info, warn};
@@ -223,13 +225,48 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
     Ok(sub)
 }
 
-/// Advertises this node's broadcast and returns its ticket.
+/// Attaches to the media relay `relay` to watch paths on it, presenting `token` if set.
+///
+/// Exits the process once the relay refuses the token, as a publisher does.
+pub(crate) fn attach_viewer(node: &Node, relay: EndpointId, token: Option<Token>) -> Result {
+    let mut config = RelayConfig::iroh(relay);
+    if let Some(token) = token {
+        config = config.with_token(token);
+    }
+    let link = node.attach_relay(config)?;
+    info!(relay = %relay.fmt_short(), "watching through media relay");
+    exit_on_refusal(link, relay);
+    Ok(())
+}
+
+/// Subscribes to `path` on the attached media relays, and keeps the subscription open.
+///
+/// Whoever publishes at the path is played. The subscription waits from
+/// one publisher to the next, so a gap between them does not end it.
+pub(crate) async fn subscribe_path(
+    node: &Node,
+    relay: EndpointId,
+    path: &Path,
+) -> Result<Subscribed> {
+    println!(
+        "watching {path} on media relay {}, press Ctrl+C to give up",
+        relay.fmt_short()
+    );
+    let subscription = node
+        .subscribe(path.clone(), Reach::Relays)
+        .await?
+        .keep_open();
+    info!(relay = %relay.fmt_short(), %path, "subscribed");
+    Ok(Subscribed::open(subscription))
+}
+
+/// Advertises this node's broadcast at `path` and returns its ticket.
 ///
 /// Prints the ticket unless nothing can reach the broadcast, and attaches the
 /// media relay if one was named. The ticket then names the media relay, and
 /// the viewer token if one was given.
-pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
-    let mut ticket = LiveLayout::default().ticket(node.id(), &args.name)?;
+pub(crate) fn advertise(node: &Node, args: &TransportArgs, path: &Path) -> Result<String> {
+    let mut ticket = BroadcastTicket::at(node.id(), path.clone());
     if let Some(relay) = args.relay {
         ticket = ticket.with_relay(relay);
     }
@@ -253,7 +290,7 @@ pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
     }
 
     if let Some(relay) = args.relay {
-        let link = attach_relay(node, relay, &args.name, args.relay_token()?)?;
+        let link = attach_relay(node, relay, path, args.relay_token()?)?;
         exit_on_refusal(link, relay);
     }
     Ok(ticket.to_string())
@@ -261,12 +298,13 @@ pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
 
 /// Attaches to `relay`, presenting `token` if set, and redialing it if the session drops.
 ///
-/// The media relay receives every public broadcast of this node. The link does not
-/// consume, or it would mirror the media relay's whole namespace into the route table.
+/// The media relay receives every public broadcast of this node, `path`
+/// among them. The link does not consume, or it would mirror the media
+/// relay's whole namespace into the route table.
 fn attach_relay(
     node: &Node,
     relay: EndpointId,
-    name: &str,
+    path: &Path,
     token: Option<moq_net::auth::Token>,
 ) -> Result<RelayLink> {
     let mut config = RelayConfig::iroh(relay).with_consume(false);
@@ -274,10 +312,6 @@ fn attach_relay(
         config = config.with_token(token);
     }
     let link = node.attach_relay(config)?;
-    let path = LiveLayout::default()
-        .ticket(node.id(), name)?
-        .path()
-        .clone();
     info!(relay = %relay.fmt_short(), %path, "pushing to media relay");
     println!("pushing to media relay {relay}: viewers find the broadcast there at {path}");
     Ok(link)
