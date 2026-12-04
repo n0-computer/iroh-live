@@ -241,7 +241,9 @@ paths it prints, since a chain comes from anyone.
 `revoke` prints link `--link` of the chain, counting from 1 as `inspect`
 does, as a line for the media relay's `--rcan-revoked` file. The media relay
 then refuses every chain that holds that link, including the chains delegated
-on from it.
+on from it. It revokes that link and not its key: a new link to the same key
+is valid until its own line is in the file, see
+[Revocation](relay.md#revocation).
 
 ## `irl watch`
 

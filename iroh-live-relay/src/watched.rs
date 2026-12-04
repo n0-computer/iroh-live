@@ -233,7 +233,9 @@ fn parse_keys(text: &str) -> Result<KeySet, moq_auth::Error> {
 /// at once. A list that drops a link applies only once the next check, a
 /// second later, reads the same file, and a file that is gone keeps the
 /// links last read, so a file caught mid-rewrite lifts no revocation.
-/// Writing a new file and renaming it over the old one replaces it at once.
+/// Writing a new file and renaming it over the old one means the relay
+/// never reads it half-written: its new links apply at once, and the links
+/// it drops a check later.
 pub(crate) type RevocationFile = WatchedFile<HashSet<Vec<u8>>>;
 
 impl RevocationFile {
