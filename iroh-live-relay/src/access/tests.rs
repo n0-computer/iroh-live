@@ -334,8 +334,11 @@ fn the_startup_lines_describe_the_access() {
         text.contains("without a token: subscribe \"demo\", publish none"),
         "{text}"
     );
-    assert!(text.contains("rcan chains from"), "{text}");
-    assert!(text.contains("@spaces/team"), "{text}");
+    // The key in full, since two short forms may read the same.
+    assert!(
+        text.contains(&format!("rcan chains from {key}@spaces/team")),
+        "{text}"
+    );
     assert!(!text.contains("own paths"), "{text}");
     assert!(text.contains("sessions of at most 24h"), "{text}");
     assert!(text.contains("pulls: rcan chains"), "{text}");

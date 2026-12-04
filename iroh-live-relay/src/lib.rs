@@ -161,7 +161,9 @@ pub struct Config {
     ///
     /// The auth settings go in an `[auth]` table, see [`AuthConfig`], and
     /// an unknown key is an error. A flag on the command line replaces the
-    /// file's value, a list included. Applied by [`Config::merge_file`].
+    /// file's value, a list included. A relative path in the file resolves
+    /// against the working directory, not the file's. Applied by
+    /// [`Config::merge_file`].
     #[arg(long = "config", value_name = "PATH")]
     #[serde(skip)]
     pub config_file: Option<PathBuf>,

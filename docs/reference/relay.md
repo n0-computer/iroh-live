@@ -77,6 +77,9 @@ an `[auth]` table, with these keys:
 A list flag is an array, such as `subscribe = ["demo"]`, a switch is a
 boolean, and a value or a duration is a string, such as
 `own_paths = "tokens"` or `max_session = "12h"`. An unknown key is an error.
+A relative path in the file, such as `key = "public.jwk"`, resolves against
+the media relay's working directory, as on the command line, and not
+against the file's directory.
 A flag on the command line replaces the file's value, a list included.
 [Run a media relay](../guides/run-relay.md#from-a-config-file) has an
 example.

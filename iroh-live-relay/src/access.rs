@@ -466,7 +466,7 @@ impl Config {
                 return Err(config_error(format!(
                     "--rcan-principal {} is listed more than once; give each key one root, \
                      or use a key per root",
-                    principal.key().fmt_short()
+                    principal.key()
                 )));
             }
         }
@@ -533,14 +533,12 @@ impl Config {
                 verifiers.push(format!("JWTs checked with {}", path.display()));
             }
             if !auth.rcan.principals.is_empty() {
+                // In full: a short form of two keys may read the same.
                 let principals: Vec<String> = auth
                     .rcan
                     .principals
                     .iter()
-                    .map(|principal| match principal.root().as_str() {
-                        "" => principal.key().fmt_short().to_string(),
-                        root => format!("{}@{root}", principal.key().fmt_short()),
-                    })
+                    .map(ToString::to_string)
                     .collect();
                 verifiers.push(format!("rcan chains from {}", principals.join(", ")));
             }
