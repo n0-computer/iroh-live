@@ -2,8 +2,10 @@
 //!
 //! [`VideoTexture`] is a component that holds a [`VideoFrames`] stream, from
 //! a player or from a local source. [`VideoTexturePlugin`] draws the newest
-//! frame of every such stream into an [`Image`] and sets it as the base color
-//! texture of the entity's [`StandardMaterial`], so any mesh shows the video.
+//! frame of every such stream into an [`Image`]. When the entity has a
+//! [`StandardMaterial`], the plugin sets the image as its base color texture,
+//! so any mesh shows the video. Other users of the image, such as a UI node,
+//! take it from [`VideoTexture::image`].
 //!
 //! Frames are drawn on the GPU, on Bevy's own device, by moq-video's
 //! [`Renderer`]: a hardware-decoded DMA-BUF is imported without a copy, a CPU
@@ -60,14 +62,12 @@ use bevy::{
 };
 #[cfg(feature = "player")]
 use moq_ext_player::Player;
-pub use moq_ext_sources::VideoFrames;
+pub use moq_ext_sources::{VideoFrames, pending::Pending};
 use moq_video::{
     Frame, Surface,
     render::{Config, Renderer},
 };
 use tracing::{debug, info, warn};
-
-pub use moq_ext_sources::pending::Pending;
 
 pub use self::runtime::TokioPlugin;
 
@@ -103,12 +103,13 @@ impl Plugin for VideoTexturePlugin {
     }
 }
 
-/// Shows a video stream as the base color texture of the entity's material.
+/// Draws a video stream into an image, and shows it on the entity's material.
 ///
-/// The entity needs a [`MeshMaterial3d<StandardMaterial>`]. Each frame,
-/// [`VideoTexturePlugin`] takes the newest picture, if a new one arrived, and
-/// draws it into the material's texture. The material should not be shared
-/// with other entities, since they would show the same video.
+/// Each frame, [`VideoTexturePlugin`] takes the newest picture, if a new one
+/// arrived, and draws it into [`image`](Self::image). With a
+/// [`MeshMaterial3d<StandardMaterial>`] on the entity, the image becomes the
+/// material's base color texture. The material should not be shared with
+/// other entities, since they would show the same video.
 #[derive(Component)]
 pub struct VideoTexture {
     frames: VideoFrames,
@@ -165,6 +166,10 @@ impl VideoTexture {
     }
 
     /// Returns the image the video is drawn into, once the first frame arrived.
+    ///
+    /// A picture of a new size gets a new image, since a texture cannot change
+    /// size. Code that shows the image somewhere other than the material reads
+    /// the handle again on each frame.
     pub fn image(&self) -> Option<&Handle<Image>> {
         self.image.as_ref()
     }
@@ -201,9 +206,10 @@ fn apply_volumes(videos: Query<(&VideoTexture, &Volume), VolumeOrPlayerNew>) {
 /// Takes the newest frame of every [`VideoTexture`] for the render world.
 ///
 /// A frame of a new size gets a new, uninitialised image, set on the
-/// material, since a texture cannot change size. The render world fills it.
+/// material if there is one, since a texture cannot change size. The render
+/// world fills it.
 fn take_video_frames(
-    mut videos: Query<(&mut VideoTexture, &MeshMaterial3d<StandardMaterial>)>,
+    mut videos: Query<(&mut VideoTexture, Option<&MeshMaterial3d<StandardMaterial>>)>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -229,7 +235,9 @@ fn take_video_frames(
             RenderAssetUsages::default(),
         );
         let handle = images.add(image);
-        if let Some(mut material) = materials.get_mut(&material.0) {
+        if let Some(material) = material
+            && let Some(mut material) = materials.get_mut(&material.0)
+        {
             material.base_color_texture = Some(handle.clone());
         }
         video.image = Some(handle);
@@ -400,4 +408,111 @@ fn draw(
         target.size(),
     );
     Some(Path::Cpu)
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::asset::AssetPlugin;
+    use iroh_live::moq_net::Timestamp;
+    use moq_ext_sources::frames::FrameSlot;
+    use moq_video::Size;
+
+    use super::*;
+
+    fn frame(width: u32, height: u32) -> Arc<Frame> {
+        let rgba = vec![0; width as usize * height as usize * 4];
+        let surface = Surface::rgba(&rgba, Size::new(width, height)).expect("an RGBA picture");
+        let timestamp = Timestamp::from_micros(0).expect("in range");
+        Arc::new(Frame::new(timestamp, surface))
+    }
+
+    /// Returns an app that runs the main-world system alone, with no render world.
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .add_systems(Update, take_video_frames);
+        app
+    }
+
+    fn spawn_with_material(app: &mut App, slot: &FrameSlot) -> (Entity, Handle<StandardMaterial>) {
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let entity = app
+            .world_mut()
+            .spawn((
+                VideoTexture::new(slot.frames()),
+                MeshMaterial3d(material.clone()),
+            ))
+            .id();
+        (entity, material)
+    }
+
+    fn base_color_texture(app: &App, material: &Handle<StandardMaterial>) -> Option<Handle<Image>> {
+        let materials = app.world().resource::<Assets<StandardMaterial>>();
+        materials.get(material)?.base_color_texture.clone()
+    }
+
+    #[test]
+    fn first_frame_sets_the_material_texture() {
+        let mut app = app();
+        let slot = FrameSlot::new();
+        let (entity, material) = spawn_with_material(&mut app, &slot);
+        app.update();
+        let video = app.world().get::<VideoTexture>(entity).expect("a video");
+        assert!(video.image().is_none());
+        assert!(base_color_texture(&app, &material).is_none());
+
+        slot.send(frame(4, 2));
+        app.update();
+        let video = app.world().get::<VideoTexture>(entity).expect("a video");
+        assert_eq!(video.size(), UVec2::new(4, 2));
+        let image = video.image().cloned().expect("an image");
+        assert_eq!(base_color_texture(&app, &material), Some(image));
+    }
+
+    #[test]
+    fn new_size_gets_a_new_image() {
+        let mut app = app();
+        let slot = FrameSlot::new();
+        let (entity, material) = spawn_with_material(&mut app, &slot);
+        slot.send(frame(4, 2));
+        app.update();
+        let first = app
+            .world()
+            .get::<VideoTexture>(entity)
+            .and_then(|v| v.image().cloned());
+
+        slot.send(frame(4, 2));
+        app.update();
+        let same = app
+            .world()
+            .get::<VideoTexture>(entity)
+            .and_then(|v| v.image().cloned());
+        assert_eq!(same, first);
+
+        slot.send(frame(8, 4));
+        app.update();
+        let video = app.world().get::<VideoTexture>(entity).expect("a video");
+        assert_eq!(video.size(), UVec2::new(8, 4));
+        let resized = video.image().cloned();
+        assert_ne!(resized, first);
+        assert_eq!(base_color_texture(&app, &material), resized);
+    }
+
+    #[test]
+    fn video_without_material_gets_an_image() {
+        let mut app = app();
+        let slot = FrameSlot::new();
+        let entity = app.world_mut().spawn(VideoTexture::new(slot.frames())).id();
+        slot.send(frame(4, 2));
+        app.update();
+        let video = app.world().get::<VideoTexture>(entity).expect("a video");
+        let image = video.image().expect("an image");
+        let images = app.world().resource::<Assets<Image>>();
+        assert_eq!(images.get(image).map(Image::size), Some(UVec2::new(4, 2)));
+    }
 }
