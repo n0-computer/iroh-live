@@ -287,9 +287,11 @@ session, and take a token as `?jwt=`. Over plain HTTP that token is visible
 to the network.
 
 The viewer reads its token from the URL fragment, `#jwt=`, which the browser
-never sends to a server, and removes it from the address bar. It still reads
-`?jwt=` from older links, but the query reaches the server and its logs. It
-sends the token only to a media relay on its own origin.
+does not send with the request for the page, and removes it from the address
+bar. It still reads `?jwt=` from older links, but the query reaches the
+server and its logs. It sends the token, as `?jwt=` on the session URL, only
+to a media relay on its own origin, and from a plain `http://` page only to
+one on loopback, since a WebSocket fallback there would carry it in clear.
 
 ## Environment variables
 

@@ -239,16 +239,21 @@ A JWT works the same way from `irl`: `--relay-token-file publisher.jwt`, or
 the `IRL_RELAY_TOKEN` environment variable. Avoid `--relay-token <TOKEN>`,
 since other users of the machine can read a command line.
 
-In a browser, append the token to the viewer's address as a fragment, which
-the browser never sends to a server:
+In a browser, append the token to the viewer's address as a fragment:
 
 ```text
-http://relay.example:4443/?name=<TICKET>#jwt=<TOKEN>
+https://relay.example/?name=<TICKET>#jwt=<TOKEN>
 ```
 
-The viewer removes the token from the address bar, and sends it only to the
-media relay that served the page. `?jwt=` still works, but it reaches the
-server and its logs, so do not use it in links you share.
+The browser does not send the fragment with the request for the page, so
+the token stays out of the request and the server's logs. The viewer then
+removes it from the address bar and presents it to the media relay that
+served the page, as `?jwt=` on its session URL. Over plain `http://` that
+URL crosses the network in clear when the session falls back to WebSocket,
+so the viewer sends a token over plain HTTP only to a media relay on the
+same machine, and otherwise does not connect: serve the page over
+`https://`. `?jwt=` in the page's own address still works, but it reaches
+the server and its logs, so do not use it in links you share.
 
 ## Where to go next
 

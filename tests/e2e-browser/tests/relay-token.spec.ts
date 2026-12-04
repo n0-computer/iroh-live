@@ -1,4 +1,4 @@
-import { test, expect, Page } from "@playwright/test";
+import { chromium, test, expect, Page } from "@playwright/test";
 import { expectVideoContent, startTicketPublisher } from "../fixtures/publisher";
 import {
   startPrivateRelay,
@@ -26,36 +26,72 @@ test.afterAll(async () => {
   await stopRelay(relay);
 });
 
-/** One WebTransport session the page opened, and whether it has closed. */
+/** One session the page opened, over WebTransport or WebSocket, and whether it has closed. */
 interface Session {
+  kind: "webtransport" | "websocket";
   url: string;
   closed: boolean;
 }
 
 /**
- * Records every WebTransport session the page opens, with the URL it opened.
+ * Records every WebTransport and WebSocket session the page opens, with the URL it opened.
  *
  * The page's HTTP requests show up in Playwright, but its WebTransport
  * sessions do not, and the session URL is where the viewer puts the token.
- * A relay refuses a session after the handshake, by closing it, so the
- * record notes the close too.
+ * `@moq/net` races a WebSocket fallback on the same URL when WebTransport is
+ * slow or missing, so the record holds those too. A relay refuses a session
+ * after the handshake, by closing it, so the record notes the close too.
  */
 async function recordSessions(page: Page): Promise<() => Promise<Session[]>> {
   await page.addInitScript(() => {
-    const sessions: { url: string; closed: boolean }[] = [];
+    const sessions: { kind: string; url: string; closed: boolean }[] = [];
     (window as any).__sessions = sessions;
-    const Native = (window as any).WebTransport;
-    (window as any).WebTransport = class extends Native {
-      constructor(url: string | URL, options?: object) {
-        super(url, options);
-        const session = { url: String(url), closed: false };
+    // A page that is not a secure context has no WebTransport.
+    const NativeWebTransport = (window as any).WebTransport;
+    if (NativeWebTransport) {
+      (window as any).WebTransport = class extends NativeWebTransport {
+        constructor(url: string | URL, options?: object) {
+          super(url, options);
+          const session = { kind: "webtransport", url: String(url), closed: false };
+          sessions.push(session);
+          const close = () => (session.closed = true);
+          (this as any).closed.then(close, close);
+        }
+      };
+    }
+    const NativeWebSocket = window.WebSocket;
+    (window as any).WebSocket = class extends NativeWebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        const session = { kind: "websocket", url: String(url), closed: false };
         sessions.push(session);
-        const close = () => (session.closed = true);
-        (this as any).closed.then(close, close);
+        this.addEventListener("close", () => (session.closed = true));
       }
     };
   });
   return () => page.evaluate(() => (window as any).__sessions as Session[]);
+}
+
+/** Returns whether `url` names this machine. */
+function isLoopback(url: string): boolean {
+  const host = new URL(url).hostname;
+  return host === "localhost" || host === "[::1]" || host.startsWith("127.");
+}
+
+/**
+ * Fails if a `ws://` session to another machine carries `token`.
+ *
+ * A plain WebSocket sends its URL, and the `?jwt=` in it, in clear.
+ */
+function expectNoCleartextToken(sessions: Session[], token: string) {
+  const cleartext = sessions.filter(
+    (session) =>
+      session.kind === "websocket" &&
+      new URL(session.url).protocol === "ws:" &&
+      !isLoopback(session.url) &&
+      session.url.includes(token)
+  );
+  expect(cleartext).toEqual([]);
 }
 
 /** Fails the test if any HTTP request the page makes carries `token`. */
@@ -93,6 +129,7 @@ test("a #jwt= token watches a private relay and leaves the address bar", async (
     for (const session of await sessions()) {
       expect(new URL(session.url).searchParams.get("jwt")).toBe(token);
     }
+    expectNoCleartextToken(await sessions(), token);
 
     // The token grants reading the ticket's path, and the relay runs with
     // `--open-pulls`, so it pulls the ticket.
@@ -151,4 +188,35 @@ test("a ?url= on another origin does not receive the token", async ({ page }) =>
     expect(session.url).not.toContain(token);
   }
   expect(leaked).toEqual([]);
+});
+
+test("a plain-HTTP page off this machine does not send the token over ws://", async () => {
+  // `relay.test` resolves to this machine, but the page does not know that:
+  // to the browser it is a remote host over plain HTTP. Such a page is not a
+  // secure context, so it has no WebTransport, and only a WebSocket could
+  // carry the session, in clear. The resolver rule needs its own browser.
+  const browser = await chromium.launch({
+    args: ["--ignore-certificate-errors", "--host-resolver-rules=MAP relay.test 127.0.0.1"],
+  });
+  try {
+    const page = await browser.newPage();
+    const sessions = await recordSessions(page);
+    const token = relay.key.sign({ subscribe: ["**"] });
+    const leaked = forbidTokenInRequests(page, token);
+
+    await page.goto(`http://relay.test:${relay.httpPort}/?name=private-test#jwt=${token}`);
+
+    expect(page.url()).not.toContain("jwt");
+    await expect(page.locator("#now-watching")).toContainText("open this page over https");
+    // Long enough for the WebSocket fallback, which starts at once without
+    // WebTransport, to have opened.
+    await page.waitForTimeout(2_000);
+    for (const session of await sessions()) {
+      expect(session.url).not.toContain(token);
+    }
+    expectNoCleartextToken(await sessions(), token);
+    expect(leaked).toEqual([]);
+  } finally {
+    await browser.close();
+  }
 });

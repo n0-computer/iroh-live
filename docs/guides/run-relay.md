@@ -98,7 +98,9 @@ pin the certificate, and browsers refuse the self-signed one. The media
 relay cannot load a certificate of your own yet. Until it can:
 
 - Serve the viewer to people on a network you control over `http://`, as the
-  media relay does by default.
+  media relay does by default. The viewer sends a token from a plain
+  `http://` page only to a media relay on loopback, so viewers on other
+  machines reach the public area only.
 - Or let publishers attach a relay link over `https://` to a moq-relay that
   has a real certificate, and send browsers there. A moq-relay cannot pull
   tickets over iroh.

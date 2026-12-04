@@ -41,14 +41,17 @@ Do not use `--auth-open` on a media relay that others can reach: anyone
 could read every broadcast on it, and with `--open-pulls` make the media
 relay dial any endpoint. Use `--auth-key` instead, which makes it private,
 so only a session that may read the ticket's path makes it pull. Give
-viewers a JWT that grants reading the ticket's path, in the URL's fragment:
+viewers a JWT that grants reading the ticket's path, in the URL's fragment,
+on a page served over `https://`:
 
 ```text
-http://relay.example:4443/?name=<TICKET>#jwt=<TOKEN>
+https://relay.example/?name=<TICKET>#jwt=<TOKEN>
 ```
 
 The viewer removes the token from the address bar and sends it only to the
-media relay that served the page. Browsers present JWTs only: rcan chains
+media relay that served the page. It does not send a token from a plain
+`http://` page on another machine, since such a page has no WebTransport,
+and its WebSocket fallback would carry the token in clear. Browsers present JWTs only: rcan chains
 are for iroh clients. See [Run a media relay](run-relay.md) and
 [Use tokens](../advanced/tokens.md#on-the-media-relay).
 
