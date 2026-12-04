@@ -291,7 +291,8 @@ fn inspect(args: &RcanInspectArgs) -> Result<String> {
 }
 
 /// What `inspect --principal` leaves out of a relay's decision, as its last line says.
-const NOT_CHECKED: &str = "not checked: the relay's --max-token-lifetime, --rcan-revoked and own paths\n";
+const NOT_CHECKED: &str =
+    "not checked: the relay's --max-token-lifetime, --rcan-revoked and own paths\n";
 
 /// Returns the line that revokes the link of the chain `args` names.
 fn revoke(args: &RcanRevokeArgs) -> Result<String> {
@@ -518,7 +519,10 @@ mod tests {
         })
         .expect("shown");
         assert!(!shown.contains("\nlink 9"), "{shown}");
-        assert!(!shown.contains('\u{202e}') && !shown.contains('\u{200b}'), "{shown}");
+        assert!(
+            !shown.contains('\u{202e}') && !shown.contains('\u{200b}'),
+            "{shown}"
+        );
         assert!(shown.contains("\\u{202e}"), "{shown}");
         assert!(shown.contains("not checked: "), "{shown}");
     }

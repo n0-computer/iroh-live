@@ -284,7 +284,8 @@ fn parse_links(text: &str) -> Result<HashSet<Vec<u8>>, String> {
         .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
         .map(|(nth, line)| {
             // The reason names no part of the line, which may be anything.
-            Chain::parse_link(line).map_err(|err| format!("line {} is no chain link: {err}", nth + 1))
+            Chain::parse_link(line)
+                .map_err(|err| format!("line {} is no chain link: {err}", nth + 1))
         })
         .collect()
 }
@@ -380,9 +381,19 @@ mod tests {
         );
         let until = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
         let reader = MoqCapability::new().with_subscribe(moq_net::Prefix::all());
-        let chain = Chain::issue(team.as_signing_key(), alice.public().as_verifying_key(), &reader, until)
-            .delegate(alice.as_signing_key(), phone.public().as_verifying_key(), None, until)
-            .expect("delegated");
+        let chain = Chain::issue(
+            team.as_signing_key(),
+            alice.public().as_verifying_key(),
+            &reader,
+            until,
+        )
+        .delegate(
+            alice.as_signing_key(),
+            phone.public().as_verifying_key(),
+            None,
+            until,
+        )
+        .expect("delegated");
         let lines = [0, 1].map(|index| chain.link_string(index).expect("a link"));
         let links = lines.clone().map(|line| {
             data_encoding::BASE32_NOPAD_NOCASE
@@ -398,7 +409,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("revoked");
         let ([first, second], [link, _]) = two_links();
-        std::fs::write(&path, format!("# revoked links\n\n{first}\n  {second}  \n")).expect("writes");
+        std::fs::write(&path, format!("# revoked links\n\n{first}\n  {second}  \n"))
+            .expect("writes");
         let file = RevocationFile::load(&path).expect("two links");
         assert!(file.is_revoked(&link));
         let token = format!("rcan2:{first}");
