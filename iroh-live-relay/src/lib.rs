@@ -171,9 +171,37 @@ pub struct Config {
 
     /// Bind address for the web viewer over HTTP.
     ///
-    /// Defaults to the --bind address, over TCP.
+    /// Defaults to the --bind address, over TCP, unless the relay has a
+    /// certificate of its own, which serves the viewer over HTTPS instead.
     #[arg(long)]
     pub http_bind: Option<SocketAddr>,
+
+    /// Serves WebTransport and HTTPS with the certificate chain in this PEM file, instead of a self-signed one.
+    ///
+    /// Needs --tls-key. The relay reads both files again when they change,
+    /// so a renewed certificate takes effect without a restart.
+    #[arg(long, value_name = "PATH", requires = "tls_key")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// The private key of --tls-cert, in a PEM file.
+    #[arg(long, value_name = "PATH", requires = "tls_cert")]
+    pub tls_key: Option<PathBuf>,
+
+    /// Bind address for the web viewer over HTTPS, with the --tls-cert certificate.
+    ///
+    /// Defaults to the --bind address, over TCP, when --tls-cert is set.
+    #[arg(long, requires = "tls_cert")]
+    pub https_bind: Option<SocketAddr>,
+
+    /// moq-relay's own settings, from the `[moq]` table of a config file.
+    ///
+    /// The table takes the keys of moq-relay's config file, such as `cache`,
+    /// `limits`, `quic`, `internal`, `stats`, `cluster` and `drain_timeout`,
+    /// and refuses the ones the relay sets itself: the listeners, TLS, auth,
+    /// logging and socket handoff. [`Relay::bind`] replaces those in code too.
+    #[arg(skip)]
+    #[serde(deserialize_with = "moq_settings")]
+    pub moq: moq_relay::Config,
 
     /// Who may connect, and with which tokens.
     #[command(flatten)]
@@ -403,6 +431,9 @@ macro_rules! file_settings {
 file_settings!(
     "bind" => bind,
     "http_bind" => http_bind,
+    "tls_cert" => tls_cert,
+    "tls_key" => tls_key,
+    "https_bind" => https_bind,
     "auth_open" => auth.open,
     "auth_key" => auth.key,
     "auth_url" => auth.url,
@@ -439,6 +470,8 @@ impl Config {
         };
         let text = std::fs::read_to_string(&path).map_err(|err| file_error(err.to_string()))?;
         let file: Self = toml::from_str(&text).map_err(|err| file_error(err.to_string()))?;
+        // No flag sets the `[moq]` table.
+        self.moq = file.moq.clone();
         self.take_file_settings(file, matches);
         let public = &self.auth.public;
         if self.auth.url.is_some() && !(public.publish.is_empty() && public.subscribe.is_empty()) {
@@ -448,6 +481,55 @@ impl Config {
         }
         Ok(self)
     }
+}
+
+/// The keys of moq-relay's config that the relay sets itself, each with what sets it instead.
+const OWNED_MOQ_SETTINGS: &[(&[&str], &str)] = &[
+    (&["listen", "bind"], "--bind"),
+    (&["listen", "tls", "cert"], "--tls-cert"),
+    (&["listen", "tls", "key"], "--tls-key"),
+    (
+        &["listen", "tls", "generate"],
+        "the relay, which generates a certificate without --tls-cert",
+    ),
+    (&["web", "http", "listen"], "--http-bind"),
+    (&["web", "https", "listen"], "--https-bind"),
+    (&["web", "https", "cert"], "--tls-cert"),
+    (&["web", "https", "key"], "--tls-key"),
+    (
+        &["web", "ws"],
+        "the relay, whose web viewer shares the WebSocket routes",
+    ),
+    (&["auth"], "the --auth-* and --rcan-* settings"),
+    (&["file"], "--config"),
+    (&["log"], "RUST_LOG"),
+    (
+        &["handoff"],
+        "nothing: the relay's iroh endpoint cannot be handed on",
+    ),
+];
+
+/// Parses the `[moq]` table into moq-relay's config, and refuses a key the relay sets itself.
+fn moq_settings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<moq_relay::Config, D::Error> {
+    let table = toml::Table::deserialize(deserializer)?;
+    for (key, instead) in OWNED_MOQ_SETTINGS {
+        let (first, rest) = key.split_first().expect("a key");
+        let mut value = table.get(*first);
+        for part in rest {
+            value = value.and_then(|value| value.get(part));
+        }
+        if value.is_some() {
+            return Err(serde::de::Error::custom(format!(
+                "moq.{} is set by {instead}",
+                key.join(".")
+            )));
+        }
+    }
+    toml::Value::Table(table)
+        .try_into()
+        .map_err(serde::de::Error::custom)
 }
 
 /// Parses a duration as `--max-session` does, such as `12h`.
@@ -471,8 +553,19 @@ fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
 }
 
 impl Config {
-    /// Refuses a config whose file was not merged, or whose access settings contradict each other.
+    /// Refuses a config whose file was not merged, or whose access or listener settings contradict each other.
     fn check(&self) -> Result<(), Error> {
+        let listen_error = |message: &str| {
+            Err(e!(Error::ListenConfig {
+                message: message.to_owned()
+            }))
+        };
+        if self.tls_cert.is_some() != self.tls_key.is_some() {
+            return listen_error("--tls-cert and --tls-key go together");
+        }
+        if self.https_bind.is_some() && self.tls_cert.is_none() {
+            return listen_error("--https-bind needs --tls-cert and --tls-key");
+        }
         if let Some(path) = &self.config_file {
             return Err(e!(Error::ConfigFile {
                 path: path.clone(),
@@ -522,18 +615,45 @@ fn print_startup(relay: &Relay) {
         println!("warning: {warning}");
     }
     let quic_port = relay.quic_addr().port();
-    let http_port = relay.http_addr().port();
     // The e2e test fixtures parse this line.
-    println!("http port: {http_port}");
-    // Plain `http`: the page pins the QUIC certificate's fingerprint from
-    // `/certificate.sha256`, so the browser never prompts.
-    println!("iroh-live relay listening at http://localhost:{http_port}");
-    if quic_port == http_port {
-        println!("  WebTransport on UDP {quic_port}; the page above connects to it for you");
-    } else {
-        println!("  WebTransport on UDP {quic_port}, web viewer on TCP {http_port}");
+    if let Some(http) = relay.http_addr() {
+        println!("http port: {}", http.port());
+    }
+    // The page dials the port it was served from.
+    let page = match (relay.https_addr(), relay.http_addr()) {
+        (Some(https), _) => {
+            println!("https port: {}", https.port());
+            // The certificate names the host, which the relay does not know.
+            println!(
+                "iroh-live relay listening at https://<host>:{}, the host its certificate names",
+                https.port()
+            );
+            Some(https.port())
+        }
+        (None, Some(http)) => {
+            // Plain `http`: the page pins the QUIC certificate's fingerprint
+            // from `/certificate.sha256`, so the browser never prompts.
+            println!(
+                "iroh-live relay listening at http://localhost:{}",
+                http.port()
+            );
+            Some(http.port())
+        }
+        (None, None) => None,
+    };
+    match page {
+        Some(port) if port == quic_port => {
+            println!("  WebTransport on UDP {quic_port}; the page above connects to it for you");
+        }
+        Some(port) => {
+            println!("  WebTransport on UDP {quic_port}, web viewer on TCP {port}");
+        }
+        None => println!("  WebTransport on UDP {quic_port}"),
     }
     println!("  needs a browser with WebTransport: Chromium, or Firefox 153+");
+    if let Some(internal) = relay.internal_addr() {
+        println!("  metrics and sessions at http://{internal}/metrics");
+    }
 }
 
 /// Returns `bind` with a port that is free over both UDP and TCP, when `bind` asks for any port.
@@ -863,6 +983,69 @@ mod tests {
             .expect("valid flags");
         let cli = Cli::from_arg_matches(&matches).expect("valid flags");
         cli.relay.merge_file(&matches)
+    }
+
+    /// The `[moq]` table reaches moq-relay's config, and a key the relay sets itself is refused.
+    #[test]
+    fn the_moq_table_takes_moq_relay_settings_but_not_the_relays_own() {
+        let config: Config = toml::from_str(
+            "[moq]\ndrain_timeout = \"3s\"\n[moq.limits.client]\nannounces = 7\n\
+             [moq.internal]\nlisten = \"127.0.0.1:9100\"\n",
+        )
+        .expect("moq settings");
+        assert_eq!(config.moq.limits.client.announces, 7);
+        assert_eq!(
+            config.moq.internal.listen,
+            Some("127.0.0.1:9100".parse().unwrap())
+        );
+        for (table, flag) in [
+            ("[moq.listen]\nbind = \"[::]:443\"", "--bind"),
+            ("[moq.listen.tls]\ncert = \"a.pem\"", "--tls-cert"),
+            ("[moq.web]\nws = true", "WebSocket"),
+            ("[moq.auth]\npublic = [\"\"]", "--auth-*"),
+            ("[moq.log]\nlevel = \"debug\"", "RUST_LOG"),
+        ] {
+            let err = toml::from_str::<Config>(table)
+                .expect_err(table)
+                .to_string();
+            assert!(err.contains(flag), "{table}: {err}");
+        }
+        assert!(toml::from_str::<Config>("[moq]\nnot_a_setting = 1").is_err());
+    }
+
+    /// The `[moq]` example in the relay reference parses.
+    #[test]
+    fn the_documented_moq_table_parses() {
+        let page = include_str!("../../docs/reference/relay.md");
+        let (_, rest) = page
+            .split_once("### moq-relay settings")
+            .expect("the section");
+        let (_, rest) = rest.split_once("```toml\n").expect("a TOML example");
+        let (example, _) = rest.split_once("```").expect("a closed block");
+        let config: Config = toml::from_str(example).expect("the example parses");
+        assert!(config.moq.internal.listen.is_some());
+        assert_eq!(config.moq.cluster.connect.len(), 1);
+    }
+
+    /// A certificate needs its key, and HTTPS needs a certificate.
+    #[test]
+    fn the_tls_flags_go_together() {
+        parse(&["--tls-cert", "c.pem", "--tls-key", "k.pem"]).expect("a pair");
+        parse(&[
+            "--tls-cert",
+            "c.pem",
+            "--tls-key",
+            "k.pem",
+            "--https-bind",
+            "[::]:443",
+        ])
+        .expect("with HTTPS");
+        assert!(parse(&["--tls-cert", "c.pem"]).is_err());
+        assert!(parse(&["--https-bind", "[::]:443"]).is_err());
+        let mut config = Config::default();
+        config.auth.open = true;
+        config.tls_key = Some("k.pem".into());
+        assert!(matches!(config.check(), Err(Error::ListenConfig { .. })));
     }
 
     /// The example in the docs parses, so it stays in sync with the settings.

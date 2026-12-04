@@ -504,14 +504,18 @@ impl Config {
                         .to_owned(),
                 );
             }
-            let http = self.http_bind.unwrap_or(self.bind);
+            // With a certificate the viewer is on HTTPS, and plain HTTP only on request.
+            let http = match self.tls_cert {
+                Some(_) => self.http_bind,
+                None => Some(self.http_bind.unwrap_or(self.bind)),
+            };
             let browsers_admitted =
                 auth.url.is_none() && (auth.key.is_some() || !auth.public.subscribe.is_empty());
-            if browsers_admitted && !http.ip().is_loopback() {
+            if let Some(http) = http.filter(|http| browsers_admitted && !http.ip().is_loopback()) {
                 warnings.push(format!(
                     "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
-                     loads: a browser's token is only as safe as the network; put a TLS proxy in \
-                     front, or use a trusted network"
+                     loads: a browser's token is only as safe as the network; pass --tls-cert \
+                     and --tls-key, put a TLS proxy in front, or use a trusted network"
                 ));
             }
         }

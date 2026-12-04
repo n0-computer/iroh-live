@@ -94,6 +94,9 @@ pub enum Error {
     /// The access configuration contradicts itself, or would admit nobody.
     #[error("{message}")]
     AccessConfig { message: String },
+    /// The listener settings contradict each other.
+    #[error("{message}")]
+    ListenConfig { message: String },
     /// The `--config` file could not be read, or holds an unknown key or an invalid value.
     #[error("config file {}: {message}", path.display())]
     ConfigFile { path: PathBuf, message: String },
