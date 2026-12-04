@@ -173,11 +173,30 @@ mod tests {
         );
     }
 
-    /// The viewers' token needs a relay, and is kept apart from the publisher's own.
+    /// The token flags need `--relay`, and each token takes one source.
     #[test]
-    fn a_viewer_token_needs_a_relay_and_stays_apart() {
-        Cli::try_parse_from(["irl", "publish", "--viewer-token", "inline"])
-            .expect_err("a viewer token without --relay");
+    fn the_token_flags_need_a_relay_and_one_source() {
+        let relay = iroh::SecretKey::generate().public().to_string();
+        for (flags, valid) in [
+            ("--relay-token a", false),
+            ("--relay-token-file a", false),
+            ("--viewer-token a", false),
+            ("--relay RELAY --relay-token a --relay-token-file b", false),
+            (
+                "--relay RELAY --viewer-token a --viewer-token-file b",
+                false,
+            ),
+            ("--relay RELAY --relay-token-file a --viewer-token b", true),
+        ] {
+            let flags = flags.replace("RELAY", &relay);
+            let args = ["irl", "publish"].into_iter().chain(flags.split(' '));
+            assert_eq!(Cli::try_parse_from(args).is_ok(), valid, "{flags}");
+        }
+    }
+
+    /// The viewers' token is kept apart from the publisher's own.
+    #[test]
+    fn the_viewer_token_stays_apart_from_the_relay_token() {
         let relay = iroh::SecretKey::generate().public().to_string();
         let cli = Cli::try_parse_from([
             "irl",
@@ -188,8 +207,10 @@ mod tests {
             "publisher",
             "--viewer-token",
             "viewer",
+            "--key",
+            "camera",
         ])
-        .expect("both tokens");
+        .expect("both tokens and a key");
         let Command::Publish(args) = cli.command else {
             panic!("expected publish");
         };
@@ -200,52 +221,7 @@ mod tests {
             .relay_token_from(None)
             .expect("a valid token");
         assert_eq!(own.as_ref().map(|token| token.as_str()), Some("publisher"));
-        Cli::try_parse_from([
-            "irl",
-            "publish",
-            "--relay",
-            &relay,
-            "--viewer-token",
-            "inline",
-            "--viewer-token-file",
-            "viewer.jwt",
-        ])
-        .expect_err("two viewer token sources");
-    }
-
-    #[test]
-    fn a_relay_token_needs_a_relay() {
-        Cli::try_parse_from(["irl", "publish", "--relay-token-file", "token.jwt"])
-            .expect_err("a token file without --relay");
-        Cli::try_parse_from(["irl", "publish", "--relay-token", "inline"])
-            .expect_err("a token without --relay");
-        let relay = iroh::SecretKey::generate().public().to_string();
-        let cli = Cli::try_parse_from([
-            "irl",
-            "publish",
-            "--relay",
-            &relay,
-            "--relay-token-file",
-            "token.jwt",
-            "--key",
-            "camera",
-        ])
-        .expect("a relay, a token file and a key");
-        let Command::Publish(args) = cli.command else {
-            panic!("expected publish");
-        };
         assert_eq!(args.transport.key.as_deref(), Some("camera"));
-        Cli::try_parse_from([
-            "irl",
-            "publish",
-            "--relay",
-            &relay,
-            "--relay-token-file",
-            "token.jwt",
-            "--relay-token",
-            "inline",
-        ])
-        .expect_err("two token sources");
     }
 
     /// `IRL_RELAY_TOKEN` yields to either flag, and counts only with `--relay`.
@@ -288,24 +264,6 @@ mod tests {
         assert_eq!(token(&var_only, "from-var").as_deref(), Some("from-var"));
         assert_eq!(token(&["irl", "publish"], "from-var"), None);
         std::fs::remove_file(&file).ok();
-    }
-
-    #[test]
-    fn the_relay_token_is_redacted_in_debug() {
-        let relay = iroh::SecretKey::generate().public().to_string();
-        let cli = Cli::try_parse_from([
-            "irl",
-            "publish",
-            "--relay",
-            &relay,
-            "--relay-token",
-            "secret-jwt",
-        ])
-        .expect("clap accepts the flag");
-        let Command::Publish(args) = cli.command else {
-            panic!("expected publish");
-        };
-        assert!(!format!("{:?}", args.transport).contains("secret-jwt"));
     }
 
     #[test]

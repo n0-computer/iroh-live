@@ -49,7 +49,7 @@ pub(crate) struct TransportArgs {
         requires = "relay",
         conflicts_with = "relay_token_file"
     )]
-    pub(crate) relay_token: Option<SecretString>,
+    pub(crate) relay_token: Option<Token>,
 
     /// Presents the token in this file to --relay: a JWT, or an rcan capability chain.
     ///
@@ -69,7 +69,7 @@ pub(crate) struct TransportArgs {
         requires = "relay",
         conflicts_with = "viewer_token_file"
     )]
-    pub(crate) viewer_token: Option<SecretString>,
+    pub(crate) viewer_token: Option<Token>,
 
     /// Puts the token in this file in the printed ticket, for viewers to present to --relay.
     ///
@@ -88,31 +88,6 @@ pub(crate) struct TransportArgs {
 /// The environment variable `irl publish` reads a relay token from.
 pub(crate) const RELAY_TOKEN_VAR: &str = "IRL_RELAY_TOKEN";
 
-/// A string that `Debug` prints redacted, for secrets in arguments.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct SecretString(String);
-
-impl SecretString {
-    /// Returns the secret.
-    pub(crate) fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Debug for SecretString {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("<redacted>")
-    }
-}
-
-impl std::str::FromStr for SecretString {
-    type Err = std::convert::Infallible;
-
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
-        Ok(Self(s.to_owned()))
-    }
-}
-
 impl TransportArgs {
     /// Returns the token to present to the relay, from --relay-token, its file, or its variable.
     ///
@@ -124,22 +99,22 @@ impl TransportArgs {
     /// Returns the token to present to the relay, with `var` as the variable's value.
     pub(crate) fn relay_token_from(&self, var: Option<String>) -> Result<Option<Token>> {
         let var = var.filter(|_| self.relay.is_some());
-        let token = read_token(
+        read_token(
             self.relay_token.as_ref(),
             self.relay_token_file.as_deref(),
             var,
-        )?;
-        token.map(|token| parse_token(&token, "relay")).transpose()
+            "relay",
+        )
     }
 
     /// Returns the token for viewers to present to the relay, from --viewer-token or its file.
     pub(crate) fn viewer_token(&self) -> Result<Option<Token>> {
-        let token = read_token(
+        read_token(
             self.viewer_token.as_ref(),
             self.viewer_token_file.as_deref(),
             None,
-        )?;
-        token.map(|token| parse_token(&token, "viewer")).transpose()
+            "viewer",
+        )
     }
 
     /// Returns whether the node accepts subscribers, which `--no-serve` turns off.
@@ -152,27 +127,22 @@ impl TransportArgs {
     }
 }
 
-/// Returns the token of a flag, of its file, or of an environment variable, in that order.
+/// Returns the `which` token of a flag, of its file, or of an environment variable, in that order.
 fn read_token(
-    flag: Option<&SecretString>,
+    flag: Option<&Token>,
     file: Option<&std::path::Path>,
     var: Option<String>,
-) -> Result<Option<String>> {
-    Ok(match (flag, file) {
-        (Some(token), _) => Some(token.expose().to_owned()),
-        (None, Some(path)) => Some(crate::rcan::read_token_file(path)?),
-        (None, None) => var,
-    })
-}
-
-/// Parses the `which` token, as a relay or a viewer token.
-fn parse_token(token: &str, which: &str) -> Result<Token> {
-    let token = token.trim();
-    if token.is_empty() {
-        return Err(anyerr!("the {which} token is empty"));
-    }
-    token
+    which: &str,
+) -> Result<Option<Token>> {
+    let text = match (flag, file, var) {
+        (Some(token), _, _) => return Ok(Some(token.clone())),
+        (None, Some(path), _) => crate::rcan::read_token_file(path)?,
+        (None, None, Some(var)) => var,
+        (None, None, None) => return Ok(None),
+    };
+    text.trim()
         .parse()
+        .map(Some)
         .map_err(|err| anyerr!("invalid {which} token: {err}"))
 }
 
