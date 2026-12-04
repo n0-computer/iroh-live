@@ -746,7 +746,7 @@ fn policy_config() -> reconnect::Config {
 /// the media relay refuses tokens that did not change since. This starts it again
 /// after a pause instead, so the link stays attached to a media relay that is down
 /// at attach time. The pause doubles up to [`REDIAL_MAX`], and resets when a
-/// run established a session.
+/// run ends a session that lasted [`STABLE_SESSION`] (see [`next_pause`]).
 async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToken) {
     let LinkParts {
         shared,
@@ -775,7 +775,7 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
         status: status.clone(),
         monitor: None,
         drivers: JoinSet::new(),
-        established: false,
+        established: None,
     };
     let mut pause = REDIAL_MIN;
     loop {
@@ -792,9 +792,13 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
             uplink.close(&policy).await;
             break;
         };
-        if std::mem::take(&mut uplink.established) {
-            pause = REDIAL_MIN;
-        }
+        // The run's session is gone, so its last reading is too.
+        uplink.offline();
+        pause = next_pause(
+            pause,
+            uplink.established.take(),
+            tokio::time::Instant::now(),
+        );
         // Equal jitter, half the pause plus a random half, so relays that
         // dropped together do not redial together.
         let jittered = pause.mul_f64(jitter_factor());
@@ -866,8 +870,8 @@ struct IrohUplink {
     monitor: Option<AbortOnDropHandle<()>>,
     /// The drivers of the live session and of one draining after a GOAWAY.
     drivers: JoinSet<()>,
-    /// Whether the current run of the policy established a session.
-    established: bool,
+    /// When the current run of the policy last established a session.
+    established: Option<tokio::time::Instant>,
 }
 
 impl IrohUplink {
@@ -916,7 +920,7 @@ impl IrohUplink {
                 // The relay accepted the session's credential, so a refusal is ruled out.
                 Action::Established(_) => {
                     debug!("the relay accepted the session");
-                    self.established = true;
+                    self.established = Some(tokio::time::Instant::now());
                     self.status.set(RelayStatus::Connected).ok();
                 }
                 Action::Migrating => info!("the relay sent a GOAWAY, migrating"),
@@ -1045,6 +1049,23 @@ fn handshake_verdict(err: &moq_net::Error) -> Verdict {
     }
 }
 
+/// Returns the pause before the next run, after a run that waited `pause` before it.
+///
+/// Resets to [`REDIAL_MIN`] only when the run's last session, established at
+/// `established`, lasted [`STABLE_SESSION`] by `now`. A relay that accepts
+/// each session and drops it at once, such as with a GOAWAY whose redirect
+/// the policy refuses, so still meets a growing pause.
+fn next_pause(
+    pause: Duration,
+    established: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+) -> Duration {
+    match established {
+        Some(at) if now.saturating_duration_since(at) >= STABLE_SESSION => REDIAL_MIN,
+        _ => pause,
+    }
+}
+
 /// Returns a factor in `[0.5, 1)` from the clock, random enough to spread redials.
 fn jitter_factor() -> f64 {
     let nanos = std::time::SystemTime::now()
@@ -1161,6 +1182,22 @@ mod tests {
             Some(Refusal::Unauthorized)
         );
         assert_eq!(LinkFailure::Moq(moq_net::Error::Timeout).refusal(), None);
+    }
+
+    #[test]
+    fn only_a_session_that_lasted_resets_the_redial_pause() {
+        let now = tokio::time::Instant::now() + STABLE_SESSION * 2;
+        let grown = REDIAL_MIN * 8;
+        assert_eq!(next_pause(grown, None, now), grown);
+        assert_eq!(
+            next_pause(grown, Some(now - Duration::from_millis(50)), now),
+            grown,
+            "a session dropped at once reset the pause"
+        );
+        assert_eq!(
+            next_pause(grown, Some(now - STABLE_SESSION), now),
+            REDIAL_MIN
+        );
     }
 
     #[test]
