@@ -78,13 +78,13 @@ browser has no endpoint id.
 
 ## Browser support
 
-The viewer needs WebTransport. Chromium works, and Firefox needs version 153
-or newer. Safari does not work. Earlier Firefox versions allow only two
-concurrent streams that the server opens
+The viewer prefers WebTransport, which Chromium and Firefox 153 or newer
+offer. Other browsers, and networks that block UDP, fall back to WebSocket
+on the same HTTP port, which carries the same session over TCP with more
+latency under loss. Earlier Firefox versions allow only two concurrent
+streams that the server opens
 ([bug 2046262](https://bugzilla.mozilla.org/show_bug.cgi?id=2046262)), so
-`@moq/net` refuses them and falls back to WebSocket, which this media relay
-does not serve. The connection then fails with a 404 on
-`ws://localhost:4443/<name>`.
+`@moq/net` uses WebSocket there too.
 
 ## The web client
 

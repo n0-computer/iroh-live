@@ -106,12 +106,6 @@ Open the media relay over `http://`, not `https://`. The page pins the media rel
 self-signed certificate, which only works from an `http:` page. See
 [Watch in a browser](../guides/browsers.md).
 
-### The browser connects, then fails with a 404 on `ws://`
-
-The browser has no usable WebTransport and fell back to WebSocket, which the
-media relay does not serve. Use Chromium, or Firefox 153 or newer. Safari does not
-work.
-
 ### The media relay refuses a ticket
 
 The media relay pulls a ticket only for a session whose token lets it pull

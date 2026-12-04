@@ -9,7 +9,6 @@ use std::{
     },
 };
 
-use axum::{extract::Path, routing::get};
 use iroh::{Endpoint, EndpointId, SecretKey, protocol::RouterBuilder};
 use iroh_live_node::{EndpointConfig, Mdns};
 use moq_relay::cluster::Cluster;
@@ -19,7 +18,7 @@ use tracing::{info, warn};
 
 use crate::{
     Access, Browsers, Config, Error, admit, iroh_sessions::IrohSessions, pull, relay_error,
-    serve_embedded_file, shared_port,
+    serve_viewer, shared_port,
 };
 
 /// A relay with its listeners bound, ready to mount on a router and run.
@@ -99,9 +98,6 @@ impl Relay {
         // Self-signed TLS. No ACME yet.
         relay_config.listen.tls.generate = vec!["localhost".to_string()];
         relay_config.web.http.listen = Some(http_bind);
-        // The viewer serves `/` and every other path, which the WebSocket
-        // fallback would take.
-        relay_config.web.ws = false;
         let mut moq = moq_relay::Relay::load(relay_config)
             .await
             .map_err(relay_error)?;
@@ -201,16 +197,14 @@ impl Relay {
     /// Returns the relay's HTTP routes: moq-relay's and the web viewer's.
     ///
     /// Add routes to them and pass the result to [`with_web`](Self::with_web).
-    /// moq-relay's routes serve `/certificate.sha256` and apply CORS to GETs.
+    /// moq-relay's routes serve `/certificate.sha256`, the WebSocket fallback
+    /// on every other path, and apply CORS to GETs. A plain GET of `/` or of
+    /// a file of the viewer gets the viewer instead.
     pub fn web_routes(&self) -> axum::Router {
         self.moq
             .web()
             .routes()
-            .route("/", get(|| async { serve_embedded_file("index.html") }))
-            .route(
-                "/{*path}",
-                get(|Path(path): Path<String>| async move { serve_embedded_file(&path) }),
-            )
+            .layer(axum::middleware::from_fn(serve_viewer))
     }
 
     /// Returns this relay serving `routes` over HTTP, instead of [`web_routes`](Self::web_routes).

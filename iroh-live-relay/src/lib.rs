@@ -385,7 +385,7 @@ fn print_startup(relay: &Relay) {
     } else {
         println!("  WebTransport on UDP {quic_port}, web viewer on TCP {http_port}");
     }
-    println!("  needs a browser with WebTransport: Chromium, or Firefox 153+");
+    println!("  browsers without WebTransport fall back to WebSocket on TCP {http_port}");
 }
 
 /// Returns `bind` with a port that is free over both UDP and TCP, when `bind` asks for any port.
@@ -590,18 +590,30 @@ pub(crate) fn hold_pull(
     }))
 }
 
-/// Serves a file of the embedded web viewer, or a 404.
-pub(crate) fn serve_embedded_file(path: &str) -> axum::response::Response {
-    let mime = mime_from_path(path);
-    match WEB_DIR.get_file(path) {
-        Some(file) => (
-            axum::http::StatusCode::OK,
-            [(axum::http::header::CONTENT_TYPE, mime)],
-            file.contents(),
-        )
-            .into_response(),
-        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+/// Serves the embedded web viewer to a plain GET of `/` or of one of its files.
+///
+/// Every other request, a WebSocket upgrade included, goes on to moq-relay's
+/// routes, whose catch-all serves the WebSocket fallback on any path.
+pub(crate) async fn serve_viewer(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let upgrade = request.headers().contains_key(axum::http::header::UPGRADE);
+    if request.method() == axum::http::Method::GET && !upgrade {
+        let path = match request.uri().path().trim_start_matches('/') {
+            "" => "index.html",
+            path => path,
+        };
+        if let Some(file) = WEB_DIR.get_file(path) {
+            return (
+                axum::http::StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, mime_from_path(path))],
+                file.contents(),
+            )
+                .into_response();
+        }
     }
+    next.run(request).await
 }
 
 /// Returns the content type for a file name, from its extension.

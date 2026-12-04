@@ -1,0 +1,147 @@
+//! The relay's HTTP port serves the web viewer and moq-relay's WebSocket fallback side by side.
+
+use std::future::IntoFuture;
+
+use iroh_live_node::test_util::{endpoint, step};
+use iroh_live_relay::{Config, Relay};
+use moq_net::origin;
+use n0_future::task::AbortOnDropHandle;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// A relay on a free port shared by QUIC and HTTP, with its router.
+struct Running {
+    port: u16,
+    _router: iroh::protocol::Router,
+    _task: AbortOnDropHandle<()>,
+}
+
+async fn start() -> Running {
+    let endpoint = endpoint().await;
+    let mut config = Config::default();
+    config.bind = "127.0.0.1:0".parse().expect("an address");
+    let relay = Relay::bind(config, endpoint.clone())
+        .await
+        .expect("the relay binds")
+        .with_signals(false);
+    let port = relay.http_addr().port();
+    assert_eq!(port, relay.quic_addr().port());
+    let router = relay
+        .mount(iroh::protocol::Router::builder(endpoint))
+        .spawn();
+    let task = AbortOnDropHandle::new(tokio::spawn(async move {
+        relay.run().await.expect("the relay runs");
+    }));
+    Running {
+        port,
+        _router: router,
+        _task: task,
+    }
+}
+
+/// Returns a moq-tokio client that trusts the relay's self-signed certificate.
+fn client() -> moq_tokio::Client {
+    let mut connect = moq_tokio::connect::Config::default();
+    connect.tls.insecure = Some(true);
+    connect
+        .init(moq_tokio::quic::Config::default())
+        .expect("a client")
+        .with_reconnect(false)
+}
+
+/// Sends a plain HTTP/1.1 GET for `path` and returns the response head and body.
+async fn get(port: u16, path: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connects");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.expect("writes");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.expect("reads");
+    response
+}
+
+/// A browser loads the viewer over plain HTTP from the root and by file name.
+#[tokio::test]
+async fn a_plain_get_serves_the_viewer() {
+    let relay = start().await;
+    for path in ["/", "/?name=hello", "/index.html", "/publish.html"] {
+        let response = step("the viewer", get(relay.port, path)).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        assert!(response.contains("text/html"), "{path}: {response}");
+    }
+    let response = step("the fingerprint", get(relay.port, "/certificate.sha256")).await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+}
+
+/// A client without WebTransport reads over the WebSocket fallback what another published over WebTransport.
+#[tokio::test]
+async fn a_websocket_session_reads_a_webtransport_broadcast() {
+    let relay = start().await;
+    let published = moq_tokio::origin::spawn();
+    let broadcast = published
+        .route("anon/over-ws", origin::RouteOptions::default())
+        .expect("a broadcast");
+    let track = broadcast
+        .broadcast()
+        .create_track(
+            "data",
+            moq_net::track::Info::default().with_timescale(moq_net::Timescale::MILLI),
+        )
+        .expect("a track");
+    let group = track
+        .append_group(moq_net::frame::Frame::new(
+            moq_net::Timestamp::ZERO,
+            b"hello".as_slice(),
+        ))
+        .expect("a group");
+    group.finish().expect("finishes");
+    let url = format!("https://localhost:{}", relay.port);
+    let _publisher = step(
+        "the WebTransport session",
+        client()
+            .with_publisher(published.consume())
+            .connect(url.parse::<url::Url>().expect("a url"))
+            .into_future(),
+    )
+    .await
+    .expect("the publisher connects");
+
+    let read = moq_tokio::origin::spawn();
+    let url = format!("ws://localhost:{}/", relay.port);
+    let session = step(
+        "the WebSocket session",
+        client()
+            .with_subscriber(read.clone())
+            .connect(url.parse::<url::Url>().expect("a url"))
+            .into_future(),
+    )
+    .await
+    .expect("the WebSocket session connects");
+    assert_eq!(session.transport(), Some(moq_tokio::Transport::WebSocket));
+    let broadcast = step("the broadcast", async {
+        read.consume()
+            .follow("anon/over-ws", None)
+            .expect("a valid path")
+            .available()
+            .await
+    })
+    .await
+    .expect("no error")
+    .expect("the broadcast");
+    let track = broadcast.track("data").expect("a track");
+    let frame = step("the frame", async {
+        let mut subscriber = track.subscribe(None).await.expect("subscribes");
+        let mut group = subscriber
+            .recv_group()
+            .await
+            .expect("no error")
+            .expect("a group");
+        group
+            .read_frame()
+            .await
+            .expect("no error")
+            .expect("a frame")
+    })
+    .await;
+    assert_eq!(&frame.payload[..], b"hello");
+}
