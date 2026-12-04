@@ -277,6 +277,8 @@ impl Revocations for RevocationFile {
 ///
 /// Fails with the number of the first line that is no link, and why.
 fn parse_links(text: &str) -> Result<HashSet<Vec<u8>>, String> {
+    // Some editors start a file with a byte order mark; elsewhere it refuses the line.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     text.lines()
         .map(str::trim)
         .enumerate()
@@ -498,5 +500,22 @@ mod tests {
         assert!(!file.refresh());
         assert!(!file.refresh());
         assert!(file.is_revoked(&one));
+    }
+
+    /// A file saved with a byte order mark or Windows line endings reads as the same links.
+    #[test]
+    fn a_revocation_file_takes_a_byte_order_mark_and_crlf() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("revoked");
+        let ([first, second], [one, two]) = two_links();
+        for text in [
+            format!("\u{feff}{first}\r\n{second}\r\n"),
+            format!("\u{feff}# revoked links\r\n{first}\r\n{second}"),
+            format!("{first}\r\n{second}\r\n"),
+        ] {
+            std::fs::write(&path, &text).expect("writes");
+            let file = RevocationFile::load(&path).expect("two links");
+            assert!(file.is_revoked(&one) && file.is_revoked(&two), "{text:?}");
+        }
     }
 }
