@@ -234,6 +234,7 @@ pub struct AuthConfig {
         value_name = "URL",
         conflicts_with_all = ["auth_public_publish", "auth_public_subscribe"]
     )]
+    #[serde(deserialize_with = "auth_url")]
     pub url: Option<url::Url>,
 
     /// Lets iroh clients also publish at their own paths, `live/<id>/...` and `rooms/<id>/...`.
@@ -488,6 +489,19 @@ fn toml_error(text: &str, err: &toml::de::Error) -> String {
 fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
     let text = String::deserialize(deserializer)?;
     humantime::parse_duration(&text).map_err(serde::de::Error::custom)
+}
+
+/// Parses `auth.url`, with an error that does not quote the URL.
+///
+/// The URL may carry the auth server's secret as its password, and the url
+/// crate's own error quotes the whole string.
+fn auth_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<url::Url>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    url::Url::parse(&text)
+        .map(Some)
+        .map_err(|err| serde::de::Error::custom(format!("auth.url is no valid URL: {err}")))
 }
 
 /// Parses a token lifetime as `--max-token-lifetime` does: a duration, or `never`.
@@ -1185,5 +1199,24 @@ mod tests {
         assert!(err.to_string().contains("keys"), "{err}");
         let err = conflict.unwrap().expect_err("a URL and public prefixes");
         assert!(matches!(err, Error::ConfigFile { .. }), "{err}");
+    }
+
+    /// An `auth.url` that is no URL is reported without its text, which may hold the auth server's password.
+    #[test]
+    fn an_invalid_auth_url_does_not_print_its_password() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("relay.toml");
+        let file = path.to_str().expect("a UTF-8 path");
+        for url in [
+            "https://relay:hunter2@auth example/",
+            "//relay:hunter2@auth.example/",
+            "https://relay:hunter2@auth.example:99999/",
+        ] {
+            std::fs::write(&path, format!("[auth]\nurl = \"{url}\"\n")).expect("writes the file");
+            let err = parse_with_file(&["--config", file]).expect_err(url);
+            let text = format!("{err:#}");
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(text.contains("auth.url"), "{text}");
+        }
     }
 }
