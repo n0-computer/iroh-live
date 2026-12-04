@@ -176,7 +176,7 @@ impl Access {
             .rcan
             .principals
             .iter()
-            .any(|principal| principal.key() == relay_id)
+            .any(|principal| *principal.key() == relay_id)
         {
             return Err(config_error(
                 "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
@@ -414,6 +414,13 @@ impl Config {
             }
             _ => {}
         }
+        if auth.url.is_some() && !(auth.public.publish.is_empty() && auth.public.subscribe.is_empty())
+        {
+            return Err(config_error(
+                "--auth-url conflicts with the --auth-public-* prefixes, as in moq-relay; pass one \
+                 or the other",
+            ));
+        }
         for (flag, prefixes) in [
             ("--auth-public-publish", &auth.public.publish),
             ("--auth-public-subscribe", &auth.public.subscribe),
@@ -459,7 +466,7 @@ impl Config {
                 return Err(config_error(format!(
                     "--rcan-principal {} is listed more than once; give each key one root, \
                      or use a key per root",
-                    principal.key().fmt_short()
+                    principal.key()
                 )));
             }
         }
@@ -526,14 +533,12 @@ impl Config {
                 verifiers.push(format!("JWTs checked with {}", path.display()));
             }
             if !auth.rcan.principals.is_empty() {
+                // In full: a short form of two keys may read the same.
                 let principals: Vec<String> = auth
                     .rcan
                     .principals
                     .iter()
-                    .map(|principal| match principal.root().as_str() {
-                        "" => principal.key().fmt_short().to_string(),
-                        root => format!("{}@{root}", principal.key().fmt_short()),
-                    })
+                    .map(ToString::to_string)
                     .collect();
                 verifiers.push(format!("rcan chains from {}", principals.join(", ")));
             }
@@ -547,6 +552,17 @@ impl Config {
                     verifiers.join(", "),
                     format_duration(auth.max_session)
                 ));
+                match auth.own_paths {
+                    OwnPaths::None => {}
+                    OwnPaths::Tokens => lines.push(
+                        "  own paths: for chains from a principal without a root, and for JWTs \
+                         that publish somewhere and may grant every path"
+                            .to_owned(),
+                    ),
+                    OwnPaths::Everyone => {
+                        lines.push("  own paths: for every token, and without one".to_owned())
+                    }
+                }
             }
             if let Some(prefix) = auth
                 .public

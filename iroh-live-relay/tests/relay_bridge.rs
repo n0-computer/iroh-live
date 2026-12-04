@@ -3105,6 +3105,51 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     publisher.shutdown().await;
 }
 
+/// A principal's root bounds its chains' pulls: one rooted at `live` pulls a ticket there, and one rooted elsewhere does not.
+#[tokio::test]
+async fn a_rooted_principal_pulls_only_under_its_root() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let (live, spaces) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+    let mut config = Config::default();
+    config.auth.rcan.principals = vec![
+        iroh_live_relay::RcanPrincipal::new(live.public()).with_root(prefix("live")),
+        iroh_live_relay::RcanPrincipal::new(spaces.public()).with_root(prefix("spaces/team")),
+    ];
+    let relay = TestRelay::with_config(config).start().await;
+    let (publisher, broadcast, ticket) = start_publisher("guarded").await;
+    let name = ticket.to_string();
+    let path = ticket.path().to_string();
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
+
+    let (_outside_endpoint, outside) = relay_node().await;
+    let chain = delegated_chain(
+        &spaces,
+        outside.id(),
+        capability.clone(),
+        Duration::from_secs(600),
+    );
+    let _outside_link = attach_at_ticket(&outside, &relay, &name, Some(chain));
+    assert!(
+        !routed_soon(&relay.cluster.origin, &path).await,
+        "the relay pulled outside the principal's root"
+    );
+
+    let (_inside_endpoint, inside) = relay_node().await;
+    let chain = delegated_chain(&live, inside.id(), capability, Duration::from_secs(600));
+    let _inside_link = attach_at_ticket(&inside, &relay, &name, Some(chain));
+    assert!(
+        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
+        "the relay did not pull under the principal's root"
+    );
+
+    outside.shutdown().await;
+    inside.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
 /// Pulling is a right of its own: a JWT never pulls, and a chain only with `use`.
 #[tokio::test]
 async fn a_token_that_only_reads_the_ticket_path_does_not_pull() {
@@ -3144,6 +3189,50 @@ async fn a_token_that_only_reads_the_ticket_path_does_not_pull() {
 
     jwt_holder.shutdown().await;
     reader.shutdown().await;
+    puller.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// A chain with read and use pulls nothing once one of its links is revoked.
+#[tokio::test]
+async fn a_revoked_chain_does_not_pull() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let (publisher, broadcast, ticket) = start_publisher("guarded").await;
+    let name = ticket.to_string();
+    let path = ticket.path().to_string();
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
+    let (_revoked_endpoint, revoked_holder) = relay_node().await;
+    let chain = delegated_chain(
+        &team,
+        revoked_holder.id(),
+        capability.clone(),
+        Duration::from_secs(600),
+    );
+    let revoked = NamedTempFile::new().expect("a temp file");
+    revoke_first_link(revoked.path(), &chain);
+    let mut config = principal_config(&team);
+    config.auth.rcan.revoked = Some(revoked.path().to_owned());
+    let relay = TestRelay::with_config(config).start().await;
+
+    let _revoked_link = attach_at_ticket(&revoked_holder, &relay, &name, Some(chain));
+    assert!(
+        !routed_soon(&relay.cluster.origin, &path).await,
+        "the relay pulled for a revoked chain"
+    );
+
+    let (_puller_endpoint, puller) = relay_node().await;
+    let chain = delegated_chain(&team, puller.id(), capability, Duration::from_secs(600));
+    let _puller_link = attach_at_ticket(&puller, &relay, &name, Some(chain));
+    assert!(
+        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
+        "the relay did not pull for a chain that is not revoked"
+    );
+
+    revoked_holder.shutdown().await;
     puller.shutdown().await;
     drop(broadcast);
     publisher.shutdown().await;

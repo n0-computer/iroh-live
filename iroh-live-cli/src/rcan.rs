@@ -11,7 +11,7 @@ use std::{
 
 use iroh::{EndpointId, PublicKey};
 use iroh_live::node::policy::{
-    Chain, ChainError, MoqCapability, Purpose, RcanVerifier, parse_principal,
+    Chain, ChainError, MoqCapability, Principal, Purpose, RcanVerifier,
 };
 use moq_net::Prefixes;
 use n0_error::{Result, anyerr};
@@ -257,12 +257,14 @@ fn inspect(args: &RcanInspectArgs) -> Result<String> {
     let Some(principal) = &args.principal else {
         return Ok(out);
     };
-    let (key, root) = parse_principal::<PublicKey>(principal).map_err(|err| anyerr!("--{err}"))?;
+    let principal: Principal<PublicKey> =
+        principal.parse().map_err(|err| anyerr!("--{err}"))?;
     let peer: EndpointId = match args.peer {
         Some(peer) => peer,
         None => public_key(chain.holder().as_bytes())?,
     };
-    let verifier = RcanVerifier::new(key.as_verifying_key()).with_root(root);
+    let verifier = RcanVerifier::new(principal.key().as_verifying_key())
+        .with_root(principal.root().clone());
     match verifier.verify_chain(&chain, &peer, Purpose::Session) {
         Ok(authorization) => {
             let pulls = verifier

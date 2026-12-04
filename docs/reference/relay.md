@@ -89,6 +89,9 @@ an `[auth]` table, with these keys:
 A list flag is an array, such as `subscribe = ["demo"]`, a switch is a
 boolean, and a value or a duration is a string, such as
 `own_paths = "tokens"` or `max_session = "12h"`. An unknown key is an error.
+A relative path in the file, such as `key = "public.jwk"`, resolves against
+the media relay's working directory, as on the command line, and not
+against the file's directory.
 A flag on the command line replaces the file's value, a list included.
 [Run a media relay](../guides/run-relay.md#from-a-config-file) has an
 example.
@@ -175,11 +178,15 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 - A session without any credential gets exactly the `--auth-public-*`
   prefixes, rooted at `/`, for browsers and iroh clients alike. Without
   prefixes it is refused.
-- `--auth-own-paths tokens` adds an iroh client's own paths when its token
-  may grant every path: a JWT rooted at `/` and signed by a key without a
-  scope, or a chain from a principal without a root. `--auth-own-paths everyone` adds them for every iroh
-  client, with a token or without. Anyone can make a new endpoint id, so
-  then anyone may publish.
+- `--auth-own-paths tokens` adds an iroh client's own paths when it holds
+  a chain from a principal without a root, which is bound to the client's
+  key, or a JWT that already lets it publish somewhere and may grant every
+  path: rooted at `/` and signed by a key without a scope. A JWT is a bearer
+  token, so a read-only one never adds them: a viewer link shared with
+  `?jwt=` would otherwise let anyone who opens it publish.
+- `--auth-own-paths everyone` adds them for every iroh client, with any
+  token or without one, so a token never grants less than no token. Anyone
+  can make a new endpoint id, so then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
   bound the media relay sends an iroh client a GOAWAY, and the client dials
   a new session with its token while the old one serves for up to five
@@ -206,7 +213,8 @@ each other:
 
 - No access setting at all.
 - `--auth-open` with any setting of a private media relay.
-
+- `--auth-url` with an `--auth-public-*` prefix, on the command line or in a
+  config file.
 - A public publish prefix that reaches `live/<id>/...` or `rooms/<id>/...`,
   such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for
@@ -331,7 +339,16 @@ applies only when the next check reads the same file, and a file that is
 gone or cannot be read keeps the links last read, so a file caught
 mid-rewrite lifts no revocation. Write the new list to another file, such
 as `revoked.txt.new`, and rename it over the old one with
-`mv revoked.txt.new revoked.txt`, which replaces it at once.
+`mv revoked.txt.new revoked.txt`, so the media relay never reads it
+half-written: its new links still apply at once, and the links it drops on
+the second check. A byte order mark at the start of the file and Windows
+line endings are fine.
+
+A line revokes one link, not a key. A link names the key it delegates to,
+and the holder of the link before it can sign a new link to that same key,
+which no line in the file covers. When a device's key leaks, revoke its
+link, and have whoever delegated to it stop doing so, or revoke their link
+too and issue the rest of the chain again.
 
 ## Embedding
 
