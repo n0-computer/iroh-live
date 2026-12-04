@@ -74,8 +74,9 @@ fn ladder() -> VideoEncoding {
 
 `VideoRendition::p360()` is 640x360 at 500 kbit/s, and `p720()` is 1280x720
 at 1.8 Mbit/s. A rendition's frame rate follows the source unless `rate` is
-set. `LocalBroadcast::set_spec` takes a `VideoEncoding` such as this ladder
-in place of `MediaEncoding::default()`.
+set. `MediaSpec::with_video_encoding` takes a `VideoEncoding` such as this
+ladder, and `LocalBroadcast::set_media` keeps it for later sources of the
+same broadcast, so a camera switch keeps the ladder.
 
 Each audio group carries 100 ms by default. Shorter groups lose less audio
 when a packet is lost and let a viewer join a little closer to live. Longer
@@ -84,11 +85,11 @@ group:
 
 ```rust,no_run
 # use std::time::Duration;
-# use iroh_live::media::{AudioSource, LocalBroadcast, audio_encoding};
+# use iroh_live::media::{AudioEncoding, AudioSource, LocalBroadcast};
 # fn run(broadcast: &LocalBroadcast, microphone: AudioSource) -> Result<(), Box<dyn std::error::Error>> {
 broadcast.set_audio(
     microphone,
-    audio_encoding::voice().with_group_span(Duration::from_millis(20)),
+    AudioEncoding::voice().with_group_span(Duration::from_millis(20)),
 )?;
 # Ok(())
 # }

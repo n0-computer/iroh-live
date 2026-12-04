@@ -154,7 +154,7 @@ pub(super) async fn run_raw(
     // Anchors at the first frame any rendition encodes. The clones share the
     // anchor, so every rendition carries the same timestamp for a picture.
     let mut source_clock = SourceClock::new(clock);
-    if encoding.record_timestamps {
+    if encoding.record_timing {
         source_clock = source_clock.recording(timestamps);
     }
 
@@ -955,6 +955,11 @@ mod tests {
         assert!(source_clock.map(at(0), None) > ahead);
     }
 
+    /// Returns the source timestamp `log` recorded for the frame published at `published`.
+    fn source_at(log: &TimestampLog, published: moq_net::Timestamp) -> Option<moq_net::Timestamp> {
+        log.get(published).map(|timing| timing.source_timestamp)
+    }
+
     /// A recording source clock finds the source timestamp of each frame it mapped, across a break.
     #[test]
     fn a_recording_source_clock_maps_back_to_the_source() {
@@ -963,20 +968,24 @@ mod tests {
         let captured = Instant::now();
         let pattern = source_clock.map(at(80_000_000), Some(captured));
         let camera = source_clock.map(at(20_000), None);
-        assert_eq!(log.source(pattern), Some(at(80_000_000)));
-        assert_eq!(log.source(camera), Some(at(20_000)));
+        assert_eq!(source_at(&log, pattern), Some(at(80_000_000)));
+        assert_eq!(source_at(&log, camera), Some(at(20_000)));
         assert_eq!(
             log.get(pattern).and_then(|logged| logged.captured_at),
             Some(captured)
         );
-        assert_eq!(log.source(at(1)), None, "nothing was published at 1 us");
+        assert_eq!(
+            source_at(&log, at(1)),
+            None,
+            "nothing was published at 1 us"
+        );
     }
 
     /// An entry is the two timestamps and two instants the docs promise, and nothing more.
     #[test]
     fn a_timestamp_log_entry_is_64_bytes() {
         assert_eq!(
-            std::mem::size_of::<(moq_net::Timestamp, crate::publish::Logged)>(),
+            std::mem::size_of::<(moq_net::Timestamp, crate::PublishTiming)>(),
             64
         );
     }
@@ -994,7 +1003,7 @@ mod tests {
         assert_eq!(log.get(published).and_then(|l| l.encoded_at), Some(first));
         // A frame the log never mapped is not added.
         log.encoded(at(1), first);
-        assert_eq!(log.get(at(1)).map(|l| l.source), None);
+        assert_eq!(source_at(&log, at(1)), None);
     }
 
     /// A frame a slower rendition publishes after a newer one lands in order, once.
@@ -1005,9 +1014,13 @@ mod tests {
         log.record(at(30), at(3), None);
         log.record(at(20), at(2), None);
         log.record(at(20), at(99), None);
-        assert_eq!(log.source(at(20)), Some(at(2)), "the first record wins");
-        assert_eq!(log.source(at(30)), Some(at(3)));
-        assert_eq!(log.source(at(25)), None);
+        assert_eq!(
+            source_at(&log, at(20)),
+            Some(at(2)),
+            "the first record wins"
+        );
+        assert_eq!(source_at(&log, at(30)), Some(at(3)));
+        assert_eq!(source_at(&log, at(25)), None);
     }
 
     #[test]
@@ -1018,9 +1031,9 @@ mod tests {
             log.record(at(micros), at(micros + 7), None);
         }
         assert_eq!(log.0.lock().expect("poisoned").len(), TIMESTAMP_HISTORY);
-        assert_eq!(log.source(at(10)), None);
-        assert_eq!(log.source(at(11)), Some(at(18)), "the oldest kept");
-        assert_eq!(log.source(at(count)), Some(at(count + 7)));
+        assert_eq!(source_at(&log, at(10)), None);
+        assert_eq!(source_at(&log, at(11)), Some(at(18)), "the oldest kept");
+        assert_eq!(source_at(&log, at(count)), Some(at(count + 7)));
     }
 
     /// Every rendition asks joiners' media relays for a fresh group, unless it names the V4L2 encoder.

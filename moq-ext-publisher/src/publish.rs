@@ -7,7 +7,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -24,8 +24,8 @@ use tracing::{Instrument, Span, debug, info, info_span, warn};
 
 use self::status::{Medium, StatusCell};
 pub use self::{
-    encoding::{AudioEncoding, VideoEncoding, VideoRendition, music, pcm, voice},
-    spec::MediaEncoding,
+    encoding::{AudioEncoding, VideoEncoding, VideoRendition},
+    spec::MediaSpec,
     status::{PublishStatus, RenditionState},
 };
 use crate::stats::{PublishRecorder, PublishStats};
@@ -131,6 +131,8 @@ struct Job {
     handing_over: Arc<AtomicBool>,
     stats: PublishRecorder,
     reporter: status::Reporter,
+    /// Whether the broadcast's audio is muted, which an audio task reads per frame.
+    audio_muted: Arc<AtomicBool>,
     /// The task this one replaces. It stops before the track names are taken.
     predecessor: Option<SlotTask>,
 }
@@ -183,24 +185,37 @@ const MAX_AHEAD: Duration = Duration::from_secs(1);
 
 /// The number of published video frames whose timestamps a broadcast keeps.
 ///
-/// A broadcast keeps them only with [`VideoEncoding::record_timestamps`] on.
+/// A broadcast keeps them only with [`VideoEncoding::record_timing`] on.
 /// The frames cover about 17 s at 30 fps and 8 s at 60 fps, several times what
 /// a subscriber needs to echo a timestamp back. An entry is two timestamps and
 /// two instants, 64 bytes, so a full log takes 32 KiB per broadcast. No pixels
 /// and no encoded data are kept.
 ///
-/// [`VideoEncoding::record_timestamps`]: crate::VideoEncoding::record_timestamps
+/// [`VideoEncoding::record_timing`]: crate::VideoEncoding::record_timing
 const TIMESTAMP_HISTORY: usize = 512;
 
-/// What a [`TimestampLog`] keeps of one published frame.
-#[derive(Debug, Clone, Copy)]
-struct Logged {
-    /// The timestamp the source gave the frame.
-    source: moq_net::Timestamp,
+/// What a broadcast recorded of one published video frame.
+///
+/// [`LocalBroadcast::video_timing`] returns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PublishTiming {
+    /// The timestamp the source gave the frame, on the source's own clock.
+    pub source_timestamp: moq_net::Timestamp,
     /// When the frame entered the source, if known.
-    captured_at: Option<Instant>,
-    /// When the first rendition published the frame's encoded data.
-    encoded_at: Option<Instant>,
+    ///
+    /// That is when the application pushed the frame into a
+    /// [`VideoSource::push`] sender, or when a capture or generator thread
+    /// handed it over, before it waited for an encoder. The instant is
+    /// recorded per frame, not derived from the source timestamp, because a
+    /// source's timestamps come from its own clock.
+    pub captured_at: Option<Instant>,
+    /// When the first rendition to encode the frame handed its encoded data to the track.
+    ///
+    /// Less [`captured_at`](Self::captured_at), it is the time the frame
+    /// spent in the publisher: the wait for the encoder, any scaling, and the
+    /// encoding itself. `None` while the frame is still in the encoder.
+    pub encoded_at: Option<Instant>,
 }
 
 /// The source timestamp and capture instant of recently published video frames.
@@ -212,7 +227,7 @@ struct Logged {
 /// its timestamps. Every rendition publishes a picture at the same broadcast
 /// timestamp, so the renditions of a ladder share one entry.
 #[derive(Debug, Clone, Default)]
-struct TimestampLog(Arc<Mutex<VecDeque<(moq_net::Timestamp, Logged)>>>);
+struct TimestampLog(Arc<Mutex<VecDeque<(moq_net::Timestamp, PublishTiming)>>>);
 
 impl TimestampLog {
     /// Records that the frame stamped `source`, captured at `captured_at`, was published at `published`.
@@ -234,8 +249,8 @@ impl TimestampLog {
             at,
             (
                 published,
-                Logged {
-                    source,
+                PublishTiming {
+                    source_timestamp: source,
                     captured_at,
                     encoded_at: None,
                 },
@@ -259,17 +274,12 @@ impl TimestampLog {
     }
 
     /// Returns what was recorded of the frame published at `published`.
-    fn get(&self, published: moq_net::Timestamp) -> Option<Logged> {
+    fn get(&self, published: moq_net::Timestamp) -> Option<PublishTiming> {
         let log = self.0.lock().expect("poisoned");
         let at = log
             .binary_search_by_key(&micros(published), |(logged, _)| micros(*logged))
             .ok()?;
         Some(log[at].1)
-    }
-
-    /// Returns the source timestamp of the frame published at `published`.
-    fn source(&self, published: moq_net::Timestamp) -> Option<moq_net::Timestamp> {
-        self.get(published).map(|logged| logged.source)
     }
 }
 
@@ -476,22 +486,72 @@ fn report_encoded_end(reporter: &status::Reporter, result: Result<u64, Error>, m
     }
 }
 
-/// The task a slot is running, with its generation and what it encodes.
+/// The task a slot is running, with its generation and the raw source `S` it encodes.
 #[derive(Debug)]
-struct Slot {
+struct Slot<S> {
     generation: u64,
     task: SlotTask,
-    source: SlotSource,
+    /// The raw source, kept so the broadcast can hand it back. `None` for a pre-encoded stream.
+    source: Option<S>,
 }
 
-/// What a slot encodes, kept so the broadcast can hand it back.
-#[derive(Debug, Clone)]
-enum SlotSource {
-    Video(VideoSource),
-    Audio(AudioSource),
-    /// A pre-encoded stream, which has no raw source.
-    Encoded,
+/// One slot of a broadcast: its task, the last encoding `E` it was given, and its last claim.
+#[derive(Debug)]
+struct SlotCell<E, S> {
+    slot: Option<Slot<S>>,
+    /// The last encoding a caller gave this slot, which a later spec reuses.
+    encoding: Option<E>,
+    /// Numbers the claims on this slot and the tasks it starts, from 1.
+    ///
+    /// A task's number is its generation, which the status checks each
+    /// report against.
+    count: u64,
+    /// The number of the last call that named a source for this slot, set one, or cleared it.
+    ///
+    /// [`LocalBroadcast::set_media`] notes its claim when it is called, and
+    /// sets the slot only if it still holds the last claim once its sources
+    /// are open. An encoding alone starts a task without a claim, so a call
+    /// still opening its source keeps the slot and takes the new encoding.
+    claim: u64,
 }
+
+impl<E, S> Default for SlotCell<E, S> {
+    fn default() -> Self {
+        Self {
+            slot: None,
+            encoding: None,
+            count: 0,
+            claim: 0,
+        }
+    }
+}
+
+impl<E, S> SlotCell<E, S> {
+    /// Returns the next number of this slot.
+    fn next_number(&mut self) -> u64 {
+        self.count += 1;
+        self.count
+    }
+
+    /// Takes the next number as the slot's last claim, which overtakes every earlier one.
+    fn new_claim(&mut self) -> u64 {
+        self.claim = self.next_number();
+        self.claim
+    }
+}
+
+impl<E, S: Clone> SlotCell<E, S> {
+    /// Returns the raw source the slot encodes, if any.
+    fn source(&self) -> Option<S> {
+        self.slot.as_ref()?.source.clone()
+    }
+}
+
+/// The video slot of a broadcast.
+type VideoCell = SlotCell<VideoEncoding, VideoSource>;
+
+/// The audio slot of a broadcast.
+type AudioCell = SlotCell<AudioEncoding, AudioSource>;
 
 /// The state every clone of a [`LocalBroadcast`] shares.
 #[derive(derive_more::Debug)]
@@ -502,19 +562,20 @@ struct Shared {
     clock: moq_mux::Clock,
     /// The source timestamps and capture instants of the published video.
     ///
-    /// [`LocalBroadcast::video_source_timestamp`] and
-    /// [`LocalBroadcast::video_captured_at`] and
-    /// [`LocalBroadcast::video_encoded_at`] read it.
+    /// [`LocalBroadcast::video_timing`] reads it.
     video_timestamps: TimestampLog,
-    video: Mutex<Option<Slot>>,
-    audio: Mutex<Option<Slot>>,
+    video: Mutex<VideoCell>,
+    audio: Mutex<AudioCell>,
+    /// The last open options a `set_media` call gave, which a later call without any reuses.
+    options: Mutex<spec::KeptOptions>,
     /// Held by a video task while it owns track names, for a replacement to wait on.
     video_tracks: Arc<tokio::sync::Mutex<()>>,
     /// The same for audio, whose track name does not change on replacement.
     audio_tracks: Arc<tokio::sync::Mutex<()>>,
     /// The tracks a replaced video task left open for its successor.
     video_handovers: video::Handovers,
-    generations: AtomicU64,
+    /// Whether the audio is muted, for every audio task now and later.
+    audio_muted: Arc<AtomicBool>,
     status: StatusCell,
     stats: PublishRecorder,
     /// Cancelled by `close`. Every publish task watches it.
@@ -551,9 +612,9 @@ impl Drop for Shared {
 ///
 /// It holds a catalog, a media clock, one video slot and one audio slot. A
 /// transport that publishes it hands it the broadcast to fill: build it with
-/// [`new_in`](Self::new_in) or `TryFrom<broadcast::Producer>`, as `iroh-live`'s
-/// `publish` does. A standalone one from [`new`](Self::new) reads in-process
-/// through [`consume`](Self::consume).
+/// `LocalBroadcast::try_from(producer)`, as `iroh-live`'s `publish` does. A
+/// standalone one from [`new`](Self::new) reads in-process through
+/// [`consume`](Self::consume).
 ///
 /// Cloning is cheap. [`close`](Self::close) ends the broadcast for every clone.
 /// The setters spawn an encoding task, so call them from within a Tokio
@@ -575,23 +636,6 @@ impl Default for LocalBroadcast {
 impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
     type Error = Error;
 
-    /// Fills `producer`, as [`LocalBroadcast::new_in`] does.
-    fn try_from(producer: moq_net::broadcast::Producer) -> Result<Self, Error> {
-        Self::new_in(producer)
-    }
-}
-
-impl LocalBroadcast {
-    /// Creates an empty broadcast of its own, published nowhere.
-    ///
-    /// For a local preview, a test, or a transport that takes any
-    /// `broadcast::Consumer`.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::new_in(moq_net::broadcast::Info::new().produce())
-            .expect("a new broadcast has no catalog track and is open")
-    }
-
     /// Creates an empty broadcast that fills `producer`.
     ///
     /// Pass the broadcast a transport created for publishing, such as an
@@ -603,7 +647,7 @@ impl LocalBroadcast {
     ///
     /// Returns [`Error::Broadcast`] if `producer` already holds a catalog
     /// track, or is closed.
-    pub fn new_in(mut producer: moq_net::broadcast::Producer) -> Result<Self, Error> {
+    fn try_from(mut producer: moq_net::broadcast::Producer) -> Result<Self, Error> {
         // The catalog advertises the clock's wall mapping, so it is built with
         // the clock that stamps the media.
         let clock = moq_mux::Clock::new();
@@ -619,12 +663,13 @@ impl LocalBroadcast {
                 catalog: Mutex::new(catalog),
                 clock,
                 video_timestamps: TimestampLog::default(),
-                video: Mutex::new(None),
-                audio: Mutex::new(None),
+                video: Mutex::default(),
+                audio: Mutex::default(),
+                options: Mutex::default(),
                 video_tracks: Default::default(),
                 audio_tracks: Default::default(),
                 video_handovers: Default::default(),
-                generations: AtomicU64::new(0),
+                audio_muted: Arc::default(),
                 status: StatusCell::default(),
                 stats: PublishRecorder::default(),
                 closed: CancellationToken::new(),
@@ -634,6 +679,18 @@ impl LocalBroadcast {
                 span,
             }),
         })
+    }
+}
+
+impl LocalBroadcast {
+    /// Creates an empty broadcast of its own, published nowhere.
+    ///
+    /// For a local preview, a test, or a transport that takes any
+    /// `broadcast::Consumer`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::try_from(moq_net::broadcast::Info::new().produce())
+            .expect("a new broadcast has no catalog track and is open")
     }
 
     /// Encodes `source` into every rendition of `encoding`, replacing the current video.
@@ -659,19 +716,27 @@ impl LocalBroadcast {
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn set_video(&self, source: VideoSource, encoding: VideoEncoding) -> Result<(), Error> {
-        self.check_open()?;
         encoding.validate(source.format().rate)?;
+        let mut cell = self.shared.video.lock().expect("poisoned");
+        self.check_open()?;
+        cell.new_claim();
+        cell.encoding = Some(encoding.clone());
+        self.start_video(&mut cell, source, encoding);
+        Ok(())
+    }
+
+    /// Starts encoding `source` into `encoding`, which the caller validated.
+    fn start_video(&self, cell: &mut VideoCell, source: VideoSource, encoding: VideoEncoding) {
         let names: Vec<String> = encoding
             .renditions
             .iter()
             .map(|rendition| rendition.name.clone())
             .collect();
         info!(parent: &self.shared.span, source = source.label(), renditions = ?names, "video set");
-        let kept = SlotSource::Video(source.clone());
-        self.replace(Medium::Video, names, kept, move |job, stop| {
+        let kept = Some(source.clone());
+        self.replace(Medium::Video, cell, names, kept, move |job, stop| {
             video::run_raw(job, source, encoding, stop)
         });
-        Ok(())
     }
 
     /// Publishes pre-encoded H.264 as the one video rendition, `video`, replacing the current video.
@@ -693,15 +758,23 @@ impl LocalBroadcast {
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn set_encoded_video(&self, source: EncodedVideo) -> Result<(), Error> {
+        let mut cell = self.shared.video.lock().expect("poisoned");
         self.check_open()?;
+        cell.new_claim();
+        self.start_encoded_video(&mut cell, source);
+        Ok(())
+    }
+
+    /// Starts publishing the pre-encoded `source`.
+    fn start_encoded_video(&self, cell: &mut VideoCell, source: EncodedVideo) {
         info!(parent: &self.shared.span, "pre-encoded video set");
         self.replace(
             Medium::Video,
+            cell,
             vec![video::ENCODED_RENDITION.to_string()],
-            SlotSource::Encoded,
+            None,
             move |job, stop| video::run_encoded(job, source, stop),
         );
-        Ok(())
     }
 
     /// Publishes pre-encoded audio as it is, replacing the current audio.
@@ -718,72 +791,29 @@ impl LocalBroadcast {
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn set_encoded_audio(&self, source: EncodedAudio) -> Result<(), Error> {
+        let mut cell = self.shared.audio.lock().expect("poisoned");
         self.check_open()?;
-        info!(parent: &self.shared.span, "pre-encoded audio set");
-        self.replace(
-            Medium::Audio,
-            vec![moq_mux::import::AudioFormat::Aac.to_string()],
-            SlotSource::Encoded,
-            move |job, stop| audio::run_encoded(job, source, stop),
-        );
+        cell.new_claim();
+        self.start_encoded_audio(&mut cell, source);
         Ok(())
     }
 
-    /// Publishes the H.264 video and the AAC audio of `file` as they are.
-    ///
-    /// Either track may be missing. A track in another codec is left out with
-    /// a warning, and the slot of a missing or left-out track keeps what it
-    /// had. `MediaFile::encoded_video` lists the trade-offs against decoding
-    /// the file.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidConfig`] if the file has neither H.264 video
-    /// nor AAC audio, and [`Error::Closed`] after [`close`](Self::close).
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    #[cfg(feature = "file")]
-    pub fn set_encoded_file(&self, file: &moq_ext_sources::MediaFile) -> Result<(), Error> {
-        self.check_open()?;
-        let info = file.info();
-        let video = info.video.as_ref().map(|_| file.encoded_video());
-        let audio = info.audio.as_ref().map(|_| file.encoded_audio());
-        let video_err = video.as_ref().and_then(|video| video.as_ref().err());
-        let audio_err = audio.as_ref().and_then(|audio| audio.as_ref().err());
-        if !matches!(video, Some(Ok(_))) && !matches!(audio, Some(Ok(_))) {
-            let reasons: Vec<String> = [video_err, audio_err]
-                .into_iter()
-                .flatten()
-                .map(ToString::to_string)
-                .collect();
-            return Err(Error::invalid(if reasons.is_empty() {
-                "the file has neither video nor audio".to_string()
-            } else {
-                reasons.join("; ")
-            }));
-        }
-        if let Some(err) = video_err {
-            warn!(parent: &self.shared.span, error = %err, "publishing the file's audio without its video");
-        }
-        if let Some(err) = audio_err {
-            warn!(parent: &self.shared.span, error = %err, "publishing the file's video without its audio");
-        }
-        if let Some(Ok(video)) = video {
-            self.set_encoded_video(video)?;
-        }
-        if let Some(Ok(audio)) = audio {
-            self.set_encoded_audio(audio)?;
-        }
-        Ok(())
+    /// Starts publishing the pre-encoded `source`.
+    fn start_encoded_audio(&self, cell: &mut AudioCell, source: EncodedAudio) {
+        info!(parent: &self.shared.span, "pre-encoded audio set");
+        self.replace(
+            Medium::Audio,
+            cell,
+            vec![moq_mux::import::AudioFormat::Aac.to_string()],
+            None,
+            move |job, stop| audio::run_encoded(job, source, stop),
+        );
     }
 
     /// Encodes `source` as the broadcast's audio, replacing the current audio.
     ///
-    /// `encoding` is an [`AudioEncoding`], such as a preset from
-    /// [`audio_encoding`](crate::audio_encoding), or a moq-audio
-    /// `encode::Config` with the default group span.
+    /// `encoding` is an [`AudioEncoding`], such as [`AudioEncoding::voice`],
+    /// or a moq-audio `encode::Config` with the default group span.
     ///
     /// A microphone opens when the publication starts. If it fails then or
     /// later, the audio slot shows the failure in [`status`](Self::status) and
@@ -802,16 +832,24 @@ impl LocalBroadcast {
         source: AudioSource,
         encoding: impl Into<AudioEncoding>,
     ) -> Result<(), Error> {
-        self.check_open()?;
         let encoding = encoding.into();
         encoding.validate()?;
+        let mut cell = self.shared.audio.lock().expect("poisoned");
+        self.check_open()?;
+        cell.new_claim();
+        cell.encoding = Some(encoding.clone());
+        self.start_audio(&mut cell, source, encoding);
+        Ok(())
+    }
+
+    /// Starts encoding `source` into `encoding`, which the caller validated.
+    fn start_audio(&self, cell: &mut AudioCell, source: AudioSource, encoding: AudioEncoding) {
         let name = encoding.track_name();
         info!(parent: &self.shared.span, source = source.label(), track = %name, "audio set");
-        let kept = SlotSource::Audio(source.clone());
-        self.replace(Medium::Audio, vec![name], kept, move |job, stop| {
+        let kept = Some(source.clone());
+        self.replace(Medium::Audio, cell, vec![name], kept, move |job, stop| {
             audio::run(job, source, encoding, stop)
         });
-        Ok(())
     }
 
     /// Creates a latest-value JSON track `name` in the broadcast, next to the media.
@@ -868,10 +906,7 @@ impl LocalBroadcast {
     /// here after it fails, until the video is set again or cleared.
     #[must_use]
     pub fn video_source(&self) -> Option<VideoSource> {
-        match &self.shared.video.lock().expect("poisoned").as_ref()?.source {
-            SlotSource::Video(source) => Some(source.clone()),
-            SlotSource::Audio(_) | SlotSource::Encoded => None,
-        }
+        self.shared.video.lock().expect("poisoned").source()
     }
 
     /// Returns the audio source this broadcast encodes, if any.
@@ -880,20 +915,43 @@ impl LocalBroadcast {
     /// cleared.
     #[must_use]
     pub fn audio_source(&self) -> Option<AudioSource> {
-        match &self.shared.audio.lock().expect("poisoned").as_ref()?.source {
-            SlotSource::Audio(source) => Some(source.clone()),
-            SlotSource::Video(_) | SlotSource::Encoded => None,
-        }
+        self.shared.audio.lock().expect("poisoned").source()
     }
 
     /// Stops publishing video.
+    ///
+    /// The broadcast keeps the last video encoding it was given, for a later
+    /// [`set_media`](Self::set_media).
     pub fn clear_video(&self) {
-        self.clear(Medium::Video);
+        let mut cell = self.shared.video.lock().expect("poisoned");
+        self.clear(Medium::Video, &mut cell);
     }
 
     /// Stops publishing audio.
+    ///
+    /// The broadcast keeps the last audio encoding it was given, for a later
+    /// [`set_media`](Self::set_media).
     pub fn clear_audio(&self) {
-        self.clear(Medium::Audio);
+        let mut cell = self.shared.audio.lock().expect("poisoned");
+        self.clear(Medium::Audio, &mut cell);
+    }
+
+    /// Mutes or unmutes the audio, keeping its source, its encoder and its track.
+    ///
+    /// Muted, a raw source's samples encode as silence, which a voice
+    /// encoding sends as next to nothing, so players keep the track and do
+    /// not subscribe again. A microphone stays open, so unmuting is instant.
+    /// A pre-encoded source's frames are dropped while muted. The setting
+    /// belongs to the broadcast, not the source: it holds across
+    /// [`set_audio`](Self::set_audio) and [`set_media`](Self::set_media), so
+    /// a source switch does not unmute. [`PublishStatus::audio_muted`]
+    /// reports it.
+    pub fn set_audio_muted(&self, muted: bool) {
+        let was = self.shared.audio_muted.swap(muted, Ordering::Relaxed);
+        if was != muted {
+            info!(parent: &self.shared.span, muted, "audio mute changed");
+        }
+        self.shared.status.set_audio_muted(muted);
     }
 
     /// Returns a receiver of the state of both slots and of every rendition.
@@ -905,106 +963,36 @@ impl LocalBroadcast {
         self.shared.status.subscribe()
     }
 
-    /// Returns the source timestamp of the video frame this broadcast published at `published`.
+    /// Returns what the broadcast recorded of the video frame it published at `published`.
     ///
     /// The broadcast moves every source timestamp onto its own clock. A
     /// subscriber that sends a decoded frame's timestamp back lets the
-    /// publisher find its own frame with this, without marking the pixels.
+    /// publisher find its own frame with this, without marking the pixels,
+    /// and measure the round trip from capture.
     ///
-    /// It needs [`VideoEncoding::record_timestamps`] on the encoding the frame
-    /// was published with. Returns `None` without it, for a timestamp this
+    /// It needs [`VideoEncoding::record_timing`] on the encoding the frame was
+    /// published with. Returns `None` without it, for a timestamp this
     /// broadcast did not publish, for one older than the last 512 frames, and
     /// for a pre-encoded source, whose timestamps are published as they are.
-    /// The record keeps only timestamps, 32 KiB at most, and no pixels
-    /// or encoded data.
-    ///
-    /// [`VideoEncoding::record_timestamps`]: crate::VideoEncoding::record_timestamps
+    /// The record keeps only timestamps, 32 KiB at most, and no pixels or
+    /// encoded data.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # fn example(broadcast: &moq_ext_publisher::LocalBroadcast, echoed: moq_net::Timestamp) {
-    /// // `echoed` is the timestamp of a frame a subscriber decoded, published
-    /// // with `VideoEncoding::record_timestamps` on.
-    /// if let Some(source) = broadcast.video_source_timestamp(echoed) {
-    ///     println!("the subscriber saw the frame the source stamped {source:?}");
+    /// // `echoed` is the timestamp of a frame a subscriber decoded and
+    /// // reported back, published with `VideoEncoding::record_timing` on.
+    /// if let Some(timing) = broadcast.video_timing(echoed) {
+    ///     if let (Some(captured), Some(encoded)) = (timing.captured_at, timing.encoded_at) {
+    ///         println!("{:?} from capture to the track", encoded - captured);
+    ///     }
     /// }
     /// # }
     /// ```
     #[must_use]
-    pub fn video_source_timestamp(
-        &self,
-        published: moq_net::Timestamp,
-    ) -> Option<moq_net::Timestamp> {
-        self.shared.video_timestamps.source(published)
-    }
-
-    /// Returns when the video frame this broadcast published at `published` entered its source.
-    ///
-    /// That is when the application pushed the frame into a
-    /// [`VideoSource::push`] sender, or when a capture or generator thread
-    /// handed it over, before it waited for an encoder. A subscriber that
-    /// sends a decoded frame's timestamp back lets the publisher measure the
-    /// round trip from capture with this, without a clock of its own for the
-    /// source's timestamps.
-    ///
-    /// It needs [`VideoEncoding::record_timestamps`] too, and returns `None` in
-    /// the same cases as [`video_source_timestamp`](Self::video_source_timestamp).
-    /// The instant is recorded per frame, not derived from the source
-    /// timestamp, because a source's timestamps come from its own clock: a
-    /// camera's from the device, a pushed frame's from the application.
-    ///
-    /// [`VideoEncoding::record_timestamps`]: crate::VideoEncoding::record_timestamps
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # fn example(broadcast: &moq_ext_publisher::LocalBroadcast, echoed: moq_net::Timestamp) {
-    /// // `echoed` is the timestamp of a frame a subscriber decoded and reported
-    /// // back, published with `VideoEncoding::record_timestamps` on.
-    /// if let Some(captured) = broadcast.video_captured_at(echoed) {
-    ///     println!("{:?} from capture to the report", captured.elapsed());
-    /// }
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn video_captured_at(&self, published: moq_net::Timestamp) -> Option<Instant> {
-        self.shared
-            .video_timestamps
-            .get(published)
-            .and_then(|logged| logged.captured_at)
-    }
-
-    /// Returns when the video frame this broadcast published at `published` left its encoder.
-    ///
-    /// That is when the first rendition to encode the frame handed its
-    /// encoded data to the track. Less [`video_captured_at`](Self::video_captured_at),
-    /// it is the time the frame spent in the publisher: the wait for the
-    /// encoder, any scaling, and the encoding itself.
-    ///
-    /// It needs [`VideoEncoding::record_timestamps`] too, and returns `None` in
-    /// the same cases as [`video_source_timestamp`](Self::video_source_timestamp),
-    /// and for a frame still in the encoder.
-    ///
-    /// [`VideoEncoding::record_timestamps`]: crate::VideoEncoding::record_timestamps
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # fn example(broadcast: &moq_ext_publisher::LocalBroadcast, echoed: moq_net::Timestamp) {
-    /// let captured = broadcast.video_captured_at(echoed);
-    /// let encoded = broadcast.video_encoded_at(echoed);
-    /// if let (Some(captured), Some(encoded)) = (captured, encoded) {
-    ///     println!("{:?} from capture to the track", encoded - captured);
-    /// }
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn video_encoded_at(&self, published: moq_net::Timestamp) -> Option<Instant> {
-        self.shared
-            .video_timestamps
-            .get(published)
-            .and_then(|logged| logged.encoded_at)
+    pub fn video_timing(&self, published: moq_net::Timestamp) -> Option<PublishTiming> {
+        self.shared.video_timestamps.get(published)
     }
 
     /// Returns what the broadcast is sending, per rendition.
@@ -1035,8 +1023,8 @@ impl LocalBroadcast {
         }
         self.shared.closed.cancel();
         info!(parent: &self.shared.span, "closing");
-        let video = self.shared.video.lock().expect("poisoned").take();
-        let audio = self.shared.audio.lock().expect("poisoned").take();
+        let video = self.shared.video.lock().expect("poisoned").slot.take();
+        let audio = self.shared.audio.lock().expect("poisoned").slot.take();
         let shared = Arc::downgrade(&self.shared);
         let finished = self.shared.finished.clone();
         let task = n0_future::task::spawn(async move {
@@ -1062,6 +1050,12 @@ impl LocalBroadcast {
     }
 
     /// Fails with [`Error::Closed`] once the broadcast is closed.
+    ///
+    /// A setter checks while it holds the slot's lock. `close` marks the
+    /// broadcast closed before it takes the slots, so a set either fails here
+    /// or lands before `close` takes the slot and finishes it. A set that
+    /// checked first and locked later could leave a task, and a source such
+    /// as a camera, in a closed broadcast.
     fn check_open(&self) -> Result<(), Error> {
         if self.shared.closed.is_cancelled() {
             Err(n0_error::e!(Error::Closed))
@@ -1070,34 +1064,39 @@ impl LocalBroadcast {
         }
     }
 
-    /// Replaces a slot's task in one critical section.
+    /// Replaces the task in `cell`, which the caller holds locked.
     ///
     /// The new task finishes the old one before it takes the track names. The
     /// status moves to the new generation under the same lock, so a late report
-    /// from the old task cannot land on the new slot.
-    fn replace<F, Fut>(&self, medium: Medium, names: Vec<String>, source: SlotSource, run: F)
-    where
+    /// from the old task cannot land on the new slot. The caller claims the
+    /// slot first if the change should overtake a pending
+    /// [`set_media`](Self::set_media).
+    fn replace<E, S, F, Fut>(
+        &self,
+        medium: Medium,
+        cell: &mut SlotCell<E, S>,
+        names: Vec<String>,
+        source: Option<S>,
+        run: F,
+    ) where
         F: FnOnce(Job, CancellationToken) -> Fut,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
         let shared = &self.shared;
-        let (lock, tracks, handovers, span) = match medium {
+        let (tracks, handovers, span) = match medium {
             Medium::Video => (
-                &shared.video,
                 &shared.video_tracks,
                 shared.video_handovers.clone(),
                 info_span!(parent: &shared.span, "video"),
             ),
             // Audio finishes its track on replacement, so nothing is handed over.
             Medium::Audio => (
-                &shared.audio,
                 &shared.audio_tracks,
                 Default::default(),
                 info_span!(parent: &shared.span, "audio"),
             ),
         };
-        let mut slot = lock.lock().expect("poisoned");
-        let generation = shared.generations.fetch_add(1, Ordering::Relaxed) + 1;
+        let generation = cell.next_number();
         let handing_over = Arc::new(AtomicBool::new(false));
         let job = Job {
             producer: shared.producer.clone(),
@@ -1109,34 +1108,49 @@ impl LocalBroadcast {
             handing_over: handing_over.clone(),
             stats: shared.stats.clone(),
             reporter: shared.status.begin(medium, generation, &names),
-            predecessor: slot.take().map(|previous| previous.task),
+            audio_muted: shared.audio_muted.clone(),
+            predecessor: cell.slot.take().map(|previous| previous.task),
         };
         let task = SlotTask::spawn(span, &shared.closed, handing_over, |stop| run(job, stop));
-        *slot = Some(Slot {
+        cell.slot = Some(Slot {
             generation,
             task,
             source,
         });
     }
 
-    /// Stops the task of a slot, and lets it finish its tracks in the background.
-    fn clear(&self, medium: Medium) {
-        let lock = match medium {
-            Medium::Video => &self.shared.video,
-            Medium::Audio => &self.shared.audio,
-        };
-        let previous = lock.lock().expect("poisoned").take();
-        if let Some(previous) = previous {
+    /// Stops the task in `cell`, and lets it finish its tracks in the background.
+    fn clear<E, S>(&self, medium: Medium, cell: &mut SlotCell<E, S>) {
+        cell.new_claim();
+        if let Some(previous) = cell.slot.take() {
             self.shared.status.clear(medium, previous.generation);
-            let mut retiring = self.shared.retiring.lock().expect("poisoned");
-            while retiring.try_join_next().is_some() {}
-            retiring.spawn(previous.task.finish(FINISH_PATIENCE));
-            match medium {
-                Medium::Video => self.shared.stats.clear_video(),
-                Medium::Audio => self.shared.stats.clear_audio(),
-            }
-            debug!(parent: &self.shared.span, ?medium, "slot cleared");
+            self.retire(medium, previous);
         }
+    }
+
+    /// Stops the task in `cell` and shows `reason` as the slot's failure.
+    ///
+    /// For a track [`set_media`](Self::set_media) leaves out of a file.
+    #[cfg(feature = "file")]
+    fn leave_out<E, S>(&self, medium: Medium, cell: &mut SlotCell<E, S>, reason: Error) {
+        cell.new_claim();
+        warn!(parent: &self.shared.span, ?medium, error = %reason, "left out of the file");
+        self.shared.status.fail(medium, ByPtr::new(reason));
+        if let Some(previous) = cell.slot.take() {
+            self.retire(medium, previous);
+        }
+    }
+
+    /// Lets the task of a removed slot finish its tracks in the background.
+    fn retire<S>(&self, medium: Medium, previous: Slot<S>) {
+        let mut retiring = self.shared.retiring.lock().expect("poisoned");
+        while retiring.try_join_next().is_some() {}
+        retiring.spawn(previous.task.finish(FINISH_PATIENCE));
+        match medium {
+            Medium::Video => self.shared.stats.clear_video(),
+            Medium::Audio => self.shared.stats.clear_audio(),
+        }
+        debug!(parent: &self.shared.span, ?medium, "slot cleared");
     }
 }
 

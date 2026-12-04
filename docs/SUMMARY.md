@@ -36,6 +36,7 @@
 - [`iroh-live-relay` reference](reference/relay.md)
 - [Crates and features](reference/features.md)
 - [Platform support](reference/platforms.md)
+- [Video codecs](reference/codecs.md)
 - [Glossary](reference/glossary.md)
 - [Troubleshooting and FAQ](reference/troubleshooting.md)
 

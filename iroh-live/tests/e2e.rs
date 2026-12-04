@@ -16,9 +16,8 @@ use iroh_live::{
     calls::{Calls, HangUpReason},
     layout::LiveLayout,
     media::{
-        AudioMode, AudioSource, LocalBroadcast, NetworkSample, Player, PlayerConfig, Rate,
-        RemoteBroadcast, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, audio,
-        audio_encoding,
+        AudioEncoding, AudioMode, AudioSource, LocalBroadcast, NetworkSample, Player, PlayerConfig,
+        Rate, RemoteBroadcast, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, audio,
         video::{FrameRate, Size, decode},
     },
 };
@@ -237,7 +236,7 @@ async fn opus_audio_crosses_the_transport_and_decodes() {
     broadcast
         .set_audio(
             AudioSource::tone(440.0, audio::Layout::Mono).expect("the tone thread starts"),
-            audio_encoding::voice(),
+            AudioEncoding::voice(),
         )
         .expect("failed to set audio");
 

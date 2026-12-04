@@ -55,8 +55,9 @@ share a webcam, and through V4L2 otherwise, which holds the device
 exclusively. Screen and window capture go through xdg-desktop-portal's
 picker. Both need the `pipewire` feature, which links `libpipewire-0.3`.
 
-The `vaapi` feature adds VA-API H.264 encode and decode for Intel and AMD.
-Upstream marks the encoder as not yet validated on hardware. The decoder hands
+The `vaapi` feature adds VA-API H.264 and H.265 encode and decode for Intel
+and AMD. Upstream has run both codecs on Intel Meteor Lake and Arrow Lake
+and on an AMD Radeon RX 9070. The decoder hands
 its pictures to the renderer as DMA-BUFs, so decoded video stays on the GPU up
 to the screen. `irl watch`, `irl call`, and `irl room` all draw it that way.
 PipeWire screen capture frames are imported the same way when the wgpu device
@@ -108,5 +109,6 @@ or a name from moq-video's `encode::NAMES` and `decode::NAMES`.
 ## Codecs without software fallback
 
 There is no software decoder for H.265 or AV1, and no software encoder for
-H.265. These codecs need a hardware backend. Without one, opening the encoder
-or decoder fails.
+H.265. These codecs need a platform codec backend. Without one, opening the
+encoder or decoder fails. [Video codecs](codecs.md) lists the backends per
+platform.

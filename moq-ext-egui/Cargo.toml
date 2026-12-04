@@ -20,15 +20,14 @@ egui-wgpu = { workspace = true }
 # which links the same major as moq-video's renderer.
 moq-ext-player = { workspace = true, features = ["render"] }
 moq-ext-publisher = { workspace = true }
+# The task a `Pending` wraps.
+moq-ext-sources = { workspace = true }
 moq-net = { workspace = true }
 moq-video = { workspace = true, features = ["render"] }
 # Runs the task that wakes the window when a frame arrives.
 n0-future = "0.3.2"
 pollster = "1.0"
-# The channel a `Pending` task hands its result over.
-tokio = { version = "1.54.1", features = ["sync"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
-moq-ext-sources = { workspace = true }
 tokio = { version = "1.54.1", features = ["macros", "rt", "time"] }

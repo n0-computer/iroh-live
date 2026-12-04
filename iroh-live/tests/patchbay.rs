@@ -22,7 +22,7 @@ use iroh_live::{
     media::{
         Adaptation, LocalBroadcast, Player, PlayerConfig, Rate, RemoteBroadcast, RenditionMode,
         SubscriptionExt, VideoEncoding, VideoFrames, VideoRendition, VideoSource,
-        video::{Frame, FrameRate, Size},
+        video::{Frame, FrameRate, Size, decode, encode},
     },
     node::NetworkSample,
 };
@@ -228,6 +228,8 @@ impl Fixture {
     }
 
     /// Plays the broadcast with `mode` and `adaptation`, once the catalog lists `renditions` renditions.
+    ///
+    /// Decodes in software, so the timing does not depend on the host's GPU.
     async fn play_with(
         &self,
         renditions: usize,
@@ -252,7 +254,8 @@ impl Fixture {
             .play(
                 PlayerConfig::default()
                     .with_rendition(mode)
-                    .with_adaptation(adaptation),
+                    .with_adaptation(adaptation)
+                    .with_decoder(decode::Backend::Software),
             )
             .expect("failed to play");
         let frames = player.video_frames();
@@ -452,19 +455,24 @@ fn report(phase: &str, arrivals: &[Instant], window: Duration) {
     );
 }
 
-/// Returns a rendition named `name` at `size`, or the source's, and `bitrate`.
+/// Returns a software-encoded rendition named `name` at `size`, or the source's, and `bitrate`.
+///
+/// The caps in this file are sized to what openh264 makes of [`gradient`].
+/// With a hardware encoder built in, the default backend would pick it, and a
+/// hardware encoder can send well under a cap the test means to saturate.
 fn rendition(name: &str, size: Option<Size>, bitrate: Rate) -> VideoRendition {
     let mut rendition = VideoRendition::new(name);
     rendition.size = size;
     rendition.config.bitrate = Some(bitrate);
+    rendition.config.backend = encode::Backend::Software;
     rendition
 }
 
 /// Returns a two-rung ladder, `high` at 800 kbit/s and `low` at 200 kbit/s.
 ///
 /// The bitrates are encoder ceilings. Over a clear link this picture arrives at
-/// about 316 kbit/s on `high` and 84 on `low`, some 40% of the ceilings, so an
-/// impairment has to be tighter than the ladder suggests.
+/// about 316 kbit/s on `high` and 84 on `low` from openh264, some 40% of the
+/// ceilings, so an impairment has to be tighter than the ladder suggests.
 fn ladder() -> Vec<VideoRendition> {
     vec![
         rendition("high", None, Rate::from_bps(800_000)),
@@ -903,7 +911,16 @@ async fn a_switch_lands_while_the_link_stays_capped() {
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("the signals did not show the rate limit inside {SIGNAL_LAG:?}"));
+    .unwrap_or_else(|_| {
+        let last = signals.read();
+        panic!(
+            "the signals did not show the rate limit inside {SIGNAL_LAG:?}: last reading \
+             {} bit/s, round trip {}ms over a {}ms minimum",
+            last.throughput.unwrap_or(0),
+            millis(last.rtt),
+            millis(last.min_rtt),
+        )
+    });
     info!("the link is saturated");
 
     let asked = Instant::now();
