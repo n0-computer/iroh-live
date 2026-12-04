@@ -10,15 +10,16 @@ use std::{
     time::Duration,
 };
 
-use common::{Peer, eventually, publish, read_counter, step};
+use common::{Peer, dial_refused, eventually, publish, read_counter, stays_pending, step};
 use ed25519_dalek::SigningKey;
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, ConnectOptions, Error, Grant, Node, NodeConfig, Reach,
-    policy::{Authorization, Decision, Open, PeerRequest, Policy},
+    Audience, ConnectOptions, Direction, Error, Grant, Node, NodeConfig, Reach, Session,
+    policy::{Authorization, Decision, Open, PeerRequest, Policy, Rejection},
 };
 use moq_ext_access::policy::{Chain, Closed, MoqCapability, RcanVerifier, Verify};
 use moq_net::auth::Token;
+use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -68,7 +69,7 @@ fn chain_to(device: &Peer, valid: Duration) -> String {
 
 /// Connects `from` to `to` presenting `token`.
 async fn connect_with_token(from: &Peer, to: &Peer, token: String) -> Result<(), Error> {
-    let options = ConnectOptions::default().with_token(token);
+    let options = ConnectOptions::default().with_token(token.parse().expect("a token"));
     step(
         "connect",
         from.node.connect_with(to.endpoint.addr(), options),
@@ -221,7 +222,11 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
 
     // Bob's device opens a session of its own with the chain.
     let tokened = Node::new(bob.endpoint.clone(), NodeConfig::default());
-    let options = ConnectOptions::default().with_token(chain_to(&bob, Duration::from_secs(3600)));
+    let options = ConnectOptions::default().with_token(
+        chain_to(&bob, Duration::from_secs(3600))
+            .parse()
+            .expect("a token"),
+    );
     step(
         "bob presents the chain",
         tokened.connect_with(alice.endpoint.addr(), options),
@@ -363,6 +368,237 @@ async fn a_tickets_token_replaces_a_session_without_it() {
         sessions.len() == 1 && sessions[0].request().token().is_some()
     })
     .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A policy that admits a session presenting the token `good`, and refuses other peers.
+///
+/// It admits every session this node dials.
+#[derive(Debug, Clone, Copy)]
+struct GoodToken;
+
+impl Policy<EndpointId> for GoodToken {
+    async fn decide(&self, request: &PeerRequest) -> Decision {
+        match (request.direction(), request.token()) {
+            (Direction::Dialed, _) | (_, Some("good")) => Ok(Grant::subscribe_only().into()),
+            _ => Err(Rejection::new("not the good token")),
+        }
+    }
+}
+
+/// Connects `from` to `to` presenting `token`, without a bound.
+async fn connect_presenting(from: &Peer, to: &Peer, token: &str) -> Result<Session, Error> {
+    let options = ConnectOptions::default().with_token(token.parse().expect("a token"));
+    from.node.connect_with(to.endpoint.addr(), options).await
+}
+
+/// Reports whether `result` is a token conflict.
+fn conflict<T>(result: &Result<T, Error>) -> bool {
+    matches!(result, Err(Error::TokenConflict { .. }))
+}
+
+/// Concurrent connects with two tokens for one peer: the second fails at once, the first gets its own answer.
+#[tokio::test]
+#[traced_test]
+async fn concurrent_connects_with_two_tokens_fail_clearly() {
+    let alice = Peer::bare(NodeConfig::default().with_policy(GoodToken)).await;
+
+    // The refused token asks first, so a shared dial would fail the good one.
+    let bob = Peer::spawn().await;
+    let (bad, good) = step("bob's connects", async {
+        tokio::join!(
+            connect_presenting(&bob, &alice, "bad"),
+            connect_presenting(&bob, &alice, "good"),
+        )
+    })
+    .await;
+    assert!(conflict(&good), "{good:?}");
+    dial_refused(bad).await;
+
+    // The good token asks first, so a shared dial would admit the refused one.
+    let carol = Peer::spawn().await;
+    let (good, bad) = step("carol's connects", async {
+        tokio::join!(
+            connect_presenting(&carol, &alice, "good"),
+            connect_presenting(&carol, &alice, "bad"),
+        )
+    })
+    .await;
+    assert!(conflict(&bad), "{bad:?}");
+    let good = good.expect("the good token admits carol");
+    assert_eq!(good.direction(), Direction::Dialed);
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// Two tickets with other tokens for one publisher: the second fails at once and the first keeps reading.
+#[tokio::test]
+#[traced_test]
+async fn a_second_tickets_token_for_one_publisher_fails_clearly() {
+    let alice = Peer::bare(closed_config()).await;
+    let bob = Peer::bare(NodeConfig::default()).await;
+    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let mic = publish(&alice.node, alice.path("mic"), Audience::Granted).expect("publish");
+
+    let first = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let subscription = step("bob subscribes", bob.node.subscribe_ticket(&first))
+        .await
+        .expect("the token admits bob");
+    read_counter(&subscription.broadcast()).await;
+
+    // Another chain for the same viewer, so another token.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let second = mic.ticket().with_token(viewer_token(&bob, &alice));
+    assert_ne!(first.token(), second.token());
+    let err = step("bob subscribes again", bob.node.subscribe_ticket(&second))
+        .await
+        .expect_err("a second token for the publisher");
+    assert!(matches!(err, Error::TokenConflict { .. }), "{err:#}");
+    read_counter(&subscription.broadcast()).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A token the publisher refuses leaves the session it would have replaced, and what reads over it.
+#[tokio::test]
+#[traced_test]
+async fn a_refused_token_leaves_the_session_it_would_replace() {
+    let alice = Peer::bare(alice_config()).await;
+    let bob = Peer::bare(NodeConfig::default()).await;
+    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let plain = step(
+        "bob subscribes without a token",
+        bob.node.subscribe_ticket(&cam.ticket()),
+    )
+    .await
+    .expect("the fallback admits bob");
+    read_counter(&plain.broadcast()).await;
+    let session = plain.session().expect("a direct session");
+
+    // A path the table does not route yet, so the ticket dials.
+    let mic = moq_net::Path::new(&alice.path("mic")).expect("a path");
+    let forged = iroh_live_node::BroadcastTicket::at(alice.id(), mic)
+        .with_token("not.a.chain".parse().expect("a token"));
+    let err = step("bob subscribes with the forged token", async {
+        bob.node.subscribe_ticket(&forged).await
+    })
+    .await
+    .expect_err("admitted with a forged token");
+    assert!(matches!(err, Error::Refused { .. }), "{err:#}");
+    stays_pending(
+        "the refused token closed the session",
+        Duration::from_secs(1),
+        session.closed(),
+    )
+    .await;
+    read_counter(&plain.broadcast()).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A policy that admits every session this node dials with nothing, and verifies the ones it accepts.
+#[derive(Debug)]
+struct DialsNothing(Verify<RcanVerifier, Closed>);
+
+impl Policy<EndpointId> for DialsNothing {
+    async fn decide(&self, request: &PeerRequest) -> Decision {
+        match request.direction() {
+            Direction::Dialed => Ok(Grant::nothing().into()),
+            Direction::Accepted => self.0.decide(request).await,
+        }
+    }
+}
+
+/// A ticket's token does not close the session the publisher opened, and its own session serves the ticket.
+#[tokio::test]
+#[traced_test]
+async fn a_tickets_token_leaves_the_session_the_publisher_opened() {
+    let verifier = RcanVerifier::new(alice_account().verifying_key());
+    let alice = Peer::bare(
+        NodeConfig::default()
+            .with_policy(DialsNothing(Verify::new(verifier).with_fallback(Closed))),
+    )
+    .await;
+    let bob = Peer::bare(NodeConfig::default()).await;
+    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let opened = step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("bob admits alice");
+
+    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
+        .await
+        .expect("the token admits bob");
+    read_counter(&subscription.broadcast()).await;
+    assert_eq!(
+        subscription.session().map(|session| session.direction()),
+        Some(Direction::Dialed),
+        "the ticket is not read over the session the token opened"
+    );
+    stays_pending(
+        "the token closed the session alice opened",
+        Duration::from_secs(1),
+        opened.closed(),
+    )
+    .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A policy that admits every session, and decides each dial slowly.
+///
+/// It notifies `dialing` when it starts deciding a dial.
+#[derive(Debug, Clone, Default)]
+struct SlowDials {
+    dialing: Arc<tokio::sync::Notify>,
+}
+
+impl Policy<EndpointId> for SlowDials {
+    async fn decide(&self, request: &PeerRequest) -> Decision {
+        if request.direction() == Direction::Dialed {
+            self.dialing.notify_one();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        Ok(Grant::everything().into())
+    }
+}
+
+/// A session the peer opens while a connect presenting a token dials does not answer that connect.
+#[tokio::test]
+#[traced_test]
+async fn an_inbound_session_does_not_answer_a_connect_with_a_token() {
+    let alice = Peer::bare(NodeConfig::default().with_policy(GoodToken)).await;
+    let policy = SlowDials::default();
+    let bob = Peer::bare(NodeConfig::default().with_policy(policy.clone())).await;
+    let options = ConnectOptions::default().with_token("good".parse().expect("a token"));
+    let dial = {
+        let (node, addr) = (bob.node.clone(), alice.endpoint.addr());
+        AbortOnDropHandle::new(tokio::spawn(async move {
+            node.connect_with(addr, options).await
+        }))
+    };
+
+    // Alice's session with bob opens while bob's dial waits on his policy.
+    step("bob decides his dial", policy.dialing.notified()).await;
+    step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("bob admits alice");
+    let session = step("bob's dial", dial)
+        .await
+        .expect("the dial task")
+        .expect("the good token admits bob");
+    assert_eq!(
+        session.direction(),
+        Direction::Dialed,
+        "the connect got the session alice opened, which presented no token"
+    );
 
     alice.shutdown().await;
     bob.shutdown().await;

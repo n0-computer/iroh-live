@@ -193,7 +193,7 @@ impl IrohTokens {
         let keys = self
             .keys
             .as_ref()
-            .ok_or_else(|| Rejection::new("this relay verifies no JWTs, only rcan chains"))?;
+            .ok_or_else(|| Rejection::new("this relay verifies no JWTs"))?;
         if self.pulls {
             return Err(Rejection::new(
                 "a JWT never makes this relay pull; an rcan chain with the use verb does",
@@ -210,17 +210,16 @@ impl IrohTokens {
         request: &PeerRequest<EndpointId>,
     ) -> Result<(Authorization, bool), Rejection> {
         if self.principals.is_empty() {
-            return Err(Rejection::new(
-                "this relay verifies no rcan chains, only JWTs",
-            ));
+            return Err(Rejection::new("this relay verifies no rcan chains"));
         }
         let chain: Chain = token.parse()?;
-        if self.max_lifetime != Duration::MAX && !chain.every_link_expires() {
-            return Err(Rejection::new(
-                "a link of the chain never expires, which this relay refuses unless \
-                 --max-token-lifetime is never",
-            ));
-        }
+        // Each link, not only the earliest: a holder delegates until its own link expires.
+        check_lifetime(
+            "a link of the chain",
+            chain.latest_expiry(),
+            self.max_lifetime,
+        )
+        .map_err(Rejection::new)?;
         let purpose = if self.pulls {
             Purpose::Pull
         } else {
@@ -253,27 +252,30 @@ impl IrohTokens {
 }
 
 /// Refuses a token that never expires, or stays valid for longer than `max` from now, as `--max-token-lifetime` does.
+pub(crate) fn check_token_expiry(expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
+    check_lifetime("the token", expires, max)
+}
+
+/// Refuses `what` if it never expires, or stays valid for longer than `max` from now.
 ///
-/// A `max` of [`Duration::MAX`] accepts any token. One second of slack keeps
+/// A `max` of [`Duration::MAX`] accepts any expiry. One second of slack keeps
 /// a chain signed for exactly `max` valid, since its expiry is one second
 /// after the last second its link names.
-pub(crate) fn check_token_expiry(expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
+fn check_lifetime(what: &str, expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
     if max == Duration::MAX {
         return Ok(());
     }
     let Some(expires) = expires else {
-        return Err(
-            "the token never expires, which this relay refuses unless --max-token-lifetime is never"
-                .to_owned(),
-        );
+        return Err(format!(
+            "{what} never expires, which this relay refuses unless --max-token-lifetime is never"
+        ));
     };
     let left = expires
         .duration_since(SystemTime::now())
         .unwrap_or_default();
     if left > max.saturating_add(Duration::from_secs(1)) {
         return Err(format!(
-            "the token is valid for another {}, longer than this relay's --max-token-lifetime \
-             of {}",
+            "{what} is valid for another {}, longer than this relay's --max-token-lifetime of {}",
             humantime::format_duration(Duration::from_secs(left.as_secs())),
             humantime::format_duration(max)
         ));
@@ -507,6 +509,72 @@ mod tests {
             .expect_err("longer than thirty days");
     }
 
+    /// Every link must expire within the limit, so a long-lived parent cannot hide behind a short-lived child.
+    #[test]
+    fn every_link_must_expire_within_the_lifetime_limit() {
+        let (team, holder, device) = (key(1), key(2), key(3));
+        let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
+        let capability = MoqCapability::new().with_subscribe(Prefix::all());
+        let parent = Chain::issue(
+            team.as_signing_key(),
+            holder.public().as_verifying_key(),
+            &capability,
+            in_hours(60 * 24),
+        );
+        let child = parent
+            .delegate(
+                holder.as_signing_key(),
+                device.public().as_verifying_key(),
+                None,
+                in_hours(1),
+            )
+            .expect("delegated");
+        let rejection = verifier
+            .verify(&child.to_token(), &request(&device))
+            .expect_err("the parent outlives the limit");
+        assert!(
+            rejection.reason().contains("a link of the chain"),
+            "{rejection}"
+        );
+        // Both links within the limit: the session ends with the earliest.
+        let parent = Chain::issue(
+            team.as_signing_key(),
+            holder.public().as_verifying_key(),
+            &capability,
+            in_hours(10 * 24),
+        );
+        let child = parent
+            .delegate(
+                holder.as_signing_key(),
+                device.public().as_verifying_key(),
+                None,
+                in_hours(1),
+            )
+            .expect("delegated");
+        let authorization = verifier
+            .verify(&child.to_token(), &request(&device))
+            .expect("within the limit");
+        assert_eq!(authorization.expires, child.expires());
+        assert!(child.expires() < parent.expires());
+    }
+
+    /// A short link at the end does not bring a long link under the limit.
+    #[test]
+    fn a_short_link_does_not_hide_a_long_one() {
+        let (team, alice) = (key(1), key(2));
+        let mut limited = config(&[RcanPrincipal::new(team.public())], false);
+        limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
+        let reader = MoqCapability::new().with_subscribe(Prefix::all());
+        let holder = alice.public().as_verifying_key();
+        let long = Chain::issue(team.as_signing_key(), holder, &reader, in_hours(365 * 24));
+        let renewed = long
+            .delegate(alice.as_signing_key(), holder, None, in_hours(1))
+            .expect("alice holds the chain");
+        IrohTokens::new(None, None, &limited, relay().public())
+            .verify(&renewed.to_token(), &request(&alice))
+            .expect_err("the first link is valid for longer than the limit");
+    }
+
     /// A lifetime limit of `never` accepts any expiry and none, without overflowing.
     #[test]
     fn a_limit_of_never_accepts_tokens_that_never_expire() {
@@ -522,7 +590,7 @@ mod tests {
         let path = dir.join("keys.jwk");
         key.to_file(&path).expect("writes the key");
         config.auth.key = Some(path.clone());
-        let keys = KeyFile::load(&path).expect("keys").0;
+        let keys = KeyFile::load(&path).expect("keys");
         (
             key,
             IrohTokens::new(Some(keys), None, &config, relay().public()),

@@ -377,8 +377,9 @@ Two verifiers ship behind features:
 
 An rcan chain may have up to 8 links of at most 2 KiB each, and grants the
 meet of its links: a later link that names more grants no more. The link
-count, sizes, versions and the links' issuers and owners are read before any
-signature is verified.
+count and sizes are checked before any signature is verified. Each link's
+signature is verified as it decodes, and the links' issuers and owners are
+compared after that.
 
 ### Capability chains
 

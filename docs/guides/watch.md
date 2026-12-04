@@ -53,7 +53,7 @@ A browser watches through a media relay. To try it locally, run one and
 open `http://localhost:4443/?name=<TICKET>`:
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
 ```
 
 [Watch in a browser](browsers.md) covers a media relay that others can

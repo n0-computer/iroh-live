@@ -222,8 +222,11 @@ pub struct AuthConfig {
 
     /// Asks this auth server about every browser session, as moq-relay does, and makes the relay private.
     ///
-    /// The server decides browsers only. iroh clients present tokens that
-    /// --auth-key or --rcan-principal verify, and are refused without them.
+    /// The server decides browsers only, and alone: --max-token-lifetime,
+    /// --max-session and the relay's refusals of chains and of tokens in a
+    /// ticket's path then hold for iroh clients only. iroh clients present
+    /// tokens that --auth-key or --rcan-principal verify, and are refused
+    /// without them.
     #[arg(
         id = "auth_url",
         long = "auth-url",
@@ -264,8 +267,9 @@ pub struct AuthConfig {
 
     /// Bounds how long a session admitted with a token lasts.
     ///
-    /// At this bound the relay sends a GOAWAY, and an iroh client dials a new
-    /// session with the same token.
+    /// At this bound the relay sends an iroh client a GOAWAY, and the client
+    /// dials a new session with the same token. A browser's session closes as
+    /// expired, and the viewer dials again.
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
     #[serde(deserialize_with = "duration")]
     pub max_session: Duration,
@@ -338,7 +342,10 @@ pub struct RcanConfig {
     /// Refuses rcan capability chains that hold a link this file lists.
     ///
     /// One link per line, as `irl rcan revoke` prints it, and `#` comments.
-    /// The relay reads it every second and closes the sessions it now refuses.
+    /// Any other line refuses the file. The relay reads it every second and
+    /// closes the sessions it now refuses. A list that drops a link applies
+    /// once a second check reads the same file, so replace it by renaming a
+    /// new file over it.
     #[arg(id = "rcan_revoked", long = "rcan-revoked", value_name = "PATH")]
     pub revoked: Option<PathBuf>,
 }
@@ -513,12 +520,11 @@ pub async fn run(config: Config) -> Result<(), Error> {
 fn print_startup(relay: &Relay) {
     let access = relay.access();
     println!("iroh endpoint: {}", relay.endpoint_id());
+    // `Relay::bind` logs these, for embedded relays too.
     for line in access.summary() {
         println!("{line}");
     }
-    info!(access = ?access.mode(), summary = %access.summary().join("\n"), "access");
     for warning in access.warnings() {
-        warn!("{warning}");
         println!("warning: {warning}");
     }
     let quic_port = relay.quic_addr().port();
@@ -665,36 +671,44 @@ async fn browser_session_grant(
 ) -> Result<moq_auth::Grant, moq_relay::auth::Error> {
     let request = &admission.request;
     let forbidden = |reason: String| moq_relay::auth::Error::Forbidden(reason);
-    let Browsers::Reference(reference) = &access.browsers else {
-        return browser_grant(path.unwrap_or(&request.path))
-            .map_err(|err| forbidden(err.to_string()));
+    let reference = match &access.browsers {
+        Browsers::Reference(reference) => reference,
+        Browsers::Open => {
+            return browser_grant(path.unwrap_or(&request.path))
+                .map_err(|err| forbidden(err.to_string()));
+        }
+        // moq-relay asks the auth server itself, and the relay never runs
+        // `admit` then. A session that gets here anyway is refused, never
+        // given the open grant.
+        Browsers::AuthServer => {
+            return Err(forbidden(
+                "the auth server decides browser sessions, not the relay".to_owned(),
+            ));
+        }
     };
-    let mut request = request.clone();
-    if let Some(path) = path {
-        path.clone_into(&mut request.path);
-    }
-    if let Some(token) = request
-        .event
-        .auth()
-        .map(str::to_owned)
-        .filter(|_| admission.attached())
-    {
-        request.token = Some(moq_auth::Token {
-            kind: moq_auth::Token::OUT_OF_BAND,
-            value: token.into_bytes(),
-        });
-        request.query = None;
-    }
-    let token = presented_token(&request);
-    if token.as_deref().is_some_and(Chain::is_chain) {
-        return Err(forbidden(
-            "rcan chains are for iroh clients; a browser presents a JWT".to_owned(),
-        ));
-    }
-    let mut grant = reference
-        .decide(&request)
-        .await
-        .map_err(|denial| forbidden(denial.to_string()))?;
+    let request = decided_request(request, admission.attached(), path).map_err(forbidden)?;
+    let token = presented_token(&request).map_err(forbidden)?;
+    let mut grant = match reference.decide(&request).await {
+        Ok(grant) => grant,
+        // The policy holds no keys, so it refuses a JWT it found well-formed
+        // and alone as `NoKeys`. The relay verifies it with its own key file,
+        // so browsers and iroh clients see the same keys at the same moment.
+        // TODO(upstream): give the policy the parsed keys as
+        // `serve::Keys::Loaded` once moq-auth has it, and drop this arm.
+        Err(moq_auth::serve::Denial::NoKeys) => {
+            let token = token
+                .as_deref()
+                .ok_or_else(|| forbidden("no keys to verify the token".to_owned()))?;
+            access
+                .key_file()
+                .ok_or_else(|| forbidden("this relay verifies no JWTs".to_owned()))?
+                .for_new_tokens()
+                .map_err(|reason| forbidden(reason.to_owned()))?
+                .verify_grant(token, &request.path)
+                .map_err(|err| forbidden(format!("invalid token: {err}")))?
+        }
+        Err(denial) => return Err(forbidden(denial.to_string())),
+    };
     if token.is_none() {
         return Ok(grant);
     }
@@ -708,15 +722,54 @@ async fn browser_session_grant(
     Ok(grant)
 }
 
-/// Returns the token a browser session presents: in its SETUP, else as `?jwt=` in its URL.
-fn presented_token(request: &moq_auth::Request) -> Option<String> {
-    if let Some(token) = &request.token {
-        return String::from_utf8(token.value.clone()).ok();
+/// Returns the request the reference policy decides a browser session on, at `path` if set.
+///
+/// An `attached` admission verifies a credential for a session already held.
+/// moq-relay then leaves the connection's query as dialed, which may still
+/// hold the first token, and puts the new one in `token`. The query is
+/// dropped, so the policy sees the new token alone rather than two.
+///
+/// # Errors
+///
+/// Fails for an attached admission without a token, which the policy would
+/// otherwise decide as anonymous.
+fn decided_request(
+    request: &moq_auth::Request,
+    attached: bool,
+    path: Option<&str>,
+) -> Result<moq_auth::Request, String> {
+    let mut request = request.clone();
+    if let Some(path) = path {
+        path.clone_into(&mut request.path);
     }
-    let query = request.query.as_deref()?;
-    url::form_urlencoded::parse(query.as_bytes())
-        .find(|(key, value)| key == "jwt" && !value.is_empty())
-        .map(|(_, value)| value.into_owned())
+    if attached {
+        if request.token.is_none() {
+            return Err("an attached admission presents no token".to_owned());
+        }
+        request.query = None;
+    }
+    Ok(request)
+}
+
+/// Returns the token a browser session presents: in its SETUP, else as `?jwt=` in its URL.
+///
+/// # Errors
+///
+/// Fails for an rcan chain, which a browser cannot hold: it has no key the
+/// chain could be bound to.
+fn presented_token(request: &moq_auth::Request) -> Result<Option<String>, String> {
+    let token = match &request.token {
+        Some(token) => String::from_utf8(token.value.clone()).ok(),
+        None => request.query.as_deref().and_then(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(key, value)| key == "jwt" && !value.is_empty())
+                .map(|(_, value)| value.into_owned())
+        }),
+    };
+    if token.as_deref().is_some_and(Chain::is_chain) {
+        return Err("rcan chains are for iroh clients; a browser presents a JWT".to_owned());
+    }
+    Ok(token)
 }
 
 /// Holds `pull` alongside the session that asked for `name`, and logs a failed dial.
@@ -820,6 +873,63 @@ mod tests {
             parse(&[]).unwrap().auth.max_session,
             Duration::from_secs(24 * 3600)
         );
+    }
+
+    /// A renewal on a session dialed with `?jwt=` is decided on the new token alone.
+    #[tokio::test]
+    async fn an_attached_admission_is_decided_on_its_token_alone() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("key.jwk");
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        key.to_file(&path).expect("writes the key");
+        let mut reference = moq_auth::serve::Policy::default();
+        reference.keys = Some(moq_auth::serve::Keys::File(path));
+        let signed = |hours: u64| {
+            let mut claims = moq_auth::Claims::default()
+                .with_subscribe(["".parse::<moq_auth::Prefix>().expect("a prefix")]);
+            claims.expires = Some(
+                (SystemTime::now() + Duration::from_secs(hours * 3600))
+                    .try_into()
+                    .expect("after 1970"),
+            );
+            key.sign(&claims).expect("signed")
+        };
+        let mut connection = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+        connection.query = Some(format!("jwt={}", signed(1)));
+        let mut renewal = connection.clone();
+        renewal.token = Some(moq_auth::Token {
+            kind: moq_auth::Token::OUT_OF_BAND,
+            value: signed(2).into_bytes(),
+        });
+        let dialed = decided_request(&connection, false, None).expect("a request");
+        reference.decide(&dialed).await.expect("the dialed token");
+        let renewed = decided_request(&renewal, true, None).expect("a request");
+        reference.decide(&renewed).await.expect("the renewal alone");
+        // Without dropping the query, the policy sees two tokens.
+        reference.decide(&renewal).await.expect_err("two tokens");
+        let mut bare = connection.clone();
+        bare.query = None;
+        decided_request(&bare, true, None).expect_err("an attachment without a token");
+    }
+
+    /// A browser's chain is refused by name, in its URL and in its SETUP alike.
+    #[test]
+    fn a_browser_presenting_a_chain_is_refused() {
+        let chain = format!("{}abc", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+        let mut in_url = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+        in_url.query = Some(format!("jwt={chain}"));
+        let mut in_setup = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+        in_setup.token = Some(moq_auth::Token {
+            kind: moq_auth::Token::OUT_OF_BAND,
+            value: chain.into_bytes(),
+        });
+        for request in [in_url, in_setup] {
+            let err = presented_token(&request).expect_err("a chain");
+            assert!(err.contains("rcan chains are for iroh clients"), "{err}");
+        }
+        let mut jwt = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+        jwt.query = Some("jwt=a.b.c".to_owned());
+        assert_eq!(presented_token(&jwt).unwrap().as_deref(), Some("a.b.c"));
     }
 
     #[test]
