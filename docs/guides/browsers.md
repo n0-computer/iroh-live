@@ -36,11 +36,11 @@ UDP port 4443. The browser allows that only from an `http:` page. Opening
 `https://localhost:4443` fails inside TLS, and Firefox then reports "SSL
 received a record that exceeded the maximum permissible length".
 
-Do not use `--open-pulls` on a media relay that others can reach: it lets
-anyone make the media relay dial any endpoint. Start it with
-`--auth-key` and `--auth-key-pulls` instead, which makes it private, and
-give viewers a JWT that grants reading the ticket's path, in the URL's
-fragment:
+Do not use `--open-pulls` alone on a media relay that others can reach: on
+an open media relay it lets anyone make the media relay dial any endpoint.
+Add `--auth-key`, which makes it private, so only a session that may read
+the ticket's path makes it pull. Give viewers a JWT that grants reading the
+ticket's path, in the URL's fragment:
 
 ```text
 http://relay.example:4443/?name=<TICKET>#jwt=<TOKEN>

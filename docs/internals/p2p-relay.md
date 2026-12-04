@@ -38,29 +38,31 @@ one the public prefixes or nothing. The media relay closes a session when
 its authorization expires, and decides live sessions again when the key
 file, the revocations or the policy change, so the client redials with a
 fresh token. Browsers go through moq-relay's admissions, which the media
-relay answers with `browser_grant` or the browser's JWT. The
+relay answers with the open grant or the browser's JWT. The
 [`iroh-live-relay` reference](../reference/relay.md) lists the flags, and
 [Run a media relay](../guides/run-relay.md) covers deployment.
 
 ## Pull on demand
 
-The media relay does not need to know a publisher in advance. A session may
-ask for a name that parses as a `BroadcastTicket`. If its token allows the
-pull, with a chain that grants `read` and `use` on the ticket's path or a JWT
-under `--auth-key-pulls`, or the media relay runs with `--open-pulls` and
-admits the session to read the path, the media relay subscribes to the
-ticket's broadcast through a node of its own (`src/pull.rs`).
-`pull::Limits` caps the pulls in total and per client, and rate-limits each
-client's new dials. That node uses the cluster origin as its route table
-(`NodeConfig::table`), so the publisher's session announces the broadcast
-straight into the cluster at its own path, with no copy. The media relay
-pulls only a ticket whose path is the publisher's canonical `live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>` path, and
-refuses any other ticket with `NotOwner`. The session that named the ticket is
-served the cluster with a mount at that name (`origin::Producer::mount`), so
-it reads the broadcast under the name it asked for. From then on it is ordinary
-media relay fan-out: a second viewer of the same ticket shares the first one's
-upstream session. A session that may read the ticket's path but not pull it
-gets the same mount without a pull, so it reads what the publisher pushed.
+The media relay does not need to know a publisher in advance. A session
+may ask for a name that parses as a `BroadcastTicket`. If its token allows
+the pull, with a chain that grants `read` and `use` on the ticket's path,
+or the media relay runs with `--open-pulls` and admits the session to
+read the path, the media relay subscribes to the ticket's broadcast
+through a node of its own (`src/pull.rs`). `pull::Limits`, public as
+`PullLimits`, caps the pulls in total and per client, and rate-limits
+each client's new dials. That node uses the cluster origin as its route
+table (`NodeConfig::table`), so the publisher's session announces the
+broadcast straight into the cluster at its own path, with no copy. The
+media relay pulls only a ticket whose path is the publisher's canonical
+`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>` path, and refuses
+any other ticket with `NotOwner`. The session that named the ticket is
+served the cluster with a mount at that name (`origin::Producer::mount`),
+so it reads the broadcast under the name it asked for. From then on it is
+ordinary media relay fan-out: a second viewer of the same ticket shares
+the first one's upstream session. A session that may read the ticket's
+path but not pull it gets the same mount without a pull, so it reads what
+the publisher pushed.
 
 Concurrent pulls for one ticket share one dial, so two browsers that arrive
 together open one upstream session. The media relay claims each pulled path

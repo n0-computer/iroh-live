@@ -19,15 +19,18 @@
 //! iroh's keep-alives move its counters too.
 //!
 //! Every pull dials an iroh endpoint the session chose, so admission into
-//! pulls is bounded. [`Pulls::with_open_pulls`] says which sessions may pull
-//! at all: by default only one whose token grants pulling. [`Limits`]
-//! caps the pulls the media relay holds at once, the pulls one [`Client`] holds, and
+//! pulls is bounded. The relay's access state says which sessions may pull at
+//! all, and [`Limits`] caps the pulls the media relay holds at once, the pulls one [`Client`] holds, and
 //! how fast one client starts new dials. A session names one broadcast in its
 //! path, so it holds at most one pull.
 //!
 //! A [`Relay`](crate::Relay) sets this up, with the limits of
 //! [`Config::pull_limits`](crate::Config::pull_limits). The module is public
-//! for a binary that pulls without the relay, and for the tests.
+//! with the `test-util` feature, for the tests.
+#![cfg_attr(
+    not(feature = "test-util"),
+    allow(unreachable_pub, reason = "public with the test-util feature")
+)]
 
 use std::{
     collections::HashMap,
@@ -247,8 +250,6 @@ pub fn mounted(cluster: &Cluster, requested: &str) -> Option<Cluster> {
 #[derive(Clone, derive_more::Debug)]
 pub struct Pulls {
     shared: Shared,
-    /// Whether any session that reads the ticket's path may pull, checked by the admissions.
-    open_pulls: bool,
     /// The task of each pull: its dial, and then its hold.
     #[debug(skip)]
     tasks: Arc<Mutex<JoinSet<()>>>,
@@ -385,30 +386,8 @@ impl Pulls {
                 limits: Limits::default(),
                 clients: Arc::new(Mutex::new(HashMap::new())),
             },
-            open_pulls: false,
             tasks: Arc::new(Mutex::new(JoinSet::new())),
         }
-    }
-
-    /// Sets whether any session the relay admits to read a ticket's path may pull it, as `--open-pulls` does.
-    ///
-    /// Off by default: then only a token that grants pulling the ticket's
-    /// path does. On an open relay, open pulls let anyone who reaches the
-    /// relay make it dial any iroh endpoint, within the [`Limits`].
-    ///
-    /// A [`Relay`](crate::Relay) checks it before it starts a pull for a
-    /// session. [`pull`](Self::pull) and
-    /// [`start`](Self::start) do not.
-    #[must_use]
-    pub fn with_open_pulls(mut self, open: bool) -> Self {
-        self.open_pulls = open;
-        self
-    }
-
-    /// Reports whether any session that reads a ticket's path may pull it.
-    #[must_use]
-    pub fn open_pulls(&self) -> bool {
-        self.open_pulls
     }
 
     /// Sets the bounds on pulls, which default to [`Limits::default`].
@@ -423,8 +402,7 @@ impl Pulls {
     /// The pull is for a session of `client` that asked for `requested`.
     /// Hold the returned [`PullGuard`] while that session runs, and serve it
     /// the cluster [`mounted`] at `requested`. Concurrent pulls of one name
-    /// share a dial. It does not check who may pull: the caller does, as
-    /// [`with_open_pulls`](Self::with_open_pulls) describes.
+    /// share a dial. It does not check who may pull: the caller does.
     ///
     /// Cancellation safe: dropping this future only drops the caller's hold.
     /// The dial runs on, and the pull retires as usual.
@@ -436,6 +414,7 @@ impl Pulls {
     /// [`Error::Subscribe`] if the publisher cannot be reached or refuses the
     /// path, and [`Error::Timeout`] if it does not announce the broadcast
     /// within 15 seconds.
+    #[cfg(feature = "test-util")]
     pub async fn pull(
         &self,
         client: Client,
@@ -452,8 +431,7 @@ impl Pulls {
     /// Returns at once with the hold, before the dial connects: await
     /// [`PullGuard::connected`] for its outcome. The [`Limits`] are checked
     /// here, so a session that exceeds them can be refused before it starts.
-    /// It does not check who may pull: the caller does, as
-    /// [`with_open_pulls`](Self::with_open_pulls) describes.
+    /// It does not check who may pull: the caller does.
     ///
     /// # Errors
     ///

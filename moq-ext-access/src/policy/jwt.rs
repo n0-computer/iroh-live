@@ -67,40 +67,72 @@ impl JwtVerifier {
         token: &str,
         path: &str,
     ) -> Result<moq_auth::Grant, moq_auth::Error> {
+        self.verify_claims(token, path).map(|(grant, _)| grant)
+    }
+
+    /// Verifies `token` as [`TokenVerifier::verify`] does, and reports whether the token is rooted at `/`.
+    ///
+    /// Only a token rooted at `/` may grant every path, so a node that adds
+    /// rights beyond a token's claims can keep them to such tokens.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`TokenVerifier::verify`] does.
+    pub fn verify_rooted<P: PeerId>(
+        &self,
+        token: &str,
+        request: &PeerRequest<P>,
+    ) -> Result<(Authorization, bool), Rejection> {
+        let path = request.path();
+        let (grant, root) = self.verify_claims(token, path).map_err(rejection)?;
+        let authorization = authorization(grant, path)?;
+        Ok((authorization, root.trim_matches('/').is_empty()))
+    }
+
+    /// Verifies `token`, and returns its grant at `path` with the root its claims name.
+    fn verify_claims(
+        &self,
+        token: &str,
+        path: &str,
+    ) -> Result<(moq_auth::Grant, String), moq_auth::Error> {
         let claims = self.keys.verify(token)?;
         let permissions = claims.authorize(path)?;
         let mut grant = moq_auth::Grant::new(permissions.publish, permissions.subscribe);
         grant.publish.rate = claims.publish.rate;
         grant.subscribe.rate = claims.subscribe.rate;
         grant.expires = claims.expires;
-        Ok(grant)
+        Ok((grant, claims.root))
     }
 }
 
 impl<P: PeerId> TokenVerifier<P> for JwtVerifier {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
-        let path = request.path();
-        let grant = self.verify_grant(token, path).map_err(rejection)?;
-        if grant.publish.rate.is_some() || grant.subscribe.rate.is_some() {
-            return Err(Rejection::new(
-                "the token caps a rate, which this node cannot enforce",
-            ));
-        }
-        // The prefixes are relative to the requested path, and a grant names
-        // absolute paths.
-        let absolute = |prefixes: moq_auth::Prefixes| {
-            prefixes
-                .rooted(path)
-                .map_err(|err| Rejection::new(format!("invalid token path: {err}")))
-        };
-        Ok(Authorization {
-            grant: Grant {
-                subscribe: absolute(grant.subscribe.path)?,
-                publish: absolute(grant.publish.path)?,
-            },
-            expires: grant.expires.map(SystemTime::from),
-        })
+        self.verify_rooted(token, request)
+            .map(|(authorization, _)| authorization)
     }
+}
+
+/// Returns the authorization of `grant`, a token's grant at `path`.
+fn authorization(grant: moq_auth::Grant, path: &str) -> Decision {
+    if grant.publish.rate.is_some() || grant.subscribe.rate.is_some() {
+        return Err(Rejection::new(
+            "the token caps a rate, which this node cannot enforce",
+        ));
+    }
+    // The prefixes are relative to the requested path, and a grant names
+    // absolute paths.
+    let absolute = |prefixes: moq_auth::Prefixes| {
+        prefixes
+            .rooted(path)
+            .map_err(|err| Rejection::new(format!("invalid token path: {err}")))
+    };
+    Ok(Authorization {
+        grant: Grant {
+            subscribe: absolute(grant.subscribe.path)?,
+            publish: absolute(grant.publish.path)?,
+        },
+        expires: grant.expires.map(SystemTime::from),
+    })
 }
 
 /// Returns the rejection for a token moq-auth refuses.

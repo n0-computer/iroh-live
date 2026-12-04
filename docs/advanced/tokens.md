@@ -175,12 +175,13 @@ let subscription = node.subscribe_ticket(&shared.parse()?).await?;
 
 Anyone who has such a ticket can present its token, so give the token a
 short lifetime and only the right to read that one path. A JWT that only
-reads lets the media relay serve what the publisher pushed. With
-`--auth-key-pulls`, or a chain with `use`, it can also make the media relay
-pull. An rcan chain names the key that presents it, so a ticket with a chain
-works for one viewer only. `Debug` shows only the token's length, and
-`ticket.without_token()` gives a ticket to log or to put in a browser link.
-`irl publish --relay <ID> --viewer-token-file <PATH>` prints such a ticket.
+reads lets the media relay serve what the publisher pushed. A chain with
+`use`, or any token that reads on a media relay with `--open-pulls`,
+can also make the media relay pull. An rcan chain names the key that
+presents it, so a ticket with a chain works for one viewer only. `Debug`
+shows only the token's length, and `ticket.without_token()` gives a
+ticket to log or to put in a browser link. `irl publish --relay <ID>
+--viewer-token-file <PATH>` prints such a ticket.
 
 A ticket without a media relay can carry a token too. `subscribe_ticket` then
 presents it to the publisher when it dials, and a publisher that verifies no
@@ -216,19 +217,20 @@ only the `--auth-public*` prefixes, or nothing. See
   whose first link a `--rcan-principal` key issued, and whose last link
   names the client's endpoint id. A client may also sign one more link to
   the media relay's endpoint id, which only that media relay accepts. With
-  `KEY@ROOT`, the chain's grant is limited to that root. `--rcan-mount`
-  names the first segment of its resources, `moq` by default.
-- A token grants what it states. `--auth-own-paths` also lets token holders
-  publish at their own paths, `live/<id>/...` and `rooms/<id>/...`, so one
-  membership token with `--subscribe ''` serves every member. It never
-  applies to a principal limited to a root below the media relay's root.
+  `KEY@ROOT`, the chain's grant is limited to that root. Its resources are
+  under `moq/`, and the media relay ignores grants on other resources.
+- A token grants what it states. `--auth-own-paths tokens` also lets token
+  holders publish at their own paths, `live/<id>/...` and `rooms/<id>/...`,
+  so one membership token with `--subscribe ''` serves every member. It
+  applies only to a JWT rooted at `/` and to a principal without a root.
 - Pulling a ticket is a right of its own, since it makes the media relay
   dial a publisher the client names. A chain needs `read` and `use` on the
   ticket's path, which `irl rcan mint --pull` grants. A JWT pulls only on a
-  media relay with `--auth-key-pulls`, and then wherever it reads.
-- A token must expire, and so must every link of a chain, unless the media
-  relay runs `--allow-unexpiring-tokens`. A token valid for longer than
-  `--max-token-lifetime`, 30 days by default, is refused.
+  media relay with `--open-pulls`, and then wherever it reads.
+- A token must expire, and so must every link of a chain. A token valid for
+  longer than `--max-token-lifetime`, 30 days by default, is refused.
+  `--max-token-lifetime never` accepts any lifetime, and tokens that never
+  expire.
 - A chain cannot be withdrawn before it expires, except by listing one of its
   links in the media relay's `--rcan-revoked` file. `irl rcan revoke` prints
   the line.
@@ -242,7 +244,7 @@ own:
 ```sh
 # On the operator's machine: the principal. The media relay gets its public key.
 irl key team
-iroh-live-relay --rcan-principal <TEAM_KEY> --auth-own-paths
+iroh-live-relay --rcan-principal <TEAM_KEY> --auth-own-paths tokens
 
 # On alice's machine and on her camera: their keys.
 irl key alice

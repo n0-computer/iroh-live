@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use clap::Parser;
 use iroh_live_node::{
     SessionRequest,
@@ -21,51 +19,41 @@ fn parse(args: &[&str]) -> Config {
         .unwrap_or_else(|err| panic!("{args:?} parse: {err}"))
 }
 
-/// A key file in the temp dir, removed on drop.
-struct KeysFile(PathBuf);
+/// A JWT key file in a temp dir that lives as long as this.
+struct KeysFile {
+    _dir: tempfile::TempDir,
+    path: String,
+}
 
 impl KeysFile {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "iroh-live-relay-access-keys-{}.jwk",
-            iroh::SecretKey::generate().public()
-        ));
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("keys.jwk");
         moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
             .expect("a key")
             .to_file(&path)
             .expect("writes the key");
-        Self(path)
+        let path = path.to_str().expect("a UTF-8 temp path").to_owned();
+        Self { _dir: dir, path }
     }
 
     fn arg(&self) -> &str {
-        self.0.to_str().expect("a UTF-8 temp path")
+        &self.path
     }
 }
 
-impl Drop for KeysFile {
-    fn drop(&mut self) {
-        std::fs::remove_file(&self.0).ok();
-    }
-}
-
-/// Loads the access state of `config`, for a relay with a fresh endpoint id.
-trait LoadAccess {
-    fn load_access(&self) -> Result<Access, Error>;
-}
-
-impl LoadAccess for Config {
-    fn load_access(&self) -> Result<Access, Error> {
-        Access::load(self, iroh::SecretKey::generate().public())
-    }
+/// Loads the access state of `args`, for a relay with a fresh endpoint id.
+fn load(args: &[&str]) -> Result<Access, Error> {
+    Access::load(&parse(args), iroh::SecretKey::generate().public())
 }
 
 fn principal() -> String {
     iroh::SecretKey::generate().public().to_string()
 }
 
-/// Returns the message of the access error `config` fails with.
-fn refused(config: &Config) -> String {
-    match config.load_access() {
+/// Returns the message of the access error `args` fail with.
+fn refused(args: &[&str]) -> String {
+    match load(args) {
         Err(Error::AccessConfig { message, .. }) => message,
         Err(other) => panic!("not an access error: {other:#}"),
         Ok(access) => panic!("accepted as {:?}", access.mode),
@@ -73,113 +61,83 @@ fn refused(config: &Config) -> String {
 }
 
 #[test]
-fn the_access_mode_is_inferred() {
-    assert_eq!(parse(&[]).access_mode().unwrap(), AccessMode::Open);
+fn any_auth_setting_makes_the_relay_private() {
+    assert_eq!(parse(&[]).mode(), AccessMode::Open);
     let keys = KeysFile::new();
     let key = principal();
     for args in [
         vec!["--auth-key", keys.arg()],
         vec!["--rcan-principal", key.as_str()],
         vec!["--auth-url", "https://auth.example"],
-        vec!["--auth-public", "demo"],
         vec!["--auth-public-publish", "demo"],
         vec!["--auth-public-subscribe", "demo"],
-        vec!["--auth-public-own-paths"],
-        vec!["--auth-own-paths"],
+        vec!["--auth-own-paths", "everyone"],
     ] {
-        assert_eq!(
-            parse(&args).access_mode().unwrap(),
-            AccessMode::Private,
-            "{args:?}"
-        );
+        assert_eq!(parse(&args).mode(), AccessMode::Private, "{args:?}");
     }
-    // Neither the session bound nor the pull flag is an auth flag.
-    assert_eq!(
-        parse(&["--max-session", "1h", "--open-pulls"])
-            .access_mode()
-            .unwrap(),
-        AccessMode::Open
-    );
-    let mut explicit = parse(&[]);
-    explicit.access = Some(AccessMode::Private);
-    assert_eq!(explicit.access_mode().unwrap(), AccessMode::Private);
+    // Neither the session bound nor the pull flag is an auth setting.
+    let open = parse(&[
+        "--max-session",
+        "1h",
+        "--open-pulls",
+        "--auth-own-paths",
+        "none",
+    ]);
+    assert_eq!(open.mode(), AccessMode::Open);
 }
 
 #[test]
-fn a_contradictory_access_config_is_refused() {
-    let keys = KeysFile::new();
-    let mut open_with_key = parse(&["--auth-key", keys.arg()]);
-    open_with_key.access = Some(AccessMode::Open);
-    assert!(refused(&open_with_key).contains("--auth-key"));
-    let mut open_with_url = parse(&["--auth-url", "https://auth.example"]);
-    open_with_url.access = Some(AccessMode::Open);
-    assert!(refused(&open_with_url).contains("AccessMode::Open"));
-
-    let message = refused(&parse(&["--auth-public-own-paths"]));
-    assert!(message.contains("publishers only"), "{message}");
-    let message = refused(&parse(&["--auth-public-publish", "demo"]));
-    assert!(message.contains("every reader"), "{message}");
-
-    for flag in ["--auth-own-paths", "--allow-unexpiring-tokens"] {
-        let mut args = vec![flag];
-        args.extend(["--auth-public-subscribe", "demo"]);
-        let message = refused(&parse(&args));
-        assert!(message.contains(flag), "{message}");
+fn a_relay_that_admits_no_reader_is_refused() {
+    for args in [
+        &["--auth-own-paths", "everyone"][..],
+        &["--auth-public-publish", "demo"],
+    ] {
+        let message = refused(args);
+        assert!(message.contains("every reader"), "{message}");
     }
+    let message = refused(&[
+        "--auth-own-paths",
+        "tokens",
+        "--auth-public-subscribe",
+        "demo",
+    ]);
+    assert!(message.contains("--auth-own-paths tokens"), "{message}");
 }
 
 #[test]
-fn a_custom_iroh_policy_needs_auth_settings_or_an_explicit_mode() {
-    let mut custom = parse(&[]);
-    let err = custom
-        .load_access()
-        .expect("open, inferred")
+fn a_custom_iroh_policy_needs_a_private_relay() {
+    let err = load(&[])
+        .expect("open")
         .set_iroh_policy(relay_policy())
         .expect_err("browsers would read everything");
-    assert!(err.to_string().contains("Config::access"), "{err}");
-    custom.access = Some(AccessMode::Open);
-    let access = custom.load_access().expect("open, stated");
-    assert_eq!(access.mode(), AccessMode::Open);
-    access
+    assert!(err.to_string().contains("private relay"), "{err}");
+    load(&["--auth-public-subscribe", "demo"])
+        .expect("private")
         .set_iroh_policy(relay_policy())
-        .expect("open, stated");
-    // A private mode set in code admits nobody until a custom policy does.
-    custom.access = Some(AccessMode::Private);
-    let access = custom.load_access().expect("private, stated");
-    access.set_iroh_policy(relay_policy()).expect("private");
-    assert!(
-        access.summary().iter().any(|line| line.contains("refused")),
-        "{:?}",
-        access.summary()
-    );
+        .expect("a private relay");
 }
 
 #[test]
 fn a_public_publish_prefix_cannot_reach_iroh_paths() {
     for prefix in ["live", "", "rooms", "live/someone", "rooms/someone/topic"] {
-        for flag in ["--auth-public", "--auth-public-publish"] {
-            let message = refused(&parse(&[flag, prefix]));
-            assert!(message.contains("--auth-public-subscribe"), "{message}");
-        }
+        let message = refused(&["--auth-public-publish", prefix]);
+        assert!(message.contains("--auth-public-publish"), "{message}");
     }
-    parse(&["--auth-public", "demo"])
-        .load_access()
+    for prefix in ["demo", "livestream"] {
+        load(&[
+            "--auth-public-publish",
+            prefix,
+            "--auth-public-subscribe",
+            prefix,
+        ])
         .expect("outside live/ and rooms/");
-    parse(&["--auth-public", "livestream"])
-        .load_access()
-        .expect("a prefix ends at a segment");
-    parse(&["--auth-public-subscribe", ""])
-        .load_access()
-        .expect("reading is fine");
+    }
+    load(&["--auth-public-subscribe", ""]).expect("reading is fine");
 }
 
 #[test]
 fn a_public_wildcard_is_refused() {
-    for flag in [
-        "--auth-public",
-        "--auth-public-publish",
-        "--auth-public-subscribe",
-    ] {
+    for flag in ["--auth-public-publish", "--auth-public-subscribe"] {
         for wildcard in ["demo/**", "**", "*/cam"] {
             assert!(
                 Cli::try_parse_from(["relay", flag, wildcard]).is_err(),
@@ -191,21 +149,34 @@ fn a_public_wildcard_is_refused() {
 
 #[test]
 fn a_principal_with_a_wildcard_root_is_refused() {
-    let key = principal();
-    let arg = format!("{key}@spaces/*");
-    assert!(
-        Cli::try_parse_from(["relay", "--rcan-principal", &arg]).is_err(),
-        "clap parses the flag"
-    );
+    let arg = format!("{}@spaces/*", principal());
+    assert!(Cli::try_parse_from(["relay", "--rcan-principal", &arg]).is_err());
     let err = arg.parse::<RcanPrincipal>().expect_err("a wildcard root");
     assert!(err.to_string().contains("literal path"), "{err}");
 }
 
 #[test]
-fn a_zero_max_session_is_refused() {
+fn the_token_bounds_and_the_revocation_file_are_checked() {
     let keys = KeysFile::new();
-    let config = parse(&["--auth-key", keys.arg(), "--max-session", "0s"]);
-    assert!(refused(&config).contains("--max-session"));
+    let key = principal();
+    let message = refused(&["--auth-key", keys.arg(), "--max-session", "0s"]);
+    assert!(message.contains("--max-session"), "{message}");
+    let message = refused(&["--rcan-principal", &key, "--max-token-lifetime", "0s"]);
+    assert!(message.contains("--max-token-lifetime"), "{message}");
+    let message = refused(&[
+        "--rcan-revoked",
+        "revoked.txt",
+        "--auth-public-subscribe",
+        "demo",
+    ]);
+    assert!(message.contains("--rcan-revoked"), "{message}");
+    let message = refused(&[
+        "--rcan-principal",
+        &key,
+        "--rcan-revoked",
+        "/nonexistent/revoked.txt",
+    ]);
+    assert!(message.contains("--rcan-revoked"), "{message}");
 }
 
 /// Decides an iroh client with no token under `access`.
@@ -219,29 +190,38 @@ fn anonymous_iroh(access: &Access) -> Option<iroh_live_node::Grant> {
 
 #[test]
 fn the_modes_compose_the_iroh_policy() {
-    let open = parse(&[]).load_access().expect("open");
+    let open = load(&[]).expect("open");
     let grant = anonymous_iroh(&open).expect("an open relay admits anyone");
     assert!(grant.allows_subscribe("live/someone/cam"));
     assert!(open.pull_tokens.is_none());
 
     let key = principal();
-    let private = parse(&["--rcan-principal", &key])
-        .load_access()
-        .expect("private");
+    let private = load(&["--rcan-principal", &key]).expect("private");
     assert!(anonymous_iroh(&private).is_none());
     assert!(private.pull_tokens.is_some());
 
-    let area = parse(&["--rcan-principal", &key, "--auth-public", "demo"])
-        .load_access()
-        .expect("a public area");
+    let area = load(&[
+        "--rcan-principal",
+        &key,
+        "--auth-public-publish",
+        "demo",
+        "--auth-public-subscribe",
+        "demo",
+    ])
+    .expect("a public area");
     let grant = anonymous_iroh(&area).expect("the public area admits anyone");
     assert!(grant.allows_subscribe("demo/stage") && grant.allows_publish("demo/stage"));
     assert!(!grant.allows_subscribe("live/someone/cam"));
+
+    // JWTs never pull, so a key file alone has no pull policy.
+    let keys = KeysFile::new();
+    let jwts = load(&["--auth-key", keys.arg()]).expect("private");
+    assert!(jwts.pull_tokens.is_none());
 }
 
 #[test]
-fn the_startup_line_names_the_mode_and_its_cause() {
-    let open = parse(&[]).load_access().expect("open");
+fn the_startup_lines_describe_the_access() {
+    let open = load(&[]).expect("open");
     assert!(open.summary[0].starts_with("access: open"));
     assert!(
         open.warnings
@@ -251,7 +231,7 @@ fn the_startup_line_names_the_mode_and_its_cause() {
 
     let keys = KeysFile::new();
     let key = principal();
-    let private = parse(&[
+    let private = load(&[
         "--auth-key",
         keys.arg(),
         "--rcan-principal",
@@ -261,98 +241,57 @@ fn the_startup_line_names_the_mode_and_its_cause() {
         "--bind",
         "127.0.0.1:0",
     ])
-    .load_access()
     .expect("private");
     let text = private.summary.join("\n");
+    assert!(text.contains("access: private"), "{text}");
     assert!(
-        text.contains(
-            "access: private (from --auth-key, --auth-public-subscribe, --rcan-principal)"
-        ),
+        text.contains("without a token: subscribe demo, publish nothing"),
         "{text}"
     );
-    assert!(
-        text.contains("without a token: browsers and iroh clients subscribe demo, publish nothing"),
-        "{text}"
-    );
-    assert!(text.contains("at spaces/team"), "{text}");
-    assert!(text.contains("for at most 24h"), "{text}");
+    assert!(text.contains("rcan chains from"), "{text}");
+    assert!(text.contains("sessions of at most 24h"), "{text}");
+    assert!(text.contains("pulls: rcan chains"), "{text}");
     assert!(private.warnings.is_empty(), "{:?}", private.warnings);
 
-    let anywhere = parse(&["--auth-key", keys.arg()])
-        .load_access()
-        .expect("private");
+    let jwts = load(&["--auth-key", keys.arg(), "--max-token-lifetime", "never"]).expect("private");
+    let text = jwts.summary.join("\n");
+    assert!(text.contains("any lifetime"), "{text}");
+    assert!(text.contains("pulls: none"), "{text}");
     assert!(
-        anywhere
-            .warnings
+        jwts.warnings
             .iter()
             .any(|warning| warning.contains("plain HTTP")),
         "{:?}",
-        anywhere.warnings
+        jwts.warnings
     );
 }
 
 #[test]
 fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
     let key = principal();
-    let reads_live = parse(&[
-        "--rcan-principal",
-        &key,
-        "--auth-public-subscribe",
-        "",
-        "--open-pulls",
-    ])
-    .load_access()
-    .expect("private");
-    assert!(
-        reads_live
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("--open-pulls")),
-        "{:?}",
-        reads_live.warnings
-    );
+    let warns = |subscribe: &str| {
+        load(&[
+            "--rcan-principal",
+            &key,
+            "--auth-public-subscribe",
+            subscribe,
+            "--open-pulls",
+        ])
+        .expect("private")
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("--open-pulls"))
+    };
+    assert!(warns(""));
     // A ticket's name may span segments, so a prefix below `live/<id>/<name>` still reaches pulls.
-    let deep = parse(&[
-        "--rcan-principal",
-        &key,
-        "--auth-public-subscribe",
-        "live/someone/cams/hd",
-        "--open-pulls",
-    ])
-    .load_access()
-    .expect("private");
-    assert!(
-        deep.warnings
-            .iter()
-            .any(|warning| warning.contains("--open-pulls")),
-        "{:?}",
-        deep.warnings
-    );
-    let demo_only = parse(&[
-        "--rcan-principal",
-        &key,
-        "--auth-public-subscribe",
-        "demo",
-        "--open-pulls",
-    ])
-    .load_access()
-    .expect("private");
-    assert!(
-        !demo_only
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("--open-pulls")),
-        "{:?}",
-        demo_only.warnings
-    );
+    assert!(warns("live/someone/cams/hd"));
+    assert!(!warns("demo"));
 }
 
 #[test]
 fn an_auth_url_without_an_iroh_verifier_warns() {
-    let access = parse(&["--auth-url", "https://auth.example"])
-        .load_access()
-        .expect("private");
-    assert!(access.browsers.is_none());
+    let access = load(&["--auth-url", "https://auth.example"]).expect("private");
+    assert!(matches!(access.browsers, Browsers::AuthServer));
     assert!(
         access
             .warnings
@@ -362,89 +301,9 @@ fn an_auth_url_without_an_iroh_verifier_warns() {
 }
 
 #[test]
-fn the_startup_line_hides_the_auth_servers_secret() {
-    let access = parse(&["--auth-url", "https://relay:hunter2@auth.example/"])
-        .load_access()
-        .expect("private");
+fn the_startup_lines_hide_the_auth_servers_secret() {
+    let access = load(&["--auth-url", "https://relay:hunter2@auth.example/"]).expect("private");
     let text = access.summary.join("\n");
     assert!(text.contains("https://auth.example/"), "{text}");
     assert!(!text.contains("hunter2"), "{text}");
-}
-
-#[test]
-fn the_chain_and_lifetime_settings_are_checked() {
-    let key = principal();
-    let message = refused(&parse(&[
-        "--rcan-revoked",
-        "revoked.txt",
-        "--auth-public-subscribe",
-        "demo",
-    ]));
-    assert!(message.contains("--rcan-revoked"), "{message}");
-    let message = refused(&parse(&[
-        "--rcan-mount",
-        "moq-eu",
-        "--auth-public-subscribe",
-        "demo",
-    ]));
-    assert!(message.contains("--rcan-mount"), "{message}");
-    for mount in ["", "a//b", "moq/*"] {
-        let message = refused(&parse(&["--rcan-principal", &key, "--rcan-mount", mount]));
-        assert!(message.contains("--rcan-mount"), "{mount:?}: {message}");
-    }
-    let message = refused(&parse(&[
-        "--rcan-principal",
-        &key,
-        "--rcan-revoked",
-        "/nonexistent/revoked.txt",
-    ]));
-    assert!(message.contains("--rcan-revoked"), "{message}");
-    let message = refused(&parse(&[
-        "--rcan-principal",
-        &key,
-        "--max-token-lifetime",
-        "0s",
-    ]));
-    assert!(message.contains("--max-token-lifetime"), "{message}");
-
-    // `--auth-key-pulls` needs a key file, on the command line and in code.
-    assert!(Cli::try_parse_from(["relay", "--auth-key-pulls"]).is_err());
-    let mut config = parse(&["--rcan-principal", &key]);
-    config.auth.key_pulls = true;
-    assert!(refused(&config).contains("--auth-key-pulls"));
-}
-
-#[test]
-fn the_startup_line_says_who_may_pull() {
-    let keys = KeysFile::new();
-    let key = principal();
-    let text = |args: &[&str]| {
-        parse(args)
-            .load_access()
-            .expect("private")
-            .summary
-            .join("\n")
-    };
-    let chains = text(&["--rcan-principal", &key, "--auth-key", keys.arg()]);
-    assert!(
-        chains.contains("pulls: sessions with a chain that grants read and use"),
-        "{chains}"
-    );
-    assert!(!chains.contains("JWT that reads"), "{chains}");
-    assert!(chains.contains("tokens valid for at most"), "{chains}");
-    assert!(chains.contains("resources under moq/"), "{chains}");
-    let jwts = text(&["--auth-key", keys.arg(), "--auth-key-pulls"]);
-    assert!(jwts.contains("pulls: sessions with a JWT"), "{jwts}");
-    let neither = text(&["--auth-key", keys.arg()]);
-    assert!(
-        neither.contains("JWTs pull only with --auth-key-pulls"),
-        "{neither}"
-    );
-
-    // A browser's JWT pulls only with the flag.
-    let browsers = |args: &[&str]| parse(args).load_access().expect("private").browsers;
-    let without = browsers(&["--auth-key", keys.arg()]).expect("browsers");
-    assert!(without.tokens.is_none());
-    let with = browsers(&["--auth-key", keys.arg(), "--auth-key-pulls"]).expect("browsers");
-    assert!(with.tokens.is_some());
 }

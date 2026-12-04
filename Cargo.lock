@@ -3709,6 +3709,7 @@ dependencies = [
  "iroh",
  "iroh-live",
  "iroh-live-node",
+ "iroh-live-relay",
  "iroh-live-rooms",
  "moq-auth",
  "moq-ext-access",

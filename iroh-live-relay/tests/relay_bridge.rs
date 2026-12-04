@@ -17,11 +17,11 @@ use iroh_live_node::{
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{
-    Access, AccessMode, Config, Relay,
+    Access, Config, OwnPaths, Relay,
     pull::{Client, Limits, Pulls},
 };
 use moq_auth::{Algorithm, Claims, Key, KeySet};
-use moq_ext_access::policy::{Chain, Closed, DEFAULT_MOUNT, MoqCapability, Policy, Verify};
+use moq_ext_access::policy::{Chain, Closed, DEFAULT_MOUNT, MoqCapability, Policy};
 use moq_net::origin;
 use moq_relay::cluster::Cluster;
 use n0_future::task::AbortOnDropHandle;
@@ -115,10 +115,9 @@ impl TestRelay {
 
     /// Starts a relay as [`start_keyed`](Self::start_keyed) does, which pulls for a token holder.
     ///
-    /// As `iroh_live_relay::run` does with `--auth-key`, `--auth-key-pulls`
-    /// and no `--open-pulls`.
+    /// As `iroh_live_relay::run` does with `--auth-key` and `--open-pulls`.
     async fn start_keyed_pulling(keys: KeySet) -> Self {
-        Self::start_config_keyed(&keys, jwt_pulls(), Some(false)).await
+        Self::start_config_keyed(&keys, Config::default(), Some(true)).await
     }
 
     /// Starts a relay with the admission of the shipped relay if `shipped`, else an open one.
@@ -2313,7 +2312,8 @@ async fn an_iroh_client_pulls_nothing_from_a_relay_without_a_key() {
 /// Returns the config of a relay with a public area: sessions without a token read and publish under `demo/`.
 fn public_area() -> Config {
     let mut config = Config::default();
-    config.auth.public.publish_and_subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public.publish = vec!["demo".parse().expect("a prefix")];
+    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
     config
 }
 
@@ -2321,13 +2321,6 @@ fn public_area() -> Config {
 fn principal_config(principal: &iroh::SecretKey) -> Config {
     let mut config = Config::default();
     config.auth.rcan.principals = vec![iroh_live_relay::RcanPrincipal::new(principal.public())];
-    config
-}
-
-/// Returns the config of a relay whose JWTs may make it pull, as `--auth-key-pulls` does.
-fn jwt_pulls() -> Config {
-    let mut config = Config::default();
-    config.auth.key_pulls = true;
     config
 }
 
@@ -2468,13 +2461,13 @@ async fn a_public_area_serves_sessions_without_a_token() {
     viewer.shutdown().await;
 }
 
-/// `--auth-public-own-paths` lets an iroh client without a token publish at its own paths, and read nothing more.
+/// `--auth-own-paths everyone` lets an iroh client without a token publish at its own paths, and read nothing more.
 #[tokio::test]
 async fn public_own_paths_admit_publishing_and_no_reads() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let mut config = Config::default();
-    config.auth.public.own_paths = true;
+    config.auth.own_paths = OwnPaths::Everyone;
     let relay = TestRelay::start_config_keyed(&keys, config, None).await;
 
     let (_endpoint, client) = relay_node().await;
@@ -2502,7 +2495,9 @@ async fn a_reader_token_publishes_at_own_paths_only_when_the_relay_allows_it() {
     let keys = signing_keys();
     for own_paths in [false, true] {
         let mut config = Config::default();
-        config.auth.own_paths = own_paths;
+        if own_paths {
+            config.auth.own_paths = OwnPaths::Tokens;
+        }
         let relay = TestRelay::start_config_keyed(&keys, config, None).await;
         let (_endpoint, client) = relay_node().await;
         let (own, _own) = publish_own(&client, "cam");
@@ -2512,7 +2507,7 @@ async fn a_reader_token_publishes_at_own_paths_only_when_the_relay_allows_it() {
         assert_eq!(
             routed_soon(&relay.cluster.origin, &own).await,
             own_paths,
-            "own paths with --auth-own-paths {own_paths}"
+            "own paths with --auth-own-paths tokens: {own_paths}"
         );
         assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
         client.shutdown().await;
@@ -2530,7 +2525,9 @@ async fn a_token_that_never_expires_is_refused_unless_allowed() {
     let forever = keys.sign(&claims).expect("signed");
     for allowed in [false, true] {
         let mut config = Config::default();
-        config.auth.allow_unexpiring_tokens = allowed;
+        if allowed {
+            config.auth.max_token_lifetime = Duration::MAX;
+        }
         let relay = TestRelay::start_config_keyed(&keys, config, None).await;
         let (_endpoint, client) = relay_node().await;
         let _cam = publish_at(&client, "tokens/cam");
@@ -2538,7 +2535,7 @@ async fn a_token_that_never_expires_is_refused_unless_allowed() {
         assert_eq!(
             routed_soon(&relay.cluster.origin, "tokens/cam").await,
             allowed,
-            "an iroh client with --allow-unexpiring-tokens {allowed}"
+            "an iroh client with --max-token-lifetime never: {allowed}"
         );
 
         let browser = moq_tokio::origin::spawn();
@@ -2552,7 +2549,7 @@ async fn a_token_that_never_expires_is_refused_unless_allowed() {
         assert_eq!(
             routed_soon(&relay.cluster.origin, "tokens/screen").await,
             allowed,
-            "a browser with --allow-unexpiring-tokens {allowed}"
+            "a browser with --max-token-lifetime never: {allowed}"
         );
         client.shutdown().await;
     }
@@ -2566,7 +2563,7 @@ async fn a_delegated_chain_admits_an_iroh_client_to_a_private_relay() {
     let _ = tracing_subscriber::fmt::try_init();
     let team = iroh::SecretKey::generate();
     let mut config = principal_config(&team);
-    config.auth.own_paths = true;
+    config.auth.own_paths = OwnPaths::Tokens;
     let relay = TestRelay::start_config(config, None).await;
 
     let (_camera_endpoint, camera) = relay_node().await;
@@ -2664,7 +2661,6 @@ async fn a_relay_with_a_key_and_a_principal_takes_either() {
     let _chain_link = attach_with_token(&chain_holder, &relay, Some(chain));
     routed(&relay.cluster.origin.consume(), "tokens/chain").await;
 
-    jwt_holder.shutdown().await;
     chain_holder.shutdown().await;
 }
 
@@ -2806,10 +2802,9 @@ async fn a_revocation_closes_a_session_a_custom_policy_admitted() {
     let mut config = principal_config(&team);
     config.auth.rcan.revoked = Some(revoked.0.clone());
     let relay = TestRelay::start_config(config, None).await;
-    let tokens = relay.access().tokens().expect("a principal is set");
-    relay
-        .access()
-        .set_iroh_policy(Verify::new(tokens))
+    let access = relay.access();
+    access
+        .set_iroh_policy(access.default_iroh_policy().filter(|_| true))
         .expect("a private relay");
 
     let (_endpoint, device) = relay_node().await;
@@ -2826,10 +2821,11 @@ async fn a_revocation_closes_a_session_a_custom_policy_admitted() {
     device.shutdown().await;
 }
 
-/// Returns the config of an open relay that takes a custom iroh policy.
-fn open_for_a_custom_policy() -> Config {
+/// Returns the config of a private relay that takes a custom iroh policy, where clients publish at their own paths.
+fn for_a_custom_policy() -> Config {
     let mut config = Config::default();
-    config.access = Some(AccessMode::Open);
+    config.auth.own_paths = OwnPaths::Everyone;
+    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
     config
 }
 
@@ -2837,7 +2833,7 @@ fn open_for_a_custom_policy() -> Config {
 #[tokio::test]
 async fn reauthorize_all_closes_a_session_the_filter_now_refuses() {
     let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::start_config(open_for_a_custom_policy(), None).await;
+    let relay = TestRelay::start_config(for_a_custom_policy(), None).await;
     let (_endpoint, client) = relay_node().await;
     let contacts = Arc::new(std::sync::RwLock::new(BTreeSet::from([client.id()])));
     let allowed = contacts.clone();
@@ -2848,7 +2844,7 @@ async fn reauthorize_all_closes_a_session_the_filter_now_refuses() {
                 .default_iroh_policy()
                 .filter(move |request| allowed.read().expect("poisoned").contains(request.peer())),
         )
-        .expect("an open relay, stated");
+        .expect("a private relay");
 
     let (own, _own) = publish_own(&client, "cam");
     let mut updates = relay.cluster.origin.consume().announced();
@@ -2866,7 +2862,7 @@ async fn reauthorize_all_closes_a_session_the_filter_now_refuses() {
 #[tokio::test]
 async fn a_new_iroh_policy_closes_the_sessions_it_refuses() {
     let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::start_config(open_for_a_custom_policy(), None).await;
+    let relay = TestRelay::start_config(for_a_custom_policy(), None).await;
     let (_endpoint, client) = relay_node().await;
     let (own, _own) = publish_own(&client, "cam");
     let mut updates = relay.cluster.origin.consume().announced();
@@ -2876,7 +2872,7 @@ async fn a_new_iroh_policy_closes_the_sessions_it_refuses() {
     relay
         .access()
         .set_iroh_policy(Closed)
-        .expect("an open relay, stated");
+        .expect("a private relay");
     retracted(&mut updates, &own).await;
     status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
     client.shutdown().await;
@@ -2970,33 +2966,15 @@ fn attach_at_ticket(
     node.attach_relay(config).expect("attach")
 }
 
-/// An iroh client pulls and reads a ticket with a token for the ticket's path only, a JWT or a chain.
+/// An iroh client pulls and reads a ticket with a chain that grants read and use on the ticket's path.
 #[tokio::test]
 async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     let _ = tracing_subscriber::fmt::try_init();
-    let keys = signing_keys();
     let team = iroh::SecretKey::generate();
-    let mut config = principal_config(&team);
-    config.auth.key_pulls = true;
-    let relay = TestRelay::start_config_keyed(&keys, config, Some(false)).await;
+    let relay = TestRelay::start_config(principal_config(&team), Some(false)).await;
     let (publisher, broadcast, ticket) = start_publisher("guarded").await;
     let name = ticket.to_string();
     let path = ticket.path().to_string();
-
-    let (_jwt_endpoint, jwt_holder) = relay_node().await;
-    let token = exact_reader_token(&keys, &path, None);
-    let _jwt_link = attach_at_ticket(&jwt_holder, &relay, &name, Some(token));
-    assert!(
-        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
-        "the relay did not pull for a token of the ticket's path"
-    );
-    let subscription = step(
-        "subscribe through the ticket",
-        jwt_holder.subscribe(name.clone(), Reach::Relays),
-    )
-    .await
-    .expect("the JWT holder reads the mounted broadcast");
-    first_frame(&subscription.broadcast(), "catalog.json").await;
 
     let (_chain_endpoint, chain_holder) = relay_node().await;
     let capability = MoqCapability::new()
@@ -3017,13 +2995,12 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     .expect("the chain holder reads the mounted broadcast");
     first_frame(&subscription.broadcast(), "catalog.json").await;
 
-    jwt_holder.shutdown().await;
     chain_holder.shutdown().await;
     drop(broadcast);
     publisher.shutdown().await;
 }
 
-/// Pulling is a right of its own: a JWT pulls only with `--auth-key-pulls`, and a chain only with `use`.
+/// Pulling is a right of its own: a JWT never pulls, and a chain only with `use`.
 #[tokio::test]
 async fn a_token_that_only_reads_the_ticket_path_does_not_pull() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -3073,7 +3050,7 @@ async fn a_token_that_only_reads_the_ticket_path_does_not_pull() {
 async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
-    let relay = TestRelay::start_config_keyed(&keys, jwt_pulls(), Some(false)).await;
+    let relay = TestRelay::start_config_keyed(&keys, Config::default(), Some(true)).await;
     let (publisher, broadcast, ticket) = start_publisher("guarded").await;
     let name = ticket.to_string();
     let path = ticket.path().to_string();

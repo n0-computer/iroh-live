@@ -67,10 +67,14 @@ crypto-aws-lc-rs = ["iroh-live-node/crypto-aws-lc-rs"]
 # qlog traces of every iroh connection, written into `QLOGDIR` if set. This
 # does not cover the browsers' connections, which moq-relay serves.
 qlog = ["iroh-live-node/qlog"]
+# Makes the `pull` module public, for the tests that pull without a relay.
+test-util = []
 
 [dev-dependencies]
 # The shared test endpoint, node and wait helpers.
 iroh-live-node = { workspace = true, features = ["test-util"] }
+# The `pull` module, which the tests drive without a relay.
+iroh-live-relay = { path = ".", default-features = false, features = ["test-util"] }
 iroh = { workspace = true }
 # The tests publish and play real media through the relay.
 iroh-live = { workspace = true, features = ["media", "rooms"] }

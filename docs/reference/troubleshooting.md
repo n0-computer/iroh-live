@@ -116,8 +116,8 @@ work.
 
 The media relay pulls a ticket only for a session whose token lets it pull
 the ticket's path: a chain with `read` and `use` on it, from `irl rcan mint
---pull`, or a JWT that reads it on a media relay with `--auth-key-pulls`.
-With `--open-pulls` it pulls for any session it admits to read the path. A
+--pull`. With `--open-pulls` it pulls for any session it admits to read the
+path, a JWT holder included. A
 media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
 See [Pulls](relay.md#pulls).
 

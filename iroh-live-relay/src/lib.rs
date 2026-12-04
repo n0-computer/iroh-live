@@ -10,18 +10,19 @@
 //!
 //! Any `--auth-*` or `--rcan-*` flag makes the relay *private*. A session with
 //! a valid token gets what the token grants, for at most `--max-session`. A
-//! session without a token gets the `--auth-public*` prefixes, or is refused.
+//! session without a token gets the `--auth-public-*` prefixes, or is refused.
 //! A token that does not verify is refused, never narrowed to the public area.
 //! Browsers present JWTs, checked with `--auth-key` or by an `--auth-url`
 //! server. iroh clients present a JWT or an rcan chain from a
-//! `--rcan-principal`, see [`IrohTokens`]. A chain is bound to the client's
-//! endpoint id, while a JWT works for whoever holds it.
+//! `--rcan-principal`. A chain is bound to the client's endpoint id, while a
+//! JWT works for whoever holds it.
 //!
-//! A session that names a broadcast ticket gets it pulled, see [`pull`]. That
-//! makes the relay dial an endpoint the client chose, so pulling is a right of
-//! its own: a chain needs `read` and `use` on the ticket's path, and a JWT
-//! pulls only with `--auth-key-pulls`. `--open-pulls` lets any session that
-//! may read the path pull. Pulls are capped and rate limited ([`pull::Limits`]).
+//! A session that names a broadcast ticket gets it pulled: the relay dials
+//! the ticket's publisher and serves the broadcast. That makes the relay dial
+//! an endpoint the client chose, so pulling is a right of its own. A chain
+//! needs `read` and `use` on the ticket's path, and a JWT never pulls.
+//! `--open-pulls` lets any session that may read the path pull. Pulls are
+//! capped and rate limited ([`PullLimits`]).
 //!
 //! # Examples
 //!
@@ -107,13 +108,17 @@
 
 #![forbid(unsafe_code)]
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use axum::response::IntoResponse;
 use clap::{ArgMatches, Args, FromArgMatches, parser::ValueSource};
 use include_dir::{Dir, include_dir};
 use iroh::protocol::Router;
-use iroh_live_node::BroadcastTicket;
 use moq_auth::lease;
 use moq_ext_access::policy::Chain;
 use moq_net::Prefix;
@@ -126,18 +131,25 @@ use tracing::{debug, info, warn};
 mod access;
 mod error;
 mod iroh_sessions;
+#[cfg(feature = "test-util")]
 pub mod pull;
+#[cfg(not(feature = "test-util"))]
+mod pull;
 mod relay;
 mod tokens;
 mod watched;
 
-use self::access::BrowserPolicy;
+use self::{
+    access::Browsers,
+    iroh_sessions::{browser_grant, requested_ticket},
+};
 pub use self::{
     access::{Access, AccessMode},
     error::Error,
-    iroh_sessions::{ANON, browser_grant, relay_policy},
+    iroh_sessions::relay_policy,
+    pull::Limits as PullLimits,
     relay::{Relay, ShutdownTrigger, bind_endpoint},
-    tokens::{IrohTokens, RcanPrincipal},
+    tokens::RcanPrincipal,
 };
 
 /// The bundled web viewer, embedded at build time.
@@ -178,32 +190,21 @@ pub struct Config {
     /// Lets every session the relay admits to read a ticket's path pull it.
     ///
     /// A pull makes the relay dial an endpoint the client chose. Without this
-    /// flag only a token that grants pulling may do that. With it, on an open
-    /// relay anyone may. Meant for local and development use.
+    /// flag only an rcan chain that grants pulling may do that. With it, on an
+    /// open relay anyone may. Meant for local and development use.
     #[arg(long)]
     pub open_pulls: bool,
 
     /// Bounds the pulls the media relay holds and starts.
-    ///
-    /// Defaults to [`pull::Limits::default`].
     #[arg(skip)]
     #[serde(skip)]
-    pub pull_limits: pull::Limits,
-
-    /// The access mode, or `None` to infer it from the other settings.
-    ///
-    /// A relay without auth settings that gets a custom iroh policy needs
-    /// it, see [`Access::set_iroh_policy`]. A private mode set here admits
-    /// nobody until that policy does.
-    #[arg(skip)]
-    #[serde(skip)]
-    pub access: Option<AccessMode>,
+    pub pull_limits: PullLimits,
 }
 
 /// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags, or the `[auth]` table of a config file.
 ///
-/// In the file each key is a field's name, so `--auth-key-pulls` is
-/// `key_pulls`. The `--auth-public*` flags go in an `[auth.public]` table
+/// In the file each key is a field's name, so `--auth-own-paths` is
+/// `own_paths`. The `--auth-public-*` flags go in an `[auth.public]` table
 /// and the `--rcan-*` flags in `[auth.rcan]`.
 #[derive(Args, Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -219,13 +220,6 @@ pub struct AuthConfig {
     #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
     pub key: Option<PathBuf>,
 
-    /// Lets a JWT that reads a ticket's path make the relay pull the ticket.
-    ///
-    /// A JWT's claims cannot tell reading from pulling, so without this flag
-    /// JWTs never pull. rcan chains need the `use` verb instead.
-    #[arg(id = "auth_key_pulls", long = "auth-key-pulls", requires = "auth_key")]
-    pub key_pulls: bool,
-
     /// Asks this auth server about every browser session, as moq-relay does, and makes the relay private.
     ///
     /// The server decides browsers only. iroh clients present tokens that
@@ -234,16 +228,21 @@ pub struct AuthConfig {
         id = "auth_url",
         long = "auth-url",
         value_name = "URL",
-        conflicts_with_all = ["auth_public", "auth_public_publish", "auth_public_subscribe"]
+        conflicts_with_all = ["auth_public_publish", "auth_public_subscribe"]
     )]
     pub url: Option<url::Url>,
 
-    /// Lets iroh clients with a verified token also publish at their own paths, and makes the relay private.
+    /// Lets iroh clients also publish at their own paths, `live/<id>/...` and `rooms/<id>/...`.
     ///
-    /// Applies to JWTs and to principals at the relay root. Without it, a
-    /// token grants exactly what it states.
-    #[arg(id = "auth_own_paths", long = "auth-own-paths")]
-    pub own_paths: bool,
+    /// Any value but `none` makes the relay private.
+    #[arg(
+        id = "auth_own_paths",
+        long = "auth-own-paths",
+        value_name = "WHO",
+        value_enum,
+        default_value_t
+    )]
+    pub own_paths: OwnPaths,
 
     /// What sessions without a token may do.
     #[command(flatten)]
@@ -256,9 +255,11 @@ pub struct AuthConfig {
     /// Refuses tokens that stay valid for longer than this, JWTs and rcan chains alike.
     ///
     /// Measured from when the token is presented. It bounds a leaked token,
-    /// since the relay can revoke a JWT only by its key.
-    #[arg(long, value_name = "DURATION", default_value = "30d", value_parser = humantime::parse_duration)]
-    #[serde(deserialize_with = "duration")]
+    /// since the relay can revoke a JWT only by its key. `never` also accepts
+    /// tokens that never expire, which leaves --max-session as the only bound.
+    /// In code, `never` is [`Duration::MAX`].
+    #[arg(long, value_name = "DURATION", default_value = "30d", value_parser = parse_lifetime)]
+    #[serde(deserialize_with = "lifetime")]
     pub max_token_lifetime: Duration,
 
     /// Bounds how long a session admitted with a token lasts.
@@ -268,16 +269,26 @@ pub struct AuthConfig {
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
     #[serde(deserialize_with = "duration")]
     pub max_session: Duration,
-
-    /// Accepts tokens that never expire: JWTs without `exp`, and chains with a link that never expires.
-    ///
-    /// Refused by default, since --max-session is then the only bound on a
-    /// leaked token.
-    #[arg(long)]
-    pub allow_unexpiring_tokens: bool,
 }
 
-/// What sessions without a token may do: the `--auth-public*` flags, or the `[auth.public]` table.
+/// Which iroh clients also publish at their own paths, as `--auth-own-paths` takes it.
+///
+/// Their own paths are `live/<id>/...` and `rooms/<id>/...`, which name the
+/// client's endpoint id.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum OwnPaths {
+    /// No client: a token grants exactly what it states.
+    #[default]
+    None,
+    /// Clients whose token may grant every path: a JWT rooted at `/`, or a chain from a principal without a root.
+    Tokens,
+    /// Every client, with a token or without. Anyone can make a new endpoint id, so anyone may publish.
+    Everyone,
+}
+
+/// What sessions without a token may do: the `--auth-public-*` flags, or the `[auth.public]` table.
 ///
 /// Any of them makes the relay private. A prefix covers its path and every
 /// path beneath it, and `""` covers every path. Wildcards are refused. A
@@ -287,19 +298,6 @@ pub struct AuthConfig {
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PublicArea {
-    /// Lets sessions without a token publish and subscribe under these prefixes, and makes the relay private.
-    ///
-    /// A prefix covers its path and every path beneath it, and `""` covers
-    /// every path. Wildcards are refused. A publish prefix may not reach
-    /// `live/<id>/...` or `rooms/<id>/...`, whose paths name an iroh publisher.
-    #[arg(
-        id = "auth_public",
-        long = "auth-public",
-        value_name = "PREFIX",
-        value_delimiter = ','
-    )]
-    pub publish_and_subscribe: Vec<Prefix>,
-
     /// Lets sessions without a token publish under these prefixes, and makes the relay private.
     #[arg(
         id = "auth_public_publish",
@@ -317,22 +315,6 @@ pub struct PublicArea {
         value_delimiter = ','
     )]
     pub subscribe: Vec<Prefix>,
-
-    /// Lets iroh clients without a token publish at their own paths, and makes the relay private.
-    ///
-    /// Their own paths are `live/<id>/...` and `rooms/<id>/...`. Anyone can
-    /// make a new endpoint id, so this lets anyone publish.
-    #[arg(id = "auth_public_own_paths", long = "auth-public-own-paths")]
-    pub own_paths: bool,
-}
-
-impl PublicArea {
-    /// Reports whether any prefix is public, to publish or to subscribe.
-    fn has_prefixes(&self) -> bool {
-        !(self.publish_and_subscribe.is_empty()
-            && self.publish.is_empty()
-            && self.subscribe.is_empty())
-    }
 }
 
 /// The rcan capability chains the relay accepts: the `--rcan-*` flags, or the `[auth.rcan]` table.
@@ -344,7 +326,7 @@ pub struct RcanConfig {
     ///
     /// `KEY` is the principal's key as `irl key` prints it, and `ROOT` an
     /// optional literal path that limits what its chains grant. Repeatable.
-    /// A chain grants the moq path `P` as the resource `<mount>/P/`: `read`
+    /// A chain grants the moq path `P` as the resource `moq/P/`: `read`
     /// subscribes, `write` publishes, and `read` with `use` pulls.
     #[arg(
         id = "rcan_principal",
@@ -352,13 +334,6 @@ pub struct RcanConfig {
         value_name = "KEY[@ROOT]"
     )]
     pub principals: Vec<RcanPrincipal>,
-
-    /// The first segment of the resources in rcan chains.
-    ///
-    /// Two relays that trust the same principal under different mounts
-    /// accept different chains.
-    #[arg(id = "rcan_mount", long = "rcan-mount", value_name = "NAME", default_value = moq_ext_access::policy::DEFAULT_MOUNT)]
-    pub mount: String,
 
     /// Refuses rcan capability chains that hold a link this file lists.
     ///
@@ -399,7 +374,7 @@ impl Default for PublicArea {
 }
 
 impl Default for RcanConfig {
-    /// Returns a config that accepts no chains, under the default mount.
+    /// Returns a config that accepts no chains.
     fn default() -> Self {
         from_empty_command_line()
     }
@@ -429,19 +404,14 @@ file_settings!(
     "bind" => bind,
     "http_bind" => http_bind,
     "auth_key" => auth.key,
-    "auth_key_pulls" => auth.key_pulls,
     "auth_url" => auth.url,
     "auth_own_paths" => auth.own_paths,
-    "auth_public" => auth.public.publish_and_subscribe,
     "auth_public_publish" => auth.public.publish,
     "auth_public_subscribe" => auth.public.subscribe,
-    "auth_public_own_paths" => auth.public.own_paths,
     "rcan_principal" => auth.rcan.principals,
-    "rcan_mount" => auth.rcan.mount,
     "rcan_revoked" => auth.rcan.revoked,
     "max_token_lifetime" => auth.max_token_lifetime,
     "max_session" => auth.max_session,
-    "allow_unexpiring_tokens" => auth.allow_unexpiring_tokens,
     "open_pulls" => open_pulls,
 );
 
@@ -469,7 +439,8 @@ impl Config {
         let text = std::fs::read_to_string(&path).map_err(|err| file_error(err.to_string()))?;
         let file: Self = toml::from_str(&text).map_err(|err| file_error(err.to_string()))?;
         self.take_file_settings(file, matches);
-        if self.auth.url.is_some() && self.auth.public.has_prefixes() {
+        let public = &self.auth.public;
+        if self.auth.url.is_some() && !(public.publish.is_empty() && public.subscribe.is_empty()) {
             return Err(file_error(
                 "auth.url takes no public prefixes, as on the command line".to_owned(),
             ));
@@ -484,6 +455,20 @@ fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duratio
     humantime::parse_duration(&text).map_err(serde::de::Error::custom)
 }
 
+/// Parses a token lifetime as `--max-token-lifetime` does: a duration, or `never`.
+fn lifetime<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    parse_lifetime(&text).map_err(serde::de::Error::custom)
+}
+
+/// Parses a duration such as `7d`, or `never` for [`Duration::MAX`].
+fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
+    match text {
+        "never" => Ok(Duration::MAX),
+        text => humantime::parse_duration(text),
+    }
+}
+
 impl Config {
     /// Refuses a config whose file was not merged, or whose access settings contradict each other.
     fn check(&self) -> Result<(), Error> {
@@ -494,8 +479,7 @@ impl Config {
                     .to_owned(),
             }));
         }
-        self.checked_access()?;
-        Ok(())
+        self.validate()
     }
 }
 
@@ -581,7 +565,7 @@ pub(crate) fn relay_error(err: anyhow::Error) -> Error {
 
 /// Answers the media relay's admissions until the media relay drops its auth.
 ///
-/// `policy` decides each session: on an open relay every session gets
+/// `access` decides each session: on an open relay every session gets
 /// [`browser_grant`], and on a private one moq-auth's reference policy
 /// decides with the relay's keys and public prefixes. The same admissions
 /// cover WebTransport sessions and moq-relay's HTTP routes, `/announced` and
@@ -589,11 +573,10 @@ pub(crate) fn relay_error(err: anyhow::Error) -> Error {
 ///
 /// A session whose path names a ticket reads the ticket's broadcast at that
 /// name, and is decided at the broadcast's path, so its token must reach that
-/// path. With `pulls` set it holds a pull of the broadcast while it runs, if
-/// the pulls let it, as [`Pulls::with_open_pulls`](pull::Pulls::with_open_pulls) says, and their
-/// [`Limits`](pull::Limits) have room. A session that reads the ticket's path
-/// but may not pull reads what the publisher pushed there.
-pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, policy: BrowserPolicy) {
+/// path. It holds a pull of the broadcast while it runs, if
+/// [`Access::start_pull`] lets it. A session that reads the ticket's path but
+/// may not pull reads what the publisher pushed there.
+pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, access: Access) {
     let mut held = JoinSet::new();
     loop {
         let admission = tokio::select! {
@@ -603,24 +586,21 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, policy
             },
             Some(_) = held.join_next(), if !held.is_empty() => continue,
         };
-        let name = iroh_sessions::requested_name(&admission.request.path);
-        let ticket = name
-            .as_deref()
-            .and_then(|name| name.parse::<BroadcastTicket>().ok());
-        if ticket
-            .as_ref()
-            .is_some_and(|ticket| ticket.token().is_some())
-        {
-            info!("refusing a browser session whose path is a ticket with a token");
-            admission.refuse(moq_relay::auth::Error::Forbidden(
-                e!(Error::TokenInPath).to_string(),
-            ));
-            continue;
-        }
+        let forbidden = |reason: String| moq_relay::auth::Error::Forbidden(reason);
+        let requested = match requested_ticket(&admission.request.path) {
+            Ok(requested) => requested,
+            Err(err) => {
+                info!(error = %err, "refusing a browser session");
+                admission.refuse(forbidden(err.to_string()));
+                continue;
+            }
+        };
         // A ticket's session reads the ticket's broadcast at its root, so it
         // is decided where that broadcast lives.
-        let decided_at = ticket.as_ref().map(|ticket| format!("/{}", ticket.path()));
-        let grant = browser_session_grant(&admission, &policy, decided_at.as_deref()).await;
+        let decided_at = requested
+            .as_ref()
+            .map(|(_, ticket)| format!("/{}", ticket.path()));
+        let grant = browser_session_grant(&admission, &access, decided_at.as_deref()).await;
         let mut grant = match grant {
             Ok(grant) => grant,
             Err(err) => {
@@ -629,7 +609,7 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, policy
                 continue;
             }
         };
-        let Some((ticket, name)) = ticket.zip(name) else {
+        let Some((name, ticket)) = requested else {
             debug!(path = %admission.request.path, "admitting a session");
             admission.grant(lease::Consumer::fixed(grant));
             continue;
@@ -648,77 +628,43 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, policy
             admission.grant(lease::Consumer::fixed(grant));
             continue;
         }
-        let request = &admission.request;
-        let pull = match may_pull(&pulls, &policy, reads_ticket, request, &ticket).await {
-            Ok(()) => pulls.start(pull::Client::from_addr(request.remote), &name, &ticket),
-            Err(err) => Err(err),
-        };
-        let pull = match pull {
-            Ok(pull) => hold_pull(pull, name),
-            // A reader without the pull right reads what the publisher pushed.
-            Err(err @ Error::PullDenied { .. }) if reads_ticket => {
-                debug!(path = %request.path, error = %err, "serving the ticket's path without a pull");
-                admission.grant(lease::Consumer::fixed(grant));
-                continue;
+        let client = pull::Client::from_addr(admission.request.remote);
+        // No pull request: a browser presents a JWT at most, which never pulls.
+        let pull = access
+            .start_pull(&pulls, client, &name, &ticket, reads_ticket, None)
+            .await;
+        match pull {
+            Ok(None) => admission.grant(lease::Consumer::fixed(grant)),
+            Ok(Some(pull)) => {
+                let pull = hold_pull(pull, name);
+                // The lease ends with the session, and the pull's claim with it.
+                let (lease, consumer) = lease::Producer::new(grant);
+                admission.grant(consumer);
+                held.spawn(async move {
+                    let _pull = pull;
+                    lease.closed().await;
+                });
             }
             Err(err) => {
-                info!(path = %request.path, error = %err, "refusing a browser session's pull");
-                admission.refuse(moq_relay::auth::Error::Forbidden(err.to_string()));
-                continue;
+                info!(path = %admission.request.path, error = %err, "refusing a browser session's pull");
+                admission.refuse(forbidden(err.to_string()));
             }
-        };
-        // The lease ends with the session, and the pull's claim with it.
-        let (lease, consumer) = lease::Producer::new(grant);
-        admission.grant(consumer);
-        held.spawn(async move {
-            let _pull = pull;
-            lease.closed().await;
-        });
+        }
     }
 }
 
-/// Checks that a browser session may pull `ticket`.
-///
-/// With [open pulls](pull::Pulls::with_open_pulls) reading the path is
-/// enough. Without them the token alone, without the public prefixes, must
-/// grant reading it.
-async fn may_pull(
-    pulls: &pull::Pulls,
-    policy: &BrowserPolicy,
-    reads_ticket: bool,
-    request: &moq_auth::Request,
-    ticket: &BroadcastTicket,
-) -> Result<(), Error> {
-    let denied = || {
-        e!(Error::PullDenied {
-            path: ticket.path().clone()
-        })
-    };
-    if pulls.open_pulls() {
-        return if reads_ticket { Ok(()) } else { Err(denied()) };
-    }
-    let tokens = policy.tokens.as_ref().ok_or_else(denied)?;
-    let mut at_ticket = request.clone();
-    at_ticket.path = format!("/{}", ticket.path());
-    // The grant is rooted at the ticket's path, so the broadcast is its root.
-    match tokens.decide(&at_ticket).await {
-        Ok(grant) if grant.subscribe.path.matches("") => Ok(()),
-        _ => Err(denied()),
-    }
-}
-
-/// Returns the grant of a browser session, as `policy` decides it.
+/// Returns the grant of a browser session, as `access` decides it.
 ///
 /// The session is decided at `path` if set, else at the path it dialed. An
 /// attached admission is decided on the credential it presented in band.
 async fn browser_session_grant(
     admission: &moq_relay::auth::Admission,
-    policy: &BrowserPolicy,
+    access: &Access,
     path: Option<&str>,
 ) -> Result<moq_auth::Grant, moq_relay::auth::Error> {
     let request = &admission.request;
     let forbidden = |reason: String| moq_relay::auth::Error::Forbidden(reason);
-    let Some(reference) = &policy.reference else {
+    let Browsers::Reference(reference) = &access.browsers else {
         return browser_grant(path.unwrap_or(&request.path))
             .map_err(|err| forbidden(err.to_string()));
     };
@@ -751,30 +697,13 @@ async fn browser_session_grant(
     if token.is_none() {
         return Ok(grant);
     }
-    if grant.expires.is_none() && !policy.allow_unexpiring {
-        return Err(forbidden(
-            "the token never expires, which this relay refuses without --allow-unexpiring-tokens"
-                .to_owned(),
-        ));
-    }
-    if let (Some(expires), Some(max)) = (grant.expires, policy.max_lifetime) {
-        tokens::check_lifetime(expires.into(), max).map_err(forbidden)?;
-    }
-    // A bound past the clock's range is no bound.
-    let latest = policy
-        .max_session
-        .and_then(|bound| std::time::SystemTime::now().checked_add(bound));
-    if let Some(latest) = latest {
-        let expires = grant
-            .expires
-            .map(std::time::SystemTime::from)
-            .map_or(latest, |expires| expires.min(latest));
-        grant.expires = Some(
-            expires
-                .try_into()
-                .map_err(|_| forbidden("the session's expiry is out of range".to_owned()))?,
-        );
-    }
+    let expires = grant.expires.map(SystemTime::from);
+    tokens::check_token_expiry(expires, access.max_token_lifetime).map_err(forbidden)?;
+    let (end, _) = access.session_end(expires);
+    grant.expires = end
+        .map(TryInto::try_into)
+        .transpose()
+        .map_err(|_| forbidden("the session's expiry is out of range".to_owned()))?;
     Ok(grant)
 }
 
@@ -871,14 +800,18 @@ mod tests {
     fn the_auth_flags_parse() {
         Cli::command().debug_assert();
         let config = parse(&[]).expect("no flags");
-        assert!(config.auth.key.is_none() && config.auth.public.publish_and_subscribe.is_empty());
+        assert!(config.auth.key.is_none() && config.auth.public.publish.is_empty());
         let config = parse(&["--auth-key", "keys.jwk"]).expect("a key");
         assert_eq!(
             config.auth.key.as_deref(),
             Some(std::path::Path::new("keys.jwk"))
         );
-        let config = parse(&["--auth-public", "anon,demo"]).expect("prefixes");
-        assert_eq!(config.auth.public.publish_and_subscribe.len(), 2);
+        let config = parse(&["--auth-public-subscribe", "anon,demo"]).expect("prefixes");
+        assert_eq!(config.auth.public.subscribe.len(), 2);
+        let config = parse(&["--auth-own-paths", "everyone"]).expect("a value");
+        assert_eq!(config.auth.own_paths, OwnPaths::Everyone);
+        let config = parse(&["--max-token-lifetime", "never"]).expect("never");
+        assert_eq!(config.auth.max_token_lifetime, Duration::MAX);
         let config = parse(&["--max-session", "90m"]).expect("a duration");
         assert_eq!(config.auth.max_session, Duration::from_secs(90 * 60));
         assert_eq!(
@@ -891,7 +824,7 @@ mod tests {
     fn the_default_config_is_the_empty_command_line() {
         let config = Config::default();
         assert_eq!(config.bind, "[::]:4443".parse().unwrap());
-        assert!(config.auth.key.is_none() && config.access.is_none());
+        assert!(config.auth.key.is_none() && config.auth.own_paths == OwnPaths::None);
         assert_eq!(
             config.auth.max_session,
             parse(&[]).unwrap().auth.max_session
@@ -901,12 +834,12 @@ mod tests {
     #[test]
     fn a_key_and_another_auth_source_combine_but_a_url_and_prefixes_conflict() {
         parse(&["--auth-key", "k", "--auth-url", "https://auth.example"]).expect("key and url");
-        parse(&["--auth-key", "k", "--auth-public", "anon"]).expect("key and prefixes");
+        parse(&["--auth-key", "k", "--auth-public-subscribe", "anon"]).expect("key and prefixes");
         assert!(
             parse(&[
                 "--auth-url",
                 "https://auth.example",
-                "--auth-public",
+                "--auth-public-subscribe",
                 "anon"
             ])
             .is_err()
@@ -936,9 +869,10 @@ mod tests {
         let team = SecretKey::from_bytes(&[3; 32]).public();
         let text = documented_config().replace("TEAM_KEY", &team.to_string());
         let config: Config = toml::from_str(&text).expect("the example parses");
-        assert!(config.auth.key.is_some() && config.auth.key_pulls);
+        assert!(config.auth.key.is_some());
         assert_eq!(config.auth.rcan.principals, [RcanPrincipal::new(team)]);
-        assert!(config.auth.rcan.revoked.is_some() && config.auth.own_paths);
+        assert!(config.auth.rcan.revoked.is_some());
+        assert_eq!(config.auth.own_paths, OwnPaths::Tokens);
         assert_eq!(
             config.auth.public.subscribe,
             ["demo".parse::<Prefix>().unwrap()]
@@ -989,7 +923,7 @@ mod tests {
         let unknown = std::fs::write(&path, "[auth]\nkeys = \"typo.jwk\"\n")
             .map(|()| parse_with_file(&["--config", file]));
         let conflict = std::fs::write(&path, "[auth]\nurl = \"https://auth.example\"\n")
-            .map(|()| parse_with_file(&["--config", file, "--auth-public", "anon"]));
+            .map(|()| parse_with_file(&["--config", file, "--auth-public-subscribe", "anon"]));
         let config = config.expect("merged");
         assert_eq!(config.auth.max_session, Duration::from_secs(3600));
         assert_eq!(

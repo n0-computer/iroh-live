@@ -18,7 +18,7 @@ use n0_future::task::AbortOnDropHandle;
 use tracing::{info, warn};
 
 use crate::{
-    Access, Config, Error, admit, iroh_sessions::IrohSessions, pull, relay_error,
+    Access, Browsers, Config, Error, admit, iroh_sessions::IrohSessions, pull, relay_error,
     serve_embedded_file, shared_port,
 };
 
@@ -117,15 +117,19 @@ impl Relay {
             .http
             .ok_or_else(|| relay_error(anyhow::anyhow!("the HTTP listener is not bound")))?;
 
-        let pulls = pull::Pulls::new(endpoint, moq.cluster().clone())
-            .with_open_pulls(config.open_pulls)
-            .with_limits(config.pull_limits);
+        let pulls =
+            pull::Pulls::new(endpoint, moq.cluster().clone()).with_limits(config.pull_limits);
         // Without an auth server, `admit` decides every browser session.
-        let admit_task = match (moq.admissions(), access.browsers.clone()) {
-            (Some(admissions), Some(browsers)) => Some(AbortOnDropHandle::new(tokio::spawn(
-                admit(admissions, pulls.clone(), browsers),
-            ))),
-            _ => {
+        let admissions = moq
+            .admissions()
+            .filter(|_| !matches!(access.browsers, Browsers::AuthServer));
+        let admit_task = match admissions {
+            Some(admissions) => Some(AbortOnDropHandle::new(tokio::spawn(admit(
+                admissions,
+                pulls.clone(),
+                access.clone(),
+            )))),
+            None => {
                 info!("the auth server decides browser sessions, which pull no tickets");
                 None
             }

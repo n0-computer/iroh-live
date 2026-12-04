@@ -541,23 +541,26 @@ before the old ones expire.
 
 **`iroh-live-relay` itself.** It has two doors.
 
-The media relay is open without auth flags, and private with any `--auth-*`
-or `--rcan-*` flag. `Relay::bind` builds the media relay's `Access` from the
-flags. It is the one owner of both doors' rules, the key file, the
-revocations and the token verifier.
+The media relay is open without auth settings, and private with any
+`--auth-*` or `--rcan-*` setting. `Relay::bind` builds the media relay's
+`Access` from the flags. It is the one owner of both doors' rules, the
+key file, the revocations and the token verifier.
 
 - *iroh clients* come in through the media relay's iroh session handler,
   which knows their endpoint id. On an open media relay it decides each
   session with `relay_policy()`: read the whole media relay, and publish
   under `live/<id>/` and `rooms/<id>/`. On a private one the policy is a
-  `Verify` over `IrohTokens`, with the public prefixes as its fallback, or a
-  refusal without them. `IrohTokens` sends a JWT to `KeyFile`, and an
-  `rcan2:` chain to the principal whose key issued its first link, read
-  before any signature. Every token must expire within
-  `--max-token-lifetime`. A chain may also end at the media relay's own
-  endpoint id, in a link the client signed.
-- `KeyFile` reads the file again when its modification time or size
-  changes, and the media relay then decides every live session again. An
+  `Verify` over the crate-internal `IrohTokens`, with the public prefixes
+  as its fallback, or a refusal without them. `IrohTokens` sends a JWT to
+  the keys of the key file, and an `rcan2:` chain to the principal whose
+  key issued its first link, read before any signature. Every token must
+  expire within `--max-token-lifetime`. A chain may also end at the media
+  relay's own endpoint id, in a link the client signed.
+- The media relay reads the key file and the revocation file once a second,
+  each through an internal `WatchedFile`. When a file's text changes, the
+  media relay decides every live session again, so a key change reaches
+  live iroh sessions within a second. A key file that is gone refuses every
+  JWT, and one that does not parse keeps the keys last read. An
   embedder's policy from `Access::set_iroh_policy` replaces the default one,
   and setting it decides the live sessions again too.
 - A session lasts at most `--max-session`. At that bound, and after a key
@@ -567,14 +570,13 @@ revocations and the token verifier.
   the media relay closes the session as expired, and the link redials with
   the tokens set on it last.
 - *Browsers* come in through moq-relay's server. On an open media relay,
-  each admission gets `browser_grant(path)`: read anything, and publish
-  under the prefix `anon/` (`iroh_live_relay::ANON`), reduced to the dialed
-  path. That keeps a browser out of `live/` and `rooms/`, whose paths name
-  an iroh publisher. On a private media relay, moq-auth's reference policy
-  (`moq_auth::serve::Policy`) decides them, with `--auth-key` and the public
-  prefixes. A valid JWT grants what its claims say, and the policy reads the
-  key file again when it changes. With `--auth-url`, moq-relay's own auth
-  decides browsers.
+  each admission gets the same open grant: read anything, and publish under
+  the prefix `anon/`, reduced to the dialed path. That keeps a browser out
+  of `live/` and `rooms/`, whose paths name an iroh publisher. On a private
+  media relay, moq-auth's reference policy (`moq_auth::serve::Policy`)
+  decides them, with `--auth-key` and the public prefixes. A valid JWT
+  grants what its claims say, and the policy reads the key file again
+  when it changes. With `--auth-url`, moq-relay's own auth decides browsers.
 - A browser cannot present an rcan chain. A chain's last link must name the
   key that presents it, and only iroh's handshake proves which key a client
   holds. A browser reaches the media relay over WebTransport, with no client
@@ -584,11 +586,10 @@ When a session names a broadcast ticket, the media relay *pulls* the
 broadcast, but only if the session may. Pulling is a right of its own, since
 it makes the media relay dial an endpoint the client chose. An iroh client's
 chain, checked by a `Verify` with no fallback, has to grant `read` and `use`
-on the ticket's path. A JWT has no pull right in its claims, so it pulls
-only under `--auth-key-pulls`, and then wherever it reads. For browsers it
-is checked with the `--auth-key` keys and no public rule. `--open-pulls`
-lets any session pull that the media relay admits to read the ticket's
-path, and a media relay with neither pulls nothing. The pull node runs with
+on the ticket's path. A JWT has no pull right in its claims, so it never
+pulls by itself. `--open-pulls` lets any session pull that the media relay
+admits to read the ticket's path, a JWT holder included. Without it, a
+media relay with no `--rcan-principal` pulls nothing. The pull node runs with
 `Open(Grant::nothing())`, so no publisher may announce anything by default.
 Each pull holds a `PathClaim` for the ticket's path, and the node's layout,
 `(LiveLayout, RoomsLayout)`, checks that the ticket's peer owns it. A ticket

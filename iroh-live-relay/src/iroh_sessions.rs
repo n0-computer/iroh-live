@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
-    Access,
+    Access, Error,
     pull::{Client, PullGuard, Pulls},
 };
 
@@ -126,35 +126,30 @@ impl IrohSessions {
         .await
         .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
         .map_err(AcceptError::from_err)?;
-        let name = requested_name(handshake.path());
         // Logged without the query: a token rides it as `?jwt=`.
         let session = SessionRequest::from_handshake(&handshake);
         let path = session.path().to_owned();
         let token = session.token().map(str::to_owned);
-        // A ticket the relay pulls for the session, read under `name`.
-        let ticket = name
-            .as_deref()
-            .and_then(|name| name.parse::<BroadcastTicket>().ok());
-        if ticket
-            .as_ref()
-            .is_some_and(|ticket| ticket.token().is_some())
-        {
-            // The path shows up in logs, so a token there may already be out.
-            info!("refusing an iroh client whose path is a ticket with a token");
-            handshake.close(moq_net::Error::Unauthorized);
-            return Err(AcceptError::from_err(e!(crate::Error::TokenInPath)));
-        }
+        // A ticket the relay pulls for the session, read under the name it asked for.
+        let requested = match requested_ticket(handshake.path()) {
+            Ok(requested) => requested,
+            Err(err) => {
+                info!(error = %err, "refusing an iroh client");
+                handshake.close(moq_net::Error::Unauthorized);
+                return Err(AcceptError::from_err(err));
+            }
+        };
         let dialed = PeerRequest::new(peer, session.clone(), Event::Connect);
         // Marked seen before the decision, so a change during it is not
         // missed, and one before it does not decide the session again at once.
         let mut access_changes = self.access.changes();
         access_changes.mark_unchanged();
-        let admitted = match &ticket {
+        let admitted = match &requested {
             None => self.decide(&dialed).await.map(|authorization| {
                 let recheck = (authorization.grant.clone(), dialed.clone());
                 (authorization, false, vec![recheck])
             }),
-            Some(ticket) => {
+            Some((_, ticket)) => {
                 self.decide_ticket(peer, &dialed, token.as_deref(), ticket)
                     .await
             }
@@ -173,14 +168,7 @@ impl IrohSessions {
         };
         let mut bounded = false;
         if token.is_some() {
-            // A bound past the clock's range is no bound.
-            let latest = std::time::SystemTime::now().checked_add(self.access.max_session);
-            if let Some(latest) = latest {
-                bounded = authorization.expires.is_none_or(|expires| latest < expires);
-                if bounded {
-                    authorization.expires = Some(latest);
-                }
-            }
+            (authorization.expires, bounded) = self.access.session_end(authorization.expires);
         }
         let recheck = decided
             .into_iter()
@@ -193,35 +181,38 @@ impl IrohSessions {
                 grant,
             })
             .collect();
-        let pull = match &ticket {
-            Some(ticket) => {
-                self.start_pull(
+        let pull = match &requested {
+            Some((name, ticket)) => {
+                let at_ticket = PeerRequest::new(
                     peer,
-                    token,
-                    name.as_deref().unwrap_or_default(),
-                    ticket,
-                    reads_ticket,
-                )
-                .await
+                    ticket_request(ticket, token.as_deref()),
+                    Event::Connect,
+                );
+                let pull = self
+                    .access
+                    .start_pull(
+                        &self.pulls,
+                        Client::Peer(peer),
+                        name,
+                        ticket,
+                        reads_ticket,
+                        Some(&at_ticket),
+                    )
+                    .await;
+                match pull {
+                    Ok(pull) => pull.map(|pull| (pull, name.clone())),
+                    Err(err) => {
+                        info!(error = %err, "refusing the iroh client's pull");
+                        let code = match err {
+                            crate::Error::PullDenied { .. } => moq_net::Error::Unauthorized,
+                            _ => moq_net::Error::TooManyRequests,
+                        };
+                        handshake.close(code);
+                        return Err(AcceptError::from_err(err));
+                    }
+                }
             }
-            None => Ok(None),
-        };
-        let pull = match pull {
-            Ok(pull) => pull,
-            // A reader without the pull right reads what the publisher pushed.
-            Err(err @ crate::Error::PullDenied { .. }) if reads_ticket => {
-                debug!(error = %err, "serving the ticket's path without a pull");
-                None
-            }
-            Err(err) => {
-                info!(error = %err, "refusing the iroh client's pull");
-                let code = match err {
-                    crate::Error::PullDenied { .. } => moq_net::Error::Unauthorized,
-                    _ => moq_net::Error::TooManyRequests,
-                };
-                handshake.close(code);
-                return Err(AcceptError::from_err(err));
-            }
+            None => None,
         };
         let grant = &authorization.grant;
         // An empty half of the grant scopes to nothing, which moq refuses, so
@@ -233,15 +224,12 @@ impl IrohSessions {
         // A session that names a ticket reads the pulled broadcast at that
         // name, if the decision at the ticket's path lets it read there.
         let mut reads = grant.subscribe.clone();
-        let source = match (&ticket, name.as_deref()) {
-            (Some(_), Some(name)) => {
-                if reads_ticket && let Ok(alias) = name.parse::<Prefix>() {
-                    reads.extend([alias]);
-                }
-                crate::pull::mounted(&self.cluster, name)
+        let source = requested.as_ref().and_then(|(name, _)| {
+            if reads_ticket && let Ok(alias) = name.parse::<Prefix>() {
+                reads.extend([alias]);
             }
-            _ => None,
-        };
+            crate::pull::mounted(&self.cluster, name)
+        });
         let serving = (!reads.is_empty())
             .then(|| {
                 source
@@ -323,45 +311,6 @@ impl IrohSessions {
             reads_ticket,
             decided,
         ))
-    }
-
-    /// Starts the pull of `ticket`, which the session named as `name`.
-    ///
-    /// Without [open pulls](Pulls::with_open_pulls) the pull policy decides at
-    /// the ticket's path. With them, reading the path is enough.
-    async fn start_pull(
-        &self,
-        peer: EndpointId,
-        token: Option<String>,
-        name: &str,
-        ticket: &BroadcastTicket,
-        reads_ticket: bool,
-    ) -> Result<Option<(PullGuard, String)>, crate::Error> {
-        let pulls = &self.pulls;
-        let denied = || {
-            e!(crate::Error::PullDenied {
-                path: ticket.path().clone()
-            })
-        };
-        if pulls.open_pulls() {
-            if !reads_ticket {
-                return Err(denied());
-            }
-        } else {
-            let policy = self.access.pull_tokens.as_deref().ok_or_else(denied)?;
-            let request = PeerRequest::new(
-                peer,
-                ticket_request(ticket, token.as_deref()),
-                Event::Connect,
-            );
-            let decision =
-                moq_ext_access::policy::decide_within(policy, &request, DECIDE_TIMEOUT).await;
-            if !decision.is_ok_and(|auth| auth.grant.allows_subscribe(ticket.path().as_str())) {
-                return Err(denied());
-            }
-        }
-        let pull = pulls.start(Client::Peer(peer), name, ticket)?;
-        Ok(Some((pull, name.to_owned())))
     }
 
     /// Runs an admitted session until it ends, its authorization expires, or the media relay shuts down.
@@ -557,7 +506,7 @@ impl ProtocolHandler for IrohSessions {
 
 /// The prefix a browser without a token publishes under, as moq-relay's
 /// anonymous rules name it.
-pub const ANON: &str = "anon";
+pub(crate) const ANON: &str = "anon";
 
 /// Returns the grant for a browser that dialed `path`: subscribe anywhere, publish under [`ANON`].
 ///
@@ -570,7 +519,7 @@ pub const ANON: &str = "anon";
 /// # Errors
 ///
 /// Returns an error if `path` is not a valid path.
-pub fn browser_grant(path: &str) -> Result<moq_auth::Grant, moq_auth::Error> {
+pub(crate) fn browser_grant(path: &str) -> Result<moq_auth::Grant, moq_auth::Error> {
     let rules = browser_rules();
     let rule = moq_auth::Claims::default()
         .with_publish(rules.publish)
@@ -608,6 +557,25 @@ pub(crate) fn requested_name(path: &str) -> Option<String> {
         .decode_utf8()
         .ok()?;
     (!name.is_empty()).then(|| name.into_owned())
+}
+
+/// Returns the ticket a session asked for in its `path`, with the name it asked for it under.
+///
+/// # Errors
+///
+/// Fails with [`Error::TokenInPath`] for a ticket that holds a token, since
+/// a path shows up in logs.
+pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTicket)>, Error> {
+    let Some(name) = requested_name(path) else {
+        return Ok(None);
+    };
+    let Ok(ticket) = name.parse::<BroadcastTicket>() else {
+        return Ok(None);
+    };
+    if ticket.token().is_some() {
+        return Err(e!(Error::TokenInPath));
+    }
+    Ok(Some((name, ticket)))
 }
 
 /// Returns the policy of an open relay for iroh clients.

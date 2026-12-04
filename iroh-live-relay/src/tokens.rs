@@ -1,23 +1,23 @@
 //! The relay's token verifier for iroh clients: JWTs and rcan capability chains.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     fmt,
     str::FromStr,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
 use iroh::{EndpointId, PublicKey};
 use moq_ext_access::policy::{
-    Authorization, Chain, ChainError, Decision, PeerRequest, RcanVerifier, Rejection, Revocations,
+    Authorization, Chain, Decision, PeerRequest, RcanVerifier, Rejection, Revocations,
     TokenVerifier,
 };
 use moq_net::Prefix;
 use n0_error::e;
 use tracing::debug;
 
-use crate::{Config, Error, iroh_sessions::own_paths, watched::KeyFile};
+use crate::{Config, Error, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
 
 /// A key whose rcan capability chains the relay accepts, and the root that limits them.
 ///
@@ -71,11 +71,6 @@ impl RcanPrincipal {
     #[must_use]
     pub fn root(&self) -> &Prefix {
         &self.root
-    }
-
-    /// Reports whether the principal's chains may grant anything on the relay.
-    pub(crate) fn at_relay_root(&self) -> bool {
-        self.root.is_empty()
     }
 }
 
@@ -132,34 +127,19 @@ impl TryFrom<String> for RcanPrincipal {
 /// rejection, so a client cannot get the anonymous rules by sending one.
 ///
 /// Every token, and every link of a chain, must expire within
-/// `--max-token-lifetime`, unless `--allow-unexpiring-tokens` is set.
-///
-/// A client may address the last link of its chain to the relay's endpoint
-/// id, if it signed that link. The relay builds one verifier, see
-/// [`Access::tokens`](crate::Access::tokens). Wrap it in a
-/// [`Verify`](moq_ext_access::policy::Verify) to use it as a policy.
-#[derive(derive_more::Debug, Clone)]
-pub struct IrohTokens {
+/// `--max-token-lifetime`, unless that is `never`. A client may address the
+/// last link of its chain to the relay's endpoint id, if it signed that link.
+#[derive(Debug, Clone)]
+pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
-    /// Whether a verified JWT also lets the client publish at its own paths.
-    keys_own_paths: bool,
+    /// Whether a JWT rooted at `/` also lets the client publish at its own paths.
+    own_paths: bool,
     /// The principals' verifiers, by the principal's key.
     principals: BTreeMap<[u8; 32], Vec<Principal>>,
-    allow_unexpiring: bool,
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
     pulls: bool,
-    jwt_pulls: bool,
-    /// The chains decoded last, by their token, so the decisions about one session decode it once.
-    #[debug(skip)]
-    decoded: Arc<Mutex<Decoded>>,
 }
-
-/// How many decoded chains [`IrohTokens`] keeps.
-const DECODED: usize = 16;
-
-/// The chains an [`IrohTokens`] decoded last, with their tokens, oldest first.
-type Decoded = VecDeque<(String, Arc<Chain>)>;
 
 /// One principal's verifier, as [`IrohTokens`] holds it.
 #[derive(Debug, Clone)]
@@ -178,42 +158,38 @@ impl IrohTokens {
         revoked: Option<Arc<dyn Revocations>>,
         config: &Config,
         relay_id: EndpointId,
-    ) -> Result<Self, Error> {
-        let mount = config.checked_mount()?;
-        let mut by_key: BTreeMap<[u8; 32], Vec<Principal>> = BTreeMap::new();
+    ) -> Self {
+        // `everyone` gets them without a token, so with one too.
+        let own_paths = config.auth.own_paths != OwnPaths::None;
+        let mut principals: BTreeMap<[u8; 32], Vec<Principal>> = BTreeMap::new();
         for principal in &config.auth.rcan.principals {
             let mut verifier = RcanVerifier::new(principal.key.as_verifying_key())
                 .with_root(principal.root.clone())
-                .with_mount(mount.clone())
                 .with_service(relay_id.as_verifying_key());
             if let Some(revoked) = &revoked {
                 verifier = verifier.with_revocations(revoked.clone());
             }
-            by_key
+            principals
                 .entry(*principal.key.as_bytes())
                 .or_default()
                 .push(Principal {
                     verifier,
-                    own_paths: config.auth.own_paths && principal.at_relay_root(),
+                    own_paths: own_paths && principal.root.is_empty(),
                 });
         }
-        Ok(Self {
+        Self {
             keys,
-            keys_own_paths: config.auth.own_paths,
-            principals: by_key,
-            allow_unexpiring: config.auth.allow_unexpiring_tokens,
+            own_paths,
+            principals,
             max_lifetime: config.auth.max_token_lifetime,
             pulls: false,
-            jwt_pulls: config.auth.key_pulls,
-            decoded: Arc::new(Mutex::new(VecDeque::with_capacity(DECODED))),
-        })
+        }
     }
 
     /// Returns this verifier deciding pulls instead of sessions.
     ///
-    /// Its grant's subscribe half holds where the token may pull: where a
-    /// chain grants `read` and `use`, and, with `--auth-key-pulls`, what a
-    /// JWT reads. The clone shares the decoded chains.
+    /// Its grant's subscribe half holds where a chain grants `read` and
+    /// `use`. A JWT never pulls.
     pub(crate) fn for_pulls(&self) -> Self {
         Self {
             pulls: true,
@@ -231,13 +207,13 @@ impl IrohTokens {
             .keys
             .as_ref()
             .ok_or_else(|| Rejection::new("this relay verifies no JWTs, only rcan chains"))?;
-        if self.pulls && !self.jwt_pulls {
+        if self.pulls {
             return Err(Rejection::new(
-                "a JWT does not let a session make this relay pull; the relay allows it with \
-                 --auth-key-pulls",
+                "a JWT never makes this relay pull; an rcan chain with the use verb does",
             ));
         }
-        Ok((keys.verify(token, request)?, self.keys_own_paths))
+        let (authorization, rooted) = keys.verify_rooted(token, request)?;
+        Ok((authorization, self.own_paths && rooted))
     }
 
     /// Verifies a chain with the principals that issued it, and reports whether it adds the client's own paths.
@@ -256,11 +232,11 @@ impl IrohTokens {
             .principals
             .get(principal.as_bytes())
             .ok_or_else(|| Rejection::new("no rcan principal of this relay issued the chain"))?;
-        let chain = self.decode(token)?;
-        if !self.allow_unexpiring && !chain.every_link_expires() {
+        let chain: Chain = token.parse()?;
+        if self.max_lifetime != Duration::MAX && !chain.every_link_expires() {
             return Err(Rejection::new(
-                "a link of the chain never expires, which this relay refuses without \
-                 --allow-unexpiring-tokens",
+                "a link of the chain never expires, which this relay refuses unless \
+                 --max-token-lifetime is never",
             ));
         }
         let (mut expired, mut last) = (None, None);
@@ -290,48 +266,23 @@ impl IrohTokens {
             .or(last)
             .unwrap_or_else(|| Rejection::new("no rcan principal accepts the chain")))
     }
-
-    /// Decodes `token`, or returns the chain decoded from it before.
-    ///
-    /// A session that names a ticket is decided up to three times with one token.
-    fn decode(&self, token: &str) -> Result<Arc<Chain>, ChainError> {
-        if let Some((_, chain)) = self
-            .decoded
-            .lock()
-            .expect("poisoned")
-            .iter()
-            .find(|(decoded, _)| decoded == token)
-        {
-            return Ok(chain.clone());
-        }
-        let chain = Arc::new(token.parse::<Chain>()?);
-        let mut decoded = self.decoded.lock().expect("poisoned");
-        if decoded.len() == DECODED {
-            decoded.pop_front();
-        }
-        decoded.push_back((token.to_owned(), chain.clone()));
-        Ok(chain)
-    }
-
-    /// Refuses `authorization` if its token never expires, or stays valid for longer than allowed.
-    fn check_lifetime(&self, authorization: &Authorization) -> Result<(), Rejection> {
-        let Some(expires) = authorization.expires else {
-            if self.allow_unexpiring {
-                return Ok(());
-            }
-            return Err(Rejection::new(
-                "the token never expires, which this relay refuses without --allow-unexpiring-tokens",
-            ));
-        };
-        check_lifetime(expires, self.max_lifetime).map_err(Rejection::new)
-    }
 }
 
-/// Refuses an expiry further than `max` from now, as `--max-token-lifetime` does.
+/// Refuses a token that never expires, or stays valid for longer than `max` from now, as `--max-token-lifetime` does.
 ///
-/// One second of slack keeps a chain signed for exactly `max` valid, since
-/// its expiry is one second after the last second its link names.
-pub(crate) fn check_lifetime(expires: SystemTime, max: Duration) -> Result<(), String> {
+/// A `max` of [`Duration::MAX`] accepts any token. One second of slack keeps
+/// a chain signed for exactly `max` valid, since its expiry is one second
+/// after the last second its link names.
+pub(crate) fn check_token_expiry(expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
+    if max == Duration::MAX {
+        return Ok(());
+    }
+    let Some(expires) = expires else {
+        return Err(
+            "the token never expires, which this relay refuses unless --max-token-lifetime is never"
+                .to_owned(),
+        );
+    };
     let left = expires
         .duration_since(SystemTime::now())
         .unwrap_or_default();
@@ -353,7 +304,7 @@ impl TokenVerifier<EndpointId> for IrohTokens {
         } else {
             self.verify_jwt(token, request)?
         };
-        self.check_lifetime(&authorization)?;
+        check_token_expiry(authorization.expires, self.max_lifetime).map_err(Rejection::new)?;
         // Own paths are for publishing, which a pull's decision does not grant.
         if add_own_paths && !self.pulls {
             authorization
@@ -403,11 +354,13 @@ mod tests {
         .to_token()
     }
 
-    /// Returns a config with `principals`, and with `--auth-own-paths` if `own_paths`.
+    /// Returns a config with `principals`, and with `--auth-own-paths tokens` if `own_paths`.
     fn config(principals: &[RcanPrincipal], own_paths: bool) -> Config {
         let mut config = Config::default();
         config.auth.rcan.principals = principals.to_vec();
-        config.auth.own_paths = own_paths;
+        if own_paths {
+            config.auth.own_paths = OwnPaths::Tokens;
+        }
         config
     }
 
@@ -418,7 +371,6 @@ mod tests {
 
     fn tokens(principals: &[RcanPrincipal], own_paths: bool) -> IrohTokens {
         IrohTokens::new(None, None, &config(principals, own_paths), relay().public())
-            .expect("valid principals")
     }
 
     #[test]
@@ -426,7 +378,6 @@ mod tests {
         let team = key(1).public();
         let whole: RcanPrincipal = team.to_string().parse().expect("a key");
         assert_eq!(whole, RcanPrincipal::new(team));
-        assert!(whole.at_relay_root());
         let space: RcanPrincipal = format!("{team}@spaces/team").parse().expect("a root");
         assert_eq!(space.root().as_str(), "spaces/team");
         assert_eq!(space.to_string(), format!("{team}@spaces/team"));
@@ -586,7 +537,7 @@ mod tests {
         };
         let mut limited = config(&principals, false);
         limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
-        let verifier = IrohTokens::new(None, None, &limited, relay().public()).expect("valid");
+        let verifier = IrohTokens::new(None, None, &limited, relay().public());
         verifier
             .verify(&chain_until(in_hours(7 * 24)), &request(&device))
             .expect("exactly the limit");
@@ -606,33 +557,40 @@ mod tests {
             .expect_err("longer than thirty days");
     }
 
-    /// The decoded chain is kept, so one session's decisions decode it once.
+    /// A lifetime limit of `never` accepts any expiry and none, without overflowing.
     #[test]
-    fn a_chain_is_decoded_once_for_its_decisions() {
-        let (team, device) = (key(1), key(2));
-        let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
-        let pulls = verifier.for_pulls();
-        let chain = reader_chain(&team, &device, "live");
-        verifier
-            .verify(&chain, &request(&device))
-            .expect("admitted");
-        pulls
-            .verify(&chain, &request(&device))
-            .expect_err("a reader may not pull");
-        assert_eq!(verifier.decoded.lock().unwrap().len(), 1);
-        let debug = format!("{verifier:?}");
-        assert!(!debug.contains(&chain), "the cached token leaks: {debug}");
+    fn a_limit_of_never_accepts_tokens_that_never_expire() {
+        check_token_expiry(Some(in_hours(24)), Duration::MAX).expect("within the limit");
+        check_token_expiry(None, Duration::MAX).expect("no limit");
+        let err = check_token_expiry(None, Duration::from_secs(3600)).expect_err("never expires");
+        assert!(err.contains("never"), "{err}");
     }
 
-    /// A limit past the clock's range admits any expiry, without overflowing.
-    #[test]
-    fn the_longest_lifetime_limit_does_not_overflow() {
-        check_lifetime(in_hours(24), Duration::MAX).expect("within the limit");
+    /// Writes a fresh key to a file in `dir`, and returns it with a verifier of `config` that reads it.
+    fn jwt_tokens(dir: &std::path::Path, mut config: Config) -> (moq_auth::Key, IrohTokens) {
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        let path = dir.join("keys.jwk");
+        key.to_file(&path).expect("writes the key");
+        config.auth.key = Some(path.clone());
+        let keys = KeyFile::load(&path).expect("keys").0;
+        (
+            key,
+            IrohTokens::new(Some(keys), None, &config, relay().public()),
+        )
     }
 
-    /// A chain's pull needs `read` and `use`, and a JWT pulls only with `--auth-key-pulls`.
+    /// Returns a JWT signed with `key`, rooted at `root`, that reads everything below it for an hour.
+    fn jwt(key: &moq_auth::Key, root: &str) -> String {
+        let claims = moq_auth::Claims::default()
+            .with_root(root)
+            .with_subscribe([Prefix::all()])
+            .with_expires(Some(in_hours(1).try_into().expect("after 1970")));
+        key.sign(&claims).expect("signed")
+    }
+
+    /// A chain's pull needs `read` and `use`, and a JWT never pulls.
     #[test]
-    fn pulls_need_the_use_verb_or_the_operators_consent() {
+    fn pulls_need_a_chain_with_the_use_verb() {
         let (team, device) = (key(1), key(2));
         let verifier = tokens(&[RcanPrincipal::new(team.public())], false).for_pulls();
         let capability = MoqCapability::new()
@@ -653,54 +611,33 @@ mod tests {
         assert!(pulls.allows_subscribe("live/alice/cam"));
         assert!(!pulls.allows_subscribe("live/carol/cam"));
 
-        // Without a key file every JWT is refused; with one, only with the flag.
-        let keys = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
-        let path =
-            std::env::temp_dir().join(format!("iroh-live-relay-pull-keys-{}.jwk", key(3).public()));
-        keys.to_file(&path).expect("writes the key");
-        let claims = moq_auth::Claims::default()
-            .with_subscribe([Prefix::all()])
-            .with_expires(Some(
-                (SystemTime::now() + Duration::from_secs(3600))
-                    .try_into()
-                    .expect("after 1970"),
-            ));
-        let jwt = keys.sign(&claims).expect("signed");
-        let mut config = config(&[], false);
-        config.auth.key = Some(path.clone());
-        let without = IrohTokens::new(
-            Some(KeyFile::load(&path).expect("keys").0),
-            None,
-            &config,
-            relay().public(),
-        )
-        .expect("valid");
-        without
-            .verify(&jwt, &request(&device))
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (key, verifier) = jwt_tokens(dir.path(), config(&[], false));
+        let token = jwt(&key, "");
+        verifier
+            .verify(&token, &request(&device))
             .expect("a JWT admits a session");
-        let rejection = without
+        let rejection = verifier
             .for_pulls()
-            .verify(&jwt, &request(&device))
+            .verify(&token, &request(&device))
             .expect_err("no JWT pulls");
-        assert!(
-            rejection.reason().contains("--auth-key-pulls"),
-            "{rejection}"
-        );
-        config.auth.key_pulls = true;
-        let with = IrohTokens::new(
-            Some(KeyFile::load(&path).expect("keys").0),
-            None,
-            &config,
-            relay().public(),
-        )
-        .expect("valid");
-        let pulls = with
-            .for_pulls()
-            .verify(&jwt, &request(&device))
-            .expect("JWT pulls allowed")
-            .grant;
-        assert!(pulls.allows_subscribe("live/alice/cam"));
-        std::fs::remove_file(&path).ok();
+        assert!(rejection.reason().contains("never"), "{rejection}");
+    }
+
+    /// `--auth-own-paths tokens` adds the own paths to a JWT rooted at `/`, and not to one rooted below it.
+    #[test]
+    fn own_paths_reach_only_a_jwt_rooted_at_the_relay_root() {
+        let device = key(2);
+        let own = format!("live/{}/cam", device.public());
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (key, verifier) = jwt_tokens(dir.path(), config(&[], true));
+        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        let whole = verifier.verify(&jwt(&key, ""), &request).expect("admitted");
+        assert!(whole.grant.allows_publish(&own));
+        let below = verifier
+            .verify(&jwt(&key, "spaces/team"), &request)
+            .expect("admitted");
+        assert!(!below.grant.allows_publish(&own));
     }
 
     /// A client may address the last link of its chain to the relay, and to no other endpoint.
@@ -753,8 +690,8 @@ mod tests {
             in_hours(1),
         )
         .expect("alice holds the chain");
-        let path =
-            std::env::temp_dir().join(format!("iroh-live-relay-revoked-{}", key(4).public()));
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("revoked");
         std::fs::write(
             &path,
             format!("{}\n", chain.link_string(0).expect("a link")),
@@ -766,12 +703,10 @@ mod tests {
             Some(Arc::new(revoked)),
             &config(&[RcanPrincipal::new(team.public())], false),
             relay().public(),
-        )
-        .expect("valid");
+        );
         let rejection = verifier
             .verify(&chain.to_token(), &request(&device))
             .expect_err("revoked");
         assert!(rejection.reason().contains("revoked"), "{rejection}");
-        std::fs::remove_file(&path).ok();
     }
 }

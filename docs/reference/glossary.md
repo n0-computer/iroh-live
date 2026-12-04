@@ -33,7 +33,7 @@ These docs use each term below in one meaning only.
 | Policy | What decides which peers may connect, and with which grant. See [Access control](../concepts/access.md) |
 | Prefix | A path that covers itself and every path beneath it, as a grant names what a peer may read or publish. The empty prefix covers every path |
 | Principal | A key whose capability chains a verifier trusts, such as a team key that a media relay names with `--rcan-principal` |
-| Public area | The `--auth-public*` prefixes of a private media relay, which sessions without a token get |
+| Public area | The `--auth-public-*` prefixes of a private media relay, which sessions without a token get |
 | Publication | A broadcast that a node publishes at a path, with its audience |
 | Pull | A media relay fetching a broadcast from its publisher, because a session named its ticket |
 | Reach | Where `Node::subscribe` looks for a path it has no route to: the publisher, the attached media relays, or both. See [Nodes, sessions and routes](../advanced/nodes.md#reach) |
