@@ -57,7 +57,7 @@ a ticket to join instead.
 use iroh::Watcher;
 use iroh_live::{
     EndpointConfig, RoomsNode,
-    media::{LocalBroadcast, MediaEncoding, PlayerConfig, RoomExt, spec::MediaSpec},
+    media::{LocalBroadcast, MediaSpec, PlayerConfig, RoomExt},
     rooms::RoomTicket,
 };
 
@@ -73,7 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("room ticket: {}", room.ticket());
 
     let broadcast: LocalBroadcast = room.publish("cam")?;
-    broadcast.set_spec(&MediaSpec::test(), MediaEncoding::default()).await?;
+    broadcast.set_media(MediaSpec::test()).await?;
 
     let mut state = room.state();
     let (peer, name) = loop {

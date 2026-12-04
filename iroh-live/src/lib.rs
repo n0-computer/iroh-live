@@ -158,8 +158,8 @@ pub mod media {
     };
     #[cfg(feature = "publisher")]
     pub use moq_ext_publisher::{
-        AudioEncodeStats, AudioEncoding, EncodeStats, LocalBroadcast, MediaEncoding, PublishStats,
-        PublishStatus, RenditionState, VideoEncoding, VideoRendition, audio_encoding,
+        AudioEncodeStats, AudioEncoding, EncodeStats, LocalBroadcast, MediaSpec, PublishStats,
+        PublishStatus, PublishTiming, RenditionState, VideoEncoding, VideoRendition,
     };
     #[cfg(all(target_os = "linux", feature = "pipewire", feature = "publisher"))]
     pub use moq_ext_sources::PortalGrant;
@@ -174,7 +174,8 @@ pub mod media {
     #[cfg(feature = "publisher")]
     pub use moq_ext_sources::{
         AudioSource, BouncePattern, EncodedAudio, EncodedFrame, EncodedVideo, FileEnd, FrameSender,
-        VideoSource, VideoSwitch, spec,
+        VideoSource, spec,
+        spec::{AudioSourceSpec, OpenOptions, VideoSourceSpec},
     };
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
     pub use moq_ext_sources::{RpicamConfig, rpicam_h264};

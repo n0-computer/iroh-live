@@ -194,10 +194,7 @@ mod tests {
             panic!("expected publish");
         };
         assert!(!args.capture.reencode);
-        assert_eq!(
-            args.capture.audio_source().to_string(),
-            "file:clip.mp4:loop"
-        );
+        assert_eq!(args.capture.audio_arg().to_string(), "file:clip.mp4:loop");
     }
 
     /// Parses `irl publish` with `flags` after a `file:` video.

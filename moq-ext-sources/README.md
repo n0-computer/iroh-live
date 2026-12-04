@@ -49,19 +49,18 @@ The `spec` module parses text specifiers such as `cam:2`, `screen:portal`,
 `--video` and `--audio`, and opens the source a specifier names:
 
 ```rust,no_run
-use moq_ext_sources::spec::{VideoOpenOptions, VideoSourceSpec};
+use moq_ext_sources::spec::{OpenOptions, VideoSourceSpec};
 
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let spec: VideoSourceSpec = "cam".parse()?;
-let source = spec.open(&VideoOpenOptions::default()).await?;
+let source = spec.open(&OpenOptions::default()).await?;
 # Ok(())
 # }
 ```
 
-`MediaSpec` pairs a video specifier with the audio that goes with it, and
-`MediaSpec::test()`, `MediaSpec::camera()` and `MediaSpec::screen()` name the
-common pairs. moq-ext-publisher's `LocalBroadcast::set_spec` opens and
-publishes one in a single call, a `file:` video with its own audio.
+moq-ext-publisher's `MediaSpec` pairs a video specifier with an audio
+specifier, and `LocalBroadcast::set_media` opens and publishes both in a
+single call.
 
 With the `serde` feature, the specifiers read from and write to a config file
 as the same strings.

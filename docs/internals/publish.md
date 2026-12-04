@@ -6,7 +6,7 @@ slot. `set_video`, `set_encoded_video` and `set_audio` fill a slot and
 replace what it held. `clear_video` and `clear_audio` empty it.
 
 A transport creates the broadcast it publishes, and
-`LocalBroadcast::new_in(producer)` fills that one, so readers get it without
+`LocalBroadcast::try_from(producer)` fills that one, so readers get it without
 a copy. In iroh-live, the layout publishes one at
 `live/<endpoint id>/<name>`:
 
@@ -65,8 +65,10 @@ that encodes, or a `VideoFrames` handle from `VideoSource::frames()`. An
 application camera can idle while nothing does. `push` returns `SourceClosed`
 once the source is gone, and the producing loop should stop then.
 
-`switchable(format)` returns a `VideoSwitch` and the source it feeds, for a
-camera menu. The broadcast encodes the switchable source once. A forwarding
+`switchable(format)` returns a `VideoSwitch` and the source it feeds, for
+code that keeps one fixed-format source and changes its input. A broadcast
+switches its camera with `set_media` instead. A broadcast that encodes the
+switchable source encodes it once. A forwarding
 task per input copies the current input's frames into the source's slot,
 keeps each frame's `sent_at`, and passes the switchable source's demand back
 to the input. The switch has four operations:
@@ -74,8 +76,7 @@ to the input. The switch has four operations:
 - `replace(source)` swaps at once.
 - `open(future)` opens the next source in the background, and drops one still
   opening.
-- `open_spec(spec, options)` opens a source specifier from `spec` that way,
-  and clears the switch for `none`.
+- `open_spec(spec, options)` opens a source specifier from `spec` that way.
 - `clear()` stops feeding.
 
 The previous source is dropped first, so the same camera opens again.
@@ -101,26 +102,38 @@ for a device that something else opens next.
 stream such as `rpicam_h264(config)` returns, or a file's access units with
 their timestamps from `MediaFile::encoded_video`. On a Raspberry Pi,
 `rpicam-vid` encodes in hardware and no raw picture reaches iroh-live.
-`set_encoded_audio` takes a file's AAC the same way, and `set_encoded_file`
-sets whichever of the two a `MediaFile` has.
+`set_encoded_audio` takes a file's AAC the same way, from
+`MediaFile::encoded_audio`.
 
-`set_spec` sits on top of the setters. It takes a `MediaSpec` from
-moq-ext-sources, which holds a video specifier and an optional audio
-specifier, and a `MediaEncoding`. It opens every source before it sets any,
-so a source that fails to open leaves the broadcast as it was. Then it calls
+`set_media` sits on top of the setters. It takes a `MediaSpec`, whose
+fields are all optional: a video specifier, an audio specifier, a video
+and an audio encoding, and the `OpenOptions` for the size, the frame rate,
+a held file and echo cancellation. What the spec leaves out stays as the
+broadcast has it. `set_media` opens every source before it sets any, so a
+source that fails to open leaves the broadcast as it was. Then it calls
 `set_video` or `set_encoded_video`, and `set_audio` or `set_encoded_audio`.
-`set_spec_with` does the same with `VideoOpenOptions` for the size, the frame
-rate and a held file.
 
-- `MediaSpec::test()`, `MediaSpec::camera()` and `MediaSpec::screen()` are
-  the presets: the timing pattern with beeps, the default camera with the
-  default microphone, and the main display with the audio left as it is.
-- `MediaEncoding::default()` encodes raw video with `VideoEncoding::default()`
-  and picks `voice()` for a microphone and `music()` for other audio.
-- A `file:` video passes through unless the spec asks to re-encode it, and
-  brings its own audio unless the spec names another. An audio source of the
-  same file, or of the file `VideoOpenOptions::with_file` holds, shares the
-  file's clock.
+- `MediaSpec::test()`, `MediaSpec::camera()`, `MediaSpec::screen()` and
+  `MediaSpec::file(path, end)` are the presets: the timing pattern with
+  beeps, the default camera with the default microphone, the main display
+  with the audio left out, and the video and audio of one file.
+- Each slot keeps the last encoding it was given, through `set_media`,
+  `set_video` or `set_audio`, and a spec without one reuses it. The
+  broadcast keeps the last options a spec gave in the same way. Without
+  any, the video gets `VideoEncoding::default()`, and the audio `voice()`
+  for a microphone and `music()` for other sources.
+- A `file:` video passes through unless the spec has an encoding, video or
+  audio, which decodes both of the file's tracks. When the video and the
+  audio name the same file, it opens once and both share its clock, and a
+  track that cannot go out is left out with its slot failed. An audio
+  source of the file `OpenOptions::with_file` holds shares that file's
+  clock too.
+- `rpicam` publishes the H.264 the Pi encodes, sized by the options.
+- Each slot counts the calls that change it. `set_media` notes the count
+  when it starts and sets a slot only if no later call changed it while it
+  opened its sources, so overlapping calls apply in call order. An
+  encoding without a source opens nothing and does not count, so a camera
+  that is still opening keeps its slot and starts in the new encoding.
 
 `AudioSource` has these constructors:
 
@@ -135,9 +148,32 @@ rate and a held file.
 For echo cancellation, the config's `aec` holds the canceller of the speaker's
 `playback::Engine`, from `Engine::canceller` (needs the `aec` feature). The
 microphone attaches to it when its publication opens the device, after a
-publication it replaces has let go. A PCM source fans out to every broadcast
-through a buffer of 100 frames. A broadcast that falls further behind loses
-the oldest frames and counts them in its stats.
+publication it replaces has let go. A spec's microphone gets the canceller
+from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once.
+The broadcast keeps those options, so a later microphone switch shares the
+canceller without options of its own. A PCM source fans out to
+every broadcast through a buffer of 100 frames. A broadcast that falls
+further behind loses the oldest frames and counts them in its stats.
+
+`set_audio_muted(true)` belongs to the broadcast, not to a source. Every
+audio task reads the flag per frame. A raw source's samples, a microphone's
+included, encode as silence, so the track, the encoder and the device stay
+open, and a voice encoding sends next to nothing. A pre-encoded source's
+frames are dropped. The flag holds across `set_audio` and `set_media`, and
+`PublishStatus::audio_muted` reports it.
+
+To support the mute, a microphone goes through the same encode loop as any
+PCM source, not through moq-audio's capture publication. That loop has no
+drift correction: the audio timestamps follow the sample count, so a
+microphone whose clock runs 100 ppm off the host's moves about 0.36 s an
+hour against the video, until a capture gap anchors it again. It also
+encodes while nobody subscribes. The microphone goes back to the capture
+publication once moq-audio can mute it.
+
+Video has no mute yet. `clear_video` ends the rendition tracks, and players
+subscribe again on the next set, so a "camera off" button clears the video
+for now. A video mute belongs next to `set_audio_muted`, not in a second
+mechanism.
 
 ## Simulcast
 
@@ -176,8 +212,9 @@ for the same picture, so a subscriber that switches sees no jump.
 A subscriber only ever sees broadcast timestamps. A publisher that measures
 a round trip, such as the latency from capture to a result that a subscriber
 reports back, needs to map an echoed timestamp to its own frame.
-`VideoEncoding::with_recorded_timestamps()` keeps a small record for that,
-and its API docs describe the methods that read it.
+`VideoEncoding::with_record_timing(true)` keeps a small record for that,
+and `LocalBroadcast::video_timing` reads it back: the source timestamp, and
+when the frame was captured and encoded.
 
 Before a rendition is advertised, `encode::Config::probe()` runs once for it,
 so the catalog entry describes exactly what the track will carry. The whole
@@ -189,8 +226,7 @@ as a failed rendition.
 
 Audio has no ladder. `set_audio(source, encoding)` publishes one track, named
 after its codec. The encoding is an `AudioEncoding`: moq-audio's
-`encode::Config` and the span of each group. The `audio_encoding` module has
-three presets:
+`encode::Config` and the span of each group. It has three presets:
 
 - `voice()`: Opus mono at 32 kbit/s.
 - `music()`: Opus stereo at 128 kbit/s.
@@ -253,8 +289,9 @@ such a camera still feeds the publisher's own preview while nobody watches.
 Capture devices and generators run regardless of demand.
 
 A microphone is not a shared source. The audio slot opens it on a thread of
-its own as soon as `set_audio` runs, as one `moq_audio::capture::Producer` that
-feeds the encoder. A failure, at open or later, shows in `status()` as a
+its own as soon as `set_audio` runs, as one `moq_audio::capture::Producer`.
+The audio task reads a consumer of it and encodes it as any PCM, whether or
+not anybody subscribes. A failure, at open or later, shows in `status()` as a
 `Failed` audio slot, and the slot stays failed until the next `set_audio`.
 
 `LocalBroadcast::status()` watches a `PublishStatus`: each slot's `SlotState`
@@ -338,6 +375,5 @@ clean finish.
   and demand.
 - `moq-ext-sources/src/`: `VideoSource`, `AudioSource`, the switch and the
   release tokens.
-- `VideoEncoding::with_recorded_timestamps`, `video_source_timestamp`,
-  `video_captured_at` and `video_encoded_at`: the timestamp record, 64 bytes
-  for each of the last 512 pictures.
+- `VideoEncoding::with_record_timing` and `LocalBroadcast::video_timing`:
+  the timing record, 64 bytes for each of the last 512 pictures.

@@ -13,12 +13,12 @@ irl watch --no-video <TICKET>
 ```
 
 ```rust,no_run
-# use iroh_live::{Node, layout::LiveLayout, media::{AudioSource, LocalBroadcast, audio, audio_encoding}};
+# use iroh_live::{Node, layout::LiveLayout, media::{AudioEncoding, AudioSource, LocalBroadcast, audio}};
 # async fn run(node: &Node, layout: &LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
 // No `set_video` call, so the broadcast carries audio alone.
 let broadcast: LocalBroadcast = layout.publish(node, "voice")?;
 let microphone = AudioSource::microphone(audio::capture::Config::default()).await?;
-broadcast.set_audio(microphone, audio_encoding::voice())?;
+broadcast.set_audio(microphone, AudioEncoding::voice())?;
 # Ok(())
 # }
 ```
@@ -75,7 +75,7 @@ use iroh::protocol::Router;
 use iroh_live::{
     EndpointConfig, Node,
     layout::LiveLayout,
-    media::{AudioSource, FileEnd, LocalBroadcast, audio, audio_encoding},
+    media::{AudioEncoding, AudioSource, FileEnd, LocalBroadcast, audio},
 };
 
 #[tokio::main]
@@ -90,11 +90,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match std::env::args().nth(1) {
         Some(path) => {
             let file = AudioSource::file(path, FileEnd::Restart).await?;
-            broadcast.set_audio(file, audio_encoding::music())?;
+            broadcast.set_audio(file, AudioEncoding::music())?;
         }
         None => {
             let microphone = AudioSource::microphone(audio::capture::Config::default()).await?;
-            broadcast.set_audio(microphone, audio_encoding::voice())?;
+            broadcast.set_audio(microphone, AudioEncoding::voice())?;
         }
     }
     println!("{}", layout.ticket(node.id(), "voice")?);
@@ -105,7 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`audio_encoding::voice()` suits speech, and `audio_encoding::music()` suits
+`AudioEncoding::voice()` suits speech, and `AudioEncoding::music()` suits
 music. On macOS, the system asks for permission to use the microphone the
 first time the program runs.
 

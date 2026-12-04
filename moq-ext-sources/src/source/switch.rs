@@ -21,7 +21,7 @@ use super::{Demand, Driver, VideoFormat, VideoSource};
 use crate::{
     ByPtr, Error, SlotState,
     frames::FrameSlot,
-    spec::{VideoOpenOptions, VideoSourceSpec},
+    spec::{OpenOptions, VideoSourceSpec},
 };
 
 /// The source that feeds a switch, and which install it belongs to.
@@ -194,7 +194,7 @@ impl VideoSwitch {
         });
     }
 
-    /// Opens `spec` with `options` behind the switch, or clears it for [`VideoSourceSpec::None`].
+    /// Opens `spec` with `options` behind the switch.
     ///
     /// The open runs in the background as with [`open`](Self::open), so a
     /// source picker hands its choice over in one call.
@@ -202,16 +202,8 @@ impl VideoSwitch {
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    pub fn open_spec(&self, spec: VideoSourceSpec, options: VideoOpenOptions) {
-        if spec == VideoSourceSpec::None {
-            self.clear();
-            return;
-        }
-        self.open(async move {
-            spec.open(&options)
-                .await?
-                .ok_or_else(|| Error::invalid("no video source to open"))
-        });
+    pub fn open_spec(&self, spec: VideoSourceSpec, options: OpenOptions) {
+        self.open(async move { spec.open(&options).await });
     }
 
     /// Stops feeding the switchable source and drops the current source.
@@ -579,16 +571,16 @@ mod tests {
         assert!(sender.is_closed(), "the last source was dropped");
     }
 
-    /// A spec opens at the size the options ask for, and the `none` spec clears the switch.
+    /// A spec opens at the size the options ask for, and clearing turns the switch off.
     #[cfg(feature = "pattern")]
     #[tokio::test]
-    async fn a_spec_opens_with_its_options_and_none_clears() {
+    async fn a_spec_opens_with_its_options_and_clear_turns_it_off() {
         let (switch, source) = VideoSource::switchable(format());
         let mut frames = source.frames();
-        let options = VideoOpenOptions::default()
+        let options = OpenOptions::default()
             .with_size(video::Size::new(64, 48))
             .with_framerate(video::FrameRate::new(30, 1).expect("a valid rate"));
-        switch.open_spec("test".parse().expect("a valid spec"), options.clone());
+        switch.open_spec("test".parse().expect("a valid spec"), options);
         becomes(&switch, SlotState::Running).await;
         let frame = tokio::time::timeout(TIMEOUT, frames.next())
             .await
@@ -596,7 +588,7 @@ mod tests {
             .expect("the stream is open");
         assert_eq!(frame.size(), video::Size::new(64, 48));
 
-        switch.open_spec(VideoSourceSpec::None, options);
+        switch.clear();
         assert_eq!(*switch.status().borrow(), SlotState::Off);
     }
 }
