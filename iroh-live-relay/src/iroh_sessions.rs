@@ -9,6 +9,7 @@
 //! them to names under [`ANON`].
 
 use std::{
+    pin::Pin,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -340,6 +341,10 @@ impl IrohSessions {
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
+        // The decision made again on an access change. It runs beside the
+        // driver, so a slow policy never stalls the session, and a newer
+        // change replaces it.
+        let mut deciding: Option<Pin<Box<dyn Future<Output = Redecided> + Send + '_>>> = None;
         let ending = loop {
             let (deadline, bounded) = session_end(expires, bound);
             let changed = async {
@@ -367,7 +372,16 @@ impl IrohSessions {
                         access_changes = None;
                         continue;
                     }
-                    match self.decide_again(recheck).await {
+                    deciding = Some(Box::pin(self.decide_again(recheck, expires)));
+                }
+                decided = async {
+                    match deciding.as_mut() {
+                        Some(deciding) => deciding.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    deciding = None;
+                    match decided {
                         Err(ending) => break ending,
                         Ok(now) if now != expires => {
                             info!(expires = ?now, "the access changed the session's expiry");
@@ -407,13 +421,25 @@ impl IrohSessions {
 impl IrohSessions {
     /// Makes the decisions in `recheck` again, and returns their earliest expiry.
     ///
+    /// A policy that does not decide in time leaves the session as it is,
+    /// until `current`, and the next access change asks it again.
+    ///
     /// # Errors
     ///
     /// Returns how to end the session if a decision now rejects it or changed its grant.
-    async fn decide_again(&self, recheck: &[Decided]) -> Result<Option<SystemTime>, Ending> {
+    async fn decide_again(&self, recheck: &[Decided], current: Option<SystemTime>) -> Redecided {
         let mut expires = None;
         for decided in recheck {
             let decision = self.decide(&decided.request).await;
+            if let Err(rejection) = &decision
+                && matches!(rejection.code(), moq_net::Error::Timeout)
+            {
+                warn!(
+                    timeout = ?DECIDE_TIMEOUT,
+                    "the policy did not decide the session again in time, keeping it as it is",
+                );
+                return Ok(current);
+            }
             match (&decision, reauthorized(&decision, &decided.grant)) {
                 (_, Ok(now)) => expires = [expires, now].into_iter().flatten().min(),
                 (Err(rejection), Err(ending)) => {
@@ -437,6 +463,9 @@ impl IrohSessions {
         Ok(expires)
     }
 }
+
+/// A live session's decisions made again: until when it serves, or how it ends.
+type Redecided = Result<Option<SystemTime>, Ending>;
 
 /// How the relay ends a session that it no longer serves as it admitted it.
 #[derive(Debug)]

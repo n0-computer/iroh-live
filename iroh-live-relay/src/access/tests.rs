@@ -174,8 +174,11 @@ fn a_public_wildcard_is_refused() {
 fn the_token_bounds_must_be_longer_than_zero() {
     let keys = KeysFile::new();
     let key = principal();
-    let message = refused(&["--auth-key", keys.arg(), "--max-session", "0s"]);
-    assert!(message.contains("--max-session"), "{message}");
+    for short in ["0s", "1ns", "999ms"] {
+        let message = refused(&["--auth-key", keys.arg(), "--max-session", short]);
+        assert!(message.contains("--max-session"), "{short}: {message}");
+    }
+    load(&["--auth-key", keys.arg(), "--max-session", "1s"]).expect("a second");
     let message = refused(&["--rcan-principal", &key, "--max-token-lifetime", "0s"]);
     assert!(message.contains("--max-token-lifetime"), "{message}");
 }

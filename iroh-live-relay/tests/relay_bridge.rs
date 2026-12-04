@@ -2813,6 +2813,51 @@ impl Policy<iroh::EndpointId> for WithExpiry {
     }
 }
 
+/// A policy that decides as its inner policy does, but takes `delay` to decide a live session again.
+#[derive(Debug, Clone)]
+struct SlowAgain {
+    inner: Arc<dyn DynPolicy<iroh::EndpointId>>,
+    delay: Duration,
+}
+
+impl Policy<iroh::EndpointId> for SlowAgain {
+    async fn decide(&self, request: &PeerRequest<iroh::EndpointId>) -> Decision {
+        if request.event() == moq_ext_access::policy::Event::Reauthorize {
+            tokio::time::sleep(self.delay).await;
+        }
+        Policy::decide(&self.inner, request).await
+    }
+}
+
+/// A session keeps serving while its policy takes its time to decide it again.
+#[tokio::test]
+async fn a_slow_decision_does_not_stall_a_live_session() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::with_config(for_a_custom_policy()).start().await;
+    let access = relay.access();
+    access
+        .set_iroh_policy(SlowAgain {
+            inner: access.default_iroh_policy(),
+            delay: Duration::from_secs(4),
+        })
+        .expect("a private relay");
+    let (_endpoint, client) = relay_node().await;
+    let (first, _first) = publish_own(&client, "first");
+    let link = attach_with_token(&client, &relay, None);
+    routed(&relay.cluster.origin.consume(), &first).await;
+
+    access.reauthorize_all();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Announced while the decision runs.
+    let (second, _second) = publish_own(&client, "second");
+    assert!(
+        routed_soon(&relay.cluster.origin, &second).await,
+        "the session stalled while its policy decided"
+    );
+    assert_eq!(link.status().get(), RelayStatus::Connected);
+    client.shutdown().await;
+}
+
 /// A policy update that keeps a session's rights but sets an expiry ends the session then.
 #[tokio::test]
 async fn a_new_expiry_alone_ends_a_live_session() {

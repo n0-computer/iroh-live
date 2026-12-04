@@ -123,7 +123,7 @@ each other:
   every path, so pass it alone, as `''`, if that is meant.
 - A private media relay that would admit no reader: no key, no principal, no
   public subscribe prefix and no `--auth-url`.
-- A zero `--max-session` or `--max-token-lifetime`.
+- A `--max-session` under a second, or a zero `--max-token-lifetime`.
 
 ### Which verifier decides a token
 
@@ -154,6 +154,9 @@ is decided again:
   decision's expiry, or `--max-session` if that comes first. An embedded
   policy that sets an earlier expiry thus ends the session then. A session
   that names a ticket ends with the earlier of its two decisions.
+- A session keeps serving while its policy decides it again. A policy that
+  does not answer within ten seconds leaves the session as it was, and the
+  next change asks again.
 - A browser session keeps its grant until its token or `--max-session`
   expires.
 

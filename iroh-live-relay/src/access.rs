@@ -398,10 +398,10 @@ impl Config {
                 "--max-token-lifetime must be longer than zero; it bounds how long a token stays valid",
             ));
         }
-        if auth.max_session.is_zero() {
+        if auth.max_session < Duration::from_secs(1) {
             // Every token session would get a GOAWAY on admission and redial at once.
             return Err(config_error(
-                "--max-session must be longer than zero; it bounds how long a token session lasts",
+                "--max-session must be at least a second; it bounds how long a token session lasts",
             ));
         }
         let admits_a_reader =
