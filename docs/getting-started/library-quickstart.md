@@ -16,7 +16,7 @@ iroh-live is not on crates.io yet, so it comes from git (see
 
 ```toml
 [dependencies]
-iroh = "1.5"
+iroh = "1.6"
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full"] }
 tokio = { version = "1", features = ["full"] }
 ```

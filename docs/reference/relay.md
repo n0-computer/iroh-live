@@ -43,7 +43,7 @@ the media relay at once.
 | `--https-bind <ADDR>` | the address `--bind` bound, over TCP, with `--tls-cert` | HTTPS bind address for the web viewer |
 | `--auth-open` | off | Opens the media relay: anyone who reaches it reads every broadcast, see [Open](#open) |
 | `--auth-key <PATH>` | none | Verifies JWTs from browsers and iroh clients with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
-| `--rcan-principal <KEY[@ROOT]>` | none | Accepts rcan capability chains that this key issued, from iroh clients. `ROOT` limits what they grant. Repeatable |
+| `--rcan-principal <KEY[@ROOT]>` | none | Accepts rcan capability chains that this key issued, from iroh clients. `ROOT` limits what they grant. Repeatable, once per key |
 | `--rcan-revoked <PATH>` | none | Refuses chains that hold a link this file lists, see [Revocation](#revocation) |
 | `--auth-url <URL>` | none | Asks this auth server about every browser session, as moq-relay does |
 | `--auth-public-publish <PREFIX>` | none | Lets sessions without a token publish under these prefixes |
@@ -155,28 +155,39 @@ it is open.
 With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 
 - A session with a valid token gets what the token grants, and nothing more.
-  A token that does not verify is refused. It never falls back to the public
-  area.
-- A session without a token gets exactly the `--auth-public-*` prefixes,
-  rooted at `/`, for browsers and iroh clients alike. Without prefixes it is
-  refused.
+  A token that does not verify is refused, and so is one the media relay
+  has no key or principal for, a SETUP token of another kind, and one that
+  is not UTF-8. A session that presents a credential never falls back to
+  the public area, so a client that expects its token to be checked never
+  ends up anonymous.
+- A session without any credential gets exactly the `--auth-public-*`
+  prefixes, rooted at `/`, for browsers and iroh clients alike. Without
+  prefixes it is refused.
 - `--auth-own-paths tokens` adds an iroh client's own paths when its token
-  may grant every path: a JWT rooted at `/`, or a chain from a principal
-  without a root. `--auth-own-paths everyone` adds them for every iroh
+  may grant every path: a JWT rooted at `/` and signed by a key without a
+  scope, or a chain from a principal without a root. `--auth-own-paths everyone` adds them for every iroh
   client, with a token or without. Anyone can make a new endpoint id, so
   then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
-  bound the media relay sends a GOAWAY, and an iroh client dials a new
-  session with its token while the old one serves for up to five seconds.
-  The client sees no refusal. A session whose token expires first closes as
+  bound the media relay sends an iroh client a GOAWAY, and the client dials
+  a new session with its token while the old one serves for up to five
+  seconds. The client sees no refusal. A browser gets no GOAWAY: moq-relay
+  closes its session as expired, and the viewer dials again. The bound runs
+  from the session's first admission, so a fresh token a browser presents
+  in band does not extend it. A session whose token expires first closes as
   expired.
 - A token valid for longer than `--max-token-lifetime` is refused, and so is
-  a token without an expiry, or a chain with a link that never expires.
+  a token without an expiry. The bound holds for every link of a chain,
+  since each holder can delegate until its own link expires: a chain with a
+  link that never expires, or outlives the bound, is refused even when a
+  later link is short. Its session ends with the earliest link.
   `--max-token-lifetime never` accepts them all.
 
 A private media relay with public prefixes has a *public area*. For example,
 `--auth-key public.jwk --auth-public-subscribe demo` lets anyone watch
 `demo/`, and only token holders read the rest.
+The startup line names the public prefixes, and the media relay warns when
+the public area reads every path or reaches `live/` or `rooms/`.
 
 The media relay refuses to start when the flags are missing or contradict
 each other:
@@ -188,29 +199,44 @@ each other:
   such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for
   read-only access.
+- An empty prefix next to others in a public prefix list, such as the
+  trailing comma of `--auth-public-subscribe demo,`. The empty prefix covers
+  every path, so pass it alone, as `''`, if that is meant.
 - A private media relay that would admit no reader: no key, no principal, no
   public subscribe prefix and no `--auth-url`.
 - `--auth-own-paths tokens` without `--auth-key` or `--rcan-principal`, and
   `--rcan-revoked` without `--rcan-principal`.
-- An `--rcan-principal` root with `*` or `**`, or one that is not a valid
-  path, and an `--rcan-revoked` file that cannot be read.
-- A zero `--max-session` or `--max-token-lifetime`.
+- An `--rcan-principal` root with `*` or `**`, one that is not a valid path,
+  and an empty one after the `@`, as an unset variable in `$KEY@$ROOT`
+  leaves.
+- A key passed to `--rcan-principal` twice, with one root or two.
+- An `--rcan-revoked` file that cannot be read, or that has a line that is
+  no link.
+- A `--max-session` under a second, or a zero `--max-token-lifetime`.
+- An `--rcan-principal` that is the media relay's own endpoint id. Its
+  secret key sits in the relay's data directory, so anyone who reads that
+  directory, from a backup or a shared volume, could mint any chain.
 
 ### Which verifier decides a token
 
-A browser's JWT goes to moq-auth's reference policy with `--auth-key`, or to
-the server of `--auth-url`, which decides browsers only. A browser cannot
+A browser's JWT is verified with the keys of `--auth-key`, the same keys an
+iroh client's JWT is, or goes to the server of `--auth-url`, which decides
+browsers only. With `--auth-url` the server alone decides a browser: the
+media relay's own rules, `--max-token-lifetime`, `--max-session`, the refusal
+of a chain and of a ticket with a token in its path, then hold for iroh
+clients only. A browser cannot
 present an rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first
 of the client's `RelayConfig::tokens`, and a chain needs an `iroh://` relay
-link. A client may also sign one more link of its chain to the media relay's
-endpoint id, which only that media relay accepts.
+link.
 
 An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is
 refused: the media relay does not enforce rate caps on iroh sessions, and
 dropping the cap would grant more than the token states. A browser presents
-its JWT as `?jwt=<token>` on its WebTransport URL, or as a SETUP token. A session that presents two different JWTs is refused.
+its JWT as `?jwt=<token>` on its WebTransport URL, or as a SETUP token. A
+session that presents two different tokens is refused, browser or iroh
+client.
 
 ### Key changes
 
@@ -222,13 +248,26 @@ is decided again:
 - A session whose token still verifies but now grants something else, more
   or less, gets a GOAWAY. The client's new session gets the new grant, and
   the old one serves until then, for at most five seconds.
-- A browser session keeps its grant until its token or `--max-session`
-  expires.
+- A session whose grant stays the same keeps serving until the new
+  decision's expiry, or `--max-session` if that comes first. An embedded
+  policy that sets an earlier expiry thus ends the session then. A session
+  that names a ticket ends with the earlier of its two decisions.
+- A session keeps serving while its policy decides it again. A policy that
+  does not answer within ten seconds leaves the session as it was, and the
+  next change asks again.
+- A browser session whose token no longer verifies loses its grant, and
+  moq-relay closes it. Otherwise it keeps its grant until its token or
+  `--max-session` expires.
 
-A file that is gone refuses every JWT and closes the iroh sessions it
-admitted. A file that is there but does not parse, as it may be for a moment
-while an editor rewrites it, keeps the keys last read. To revoke every
-token, remove the file or write a set without its keys.
+Browsers and iroh clients verify with the same keys, which the media relay
+reads from the file itself, so a JWK and a JWK set are both fine and a
+rotation from one to the other needs no restart. A file that is gone refuses
+every JWT and closes the sessions it admitted, browser and iroh alike. A file that is there but
+does not parse, as it may be for a moment while an editor rewrites it,
+refuses new tokens and keeps the live sessions, which are decided again with
+the keys last read. To revoke every token, remove the file or write a set
+without its keys; write a new file and rename it over the old one, so the
+media relay never reads it half-written.
 
 Principals are fixed for the media relay's lifetime. Removing one takes a
 restart.
@@ -248,7 +287,15 @@ resource `moq/P/`:
 A resource without the trailing `/`, a resource outside `moq/`, and a range
 that is no whole subtree grant nothing here. The chain carries them, and the
 media relay ignores them. A principal's `ROOT` then limits the grant to the
-paths at or below it. A chain that grants no path is refused.
+paths at or below it. A chain that grants no path is refused, and a chain
+stays valid until its earliest link expires. Every link must name the
+chain's principal as the capability's owner: an rcan auto-delegation, which
+names none, is refused.
+
+A chain names no media relay. It is valid at every media relay that trusts
+its principal, and its path prefixes are its only scope. A principal key
+that two media relays trust cannot issue a chain for one of them only: use a
+principal per media relay, or paths that only one of them serves.
 [Use tokens](../advanced/tokens.md#delegate-with-rcan) shows how to issue
 chains, and
 [Capability chains](../internals/auth-explained.md#capability-chains) has
@@ -256,13 +303,23 @@ the format.
 
 ### Revocation
 
-A chain stays valid until its earliest link expires, unless the media relay
-lists one of its links in its `--rcan-revoked` file. The file holds one link
-per line, as the lowercase base32 of its encoding, which `irl rcan revoke`
-prints. Blank lines and lines starting with `#` are skipped. The media relay
-reads the file again every second, and decides every live iroh session again
-when the list changed, so a session through a newly revoked link closes. A
-file that cannot be read later keeps the links last read.
+The media relay refuses a chain that holds a link its `--rcan-revoked` file
+lists, and so every chain delegated on from that link. The file holds one
+link per line, as the lowercase base32 of its encoding, which `irl rcan
+revoke` prints. Blank lines and lines starting with `#` are skipped. Every
+other line must be a whole link whose signature verifies, so a typo, a
+pasted `rcan2:` token or a comment after a link is an error: the media relay
+refuses to start with such a line, and keeps the links last read when a
+changed file has one.
+
+The media relay reads the file again every second, and decides every live
+iroh session again when the list changed, so a session through a newly
+revoked link closes. A new link applies at once. A list that drops a link
+applies only when the next check reads the same file, and a file that is
+gone or cannot be read keeps the links last read, so a file caught
+mid-rewrite lifts no revocation. Write the new list to another file, such
+as `revoked.txt.new`, and rename it over the old one with
+`mv revoked.txt.new revoked.txt`, which replaces it at once.
 
 ## Embedding
 
@@ -271,7 +328,10 @@ router, with `Relay::bind`, `Relay::mount` and `Relay::run`, and replace the
 policy for iroh clients with `Access::set_iroh_policy`. The
 [crate docs](https://iroh.live/api/iroh_live_relay/) show both. `Config::default()`
 holds the command line's defaults, and `Config::pull_limits` sets the pull
-limits, which have no flag.
+limits, which have no flag. The mounted handler serves iroh clients while the
+`Relay` lives: when `run` returns, or its future is dropped, the live iroh
+sessions close and new ones are refused, while the router and the
+application's other protocols keep running.
 
 ## Pulls
 
@@ -304,9 +364,13 @@ it may publish, are decided at the path it dialed, the ticket's string.
 Whether it reads the pulled broadcast is decided at the ticket's path. So a
 token for `live/<id>/cam` lets it read that ticket and nothing else.
 
-The media relay pulls only a ticket whose path is the publisher's own, such as
-`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`, and refuses others with
-`NotOwner`. A pull ends ten seconds after the last session that named it.
+The media relay serves only a ticket whose path is its peer's own, such as
+`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`. It refuses a session
+that names any other ticket with `NotOwner`, whether it would pull the ticket
+or read what was pushed there, since a viewer takes what it reads for the
+ticket peer's broadcast. A viewer's node refuses such a ticket too, before it
+dials the media relay. A pull ends ten seconds after the last session that
+named it.
 
 | Pull limit | Default |
 |---|---|
@@ -314,6 +378,11 @@ The media relay pulls only a ticket whose path is the publisher's own, such as
 | Pulls one client holds at once (a browser by IP address, an iroh client by endpoint id) | 16 |
 | New dials one client may start in a burst | 8 |
 | Time to earn one more dial | 5 s |
+
+The per-client limits slow down one ordinary client, but they do not hold
+off a determined one: a new endpoint id costs nothing to make, and many
+browsers behind one proxy share its address and so its limits. The limit
+on the pulls the media relay holds at once is the bound that always holds.
 
 ## Ports
 
@@ -373,7 +442,7 @@ the file is readable by its user only.
 Run an open media relay for local development, which pulls any ticket:
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
 ```
 
 Run a private media relay for token holders, with its key in a persistent

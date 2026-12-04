@@ -70,15 +70,19 @@ impl JwtVerifier {
         self.verify_claims(token, path).map(|(grant, _)| grant)
     }
 
-    /// Verifies `token` as [`TokenVerifier::verify`] does, and reports whether the token is rooted at `/`.
+    /// Verifies `token` as [`TokenVerifier::verify`] does, and reports whether it is unbounded.
     ///
-    /// Only a token rooted at `/` may grant every path, so a node that adds
-    /// rights beyond a token's claims can keep them to such tokens.
+    /// A token is unbounded when the key that signed it has no scope and its
+    /// claims are rooted at `/`, so that its signer may grant every path.
+    /// The root alone does not tell, since the signer chooses it: a key
+    /// scoped to `demo` signs a token rooted at `/` that grants `demo/room`.
+    /// A node that adds rights beyond a token's claims can keep them to
+    /// unbounded tokens.
     ///
     /// # Errors
     ///
     /// Fails as [`TokenVerifier::verify`] does.
-    pub fn verify_rooted<P: PeerId>(
+    pub fn verify_unbounded<P: PeerId>(
         &self,
         token: &str,
         request: &PeerRequest<P>,
@@ -86,7 +90,17 @@ impl JwtVerifier {
         let path = request.path();
         let (grant, root) = self.verify_claims(token, path).map_err(rejection)?;
         let authorization = authorization(grant, path)?;
-        Ok((authorization, root.trim_matches('/').is_empty()))
+        let unbounded = root.trim_matches('/').is_empty() && self.unscoped_signer(token);
+        Ok((authorization, unbounded))
+    }
+
+    /// Reports whether the key that verifies `token` has no scope.
+    fn unscoped_signer(&self, token: &str) -> bool {
+        self.keys
+            .keys
+            .iter()
+            .find(|key| key.verify(token).is_ok())
+            .is_some_and(|key| key.scope.is_none())
     }
 
     /// Verifies `token`, and returns its grant at `path` with the root its claims name.
@@ -107,7 +121,7 @@ impl JwtVerifier {
 
 impl<P: PeerId> TokenVerifier<P> for JwtVerifier {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
-        self.verify_rooted(token, request)
+        self.verify_unbounded(token, request)
             .map(|(authorization, _)| authorization)
     }
 }

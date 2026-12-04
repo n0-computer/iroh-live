@@ -377,8 +377,9 @@ Two verifiers ship behind features:
 
 An rcan chain may have up to 8 links of at most 2 KiB each, and grants the
 meet of its links: a later link that names more grants no more. The link
-count, sizes, versions and the links' issuers and owners are read before any
-signature is verified.
+count and sizes are checked before any signature is verified. Each link's
+signature is verified as it decodes, and the links' issuers and owners are
+compared after that.
 
 ### Capability chains
 
@@ -427,7 +428,9 @@ there because moq-lite-06, the newest version iroh peers negotiate, has no
 token field in its SETUP.
 `SessionRequest::token` reads the SETUP token first, then the `jwt` query
 parameter, then `token`. A SETUP token counts only if it is out-of-band and
-valid UTF-8.
+valid UTF-8. A session presents one token, so a SETUP token and a query token
+that differ, or two different query tokens, are an unusable credential,
+which `Verify` refuses.
 
 A token is a secret, so the code keeps it out of logs. The `Debug` output of
 `SessionRequest` prints the query keys and `<redacted>` for the token, never a

@@ -9,8 +9,10 @@ use std::{
 };
 
 use iroh::EndpointId;
-use moq_auth::{KeySet, serve};
-use moq_ext_access::policy::{Authorization, JwtVerifier, PeerRequest, Rejection, Revocations};
+use moq_auth::KeySet;
+use moq_ext_access::policy::{
+    Authorization, Chain, Event, JwtVerifier, PeerRequest, Rejection, Revocations,
+};
 use n0_error::e;
 use tracing::{info, warn};
 
@@ -20,10 +22,15 @@ use crate::Error;
 ///
 /// The parser gets the file's text, or `None` once the file is gone. A file
 /// that cannot be read for another reason, or does not parse, keeps the
-/// value last parsed. Clones share the value.
+/// value last parsed, and a file that does not parse marks it stale until
+/// it parses again. A value that `waits` for applies only once the next
+/// check reads the same text, so a file caught mid-rewrite does not apply.
+/// Clones share the value.
 pub(crate) struct WatchedFile<T> {
     path: PathBuf,
     parse: fn(Option<&str>) -> Result<T, String>,
+    /// Reports whether a change from the first value to the second waits for the next check.
+    waits: fn(&T, &T) -> bool,
     current: Arc<RwLock<Current<T>>>,
 }
 
@@ -31,6 +38,10 @@ pub(crate) struct WatchedFile<T> {
 struct Current<T> {
     text: Option<String>,
     value: Arc<T>,
+    /// Whether the text last read did not parse.
+    stale: bool,
+    /// The value of the text last read, which applies if the next check reads the same text.
+    pending: Option<T>,
 }
 
 impl<T> Clone for WatchedFile<T> {
@@ -38,6 +49,7 @@ impl<T> Clone for WatchedFile<T> {
         Self {
             path: self.path.clone(),
             parse: self.parse,
+            waits: self.waits,
             current: self.current.clone(),
         }
     }
@@ -58,13 +70,17 @@ impl<T> WatchedFile<T> {
         text: String,
         value: T,
         parse: fn(Option<&str>) -> Result<T, String>,
+        waits: fn(&T, &T) -> bool,
     ) -> Self {
         Self {
             path,
             parse,
+            waits,
             current: Arc::new(RwLock::new(Current {
                 text: Some(text),
                 value: Arc::new(value),
+                stale: false,
+                pending: None,
             })),
         }
     }
@@ -87,12 +103,24 @@ impl<T> WatchedFile<T> {
         };
         let mut current = self.current.write().expect("poisoned");
         if current.text == text {
-            return false;
+            let Some(value) = current.pending.take() else {
+                return false;
+            };
+            info!(%path, "read the changed file, unchanged since the last check");
+            current.value = Arc::new(value);
+            return true;
         }
         let parsed = (self.parse)(text.as_deref());
         // Kept even when it does not parse, so the next check does not warn again.
         current.text = text;
+        current.stale = parsed.is_err();
+        current.pending = None;
         match parsed {
+            Ok(value) if (self.waits)(&current.value, &value) => {
+                info!(%path, "read the changed file, applying it if the next check reads the same");
+                current.pending = Some(value);
+                false
+            }
             Ok(value) => {
                 info!(%path, "read the changed file");
                 current.value = Arc::new(value);
@@ -107,15 +135,21 @@ impl<T> WatchedFile<T> {
 }
 
 /// The JWT keys of `--auth-key`, or `None` once the file is gone, which refuses every JWT.
+///
+/// The relay's one reader of the file: iroh clients and browsers verify
+/// with the same keys, read at the same moment. A file that does not parse,
+/// as it may for a moment while an editor rewrites it, refuses new tokens
+/// and keeps the live sessions it admitted, which are decided again with
+/// the keys last read.
 pub(crate) type KeyFile = WatchedFile<Option<JwtVerifier>>;
 
 impl KeyFile {
-    /// Reads the JWT keys at `path`, and returns them with the file as moq-auth's reference policy reads it.
+    /// Reads the JWT keys at `path`: a JWK set, or a single JWK.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::Keys`] if the file holds neither a JWK nor a JWK set.
-    pub(crate) fn load(path: &Path) -> Result<(Self, serve::Keys), Error> {
+    pub(crate) fn load(path: &Path) -> Result<Self, Error> {
         let keys_error = |source: moq_auth::Error| {
             e!(Error::Keys {
                 path: path.to_owned(),
@@ -123,71 +157,112 @@ impl KeyFile {
             })
         };
         let text = std::fs::read_to_string(path).map_err(|err| keys_error(err.into()))?;
-        let (keys, is_set) = parse_keys(&text).map_err(keys_error)?;
-        let source = if is_set {
-            serve::Keys::Set(path.to_owned())
-        } else {
-            serve::Keys::File(path.to_owned())
-        };
-        let verifier = Some(JwtVerifier::new(keys));
-        let file = Self::new(path.to_owned(), text, verifier, |text| match text {
-            Some(text) => parse_keys(text)
-                .map(|(keys, _)| Some(JwtVerifier::new(keys)))
-                .map_err(|err| err.to_string()),
-            None => Ok(None),
-        });
-        Ok((file, source))
+        let keys = parse_keys(&text).map_err(keys_error)?;
+        Ok(Self::new(
+            path.to_owned(),
+            text,
+            Some(JwtVerifier::new(keys)),
+            |text| match text {
+                Some(text) => parse_keys(text)
+                    .map(|keys| Some(JwtVerifier::new(keys)))
+                    .map_err(|err| err.to_string()),
+                None => Ok(None),
+            },
+            |_, _| false,
+        ))
     }
-}
 
-/// Parses a JWK set, or a single JWK, and reports whether it was a set.
-fn parse_keys(text: &str) -> Result<(KeySet, bool), moq_auth::Error> {
-    if let Ok(keys) = text.parse::<KeySet>() {
-        return Ok((keys, true));
+    /// Returns the keys a new token is verified with.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason when the file is gone, or does not parse.
+    pub(crate) fn for_new_tokens(&self) -> Result<JwtVerifier, &'static str> {
+        let current = self.current.read().expect("poisoned");
+        match (current.value.as_ref(), current.stale) {
+            (None, _) => Err(GONE),
+            (Some(_), true) => {
+                Err("the relay's JWT key file does not parse, so it refuses new JWTs until it does")
+            }
+            (Some(verifier), false) => Ok(verifier.clone()),
+        }
     }
-    let key = text.parse::<moq_auth::Key>()?;
-    Ok((
-        KeySet {
-            keys: vec![Arc::new(key)],
-        },
-        false,
-    ))
-}
 
-impl KeyFile {
-    /// Verifies a JWT with the keys last read, and reports whether it is rooted at `/`.
-    pub(crate) fn verify_rooted(
+    /// Verifies a JWT with the keys last read, and reports whether it is unbounded.
+    ///
+    /// See [`JwtVerifier::verify_unbounded`] for what an unbounded token is.
+    ///
+    /// A new session is refused while the file does not parse, and a live
+    /// one is decided with the keys last read.
+    pub(crate) fn verify_unbounded(
         &self,
         token: &str,
         request: &PeerRequest<EndpointId>,
     ) -> Result<(Authorization, bool), Rejection> {
-        match self.get().as_ref() {
-            Some(verifier) => verifier.verify_rooted(token, request),
-            None => Err(Rejection::new("the relay cannot read its JWT keys")),
-        }
+        let verifier = match request.event() {
+            Event::Connect => self.for_new_tokens().map_err(Rejection::new)?,
+            Event::Reauthorize => self
+                .get()
+                .as_ref()
+                .clone()
+                .ok_or_else(|| Rejection::new(GONE))?,
+        };
+        verifier.verify_unbounded(token, request)
     }
+}
+
+/// Why a JWT is refused once the key file is gone.
+const GONE: &str = "the relay's JWT key file is gone, so it refuses every JWT";
+
+/// Parses a JWK set, or a single JWK.
+fn parse_keys(text: &str) -> Result<KeySet, moq_auth::Error> {
+    if let Ok(keys) = text.parse::<KeySet>() {
+        return Ok(keys);
+    }
+    let key = text.parse::<moq_auth::Key>()?;
+    Ok(KeySet {
+        keys: vec![Arc::new(key)],
+    })
 }
 
 /// The revoked links of `--rcan-revoked`, in their binary form.
 ///
-/// The file holds one link per line in base32, as `irl rcan revoke` prints
-/// it, and `#` comments. A file that is gone keeps the links last read, so
-/// removing it restores nothing.
+/// The file holds one link per line, as `irl rcan revoke` prints it, and
+/// `#` comments. Every other line must be a whole link whose signature
+/// verifies: the relay refuses to start on a file with any other line, and
+/// a changed file with one keeps every link last read. A new link applies
+/// at once. A list that drops a link applies only once the next check, a
+/// second later, reads the same file, and a file that is gone keeps the
+/// links last read, so a file caught mid-rewrite lifts no revocation.
+/// Writing a new file and renaming it over the old one replaces it at once.
 pub(crate) type RevocationFile = WatchedFile<HashSet<Vec<u8>>>;
 
 impl RevocationFile {
     /// Reads the revoked links at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::AccessConfig`] if the file cannot be read, or a
+    /// line is no link.
     pub(crate) fn load(path: &Path) -> Result<Self, Error> {
-        let text = std::fs::read_to_string(path).map_err(|err| {
+        let config_error = |reason: String| {
             e!(Error::AccessConfig {
-                message: format!("--rcan-revoked {}: {err}", path.display()),
+                message: format!("--rcan-revoked {}: {reason}", path.display()),
             })
-        })?;
-        let links = parse_links(&text);
-        Ok(Self::new(path.to_owned(), text, links, |text| match text {
-            Some(text) => Ok(parse_links(text)),
-            None => Err("the file is gone".to_owned()),
-        }))
+        };
+        let text = std::fs::read_to_string(path).map_err(|err| config_error(err.to_string()))?;
+        let links = parse_links(&text).map_err(config_error)?;
+        Ok(Self::new(
+            path.to_owned(),
+            text,
+            links,
+            |text| match text {
+                Some(text) => parse_links(text),
+                None => Err("the file is gone".to_owned()),
+            },
+            // A list that drops a link may be a file caught mid-rewrite.
+            |old, new| !old.is_subset(new),
+        ))
     }
 }
 
@@ -197,20 +272,20 @@ impl Revocations for RevocationFile {
     }
 }
 
-/// Parses the lines of a revocation file, skipping blank lines, comments and invalid lines.
-fn parse_links(text: &str) -> HashSet<Vec<u8>> {
+/// Parses the lines of a revocation file, skipping blank lines and comments.
+///
+/// # Errors
+///
+/// Fails with the number of the first line that is no link, and why.
+fn parse_links(text: &str) -> Result<HashSet<Vec<u8>>, String> {
     text.lines()
         .map(str::trim)
         .enumerate()
         .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(|(nth, line)| {
-            match data_encoding::BASE32_NOPAD_NOCASE.decode(line.as_bytes()) {
-                Ok(link) => Some(link),
-                Err(err) => {
-                    warn!(line = nth + 1, error = %err, "skipping a revocation line that is no base32 link");
-                    None
-                }
-            }
+        .map(|(nth, line)| {
+            // The reason names no part of the line, which may be anything.
+            Chain::parse_link(line)
+                .map_err(|err| format!("line {} is no chain link: {err}", nth + 1))
         })
         .collect()
 }
@@ -230,22 +305,50 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("keys.jwk");
         std::fs::write(&path, jwk()).expect("writes");
-        let (keys, source) = KeyFile::load(&path).expect("a key");
-        assert!(matches!(source, serve::Keys::File(_)));
+        let keys = KeyFile::load(&path).expect("a key");
         assert!(!keys.refresh(), "unchanged");
+        assert!(keys.for_new_tokens().is_ok());
 
-        // Truncated mid-rewrite: the keys last read stay.
+        // Truncated mid-rewrite: the keys last read stay for live sessions,
+        // and new tokens are refused.
         std::fs::write(&path, "").expect("writes");
         assert!(!keys.refresh());
         assert!(keys.get().is_some());
+        assert!(keys.for_new_tokens().is_err());
 
         std::fs::write(&path, jwk()).expect("writes");
         assert!(keys.refresh(), "another key");
+        assert!(keys.for_new_tokens().is_ok());
 
         // Removed, every token is refused.
         std::fs::remove_file(&path).expect("removes");
         assert!(keys.refresh());
         assert!(keys.get().is_none());
+        assert!(keys.for_new_tokens().is_err());
+    }
+
+    /// While the file does not parse, a new session's JWT is refused and a live one's still verifies.
+    #[test]
+    fn a_file_that_does_not_parse_refuses_new_tokens_and_keeps_live_ones() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("keys.jwk");
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        key.to_file(&path).expect("writes");
+        let keys = KeyFile::load(&path).expect("a key");
+        let claims = moq_auth::Claims::default()
+            .with_subscribe(["".parse::<moq_auth::Prefix>().expect("a prefix")]);
+        let token = key.sign(&claims).expect("signed");
+        let peer = iroh::SecretKey::generate().public();
+        let request =
+            |event| PeerRequest::new(peer, moq_ext_access::SessionRequest::default(), event);
+        keys.verify_unbounded(&token, &request(Event::Connect))
+            .expect("verifies");
+        std::fs::write(&path, "{").expect("writes");
+        keys.refresh();
+        keys.verify_unbounded(&token, &request(Event::Connect))
+            .expect_err("a new session while the file does not parse");
+        keys.verify_unbounded(&token, &request(Event::Reauthorize))
+            .expect("a live session keeps the keys last read");
     }
 
     #[test]
@@ -259,8 +362,7 @@ mod tests {
             ],
         };
         set.to_file(&path).expect("writes the set");
-        let (_, source) = KeyFile::load(&path).expect("a set");
-        assert!(matches!(source, serve::Keys::Set(_)));
+        KeyFile::load(&path).expect("a set");
 
         std::fs::write(&path, "nowhere near a key").expect("writes");
         let err = KeyFile::load(&path).expect_err("no key");
@@ -269,26 +371,99 @@ mod tests {
         assert!(matches!(err, Error::Keys { .. }), "{err:#}");
     }
 
+    /// Returns the revocation lines of a chain's two links, and the links' encodings.
+    fn two_links() -> ([String; 2], [Vec<u8>; 2]) {
+        use moq_ext_access::policy::{Chain, MoqCapability};
+        let (team, alice, phone) = (
+            iroh::SecretKey::generate(),
+            iroh::SecretKey::generate(),
+            iroh::SecretKey::generate(),
+        );
+        let until = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        let reader = MoqCapability::new().with_subscribe(moq_net::Prefix::all());
+        let chain = Chain::issue(
+            team.as_signing_key(),
+            alice.public().as_verifying_key(),
+            &reader,
+            until,
+        )
+        .delegate(
+            alice.as_signing_key(),
+            phone.public().as_verifying_key(),
+            None,
+            until,
+        )
+        .expect("delegated");
+        let lines = [0, 1].map(|index| chain.link_string(index).expect("a link"));
+        let links = lines.clone().map(|line| {
+            data_encoding::BASE32_NOPAD_NOCASE
+                .decode(line.as_bytes())
+                .expect("base32")
+        });
+        (lines, links)
+    }
+
+    /// A line that is no signed link, such as a pasted token or a link with a comment, refuses the file.
     #[test]
-    fn a_revocation_file_is_read_again_when_it_changes() {
+    fn a_revocation_file_refuses_a_line_that_is_no_link() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("revoked");
-        std::fs::write(&path, "# revoked links\n\nmfrgg\nnot base32!\n").expect("writes");
-        let file = RevocationFile::load(&path).expect("readable");
-        assert!(file.is_revoked(b"abc"));
-        assert!(!file.is_revoked(b"abd"));
-        assert!(!file.refresh(), "unchanged");
+        let ([first, second], [link, _]) = two_links();
+        std::fs::write(&path, format!("# revoked links\n\n{first}\n  {second}  \n"))
+            .expect("writes");
+        let file = RevocationFile::load(&path).expect("two links");
+        assert!(file.is_revoked(&link));
+        let token = format!("rcan2:{first}");
+        for bad in [
+            format!("{first}\n{second} # the phone\n"),
+            format!("{first}\n{token}\n"),
+            format!("{first}\n\u{feff}{second}\n"),
+            format!("{first}\nmfrgg\n"),
+        ] {
+            std::fs::write(&path, &bad).expect("writes");
+            let err = RevocationFile::load(&path).expect_err("a bad line");
+            assert!(matches!(err, Error::AccessConfig { .. }), "{err}");
+            assert!(err.to_string().contains("line 2"), "{err}");
+        }
+        let missing = RevocationFile::load(&dir.path().join("missing")).expect_err("no file");
+        assert!(matches!(missing, Error::AccessConfig { .. }), "{missing}");
+    }
 
-        std::fs::write(&path, "mfrgg\nmfrgi\n").expect("writes");
-        assert!(file.refresh());
-        assert!(file.is_revoked(b"abd"));
+    /// A reload adds links at once, keeps every link on a bad line, and drops links only once the file is stable.
+    #[test]
+    fn a_revocation_file_keeps_its_links_until_a_smaller_list_is_stable() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("revoked");
+        let ([first, second], [one, two]) = two_links();
+        std::fs::write(&path, format!("{first}\n")).expect("writes");
+        let file = RevocationFile::load(&path).expect("a link");
+        assert!(!file.refresh(), "unchanged");
+        assert!(file.is_revoked(&one) && !file.is_revoked(&two));
+
+        std::fs::write(&path, format!("{first}\n{second}\n")).expect("writes");
+        assert!(file.refresh(), "a new link applies at once");
+        assert!(file.is_revoked(&one) && file.is_revoked(&two));
+
+        // An existing entry damaged: every link stays revoked.
+        std::fs::write(&path, format!("{first}\n{second}!\n")).expect("writes");
+        assert!(!file.refresh());
+        assert!(!file.refresh());
+        assert!(file.is_revoked(&one) && file.is_revoked(&two));
+
+        // Truncated, as a shell redirect does first: nothing is lifted yet.
+        std::fs::write(&path, "").expect("writes");
+        assert!(!file.refresh(), "a smaller list waits a check");
+        assert!(file.is_revoked(&one) && file.is_revoked(&two));
+        std::fs::write(&path, format!("{second}\n")).expect("writes");
+        assert!(!file.refresh(), "still changing");
+        assert!(file.is_revoked(&one) && file.is_revoked(&two));
+        assert!(file.refresh(), "the same smaller list a check later");
+        assert!(!file.is_revoked(&one) && file.is_revoked(&two));
 
         // A file that is gone keeps the links last read.
         std::fs::remove_file(&path).expect("removes");
         assert!(!file.refresh());
-        assert!(file.is_revoked(b"abd"));
-
-        let missing = RevocationFile::load(&dir.path().join("missing")).expect_err("no file");
-        assert!(matches!(missing, Error::AccessConfig { .. }), "{missing}");
+        assert!(!file.refresh());
+        assert!(file.is_revoked(&two));
     }
 }

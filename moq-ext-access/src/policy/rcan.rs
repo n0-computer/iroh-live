@@ -75,6 +75,13 @@ pub enum ChainError {
     /// The signature of a link does not verify.
     #[error("a link of the capability chain has an invalid signature")]
     BadSignature,
+    /// A link is an rcan auto-delegation, which names no principal.
+    ///
+    /// Signed once, such a link would extend any later chain that ends at
+    /// its issuer, whichever principal that chain starts at. Nothing here
+    /// issues one, so a chain that holds one is refused.
+    #[error("a link of the capability chain is an auto-delegation, which names no principal")]
+    AutoDelegation,
 }
 
 impl ChainError {
@@ -228,7 +235,9 @@ pub struct InvalidPrincipal {
 /// The text splits at the first `@`, which a key never holds. `KEY` parses
 /// as `K`, such as an iroh public key. `ROOT` is a literal path that limits
 /// what the principal's chains grant, and may start and end with `/`.
-/// Without it the principal's chains may grant every path.
+/// Without it the principal's chains may grant every path. An `@` with an
+/// empty root, or `/` alone, is refused, so that an unset variable in
+/// `$KEY@$ROOT` does not grant every path.
 ///
 /// # Errors
 ///
@@ -252,13 +261,22 @@ where
         text: text.to_owned(),
         reason,
     };
-    let (key, root) = text.split_once('@').unwrap_or((text, ""));
+    let (key, root) = match text.split_once('@') {
+        Some((key, root)) => (key, Some(root)),
+        None => (text, None),
+    };
     let key = key
         .parse::<K>()
         .map_err(|err| invalid(format!("the key does not parse: {err}")))?;
-    let root = match root.trim_matches('/') {
-        "" => Prefix::all(),
-        root => root
+    let root = match root.map(|root| root.trim_matches('/')) {
+        None => Prefix::all(),
+        // Likely `$KEY@$ROOT` with an unset variable, which must not mean every path.
+        Some("") => {
+            return Err(invalid(
+                "the root after `@` is empty; leave out the `@` for every path".to_owned(),
+            ));
+        }
+        Some(root) => root
             .parse::<Prefix>()
             .map_err(|err| invalid(format!("the root is not a literal path: {err}")))?,
     };
@@ -269,10 +287,9 @@ where
 ///
 /// A chain starts with a link the principal issued, and grants the meet of
 /// its links, so a later link never widens it. The chain is bound to the
-/// peer the transport authenticated: its last link names the peer, or, with
-/// [`with_service`](Self::with_service), the peer signed its last link to
-/// the service's key. Either way a stolen chain is useless without the
-/// peer's key. The authorization expires with the earliest link.
+/// peer the transport authenticated: its last link names the peer, so a
+/// stolen chain is useless without the peer's key. The authorization
+/// expires with the earliest link.
 ///
 /// The peer id must borrow as its 32-byte ed25519 public key, as iroh's
 /// `EndpointId` does.
@@ -307,7 +324,6 @@ where
 pub struct RcanVerifier {
     principal: VerifyingKey,
     root: Prefix,
-    service: Option<VerifyingKey>,
     revocations: Option<Arc<dyn Revocations>>,
 }
 
@@ -318,7 +334,6 @@ impl RcanVerifier {
         Self {
             principal,
             root: Prefix::all(),
-            service: None,
             revocations: None,
         }
     }
@@ -327,15 +342,6 @@ impl RcanVerifier {
     #[must_use]
     pub fn with_root(mut self, root: Prefix) -> Self {
         self.root = root;
-        self
-    }
-
-    /// Returns this verifier also accepting chains whose last link the peer signed to `service`.
-    ///
-    /// The peer can then present a short-lived link that only this service accepts.
-    #[must_use]
-    pub fn with_service(mut self, service: VerifyingKey) -> Self {
-        self.service = Some(service);
         self
     }
 
@@ -393,15 +399,17 @@ impl RcanVerifier {
                 "another principal issued the capability chain",
             ));
         }
-        let invoker = self.invoker(chain, &peer)?;
+        if chain.holder() != peer {
+            return Err(Rejection::new(
+                "the capability chain is bound to another key than the peer's",
+            ));
+        }
         let proofs: Vec<&Delegation<ResourceCap>> = chain.links.iter().collect();
         // Every link permits the meet, so this checks the links' expiry, the
         // principal, the owners and the invoker.
-        if let Err(err) = Authorizer::new(self.principal).check_invocation_from(
-            invoker,
-            chain.meet.clone(),
-            &proofs,
-        ) {
+        if let Err(err) =
+            Authorizer::new(self.principal).check_invocation_from(peer, chain.meet.clone(), &proofs)
+        {
             return Err(match err {
                 // The chain runs from the principal to the peer, which the
                 // checks above and the decoding made sure of, so only a
@@ -426,20 +434,6 @@ impl RcanVerifier {
         }
         Ok(MoqCapability::from_resource(&chain.meet, MOUNT).within(&self.root))
     }
-
-    /// Returns the key the chain is invoked as when `peer` presents it.
-    fn invoker(&self, chain: &Chain, peer: &VerifyingKey) -> Result<VerifyingKey, Rejection> {
-        let holder = chain.holder();
-        if holder == *peer {
-            return Ok(holder);
-        }
-        match self.service {
-            Some(service) if holder == service && chain.last_issuer() == *peer => Ok(service),
-            _ => Err(Rejection::new(
-                "the capability chain is bound to another key than the peer's",
-            )),
-        }
-    }
 }
 
 impl<P> TokenVerifier<P> for RcanVerifier
@@ -447,6 +441,12 @@ where
     P: PeerId + Borrow<[u8; 32]>,
 {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
+        // Checked before decoding, which verifies every link's signature.
+        if Chain::principal_of(token)? != self.principal {
+            return Err(Rejection::new(
+                "another principal issued the capability chain",
+            ));
+        }
         self.verify_chain(&token.parse()?, request.peer(), Purpose::Session)
     }
 }
@@ -471,12 +471,7 @@ where
 /// let camera = SigningKey::from_bytes(&[3; 32]);
 /// let member = MoqCapability::new().with_subscribe(moq_net::Prefix::all());
 /// let in_days = |days: u64| SystemTime::now() + Duration::from_secs(days * 24 * 3600);
-/// let to_alice = Chain::issue(
-///     &team,
-///     alice.verifying_key(),
-///     &member,
-///     in_days(30),
-/// );
+/// let to_alice = Chain::issue(&team, alice.verifying_key(), &member, in_days(30));
 /// // Alice hands the same grant on to her camera, for a day.
 /// let to_camera = to_alice
 ///     .delegate(&alice, camera.verifying_key(), None, in_days(1))
@@ -501,8 +496,6 @@ pub struct LinkSummary {
     pub audience: VerifyingKey,
     /// When the link stops being valid, or `None` if it never does.
     pub expires: Option<SystemTime>,
-    /// Whether the link is an auto-delegation, which forwards what its issuer gets from any principal.
-    pub auto: bool,
     /// The link's grants that name moq paths, in the text form, such as `read,write:moq/live/`.
     pub grants: Vec<String>,
     /// The link's grants that name no moq path, which a moq node ignores.
@@ -582,11 +575,6 @@ impl Chain {
         *self.links[self.links.len() - 1].audience()
     }
 
-    /// Returns the key that signed the last link.
-    fn last_issuer(&self) -> VerifyingKey {
-        *self.links[self.links.len() - 1].issuer()
-    }
-
     /// Returns how many links the chain has, at least one.
     #[must_use]
     pub fn link_count(&self) -> usize {
@@ -605,12 +593,22 @@ impl Chain {
             .min()
     }
 
-    /// Reports whether every link of the chain expires.
+    /// Returns when the chain's last link to expire stops being valid, or `None` if a link never expires.
+    ///
+    /// A link whose expiry the system clock cannot hold counts as one that
+    /// never expires.
+    ///
+    /// The chain stops authorizing at [`expires`](Self::expires), but each
+    /// link holder can keep delegating until its own link expires. A bound on
+    /// how long a token may live must therefore hold for this one.
     #[must_use]
-    pub fn every_link_expires(&self) -> bool {
+    pub fn latest_expiry(&self) -> Option<SystemTime> {
         self.links
             .iter()
-            .all(|link| matches!(link.expires(), Expires::At(_)))
+            .map(|link| expiry_time(link.expires()))
+            .try_fold(SystemTime::UNIX_EPOCH, |latest, expires| {
+                expires.map(|expires| latest.max(expires))
+            })
     }
 
     /// Returns what the chain grants on moq paths: the meet of all links.
@@ -634,7 +632,6 @@ impl Chain {
                     issuer: *link.issuer(),
                     audience: *link.audience(),
                     expires: expiry_time(link.expires()),
-                    auto: link.capability_owner().is_none(),
                     grants: grants.into_iter().map(|(text, _)| text).collect(),
                     foreign: foreign.into_iter().map(|(text, _)| text).collect(),
                 }
@@ -649,6 +646,28 @@ impl Chain {
     #[must_use]
     pub fn link_string(&self, index: usize) -> Option<String> {
         self.links.get(index).map(Delegation::encode_string)
+    }
+
+    /// Decodes a link as [`link_string`](Self::link_string) spells it, in any case, and returns its encoding.
+    ///
+    /// The encoding is what [`Revocations::is_revoked`] gets. The text must
+    /// be the whole link and nothing else, and its signature must verify, so
+    /// a revocation list with a typo, a pasted token or a trailing comment
+    /// is refused rather than read as some other link.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the [`ChainError`] that names the problem, such as
+    /// [`ChainError::BadSignature`].
+    pub fn parse_link(text: &str) -> Result<Vec<u8>, ChainError> {
+        let bytes = data_encoding::BASE32_NOPAD_NOCASE
+            .decode(text.as_bytes())
+            .map_err(|err| ChainError::malformed(format!("not a base32 link: {err}")))?;
+        if bytes.len() > MAX_LINK_BYTES {
+            return Err(ChainError::TooLarge);
+        }
+        let link = Delegation::<ResourceCap>::decode(&bytes).map_err(decode_error)?;
+        Ok(link.encode())
     }
 
     /// Returns the chain as a token: `rcan2:` and the lowercase, unpadded base32 of [`to_bytes`](Self::to_bytes).
@@ -697,10 +716,12 @@ impl Chain {
         let follows = links
             .windows(2)
             .all(|pair| pair[1].issuer() == pair[0].audience());
-        let owned = links.iter().all(|link| {
-            link.capability_owner()
-                .is_none_or(|owner| owner == principal)
-        });
+        if links.iter().any(|link| link.capability_owner().is_none()) {
+            return Err(ChainError::AutoDelegation);
+        }
+        let owned = links
+            .iter()
+            .all(|link| link.capability_owner() == Some(principal));
         if !follows || !owned {
             return Err(ChainError::Broken);
         }
@@ -710,6 +731,36 @@ impl Chain {
             .reduce(|meet, cap| meet.meet(&cap))
             .expect("a chain has a link");
         Ok(Self { links, meet })
+    }
+
+    /// Returns the key that issued the first link of the chain `token`, without verifying a signature.
+    ///
+    /// A verifier refuses a chain of a principal it does not know with this,
+    /// before decoding it verifies every link's signature. The key is only a
+    /// claim until the chain decodes.
+    ///
+    /// # Errors
+    ///
+    /// Fails as decoding does for a token that is not a chain, too large,
+    /// empty or malformed up to its first link's issuer.
+    pub fn principal_of(token: &str) -> Result<VerifyingKey, ChainError> {
+        let bytes = token_bytes(token)?;
+        if bytes.len() > MAX_CHAIN_BYTES {
+            return Err(ChainError::TooLarge);
+        }
+        let (raw, _) = postcard::take_from_bytes::<Vec<&[u8]>>(&bytes)
+            .map_err(|err| ChainError::malformed(format!("not a sequence of links: {err}")))?;
+        let first = raw.first().ok_or(ChainError::Empty)?;
+        // An encoded link is its version byte 2, then the issuer's key.
+        let issuer = match first.split_first() {
+            Some((2, rest)) => rest
+                .get(..32)
+                .and_then(|key| <[u8; 32]>::try_from(key).ok()),
+            _ => None,
+        }
+        .ok_or_else(|| ChainError::malformed("the first link names no issuer"))?;
+        VerifyingKey::from_bytes(&issuer)
+            .map_err(|_| ChainError::malformed("the first link's issuer is not an ed25519 key"))
     }
 
     /// Reports whether `token` starts like a chain, without decoding it.

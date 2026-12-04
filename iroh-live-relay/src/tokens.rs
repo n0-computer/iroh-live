@@ -1,9 +1,10 @@
 //! The relay's token verifier for iroh clients: JWTs and rcan capability chains.
 
 use std::{
+    collections::VecDeque,
     fmt,
     str::FromStr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -14,7 +15,6 @@ use moq_ext_access::policy::{
 };
 use moq_net::Prefix;
 use n0_error::e;
-use tracing::debug;
 
 use crate::{Config, Error, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
 
@@ -108,22 +108,55 @@ impl TryFrom<String> for RcanPrincipal {
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
-/// A token that starts with `rcan2:` is a capability chain, and the first
-/// principal that accepts it decides. Any other token is a JWT. A token the relay has no verifier for is a
-/// rejection, so a client cannot get the anonymous rules by sending one.
+/// A token that starts with `rcan2:` is a capability chain, which the
+/// principal that issued its first link decides. Any other token is a JWT. A
+/// token the relay has no verifier for is a rejection, so a client cannot get
+/// the anonymous rules by sending one.
 ///
 /// Every token, and every link of a chain, must expire within
-/// `--max-token-lifetime`, unless that is `never`. A client may address the
-/// last link of its chain to the relay's endpoint id, if it signed that link.
+/// `--max-token-lifetime`, unless that is `never`.
 #[derive(Debug, Clone)]
 pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
-    /// Whether a JWT rooted at `/` also lets the client publish at its own paths.
+    /// Whether an unbounded JWT also lets the client publish at its own paths.
     own_paths: bool,
     principals: Vec<Principal>,
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
     pulls: bool,
+    /// The chains decoded last, shared by every clone.
+    decoded: Arc<Mutex<Decoded>>,
+}
+
+/// How many decoded chains [`Decoded`] keeps.
+const DECODED_CHAINS: usize = 64;
+
+/// The chains of the configured principals decoded last, by token.
+///
+/// Decoding verifies every link's signature, and one session that names a
+/// ticket is decided at two paths and for its pull, then again on every key
+/// file change. A chain decodes the same whenever it is presented, as its
+/// expiry is checked at each decision, so each is decoded once while it is
+/// among the last [`DECODED_CHAINS`].
+#[derive(Debug, Default)]
+struct Decoded(VecDeque<(String, Chain)>);
+
+impl Decoded {
+    /// Returns the chain `token` decoded to, if it is among the last decoded.
+    fn get(&self, token: &str) -> Option<Chain> {
+        self.0
+            .iter()
+            .find(|(decoded, _)| decoded == token)
+            .map(|(_, chain)| chain.clone())
+    }
+
+    /// Records that `token` decoded to `chain`, forgetting the oldest beyond the limit.
+    fn insert(&mut self, token: &str, chain: Chain) {
+        if self.0.len() >= DECODED_CHAINS {
+            self.0.pop_front();
+        }
+        self.0.push_back((token.to_owned(), chain));
+    }
 }
 
 /// One principal's verifier, as [`IrohTokens`] holds it.
@@ -136,13 +169,10 @@ struct Principal {
 
 impl IrohTokens {
     /// Creates a verifier of JWTs with `keys`, and of chains that the config's principals issued.
-    ///
-    /// A chain may end at `relay_id`, the relay's endpoint id.
     pub(crate) fn new(
         keys: Option<KeyFile>,
         revoked: Option<Arc<dyn Revocations>>,
         config: &Config,
-        relay_id: EndpointId,
     ) -> Self {
         // `everyone` gets them without a token, so with one too.
         let own_paths = config.auth.own_paths != OwnPaths::None;
@@ -153,8 +183,7 @@ impl IrohTokens {
             .iter()
             .map(|principal| {
                 let mut verifier = RcanVerifier::new(principal.key.as_verifying_key())
-                    .with_root(principal.root.clone())
-                    .with_service(relay_id.as_verifying_key());
+                    .with_root(principal.root.clone());
                 if let Some(revoked) = &revoked {
                     verifier = verifier.with_revocations(revoked.clone());
                 }
@@ -170,6 +199,7 @@ impl IrohTokens {
             principals,
             max_lifetime: config.auth.max_token_lifetime,
             pulls: false,
+            decoded: Default::default(),
         }
     }
 
@@ -193,87 +223,92 @@ impl IrohTokens {
         let keys = self
             .keys
             .as_ref()
-            .ok_or_else(|| Rejection::new("this relay verifies no JWTs, only rcan chains"))?;
+            .ok_or_else(|| Rejection::new("this relay verifies no JWTs"))?;
         if self.pulls {
             return Err(Rejection::new(
                 "a JWT never makes this relay pull; an rcan chain with the use verb does",
             ));
         }
-        let (authorization, rooted) = keys.verify_rooted(token, request)?;
-        Ok((authorization, self.own_paths && rooted))
+        let (authorization, unbounded) = keys.verify_unbounded(token, request)?;
+        Ok((authorization, self.own_paths && unbounded))
     }
 
-    /// Verifies a chain with the principals that issued it, and reports whether it adds the client's own paths.
+    /// Verifies a chain with the principal that issued it, and reports whether it adds the client's own paths.
     fn verify_chain(
         &self,
         token: &str,
         request: &PeerRequest<EndpointId>,
     ) -> Result<(Authorization, bool), Rejection> {
         if self.principals.is_empty() {
-            return Err(Rejection::new(
-                "this relay verifies no rcan chains, only JWTs",
-            ));
+            return Err(Rejection::new("this relay verifies no rcan chains"));
         }
-        let chain: Chain = token.parse()?;
-        if self.max_lifetime != Duration::MAX && !chain.every_link_expires() {
-            return Err(Rejection::new(
-                "a link of the chain never expires, which this relay refuses unless \
-                 --max-token-lifetime is never",
-            ));
-        }
+        // The principal first: decoding verifies every signature, which a
+        // chain of a principal the relay does not know must not cost.
+        let principal = Chain::principal_of(token)?;
+        // Each key is listed once, see `Config::validate`.
+        let principal = self
+            .principals
+            .iter()
+            .find(|known| known.verifier.principal() == principal)
+            .ok_or_else(|| Rejection::new("no rcan principal of this relay issued the chain"))?;
+        let chain = self.decode(token)?;
+        // Each link, not only the earliest: a holder delegates until its own link expires.
+        check_lifetime(
+            "a link of the chain",
+            chain.latest_expiry(),
+            self.max_lifetime,
+        )
+        .map_err(Rejection::new)?;
         let purpose = if self.pulls {
             Purpose::Pull
         } else {
             Purpose::Session
         };
-        let (mut expired, mut last) = (None, None);
-        for principal in &self.principals {
-            match principal
-                .verifier
-                .verify_chain(&chain, request.peer(), purpose)
-            {
-                Ok(authorization) => return Ok((authorization, principal.own_paths)),
-                Err(rejection) => {
-                    debug!(
-                        reason = rejection.reason(),
-                        "an rcan principal rejected the chain"
-                    );
-                    if matches!(rejection.code(), moq_net::Error::Expired) {
-                        expired = Some(rejection);
-                    } else {
-                        last = Some(rejection);
-                    }
-                }
-            }
+        let authorization = principal
+            .verifier
+            .verify_chain(&chain, request.peer(), purpose)?;
+        Ok((authorization, principal.own_paths))
+    }
+
+    /// Decodes the chain `token`, or returns it as decoded before.
+    fn decode(&self, token: &str) -> Result<Chain, Rejection> {
+        if let Some(chain) = self.decoded.lock().expect("poisoned").get(token) {
+            return Ok(chain);
         }
-        Err(expired
-            .or(last)
-            .unwrap_or_else(|| Rejection::new("no rcan principal accepts the chain")))
+        let chain: Chain = token.parse()?;
+        self.decoded
+            .lock()
+            .expect("poisoned")
+            .insert(token, chain.clone());
+        Ok(chain)
     }
 }
 
 /// Refuses a token that never expires, or stays valid for longer than `max` from now, as `--max-token-lifetime` does.
+pub(crate) fn check_token_expiry(expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
+    check_lifetime("the token", expires, max)
+}
+
+/// Refuses `what` if it never expires, or stays valid for longer than `max` from now.
 ///
-/// A `max` of [`Duration::MAX`] accepts any token. One second of slack keeps
+/// A `max` of [`Duration::MAX`] accepts any expiry. One second of slack keeps
 /// a chain signed for exactly `max` valid, since its expiry is one second
 /// after the last second its link names.
-pub(crate) fn check_token_expiry(expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
+fn check_lifetime(what: &str, expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
     if max == Duration::MAX {
         return Ok(());
     }
     let Some(expires) = expires else {
-        return Err(
-            "the token never expires, which this relay refuses unless --max-token-lifetime is never"
-                .to_owned(),
-        );
+        return Err(format!(
+            "{what} never expires, which this relay refuses unless --max-token-lifetime is never"
+        ));
     };
     let left = expires
         .duration_since(SystemTime::now())
         .unwrap_or_default();
     if left > max.saturating_add(Duration::from_secs(1)) {
         return Err(format!(
-            "the token is valid for another {}, longer than this relay's --max-token-lifetime \
-             of {}",
+            "{what} is valid for another {}, longer than this relay's --max-token-lifetime of {}",
             humantime::format_duration(Duration::from_secs(left.as_secs())),
             humantime::format_duration(max)
         ));
@@ -347,13 +382,8 @@ mod tests {
         config
     }
 
-    /// The endpoint id of the relay the verifiers in these tests run on.
-    fn relay() -> SecretKey {
-        key(7)
-    }
-
     fn tokens(principals: &[RcanPrincipal], own_paths: bool) -> IrohTokens {
-        IrohTokens::new(None, None, &config(principals, own_paths), relay().public())
+        IrohTokens::new(None, None, &config(principals, own_paths))
     }
 
     /// A principal's key and root must parse, and the root must be a literal path.
@@ -365,6 +395,9 @@ mod tests {
             format!("{team}@spaces//team"),
             "not-a-key".to_owned(),
             "not-a-key@spaces".to_owned(),
+            // An unset variable in `$KEY@$ROOT` must not grant the whole relay.
+            format!("{team}@"),
+            format!("{team}@/"),
         ] {
             let err = bad.parse::<RcanPrincipal>().expect_err(&bad);
             assert!(matches!(err, Error::AccessConfig { .. }), "{err}");
@@ -400,46 +433,6 @@ mod tests {
             .verify(&reader_chain(&stranger, &device, ""), &request(&device))
             .expect_err("a stranger's chain");
         assert!(rejection.reason().contains("issued"), "{rejection}");
-    }
-
-    #[test]
-    fn the_first_principal_that_accepts_decides() {
-        let (team, device) = (key(1), key(2));
-        let chain = reader_chain(&team, &device, "spaces/b");
-        let a = RcanPrincipal::new(team.public()).with_root("spaces/a".parse().expect("a prefix"));
-        let b = RcanPrincipal::new(team.public()).with_root("spaces/b".parse().expect("a prefix"));
-        for order in [[a.clone(), b.clone()], [b, a]] {
-            let grant = tokens(&order, false)
-                .verify(&chain, &request(&device))
-                .expect("one root covers the chain")
-                .grant;
-            assert!(grant.allows_subscribe("spaces/b/cam"));
-            assert!(!grant.allows_subscribe("spaces/a/cam"));
-        }
-    }
-
-    #[test]
-    fn an_expired_chain_keeps_its_code_across_principals() {
-        let (team, device) = (key(1), key(2));
-        let capability = MoqCapability::new().with_subscribe(prefix("spaces/b"));
-        let chain = Chain::issue(
-            team.as_signing_key(),
-            device.public().as_verifying_key(),
-            &capability,
-            SystemTime::UNIX_EPOCH + Duration::from_secs(1),
-        )
-        .to_token();
-        let principals = [
-            RcanPrincipal::new(team.public()).with_root("spaces/a".parse().expect("a prefix")),
-            RcanPrincipal::new(team.public()).with_root("spaces/b".parse().expect("a prefix")),
-        ];
-        let rejection = tokens(&principals, false)
-            .verify(&chain, &request(&device))
-            .expect_err("expired");
-        assert!(
-            matches!(rejection.code(), moq_net::Error::Expired),
-            "{rejection}"
-        );
     }
 
     #[test]
@@ -487,7 +480,7 @@ mod tests {
         };
         let mut limited = config(&principals, false);
         limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
-        let verifier = IrohTokens::new(None, None, &limited, relay().public());
+        let verifier = IrohTokens::new(None, None, &limited);
         verifier
             .verify(&chain_until(in_hours(7 * 24)), &request(&device))
             .expect("exactly the limit");
@@ -507,6 +500,72 @@ mod tests {
             .expect_err("longer than thirty days");
     }
 
+    /// Every link must expire within the limit, so a long-lived parent cannot hide behind a short-lived child.
+    #[test]
+    fn every_link_must_expire_within_the_lifetime_limit() {
+        let (team, holder, device) = (key(1), key(2), key(3));
+        let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
+        let capability = MoqCapability::new().with_subscribe(Prefix::all());
+        let parent = Chain::issue(
+            team.as_signing_key(),
+            holder.public().as_verifying_key(),
+            &capability,
+            in_hours(60 * 24),
+        );
+        let child = parent
+            .delegate(
+                holder.as_signing_key(),
+                device.public().as_verifying_key(),
+                None,
+                in_hours(1),
+            )
+            .expect("delegated");
+        let rejection = verifier
+            .verify(&child.to_token(), &request(&device))
+            .expect_err("the parent outlives the limit");
+        assert!(
+            rejection.reason().contains("a link of the chain"),
+            "{rejection}"
+        );
+        // Both links within the limit: the session ends with the earliest.
+        let parent = Chain::issue(
+            team.as_signing_key(),
+            holder.public().as_verifying_key(),
+            &capability,
+            in_hours(10 * 24),
+        );
+        let child = parent
+            .delegate(
+                holder.as_signing_key(),
+                device.public().as_verifying_key(),
+                None,
+                in_hours(1),
+            )
+            .expect("delegated");
+        let authorization = verifier
+            .verify(&child.to_token(), &request(&device))
+            .expect("within the limit");
+        assert_eq!(authorization.expires, child.expires());
+        assert!(child.expires() < parent.expires());
+    }
+
+    /// A short link at the end does not bring a long link under the limit.
+    #[test]
+    fn a_short_link_does_not_hide_a_long_one() {
+        let (team, alice) = (key(1), key(2));
+        let mut limited = config(&[RcanPrincipal::new(team.public())], false);
+        limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
+        let reader = MoqCapability::new().with_subscribe(Prefix::all());
+        let holder = alice.public().as_verifying_key();
+        let long = Chain::issue(team.as_signing_key(), holder, &reader, in_hours(365 * 24));
+        let renewed = long
+            .delegate(alice.as_signing_key(), holder, None, in_hours(1))
+            .expect("alice holds the chain");
+        IrohTokens::new(None, None, &limited)
+            .verify(&renewed.to_token(), &request(&alice))
+            .expect_err("the first link is valid for longer than the limit");
+    }
+
     /// A lifetime limit of `never` accepts any expiry and none, without overflowing.
     #[test]
     fn a_limit_of_never_accepts_tokens_that_never_expire() {
@@ -522,11 +581,8 @@ mod tests {
         let path = dir.join("keys.jwk");
         key.to_file(&path).expect("writes the key");
         config.auth.key = Some(path.clone());
-        let keys = KeyFile::load(&path).expect("keys").0;
-        (
-            key,
-            IrohTokens::new(Some(keys), None, &config, relay().public()),
-        )
+        let keys = KeyFile::load(&path).expect("keys");
+        (key, IrohTokens::new(Some(keys), None, &config))
     }
 
     /// Returns a JWT signed with `key`, rooted at `root`, that reads everything below it for an hour.
@@ -554,9 +610,45 @@ mod tests {
         assert!(!below.grant.allows_publish(&own));
     }
 
-    /// A client may address the last link of its chain to the relay, and to no other endpoint.
+    /// A key with a scope never adds the own paths, whatever root its token claims.
     #[test]
-    fn a_chain_may_end_at_the_relay() {
+    fn own_paths_never_reach_a_jwt_of_a_scoped_key() {
+        let device = key(2);
+        let own = format!("live/{}/cam", device.public());
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let scope = moq_auth::Scope {
+            root: "spaces/team".to_owned(),
+            publish: moq_net::Prefixes::all(),
+            subscribe: moq_net::Prefixes::all(),
+        };
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
+            .expect("a key")
+            .with_scope(scope)
+            .expect("a scope");
+        let path = dir.path().join("keys.jwk");
+        key.to_file(&path).expect("writes the key");
+        let mut config = config(&[], true);
+        config.auth.key = Some(path.clone());
+        let keys = KeyFile::load(&path).expect("keys");
+        let verifier = IrohTokens::new(Some(keys), None, &config);
+        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        // The scope's subtree, spelled from the root `/`.
+        let claims = moq_auth::Claims::default()
+            .with_root("")
+            .with_subscribe(["spaces/team".parse::<Prefix>().expect("a prefix")])
+            .with_expires(Some(in_hours(1).try_into().expect("after 1970")));
+        let token = key.sign(&claims).expect("within the scope");
+        let admitted = verifier.verify(&token, &request).expect("admitted");
+        assert!(admitted.grant.allows_subscribe("spaces/team/talk"));
+        assert!(!admitted.grant.allows_publish(&own), "{admitted:?}");
+    }
+
+    /// A chain whose last link names another key is refused, even when the client signed that link.
+    ///
+    /// A link to the relay would make the relay a holder of the chain at
+    /// every other verifier of the same principal.
+    #[test]
+    fn a_chain_that_ends_at_another_key_is_refused() {
         let (team, alice) = (key(1), key(2));
         let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
         let gate_to = |audience: &SecretKey| {
@@ -575,15 +667,55 @@ mod tests {
             .expect("alice holds the chain")
             .to_token()
         };
-        let gate = gate_to(&relay());
+        for audience in [key(7), key(8)] {
+            let rejection = verifier
+                .verify(&gate_to(&audience), &request(&alice))
+                .expect_err("addressed to another key");
+            assert!(
+                rejection.reason().contains("bound to another key"),
+                "{rejection}"
+            );
+        }
+    }
+
+    /// A chain of an unknown principal is refused before its signatures are checked, and a known one decodes once.
+    #[test]
+    fn a_chain_is_matched_to_a_principal_first_and_decoded_once() {
+        let (team, stranger, device) = (key(1), key(3), key(2));
+        let verifier = tokens(&[RcanPrincipal::new(team.public())], false);
+        // A stranger's chain with a broken signature names the principal
+        // that issued it, which is all the relay reads of it.
+        let mut bytes = reader_chain(&stranger, &device, "")
+            .parse::<Chain>()
+            .expect("a chain")
+            .to_bytes();
+        *bytes.last_mut().expect("a signature") ^= 1;
+        let forged = format!(
+            "rcan2:{}",
+            data_encoding::BASE32_NOPAD
+                .encode(&bytes)
+                .to_ascii_lowercase()
+        );
+        let rejection = verifier
+            .verify(&forged, &request(&device))
+            .expect_err("a stranger's chain");
+        assert!(
+            rejection.reason().contains("no rcan principal"),
+            "{rejection}"
+        );
+        assert!(verifier.decoded.lock().expect("poisoned").0.is_empty());
+
+        let chain = reader_chain(&team, &device, "");
+        let pulls = verifier.for_pulls();
         verifier
-            .verify(&gate_to(&key(8)), &request(&alice))
-            .expect_err("addressed to another endpoint");
+            .verify(&chain, &request(&device))
+            .expect("a session");
+        pulls
+            .verify(&chain, &request(&device))
+            .expect_err("reads but never pulls");
         verifier
-            .verify(&gate, &request(&alice))
-            .expect("addressed to the relay");
-        verifier
-            .verify(&gate, &request(&key(9)))
-            .expect_err("another client");
+            .verify(&chain, &request(&device))
+            .expect("a session again");
+        assert_eq!(verifier.decoded.lock().expect("poisoned").0.len(), 1);
     }
 }

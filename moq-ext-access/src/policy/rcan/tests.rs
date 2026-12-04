@@ -145,25 +145,6 @@ fn a_chain_presented_by_another_peer_rejects() {
     verify(&alice_verifier(), &mallory, &chain.to_token()).expect_err("rejected");
 }
 
-/// With a service, a chain whose last link the peer addressed to the service admits the peer.
-#[test]
-fn a_chain_addressed_to_the_service_admits_its_signer() {
-    let (alice, bob, relay, mallory) = (key(1), key(2), key(7), key(9));
-    let gate = issue(&alice, &bob, &publish_under("bob"))
-        .delegate(&bob, relay.verifying_key(), None, hours(1))
-        .expect("bob holds the chain");
-    let token = gate.to_token();
-    verify(&alice_verifier(), &bob, &token).expect_err("no service, no gate form");
-    let at_relay = alice_verifier().with_service(relay.verifying_key());
-    let grant = verify(&at_relay, &bob, &token).expect("admitted").grant;
-    assert!(grant.allows_publish("bob/cam"));
-    // Only the key that signed the last link may present it.
-    verify(&at_relay, &mallory, &token).expect_err("another signer");
-    // Another service does not accept it.
-    let elsewhere = alice_verifier().with_service(key(8).verifying_key());
-    verify(&elsewhere, &bob, &token).expect_err("addressed to another service");
-}
-
 #[test]
 fn an_expired_link_rejects_as_expired() {
     let (alice, bob) = (key(1), key(2));
@@ -339,7 +320,10 @@ fn the_earliest_link_sets_the_expiry() {
         authorization.expires,
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
     );
-    assert!(chain.every_link_expires());
+    assert_eq!(
+        chain.latest_expiry(),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_001))
+    );
 }
 
 /// A link that never expires is reported, so a node can refuse it, and the others still bound the chain.
@@ -349,7 +333,7 @@ fn a_link_that_never_expires_is_reported() {
     let cap = publish_under("bob").to_resource(MOUNT);
     let forever = Delegation::issue(&alice, bob.verifying_key(), &cap, Expires::Never);
     let chain = raw_chain(vec![forever.clone()]);
-    assert!(!chain.every_link_expires());
+    assert_eq!(chain.latest_expiry(), None);
     assert_eq!(chain.expires(), None);
     let bounded = Delegation::delegate(
         &bob,
@@ -359,7 +343,28 @@ fn a_link_that_never_expires_is_reported() {
         Expires::At(3_000_000_000),
     );
     let chain = raw_chain(vec![forever, bounded]);
-    assert!(!chain.every_link_expires());
+    assert_eq!(chain.latest_expiry(), None);
+    assert_eq!(
+        chain.expires(),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
+    );
+}
+
+/// A link whose expiry the system clock cannot hold counts as one that never expires.
+#[test]
+fn an_expiry_past_the_clock_counts_as_never() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let cap = publish_under("bob").to_resource(MOUNT);
+    let far = Delegation::issue(&alice, bob.verifying_key(), &cap, Expires::At(u64::MAX));
+    let bounded = Delegation::delegate(
+        &bob,
+        phone.verifying_key(),
+        alice.verifying_key(),
+        &cap,
+        Expires::At(3_000_000_000),
+    );
+    let chain = raw_chain(vec![far, bounded]);
+    assert_eq!(chain.latest_expiry(), None);
     assert_eq!(
         chain.expires(),
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
@@ -481,8 +486,43 @@ fn a_revoked_link_rejects_the_chain() {
     assert_eq!(chain.link_string(2), None);
 }
 
+/// A revocation line decodes only as a whole, signed link, so a typo never leaves the link valid.
 #[test]
-fn an_auto_delegation_forwards_the_grant() {
+fn a_revocation_line_is_a_signed_link() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let chain = issue(&alice, &bob, &publish_under("bob"))
+        .delegate(&bob, phone.verifying_key(), None, hours(1))
+        .expect("delegated");
+    let line = chain.link_string(1).expect("a second link");
+    let link = Chain::parse_link(&line).expect("a link");
+    assert_eq!(link, chain.links[1].encode());
+    assert_eq!(
+        Chain::parse_link(&line.to_ascii_uppercase()).expect("any case"),
+        link
+    );
+    // A signature that does not verify, as from a flipped character.
+    let mut bytes = link.clone();
+    *bytes.last_mut().expect("a signature") ^= 1;
+    let flipped = data_encoding::BASE32_NOPAD
+        .encode(&bytes)
+        .to_ascii_lowercase();
+    let err = Chain::parse_link(&flipped).expect_err("a bad signature");
+    assert!(matches!(err, ChainError::BadSignature), "{err}");
+    for bad in [
+        chain.to_token(),
+        format!("{line} # bob's phone"),
+        format!("\u{feff}{line}"),
+        line[..line.len() - 4].to_owned(),
+        "mfrgg".to_owned(),
+        String::new(),
+    ] {
+        Chain::parse_link(&bad).expect_err("not a link");
+    }
+}
+
+/// An auto-delegation names no principal, so a chain that holds one is refused rather than forwarded.
+#[test]
+fn an_auto_delegation_is_refused() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
     let issued = issue(&alice, &bob, &publish_under("bob"));
     let auto = Delegation::auto_delegate(
@@ -491,12 +531,9 @@ fn an_auto_delegation_forwards_the_grant() {
         &publish_under("bob").to_resource(MOUNT),
         link_expiry(hours(1)),
     );
-    let chain = raw_chain(vec![issued.links[0].clone(), auto]);
-    assert!(chain.describe()[1].auto);
-    let grant = verify(&alice_verifier(), &phone, &chain.to_token())
-        .expect("admitted")
-        .grant;
-    assert!(grant.allows_publish("bob/cam"));
+    let bytes = chain_bytes(&[issued.links[0].encode(), auto.encode()]);
+    let err = Chain::from_bytes(&bytes).expect_err("an auto link");
+    assert!(matches!(err, ChainError::AutoDelegation), "{err}");
 }
 
 #[test]
@@ -536,6 +573,23 @@ fn a_chain_refuses_a_link_past_the_limit() {
         matches!(err, ChainError::TooManyLinks { links } if links == MAX_LINKS + 1),
         "{err}"
     );
+}
+
+/// The link count and sizes are checked before any link decodes, so no signature is verified past them.
+#[test]
+fn the_limits_hold_before_any_signature() {
+    // Links whose signatures are broken: decoding one would fail as a bad signature.
+    let (alice, bob) = (key(1), key(2));
+    let link = forged(&issue(&alice, &bob, &publish_under("bob")).links[0]);
+    let err = Chain::from_bytes(&chain_bytes(&vec![link.clone(); MAX_LINKS + 1]))
+        .expect_err("too many links");
+    assert!(matches!(err, ChainError::TooManyLinks { .. }), "{err}");
+    let mut long = link.clone();
+    long.resize(MAX_LINK_BYTES + 1, 0);
+    let err = Chain::from_bytes(&chain_bytes(&[link.clone(), long])).expect_err("a long link");
+    assert!(matches!(err, ChainError::TooLarge), "{err}");
+    let err = Chain::from_bytes(&chain_bytes(&[link])).expect_err("a bad signature");
+    assert!(matches!(err, ChainError::BadSignature), "{err}");
 }
 
 #[test]
@@ -584,4 +638,44 @@ fn a_capability_maps_to_its_resources_and_back() {
         all,
         ResourceCap::prefix(b"moq/", Verbs::READ | Verbs::WRITE)
     );
+}
+
+#[test]
+fn the_principal_of_a_token_is_read_without_its_signatures() {
+    let (alice, bob, carol) = (key(1), key(2), key(3));
+    let chain = issue(&alice, &bob, &publish_under("bob"))
+        .delegate(&bob, carol.verifying_key(), None, hours(1))
+        .expect("bob holds the chain");
+    assert_eq!(
+        Chain::principal_of(&chain.to_token()).expect("a principal"),
+        alice.verifying_key()
+    );
+    // Read before any signature is checked.
+    let forged = chain_bytes(&[forged(&chain.links[0])]);
+    let token = format!(
+        "{CHAIN_PREFIX}{}",
+        data_encoding::BASE32_NOPAD
+            .encode(&forged)
+            .to_ascii_lowercase()
+    );
+    assert_eq!(
+        Chain::principal_of(&token).expect("a principal"),
+        alice.verifying_key()
+    );
+    assert!(matches!(
+        token.parse::<Chain>(),
+        Err(ChainError::BadSignature)
+    ));
+    for bad in [
+        "a.jwt".to_owned(),
+        CHAIN_PREFIX.to_owned(),
+        format!(
+            "{CHAIN_PREFIX}{}",
+            data_encoding::BASE32_NOPAD
+                .encode(&chain_bytes(&[vec![2; 8]]))
+                .to_ascii_lowercase()
+        ),
+    ] {
+        assert!(Chain::principal_of(&bad).is_err(), "{bad}");
+    }
 }

@@ -46,6 +46,12 @@ pub enum Error {
     /// See [`Config::open_pulls`](crate::Config::open_pulls).
     #[error("this session may not have the relay pull {path}")]
     PullDenied { path: Path },
+    /// A session asked for a ticket whose peer does not own the ticket's path.
+    ///
+    /// The relay serves only a ticket whose path is its peer's own, such as
+    /// `live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`.
+    #[error("{} does not own {path}", peer.fmt_short())]
+    NotOwner { path: Path, peer: EndpointId },
     /// A session asked for a ticket that holds a token.
     ///
     /// A path shows up in logs, so a token belongs in the session's
