@@ -39,13 +39,21 @@ received a record that exceeded the maximum permissible length".
 
 Do not use `--auth-open` on a media relay that others can reach: anyone
 could read every broadcast on it, and with `--open-pulls` make the media
-relay dial any endpoint. Use `--auth-key` instead, which makes it private, so only a session that may read
-the ticket's path makes it pull. Give each viewer a JWT that grants reading
-the ticket's path. A browser presents the token as `?jwt=<token>` on its
-WebTransport URL. The bundled viewer and publish page do not add a token to
-that URL, so a private media relay needs your own page that does. Browsers
-present JWTs only: rcan chains are for iroh clients. See
-[Run a media relay](run-relay.md).
+relay dial any endpoint. Use `--auth-key` instead, which makes it private,
+so only a session that may read the ticket's path makes it pull. Give
+viewers a JWT that grants reading the ticket's path, in the URL's fragment,
+on a page served over `https://`:
+
+```text
+https://relay.example/?name=<TICKET>#jwt=<TOKEN>
+```
+
+The viewer removes the token from the address bar and sends it only to the
+media relay that served the page. It does not send a token from a plain
+`http://` page on another machine, since such a page has no WebTransport,
+and its WebSocket fallback would carry the token in clear. Browsers present JWTs only: rcan chains
+are for iroh clients. See [Run a media relay](run-relay.md) and
+[Use tokens](../advanced/tokens.md#on-the-media-relay).
 
 ## Push instead of pull
 
@@ -63,9 +71,10 @@ the name too: a session that may read the ticket's path, but not pull it,
 reads what the publisher pushed there.
 
 A ticket can hold a token for `irl watch`, see
-[Tokens in a ticket](../advanced/tokens.md#tokens-in-a-ticket). Put the
-ticket without its token in `?name=`: the media relay refuses a ticket with
-a token as the name, since a path shows up in logs.
+[Tokens in a ticket](../advanced/tokens.md#tokens-in-a-ticket). A browser
+takes the token from the fragment instead, so put the ticket without its
+token in `?name=`. The media relay refuses a ticket with a token as the name,
+since a path shows up in logs.
 [Publish through a media relay](publish-through-relay.md) covers the Rust side.
 
 ## Publish from a browser

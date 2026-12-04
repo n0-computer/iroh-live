@@ -170,7 +170,8 @@ link.
 An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is
 refused: the media relay does not enforce rate caps on iroh sessions, and
 dropping the cap would grant more than the token states. A browser presents
-its JWT as `?jwt=<token>` on its WebTransport URL, or as a SETUP token. A session that presents two different JWTs is refused.
+its JWT as `#jwt=<token>` in the viewer's URL, as `?jwt=<token>`, or as a
+SETUP token. A session that presents two different JWTs is refused.
 
 ### Key changes
 
@@ -302,7 +303,7 @@ finds it by endpoint id without internet access.
 
 | Path | Serves |
 |---|---|
-| `GET /` | The web viewer. `?name=<TICKET or name>` opens a broadcast |
+| `GET /` | The web viewer. `?name=<TICKET or name>` opens a broadcast, and `#jwt=<TOKEN>` presents a token |
 | `GET /certificate.sha256` | The TLS certificate's fingerprint, which the page pins |
 | `GET /announced`, `GET /announced/{prefix}` | The broadcast paths the session may read, one per line |
 | `GET /fetch/{path}` | A group of a track |
@@ -312,8 +313,12 @@ finds it by endpoint id without internet access.
 session, and take a token as `?jwt=`. Over plain HTTP that token is visible
 to the network.
 
-The bundled viewer and publish page present no token, so on a private media
-relay they reach only the public area.
+The viewer reads its token from the URL fragment, `#jwt=`, which the browser
+does not send with the request for the page, and removes it from the address
+bar. It still reads `?jwt=` from older links, but the query reaches the
+server and its logs. It sends the token, as `?jwt=` on the session URL, only
+to a media relay on its own origin, and from a plain `http://` page only to
+one on loopback, since a WebSocket fallback there would carry it in clear.
 
 ## Environment variables
 
