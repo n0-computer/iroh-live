@@ -107,9 +107,12 @@ file. The ones that matter most:
 - `drain_timeout`: how long a session may keep running after a shutdown
   signal, 10 seconds by default.
 - `[moq.internal] listen`: an ops listener with Prometheus `/metrics`,
-  `/health`, `/nodes` and `/sessions`. Bind it to loopback or a private
-  network, since it asks for no credential and lists every session; the
-  media relay warns otherwise.
+  `/health`, `/nodes` and `/sessions`. It asks for no credential, lists
+  every session with its address and path, and takes
+  `POST /sessions/revalidate`, which has the media relay decide its
+  sessions again. Bind it to loopback: the media relay warns when it
+  listens anywhere else, a private network included, which then needs a
+  firewall in front.
 - `[moq.stats]`: live stats published as MoQ broadcasts under
   `moq.stats.prefix`, `.stats` by default. They name every session's path,
   and any session that may read the prefix reads them, so the media relay

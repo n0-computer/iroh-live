@@ -531,6 +531,8 @@ fn an_internal_listener_beyond_loopback_warns() {
         .any(|warning| warning.contains("internal listener"))
     };
     assert!(warns("0.0.0.0:9100"));
+    // A private network address warns too: the listener takes requests from anyone who reaches it.
+    assert!(warns("10.0.0.5:9100"));
     assert!(!warns("127.0.0.1:9100"));
 }
 

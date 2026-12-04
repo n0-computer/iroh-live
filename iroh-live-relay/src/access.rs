@@ -680,9 +680,10 @@ impl Config {
         }
         if let Some(internal) = moq.internal.listen.filter(|addr| !addr.ip().is_loopback()) {
             warnings.push(format!(
-                "moq-relay's internal listener on {internal} asks for no credential, and lists \
-                 every session with its address and path; bind it to loopback or a private \
-                 network"
+                "moq-relay's internal listener on {internal} asks for no credential: it lists \
+                 every session with its address and path, and POST /sessions/revalidate has the \
+                 relay decide its sessions again; bind it to loopback, or keep it behind a \
+                 firewall"
             ));
         }
         warnings
