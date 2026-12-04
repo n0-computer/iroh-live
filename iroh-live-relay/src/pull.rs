@@ -76,16 +76,17 @@ pub struct Limits {
     ///
     /// Defaults to 256.
     pub total: usize,
-    /// The most pulls one [`Client`] holds at once, over all its sessions.
+    /// The most pulls one client holds at once, over all its sessions.
     ///
-    /// Defaults to 16.
+    /// A browser counts as a client by its IP address, an iroh client by its
+    /// endpoint id. Defaults to 16.
     pub per_client: usize,
-    /// How many new dials one [`Client`] may start in a burst.
+    /// How many new dials one client may start in a burst.
     ///
     /// Joining a pull that is already dialing or live starts no dial.
     /// Defaults to 8.
     pub dial_burst: u32,
-    /// How long a [`Client`] waits to earn one more dial, up to [`dial_burst`](Self::dial_burst).
+    /// How long a client waits to earn one more dial, up to [`dial_burst`](Self::dial_burst).
     ///
     /// Defaults to five seconds.
     pub dial_interval: Duration,

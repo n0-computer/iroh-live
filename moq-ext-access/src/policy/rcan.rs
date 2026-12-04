@@ -471,12 +471,7 @@ where
 /// let camera = SigningKey::from_bytes(&[3; 32]);
 /// let member = MoqCapability::new().with_subscribe(moq_net::Prefix::all());
 /// let in_days = |days: u64| SystemTime::now() + Duration::from_secs(days * 24 * 3600);
-/// let to_alice = Chain::issue(
-///     &team,
-///     alice.verifying_key(),
-///     &member,
-///     in_days(30),
-/// );
+/// let to_alice = Chain::issue(&team, alice.verifying_key(), &member, in_days(30));
 /// // Alice hands the same grant on to her camera, for a day.
 /// let to_camera = to_alice
 ///     .delegate(&alice, camera.verifying_key(), None, in_days(1))
