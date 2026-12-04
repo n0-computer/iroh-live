@@ -274,16 +274,18 @@ impl Access {
 
     /// Starts the pull of `ticket` for a session that named it as `name`, if the session may pull.
     ///
-    /// With `--open-pulls` a session that reads the ticket's path may pull.
-    /// Without, the relay's pull policy must accept `request` at the ticket's
-    /// path, which takes an rcan chain. A browser has no request to pass,
-    /// since a JWT never pulls. Returns `None` for a session that reads the
-    /// path but may not pull: it reads what the publisher pushed there.
+    /// A session pulls only if it reads the ticket's path. With
+    /// `--open-pulls` that is enough. Without, the relay's pull policy must
+    /// also accept `request` at the ticket's path, which takes an rcan chain.
+    /// So a session policy that narrows what a chain reads also keeps it
+    /// from pulling. A browser has no request to pass, since a JWT never
+    /// pulls. Returns `None` for a session that reads the path but may not
+    /// pull: it reads what the publisher pushed there.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::PullDenied`] for a session that may neither pull
-    /// nor read the path, and as [`Pulls::start`] does.
+    /// Fails with [`Error::PullDenied`] for a session that may not read the
+    /// path, and as [`Pulls::start`] does.
     pub(crate) async fn start_pull(
         &self,
         pulls: &Pulls,
@@ -293,8 +295,13 @@ impl Access {
         reads_ticket: bool,
         request: Option<&PeerRequest>,
     ) -> Result<Option<PullGuard>, Error> {
+        if !reads_ticket {
+            return Err(e!(Error::PullDenied {
+                path: ticket.path().clone()
+            }));
+        }
         let may_pull = if self.open_pulls {
-            reads_ticket
+            true
         } else if let (Some(policy), Some(request)) = (&self.pull_tokens, request) {
             decide_within(&**policy, request, DECIDE_TIMEOUT)
                 .await
@@ -302,16 +309,11 @@ impl Access {
         } else {
             false
         };
-        match (may_pull, reads_ticket) {
-            (true, _) => pulls.start(client, name, ticket).map(Some),
-            (false, true) => {
-                debug!(path = %ticket.path(), "serving the ticket's path without a pull");
-                Ok(None)
-            }
-            (false, false) => Err(e!(Error::PullDenied {
-                path: ticket.path().clone()
-            })),
+        if !may_pull {
+            debug!(path = %ticket.path(), "serving the ticket's path without a pull");
+            return Ok(None);
         }
+        pulls.start(client, name, ticket).map(Some)
     }
 }
 

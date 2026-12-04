@@ -3088,6 +3088,51 @@ async fn a_token_that_only_reads_the_ticket_path_does_not_pull() {
     publisher.shutdown().await;
 }
 
+/// A session policy that admits what the relay's default admits, and lets nobody read.
+#[derive(Debug)]
+struct NoReads(Arc<dyn DynPolicy<iroh::EndpointId>>);
+
+impl Policy<iroh::EndpointId> for NoReads {
+    async fn decide(&self, request: &PeerRequest<iroh::EndpointId>) -> Decision {
+        let mut authorization = DynPolicy::decide(&*self.0, request).await?;
+        authorization.grant.subscribe = Default::default();
+        Ok(authorization)
+    }
+}
+
+/// A chain with read and use does not pull a ticket that the relay's session policy keeps it from reading.
+#[tokio::test]
+async fn a_session_policy_that_narrows_reads_keeps_a_chain_from_pulling() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let relay = TestRelay::with_config(principal_config(&team))
+        .start()
+        .await;
+    let access = relay.access();
+    access
+        .set_iroh_policy(NoReads(access.default_iroh_policy()))
+        .expect("a private relay");
+    let (publisher, broadcast, ticket) = start_publisher("narrowed").await;
+    let name = ticket.to_string();
+    let path = ticket.path().to_string();
+
+    let (_endpoint, client) = relay_node().await;
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
+    let chain = delegated_chain(&team, client.id(), capability, Duration::from_secs(600));
+    let link = attach_at_ticket(&client, &relay, &name, Some(chain));
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, &path).await,
+        "the relay pulled for a session its policy lets read nothing"
+    );
+
+    client.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
 /// A ticket's session publishes only what the path it dialed allows, and reads only the mount.
 ///
 /// The decision at the ticket's path adds reading the pulled broadcast and
