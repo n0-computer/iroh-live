@@ -766,18 +766,6 @@ pub(crate) struct RcanDelegateArgs {
 pub(crate) struct RcanInspectArgs {
     /// The chain: a token or binary chain file, or `-` for standard input.
     pub(crate) chain: PathBuf,
-
-    /// Checks the chain as a relay with this `--rcan-principal KEY[@ROOT]` does.
-    ///
-    /// The check leaves out the relay's other settings: its
-    /// --max-token-lifetime, its --rcan-revoked file, and the own paths it
-    /// may add. A relay may so refuse a chain this admits, or grant more.
-    #[arg(long, value_name = "KEY[@ROOT]")]
-    pub(crate) principal: Option<String>,
-
-    /// The endpoint id that presents the chain. Defaults to the one its last link names.
-    #[arg(long, value_name = "ID", requires = "principal")]
-    pub(crate) peer: Option<EndpointId>,
 }
 
 /// Arguments for `irl rcan revoke`.
