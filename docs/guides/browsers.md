@@ -87,6 +87,11 @@ streams that the server opens
 ([bug 2046262](https://bugzilla.mozilla.org/show_bug.cgi?id=2046262)), so
 `@moq/net` uses WebSocket there too.
 
+The fallback is plain `ws://` unless a TLS proxy fronts the HTTP port, so a
+private media relay that listens beyond loopback serves it only with
+`--websocket on`. See
+[The WebSocket fallback](../reference/relay.md#the-websocket-fallback).
+
 ## The web client
 
 The viewer and the publish page live in `iroh-live-relay/web`: two

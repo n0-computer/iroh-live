@@ -46,6 +46,7 @@ the media relay at once.
 | `--max-session <DURATION>` | `24h` | Bounds how long a session admitted with a token lasts |
 | `--max-token-lifetime <DURATION>` | `30d` | Refuses JWTs and chains that stay valid for longer, from when they are presented. `never` accepts any lifetime, and tokens that never expire |
 | `--open-pulls` | off | Lets any session that may read a ticket's path make the media relay pull it, see [Pulls](#pulls) |
+| `--websocket <WHEN>` | `auto` | Serves the WebSocket fallback for browsers without WebTransport: `auto`, `on` or `off`, see [The WebSocket fallback](#the-websocket-fallback) |
 | `-h`, `--help` | | Prints the flags |
 
 The prefix flags take a comma-separated list, such as `anon,demo`. A prefix
@@ -61,6 +62,27 @@ The HTTP port serves the web viewer to a plain GET or HEAD of `/` or of one
 of its files, and moq-relay's routes otherwise: `/certificate.sha256`,
 `/health`, `/announced`, `/fetch`, and the WebSocket fallback on every other
 path, for browsers without WebTransport.
+
+### The WebSocket fallback
+
+Browsers without WebTransport, and networks that block UDP, reach the media
+relay over a WebSocket on the HTTP port instead, with the same access rules.
+That port speaks plain HTTP, so the session is `ws://`, and a browser's
+token and media cross the network in clear, unless a TLS proxy in front of
+the port turns it into `wss://`.
+
+`--websocket auto`, the default, serves the fallback on an open media relay,
+and on a private one only if its HTTP listener is on loopback, such as
+`--http-bind 127.0.0.1:8080` behind a TLS proxy on the same machine. A
+private media relay that listens beyond loopback then serves no fallback,
+and browsers without WebTransport cannot connect. `--websocket on` serves it
+anyway, and warns at startup unless the listener is on loopback. `--websocket
+off` never serves it.
+
+The relay checks no `Origin` on a WebSocket upgrade, as it checks none on a
+WebTransport session: any page a browser opens may connect to a media relay
+it reaches. An open media relay is meant for a network where that is fine,
+so bind it to loopback on a shared machine.
 
 ## Access
 

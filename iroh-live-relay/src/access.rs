@@ -19,7 +19,7 @@ use tokio::sync::watch;
 use tracing::{debug, info};
 
 use crate::{
-    Config, Error, OwnPaths,
+    Config, Error, OwnPaths, WebSocketFallback,
     iroh_sessions::{ANON, anonymous_policy, relay_policy},
     pull::{Client, PullGuard, Pulls},
     tokens::IrohTokens,
@@ -323,6 +323,27 @@ impl Config {
         }
     }
 
+    /// Reports whether the relay serves the WebSocket fallback, as `--websocket` and the access mode decide.
+    ///
+    /// By default a private relay serves it only if its HTTP listener is on
+    /// loopback, since a `ws://` session elsewhere carries the browser's
+    /// token and media in clear.
+    #[must_use]
+    pub fn serves_websocket(&self) -> bool {
+        match self.websocket {
+            WebSocketFallback::On => true,
+            WebSocketFallback::Off => false,
+            WebSocketFallback::Auto => {
+                self.mode() == AccessMode::Open || self.http_listener().ip().is_loopback()
+            }
+        }
+    }
+
+    /// Returns the address the HTTP listener binds, before a free port replaces port 0.
+    fn http_listener(&self) -> std::net::SocketAddr {
+        self.http_bind.unwrap_or(self.bind)
+    }
+
     /// Reports whether any setting of a private relay is set.
     fn has_private_setting(&self) -> bool {
         let auth = &self.auth;
@@ -476,7 +497,7 @@ impl Config {
                         .to_owned(),
                 );
             }
-            let http = self.http_bind.unwrap_or(self.bind);
+            let http = self.http_listener();
             let browsers_admitted =
                 auth.url.is_none() && (auth.key.is_some() || !auth.public.subscribe.is_empty());
             if browsers_admitted && !http.ip().is_loopback() {
@@ -484,6 +505,13 @@ impl Config {
                     "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
                      loads: a browser's token is only as safe as the network; put a TLS proxy in \
                      front, or use a trusted network"
+                ));
+            }
+            if self.serves_websocket() && !http.ip().is_loopback() {
+                warnings.push(format!(
+                    "--websocket on: the WebSocket fallback on {http} is plain ws://, so a \
+                     browser without WebTransport sends its token and gets its media in clear; \
+                     put a TLS proxy in front, which browsers reach over wss://, or drop the flag"
                 ));
             }
         }

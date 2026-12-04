@@ -53,6 +53,8 @@ pub struct Relay {
     endpoint_id: EndpointId,
     quic_addr: SocketAddr,
     http_addr: SocketAddr,
+    /// Whether the HTTP listener serves the WebSocket fallback.
+    websocket: bool,
     /// Whether [`mount`](Self::mount) was called, so [`run`](Self::run) can warn if not.
     mounted: AtomicBool,
     /// Answers the browser admissions, unless an auth server does.
@@ -111,6 +113,8 @@ impl Relay {
         // Self-signed TLS. No ACME yet.
         relay_config.listen.tls.generate = vec!["localhost".to_string()];
         relay_config.web.http.listen = Some(http_bind);
+        let websocket = config.serves_websocket();
+        relay_config.web.ws = websocket;
         let mut moq = moq_relay::Relay::load(relay_config)
             .await
             .map_err(relay_error)?;
@@ -150,6 +154,7 @@ impl Relay {
             endpoint_id,
             quic_addr,
             http_addr,
+            websocket,
             mounted: AtomicBool::new(false),
             _admit_task: admit_task,
         };
@@ -191,6 +196,12 @@ impl Relay {
         self.http_addr
     }
 
+    /// Reports whether the HTTP listener serves the WebSocket fallback, as [`Config::serves_websocket`] decides.
+    #[must_use]
+    pub fn serves_websocket(&self) -> bool {
+        self.websocket
+    }
+
     /// Mounts the relay's iroh session handler on `router` under the moq ALPNs.
     ///
     /// `router` must belong to the endpoint the relay was bound with. The
@@ -215,8 +226,9 @@ impl Relay {
     ///
     /// Add routes to them and pass the result to [`with_web`](Self::with_web).
     /// moq-relay's routes serve `/certificate.sha256`, the WebSocket fallback
-    /// on every other path, and apply CORS to GETs. A plain GET or HEAD of `/`
-    /// or of a file of the viewer gets the viewer instead.
+    /// on every other path if [`serves_websocket`](Self::serves_websocket),
+    /// and apply CORS to GETs. A plain GET or HEAD of `/` or of a file of the
+    /// viewer gets the viewer instead.
     pub fn web_routes(&self) -> axum::Router {
         self.moq
             .web()

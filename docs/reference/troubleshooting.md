@@ -106,6 +106,14 @@ Open the media relay over `http://`, not `https://`. The page pins the media rel
 self-signed certificate, which only works from an `http:` page. See
 [Watch in a browser](../guides/browsers.md).
 
+### The browser connects, then fails with a 404 on `ws://`
+
+The browser has no usable WebTransport and fell back to WebSocket, which a
+private media relay listening beyond loopback does not serve, since a `ws://`
+session carries the token in clear. Use Chromium, or Firefox 153 or newer, or
+put a TLS proxy in front of the HTTP port and pass `--websocket on`. See
+[The WebSocket fallback](relay.md#the-websocket-fallback).
+
 ### The media relay exits with "no access setting"
 
 The media relay needs to know who may read from it. Pass `--auth-key` or

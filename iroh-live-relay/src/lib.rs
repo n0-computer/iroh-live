@@ -172,6 +172,16 @@ pub struct Config {
     #[arg(long)]
     pub open_pulls: bool,
 
+    /// When to serve the WebSocket fallback, for browsers without WebTransport.
+    ///
+    /// The fallback runs on the plain HTTP port, so a `ws://` session sends a
+    /// browser's token, and its media, in clear. `auto` serves it on an open
+    /// relay, and on a private one only if its HTTP listener is on loopback,
+    /// as behind a TLS proxy on the same machine, which browsers reach over
+    /// `wss://`.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t)]
+    pub websocket: WebSocketFallback,
+
     /// Bounds the pulls the media relay holds and starts.
     #[arg(skip)]
     pub pull_limits: PullLimits,
@@ -264,6 +274,24 @@ pub enum OwnPaths {
     None,
     /// Every client, with a token or without. Anyone can make a new endpoint id, so anyone may publish.
     Everyone,
+}
+
+/// When the relay serves moq-relay's WebSocket fallback, as `--websocket` takes it.
+///
+/// The fallback carries a session over TCP on the HTTP port, for browsers
+/// without WebTransport and networks that block UDP. That port speaks plain
+/// HTTP, so unless a TLS proxy fronts it the session is `ws://`, and a
+/// browser's token and media cross the network in clear.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+#[non_exhaustive]
+pub enum WebSocketFallback {
+    /// On an open relay, and on a private one whose HTTP listener is on loopback.
+    #[default]
+    Auto,
+    /// Always, on a private relay too: put a TLS proxy in front, or tokens go in clear.
+    On,
+    /// Never: browsers without WebTransport cannot connect.
+    Off,
 }
 
 /// What sessions without a token may do: the `--auth-public-*` flags.
@@ -398,7 +426,11 @@ fn print_startup(relay: &Relay) {
     } else {
         println!("  WebTransport on UDP {quic_port}, web viewer on TCP {http_port}");
     }
-    println!("  browsers without WebTransport fall back to WebSocket on TCP {http_port}");
+    if relay.serves_websocket() {
+        println!("  browsers without WebTransport fall back to WebSocket on TCP {http_port}");
+    } else {
+        println!("  no WebSocket fallback, so browsers need WebTransport; see --websocket");
+    }
 }
 
 /// Returns `bind` with a port that is free over both UDP and TCP, when `bind` asks for any port.

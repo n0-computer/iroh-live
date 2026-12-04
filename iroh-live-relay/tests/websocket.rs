@@ -3,7 +3,7 @@
 use std::future::IntoFuture;
 
 use iroh_live_node::test_util::{endpoint, step};
-use iroh_live_relay::{Config, Relay};
+use iroh_live_relay::{Config, Relay, WebSocketFallback};
 use moq_net::origin;
 use n0_future::task::AbortOnDropHandle;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,11 +15,24 @@ struct Running {
     _task: AbortOnDropHandle<()>,
 }
 
+/// Starts an open relay on loopback.
 async fn start() -> Running {
-    let endpoint = endpoint().await;
     let mut config = Config::default();
     config.bind = "127.0.0.1:0".parse().expect("an address");
     config.auth.open = true;
+    start_with(config).await
+}
+
+/// Returns the config of a private relay on every address, whose public area `demo/` sessions without a token read.
+fn private_beyond_loopback() -> Config {
+    let mut config = Config::default();
+    config.bind = "[::]:0".parse().expect("an address");
+    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+    config
+}
+
+async fn start_with(config: Config) -> Running {
+    let endpoint = endpoint().await;
     let relay = Relay::bind(config, endpoint.clone())
         .await
         .expect("the relay binds")
@@ -90,6 +103,39 @@ async fn a_head_of_the_viewer_answers_like_its_get() {
         assert!(response.contains("text/html"), "{path}: {response}");
         assert!(!response.contains("<html"), "{path}: {response}");
     }
+}
+
+/// Dials the relay at `port` over the WebSocket fallback, as a client without WebTransport.
+async fn websocket(port: u16) -> moq_tokio::Result<moq_tokio::Connection> {
+    let url = format!("ws://127.0.0.1:{port}/demo");
+    step(
+        "the WebSocket session",
+        client()
+            .with_subscriber(moq_tokio::origin::spawn())
+            .connect(url.parse::<url::Url>().expect("a url"))
+            .into_future(),
+    )
+    .await
+}
+
+/// A private relay beyond loopback serves no WebSocket fallback, whose `ws://` would carry tokens in clear, unless asked to.
+#[tokio::test]
+async fn a_private_relay_beyond_loopback_serves_websocket_only_when_asked() {
+    let relay = start_with(private_beyond_loopback()).await;
+    assert!(websocket(relay.port).await.is_err());
+
+    let mut config = private_beyond_loopback();
+    config.websocket = WebSocketFallback::On;
+    let relay = start_with(config).await;
+    let session = websocket(relay.port).await.expect("the fallback connects");
+    assert_eq!(session.transport(), Some(moq_tokio::Transport::WebSocket));
+
+    let mut config = private_beyond_loopback();
+    config.bind = "127.0.0.1:0".parse().expect("an address");
+    let relay = start_with(config).await;
+    let _session = websocket(relay.port)
+        .await
+        .expect("the fallback connects on loopback");
 }
 
 /// A client without WebTransport reads over the WebSocket fallback what another published over WebTransport.

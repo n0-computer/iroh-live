@@ -303,6 +303,48 @@ fn the_startup_line_names_the_mode_and_the_warnings_follow() {
     );
 }
 
+/// The WebSocket fallback, plain `ws://` on the HTTP port, is off on a private relay beyond loopback unless asked for, and then warns.
+#[test]
+fn the_websocket_fallback_stays_off_where_it_would_carry_tokens_in_clear() {
+    let keys = KeysFile::new();
+    let key = keys.arg();
+    let serves = |args: &[&str]| parse(args).serves_websocket();
+    assert!(serves(&["--auth-open"]));
+    assert!(!serves(&["--auth-open", "--websocket", "off"]));
+    assert!(serves(&["--auth-key", key, "--bind", "127.0.0.1:0"]));
+    // A TLS proxy on the same machine serves it over `wss://`.
+    assert!(serves(&[
+        "--auth-key",
+        key,
+        "--http-bind",
+        "127.0.0.1:8080"
+    ]));
+    assert!(!serves(&["--auth-key", key]));
+    assert!(!serves(&["--auth-public-subscribe", "demo"]));
+    assert!(!serves(&[
+        "--auth-key",
+        key,
+        "--bind",
+        "127.0.0.1:0",
+        "--websocket",
+        "off"
+    ]));
+    assert!(serves(&["--auth-key", key, "--websocket", "on"]));
+
+    let in_clear = |access: &Access| {
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("ws://") && warning.contains("in clear"))
+    };
+    let exposed = load(&["--auth-key", key, "--websocket", "on"]).expect("private");
+    assert!(in_clear(&exposed), "{:?}", exposed.warnings);
+    let default = load(&["--auth-key", key]).expect("private");
+    assert!(!in_clear(&default), "{:?}", default.warnings);
+    let local = load(&["--auth-key", key, "--bind", "127.0.0.1:0"]).expect("private");
+    assert!(local.warnings.is_empty(), "{:?}", local.warnings);
+}
+
 /// The startup line names the public area, a public area that reads everything or iroh paths warns, and a stray empty prefix is refused.
 #[test]
 fn a_public_area_is_named_and_a_wide_one_warns() {

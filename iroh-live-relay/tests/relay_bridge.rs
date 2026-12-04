@@ -22,7 +22,7 @@ use iroh_live_node::{
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{
-    Access, Config, OwnPaths, Relay,
+    Access, Config, OwnPaths, Relay, WebSocketFallback,
     pull::{Client, Limits, Pulls},
 };
 use moq_auth::{Algorithm, Claims, Key, KeySet};
@@ -123,6 +123,21 @@ impl TestRelay {
             .parse()
             .expect("valid url")
     }
+
+    /// Returns the URL a browser without WebTransport dials, on the HTTP port QUIC shares.
+    ///
+    /// Only a relay started with [`websocket`](TestRelayBuilder::websocket)
+    /// serves it, since the test relays bind beyond loopback.
+    fn ws_url(&self) -> url::Url {
+        format!("ws://localhost:{}", self.noq_addr.port())
+            .parse()
+            .expect("valid url")
+    }
+
+    /// Returns the URLs a browser dials: over WebTransport, and over the WebSocket fallback.
+    fn browser_urls(&self) -> [url::Url; 2] {
+        [self.url(), self.ws_url()]
+    }
 }
 
 impl TestRelayBuilder {
@@ -143,6 +158,12 @@ impl TestRelayBuilder {
     /// Pulls the ticket a session names in its path, as `--open-pulls` does.
     fn open_pulls(mut self) -> Self {
         self.iroh_live_config().open_pulls = true;
+        self
+    }
+
+    /// Serves the WebSocket fallback, as `--websocket on` does.
+    fn websocket(mut self) -> Self {
+        self.iroh_live_config().websocket = WebSocketFallback::On;
         self
     }
 
@@ -1940,49 +1961,61 @@ async fn an_iroh_client_with_a_bad_token_is_refused() {
 }
 
 /// With a key, a browser's signed token decides what it publishes, and a bad one is refused.
+///
+/// Over WebTransport and the WebSocket fallback alike.
 #[tokio::test]
 async fn a_browser_with_a_signed_token_publishes_where_it_allows() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
-    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let relay = TestRelay::shipped().keys(&keys).websocket().start().await;
 
-    let browser = moq_tokio::origin::spawn();
-    // Two segments, which the public rule refuses.
-    let _cam = browser
-        .route("studio/cam", origin::RouteOptions::default())
-        .expect("broadcast");
-    let mut url = relay.url();
-    url.query_pairs_mut()
-        .append_pair("jwt", &jwt(&keys, claims(&["studio"], &[""])));
-    let _session = established(noq_client().with_publisher(browser.consume()).connect(url)).await;
-    routed(&relay.cluster.origin.consume(), "studio/cam").await;
+    for (index, base) in relay.browser_urls().into_iter().enumerate() {
+        let browser = moq_tokio::origin::spawn();
+        // Two segments, which the public rule refuses.
+        let cam = format!("studio/cam{index}");
+        let _cam = browser
+            .route(cam.as_str(), origin::RouteOptions::default())
+            .expect("broadcast");
+        let mut url = base.clone();
+        url.query_pairs_mut()
+            .append_pair("jwt", &jwt(&keys, claims(&["studio"], &[""])));
+        let _session =
+            established(noq_client().with_publisher(browser.consume()).connect(url)).await;
+        routed(&relay.cluster.origin.consume(), &cam).await;
 
-    // A forged token: the session must not publish, even a name the public
-    // rule would allow.
-    let forger = moq_tokio::origin::spawn();
-    let _screen = forger
-        .route("anon/screen", origin::RouteOptions::default())
-        .expect("broadcast");
-    let _studio = forger
-        .route("studio/screen", origin::RouteOptions::default())
-        .expect("broadcast");
-    let mut forged = relay.url();
-    forged
-        .query_pairs_mut()
-        .append_pair("jwt", &jwt(&signing_keys(), claims(&["studio"], &[""])));
-    let forged = noq_client()
-        .with_publisher(forger.consume())
-        .connect(forged);
-    // The client's half of the handshake may complete before the refusal.
-    // Held, since dropping the connection would close the session.
-    let _forged = tokio::time::timeout(TIMEOUT, forged.clone().into_future()).await;
-    for path in ["anon/screen", "studio/screen"] {
-        assert!(
-            !routed_soon(&relay.cluster.origin, path).await,
-            "a session with a forged token published {path}"
-        );
+        // A forged token: the session must not publish, even a name the
+        // public rule would allow.
+        let forger = moq_tokio::origin::spawn();
+        let screens = [
+            format!("anon/screen{index}"),
+            format!("studio/screen{index}"),
+        ];
+        let _screens = screens
+            .iter()
+            .map(|path| {
+                forger
+                    .route(path.as_str(), origin::RouteOptions::default())
+                    .expect("broadcast")
+            })
+            .collect::<Vec<_>>();
+        let mut forged = base.clone();
+        forged
+            .query_pairs_mut()
+            .append_pair("jwt", &jwt(&signing_keys(), claims(&["studio"], &[""])));
+        let forged = noq_client()
+            .with_publisher(forger.consume())
+            .connect(forged);
+        // The client's half of the handshake may complete before the refusal.
+        // Held, since dropping the connection would close the session.
+        let _forged = tokio::time::timeout(TIMEOUT, forged.clone().into_future()).await;
+        for path in &screens {
+            assert!(
+                !routed_soon(&relay.cluster.origin, path).await,
+                "{base}: a session with a forged token published {path}"
+            );
+        }
+        drop(browser);
     }
-    drop(browser);
 }
 
 /// With a key file, a browser's token verifies against the keys the file holds now.
@@ -2062,11 +2095,16 @@ async fn a_rotated_key_file_takes_effect_for_iroh_clients() {
 /// The client's half of the handshake may complete before a refusal, so
 /// check the relay's cluster for the broadcast.
 async fn browser_publishing(relay: &TestRelay, path: &str, token: &str) -> Box<dyn std::any::Any> {
+    browser_publishing_at(relay.url(), path, token).await
+}
+
+/// Publishes `path` as a browser that dials `url` with `token`, and returns what keeps it published.
+async fn browser_publishing_at(url: url::Url, path: &str, token: &str) -> Box<dyn std::any::Any> {
     let browser = moq_tokio::origin::spawn();
     let route = browser
         .route(path, origin::RouteOptions::default())
         .expect("broadcast");
-    let mut url = relay.url();
+    let mut url = url;
     url.query_pairs_mut().append_pair("jwt", token);
     let connection = noq_client().with_publisher(browser.consume()).connect(url);
     let session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
@@ -2337,23 +2375,33 @@ async fn a_relay_link_waits_for_a_relay_that_is_down_at_attach() {
 
 /// A private relay without a public area refuses sessions without a token, own paths included.
 ///
+/// Browsers are refused over WebTransport and the WebSocket fallback alike.
 /// An iroh client's relay link reports the refusal.
 #[tokio::test]
 async fn a_private_relay_refuses_sessions_without_a_token() {
     let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::shipped().keys(&signing_keys()).start().await;
+    let relay = TestRelay::shipped()
+        .keys(&signing_keys())
+        .websocket()
+        .start()
+        .await;
 
-    let browser = moq_tokio::origin::spawn();
-    let _screen = browser
-        .route("anon/screen", origin::RouteOptions::default())
-        .expect("broadcast");
-    let connection = noq_client()
-        .with_publisher(browser.consume())
-        .connect(relay.url());
-    // The client's half of the handshake may complete before the refusal.
-    // Held, since dropping the connection would close the session.
-    let _session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
-    assert!(!routed_soon(&relay.cluster.origin, "anon/screen").await);
+    for url in relay.browser_urls() {
+        let browser = moq_tokio::origin::spawn();
+        let _screen = browser
+            .route("anon/screen", origin::RouteOptions::default())
+            .expect("broadcast");
+        let connection = noq_client()
+            .with_publisher(browser.consume())
+            .connect(url.clone());
+        // The client's half of the handshake may complete before the refusal.
+        // Held, since dropping the connection would close the session.
+        let _session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
+        assert!(
+            !routed_soon(&relay.cluster.origin, "anon/screen").await,
+            "{url} admitted a session without a token"
+        );
+    }
 
     let (_endpoint, client) = relay_node().await;
     let (own, _own) = publish_own(&client, "cam");
@@ -3519,7 +3567,8 @@ async fn a_ticket_with_a_token_in_the_path_is_refused_on_every_transport() {
 /// On a relay with a public area, a token that does not verify is refused, never given the public area.
 ///
 /// Without a public area a refusal and a fallback to it look the same, so
-/// this checks iroh clients, WebTransport and the HTTP routes with one.
+/// this checks iroh clients, WebTransport, the WebSocket fallback and the
+/// HTTP routes with one.
 #[tokio::test]
 async fn a_bad_token_never_falls_back_to_the_public_area() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -3530,6 +3579,7 @@ async fn a_bad_token_never_falls_back_to_the_public_area() {
     let relay = TestRelay::with_config(config)
         .keys(&keys)
         .http()
+        .websocket()
         .start()
         .await;
     let _stage = relay
@@ -3552,6 +3602,8 @@ async fn a_bad_token_never_falls_back_to_the_public_area() {
     assert!((400..500).contains(&status), "answered {status}: {body}");
     let _browser = browser_publishing(&relay, "demo/browser", &forged).await;
     assert!(!routed_soon(&relay.cluster.origin, "demo/browser").await);
+    let _ws_browser = browser_publishing_at(relay.ws_url(), "demo/ws-browser", &forged).await;
+    assert!(!routed_soon(&relay.cluster.origin, "demo/ws-browser").await);
     let (_endpoint, client) = relay_node().await;
     let _cam = publish_at(&client, "demo/forged");
     let link = attach_with_token(&client, &relay, Some(forged));
