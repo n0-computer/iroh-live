@@ -425,32 +425,18 @@ mod tests {
         out
     }
 
-    /// The layout is the shared one: version, admin, then each boundary's key and verbs.
-    #[test]
-    fn golden_layout() {
-        let mut cap = ResourceCap::prefix(b"kv/", Verbs::READ | Verbs::LIST);
-        cap.admin = 0x01;
-        let bytes = encode(&cap);
-        assert_eq!(
-            bytes,
-            [
-                1, 0x01, 2, 3, b'k', b'v', b'/', 0x03, 3, b'k', b'v', b'0', 0x00
-            ]
-        );
-        assert_eq!(bytes, wire(VERSION, 0x01, &[(b"kv/", 0x03), (b"kv0", 0)]));
-        assert_eq!(decode(&bytes), Some(cap));
-    }
-
-    /// A moq grant of `read,write:moq/live/alice/` has the bytes another tool writes for it.
+    /// A moq grant of `read,write:moq/live/alice/` with an admin bit has the bytes another tool writes for it.
     #[test]
     fn golden_moq_grant() {
-        let cap = ResourceCap::prefix(b"moq/live/alice/", Verbs::READ | Verbs::WRITE);
-        let mut expected = vec![1, 0, 2, 15];
+        let mut cap = ResourceCap::prefix(b"moq/live/alice/", Verbs::READ | Verbs::WRITE);
+        cap.admin = 0x01;
+        let mut expected = vec![1, 0x01, 2, 15];
         expected.extend_from_slice(b"moq/live/alice/");
         expected.extend_from_slice(&[0x05, 15]);
         expected.extend_from_slice(b"moq/live/alice0");
         expected.push(0);
         assert_eq!(encode(&cap), expected);
+        assert_eq!(decode(&expected), Some(cap));
     }
 
     #[test]

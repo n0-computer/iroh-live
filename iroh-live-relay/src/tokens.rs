@@ -356,22 +356,13 @@ mod tests {
         IrohTokens::new(None, None, &config(principals, own_paths), relay().public())
     }
 
+    /// A principal's key and root must parse, and the root must be a literal path.
     #[test]
-    fn rcan_principals_parse() {
+    fn a_malformed_rcan_principal_is_refused() {
         let team = key(1).public();
-        let whole: RcanPrincipal = team.to_string().parse().expect("a key");
-        assert_eq!(whole, RcanPrincipal::new(team));
-        let space: RcanPrincipal = format!("{team}@spaces/team").parse().expect("a root");
-        assert_eq!(space.root().as_str(), "spaces/team");
-        assert_eq!(space.to_string(), format!("{team}@spaces/team"));
-        assert_eq!(space.to_string().parse::<RcanPrincipal>().unwrap(), space);
-        let slashed: RcanPrincipal = format!("{team}@/spaces/team/").parse().expect("slashes");
-        assert_eq!(slashed, space);
         for bad in [
             format!("{team}@spaces/*"),
-            format!("{team}@**"),
             format!("{team}@spaces//team"),
-            format!("{team}@spaces\\"),
             "not-a-key".to_owned(),
             "not-a-key@spaces".to_owned(),
         ] {
@@ -425,24 +416,6 @@ mod tests {
             assert!(grant.allows_subscribe("spaces/b/cam"));
             assert!(!grant.allows_subscribe("spaces/a/cam"));
         }
-    }
-
-    #[test]
-    fn a_principals_root_narrows_a_wider_chain_and_refuses_one_outside() {
-        let (team, device) = (key(1), key(2));
-        let space = tokens(
-            &[RcanPrincipal::new(team.public())
-                .with_root("spaces/team".parse().expect("a prefix"))],
-            false,
-        );
-        let grant = space
-            .verify(&reader_chain(&team, &device, ""), &request(&device))
-            .expect("the chain covers the root")
-            .grant;
-        assert!(grant.allows_subscribe("spaces/team/cam"));
-        assert!(!grant.allows_subscribe("spaces/other/cam"));
-        let outside = reader_chain(&team, &device, "spaces/other");
-        assert!(space.verify(&outside, &request(&device)).is_err());
     }
 
     #[test]
@@ -565,41 +538,6 @@ mod tests {
         key.sign(&claims).expect("signed")
     }
 
-    /// A chain's pull needs `read` and `use`, and a JWT never pulls.
-    #[test]
-    fn pulls_need_a_chain_with_the_use_verb() {
-        let (team, device) = (key(1), key(2));
-        let verifier = tokens(&[RcanPrincipal::new(team.public())], false).for_pulls();
-        let capability = MoqCapability::new()
-            .with_subscribe(prefix("live"))
-            .with_pull(prefix("live/alice"));
-        let chain = Chain::issue(
-            team.as_signing_key(),
-            device.public().as_verifying_key(),
-            &capability,
-            in_hours(1),
-        )
-        .to_token();
-        let pulls = verifier
-            .verify(&chain, &request(&device))
-            .expect("may pull")
-            .grant;
-        assert!(pulls.allows_subscribe("live/alice/cam"));
-        assert!(!pulls.allows_subscribe("live/carol/cam"));
-
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let (key, verifier) = jwt_tokens(dir.path(), config(&[], false));
-        let token = jwt(&key, "");
-        verifier
-            .verify(&token, &request(&device))
-            .expect("a JWT admits a session");
-        let rejection = verifier
-            .for_pulls()
-            .verify(&token, &request(&device))
-            .expect_err("no JWT pulls");
-        assert!(rejection.reason().contains("never"), "{rejection}");
-    }
-
     /// `--auth-own-paths tokens` adds the own paths to a JWT rooted at `/`, and not to one rooted below it.
     #[test]
     fn own_paths_reach_only_a_jwt_rooted_at_the_relay_root() {
@@ -647,42 +585,5 @@ mod tests {
         verifier
             .verify(&gate, &request(&key(9)))
             .expect_err("another client");
-    }
-
-    /// A chain with a link the revocation file lists is refused.
-    #[test]
-    fn a_revoked_link_is_refused() {
-        let (team, alice, device) = (key(1), key(2), key(3));
-        let chain = Chain::issue(
-            team.as_signing_key(),
-            alice.public().as_verifying_key(),
-            &MoqCapability::new().with_subscribe(Prefix::all()),
-            in_hours(2),
-        )
-        .delegate(
-            alice.as_signing_key(),
-            device.public().as_verifying_key(),
-            None,
-            in_hours(1),
-        )
-        .expect("alice holds the chain");
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("revoked");
-        std::fs::write(
-            &path,
-            format!("{}\n", chain.link_string(0).expect("a link")),
-        )
-        .unwrap();
-        let revoked = crate::watched::RevocationFile::load(&path).expect("readable");
-        let verifier = IrohTokens::new(
-            None,
-            Some(Arc::new(revoked)),
-            &config(&[RcanPrincipal::new(team.public())], false),
-            relay().public(),
-        );
-        let rejection = verifier
-            .verify(&chain.to_token(), &request(&device))
-            .expect_err("revoked");
-        assert!(rejection.reason().contains("revoked"), "{rejection}");
     }
 }

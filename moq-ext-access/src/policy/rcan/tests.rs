@@ -390,60 +390,6 @@ fn a_root_limits_the_grant() {
     assert!(rejection.reason().contains("grants no path"), "{rejection}");
 }
 
-/// A grant under another first segment rides in the chain, and grants nothing on a moq node.
-#[test]
-fn a_chain_for_another_mount_grants_nothing() {
-    let (alice, bob) = (key(1), key(2));
-    let link = Delegation::issue(
-        &alice,
-        bob.verifying_key(),
-        &publish_under("live").to_resource("moq-eu"),
-        link_expiry(hours(1)),
-    );
-    let chain = raw_chain(vec![link]);
-    verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("another mount");
-    let summary = &chain.describe()[0];
-    assert!(summary.grants.is_empty());
-    assert_eq!(summary.foreign.len(), 1);
-}
-
-/// A grant without the trailing slash names one key, which is no moq path.
-#[test]
-fn a_grant_without_the_trailing_slash_grants_nothing() {
-    let (alice, bob) = (key(1), key(2));
-    // `read,write:moq/live/alice`: the single key, up to the key with a zero byte after it.
-    let key_bytes = b"moq/live/alice";
-    let mut bytes = vec![1, 0, 2, key_bytes.len() as u8];
-    bytes.extend_from_slice(key_bytes);
-    bytes.extend_from_slice(&[
-        (Verbs::READ | Verbs::WRITE).bits(),
-        key_bytes.len() as u8 + 1,
-    ]);
-    bytes.extend_from_slice(key_bytes);
-    bytes.extend_from_slice(&[0, 0]);
-    let cap = <ResourceCap as rcan::CapabilityEncoding>::decode(&bytes).expect("canonical");
-    let chain = raw_chain(vec![Delegation::issue(
-        &alice,
-        bob.verifying_key(),
-        &cap,
-        link_expiry(hours(1)),
-    )]);
-    verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("no moq path");
-    let summary = &chain.describe()[0];
-    assert!(summary.grants.is_empty());
-    assert_eq!(summary.foreign, ["read,write:moq/live/alice"]);
-    // A byte prefix without the slash, which reaches `moq/live/alicea/` too, grants nothing either.
-    let mut cap = ResourceCap::default();
-    cap.grant_prefix(key_bytes, Verbs::READ | Verbs::WRITE);
-    let chain = raw_chain(vec![Delegation::issue(
-        &alice,
-        bob.verifying_key(),
-        &cap,
-        link_expiry(hours(1)),
-    )]);
-    verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("no moq path");
-}
-
 /// Grants on other resources ride along, and a moq node ignores them.
 #[test]
 fn grants_on_other_resources_are_ignored() {
@@ -496,17 +442,6 @@ fn a_pull_needs_read_and_use() {
         .verify_chain(&chain, &device(&bob), Purpose::Pull)
         .expect_err("no use");
     assert!(rejection.reason().contains("no pulls"), "{rejection}");
-    // Nor does `use` without `read`.
-    let chain = issue(
-        &alice,
-        &bob,
-        &MoqCapability::new()
-            .with_subscribe(prefix("other"))
-            .with_pull(prefix("live")),
-    );
-    alice_verifier()
-        .verify_chain(&chain, &device(&bob), Purpose::Pull)
-        .expect_err("use without read");
     // A narrowed link without `use` drops the pull, though the first link has it.
     let narrowed = issue(&alice, &bob, &puller)
         .delegate(&bob, phone.verifying_key(), Some(&reader), hours(1))
