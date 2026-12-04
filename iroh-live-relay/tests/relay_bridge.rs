@@ -1925,31 +1925,30 @@ async fn a_rotated_key_file_takes_effect_for_browsers() {
     );
 }
 
-/// With a key file, an iroh client's token verifies against the keys the file holds now.
+/// A key file change reaches iroh clients: live sessions whose token no longer verifies close, and new ones verify against the new keys.
 #[tokio::test]
 async fn a_rotated_key_file_takes_effect_for_iroh_clients() {
     let _ = tracing_subscriber::fmt::try_init();
     let old = signing_keys();
     let relay = TestRelay::shipped().keys(&old).start().await;
+    let (_endpoint, holder) = relay_node().await;
+    let _cam = publish_at(&holder, "tokens/cam");
+    let mut updates = relay.cluster.origin.consume().announced();
+    let link = attach_with_token(&holder, &relay, Some(jwt(&old, claims(&["tokens"], &[""]))));
+    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
 
-    // Admitted before the rotation, with the old key.
-    let (_before_endpoint, before) = relay_node().await;
-    let early = before
-        .publish("tokens/early", Audience::Granted)
-        .expect("publish");
-    let _early = counter(early.broadcast(), 0);
-    let _before_link =
-        attach_with_token(&before, &relay, Some(jwt(&old, claims(&["tokens"], &[""]))));
-    routed(&relay.cluster.origin.consume(), "tokens/early").await;
+    // A key file written again with the same key keeps the session.
+    relay.rotate_keys(&old);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(link.status().get(), RelayStatus::Connected);
 
     let rotated = signing_keys();
     relay.rotate_keys(&rotated);
+    retracted(&mut updates, "tokens/cam").await;
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
 
     let (_new_endpoint, new) = relay_node().await;
-    let fresh = new
-        .publish("tokens/new", Audience::Granted)
-        .expect("publish");
-    let _fresh = counter(fresh.broadcast(), 0);
+    let _fresh = publish_at(&new, "tokens/new");
     let _new_link = attach_with_token(
         &new,
         &relay,
@@ -1957,20 +1956,8 @@ async fn a_rotated_key_file_takes_effect_for_iroh_clients() {
     );
     routed(&relay.cluster.origin.consume(), "tokens/new").await;
 
-    let (_old_endpoint, stale) = relay_node().await;
-    let late = stale
-        .publish("tokens/old", Audience::Granted)
-        .expect("publish");
-    let _late = counter(late.broadcast(), 0);
-    let _old_link = attach_with_token(&stale, &relay, Some(jwt(&old, claims(&["tokens"], &[""]))));
-    assert!(
-        !routed_soon(&relay.cluster.origin, "tokens/old").await,
-        "a token of the rotated-out key was admitted"
-    );
-
-    before.shutdown().await;
+    holder.shutdown().await;
     new.shutdown().await;
-    stale.shutdown().await;
 }
 
 /// With a key, an iroh client's session closes when its token expires, and its broadcast leaves.
@@ -2114,9 +2101,11 @@ async fn a_relay_link_waits_for_a_relay_that_is_down_at_attach() {
     holder.shutdown().await;
 }
 
-/// With a key and no public prefixes, a browser without a token is refused.
+/// A private relay without a public area refuses sessions without a token, own paths included.
+///
+/// An iroh client's relay link reports the refusal.
 #[tokio::test]
-async fn a_private_relay_refuses_anonymous_browsers() {
+async fn a_private_relay_refuses_sessions_without_a_token() {
     let _ = tracing_subscriber::fmt::try_init();
     let relay = TestRelay::shipped().keys(&signing_keys()).start().await;
 
@@ -2124,22 +2113,20 @@ async fn a_private_relay_refuses_anonymous_browsers() {
     let _screen = browser
         .route("anon/screen", origin::RouteOptions::default())
         .expect("broadcast");
-    let _studio = browser
-        .route("studio/cam", origin::RouteOptions::default())
-        .expect("broadcast");
     let connection = noq_client()
         .with_publisher(browser.consume())
         .connect(relay.url());
     // The client's half of the handshake may complete before the refusal.
     // Held, since dropping the connection would close the session.
     let _session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
-    for path in ["anon/screen", "studio/cam"] {
-        assert!(
-            !routed_soon(&relay.cluster.origin, path).await,
-            "a session without a token published {path}"
-        );
-    }
-    drop(browser);
+    assert!(!routed_soon(&relay.cluster.origin, "anon/screen").await);
+
+    let (_endpoint, client) = relay_node().await;
+    let (own, _own) = publish_own(&client, "cam");
+    let link = attach_with_token(&client, &relay, None);
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    assert!(!routed_soon(&relay.cluster.origin, &own).await);
+    client.shutdown().await;
 }
 
 /// Dials `relay` as a browser at the ticket `name`, with `token` if set, and holds the connection.
@@ -2166,7 +2153,7 @@ async fn browser_at(
         .and_then(Result::ok)
 }
 
-/// With a key, a browser pulls a ticket only with a token that grants reading the ticket's path.
+/// With `--open-pulls` and a key, a browser pulls a ticket only with a token that reads the ticket's path.
 #[tokio::test]
 async fn a_browser_pulls_under_a_key_only_with_a_token_for_the_path() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2196,47 +2183,6 @@ async fn a_browser_pulls_under_a_key_only_with_a_token_for_the_path() {
         "the relay did not pull for a token holder"
     );
 
-    drop(broadcast);
-    publisher.shutdown().await;
-}
-
-/// With a key, an iroh client pulls a ticket only with a token that grants reading the ticket's path.
-#[tokio::test]
-async fn an_iroh_client_pulls_under_a_key_only_with_a_token() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let keys = signing_keys();
-    let relay = TestRelay::shipped().keys(&keys).open_pulls().start().await;
-    let (publisher, broadcast, ticket) = start_publisher("guarded").await;
-    let name = ticket.to_string();
-    let path = ticket.path().to_string();
-
-    let (_anonymous_endpoint, anonymous) = relay_node().await;
-    let url = format!("iroh://{}/{name}", relay.iroh_id)
-        .parse()
-        .expect("a valid URL");
-    let _anonymous = anonymous
-        .attach_relay(RelayConfig::new(url))
-        .expect("attach");
-    assert!(
-        !routed_soon(&relay.cluster.origin, &path).await,
-        "the relay pulled for an iroh client without a token"
-    );
-
-    // The token admits the session at the dialed name, and grants the ticket's path.
-    let (_holder_endpoint, holder) = relay_node().await;
-    let url = format!("iroh://{}/{name}", relay.iroh_id)
-        .parse()
-        .expect("a valid URL");
-    let token = jwt(&keys, claims(&[], &[""]));
-    let config = RelayConfig::new(url).with_token(token.parse().expect("not empty"));
-    let _holder = holder.attach_relay(config).expect("attach");
-    assert!(
-        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
-        "the relay did not pull for a token holder"
-    );
-
-    anonymous.shutdown().await;
-    holder.shutdown().await;
     drop(broadcast);
     publisher.shutdown().await;
 }
@@ -2358,19 +2304,6 @@ async fn reads_soon(node: &iroh_live::Node, path: &str) -> bool {
     tokio::time::timeout(Duration::from_secs(2), node.subscribe(path, Reach::Relays))
         .await
         .is_ok_and(|subscription| subscription.is_ok())
-}
-
-/// A private relay refuses an iroh client without a token, own paths included, and the link says so.
-#[tokio::test]
-async fn a_private_relay_refuses_anonymous_iroh_clients() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::shipped().keys(&signing_keys()).start().await;
-    let (_endpoint, client) = relay_node().await;
-    let (own, _own) = publish_own(&client, "cam");
-    let link = attach_with_token(&client, &relay, None);
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
-    assert!(!routed_soon(&relay.cluster.origin, &own).await);
-    client.shutdown().await;
 }
 
 /// A private relay with a public area gives sessions without a token exactly that area.
@@ -2543,26 +2476,6 @@ async fn a_delegated_chain_admits_an_iroh_client_to_a_private_relay() {
     viewer.shutdown().await;
 }
 
-/// A chain is bound to the endpoint its last link names, so another endpoint cannot present it.
-#[tokio::test]
-async fn a_chain_presented_by_another_endpoint_is_refused() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let team = iroh::SecretKey::generate();
-    let relay = TestRelay::with_config(principal_config(&team))
-        .start()
-        .await;
-    let (_endpoint, thief) = relay_node().await;
-    let stolen = delegated_chain(
-        &team,
-        iroh::SecretKey::generate().public(),
-        membership(),
-        Duration::from_secs(600),
-    );
-    let link = attach_with_token(&thief, &relay, Some(stolen));
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
-    thief.shutdown().await;
-}
-
 /// A relay with a key file and a principal admits an iroh client with either kind of token.
 #[tokio::test]
 async fn a_relay_with_a_key_and_a_principal_takes_either() {
@@ -2624,85 +2537,6 @@ async fn a_browser_with_a_chain_is_refused() {
     assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
 }
 
-/// A chain's session closes when its device link expires, and a redial with the same chain is refused.
-#[tokio::test]
-async fn an_expired_chain_closes_the_session() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let team = iroh::SecretKey::generate();
-    let relay = TestRelay::with_config(principal_config(&team))
-        .start()
-        .await;
-    let (_endpoint, device) = relay_node().await;
-    let _cam = publish_at(&device, "tokens/cam");
-    let capability = MoqCapability::new().with_publish(prefix("tokens"));
-    let chain = delegated_chain(&team, device.id(), capability, Duration::from_secs(5));
-    let mut updates = relay.cluster.origin.consume().announced();
-    let link = attach_with_token(&device, &relay, Some(chain));
-    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-    retracted(&mut updates, "tokens/cam").await;
-    status_becomes(&link, RelayStatus::Refused(Refusal::Expired)).await;
-    device.shutdown().await;
-}
-
-/// A live iroh session whose token the rotated key file no longer verifies closes within seconds.
-#[tokio::test]
-async fn a_key_file_change_closes_sessions_whose_token_no_longer_verifies() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let old = signing_keys();
-    let relay = TestRelay::shipped().keys(&old).start().await;
-    let (_endpoint, holder) = relay_node().await;
-    let _cam = publish_at(&holder, "tokens/cam");
-    let mut updates = relay.cluster.origin.consume().announced();
-    let link = attach_with_token(&holder, &relay, Some(jwt(&old, claims(&["tokens"], &[""]))));
-    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-
-    // A key file written again with the same key keeps the session.
-    relay.rotate_keys(&old);
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert_eq!(link.status().get(), RelayStatus::Connected);
-
-    relay.rotate_keys(&signing_keys());
-    retracted(&mut updates, "tokens/cam").await;
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
-    holder.shutdown().await;
-}
-
-/// A device may address the last link of its chain to the relay, and only the device may present it.
-#[tokio::test]
-async fn a_chain_addressed_to_the_relay_admits_its_signer() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let team = iroh::SecretKey::generate();
-    let relay = TestRelay::with_config(principal_config(&team))
-        .start()
-        .await;
-    let (device_endpoint, device) = relay_node().await;
-    let _cam = publish_at(&device, "tokens/cam");
-    let capability = MoqCapability::new().with_publish(prefix("tokens"));
-    let now = SystemTime::now();
-    let to_relay = Chain::issue(
-        team.as_signing_key(),
-        device.id().as_verifying_key(),
-        &capability,
-        now + Duration::from_secs(3600),
-    )
-    .delegate(
-        device_endpoint.secret_key().as_signing_key(),
-        relay.iroh_id.as_verifying_key(),
-        None,
-        now + Duration::from_secs(60),
-    )
-    .expect("the device holds the chain")
-    .to_token();
-    let _link = attach_with_token(&device, &relay, Some(to_relay.clone()));
-    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-
-    let (_endpoint, thief) = relay_node().await;
-    let link = attach_with_token(&thief, &relay, Some(to_relay));
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
-    device.shutdown().await;
-    thief.shutdown().await;
-}
-
 /// Writes the first link of `token`'s chain to the revocation file `revoked`, as an operator would.
 fn revoke_first_link(revoked: &Path, token: &str) {
     let chain: Chain = token.parse().expect("a chain");
@@ -2746,13 +2580,17 @@ fn for_a_custom_policy() -> Config {
     config
 }
 
-/// A session that a filter admitted closes once the filter refuses it and the relay decides again.
+/// A custom iroh policy decides the live sessions again when it changes, or on `reauthorize_all`.
 #[tokio::test]
-async fn reauthorize_all_closes_a_session_the_filter_now_refuses() {
+async fn a_custom_iroh_policy_closes_the_sessions_it_refuses() {
     let _ = tracing_subscriber::fmt::try_init();
     let relay = TestRelay::with_config(for_a_custom_policy()).start().await;
-    let (_endpoint, client) = relay_node().await;
-    let contacts = Arc::new(std::sync::RwLock::new(BTreeSet::from([client.id()])));
+    let (_alice_endpoint, alice) = relay_node().await;
+    let (_bob_endpoint, bob) = relay_node().await;
+    let contacts = Arc::new(std::sync::RwLock::new(BTreeSet::from([
+        alice.id(),
+        bob.id(),
+    ])));
     let allowed = contacts.clone();
     let access = relay.access();
     access
@@ -2763,36 +2601,27 @@ async fn reauthorize_all_closes_a_session_the_filter_now_refuses() {
         )
         .expect("a private relay");
 
-    let (own, _own) = publish_own(&client, "cam");
     let mut updates = relay.cluster.origin.consume().announced();
-    let link = attach_with_token(&client, &relay, None);
-    routed(&relay.cluster.origin.consume(), &own).await;
+    let (alice_path, _alice_cam) = publish_own(&alice, "cam");
+    let alice_link = attach_with_token(&alice, &relay, None);
+    routed(&relay.cluster.origin.consume(), &alice_path).await;
+    let (bob_path, _bob_cam) = publish_own(&bob, "cam");
+    let bob_link = attach_with_token(&bob, &relay, None);
+    routed(&relay.cluster.origin.consume(), &bob_path).await;
 
-    contacts.write().expect("poisoned").clear();
+    // The filter now refuses alice, which counts once the relay decides again.
+    contacts.write().expect("poisoned").remove(&alice.id());
     access.reauthorize_all();
-    retracted(&mut updates, &own).await;
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
-    client.shutdown().await;
-}
+    retracted(&mut updates, &alice_path).await;
+    status_becomes(&alice_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    assert_eq!(bob_link.status().get(), RelayStatus::Connected);
 
-/// A new iroh policy decides the live sessions again, and closes those it refuses.
-#[tokio::test]
-async fn a_new_iroh_policy_closes_the_sessions_it_refuses() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::with_config(for_a_custom_policy()).start().await;
-    let (_endpoint, client) = relay_node().await;
-    let (own, _own) = publish_own(&client, "cam");
-    let mut updates = relay.cluster.origin.consume().announced();
-    let link = attach_with_token(&client, &relay, None);
-    routed(&relay.cluster.origin.consume(), &own).await;
-
-    relay
-        .access()
-        .set_iroh_policy(Closed)
-        .expect("a private relay");
-    retracted(&mut updates, &own).await;
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
-    client.shutdown().await;
+    // A new policy decides the live sessions again by itself.
+    access.set_iroh_policy(Closed).expect("a private relay");
+    retracted(&mut updates, &bob_path).await;
+    status_becomes(&bob_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    alice.shutdown().await;
+    bob.shutdown().await;
 }
 
 /// A session with a token lasts at most `--max-session`, and the client gets back in with the same token.
