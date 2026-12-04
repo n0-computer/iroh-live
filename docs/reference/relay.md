@@ -143,7 +143,10 @@ path, past the media relay's access settings. It refuses
 `connect.tls.insecure`, which would let anyone on the network path pose as
 a cluster peer. Pin a peer's certificate with `connect.tls.fingerprint`
 instead, or trust its CA with `connect.tls.root`; the media relay warns
-that a pinned certificate must be pinned again when it is renewed. The client CAs of `listen.tls.root`,
+that a pinned certificate must be pinned again when it is renewed. These
+refusals apply to the config file: an application that embeds the media
+relay and builds its `Config` in code gets its `moq` settings as they
+are. The client CAs of `listen.tls.root`,
 `web.https.root` and `cluster.listen.root` need `--auth-url`, since only an
 auth server weighs the certificates they verify, and the media relay
 refuses them without it. moq-relay's

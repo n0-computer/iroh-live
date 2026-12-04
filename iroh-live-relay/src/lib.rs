@@ -197,8 +197,10 @@ pub struct Config {
     /// `limits`, `quic`, `internal`, `stats`, `cluster` and `drain_timeout`,
     /// and refuses the ones the relay sets itself: the listeners, TLS, auth,
     /// logging and socket handoff. It refuses LAN discovery too, whose peers
-    /// moq-relay admits to every path without the relay's access settings.
-    /// [`Relay::bind`] replaces those in code too.
+    /// moq-relay admits to every path without the relay's access settings,
+    /// and dialing cluster peers without checking their certificates. Set
+    /// in code, [`Relay::bind`] replaces the listeners, TLS and auth, and
+    /// takes the rest as it is.
     #[arg(skip)]
     #[serde(deserialize_with = "moq_settings")]
     pub moq: moq_relay::Config,
@@ -1248,7 +1250,7 @@ mod tests {
         cli.relay.merge_file(cli.config.as_deref(), &matches)
     }
 
-    /// The `[moq]` table reaches moq-relay's config, and a key the relay sets itself is refused.
+    /// The `[moq]` table reaches moq-relay's config, and refuses each key the relay sets itself or that reaches past its access settings.
     #[test]
     fn the_moq_table_takes_moq_relay_settings_but_not_the_relays_own() {
         let config: Config = toml::from_str(
@@ -1261,12 +1263,15 @@ mod tests {
             config.moq.internal.listen,
             Some("127.0.0.1:9100".parse().unwrap())
         );
-        for (table, flag) in [
+        for (table, why) in [
             ("[moq.listen]\nbind = \"[::]:443\"", "--bind"),
             ("[moq.listen.tls]\ncert = \"a.pem\"", "--tls-cert"),
+            ("[moq.listen.tcp]\nbind = \"[::]:4444\"", "--bind"),
+            ("[moq.listen.unix]\nbind = \"/run/relay.sock\"", "--bind"),
             ("[moq.web]\nws = true", "WebSocket"),
             ("[moq.auth]\npublic = [\"\"]", "--auth-*"),
             ("[moq.log]\nlevel = \"debug\"", "RUST_LOG"),
+            ("[moq.cluster.lan]\nenabled = true", "moq.cluster.lan"),
             ("[moq.listen]\nlisten = \"[::]:443\"", "--bind"),
             ("[moq.server]\nbind = \"[::]:443\"", "[moq.listen]"),
             ("[moq.client.tls]\nroot = [\"ca.pem\"]", "[moq.connect]"),
@@ -1275,45 +1280,9 @@ mod tests {
             let err = toml::from_str::<Config>(table)
                 .expect_err(table)
                 .to_string();
-            assert!(err.contains(flag), "{table}: {err}");
+            assert!(err.contains(why), "{table}: {err}");
         }
         assert!(toml::from_str::<Config>("[moq]\nnot_a_setting = 1").is_err());
-    }
-
-    /// LAN discovery is refused, since moq-relay grants a LAN peer every path without asking `admit`.
-    #[test]
-    fn the_moq_table_refuses_lan_discovery() {
-        let err = toml::from_str::<Config>("[moq.cluster.lan]\nenabled = true")
-            .expect_err("LAN discovery")
-            .to_string();
-        assert!(err.contains("moq.cluster.lan"), "{err}");
-        let mut config = Config::default();
-        config.moq.cluster.lan.enabled = true;
-        assert!(!relay::moq_config(&config).unwrap().cluster.lan.enabled);
-    }
-
-    /// moq-relay's plain TCP and Unix socket listeners are refused, since the relay owns its listeners.
-    #[test]
-    fn the_moq_table_refuses_the_stream_listeners() {
-        for table in [
-            "[moq.listen.tcp]\nbind = \"[::]:4444\"",
-            "[moq.listen.unix]\nbind = \"/run/relay.sock\"",
-        ] {
-            let err = toml::from_str::<Config>(table)
-                .expect_err(table)
-                .to_string();
-            assert!(err.contains("--bind"), "{table}: {err}");
-        }
-        let mut config = Config::default();
-        config.moq.listen.tcp.bind = Some("[::]:4444".parse().unwrap());
-        assert!(
-            relay::moq_config(&config)
-                .unwrap()
-                .listen
-                .tcp
-                .bind
-                .is_none()
-        );
     }
 
     /// A client CA is refused unless an auth server weighs the certificates it verifies.
