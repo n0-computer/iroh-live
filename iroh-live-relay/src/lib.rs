@@ -498,6 +498,14 @@ impl Config {
 /// The keys of moq-relay's config that the `[moq]` table refuses, each with why.
 const REFUSED_MOQ_SETTINGS: &[(&[&str], &str)] = &[
     (&["listen", "bind"], "is set by --bind"),
+    (
+        &["listen", "tcp"],
+        "is not supported: the relay's listeners are --bind, --http-bind and --https-bind",
+    ),
+    (
+        &["listen", "unix"],
+        "is not supported: the relay's listeners are --bind, --http-bind and --https-bind",
+    ),
     (&["listen", "tls", "cert"], "is set by --tls-cert"),
     (&["listen", "tls", "key"], "is set by --tls-key"),
     (
@@ -1266,6 +1274,30 @@ mod tests {
         let mut config = Config::default();
         config.moq.cluster.lan.enabled = true;
         assert!(!relay::moq_config(&config).unwrap().cluster.lan.enabled);
+    }
+
+    /// moq-relay's plain TCP and Unix socket listeners are refused, since the relay owns its listeners.
+    #[test]
+    fn the_moq_table_refuses_the_stream_listeners() {
+        for table in [
+            "[moq.listen.tcp]\nbind = \"[::]:4444\"",
+            "[moq.listen.unix]\nbind = \"/run/relay.sock\"",
+        ] {
+            let err = toml::from_str::<Config>(table)
+                .expect_err(table)
+                .to_string();
+            assert!(err.contains("--bind"), "{table}: {err}");
+        }
+        let mut config = Config::default();
+        config.moq.listen.tcp.bind = Some("[::]:4444".parse().unwrap());
+        assert!(
+            relay::moq_config(&config)
+                .unwrap()
+                .listen
+                .tcp
+                .bind
+                .is_none()
+        );
     }
 
     /// A client CA is refused unless an auth server weighs the certificates it verifies.

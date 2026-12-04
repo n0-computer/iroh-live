@@ -296,6 +296,13 @@ pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
         })?,
     };
     moq.listen.bind = Some(moq_tokio::listen::Bind::Addr(quic_bind));
+    // Plain TCP and Unix sockets would carry sessions, and their tokens, past
+    // the listeners the relay reports and warns about.
+    moq.listen.tcp = moq_tokio::tcp::Config::default();
+    #[cfg(unix)]
+    {
+        moq.listen.unix = moq_tokio::unix::Config::default();
+    }
     match tls {
         Some((cert, key)) => {
             // moq-relay reloads both files when they change, for QUIC and HTTPS alike.
