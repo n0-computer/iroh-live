@@ -538,10 +538,27 @@ async fn browser_session_grant(
             "rcan chains are for iroh clients; a browser presents a JWT".to_owned(),
         ));
     }
-    let mut grant = reference
-        .decide(&request)
-        .await
-        .map_err(|denial| forbidden(denial.to_string()))?;
+    let mut grant = match reference.decide(&request).await {
+        Ok(grant) => grant,
+        // The policy holds no keys, so it refuses a JWT it found well-formed
+        // and alone as `NoKeys`. The relay verifies it with its own key file,
+        // so browsers and iroh clients see the same keys at the same moment.
+        // TODO(upstream): give the policy the parsed keys as
+        // `serve::Keys::Loaded` once moq-auth has it, and drop this arm.
+        Err(moq_auth::serve::Denial::NoKeys) => {
+            let token = token
+                .as_deref()
+                .ok_or_else(|| forbidden("no keys to verify the token".to_owned()))?;
+            access
+                .key_file()
+                .ok_or_else(|| forbidden("this relay verifies no JWTs".to_owned()))?
+                .for_new_tokens()
+                .map_err(|reason| forbidden(reason.to_owned()))?
+                .verify_grant(token, &request.path)
+                .map_err(|err| forbidden(format!("invalid token: {err}")))?
+        }
+        Err(denial) => return Err(forbidden(denial.to_string())),
+    };
     if token.is_none() {
         return Ok(grant);
     }

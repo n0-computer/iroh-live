@@ -2056,6 +2056,143 @@ async fn a_rotated_key_file_takes_effect_for_iroh_clients() {
     new.shutdown().await;
 }
 
+/// Dials `relay` as a browser that publishes `path` with `token`, and returns what holds the session.
+///
+/// The client's half of the handshake may complete before a refusal, so
+/// check the relay's cluster for the broadcast.
+async fn browser_publishing(relay: &TestRelay, path: &str, token: &str) -> Box<dyn std::any::Any> {
+    let browser = moq_tokio::origin::spawn();
+    let route = browser
+        .route(path, origin::RouteOptions::default())
+        .expect("broadcast");
+    let mut url = relay.url();
+    url.query_pairs_mut().append_pair("jwt", token);
+    let connection = noq_client().with_publisher(browser.consume()).connect(url);
+    let session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
+    Box::new((browser, route, session))
+}
+
+/// Browsers and iroh clients read the key file alike: a single JWK rotated to a set, and a key replaced in place.
+#[tokio::test]
+async fn both_transports_read_the_key_file_alike() {
+    let _ = tracing_subscriber::fmt::try_init();
+    // A set selects a key by `kid`, so each key has one.
+    let keyed = || {
+        let key = Key::generate(Algorithm::HS256, Some(moq_auth::KeyId::random())).expect("a key");
+        KeySet {
+            keys: vec![Arc::new(key)],
+        }
+    };
+    let first = Key::generate(Algorithm::HS256, Some(moq_auth::KeyId::random())).expect("a key");
+    let file = NamedTempFile::new().expect("a temp file");
+    first.to_file(file.path()).expect("writes a single JWK");
+    let mut config = Config::default();
+    config.auth.key = Some(file.path().to_owned());
+    let relay = TestRelay::with_config(config).start().await;
+    let first = KeySet {
+        keys: vec![Arc::new(first)],
+    };
+
+    // The natural rotation: a set with the old key and a new one.
+    let second = keyed();
+    let both = KeySet {
+        keys: first.keys.iter().chain(&second.keys).cloned().collect(),
+    };
+    both.to_file(file.path()).expect("writes the set");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let _browser = browser_publishing(
+        &relay,
+        "studio/set",
+        &jwt(&second, claims(&["studio"], &[""])),
+    )
+    .await;
+    routed(&relay.cluster.origin.consume(), "studio/set").await;
+    let (_endpoint, client) = relay_node().await;
+    let _cam = publish_at(&client, "studio/iroh");
+    let _link = attach_with_token(
+        &client,
+        &relay,
+        Some(jwt(&second, claims(&["studio"], &[""]))),
+    );
+    routed(&relay.cluster.origin.consume(), "studio/iroh").await;
+
+    // A key replaced by one of the same size, with the old modification time.
+    let modified = std::fs::metadata(file.path())
+        .and_then(|meta| meta.modified())
+        .expect("a time");
+    let len = std::fs::metadata(file.path()).expect("metadata").len();
+    let third = keyed();
+    let replaced = KeySet {
+        keys: first.keys.iter().chain(&third.keys).cloned().collect(),
+    };
+    replaced.to_file(file.path()).expect("writes the set");
+    assert_eq!(
+        std::fs::metadata(file.path()).expect("metadata").len(),
+        len,
+        "same size"
+    );
+    std::fs::File::options()
+        .write(true)
+        .open(file.path())
+        .and_then(|file| file.set_modified(modified))
+        .expect("sets the time");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let _removed = browser_publishing(
+        &relay,
+        "studio/removed",
+        &jwt(&second, claims(&["studio"], &[""])),
+    )
+    .await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, "studio/removed").await,
+        "a browser verified against a removed key"
+    );
+    client.shutdown().await;
+}
+
+/// A key file that stops parsing refuses new tokens on both transports and keeps live sessions; one that is gone refuses all.
+#[tokio::test]
+async fn a_key_file_that_breaks_or_goes_refuses_new_tokens_alike() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let file = relay
+        .keys_file
+        .as_ref()
+        .expect("a key file")
+        .path()
+        .to_owned();
+    let token = || jwt(&keys, claims(&["studio"], &[""]));
+    let (_endpoint, live) = relay_node().await;
+    let _live_cam = publish_at(&live, "studio/live");
+    let live_link = attach_with_token(&live, &relay, Some(token()));
+    routed(&relay.cluster.origin.consume(), "studio/live").await;
+
+    // Emptied, as a rewrite in place leaves it for a moment.
+    std::fs::write(&file, "").expect("empties the file");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let _browser = browser_publishing(&relay, "studio/browser", &token()).await;
+    assert!(!routed_soon(&relay.cluster.origin, "studio/browser").await);
+    let (_new_endpoint, new) = relay_node().await;
+    let _new_cam = publish_at(&new, "studio/new");
+    let new_link = attach_with_token(&new, &relay, Some(token()));
+    status_becomes(&new_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    assert_eq!(live_link.status().get(), RelayStatus::Connected);
+    // A decision made again meanwhile keeps the live session.
+    relay.access().reauthorize_all();
+    assert!(routed_soon(&relay.cluster.origin, "studio/live").await);
+
+    // Removed: the live session closes too.
+    let mut updates = relay.cluster.origin.consume().announced();
+    std::fs::remove_file(&file).expect("removes the file");
+    retracted(&mut updates, "studio/live").await;
+    status_becomes(&live_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    let _gone = browser_publishing(&relay, "studio/gone", &token()).await;
+    assert!(!routed_soon(&relay.cluster.origin, "studio/gone").await);
+    live.shutdown().await;
+    new.shutdown().await;
+}
+
 /// With a key, an iroh client's session closes when its token expires, and its broadcast leaves.
 #[tokio::test]
 async fn an_iroh_clients_session_closes_when_its_token_expires() {

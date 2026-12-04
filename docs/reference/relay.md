@@ -152,10 +152,15 @@ is decided again:
 - A browser session keeps its grant until its token or `--max-session`
   expires.
 
-A file that is gone refuses every JWT and closes the iroh sessions it
-admitted. A file that is there but does not parse, as it may be for a moment
-while an editor rewrites it, keeps the keys last read. To revoke every
-token, remove the file or write a set without its keys.
+Browsers and iroh clients verify with the same keys, which the media relay
+reads from the file itself, so a JWK and a JWK set are both fine and a
+rotation from one to the other needs no restart. A file that is gone refuses
+every JWT and closes the iroh sessions it admitted. A file that is there but
+does not parse, as it may be for a moment while an editor rewrites it,
+refuses new tokens and keeps the live sessions, which are decided again with
+the keys last read. To revoke every token, remove the file or write a set
+without its keys; write a new file and rename it over the old one, so the
+media relay never reads it half-written.
 
 Principals are fixed for the media relay's lifetime. Removing one takes a
 restart.

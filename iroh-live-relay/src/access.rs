@@ -168,13 +168,7 @@ impl Access {
     pub(crate) fn load(config: &Config, relay_id: EndpointId) -> Result<Self, Error> {
         config.validate()?;
         let mode = config.mode();
-        let (key_file, key_source) = match &config.auth.key {
-            Some(path) => {
-                let (file, source) = KeyFile::load(path)?;
-                (Some(file), Some(source))
-            }
-            None => (None, None),
-        };
+        let key_file = config.auth.key.as_deref().map(KeyFile::load).transpose()?;
         // A private relay verifies every token, so one it has no key or
         // principal for is refused, never taken for no token at all.
         let tokens =
@@ -184,8 +178,10 @@ impl Access {
             (true, _) => Browsers::AuthServer,
             (false, AccessMode::Open) => Browsers::Open,
             (false, AccessMode::Private) => {
+                // No keys: the policy refuses a well-formed JWT as `NoKeys`,
+                // and the relay verifies it with its own key file, which
+                // iroh clients use too.
                 let mut reference = serve::Policy::default();
-                reference.keys = key_source;
                 reference.public = anonymous.clone();
                 Browsers::Reference(Box::new(reference))
             }
@@ -243,6 +239,11 @@ impl Access {
             }
         });
         self.file_check = Some(Arc::new(AbortOnDropHandle::new(task)));
+    }
+
+    /// Returns the JWT key file, if the relay verifies JWTs.
+    pub(crate) fn key_file(&self) -> Option<&KeyFile> {
+        self.key_file.as_ref()
     }
 
     /// Returns a receiver that sees a new value whenever the live sessions should be decided again.
