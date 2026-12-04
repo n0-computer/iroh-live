@@ -30,6 +30,12 @@ use crate::{
 /// The result of one re-decide: the session's link, and the decision.
 type Redecided = (LinkId, Result<Authorization, Rejection>);
 
+/// A dial in flight: the peer, and the token it presents.
+///
+/// Only connects that present the same token share a dial, since the peer
+/// decides each session on the token it presents.
+type DialKey = (EndpointId, Option<String>);
+
 /// How long [`Node::shutdown`](crate::Node::shutdown) gives a session to tell its peer it is closing.
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
@@ -58,9 +64,10 @@ pub(crate) struct Actor {
     sessions: JoinSet<moq_net::Error>,
     /// What each session task runs, so a task that panics is still cleaned up.
     session_ids: HashMap<tokio::task::Id, (LinkId, EndpointId)>,
-    pending: HashMap<EndpointId, Vec<oneshot::Sender<Result<Session, Error>>>>,
+    /// The callers waiting on each dial in flight.
+    pending: HashMap<DialKey, Vec<oneshot::Sender<Result<Session, Error>>>>,
     dials: JoinSet<Result<SessionParts, Error>>,
-    dial_ids: HashMap<tokio::task::Id, EndpointId>,
+    dial_ids: HashMap<tokio::task::Id, DialKey>,
     /// When each session is decided again.
     reauth: Reauth,
     /// The re-decides in flight.
@@ -194,11 +201,11 @@ impl Actor {
         }
     }
 
-    /// Answers a connect from the live session with the peer, or dials one.
+    /// Answers a connect from a live session with the peer, or dials one.
     ///
-    /// Callers that ask while a dial is in flight wait on that dial. A token
-    /// the live session did not present is dialed with, and the new session
-    /// replaces the old one once it opens.
+    /// Callers that ask with the same token while a dial is in flight wait on
+    /// that dial. A token no live session presented is dialed with, and the
+    /// new session replaces the old ones once it opens.
     fn connect(
         &mut self,
         peer: EndpointAddr,
@@ -210,14 +217,15 @@ impl Actor {
             reply.send(Err(e!(Error::ShutDown))).ok();
             return;
         }
-        if let Some(session) = self.live_session(&id) {
-            if options.token.is_none() || session.inner.presented == options.token {
-                reply.send(Ok(session)).ok();
-                return;
-            }
-            debug!(peer = %id.fmt_short(), "the live session did not present the token, dialing one that does");
+        if let Some(session) = self.compatible_session(&id, &options.token) {
+            reply.send(Ok(session)).ok();
+            return;
         }
-        let waiting = self.pending.entry(id).or_default();
+        if options.token.is_some() && self.peers.contains_key(&id) {
+            debug!(peer = %id.fmt_short(), "no live session presented the token, dialing one that does");
+        }
+        let key = (id, options.token.clone());
+        let waiting = self.pending.entry(key.clone()).or_default();
         waiting.push(reply);
         if waiting.len() > 1 {
             return;
@@ -227,7 +235,7 @@ impl Actor {
             dial_session(self.shared.clone(), peer, options)
                 .instrument(info_span!("dial", peer = %id.fmt_short())),
         );
-        self.dial_ids.insert(handle.id(), id);
+        self.dial_ids.insert(handle.id(), key);
     }
 
     /// Closes the live sessions with `peer` that did not present `token`.
@@ -244,24 +252,29 @@ impl Actor {
         }
     }
 
-    /// Returns the oldest session with `peer` that is not closing.
+    /// Returns the oldest live session with `peer` that answers a connect presenting `token`.
     ///
-    /// A session stays listed until its task ends, a little after its
-    /// connection, so the front of the list can be on its way out.
-    fn live_session(&self, peer: &EndpointId) -> Option<Session> {
+    /// A connect without a token takes any session. One with a token takes
+    /// only a session this node dialed presenting it. A session stays listed
+    /// until its task ends, a little after its connection, so the front of
+    /// the list can be on its way out.
+    fn compatible_session(&self, peer: &EndpointId, token: &Option<String>) -> Option<Session> {
         self.peers.get(peer).and_then(|sessions| {
             sessions
                 .iter()
-                .find(|session| !session.is_closing())
+                .find(|session| {
+                    !session.is_closing() && (token.is_none() || session.inner.presented == *token)
+                })
                 .cloned()
         })
     }
 
     /// Registers the session a dial produced, or fails the callers waiting on it.
     fn dialed(&mut self, id: tokio::task::Id, result: Result<SessionParts, Error>) {
-        let Some(peer) = self.dial_ids.remove(&id) else {
+        let Some(key) = self.dial_ids.remove(&id) else {
             return;
         };
+        let peer = key.0;
         match result {
             Ok(parts) => {
                 info!(peer = %peer.fmt_short(), "connected");
@@ -272,7 +285,7 @@ impl Actor {
             }
             Err(err) => {
                 info!(peer = %peer.fmt_short(), error = %err, "dial failed");
-                for reply in self.pending.remove(&peer).into_iter().flatten() {
+                for reply in self.pending.remove(&key).into_iter().flatten() {
                     reply.send(Err(err.clone())).ok();
                 }
             }
@@ -498,7 +511,10 @@ impl Actor {
         (session, driver)
     }
 
-    /// Adds a session to its peer's, and answers the dials that wait for the peer.
+    /// Adds a session to its peer's, and answers the connects to the peer it serves.
+    ///
+    /// A connect that presents a token another session did not present keeps
+    /// waiting on its own dial.
     fn add_peer_session(&mut self, session: &Session) {
         let peer = session.inner.peer;
         // Two peers that dial each other at once end up with two sessions
@@ -512,8 +528,17 @@ impl Actor {
         }
         sessions.push(session.clone());
         self.publish_sessions();
-        if let Some(serving) = self.live_session(&peer) {
-            for reply in self.pending.remove(&peer).into_iter().flatten() {
+        let waiting: Vec<DialKey> = self
+            .pending
+            .keys()
+            .filter(|(waiting, _)| *waiting == peer)
+            .cloned()
+            .collect();
+        for key in waiting {
+            let Some(serving) = self.compatible_session(&peer, &key.1) else {
+                continue;
+            };
+            for reply in self.pending.remove(&key).into_iter().flatten() {
                 reply.send(Ok(serving.clone())).ok();
             }
         }

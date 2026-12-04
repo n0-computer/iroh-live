@@ -10,15 +10,16 @@ use std::{
     time::Duration,
 };
 
-use common::{Peer, eventually, publish, read_counter, step};
+use common::{Peer, dial_refused, eventually, publish, read_counter, step};
 use ed25519_dalek::SigningKey;
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, ConnectOptions, Error, Grant, Node, NodeConfig, Reach,
-    policy::{Authorization, Decision, Open, PeerRequest, Policy},
+    Audience, ConnectOptions, Direction, Error, Grant, Node, NodeConfig, Reach, Session,
+    policy::{Authorization, Decision, Open, PeerRequest, Policy, Rejection},
 };
 use moq_ext_access::policy::{Chain, Closed, MoqCapability, RcanVerifier, Verify};
 use moq_net::auth::Token;
+use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -363,6 +364,125 @@ async fn a_tickets_token_replaces_a_session_without_it() {
         sessions.len() == 1 && sessions[0].request().token().is_some()
     })
     .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A policy that admits a session presenting the token `good`, and refuses other peers.
+///
+/// It admits every session this node dials.
+#[derive(Debug, Clone, Copy)]
+struct GoodToken;
+
+impl Policy<EndpointId> for GoodToken {
+    async fn decide(&self, request: &PeerRequest) -> Decision {
+        match (request.direction(), request.token()) {
+            (Direction::Dialed, _) | (_, Some("good")) => Ok(Grant::subscribe_only().into()),
+            _ => Err(Rejection::new("not the good token")),
+        }
+    }
+}
+
+/// Connects `from` to `to` presenting `token`, without a bound.
+async fn connect_presenting(from: &Peer, to: &Peer, token: &str) -> Result<Session, Error> {
+    let options = ConnectOptions::default().with_token(token);
+    from.node.connect_with(to.endpoint.addr(), options).await
+}
+
+/// Checks that `good` was admitted and `bad` refused, each on a dial of its own.
+async fn admitted_and_refused(good: Result<Session, Error>, bad: Result<Session, Error>) {
+    let good = good.expect("the good token admits the peer");
+    if let Ok(bad) = &bad {
+        assert_ne!(
+            good.connection().stable_id(),
+            bad.connection().stable_id(),
+            "the connects shared a dial"
+        );
+    }
+    dial_refused(bad).await;
+}
+
+/// Concurrent connects that present other tokens each get the answer to their own token.
+#[tokio::test]
+#[traced_test]
+async fn concurrent_connects_with_other_tokens_do_not_share_a_dial() {
+    let alice = Peer::bare(NodeConfig::default().with_policy(GoodToken)).await;
+
+    // The refused token asks first, so a shared dial would fail the good one.
+    let bob = Peer::spawn().await;
+    let (bad, good) = step("bob's connects", async {
+        tokio::join!(
+            connect_presenting(&bob, &alice, "bad"),
+            connect_presenting(&bob, &alice, "good"),
+        )
+    })
+    .await;
+    admitted_and_refused(good, bad).await;
+
+    // The good token asks first, so a shared dial would admit the refused one.
+    let carol = Peer::spawn().await;
+    let (good, bad) = step("carol's connects", async {
+        tokio::join!(
+            connect_presenting(&carol, &alice, "good"),
+            connect_presenting(&carol, &alice, "bad"),
+        )
+    })
+    .await;
+    admitted_and_refused(good, bad).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// A policy that admits every session, and decides each dial slowly.
+///
+/// It notifies `dialing` when it starts deciding a dial.
+#[derive(Debug, Clone, Default)]
+struct SlowDials {
+    dialing: Arc<tokio::sync::Notify>,
+}
+
+impl Policy<EndpointId> for SlowDials {
+    async fn decide(&self, request: &PeerRequest) -> Decision {
+        if request.direction() == Direction::Dialed {
+            self.dialing.notify_one();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        Ok(Grant::everything().into())
+    }
+}
+
+/// A session the peer opens while a connect presenting a token dials does not answer that connect.
+#[tokio::test]
+#[traced_test]
+async fn an_inbound_session_does_not_answer_a_connect_with_a_token() {
+    let alice = Peer::bare(NodeConfig::default().with_policy(GoodToken)).await;
+    let policy = SlowDials::default();
+    let bob = Peer::bare(NodeConfig::default().with_policy(policy.clone())).await;
+    let options = ConnectOptions::default().with_token("good");
+    let dial = {
+        let (node, addr) = (bob.node.clone(), alice.endpoint.addr());
+        AbortOnDropHandle::new(tokio::spawn(async move {
+            node.connect_with(addr, options).await
+        }))
+    };
+
+    // Alice's session with bob opens while bob's dial waits on his policy.
+    step("bob decides his dial", policy.dialing.notified()).await;
+    step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("bob admits alice");
+    let session = step("bob's dial", dial)
+        .await
+        .expect("the dial task")
+        .expect("the good token admits bob");
+    assert_eq!(
+        session.direction(),
+        Direction::Dialed,
+        "the connect got the session alice opened, which presented no token"
+    );
 
     alice.shutdown().await;
     bob.shutdown().await;
