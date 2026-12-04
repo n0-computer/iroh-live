@@ -929,6 +929,95 @@ async fn a_relay_link_publishes_and_consumes() {
     node.shutdown().await;
 }
 
+/// A protocol of the relay's caller, next to the relay on its router: it closes each connection with [`Greeter::CODE`].
+#[derive(Debug, Clone)]
+struct Greeter;
+
+impl Greeter {
+    const ALPN: &[u8] = b"iroh-live-relay/test/greeter";
+    const CODE: u32 = 7;
+}
+
+impl iroh::protocol::ProtocolHandler for Greeter {
+    async fn accept(&self, connection: iroh::endpoint::Connection) -> Result<(), AcceptError> {
+        connection.close(Self::CODE.into(), b"hello");
+        Ok(())
+    }
+}
+
+/// Reports whether `endpoint` reaches the [`Greeter`] on `relay`.
+async fn greeted(endpoint: &iroh::Endpoint, relay: iroh::EndpointId) -> bool {
+    let Ok(connection) = endpoint.connect(relay, Greeter::ALPN).await else {
+        return false;
+    };
+    matches!(
+        connection.closed().await,
+        iroh::endpoint::ConnectionError::ApplicationClosed(close)
+            if close.error_code == Greeter::CODE.into()
+    )
+}
+
+/// Aborting an embedded relay's task closes its iroh sessions and refuses new ones, while the caller's router serves on.
+#[tokio::test]
+async fn an_aborted_relay_stops_serving_iroh_clients() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let endpoint = endpoint().await;
+    let mut config = Config::default();
+    config.auth.open = true;
+    config.bind = (std::net::Ipv6Addr::UNSPECIFIED, 0).into();
+    let relay = Relay::bind(config, endpoint.clone())
+        .await
+        .expect("a valid relay config")
+        .with_signals(false);
+    let relay_id = relay.endpoint_id();
+    let _router = relay
+        .mount(iroh::protocol::Router::builder(endpoint))
+        .accept(Greeter::ALPN, Greeter)
+        .spawn();
+    let cluster = relay.cluster().clone();
+    let relay_task = tokio::spawn(relay.run());
+
+    let (client_endpoint, client) = relay_node().await;
+    let (path, _cam) = publish_own(&client, "cam");
+    let link = connected(&client, RelayConfig::iroh(relay_id)).await;
+    routed(&cluster.origin.consume(), &path).await;
+    assert!(greeted(&client_endpoint, relay_id).await);
+
+    relay_task.abort();
+    assert!(relay_task.await.expect_err("aborted").is_cancelled());
+    // The live session closes, and the link's redials are refused.
+    let mut status = link.status();
+    step("the relay session outlived its relay", async {
+        while status.get() == RelayStatus::Connected {
+            status.updated().await.expect("link gone");
+        }
+    })
+    .await;
+    assert!(!connects_soon(&link).await, "a redial got back in");
+    let (_late_endpoint, late) = relay_node().await;
+    let late_link = late
+        .attach_relay(RelayConfig::iroh(relay_id))
+        .expect("attach");
+    assert!(!connects_soon(&late_link).await, "a new session got in");
+    // The caller's own protocol still answers on the same router.
+    assert!(greeted(&client_endpoint, relay_id).await);
+
+    client.shutdown().await;
+    late.shutdown().await;
+}
+
+/// Reports whether `link` connects within two seconds.
+async fn connects_soon(link: &iroh_live_node::RelayLink) -> bool {
+    let mut status = link.status();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while status.get() != RelayStatus::Connected {
+            status.updated().await.expect("link gone");
+        }
+    })
+    .await
+    .is_ok()
+}
+
 /// Binds a node for the relay-link tests.
 ///
 /// It only dials. Mount it with [`serve`] to accept sessions.

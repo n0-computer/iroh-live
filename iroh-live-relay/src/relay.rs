@@ -15,6 +15,7 @@ use iroh_live_node::{EndpointConfig, Mdns};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
+use tokio_util::sync::DropGuard;
 use tracing::{info, warn};
 
 use crate::{
@@ -58,6 +59,9 @@ pub struct Relay {
     /// Answers the browser admissions, unless an auth server does.
     #[debug(skip)]
     _admit_task: Option<AbortOnDropHandle<()>>,
+    /// Stops the mounted iroh session handler when the relay drops, as [`run`](Self::run) returns or is cancelled.
+    #[debug(skip)]
+    _stop_sessions: DropGuard,
 }
 
 impl Relay {
@@ -136,6 +140,7 @@ impl Relay {
         let mut relay = Self {
             moq,
             access,
+            _stop_sessions: sessions.stop_on_drop(),
             sessions,
             endpoint_id,
             quic_addr,
@@ -185,6 +190,8 @@ impl Relay {
     ///
     /// `router` must belong to the endpoint the relay was bound with. The
     /// caller may add its own protocols, and spawns and shuts down the router.
+    /// The handler serves while the relay lives: once the relay drops, it
+    /// closes its sessions and refuses new ones.
     pub fn mount(&self, router: RouterBuilder) -> RouterBuilder {
         if router.endpoint().id() != self.endpoint_id {
             warn!(
@@ -238,8 +245,9 @@ impl Relay {
     ///
     /// With signals, the first SIGINT or SIGTERM drains the browser sessions,
     /// and a second one ends the relay at once. Dropping the future stops the
-    /// listeners and the accepted connections. The router stays the caller's
-    /// to shut down.
+    /// listeners and the accepted connections, and the iroh session handler
+    /// as a return does. The router, with the caller's other protocols, stays
+    /// the caller's to shut down.
     ///
     /// # Errors
     ///
@@ -248,9 +256,9 @@ impl Relay {
         if !self.mounted.load(Ordering::Relaxed) {
             warn!("the relay is not mounted on a router, so it refuses every iroh client");
         }
-        let result = self.moq.run().await.map_err(relay_error);
-        self.sessions.close();
-        result
+        // The rest of `self` drops on return, or with the future, which
+        // stops the iroh session handler.
+        self.moq.run().await.map_err(relay_error)
     }
 }
 

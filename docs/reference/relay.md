@@ -188,7 +188,10 @@ router, with `Relay::bind`, `Relay::mount` and `Relay::run`, and replace the
 policy for iroh clients with `Access::set_iroh_policy`. The
 [crate docs](https://iroh.live/api/iroh_live_relay/) show both. `Config::default()`
 holds the command line's defaults, and `Config::pull_limits` sets the pull
-limits, which have no flag.
+limits, which have no flag. The mounted handler serves iroh clients while the
+`Relay` lives: when `run` returns, or its future is dropped, the live iroh
+sessions close and new ones are refused, while the router and the
+application's other protocols keep running.
 
 ## Pulls
 

@@ -28,7 +28,7 @@ use moq_net::{Prefix, Prefixes};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
@@ -60,7 +60,7 @@ pub(crate) struct IrohSessions {
     /// Pulls the broadcasts that sessions name by ticket.
     pulls: Pulls,
     access: Access,
-    /// Cancelled when the router shuts down or the relay stops, which closes every session.
+    /// Cancelled when the router shuts down or the owning relay drops, which closes every session.
     shutdown: CancellationToken,
 }
 
@@ -80,9 +80,13 @@ impl IrohSessions {
         }
     }
 
-    /// Closes every session, as a router shutdown does.
-    pub(crate) fn close(&self) {
-        self.shutdown.cancel();
+    /// Returns a guard that stops this handler and its clones when dropped.
+    ///
+    /// The router holds clones of the handler, so the relay that owns it
+    /// holds this guard: once it drops, every live session closes and new
+    /// ones are refused, while the router keeps serving its other protocols.
+    pub(crate) fn stop_on_drop(&self) -> DropGuard {
+        self.shutdown.clone().drop_guard()
     }
 
     /// Mounts this handler on `router` under every ALPN in [`moq_transport_iroh::alpns`].
@@ -95,6 +99,16 @@ impl IrohSessions {
 
     /// Runs one session until it closes or the media relay shuts down.
     async fn serve(&self, connection: Connection) -> Result<(), AcceptError> {
+        // A stopped relay admits nobody, and drops a session it was admitting,
+        // with its pull.
+        let admitted = tokio::select! {
+            biased;
+            () = self.shutdown.cancelled() => {
+                debug!("the relay stopped, refusing an iroh client");
+                return Err(AcceptError::from_err(moq_net::Error::Cancel));
+            }
+            admitted = self.admit(connection) => admitted?,
+        };
         let Admitted {
             session,
             driver,
@@ -103,7 +117,7 @@ impl IrohSessions {
             recheck,
             access_changes,
             pull,
-        } = self.admit(connection).await?;
+        } = admitted;
         // Held while the session runs.
         let _pull = pull.map(|(pull, name)| crate::hold_pull(pull, name));
         self.run(session, driver, expires, bound, &recheck, access_changes)
