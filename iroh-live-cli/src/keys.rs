@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use iroh::SecretKey;
 use iroh_live::load_or_create_secret_key;
 use n0_error::{Result, anyerr};
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::args::KeyArgs;
 
@@ -80,7 +80,7 @@ fn restrict(dir: &Path) -> Result<()> {
             .permissions()
             .mode();
         if mode & 0o077 != 0 {
-            warn!(
+            tracing::warn!(
                 dir = %dir.display(),
                 mode = format_args!("{:o}", mode & 0o777),
                 "others may access the key directory, restricting it to this user",
