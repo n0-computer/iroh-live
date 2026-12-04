@@ -107,6 +107,24 @@ async fn a_certificate_of_its_own_serves_webtransport_and_https() {
     );
 }
 
+/// With a certificate, `--http-bind` adds the viewer over plain HTTP next to the HTTPS one.
+#[tokio::test]
+async fn a_certificate_and_http_bind_serve_both_viewers() {
+    let mut config = with_certificate();
+    config.http_bind = Some("127.0.0.1:0".parse().expect("an address"));
+    let relay = start(config).await;
+    let http = relay.http.expect("a plain HTTP listener");
+    let https = relay.https.expect("an HTTPS listener");
+    assert_ne!(http.port(), https.port());
+    let page = step(
+        "the viewer over plain HTTP",
+        reqwest::get(format!("http://127.0.0.1:{}/", http.port())),
+    )
+    .await
+    .expect("the relay serves plain HTTP");
+    assert!(page.status().is_success());
+}
+
 /// With a certificate, the HTTPS port also takes a MoQ session over TLS, which the relay admits like any other.
 #[tokio::test]
 async fn the_https_port_admits_a_tls_session() {
