@@ -447,7 +447,8 @@ impl Config {
             })
         };
         let text = std::fs::read_to_string(&path).map_err(|err| file_error(err.to_string()))?;
-        let file: Self = toml::from_str(&text).map_err(|err| file_error(toml_error(&text, &err)))?;
+        let file: Self =
+            toml::from_str(&text).map_err(|err| file_error(toml_error(&text, &err)))?;
         self.take_file_settings(file, matches);
         let public = &self.auth.public;
         if self.auth.url.is_some() && !(public.publish.is_empty() && public.subscribe.is_empty()) {
@@ -469,7 +470,11 @@ fn toml_error(text: &str, err: &toml::de::Error) -> String {
     };
     let before = text.get(..span.start).unwrap_or(text);
     let line = before.matches('\n').count() + 1;
-    let column = before.rsplit('\n').next().map_or(0, |last| last.chars().count()) + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, |last| last.chars().count())
+        + 1;
     format!("line {line}, column {column}: {}", err.message())
 }
 

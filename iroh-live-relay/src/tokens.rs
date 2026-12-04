@@ -582,10 +582,7 @@ mod tests {
         key.to_file(&path).expect("writes the key");
         config.auth.key = Some(path.clone());
         let keys = KeyFile::load(&path).expect("keys");
-        (
-            key,
-            IrohTokens::new(Some(keys), None, &config),
-        )
+        (key, IrohTokens::new(Some(keys), None, &config))
     }
 
     /// Returns a JWT signed with `key`, rooted at `root`, that reads everything below it for an hour.
@@ -673,7 +670,10 @@ mod tests {
             let rejection = verifier
                 .verify(&gate_to(&audience), &request(&alice))
                 .expect_err("addressed to another key");
-            assert!(rejection.reason().contains("bound to another key"), "{rejection}");
+            assert!(
+                rejection.reason().contains("bound to another key"),
+                "{rejection}"
+            );
         }
     }
 
