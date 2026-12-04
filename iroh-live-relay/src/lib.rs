@@ -377,10 +377,9 @@ pub async fn run(config: Config) -> Result<(), Error> {
 fn print_startup(relay: &Relay) {
     let access = relay.access();
     println!("iroh endpoint: {}", relay.endpoint_id());
+    // `Relay::bind` logs these, for embedded relays too.
     println!("{}", access.summary());
-    info!(access = ?access.mode(), "{}", access.summary());
     for warning in access.warnings() {
-        warn!("{warning}");
         println!("warning: {warning}");
     }
     let quic_port = relay.quic_addr().port();

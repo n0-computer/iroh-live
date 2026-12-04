@@ -67,6 +67,9 @@ pub struct Relay {
 impl Relay {
     /// Checks `config`, reads its files, and binds the browser listeners, with `endpoint` for iroh.
     ///
+    /// It logs the access summary and its warnings, such as that the relay
+    /// is open.
+    ///
     /// The relay's id is `endpoint`'s. The relay pulls tickets over `endpoint` too. It runs moq-relay on
     /// [`iroh_live_node::crypto_provider`], the backend the `crypto-*`
     /// features select, or on a provider the process installed before.
@@ -80,6 +83,12 @@ impl Relay {
         let endpoint_id = endpoint.id();
         let mut access = Access::load(&config, endpoint_id)?;
         access.check_files();
+        // Logged here, so an embedded relay states its access too, the
+        // warning of an open relay included.
+        info!(access = ?access.mode(), "{}", access.summary());
+        for warning in access.warnings() {
+            warn!("{warning}");
+        }
 
         let mut relay_config = moq_relay::Config::default();
         // The public prefixes stay with the relay's own `admit`, which applies
