@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use super::{Closed, Decision, Event, PeerRequest, Policy};
+use super::{Closed, Decision, Event, PeerRequest, Policy, Rejection};
 use crate::PeerId;
 
 /// A check of the token a peer presents, which returns what the token authorizes.
@@ -21,9 +21,11 @@ pub trait TokenVerifier<P: PeerId>: fmt::Debug + Send + Sync + 'static {
 ///
 /// With a token, the verifier decides. A token it rejects is a rejection,
 /// and never falls through to the fallback, so a peer cannot get the
-/// fallback's rights with a forged token. Without a token, the fallback
-/// policy decides. The default fallback, [`Closed`], makes the token
-/// required.
+/// fallback's rights with a forged token. A credential no verifier can
+/// read, such as a SETUP token of another kind, is a rejection too: see
+/// [`SessionRequest::presents_credential`](crate::SessionRequest::presents_credential).
+/// Only a peer that presents no credential gets the fallback policy's
+/// decision. The default fallback, [`Closed`], makes the token required.
 ///
 /// One case falls through: when a node decides again about a live session
 /// and the verifier rejects its token with [`moq_net::Error::Expired`], the
@@ -98,6 +100,11 @@ where
 {
     async fn decide(&self, request: &PeerRequest<P>) -> Decision {
         let Some(token) = request.token() else {
+            if request.presents_credential() {
+                return Err(Rejection::new(
+                    "the token is of an unsupported kind or not UTF-8",
+                ));
+            }
             return self.fallback.decide(request).await;
         };
         match self.verifier.verify(token, request) {

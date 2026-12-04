@@ -76,16 +76,17 @@ pub struct Limits {
     ///
     /// Defaults to 256.
     pub total: usize,
-    /// The most pulls one [`Client`] holds at once, over all its sessions.
+    /// The most pulls one client holds at once, over all its sessions.
     ///
-    /// Defaults to 16.
+    /// A browser counts as a client by its IP address, an iroh client by its
+    /// endpoint id. Defaults to 16.
     pub per_client: usize,
-    /// How many new dials one [`Client`] may start in a burst.
+    /// How many new dials one client may start in a burst.
     ///
     /// Joining a pull that is already dialing or live starts no dial.
     /// Defaults to 8.
     pub dial_burst: u32,
-    /// How long a [`Client`] waits to earn one more dial, up to [`dial_burst`](Self::dial_burst).
+    /// How long a client waits to earn one more dial, up to [`dial_burst`](Self::dial_burst).
     ///
     /// Defaults to five seconds.
     pub dial_interval: Duration,
@@ -201,14 +202,12 @@ fn pull_layout() -> (LiveLayout, RoomsLayout) {
     (LiveLayout::default(), RoomsLayout)
 }
 
-/// Returns `cluster` with `requested` reading the broadcast its ticket names.
+/// Returns `cluster` with `requested` reading the broadcast of `ticket`, which a session named as `requested`.
 ///
 /// Hand it to the session that named the ticket, which then finds the pulled
-/// broadcast at `requested`. `None` if `requested` is no ticket, or the origin
-/// refuses the mount.
+/// broadcast at `requested`. `None` if the origin refuses the mount.
 #[must_use]
-pub fn mounted(cluster: &Cluster, requested: &str) -> Option<Cluster> {
-    let ticket = requested.parse::<BroadcastTicket>().ok()?;
+pub fn mounted(cluster: &Cluster, requested: &str, ticket: &BroadcastTicket) -> Option<Cluster> {
     match cluster.origin.mount(requested, ticket.path()) {
         Ok(origin) => {
             let mut cluster = cluster.clone();
@@ -242,7 +241,7 @@ pub fn mounted(cluster: &Cluster, requested: &str) -> Option<Cluster> {
 /// if let Ok(ticket) = requested.parse::<BroadcastTicket>() {
 ///     // Hold the guard while the session that asked runs.
 ///     let _guard = pulls.pull(Client::Unknown, requested, &ticket).await?;
-///     let _view = mounted(&cluster, requested);
+///     let _view = mounted(&cluster, requested, &ticket);
 /// }
 /// # Ok(())
 /// # }
@@ -262,11 +261,11 @@ pub struct Pulls {
 struct Shared {
     /// The node that dials publishers.
     node: Node,
-    /// Live or dialing pulls, by local broadcast name.
+    /// Live or dialing pulls, by the publisher and path they pull.
     ///
     /// Claims and retirements happen under this lock, so an entry found here
     /// is still open.
-    pulls: Arc<Mutex<HashMap<String, Arc<Pull>>>>,
+    pulls: Arc<Mutex<HashMap<PullKey, Arc<Pull>>>>,
     /// How many pulls, live or dialing, each publisher has.
     publishers: Publishers,
     /// The bounds on pulls.
@@ -275,6 +274,14 @@ struct Shared {
     ///
     /// Taken after `pulls` when both are held.
     clients: Clients,
+}
+
+/// What a pull pulls: the publisher and the path, whichever spelling of the ticket named them.
+type PullKey = (EndpointId, String);
+
+/// Returns the key of the pull of `ticket`.
+fn pull_key(ticket: &BroadcastTicket) -> PullKey {
+    (ticket.peer(), ticket.path().to_string())
 }
 
 /// How far a pull's dial has got.
@@ -401,7 +408,7 @@ impl Pulls {
     ///
     /// The pull is for a session of `client` that asked for `requested`.
     /// Hold the returned [`PullGuard`] while that session runs, and serve it
-    /// the cluster [`mounted`] at `requested`. Concurrent pulls of one name
+    /// the cluster [`mounted`] at `requested`. Concurrent pulls of one ticket
     /// share a dial. It does not check who may pull: the caller does.
     ///
     /// Cancellation safe: dropping this future only drops the caller's hold.
@@ -426,7 +433,7 @@ impl Pulls {
         Ok(guard)
     }
 
-    /// Starts pulling the broadcast `ticket` names, or joins the pull of `requested`.
+    /// Starts pulling the broadcast `ticket` names for a session that asked for `requested`, or joins its pull.
     ///
     /// Returns at once with the hold, before the dial connects: await
     /// [`PullGuard::connected`] for its outcome. The [`Limits`] are checked
@@ -445,9 +452,10 @@ impl Pulls {
         requested: &str,
         ticket: &BroadcastTicket,
     ) -> Result<PullGuard, Error> {
-        // Keyed by the name the client asked for, as its mount is. Two
-        // spellings of one ticket share the publisher's session, but are
-        // held apart.
+        // Keyed by what it pulls: spellings of one ticket share a pull, and
+        // count once toward the limits. Each session mounts the pull under
+        // the name it asked for.
+        let key = pull_key(ticket);
         let local_name = requested.to_owned();
         let limits = self.shared.limits;
 
@@ -468,7 +476,7 @@ impl Pulls {
                     limit: limits.per_client
                 }));
             }
-            let (pull, dial) = match pulls.get(&local_name) {
+            let (pull, dial) = match pulls.get(&key) {
                 Some(pull) => (Arc::clone(pull), false),
                 None => {
                     if pulls.len() >= limits.total {
@@ -480,7 +488,7 @@ impl Pulls {
                         return Err(e!(Error::DialRateLimit));
                     }
                     let pull = Arc::new(Pull::new());
-                    pulls.insert(local_name.clone(), Arc::clone(&pull));
+                    pulls.insert(key.clone(), Arc::clone(&pull));
                     (pull, true)
                 }
             };
@@ -505,13 +513,13 @@ impl Pulls {
                     Ok((subscription, publisher)) => {
                         pull.dial.send_replace(Dial::Connected);
                         shared
-                            .hold(ticket, name, pull, subscription, publisher)
+                            .hold(ticket, key, name, pull, subscription, publisher)
                             .await;
                     }
                     Err(err) => {
                         // Retire it, so the next pull dials again.
                         warn!(local_name = %name, error = %err, "pull dial failed");
-                        shared.retire(&name, &pull);
+                        shared.retire(&key, &pull);
                         pull.dial.send_replace(Dial::Failed(Arc::new(err)));
                     }
                 }
@@ -603,6 +611,7 @@ impl Shared {
     async fn hold(
         &self,
         ticket: BroadcastTicket,
+        key: PullKey,
         local_name: String,
         pull: Arc<Pull>,
         mut current: Subscription,
@@ -614,7 +623,7 @@ impl Shared {
                     info!(%local_name, "nothing serves the pulled broadcast any more");
                     true
                 }
-                () = self.wait_idle(&local_name, &pull) => {
+                () = self.wait_idle(&key, &pull) => {
                     info!(%local_name, "pull went idle, retiring it");
                     false
                 }
@@ -623,13 +632,13 @@ impl Shared {
                 break;
             }
             if !pull.is_held() {
-                self.retire(&local_name, &pull);
+                self.retire(&key, &pull);
                 break;
             }
             match self.resolve_again(&ticket, &local_name).await {
                 Some(next) => current = next,
                 None => {
-                    self.retire(&local_name, &pull);
+                    self.retire(&key, &pull);
                     break;
                 }
             }
@@ -666,7 +675,7 @@ impl Shared {
     ///
     /// The final check runs under the lock that [`Pulls::pull`] takes a hold
     /// under, so a pull held during the linger keeps running.
-    async fn wait_idle(&self, local_name: &str, pull: &Arc<Pull>) {
+    async fn wait_idle(&self, key: &PullKey, pull: &Arc<Pull>) {
         loop {
             if pull.is_held() {
                 let mut holders = pull.holders.subscribe();
@@ -682,26 +691,23 @@ impl Shared {
             if pull.is_held() {
                 continue;
             }
-            remove_current(&mut pulls, local_name, pull);
+            remove_current(&mut pulls, key, pull);
             return;
         }
     }
 
-    /// Drops `pull` from the map, if it is still the entry for `local_name`.
+    /// Drops `pull` from the map, if it is still the entry for `key`.
     ///
-    /// A retired pull may have been replaced by a fresh dial for the same name.
-    fn retire(&self, local_name: &str, pull: &Arc<Pull>) {
-        remove_current(&mut self.pulls.lock().expect("poisoned"), local_name, pull);
+    /// A retired pull may have been replaced by a fresh dial for the same ticket.
+    fn retire(&self, key: &PullKey, pull: &Arc<Pull>) {
+        remove_current(&mut self.pulls.lock().expect("poisoned"), key, pull);
     }
 }
 
-/// Removes the entry for `local_name` if it is `pull`.
-fn remove_current(pulls: &mut HashMap<String, Arc<Pull>>, local_name: &str, pull: &Arc<Pull>) {
-    if pulls
-        .get(local_name)
-        .is_some_and(|entry| Arc::ptr_eq(entry, pull))
-    {
-        pulls.remove(local_name);
+/// Removes the entry for `key` if it is `pull`.
+fn remove_current(pulls: &mut HashMap<PullKey, Arc<Pull>>, key: &PullKey, pull: &Arc<Pull>) {
+    if pulls.get(key).is_some_and(|entry| Arc::ptr_eq(entry, pull)) {
+        pulls.remove(key);
     }
 }
 

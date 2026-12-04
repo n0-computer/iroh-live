@@ -132,6 +132,15 @@ pub enum Error {
         relay: EndpointId,
         refusal: crate::Refusal,
     },
+    /// The media relay that a ticket names could not be reached.
+    #[error("the media relay {} could not be reached", relay.fmt_short())]
+    RelayUnreachable { relay: EndpointId },
+    /// A session with the peer presents another token.
+    ///
+    /// A session presents one token, and a node keeps the sessions with one
+    /// peer to one token. Close the session with the other token first.
+    #[error("a session with {} presents another token", peer.fmt_short())]
+    TokenConflict { peer: EndpointId },
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,

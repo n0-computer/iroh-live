@@ -14,6 +14,7 @@ use iroh_live_node::{EndpointConfig, Mdns};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
+use tokio_util::sync::DropGuard;
 use tracing::{info, warn};
 
 use crate::{
@@ -57,10 +58,16 @@ pub struct Relay {
     /// Answers the browser admissions, unless an auth server does.
     #[debug(skip)]
     _admit_task: Option<AbortOnDropHandle<()>>,
+    /// Stops the mounted iroh session handler when the relay drops, as [`run`](Self::run) returns or is cancelled.
+    #[debug(skip)]
+    _stop_sessions: DropGuard,
 }
 
 impl Relay {
     /// Checks `config`, reads its files, and binds the browser listeners, with `endpoint` for iroh.
+    ///
+    /// It logs the access summary and its warnings, such as that the relay
+    /// is open.
     ///
     /// The relay's id is `endpoint`'s. The relay pulls tickets over `endpoint` too. It runs moq-relay on
     /// [`iroh_live_node::crypto_provider`], the backend the `crypto-*`
@@ -75,6 +82,12 @@ impl Relay {
         let endpoint_id = endpoint.id();
         let mut access = Access::load(&config, endpoint_id)?;
         access.check_files();
+        // Logged here, so an embedded relay states its access too, the
+        // warning of an open relay included.
+        info!(access = ?access.mode(), "{}", access.summary());
+        for warning in access.warnings() {
+            warn!("{warning}");
+        }
 
         let mut relay_config = moq_relay::Config::default();
         // The public prefixes stay with the relay's own `admit`, which applies
@@ -132,6 +145,7 @@ impl Relay {
         let mut relay = Self {
             moq,
             access,
+            _stop_sessions: sessions.stop_on_drop(),
             sessions,
             endpoint_id,
             quic_addr,
@@ -181,13 +195,16 @@ impl Relay {
     ///
     /// `router` must belong to the endpoint the relay was bound with. The
     /// caller may add its own protocols, and spawns and shuts down the router.
+    /// The handler serves while the relay lives: once the relay drops, it
+    /// closes its sessions and refuses new ones.
     pub fn mount(&self, router: RouterBuilder) -> RouterBuilder {
         if router.endpoint().id() != self.endpoint_id {
             warn!(
                 relay = %self.endpoint_id,
                 router = %router.endpoint().id(),
-                "the relay is mounted on another endpoint than it was bound with, so chains \
-                 addressed to that endpoint are refused"
+                "the relay is mounted on another endpoint than it was bound with: clients dial \
+                 the relay's endpoint id, which is the bound endpoint's, so they do not reach \
+                 this router"
             );
         }
         self.mounted.store(true, Ordering::Relaxed);
@@ -232,8 +249,9 @@ impl Relay {
     ///
     /// With signals, the first SIGINT or SIGTERM drains the browser sessions,
     /// and a second one ends the relay at once. Dropping the future stops the
-    /// listeners and the accepted connections. The router stays the caller's
-    /// to shut down.
+    /// listeners and the accepted connections, and the iroh session handler
+    /// as a return does. The router, with the caller's other protocols, stays
+    /// the caller's to shut down.
     ///
     /// # Errors
     ///
@@ -242,9 +260,9 @@ impl Relay {
         if !self.mounted.load(Ordering::Relaxed) {
             warn!("the relay is not mounted on a router, so it refuses every iroh client");
         }
-        let result = self.moq.run().await.map_err(relay_error);
-        self.sessions.close();
-        result
+        // The rest of `self` drops on return, or with the future, which
+        // stops the iroh session handler.
+        self.moq.run().await.map_err(relay_error)
     }
 }
 
