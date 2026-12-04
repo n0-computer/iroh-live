@@ -119,7 +119,7 @@ impl TryFrom<String> for RcanPrincipal {
 #[derive(Debug, Clone)]
 pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
-    /// Whether a JWT rooted at `/` also lets the client publish at its own paths.
+    /// Whether an unbounded JWT also lets the client publish at its own paths.
     own_paths: bool,
     principals: Vec<Principal>,
     max_lifetime: Duration,
@@ -234,8 +234,8 @@ impl IrohTokens {
                 "a JWT never makes this relay pull; an rcan chain with the use verb does",
             ));
         }
-        let (authorization, rooted) = keys.verify_rooted(token, request)?;
-        Ok((authorization, self.own_paths && rooted))
+        let (authorization, unbounded) = keys.verify_unbounded(token, request)?;
+        Ok((authorization, self.own_paths && unbounded))
     }
 
     /// Verifies a chain with the principals that issued it, and reports whether it adds the client's own paths.
@@ -680,6 +680,38 @@ mod tests {
             .verify(&jwt(&key, "spaces/team"), &request)
             .expect("admitted");
         assert!(!below.grant.allows_publish(&own));
+    }
+
+    /// A key with a scope never adds the own paths, whatever root its token claims.
+    #[test]
+    fn own_paths_never_reach_a_jwt_of_a_scoped_key() {
+        let device = key(2);
+        let own = format!("live/{}/cam", device.public());
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let mut scope = moq_auth::Scope::default();
+        scope.root = "spaces/team".to_owned();
+        scope.publish = moq_net::Prefixes::all();
+        scope.subscribe = moq_net::Prefixes::all();
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
+            .expect("a key")
+            .with_scope(scope)
+            .expect("a scope");
+        let path = dir.path().join("keys.jwk");
+        key.to_file(&path).expect("writes the key");
+        let mut config = config(&[], true);
+        config.auth.key = Some(path.clone());
+        let keys = KeyFile::load(&path).expect("keys");
+        let verifier = IrohTokens::new(Some(keys), None, &config, relay().public());
+        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        // The scope's subtree, spelled from the root `/`.
+        let claims = moq_auth::Claims::default()
+            .with_root("")
+            .with_subscribe(["spaces/team".parse::<Prefix>().expect("a prefix")])
+            .with_expires(Some(in_hours(1).try_into().expect("after 1970")));
+        let token = key.sign(&claims).expect("within the scope");
+        let admitted = verifier.verify(&token, &request).expect("admitted");
+        assert!(admitted.grant.allows_subscribe("spaces/team/talk"));
+        assert!(!admitted.grant.allows_publish(&own), "{admitted:?}");
     }
 
     /// A client may address the last link of its chain to the relay, and to no other endpoint.

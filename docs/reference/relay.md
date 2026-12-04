@@ -112,8 +112,8 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   prefixes, rooted at `/`, for browsers and iroh clients alike. Without
   prefixes it is refused.
 - `--auth-own-paths tokens` adds an iroh client's own paths when its token
-  may grant every path: a JWT rooted at `/`, or a chain from a principal
-  without a root. `--auth-own-paths everyone` adds them for every iroh
+  may grant every path: a JWT rooted at `/` and signed by a key without a
+  scope, or a chain from a principal without a root. `--auth-own-paths everyone` adds them for every iroh
   client, with a token or without. Anyone can make a new endpoint id, so
   then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that

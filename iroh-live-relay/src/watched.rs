@@ -188,11 +188,13 @@ impl KeyFile {
         }
     }
 
-    /// Verifies a JWT with the keys last read, and reports whether it is rooted at `/`.
+    /// Verifies a JWT with the keys last read, and reports whether it is unbounded.
+    ///
+    /// See [`JwtVerifier::verify_unbounded`] for what an unbounded token is.
     ///
     /// A new session is refused while the file does not parse, and a live
     /// one is decided with the keys last read.
-    pub(crate) fn verify_rooted(
+    pub(crate) fn verify_unbounded(
         &self,
         token: &str,
         request: &PeerRequest<EndpointId>,
@@ -205,7 +207,7 @@ impl KeyFile {
                 .clone()
                 .ok_or_else(|| Rejection::new(GONE))?,
         };
-        verifier.verify_rooted(token, request)
+        verifier.verify_unbounded(token, request)
     }
 }
 
@@ -338,13 +340,13 @@ mod tests {
         let peer = iroh::SecretKey::generate().public();
         let request =
             |event| PeerRequest::new(peer, moq_ext_access::SessionRequest::default(), event);
-        keys.verify_rooted(&token, &request(Event::Connect))
+        keys.verify_unbounded(&token, &request(Event::Connect))
             .expect("verifies");
         std::fs::write(&path, "{").expect("writes");
         keys.refresh();
-        keys.verify_rooted(&token, &request(Event::Connect))
+        keys.verify_unbounded(&token, &request(Event::Connect))
             .expect_err("a new session while the file does not parse");
-        keys.verify_rooted(&token, &request(Event::Reauthorize))
+        keys.verify_unbounded(&token, &request(Event::Reauthorize))
             .expect("a live session keeps the keys last read");
     }
 
