@@ -449,8 +449,9 @@ fn a_pull_needs_read_and_use() {
         .expect_err("the second link drops use");
 }
 
+/// An auto-delegation names no principal, so a chain that holds one is refused rather than forwarded.
 #[test]
-fn an_auto_delegation_forwards_the_grant() {
+fn an_auto_delegation_is_refused() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
     let issued = issue(&alice, &bob, &publish_under("bob"));
     let auto = Delegation::auto_delegate(
@@ -459,11 +460,9 @@ fn an_auto_delegation_forwards_the_grant() {
         &publish_under("bob").to_resource(MOUNT),
         link_expiry(hours(1)),
     );
-    let chain = raw_chain(vec![issued.links[0].clone(), auto]);
-    let grant = verify(&alice_verifier(), &phone, &chain.to_token())
-        .expect("admitted")
-        .grant;
-    assert!(grant.allows_publish("bob/cam"));
+    let bytes = chain_bytes(&[issued.links[0].encode(), auto.encode()]);
+    let err = Chain::from_bytes(&bytes).expect_err("an auto link");
+    assert!(matches!(err, ChainError::AutoDelegation), "{err}");
 }
 
 #[test]

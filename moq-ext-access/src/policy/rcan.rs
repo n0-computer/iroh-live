@@ -74,6 +74,13 @@ pub enum ChainError {
     /// The signature of a link does not verify.
     #[error("a link of the capability chain has an invalid signature")]
     BadSignature,
+    /// A link is an rcan auto-delegation, which names no principal.
+    ///
+    /// Signed once, such a link would extend any later chain that ends at
+    /// its issuer, whichever principal that chain starts at. Nothing here
+    /// issues one, so a chain that holds one is refused.
+    #[error("a link of the capability chain is an auto-delegation, which names no principal")]
+    AutoDelegation,
 }
 
 impl ChainError {
@@ -539,10 +546,12 @@ impl Chain {
         let follows = links
             .windows(2)
             .all(|pair| pair[1].issuer() == pair[0].audience());
-        let owned = links.iter().all(|link| {
-            link.capability_owner()
-                .is_none_or(|owner| owner == principal)
-        });
+        if links.iter().any(|link| link.capability_owner().is_none()) {
+            return Err(ChainError::AutoDelegation);
+        }
+        let owned = links
+            .iter()
+            .all(|link| link.capability_owner() == Some(principal));
         if !follows || !owned {
             return Err(ChainError::Broken);
         }

@@ -188,7 +188,9 @@ resource `moq/P/`:
 A resource without the trailing `/`, a resource outside `moq/`, and a range
 that is no whole subtree grant nothing here. The chain carries them, and the
 media relay ignores them. A chain that grants no path is refused, and a
-chain stays valid until its earliest link expires.
+chain stays valid until its earliest link expires. Every link must name the
+chain's principal as the capability's owner: an rcan auto-delegation, which
+names none, is refused.
 [Use tokens](../advanced/tokens.md#delegate-with-rcan) shows how to issue
 chains, and
 [Capability chains](../internals/auth-explained.md#capability-chains) has
