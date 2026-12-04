@@ -9,10 +9,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use iroh::{EndpointId, PublicKey};
-use iroh_live::node::policy::{
-    Chain, ChainError, MoqCapability, Purpose, RcanVerifier, escape_untrusted,
-};
+use iroh::PublicKey;
+use iroh_live::node::policy::{Chain, ChainError, MoqCapability, escape_untrusted};
 use moq_net::Prefixes;
 use n0_error::{Result, anyerr};
 
@@ -216,7 +214,7 @@ fn capability(grant: &RcanGrantArgs) -> Result<MoqCapability> {
         .with_pull(pull))
 }
 
-/// Returns the description of the chain `args` names, and of the grant a relay computes.
+/// Returns the description of the chain `args` names.
 fn inspect(args: &RcanInspectArgs) -> Result<String> {
     let chain = read_chain(&args.chain)?;
     let mut out = String::new();
@@ -254,44 +252,8 @@ fn inspect(args: &RcanInspectArgs) -> Result<String> {
             ignored.join(", ")
         ));
     }
-    let Some(principal) = &args.principal else {
-        return Ok(out);
-    };
-    let peer: EndpointId = match args.peer {
-        Some(peer) => peer,
-        None => public_key(chain.holder().as_bytes())?,
-    };
-    let verifier = RcanVerifier::new(principal.as_verifying_key());
-    match verifier.verify_chain(&chain, &peer, Purpose::Session) {
-        Ok(authorization) => {
-            let pulls = verifier
-                .verify_chain(&chain, &peer, Purpose::Pull)
-                .map(|pull| pull.grant.subscribe)
-                .unwrap_or_default();
-            out.push_str(&format!(
-                "a relay with --rcan-principal {principal} admits {}:\n  subscribe {}, publish {}, pull {}\n  until {}\n",
-                peer.fmt_short(),
-                prefixes(&authorization.grant.subscribe),
-                prefixes(&authorization.grant.publish),
-                prefixes(&pulls),
-                authorization.expires.map_or_else(|| "never".to_owned(), expiry),
-            ));
-        }
-        Err(rejection) => {
-            out.push_str(&format!(
-                "a relay with --rcan-principal {principal} refuses {}: {}\n",
-                peer.fmt_short(),
-                escape_untrusted(&rejection.to_string())
-            ));
-        }
-    }
-    out.push_str(NOT_CHECKED);
     Ok(out)
 }
-
-/// What `inspect --principal` leaves out of a relay's decision, as its last line says.
-const NOT_CHECKED: &str =
-    "not checked: the relay's --max-token-lifetime, --rcan-revoked and own paths\n";
 
 /// Returns the line that revokes the link of the chain `args` names.
 fn revoke(args: &RcanRevokeArgs) -> Result<String> {
@@ -392,6 +354,7 @@ fn expiry(at: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    use iroh_live::node::policy::{Purpose, RcanVerifier};
     use moq_net::Prefix;
 
     use super::*;
@@ -475,13 +438,10 @@ mod tests {
         // The token form reads as well as the binary one.
         let shown = inspect(&RcanInspectArgs {
             chain: chain_file(dir.path(), "device.rcan", delegated.to_token().as_bytes()),
-            principal: Some(team.public()),
-            peer: None,
         })
         .expect("shown");
         assert!(shown.contains("link 2"), "{shown}");
         assert!(shown.contains("read:moq/"), "{shown}");
-        assert!(shown.contains("admits"), "{shown}");
 
         mint(&team, &mint_args(alice.public())).expect_err("grants nothing");
     }
@@ -498,8 +458,6 @@ mod tests {
         let chain = mint(&team, &issue).expect("minted");
         let shown = inspect(&RcanInspectArgs {
             chain: chain_file(dir.path(), "forged.rcan", &chain.to_bytes()),
-            principal: Some(team.public()),
-            peer: None,
         })
         .expect("shown");
         assert!(!shown.contains("\nlink 9"), "{shown}");
@@ -508,7 +466,6 @@ mod tests {
             "{shown}"
         );
         assert!(shown.contains("\\u{202e}"), "{shown}");
-        assert!(shown.contains("not checked: "), "{shown}");
     }
 
     /// A chain with more prefixes than a link holds, or an endless TTL, is refused, not written.
