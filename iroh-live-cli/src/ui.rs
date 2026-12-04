@@ -49,46 +49,16 @@ pub(crate) fn run_window<A: eframe::App + 'static>(
     .map_err(|err| anyerr!("eframe failed: {err:#}"))
 }
 
-/// Height of the top bar, in points.
-const TOP_BAR_HEIGHT: f32 = 24.0;
-
 /// Height of the bottom control bar, in points.
 ///
 /// Leaves room around a combo box at the default text size.
-const BOTTOM_BAR_HEIGHT: f32 = 36.0;
+pub(crate) const BOTTOM_BAR_HEIGHT: f32 = 36.0;
 
 /// How long the pointer must sit still before the overlay fades out.
 const CURSOR_IDLE: Duration = Duration::from_secs(2);
 
-/// Draws the top bar with `text` and a fullscreen toggle.
-///
-/// Clicking the bar copies `text` to the clipboard.
-pub(crate) fn top_bar(ui: &mut egui::Ui, ctx: &egui::Context, text: &str) {
-    let content = ctx.content_rect();
-    let bar = egui::Rect::from_min_size(content.min, egui::vec2(content.width(), TOP_BAR_HEIGHT));
-
-    let painter = ui.painter_at(bar);
-    painter.rect_filled(bar, 0.0, egui::Color32::from_black_alpha(160));
-    let galley = painter.layout_no_wrap(
-        text.to_string(),
-        egui::FontId::monospace(12.0),
-        egui::Color32::WHITE,
-    );
-    painter.galley(bar.min + egui::vec2(8.0, 4.0), galley, egui::Color32::WHITE);
-
-    let response = ui.interact(bar, egui::Id::unique("top-bar"), egui::Sense::click());
-    if response.clicked() {
-        ctx.copy_text(text.to_string());
-    }
-    if response.hovered() {
-        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-
-    fullscreen_button(ui, ctx, bar);
-}
-
 /// Returns the rect of the [`bottom_bar`], along the bottom of the window.
-pub(crate) fn bottom_bar_rect(ctx: &egui::Context) -> egui::Rect {
+fn bottom_bar_rect(ctx: &egui::Context) -> egui::Rect {
     let content = ctx.content_rect();
     egui::Rect::from_min_max(
         egui::pos2(content.min.x, content.max.y - BOTTOM_BAR_HEIGHT),
@@ -135,7 +105,7 @@ pub(crate) fn bottom_bar(
 
 /// Draws the fullscreen toggle and `title`, right to left, at the end of the bottom bar.
 fn bar_end(ui: &mut egui::Ui, ctx: &egui::Context, title: &str) {
-    let fullscreen = is_fullscreen(ctx);
+    let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
     let label = if fullscreen {
         "Exit fullscreen"
     } else {
@@ -155,53 +125,14 @@ fn bar_end(ui: &mut egui::Ui, ctx: &egui::Context, title: &str) {
     }
 }
 
-/// Returns whether the window is in fullscreen.
-fn is_fullscreen(ctx: &egui::Context) -> bool {
-    ctx.input(|input| input.viewport().fullscreen.unwrap_or(false))
-}
-
-/// Draws the fullscreen toggle at the right end of the top bar.
-fn fullscreen_button(ui: &mut egui::Ui, ctx: &egui::Context, bar: egui::Rect) {
-    let size = egui::vec2(20.0, 16.0);
-    let rect = egui::Rect::from_min_size(
-        egui::pos2(bar.right() - size.x - 8.0, bar.min.y + 4.0),
-        size,
-    );
-    let response = ui.interact(rect, egui::Id::unique("fullscreen"), egui::Sense::click());
-    let color = if response.hovered() {
-        egui::Color32::from_white_alpha(200)
-    } else {
-        egui::Color32::from_white_alpha(140)
-    };
-    ui.painter_at(bar).text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "[ ]",
-        egui::FontId::proportional(12.0),
-        color,
-    );
-    if response.clicked() {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fullscreen(ctx)));
-    }
-}
-
-/// Draws `contents` in a translucent panel pinned under the top bar.
-pub(crate) fn control_panel(ctx: &egui::Context, id: &str, contents: impl FnOnce(&mut egui::Ui)) {
-    egui::Area::new(egui::Id::unique(id))
-        .anchor(egui::Align2::LEFT_TOP, [8.0, TOP_BAR_HEIGHT + 4.0])
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 180))
-                .corner_radius(3.0)
-                .inner_margin(6.0)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        contents(ui);
-                    });
-                });
-        });
+/// Returns whether the [`bottom_bar`] should stay up whatever the idle timer says.
+///
+/// That is while the pointer is on the bar or a picker in it is open.
+pub(crate) fn controls_pinned(ctx: &egui::Context) -> bool {
+    let on_bar = ctx
+        .pointer_hover_pos()
+        .is_some_and(|pos| bottom_bar_rect(ctx).contains(pos));
+    on_bar || egui::Popup::is_any_open(ctx)
 }
 
 /// Spacing between the items of a [`dialog`], in points.
