@@ -284,7 +284,10 @@ fn the_startup_line_names_the_mode_and_the_warnings_follow() {
 
     let keys = KeysFile::new();
     let local = load(&["--auth-key", keys.arg(), "--bind", "127.0.0.1:0"]).expect("private");
-    assert_eq!(local.summary, "access: private");
+    assert_eq!(
+        local.summary,
+        "access: private; without a token, subscribe: none; publish: none"
+    );
     assert!(local.warnings.is_empty(), "{:?}", local.warnings);
     let exposed = load(&["--auth-key", keys.arg()]).expect("private");
     assert!(
@@ -294,6 +297,65 @@ fn the_startup_line_names_the_mode_and_the_warnings_follow() {
             .any(|warning| warning.contains("plain HTTP")),
         "{:?}",
         exposed.warnings
+    );
+}
+
+/// The startup line names the public area, a public area that reads everything or iroh paths warns, and a stray empty prefix is refused.
+#[test]
+fn a_public_area_is_named_and_a_wide_one_warns() {
+    let key = principal();
+    let area = |subscribe: &str| {
+        load(&[
+            "--rcan-principal",
+            &key,
+            "--auth-public-subscribe",
+            subscribe,
+            "--bind",
+            "127.0.0.1:0",
+        ])
+    };
+    let warned =
+        |access: &Access, what: &str| access.warnings.iter().any(|warning| warning.contains(what));
+    let demo = area("demo,talks").expect("a public area");
+    assert!(
+        demo.summary
+            .contains("subscribe: \"demo\", \"talks\"; publish: none"),
+        "{}",
+        demo.summary
+    );
+    assert!(demo.warnings.is_empty(), "{:?}", demo.warnings);
+    let everything = area("").expect("everything, spelled out");
+    assert!(
+        everything.summary.contains("subscribe: \"\";"),
+        "{}",
+        everything.summary
+    );
+    assert!(
+        warned(&everything, "read every broadcast"),
+        "{:?}",
+        everything.warnings
+    );
+    let owned = area("live/someone").expect("an iroh path");
+    assert!(
+        warned(&owned, "under live/ or rooms/"),
+        "{:?}",
+        owned.warnings
+    );
+    for list in ["demo,", ",demo", "demo,,talks"] {
+        let Err(Error::AccessConfig { message, .. }) = area(list) else {
+            panic!("{list:?} accepted");
+        };
+        assert!(message.contains("empty prefix"), "{message}");
+    }
+    let message = refused(&[
+        "--auth-public-subscribe",
+        "demo",
+        "--auth-public-publish",
+        "demo,",
+    ]);
+    assert!(
+        message.contains("--auth-public-publish has an empty prefix"),
+        "{message}"
     );
 }
 

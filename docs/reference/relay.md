@@ -105,6 +105,8 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 A private media relay with public prefixes has a *public area*. For example,
 `--auth-key public.jwk --auth-public-subscribe demo` lets anyone watch
 `demo/`, and only token holders read the rest.
+The startup line names the public prefixes, and the media relay warns when
+the public area reads every path or reaches `live/` or `rooms/`.
 
 The media relay refuses to start when the flags are missing or contradict
 each other:
@@ -116,6 +118,9 @@ each other:
   such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for
   read-only access.
+- An empty prefix next to others in a public prefix list, such as the
+  trailing comma of `--auth-public-subscribe demo,`. The empty prefix covers
+  every path, so pass it alone, as `''`, if that is meant.
 - A private media relay that would admit no reader: no key, no principal, no
   public subscribe prefix and no `--auth-url`.
 - A zero `--max-session` or `--max-token-lifetime`.

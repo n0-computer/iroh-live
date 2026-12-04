@@ -368,6 +368,19 @@ impl Config {
             }
             _ => {}
         }
+        for (flag, prefixes) in [
+            ("--auth-public-publish", &auth.public.publish),
+            ("--auth-public-subscribe", &auth.public.subscribe),
+        ] {
+            // A trailing comma or an empty variable in a list adds `""`, which
+            // covers every path: refused unless it stands alone.
+            if prefixes.len() > 1 && prefixes.iter().any(Prefix::is_empty) {
+                return Err(config_error(format!(
+                    "{flag} has an empty prefix next to others; an empty prefix covers every \
+                     path, so pass it alone as {flag} '' if that is meant"
+                )));
+            }
+        }
         if let Some(prefix) = auth
             .public
             .publish
@@ -425,7 +438,32 @@ impl Config {
                     .to_owned(),
             );
         } else {
-            summary = "access: private".to_owned();
+            summary = format!(
+                "access: private; without a token, subscribe: {}; publish: {}",
+                list(&auth.public.subscribe),
+                list(&auth.public.publish)
+            );
+            if let Some(prefix) = auth
+                .public
+                .subscribe
+                .iter()
+                .find(|prefix| prefix.is_empty())
+            {
+                warnings.push(format!(
+                    "--auth-public-subscribe {prefix:?} lets sessions without a token read every \
+                     broadcast on this private relay; name the prefixes they may read instead"
+                ));
+            } else if let Some(prefix) = auth
+                .public
+                .subscribe
+                .iter()
+                .find(|prefix| reaches_owned(prefix))
+            {
+                warnings.push(format!(
+                    "--auth-public-subscribe {prefix:?} lets sessions without a token read iroh \
+                     publishers' broadcasts under live/ or rooms/"
+                ));
+            }
             if auth.url.is_some() && !self.verifies_tokens() {
                 warnings.push(
                     "--auth-url decides browsers only, so iroh clients without a public prefix \
@@ -467,6 +505,18 @@ pub(crate) fn session_end(
         Some(bound) if expires.is_none_or(|expires| bound < expires) => (Some(bound), true),
         _ => (expires, false),
     }
+}
+
+/// Returns `prefixes` for the startup line: quoted, `""` for every path, or `none`.
+fn list(prefixes: &[Prefix]) -> String {
+    if prefixes.is_empty() {
+        return "none".to_owned();
+    }
+    prefixes
+        .iter()
+        .map(|prefix| format!("{:?}", prefix.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Returns an [`Error::AccessConfig`] with `message`.
