@@ -13,7 +13,7 @@ use iroh::{EndpointId, PublicKey};
 use iroh_live::node::policy::{
     Chain, ChainError, MoqCapability, Purpose, RcanVerifier, parse_principal,
 };
-use moq_net::{Prefix, Prefixes};
+use moq_net::Prefixes;
 use n0_error::{Result, anyerr};
 
 use crate::{
@@ -319,6 +319,8 @@ fn expiry(at: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    use moq_net::Prefix;
+
     use super::*;
 
     /// Writes `bytes` to a file in `dir` and returns its path.

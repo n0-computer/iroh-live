@@ -528,7 +528,7 @@ mod tests {
             text.len()
         );
         // A token that only looks like a chain keeps its exact text.
-        let upper = format!("rcan2:{}", &chain_text[6..].to_ascii_uppercase());
+        let upper = format!("rcan2:{}", chain_text[6..].to_ascii_uppercase());
         let kept = ticket(peer, "cam").with_token(token(&upper));
         assert_eq!(round_trip(&kept), kept);
     }
