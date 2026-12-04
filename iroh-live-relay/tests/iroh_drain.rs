@@ -1,79 +1,277 @@
 //! iroh clients' sessions drain with moq-relay's own, with a GOAWAY.
 
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
+
 use iroh_live_node::test_util::{endpoint, step};
-use iroh_live_relay::{Config, Relay};
+use iroh_live_relay::{Config, Relay, ShutdownTrigger};
+use moq_auth::{Algorithm, Claims, Key, KeySet};
+use tokio::task::JoinHandle;
+
+/// A relay running in a task, drained with its trigger.
+struct Running {
+    relay_id: iroh::EndpointId,
+    cluster: moq_relay::cluster::Cluster,
+    trigger: ShutdownTrigger,
+    running: JoinHandle<Result<(), iroh_live_relay::Error>>,
+    router: iroh::protocol::Router,
+    /// The JWT key file of a private relay.
+    keys_file: Option<tempfile::NamedTempFile>,
+}
+
+impl Running {
+    /// Starts an open relay.
+    async fn open() -> Self {
+        let mut config = Config::default();
+        config.auth.open = true;
+        Self::start(config, None).await
+    }
+
+    /// Starts a private relay that verifies JWTs with `keys`, with `--max-session` at `max_session`.
+    async fn private(keys: &KeySet, max_session: Duration) -> Self {
+        let file = tempfile::Builder::new()
+            .suffix(".json")
+            .tempfile()
+            .expect("a temp file");
+        keys.to_file(file.path()).expect("writes the keys");
+        let mut config = Config::default();
+        config.auth.key = Some(file.path().to_owned());
+        config.auth.max_session = max_session;
+        Self::start(config, Some(file)).await
+    }
+
+    async fn start(mut config: Config, keys_file: Option<tempfile::NamedTempFile>) -> Self {
+        config.bind = "127.0.0.1:0".parse().expect("an address");
+        let relay_endpoint = endpoint().await;
+        let relay = Relay::bind(config, relay_endpoint.clone())
+            .await
+            .expect("the relay binds")
+            .with_signals(false);
+        let relay_id = relay.endpoint_id();
+        let cluster = relay.cluster().clone();
+        let trigger = relay.shutdown_trigger();
+        let router = relay
+            .mount(iroh::protocol::Router::builder(relay_endpoint))
+            .spawn();
+        let running = tokio::spawn(relay.run());
+        Self {
+            relay_id,
+            cluster,
+            trigger,
+            running,
+            router,
+            keys_file,
+        }
+    }
+
+    /// Waits until the relay routes `path`, which an admitted session published.
+    async fn routed(&self, path: &str) {
+        step("the relay admits the session", async {
+            self.cluster
+                .origin
+                .consume()
+                .follow(path, None)
+                .expect("a valid path")
+                .available()
+                .await
+        })
+        .await
+        .expect("no error")
+        .expect("the broadcast");
+    }
+
+    /// Waits for the relay to stop, and returns how long that took from `since`.
+    async fn stopped(self, since: Instant) -> Duration {
+        step("the relay to stop", self.running)
+            .await
+            .expect("the relay task")
+            .expect("the relay drains cleanly");
+        let took = since.elapsed();
+        self.router.shutdown().await.ok();
+        took
+    }
+}
+
+/// A raw MoQ session over iroh that publishes at `path`, and ignores a GOAWAY.
+struct RawClient {
+    session: moq_net::Session,
+    /// The published broadcast, and the task that drives the session.
+    _held: Box<dyn std::any::Any + Send>,
+}
+
+impl RawClient {
+    /// Dials `relay` from `client`, presenting `token` if set.
+    async fn connect(
+        client: &iroh::Endpoint,
+        relay: iroh::EndpointId,
+        path: &str,
+        token: Option<String>,
+    ) -> Self {
+        let published = moq_tokio::origin::spawn();
+        let broadcast = published
+            .route(path, moq_net::origin::RouteOptions::default())
+            .expect("a broadcast");
+        let transport = step(
+            "the iroh dial",
+            moq_transport_iroh::Transport::connect(client, relay),
+        )
+        .await
+        .expect("dials the relay");
+        let mut moq = moq_net::Client::new().with_publisher(published.consume());
+        if let Some(token) = token {
+            // As an iroh-live node presents it: in the URL for the versions
+            // whose SETUP carries no token, and in the SETUP.
+            let url = format!("iroh://{relay}/?jwt={token}")
+                .parse()
+                .expect("a valid URL");
+            moq = moq.with_url(url).with_token(moq_net::setup::Token {
+                kind: moq_net::setup::Token::OUT_OF_BAND,
+                value: token.into_bytes(),
+            });
+        }
+        let (session, driver) = step(
+            "the handshake",
+            moq.connect(moq_net::time::Instant::now(), transport),
+        )
+        .await
+        .expect("the relay admits the session");
+        let driving =
+            n0_future::task::AbortOnDropHandle::new(tokio::spawn(moq_net::time::run(driver)));
+        Self {
+            session,
+            _held: Box::new((published, broadcast, driving)),
+        }
+    }
+
+    /// Waits for the relay's GOAWAY.
+    async fn goaway(&self) {
+        let goaway = self.session.draining();
+        step("the GOAWAY", kio::wait(|waiter| goaway.poll(waiter)))
+            .await
+            .expect("a GOAWAY before the session closed");
+    }
+}
+
+fn signing_keys() -> KeySet {
+    let key = Key::generate(Algorithm::HS256, None).expect("a key");
+    KeySet {
+        keys: vec![Arc::new(key)],
+    }
+}
+
+/// Returns a JWT of `keys` that publishes and reads everything, and expires in `ttl`.
+fn token(keys: &KeySet, ttl: Duration) -> String {
+    let mut claims = Claims::default()
+        .with_publish(["".parse::<moq_net::Prefix>().expect("a prefix")])
+        .with_subscribe(["".parse::<moq_net::Prefix>().expect("a prefix")]);
+    claims.expires = Some((SystemTime::now() + ttl).try_into().expect("after 1970"));
+    keys.sign(&claims).expect("signed")
+}
+
+/// Reports whether `err` closed a session because its token expired.
+fn expired(err: &moq_net::Error) -> bool {
+    matches!(
+        err,
+        moq_net::Error::Expired | moq_net::Error::Session(moq_net::SessionError::Expired)
+    )
+}
+
+/// Reports whether `err` closed a session because the relay refused its token.
+fn unauthorized(err: &moq_net::Error) -> bool {
+    matches!(
+        err,
+        moq_net::Error::Unauthorized | moq_net::Error::Session(moq_net::SessionError::Unauthorized)
+    )
+}
 
 /// A drain sends a live iroh session a GOAWAY, and the relay returns once the client left.
 #[tokio::test]
 async fn an_iroh_session_gets_a_goaway_when_the_relay_drains() {
-    let relay_endpoint = endpoint().await;
-    let mut config = Config::default();
-    config.bind = "127.0.0.1:0".parse().expect("an address");
-    config.auth.open = true;
-    let relay = Relay::bind(config, relay_endpoint.clone())
-        .await
-        .expect("the relay binds")
-        .with_signals(false);
-    let relay_id = relay.endpoint_id();
-    let cluster = relay.cluster().clone();
-    let trigger = relay.shutdown_trigger();
-    let router = relay
-        .mount(iroh::protocol::Router::builder(relay_endpoint))
-        .spawn();
-    let mut running = tokio::spawn(relay.run());
-
+    let relay = Running::open().await;
     let client = endpoint().await;
     // A broadcast at the client's own path, which the relay sees once it admitted the session.
     let path = format!("live/{}/drain", client.id());
-    let published = moq_tokio::origin::spawn();
-    let _broadcast = published
-        .route(path.as_str(), moq_net::origin::RouteOptions::default())
-        .expect("a broadcast");
-    let transport = step(
-        "the iroh dial",
-        moq_transport_iroh::Transport::connect(&client, relay_id),
-    )
-    .await
-    .expect("dials the relay");
-    let (session, driver) = step(
-        "the handshake",
-        moq_net::Client::new()
-            .with_publisher(published.consume())
-            .connect(moq_net::time::Instant::now(), transport),
-    )
-    .await
-    .expect("the relay admits the session");
-    let driving = tokio::spawn(moq_net::time::run(driver));
-    step("the relay admits the session", async {
-        cluster
-            .origin
-            .consume()
-            .follow(path.as_str(), None)
-            .expect("a valid path")
-            .available()
-            .await
-    })
-    .await
-    .expect("no error")
-    .expect("the broadcast");
+    let raw = RawClient::connect(&client, relay.relay_id, &path, None).await;
+    relay.routed(&path).await;
 
-    trigger.start();
-    let goaway = session.draining();
-    step("the GOAWAY", kio::wait(|waiter| goaway.poll(waiter)))
-        .await
-        .expect("a GOAWAY before the session closed");
+    let since = Instant::now();
+    relay.trigger.start();
+    raw.goaway().await;
     // The drain waits for the iroh session, and ends as soon as the client leaves.
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(200), &mut running)
-            .await
-            .is_err(),
+        !relay.running.is_finished(),
         "the relay stopped before the iroh client left"
     );
-    session.abort(moq_net::Error::Cancel);
-    step("the relay to stop", running)
-        .await
-        .expect("the relay task")
-        .expect("the relay drains cleanly");
-    driving.abort();
-    router.shutdown().await.ok();
+    raw.session.abort(moq_net::Error::Cancel);
+    let took = relay.stopped(since).await;
+    assert!(took < Duration::from_secs(5), "the drain took {took:?}");
+}
+
+/// A token that expires during the drain closes its session then, not at the drain's deadline.
+#[tokio::test]
+async fn a_draining_iroh_session_closes_when_its_token_expires() {
+    let keys = signing_keys();
+    let relay = Running::private(&keys, Duration::from_secs(3600)).await;
+    let client = endpoint().await;
+    let token = token(&keys, Duration::from_secs(3));
+    let raw = RawClient::connect(&client, relay.relay_id, "studio/expiring", Some(token)).await;
+    relay.routed("studio/expiring").await;
+
+    let since = Instant::now();
+    relay.trigger.start();
+    raw.goaway().await;
+    // The client ignores the GOAWAY, so only the token's expiry ends the session early.
+    let err = step("the session to close", raw.session.closed()).await;
+    assert!(expired(&err), "closed with {err:?}");
+    let took = relay.stopped(since).await;
+    assert!(took < Duration::from_secs(6), "the drain took {took:?}");
+}
+
+/// A key removed during the drain closes the sessions of its tokens at once.
+#[tokio::test]
+async fn a_draining_iroh_session_closes_when_its_key_is_removed() {
+    let keys = signing_keys();
+    let relay = Running::private(&keys, Duration::from_secs(3600)).await;
+    let client = endpoint().await;
+    let token = token(&keys, Duration::from_secs(3600));
+    let raw = RawClient::connect(&client, relay.relay_id, "studio/revoked", Some(token)).await;
+    relay.routed("studio/revoked").await;
+
+    let since = Instant::now();
+    relay.trigger.start();
+    raw.goaway().await;
+    signing_keys()
+        .to_file(relay.keys_file.as_ref().expect("a key file").path())
+        .expect("writes the keys");
+    let err = step("the session to close", raw.session.closed()).await;
+    assert!(unauthorized(&err), "closed with {err:?}");
+    let took = relay.stopped(since).await;
+    assert!(took < Duration::from_secs(6), "the drain took {took:?}");
+}
+
+/// A session asked to reconnect at `--max-session` still closes when its token expires.
+#[tokio::test]
+async fn a_session_past_max_session_closes_when_its_token_expires() {
+    let keys = signing_keys();
+    let relay = Running::private(&keys, Duration::from_secs(1)).await;
+    let client = endpoint().await;
+    let token = token(&keys, Duration::from_secs(3));
+    let since = Instant::now();
+    let raw = RawClient::connect(&client, relay.relay_id, "studio/bounded", Some(token)).await;
+
+    // The relay asks the client to reconnect at the bound, and the client ignores it.
+    raw.goaway().await;
+    let err = step("the session to close", raw.session.closed()).await;
+    assert!(expired(&err), "closed with {err:?}");
+    // Before the five seconds a reconnecting session gets.
+    assert!(
+        since.elapsed() < Duration::from_secs(5),
+        "closed after {:?}",
+        since.elapsed()
+    );
+    relay.trigger.start();
+    relay.stopped(since).await;
 }

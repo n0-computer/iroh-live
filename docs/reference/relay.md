@@ -29,7 +29,8 @@ iroh-live relay listening at http://localhost:4443
 
 The first SIGINT or SIGTERM drains every session, browsers and iroh clients
 alike: each gets a GOAWAY and 10 seconds to move, and the media relay exits
-once they left. A second signal ends it at once. iroh clients get the same
+once they left. A session still closes when its token expires or is
+revoked, if that comes first. A second signal ends it at once. iroh clients get the same
 per-session limits as browsers, moq-relay's client limits of 1000 announced
 broadcasts and 256 MiB of live groups.
 
