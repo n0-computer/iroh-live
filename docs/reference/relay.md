@@ -132,20 +132,19 @@ its JWT as `?jwt=<token>` on its WebTransport URL, or as a SETUP token. A sessio
 ### Key changes
 
 The media relay reads the key file again when it changes, and checks it once
-a second. A new session sees the change at once, and every live iroh session
-is decided again:
+a second. A new session sees the change at once, and every live session is
+decided again:
 
 - A session whose token no longer verifies closes as unauthorized.
-- A session whose token still verifies but now grants something else, more
-  or less, gets a GOAWAY. The client's new session gets the new grant, and
-  the old one serves until then, for at most five seconds.
-- A browser session keeps its grant until its token or `--max-session`
-  expires.
+- An iroh session whose token still verifies but now grants something else,
+  more or less, gets a GOAWAY. The client's new session gets the new grant,
+  and the old one serves until then, for at most five seconds.
+- A browser session whose grant changed gets the new grant in place.
 
-A file that is gone refuses every JWT and closes the iroh sessions it
-admitted. A file that is there but does not parse, as it may be for a moment
-while an editor rewrites it, keeps the keys last read. To revoke every
-token, remove the file or write a set without its keys.
+A file that is gone refuses every JWT and closes the sessions it admitted. A
+file that is there but does not parse, as it may be for a moment while an
+editor rewrites it, keeps the keys last read. To revoke every token, remove
+the file or write a set without its keys.
 
 Principals are fixed for the media relay's lifetime. Removing one takes a
 restart.

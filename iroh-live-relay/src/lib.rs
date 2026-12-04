@@ -193,9 +193,8 @@ pub struct AuthConfig {
     ///
     /// The file holds a JWK or a JWK set, as `moq auth` writes them. A JWT is
     /// a bearer token, so prefer --rcan-principal chains for iroh clients.
-    /// The relay reads the file again when it changes: live iroh sessions see
-    /// the change within a second, browser sessions when their token or
-    /// --max-session expires.
+    /// The relay reads the file again when it changes, and live sessions see
+    /// the change within a second.
     #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
     pub key: Option<PathBuf>,
 
@@ -434,6 +433,10 @@ pub(crate) fn relay_error(err: anyhow::Error) -> Error {
 /// cover WebTransport sessions and moq-relay's HTTP routes, `/announced` and
 /// `/fetch`, so both get the same rules.
 ///
+/// Each session's grant is a live lease: when the access changes, or
+/// moq-relay asks for a re-check, the session is decided again. moq-relay
+/// applies a changed grant in place and closes a session that is now refused.
+///
 /// A session whose path names a ticket reads the ticket's broadcast at that
 /// name, and is decided at the broadcast's path, so its token must reach that
 /// path. It holds a pull of the broadcast while it runs, if
@@ -458,13 +461,15 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, access
                 continue;
             }
         };
-        // A ticket's session reads the ticket's broadcast at its root, so it
-        // is decided where that broadcast lives.
-        let decided_at = requested
-            .as_ref()
-            .map(|(_, ticket)| format!("/{}", ticket.path()));
-        let grant = browser_session_grant(&admission, &access, decided_at.as_deref()).await;
-        let mut grant = match grant {
+        let session = BrowserSession {
+            request: admission.request.clone(),
+            attached: admission.attached(),
+            ticket: requested
+                .as_ref()
+                .map(|(_, ticket)| ticket.path().to_string()),
+            ends: None,
+        };
+        let grant = match session.grant(&access).await {
             Ok(grant) => grant,
             Err(err) => {
                 info!(path = %admission.request.path, error = %err, "refusing a browser session");
@@ -472,60 +477,126 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, access
                 continue;
             }
         };
-        let Some((name, ticket)) = requested else {
-            debug!(path = %admission.request.path, "admitting a session");
-            admission.grant(lease::Consumer::fixed(grant));
-            continue;
+        let session = BrowserSession {
+            ends: grant.expires.map(SystemTime::from),
+            ..session
         };
         // Whether the session may read the ticket's broadcast, which is the
         // grant's root since it was decided at the broadcast's path.
         let reads_ticket = grant.subscribe.path.matches("");
-        // The session's root is the ticket it dialed, so this mounts the
-        // broadcast at that name.
-        grant
-            .mounts
-            .insert(String::new(), ticket.path().to_string());
-        debug!(path = %admission.request.path, "admitting a ticket's session");
-        // An attached admission verifies a token for a session already held.
-        if admission.attached() {
-            admission.grant(lease::Consumer::fixed(grant));
-            continue;
-        }
-        let client = pull::Client::from_addr(admission.request.remote);
-        // No pull request: a browser presents a JWT at most, which never pulls.
-        let pull = access
-            .start_pull(&pulls, client, &name, &ticket, reads_ticket, None)
-            .await;
-        match pull {
-            Ok(None) => admission.grant(lease::Consumer::fixed(grant)),
-            Ok(Some(pull)) => {
-                let pull = hold_pull(pull, name);
-                // The lease ends with the session, and the pull's claim with it.
-                let (lease, consumer) = lease::Producer::new(grant);
-                admission.grant(consumer);
-                held.spawn(async move {
-                    let _pull = pull;
-                    lease.closed().await;
-                });
+        // An attached admission verifies a token for a session already held,
+        // which holds the pull. A browser presents a JWT at most, which never pulls.
+        let pull = match requested {
+            Some((name, ticket)) if !admission.attached() => {
+                let client = pull::Client::from_addr(admission.request.remote);
+                let pull = access
+                    .start_pull(&pulls, client, &name, &ticket, reads_ticket, None)
+                    .await;
+                match pull {
+                    Ok(pull) => pull.map(|pull| hold_pull(pull, name)),
+                    Err(err) => {
+                        info!(path = %admission.request.path, error = %err, "refusing a browser session's pull");
+                        admission.refuse(forbidden(err.to_string()));
+                        continue;
+                    }
+                }
             }
-            Err(err) => {
-                info!(path = %admission.request.path, error = %err, "refusing a browser session's pull");
-                admission.refuse(forbidden(err.to_string()));
+            _ => None,
+        };
+        debug!(path = %admission.request.path, "admitting a session");
+        // The lease ends with the session, and the pull's claim with it.
+        let (lease, consumer) = lease::Producer::new(grant.clone());
+        admission.grant(consumer);
+        let access = access.clone();
+        held.spawn(async move {
+            let _pull = pull;
+            session.hold(lease, grant, &access).await;
+        });
+    }
+}
+
+/// A browser session as `admit` decides it, again whenever the access changes.
+struct BrowserSession {
+    /// The session's request as moq-relay asked about it.
+    request: moq_auth::Request,
+    /// Whether the request verifies a token presented in band for a session already held.
+    attached: bool,
+    /// The path of the ticket the session named, where its rights are decided.
+    ticket: Option<String>,
+    /// When the first decision ended the session, which a later one does not extend.
+    ends: Option<SystemTime>,
+}
+
+impl BrowserSession {
+    /// Returns the session's grant, as `access` decides it now.
+    async fn grant(&self, access: &Access) -> Result<moq_auth::Grant, moq_relay::auth::Error> {
+        // A ticket's session reads the ticket's broadcast at its root, so it
+        // is decided where that broadcast lives.
+        let decided_at = self.ticket.as_ref().map(|path| format!("/{path}"));
+        let mut grant =
+            browser_session_grant(&self.request, self.attached, access, decided_at.as_deref())
+                .await?;
+        if let Some(path) = &self.ticket {
+            // The session's root is the ticket it dialed, so this mounts the
+            // broadcast at that name.
+            grant.mounts.insert(String::new(), path.clone());
+        }
+        // `--max-session` counts from the session's start, not from this decision.
+        if let Some(ends) = self.ends {
+            let expires = grant.expires.map(SystemTime::from);
+            let ends = expires.map_or(ends, |expires| expires.min(ends));
+            grant.expires = Some(ends.try_into().map_err(|_| {
+                moq_relay::auth::Error::Forbidden("the session's expiry is out of range".to_owned())
+            })?);
+        }
+        Ok(grant)
+    }
+
+    /// Holds `lease` until the session ends, and decides the session again when the access changes.
+    ///
+    /// A changed grant updates the lease, which moq-relay applies to the
+    /// session in place, and a refusal revokes it, which closes the session.
+    async fn hold(self, lease: lease::Producer, mut granted: moq_auth::Grant, access: &Access) {
+        let mut changes = access.changes();
+        changes.mark_unchanged();
+        loop {
+            tokio::select! {
+                _ = lease.closed() => return,
+                changed = changes.changed() => if changed.is_err() {
+                    lease.closed().await;
+                    return;
+                },
+                () = lease.revalidate_requested() => {}
+            }
+            match self.grant(access).await {
+                Ok(grant) if grant == granted => {
+                    debug!(path = %self.request.path, "the access changed, and the browser session's grant did not");
+                }
+                Ok(grant) => {
+                    info!(path = %self.request.path, "the access changed the browser session's grant");
+                    lease.update(grant.clone());
+                    granted = grant;
+                }
+                Err(err) => {
+                    info!(path = %self.request.path, error = %err, "the access changed and now refuses the browser session, closing it");
+                    lease.revoke(err.to_string().into());
+                    return;
+                }
             }
         }
     }
 }
 
-/// Returns the grant of a browser session, as `access` decides it.
+/// Returns the grant of a browser session `request`, as `access` decides it.
 ///
 /// The session is decided at `path` if set, else at the path it dialed. An
-/// attached admission is decided on the credential it presented in band.
+/// `attached` request is decided on the credential it presented in band.
 async fn browser_session_grant(
-    admission: &moq_relay::auth::Admission,
+    request: &moq_auth::Request,
+    attached: bool,
     access: &Access,
     path: Option<&str>,
 ) -> Result<moq_auth::Grant, moq_relay::auth::Error> {
-    let request = &admission.request;
     let forbidden = |reason: String| moq_relay::auth::Error::Forbidden(reason);
     let Browsers::Reference(reference) = &access.browsers else {
         return browser_grant(path.unwrap_or(&request.path))
@@ -535,12 +606,7 @@ async fn browser_session_grant(
     if let Some(path) = path {
         path.clone_into(&mut request.path);
     }
-    if let Some(token) = request
-        .event
-        .auth()
-        .map(str::to_owned)
-        .filter(|_| admission.attached())
-    {
+    if let Some(token) = request.event.auth().map(str::to_owned).filter(|_| attached) {
         request.token = Some(moq_auth::Token {
             kind: moq_auth::Token::OUT_OF_BAND,
             value: token.into_bytes(),
