@@ -211,13 +211,27 @@ the format.
 
 ### Revocation
 
-A chain stays valid until its earliest link expires, unless the media relay
-lists one of its links in its `--rcan-revoked` file. The file holds one link
-per line, as the lowercase base32 of its encoding, which `irl rcan revoke`
-prints. Blank lines and lines starting with `#` are skipped. The media relay
-reads the file again every second, and decides every live iroh session again
-when the list changed, so a session through a newly revoked link closes. A
-file that cannot be read later keeps the links last read.
+The media relay refuses a chain that holds a link its `--rcan-revoked` file
+lists, and so every chain delegated on from that link. The file holds one
+link per line, as the lowercase base32 of its encoding, which `irl rcan
+revoke` prints. Blank lines and lines starting with `#` are skipped. Every
+other line must be a whole link whose signature verifies, so a typo, a
+pasted `rcan2:` token or a comment after a link is an error: the media relay
+refuses to start with such a line, and keeps the links last read when a
+changed file has one.
+
+The media relay reads the file again every second, and decides every live
+iroh session again when the list changed, so a session through a newly
+revoked link closes. A new link applies at once. A list that drops a link
+applies only when the next check reads the same file, and a file that is
+gone or cannot be read keeps the links last read, so a file caught
+mid-rewrite lifts no revocation. Write the new list to another file and
+rename it over the old one, which replaces it at once:
+
+```sh
+irl rcan revoke cam.chain --link 2 | cat revoked.txt - > revoked.txt.new
+mv revoked.txt.new revoked.txt
+```
 
 ## Embedding
 

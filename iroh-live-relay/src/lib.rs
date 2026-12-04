@@ -309,7 +309,10 @@ pub struct RcanConfig {
     /// Refuses rcan capability chains that hold a link this file lists.
     ///
     /// One link per line, as `irl rcan revoke` prints it, and `#` comments.
-    /// The relay reads it every second and closes the sessions it now refuses.
+    /// Any other line refuses the file. The relay reads it every second and
+    /// closes the sessions it now refuses. A list that drops a link applies
+    /// once a second check reads the same file, so replace it by renaming a
+    /// new file over it.
     #[arg(id = "rcan_revoked", long = "rcan-revoked", value_name = "PATH")]
     pub revoked: Option<PathBuf>,
 }

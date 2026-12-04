@@ -486,6 +486,40 @@ fn a_revoked_link_rejects_the_chain() {
     assert_eq!(chain.link_string(2), None);
 }
 
+/// A revocation line decodes only as a whole, signed link, so a typo never leaves the link valid.
+#[test]
+fn a_revocation_line_is_a_signed_link() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let chain = issue(&alice, &bob, &publish_under("bob"))
+        .delegate(&bob, phone.verifying_key(), None, hours(1))
+        .expect("delegated");
+    let line = chain.link_string(1).expect("a second link");
+    let link = Chain::parse_link(&line).expect("a link");
+    assert_eq!(link, chain.links[1].encode());
+    assert_eq!(
+        Chain::parse_link(&line.to_ascii_uppercase()).expect("any case"),
+        link
+    );
+    // A signature that does not verify, as from a flipped character.
+    let mut bytes = link.clone();
+    *bytes.last_mut().expect("a signature") ^= 1;
+    let flipped = data_encoding::BASE32_NOPAD
+        .encode(&bytes)
+        .to_ascii_lowercase();
+    let err = Chain::parse_link(&flipped).expect_err("a bad signature");
+    assert!(matches!(err, ChainError::BadSignature), "{err}");
+    for bad in [
+        chain.to_token(),
+        format!("{line} # bob's phone"),
+        format!("\u{feff}{line}"),
+        line[..line.len() - 4].to_owned(),
+        "mfrgg".to_owned(),
+        String::new(),
+    ] {
+        Chain::parse_link(&bad).expect_err("not a link");
+    }
+}
+
 /// An auto-delegation names no principal, so a chain that holds one is refused rather than forwarded.
 #[test]
 fn an_auto_delegation_is_refused() {

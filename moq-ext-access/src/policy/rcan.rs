@@ -579,6 +579,28 @@ impl Chain {
         self.links.get(index).map(Delegation::encode_string)
     }
 
+    /// Decodes a link as [`link_string`](Self::link_string) spells it, in any case, and returns its encoding.
+    ///
+    /// The encoding is what [`Revocations::is_revoked`] gets. The text must
+    /// be the whole link and nothing else, and its signature must verify, so
+    /// a revocation list with a typo, a pasted token or a trailing comment
+    /// is refused rather than read as some other link.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the [`ChainError`] that names the problem, such as
+    /// [`ChainError::BadSignature`].
+    pub fn parse_link(text: &str) -> Result<Vec<u8>, ChainError> {
+        let bytes = data_encoding::BASE32_NOPAD_NOCASE
+            .decode(text.as_bytes())
+            .map_err(|err| ChainError::malformed(format!("not a base32 link: {err}")))?;
+        if bytes.len() > MAX_LINK_BYTES {
+            return Err(ChainError::TooLarge);
+        }
+        let link = Delegation::<ResourceCap>::decode(&bytes).map_err(decode_error)?;
+        Ok(link.encode())
+    }
+
     /// Returns the chain as a token: `rcan2:` and the lowercase, unpadded base32 of [`to_bytes`](Self::to_bytes).
     #[must_use]
     pub fn to_token(&self) -> String {
