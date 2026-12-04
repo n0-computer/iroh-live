@@ -62,12 +62,12 @@ impl Section {
     fn new<T, E: std::fmt::Display>(
         title: &'static str,
         devices: Result<Vec<T>, E>,
-        device: impl Fn(&T) -> Device,
+        device: impl FnMut(T) -> Device,
     ) -> Self {
         Self {
             title,
             devices: devices
-                .map(|devices| devices.iter().map(device).collect())
+                .map(|devices| devices.into_iter().map(device).collect())
                 .map_err(|err| err.to_string()),
         }
     }
@@ -121,18 +121,10 @@ fn render(sections: &[Section]) -> String {
 /// list is how a user picks `--renditions` values. Only Linux reports modes.
 /// Other platforms report only the mode they picked, so their cameras list
 /// the identifier alone.
-async fn cameras() -> Section {
-    let title = "Cameras (--video)";
-    let cameras = match video::capture::cameras().await {
-        Ok(cameras) => cameras,
-        Err(err) => {
-            return Section {
-                title,
-                devices: Err(err.to_string()),
-            };
-        }
-    };
-
+async fn cameras() -> Result<Vec<Device>, String> {
+    let cameras = video::capture::cameras()
+        .await
+        .map_err(|err| err.to_string())?;
     let mut devices = Vec::new();
     #[cfg(all(target_os = "linux", feature = "pipewire"))]
     if !cameras.is_empty()
@@ -158,10 +150,7 @@ async fn cameras() -> Section {
         }
         devices.push(device);
     }
-    Section {
-        title,
-        devices: Ok(devices),
-    }
+    Ok(devices)
 }
 
 /// The camera id that opens PipeWire's default camera.
@@ -174,7 +163,7 @@ const PIPEWIRE_DEFAULT_CAMERA: &str = "pipewire";
 /// first, since it is what `screen` opens. The X11 displays follow. On a
 /// Wayland session they are XWayland's, which shows only X11 windows, so a
 /// capture of one is mostly black and they are marked as such.
-async fn screens() -> Section {
+async fn screens() -> Result<Vec<Device>, String> {
     let mut devices = Vec::new();
     #[cfg(all(target_os = "linux", feature = "pipewire"))]
     devices.push(Device::new(
@@ -187,7 +176,7 @@ async fn screens() -> Section {
     } else {
         ""
     };
-    let devices = match video::capture::displays().await {
+    match video::capture::displays().await {
         Ok(displays) => {
             devices.extend(displays.iter().map(|display| {
                 Device::new(
@@ -205,10 +194,6 @@ async fn screens() -> Section {
             devices.push(Device::new("", format!("(no X11 displays: {err})")));
             Ok(devices)
         }
-    };
-    Section {
-        title: "Screens (--video)",
-        devices,
     }
 }
 
@@ -254,25 +239,23 @@ fn audio_name(name: &str, default: bool) -> String {
 
 /// Returns every device section.
 async fn list() -> Vec<Section> {
-    let mut sections = vec![cameras().await];
+    let mut sections = vec![Section::new("Cameras (--video)", cameras().await, |d| d)];
 
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
     sections.push(Section::new(
         "Raspberry Pi cameras (--video)",
         rpicam::cameras().await,
-        |(id, name)| Device::new(*id, name.clone()),
+        |(id, name)| Device::new(id, name),
     ));
 
-    sections.push(screens().await);
+    sections.push(Section::new("Screens (--video)", screens().await, |d| d));
 
     #[cfg(all(target_os = "linux", feature = "pipewire"))]
-    sections.push(Section {
-        title: "Windows (--video)",
-        devices: Ok(vec![Device::new(
-            format!("window:{}", iroh_live::media::spec::PORTAL),
-            "pick a window in the desktop portal's dialog",
-        )]),
-    });
+    sections.push(Section::new(
+        "Windows (--video)",
+        Ok::<_, String>(vec![format!("window:{}", iroh_live::media::spec::PORTAL)]),
+        |id| Device::new(id, "pick a window in the desktop portal's dialog"),
+    ));
 
     // Window and app capture exist only on macOS (ScreenCaptureKit).
     #[cfg(target_os = "macos")]
@@ -293,7 +276,7 @@ async fn list() -> Vec<Section> {
         sections.push(Section::new(
             "Applications (--video)",
             video::capture::apps().await,
-            |app| Device::new(format!("app:{}", app.id), app.name.clone()),
+            |app| Device::new(format!("app:{}", app.id), app.name),
         ));
     }
 
@@ -313,7 +296,7 @@ async fn list() -> Vec<Section> {
     sections.push(Section::new(
         "Audio outputs (--audio-output)",
         audio::playback::devices().await,
-        |device| Device::new(device.id.clone(), audio_name(&device.name, device.default)),
+        |device| Device::new(device.id, audio_name(&device.name, device.default)),
     ));
     sections
 }
