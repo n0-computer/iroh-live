@@ -174,7 +174,8 @@ pub mod media {
     #[cfg(feature = "publisher")]
     pub use moq_ext_sources::{
         AudioSource, BouncePattern, EncodedAudio, EncodedFrame, EncodedVideo, FileEnd, FrameSender,
-        VideoSource, VideoSwitch, spec,
+        VideoSource, spec,
+        spec::{AudioSourceSpec, OpenOptions, VideoSourceSpec},
     };
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
     pub use moq_ext_sources::{RpicamConfig, rpicam_h264};

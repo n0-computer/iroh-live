@@ -41,8 +41,8 @@ use iroh_live::{
     calls::{self, Call, Calls, HangUpReason},
     layout::LiveLayout,
     media::{
-        AudioMode, LocalBroadcast, MediaSpec, Player, PlayerConfig, SubscriptionExt,
-        VideoEncoding, VideoRendition, audio::playback::Engine, spec::OpenOptions,
+        AudioMode, LocalBroadcast, MediaSpec, OpenOptions, Player, PlayerConfig,
+        SubscriptionExt, VideoEncoding, VideoRendition, audio::playback::Engine,
     },
 };
 use moq_ext_egui::{Pending, VideoView, egui_wgpu::RenderState};

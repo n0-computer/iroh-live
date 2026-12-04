@@ -40,7 +40,7 @@ A `MediaSpec` carries an `OpenOptions` with the size and frame rate to ask
 the device for:
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, MediaSpec, spec::OpenOptions, video};
+# use iroh_live::media::{LocalBroadcast, MediaSpec, OpenOptions, video};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
 let options = OpenOptions::default()
     .with_size(video::Size::new(1280, 720))
@@ -67,7 +67,7 @@ video alone keeps the audio, and the broadcast keeps the last encoding of
 each medium, so a camera switch keeps a custom ladder:
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, spec::VideoSourceSpec};
+# use iroh_live::media::{LocalBroadcast, VideoSourceSpec};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
 broadcast.set_media("cam:2".parse::<VideoSourceSpec>()?).await?;
 # Ok(())
@@ -79,27 +79,10 @@ first. The broadcast keeps the sources it encodes, and `video_source()` and
 `audio_source()` return them, for example to draw a preview from the frames
 of `video_source()`.
 
-A `VideoSwitch` is for the rarer case of one fixed-format source that feeds
-both a preview and a broadcast. `VideoSource::switchable(format)` returns a
-switch and the source it feeds. Publish the source once, and swap what feeds
-it through the switch. `VideoSwitch::open_spec` opens a source by its
-specifier:
-
-```rust,no_run
-use iroh_live::media::{
-    VideoSwitch,
-    spec::{OpenOptions, VideoSourceSpec},
-};
-
-fn pick(switch: &VideoSwitch, choice: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let spec: VideoSourceSpec = choice.parse()?;
-    // Opens in the background; `switch.status()` reports how it went.
-    switch.open_spec(spec, OpenOptions::default());
-    Ok(())
-}
-```
-
-`VideoSourceSpec::open` opens one source by its specifier without a switch.
+`VideoSourceSpec::open` opens one source by its specifier without a
+broadcast, for a source of your own. `moq_ext_sources::VideoSwitch` swaps
+the input of one fixed-format source, for code that keeps a source outside
+a broadcast.
 
 ## Push your own frames
 

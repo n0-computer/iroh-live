@@ -34,11 +34,16 @@ ticket. Without a camera, publish a test pattern instead:
 irl publish --test-source
 ```
 
-In Rust, `MediaSpec::camera()` and `MediaSpec::test()` name the same
-sources. Without an encoding, the video goes out in one rendition at the
-source's size.
-A spec changes only what it names. A later `set_media` with another camera
-switches the video and keeps the microphone and the renditions.
+In Rust, `MediaSpec::camera()` names the camera and the microphone, and
+`MediaSpec::test()` the test pattern and its beeps. Without an encoding,
+the video goes out in one rendition at the source's size.
+
+`irl` and the library differ in one way. Without `--audio`, `irl` adds an
+audio source: the file's own audio for a `file:` video, and the microphone
+for anything else. A `MediaSpec` changes only what it names, so a spec of
+a video alone keeps the audio the broadcast has, or none on a new one. A
+later `set_media` with another camera switches the video and keeps the
+microphone and the renditions.
 
 ## Publish the screen
 
@@ -55,10 +60,9 @@ broadcast.set_media(MediaSpec::screen()).await?;
 ```
 
 On Wayland, the desktop portal asks which screen to share, and a Rust
-program needs the `pipewire` feature for it. `MediaSpec::screen()` names no
-audio, so the broadcast keeps what it has: a new one has none, and one that
-published the microphone keeps it. `broadcast.clear_audio()` shares the
-screen without sound.
+program needs the `pipewire` feature for it. `irl` adds the microphone, and
+`MediaSpec::screen()` names no audio, as above. `broadcast.clear_audio()`
+shares the screen without sound.
 
 ## Publish a file
 
@@ -100,7 +104,7 @@ In Rust, `with_audio` sets the audio, a spec of the audio alone keeps the
 video, and `clear_audio` turns the audio off:
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, spec::AudioSourceSpec};
+# use iroh_live::media::{AudioSourceSpec, LocalBroadcast};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
 // Music in place of the current audio, with the video as it is.
 broadcast.set_media("file:music.mp3:loop".parse::<AudioSourceSpec>()?).await?;
@@ -127,7 +131,7 @@ irl publish --video cam:<id> --audio mic:<id>
 Rust programs parse the same specifiers:
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, MediaSpec, spec::VideoSourceSpec};
+# use iroh_live::media::{LocalBroadcast, MediaSpec, VideoSourceSpec};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
 let spec = MediaSpec::from("cam:1".parse::<VideoSourceSpec>()?).with_audio("mic".parse()?);
 broadcast.set_media(spec).await?;

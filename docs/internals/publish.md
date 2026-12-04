@@ -65,8 +65,10 @@ that encodes, or a `VideoFrames` handle from `VideoSource::frames()`. An
 application camera can idle while nothing does. `push` returns `SourceClosed`
 once the source is gone, and the producing loop should stop then.
 
-`switchable(format)` returns a `VideoSwitch` and the source it feeds, for a
-camera menu. The broadcast encodes the switchable source once. A forwarding
+`switchable(format)` returns a `VideoSwitch` and the source it feeds, for
+code that keeps one fixed-format source and changes its input. A broadcast
+switches its camera with `set_media` instead. A broadcast that encodes the
+switchable source encodes it once. A forwarding
 task per input copies the current input's frames into the source's slot,
 keeps each frame's `sent_at`, and passes the switchable source's demand back
 to the input. The switch has four operations:
@@ -159,6 +161,11 @@ included, encode as silence, so the track, the encoder and the device stay
 open, and a voice encoding sends next to nothing. A pre-encoded source's
 frames are dropped. The flag holds across `set_audio` and `set_media`, and
 `PublishStatus::audio_muted` reports it.
+
+Video has no mute yet. `clear_video` ends the rendition tracks, and players
+subscribe again on the next set, so a "camera off" button clears the video
+for now. A video mute belongs next to `set_audio_muted`, not in a second
+mechanism.
 
 ## Simulcast
 
