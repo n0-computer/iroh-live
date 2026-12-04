@@ -1,4 +1,7 @@
 import { chromium, test, expect, Page } from "@playwright/test";
+import { mkdirSync } from "fs";
+import { join } from "path";
+import { writeAuthKey } from "../fixtures/auth";
 import { expectVideoContent, startTicketPublisher } from "../fixtures/publisher";
 import {
   startPrivateRelay,
@@ -188,6 +191,76 @@ test("a ?url= on another origin does not receive the token", async ({ page }) =>
     expect(session.url).not.toContain(token);
   }
   expect(leaked).toEqual([]);
+});
+
+/** Returns a token signed with a key the relay does not know. */
+function foreignToken(): string {
+  const dir = join(relay.dataDir, "foreign");
+  mkdirSync(dir, { recursive: true });
+  return writeAuthKey(dir).sign({ subscribe: ["**"] });
+}
+
+/**
+ * Tokens the private relay must refuse, each with a session that would
+ * otherwise read the path it dials.
+ */
+const badTokens: { name: string; token: () => string }[] = [
+  { name: "a token signed with another key", token: foreignToken },
+  // An hour back, well past any clock leeway the verifier allows.
+  { name: "an expired token", token: () => relay.key.sign({ subscribe: ["**"] }, -3600) },
+  { name: "a malformed token", token: () => "not.a.token" },
+  {
+    name: "a token for another path",
+    token: () => relay.key.sign({ root: "elsewhere", subscribe: ["**"] }),
+  },
+];
+
+for (const bad of badTokens) {
+  test(`the private relay refuses ${bad.name}`, async ({ page }) => {
+    const sessions = await recordSessions(page);
+    const token = bad.token();
+    const from = relay.output.text.length;
+
+    await page.goto(`http://localhost:${relay.httpPort}/?name=private-test#jwt=${token}`);
+
+    await waitForRelayOutput(relay, /refusing a browser session/, from);
+    await expect
+      .poll(async () => (await sessions()).some((session) => session.closed), {
+        timeout: 15_000,
+      })
+      .toBe(true);
+    expectNoCleartextToken(await sessions(), token);
+  });
+}
+
+test.describe("on a relay with a public area", () => {
+  let open: PrivateRelayInfo;
+
+  test.beforeAll(async () => {
+    open = await startPrivateRelay(["--auth-public-subscribe", "demo"]);
+  });
+
+  test.afterAll(async () => {
+    await stopRelay(open);
+  });
+
+  test("a bad token is refused, not read as no token", async ({ page }) => {
+    const sessions = await recordSessions(page);
+    const dir = join(open.dataDir, "foreign");
+    mkdirSync(dir, { recursive: true });
+    const token = writeAuthKey(dir).sign({ subscribe: ["**"] });
+    const from = open.output.text.length;
+
+    // Without a token the session would read `demo/`, the public area.
+    await page.goto(`http://localhost:${open.httpPort}/?name=demo/cam#jwt=${token}`);
+
+    await waitForRelayOutput(open, /refusing a browser session/, from);
+    await expect
+      .poll(async () => (await sessions()).some((session) => session.closed), {
+        timeout: 15_000,
+      })
+      .toBe(true);
+  });
 });
 
 test("a plain-HTTP page off this machine does not send the token over ws://", async () => {

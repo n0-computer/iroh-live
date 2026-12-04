@@ -33,18 +33,23 @@ export async function startRelay(): Promise<RelayInfo> {
 }
 
 /**
- * Starts a private relay that verifies JWTs with a fresh key and has no
- * public area, so a session without a token is refused. With
- * `--open-pulls`, a token that reads a ticket's path makes the relay pull
- * it, which the tests need to watch a ticket publisher. A JWT alone never
- * makes the relay pull.
+ * Starts a private relay that verifies JWTs with a fresh key and, unless
+ * `extra` adds one, has no public area, so a session without a token is
+ * refused. With `--open-pulls`, a token that reads a ticket's path makes the
+ * relay pull it, which the tests need to watch a ticket publisher. A JWT
+ * alone never makes the relay pull.
  *
  * The key lives in the relay's data directory, which `stopRelay` removes.
  */
-export async function startPrivateRelay(): Promise<PrivateRelayInfo> {
+export async function startPrivateRelay(extra: string[] = []): Promise<PrivateRelayInfo> {
   const dataDir = mkdtempSync(join(tmpdir(), "iroh-live-relay-test-"));
   const key = writeAuthKey(dataDir);
-  const relay = await spawnRelay(dataDir, ["--auth-key", key.path, "--open-pulls"]);
+  const relay = await spawnRelay(dataDir, [
+    "--auth-key",
+    key.path,
+    "--open-pulls",
+    ...extra,
+  ]);
   return { ...relay, key };
 }
 
