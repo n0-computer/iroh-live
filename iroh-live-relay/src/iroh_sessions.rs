@@ -317,11 +317,14 @@ impl IrohSessions {
         // new one is up, so a drain that waited for it would never end
         // early. It serves until the relay stops.
         let draining = (!self.served.draining()).then(|| self.served.drain.serve());
-        let (session, driver) =
-            tokio::time::timeout(moq_transport_iroh::HANDSHAKE_TIMEOUT, handshake.ok())
-                .await
-                .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
-                .map_err(AcceptError::from_err)?;
+        // Bounded by the drain's deadline too, so a peer that stalls the
+        // reply cannot hold the drain past it.
+        let reply = self.served.drain.until_deadline(handshake.ok());
+        let (session, driver) = tokio::time::timeout(moq_transport_iroh::HANDSHAKE_TIMEOUT, reply)
+            .await
+            .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
+            .ok_or_else(|| AcceptError::from_err(moq_net::Error::GoawayTimeout))?
+            .map_err(AcceptError::from_err)?;
         info!(%path, grant = ?authorization.grant, reads_ticket, expires = ?authorization.expires, ?bound, "iroh client admitted");
         Ok(Admitted {
             session,
