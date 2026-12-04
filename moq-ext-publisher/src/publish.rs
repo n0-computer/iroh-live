@@ -546,6 +546,8 @@ struct Shared {
     video_timestamps: TimestampLog,
     video: Mutex<VideoCell>,
     audio: Mutex<AudioCell>,
+    /// The last open options a `set_media` call gave, which a later call without any reuses.
+    options: Mutex<spec::KeptOptions>,
     /// Held by a video task while it owns track names, for a replacement to wait on.
     video_tracks: Arc<tokio::sync::Mutex<()>>,
     /// The same for audio, whose track name does not change on replacement.
@@ -643,6 +645,7 @@ impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
                 video_timestamps: TimestampLog::default(),
                 video: Mutex::default(),
                 audio: Mutex::default(),
+                options: Mutex::default(),
                 video_tracks: Default::default(),
                 audio_tracks: Default::default(),
                 video_handovers: Default::default(),

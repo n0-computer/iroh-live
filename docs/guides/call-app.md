@@ -277,7 +277,8 @@ back for the preview.
 **Echo cancellation.** The speaker is a `playback::Engine`, and every player
 that plays into it is mixed. `OpenOptions::with_echo_cancellation` builds a
 canceller that knows what the speaker plays, and the microphone the spec
-opens attaches to it. Without it, the peer hears its own voice come back
+opens attaches to it. The broadcast keeps the options, so a microphone
+switch later in the call cancels the echo too. Without it, the peer hears its own voice come back
 from your speaker.
 
 **Ringing and answering.** `Calls::call(peer)` rings the peer and resolves

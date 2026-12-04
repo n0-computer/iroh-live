@@ -530,7 +530,8 @@ impl OpenOptions {
     /// `file:` audio source through these options. Clones of a
     /// [`MediaFile`](crate::MediaFile) share its clock, so a video that opens
     /// again, or an audio source of the same file, plays in sync with the
-    /// streams the file already feeds.
+    /// streams the file already feeds. A broadcast keeps the options, and the
+    /// file with them, for its later `set_media` calls without options.
     #[cfg(feature = "file")]
     #[must_use]
     pub fn with_file(mut self, file: crate::MediaFile) -> Self {
@@ -542,15 +543,18 @@ impl OpenOptions {
     ///
     /// Builds the canceller once, so every microphone these options open,
     /// such as a new one that replaces the last, attaches to the same one as
-    /// soon as the last has closed. A microphone opened without it lets the
-    /// other side hear itself through this speaker. `None` leaves the options
-    /// as they are, which suits a speaker that may not have opened.
+    /// soon as the last has closed. `LocalBroadcast::set_media` keeps the
+    /// options it was given, so build them once: a later microphone switch
+    /// without options cancels the echo too. A microphone opened without it
+    /// lets the other side hear itself through this speaker. `None` leaves
+    /// the options as they are, which suits a speaker that may not have
+    /// opened.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::Device`] if the speaker already cancels the echo
     /// of a microphone, as `Engine::canceller` does, until that canceller and
-    /// its clones are dropped.
+    /// its clones are dropped. Options a broadcast keeps hold a clone.
     #[cfg(feature = "aec")]
     pub fn with_echo_cancellation(
         mut self,

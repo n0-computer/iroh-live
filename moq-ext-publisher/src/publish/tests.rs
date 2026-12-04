@@ -962,6 +962,38 @@ async fn the_last_call_wins() {
     );
 }
 
+/// A call without options opens with the options of the last call that gave any.
+///
+/// An overtaken call's options lose too, as its video does.
+#[tokio::test]
+async fn a_switch_keeps_the_open_options() {
+    let broadcast = LocalBroadcast::new();
+    let sized = |width, height| {
+        moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(width, height))
+    };
+    let first = MediaSpec::from(test_spec("test")).with_options(sized(64, 48));
+    let claims = broadcast.claim(&first);
+    let second = MediaSpec::from(test_spec("test:gradient")).with_options(sized(32, 24));
+    broadcast
+        .set_media(second)
+        .await
+        .expect("the gradient opens");
+    broadcast
+        .set_claimed(first, claims)
+        .await
+        .expect("the overtaken call opens its source");
+    broadcast
+        .set_media(test_spec("test:bounce"))
+        .await
+        .expect("the pattern opens");
+    let video = broadcast.video_source().expect("the pattern");
+    assert_eq!(
+        video.format().size,
+        moq_video::Size::new(32, 24),
+        "the switch did not open with the kept options"
+    );
+}
+
 /// A file that does not open fails, and changes neither slot.
 #[cfg(feature = "file")]
 #[tokio::test]

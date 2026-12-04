@@ -116,7 +116,8 @@ source that fails to open leaves the broadcast as it was. Then it calls
   beeps, the default camera with the default microphone, the main display
   with the audio left out, and the video and audio of one file.
 - Each slot keeps the last encoding it was given, through `set_media`,
-  `set_video` or `set_audio`, and a spec without one reuses it. Without
+  `set_video` or `set_audio`, and a spec without one reuses it. The
+  broadcast keeps the last options a spec gave in the same way. Without
   any, the video gets `VideoEncoding::default()`, and the audio `voice()`
   for a microphone and `music()` for other sources.
 - A `file:` video passes through unless the spec has a video encoding. When
@@ -143,8 +144,9 @@ For echo cancellation, the config's `aec` holds the canceller of the speaker's
 `playback::Engine`, from `Engine::canceller` (needs the `aec` feature). The
 microphone attaches to it when its publication opens the device, after a
 publication it replaces has let go. A spec's microphone gets the canceller
-from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once,
-so every `set_media` with those options shares it. A PCM source fans out to
+from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once.
+The broadcast keeps those options, so a later microphone switch shares the
+canceller without options of its own. A PCM source fans out to
 every broadcast through a buffer of 100 frames. A broadcast that falls
 further behind loses the oldest frames and counts them in its stats.
 

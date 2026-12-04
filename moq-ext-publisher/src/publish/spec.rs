@@ -68,7 +68,12 @@ pub struct MediaSpec {
     /// and audio that passes through stays as it is.
     pub audio_encoding: Option<AudioEncoding>,
     /// How the sources open: size and rate hints, portal grants, a held file, echo cancellation.
-    pub options: OpenOptions,
+    ///
+    /// `None` keeps the last options, the defaults at first, so a microphone
+    /// that replaces the last one cancels the echo as the last one did. Given
+    /// options replace the kept ones as a whole: build them from the same
+    /// base to change one hint and keep the canceller.
+    pub options: Option<OpenOptions>,
 }
 
 impl MediaSpec {
@@ -152,10 +157,10 @@ impl MediaSpec {
         self
     }
 
-    /// Returns this spec with the sources opening with `options`.
+    /// Returns this spec with the sources opening with `options`, which the broadcast keeps.
     #[must_use]
     pub fn with_options(mut self, options: OpenOptions) -> Self {
-        self.options = options;
+        self.options = Some(options);
         self
     }
 }
@@ -209,7 +214,8 @@ enum Audio {
 impl LocalBroadcast {
     /// Opens the sources `spec` names and publishes them. What it leaves out stays.
     ///
-    /// The video opens with [`MediaSpec::options`] and encodes into
+    /// The video opens with [`MediaSpec::options`], or the last options the
+    /// broadcast was given, and encodes into
     /// [`MediaSpec::video_encoding`], or the last video encoding the broadcast
     /// was given, so a camera switch keeps a custom ladder. The audio does the
     /// same with [`MediaSpec::audio_encoding`]. An encoding without a source
@@ -232,7 +238,7 @@ impl LocalBroadcast {
     /// the slots its spec names when it is made, before the future runs. A
     /// slot that a later `set_media`, a setter or a `clear_*` changes before
     /// the future finishes keeps that change, and the source this call opened
-    /// for it is dropped.
+    /// for it is dropped. The options follow the same rule.
     ///
     /// Cancellation safe: dropping the future drops the sources it opened.
     /// A dropped call, and one that fails, still counts as the last call of
@@ -291,12 +297,27 @@ impl LocalBroadcast {
                 .then(|| next_claim(&mut self.shared.video.lock().expect("poisoned"))),
             audio: names_audio
                 .then(|| next_claim(&mut self.shared.audio.lock().expect("poisoned"))),
+            options: spec.options.is_some().then(|| {
+                let mut kept = self.shared.options.lock().expect("poisoned");
+                kept.claim += 1;
+                kept.claim
+            }),
         }
     }
 
     /// Opens what `spec` names and sets each slot that no call changed since `claims`.
     pub(super) async fn set_claimed(&self, spec: MediaSpec, claims: Claims) -> Result<(), Error> {
-        let (video, audio) = open(&spec).await?;
+        let options = match &spec.options {
+            Some(options) => options.clone(),
+            None => self
+                .shared
+                .options
+                .lock()
+                .expect("poisoned")
+                .options
+                .clone(),
+        };
+        let (video, audio) = open(&spec, &options).await?;
 
         let mut video_cell = self.shared.video.lock().expect("poisoned");
         let mut audio_cell = self.shared.audio.lock().expect("poisoned");
@@ -348,6 +369,12 @@ impl LocalBroadcast {
         if audio_wins {
             audio_cell.encoding = audio_encoding;
         }
+        {
+            let mut kept = self.shared.options.lock().expect("poisoned");
+            if claims.options == Some(kept.claim) {
+                kept.options = options;
+            }
+        }
         match video {
             None => {}
             Some(Video::Raw(source)) => {
@@ -378,6 +405,17 @@ impl LocalBroadcast {
 pub(super) struct Claims {
     video: Option<u64>,
     audio: Option<u64>,
+    /// The claim on the kept options, for a spec that gives options.
+    options: Option<u64>,
+}
+
+/// The open options a broadcast keeps, with the count of the calls that gave options.
+///
+/// The options of the last call that gave any win, as a slot's source does.
+#[derive(Debug, Default)]
+pub(super) struct KeptOptions {
+    claim: u64,
+    options: OpenOptions,
 }
 
 /// Counts one more claim on `cell` and returns its number.
@@ -386,8 +424,11 @@ fn next_claim<E, S>(cell: &mut SlotCell<E, S>) -> u64 {
     cell.claim
 }
 
-/// Opens the video and the audio `spec` names, each `None` if the spec leaves it out.
-async fn open(spec: &MediaSpec) -> Result<(Option<Video>, Option<Audio>), Error> {
+/// Opens the video and the audio `spec` names with `options`, each `None` if the spec leaves it out.
+async fn open(
+    spec: &MediaSpec,
+    options: &OpenOptions,
+) -> Result<(Option<Video>, Option<Audio>), Error> {
     #[cfg(feature = "file")]
     if let (
         Some(VideoSourceSpec::File { path, looping }),
@@ -397,29 +438,30 @@ async fn open(spec: &MediaSpec) -> Result<(Option<Video>, Option<Audio>), Error>
     ) = (&spec.video, &spec.audio)
         && path == audio_path
     {
-        let (video, audio) = open_file(spec, path, FileEnd::looping(*looping)).await?;
+        let (video, audio) = open_file(spec, options, path, FileEnd::looping(*looping)).await?;
         return Ok((Some(video), Some(audio)));
     }
     let video = match &spec.video {
-        Some(video) => Some(open_video(video, spec).await?),
+        Some(video) => Some(open_video(video, spec, options).await?),
         None => None,
     };
     let audio = match &spec.audio {
-        Some(audio) => Some(Audio::Raw(audio.open(&spec.options).await?)),
+        Some(audio) => Some(Audio::Raw(audio.open(options).await?)),
         None => None,
     };
     Ok((video, audio))
 }
 
 /// Opens the video `video` names, a file passed through unless `spec` has a video encoding.
-async fn open_video(video: &VideoSourceSpec, spec: &MediaSpec) -> Result<Video, Error> {
+async fn open_video(
+    video: &VideoSourceSpec,
+    spec: &MediaSpec,
+    options: &OpenOptions,
+) -> Result<Video, Error> {
     match video {
         #[cfg(feature = "file")]
         VideoSourceSpec::File { path, looping } => {
-            let file = spec
-                .options
-                .open_file(path, FileEnd::looping(*looping))
-                .await?;
+            let file = options.open_file(path, FileEnd::looping(*looping)).await?;
             file_video(&file, spec.video_encoding.is_some()).await
         }
         #[cfg(all(target_os = "linux", feature = "rpicam"))]
@@ -430,9 +472,9 @@ async fn open_video(video: &VideoSourceSpec, spec: &MediaSpec) -> Result<Video, 
                      apply; rpicam:raw encodes the pictures here",
                 ));
             }
-            moq_ext_sources::rpicam_h264(spec.options.rpicam_config()).map(Video::Encoded)
+            moq_ext_sources::rpicam_h264(options.rpicam_config()).map(Video::Encoded)
         }
-        video => video.open(&spec.options).await.map(Video::Raw),
+        video => video.open(options).await.map(Video::Raw),
     }
 }
 
@@ -441,8 +483,13 @@ async fn open_video(video: &VideoSourceSpec, spec: &MediaSpec) -> Result<Video, 
 /// A track the file lacks or cannot publish is left out. Fails only if
 /// neither track goes out.
 #[cfg(feature = "file")]
-async fn open_file(spec: &MediaSpec, path: &Path, end: FileEnd) -> Result<(Video, Audio), Error> {
-    let file = spec.options.open_file(path, end).await?;
+async fn open_file(
+    spec: &MediaSpec,
+    options: &OpenOptions,
+    path: &Path,
+    end: FileEnd,
+) -> Result<(Video, Audio), Error> {
+    let file = options.open_file(path, end).await?;
     let video = file_video(&file, spec.video_encoding.is_some()).await;
     let audio = file_audio(&file, spec.audio_encoding.is_some());
     match (video, audio) {

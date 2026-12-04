@@ -57,7 +57,8 @@ pub(crate) async fn configure(
     }
     if let Some(audio) = args.audio_source() {
         if matches!(audio, AudioSourceSpec::Microphone(_)) {
-            spec.options = cancel_echo(spec.options, speaker)?;
+            let options = spec.options.take().unwrap_or_default();
+            spec = spec.with_options(cancel_echo(options, speaker)?);
         }
         spec = spec.with_audio(audio);
         if let Some(encoding) = audio_encoding_for(args) {
@@ -116,7 +117,8 @@ async fn with_video(
             let file = media_file(path, FileEnd::looping(*looping)).await?;
             let reencode = args.reencodes()?;
             check_file(&file, args, reencode)?;
-            spec.options = spec.options.with_file(file);
+            let options = spec.options.take().unwrap_or_default();
+            spec = spec.with_options(options.with_file(file));
             reencode
         }
         // `rpicam-vid` encodes on the Pi, with `--bitrate`.

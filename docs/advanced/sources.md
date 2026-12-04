@@ -54,7 +54,10 @@ broadcast
 
 The options also cancel the echo of a speaker in the microphone they open,
 with `OpenOptions::with_echo_cancellation(Some(&speaker))` and the `aec`
-feature, as the [call tutorial](../guides/call-app.md) does.
+feature, as the [call tutorial](../guides/call-app.md) does. The broadcast
+keeps the last options a spec gave, so a later spec without options opens
+its sources the same way. Options in a later spec replace the kept ones as
+a whole.
 
 ## Change the source while live
 
