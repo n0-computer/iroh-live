@@ -450,6 +450,19 @@ impl Config {
                 "--max-session must be at least a second; it bounds how long a token session lasts",
             ));
         }
+        // Two roots for one key would leave the flag order to decide a chain.
+        for (index, principal) in auth.rcan.principals.iter().enumerate() {
+            if auth.rcan.principals[..index]
+                .iter()
+                .any(|earlier| earlier.key() == principal.key())
+            {
+                return Err(config_error(format!(
+                    "--rcan-principal {} is listed more than once; give each key one root, \
+                     or use a key per root",
+                    principal.key().fmt_short()
+                )));
+            }
+        }
         if auth.rcan.revoked.is_some() && auth.rcan.principals.is_empty() {
             return Err(config_error(
                 "--rcan-revoked applies to rcan chains, but no --rcan-principal verifies them",

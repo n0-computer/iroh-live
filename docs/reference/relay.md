@@ -40,7 +40,7 @@ the media relay at once.
 | `--http-bind <ADDR>` | the address `--bind` bound, over TCP | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
 | `--auth-open` | off | Opens the media relay: anyone who reaches it reads every broadcast, see [Open](#open) |
 | `--auth-key <PATH>` | none | Verifies JWTs from browsers and iroh clients with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
-| `--rcan-principal <KEY[@ROOT]>` | none | Accepts rcan capability chains that this key issued, from iroh clients. `ROOT` limits what they grant. Repeatable |
+| `--rcan-principal <KEY[@ROOT]>` | none | Accepts rcan capability chains that this key issued, from iroh clients. `ROOT` limits what they grant. Repeatable, once per key |
 | `--rcan-revoked <PATH>` | none | Refuses chains that hold a link this file lists, see [Revocation](#revocation) |
 | `--auth-url <URL>` | none | Asks this auth server about every browser session, as moq-relay does |
 | `--auth-public-publish <PREFIX>` | none | Lets sessions without a token publish under these prefixes |
@@ -157,6 +157,7 @@ each other:
 - An `--rcan-principal` root with `*` or `**`, one that is not a valid path,
   and an empty one after the `@`, as an unset variable in `$KEY@$ROOT`
   leaves.
+- A key passed to `--rcan-principal` twice, with one root or two.
 - An `--rcan-revoked` file that cannot be read, or that has a line that is
   no link.
 - A `--max-session` under a second, or a zero `--max-token-lifetime`.

@@ -484,3 +484,16 @@ fn the_relays_own_id_is_no_principal() {
     }
     Access::load(&config, iroh::SecretKey::generate().public()).expect("another relay");
 }
+
+/// A key listed twice, with two roots, is refused rather than decided by the order of the flags.
+#[test]
+fn a_principal_listed_twice_is_refused() {
+    let key = principal();
+    let message = refused(&[
+        "--rcan-principal",
+        &format!("{key}@spaces/a"),
+        "--rcan-principal",
+        &format!("{key}@spaces/b"),
+    ]);
+    assert!(message.contains("more than once"), "{message}");
+}

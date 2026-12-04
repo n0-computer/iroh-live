@@ -331,7 +331,7 @@ pub struct RcanConfig {
     ///
     /// `KEY` is the principal's key as `irl key` prints it, and `ROOT` an
     /// optional literal path that limits what its chains grant. An `@` with
-    /// nothing after it is refused. Repeatable.
+    /// nothing after it is refused. Repeatable, once per key.
     /// A chain grants the moq path `P` as the resource `moq/P/`: `read`
     /// subscribes, `write` publishes, and `read` with `use` pulls.
     #[arg(

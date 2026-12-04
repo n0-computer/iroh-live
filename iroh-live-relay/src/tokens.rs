@@ -15,7 +15,6 @@ use moq_ext_access::policy::{
 };
 use moq_net::Prefix;
 use n0_error::e;
-use tracing::debug;
 
 use crate::{Config, Error, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
 
@@ -109,9 +108,10 @@ impl TryFrom<String> for RcanPrincipal {
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
-/// A token that starts with `rcan2:` is a capability chain, and the first
-/// principal that accepts it decides. Any other token is a JWT. A token the relay has no verifier for is a
-/// rejection, so a client cannot get the anonymous rules by sending one.
+/// A token that starts with `rcan2:` is a capability chain, which the
+/// principal that issued its first link decides. Any other token is a JWT. A
+/// token the relay has no verifier for is a rejection, so a client cannot get
+/// the anonymous rules by sending one.
 ///
 /// Every token, and every link of a chain, must expire within
 /// `--max-token-lifetime`, unless that is `never`.
@@ -233,7 +233,7 @@ impl IrohTokens {
         Ok((authorization, self.own_paths && unbounded))
     }
 
-    /// Verifies a chain with the principals that issued it, and reports whether it adds the client's own paths.
+    /// Verifies a chain with the principal that issued it, and reports whether it adds the client's own paths.
     fn verify_chain(
         &self,
         token: &str,
@@ -245,15 +245,12 @@ impl IrohTokens {
         // The principal first: decoding verifies every signature, which a
         // chain of a principal the relay does not know must not cost.
         let principal = Chain::principal_of(token)?;
-        if !self
+        // Each key is listed once, see `Config::validate`.
+        let principal = self
             .principals
             .iter()
-            .any(|known| known.verifier.principal() == principal)
-        {
-            return Err(Rejection::new(
-                "no rcan principal of this relay issued the chain",
-            ));
-        }
+            .find(|known| known.verifier.principal() == principal)
+            .ok_or_else(|| Rejection::new("no rcan principal of this relay issued the chain"))?;
         let chain = self.decode(token)?;
         // Each link, not only the earliest: a holder delegates until its own link expires.
         check_lifetime(
@@ -267,29 +264,10 @@ impl IrohTokens {
         } else {
             Purpose::Session
         };
-        let (mut expired, mut last) = (None, None);
-        for principal in &self.principals {
-            match principal
-                .verifier
-                .verify_chain(&chain, request.peer(), purpose)
-            {
-                Ok(authorization) => return Ok((authorization, principal.own_paths)),
-                Err(rejection) => {
-                    debug!(
-                        reason = rejection.reason(),
-                        "an rcan principal rejected the chain"
-                    );
-                    if matches!(rejection.code(), moq_net::Error::Expired) {
-                        expired = Some(rejection);
-                    } else {
-                        last = Some(rejection);
-                    }
-                }
-            }
-        }
-        Err(expired
-            .or(last)
-            .unwrap_or_else(|| Rejection::new("no rcan principal accepts the chain")))
+        let authorization = principal
+            .verifier
+            .verify_chain(&chain, request.peer(), purpose)?;
+        Ok((authorization, principal.own_paths))
     }
 
     /// Decodes the chain `token`, or returns it as decoded before.
@@ -455,46 +433,6 @@ mod tests {
             .verify(&reader_chain(&stranger, &device, ""), &request(&device))
             .expect_err("a stranger's chain");
         assert!(rejection.reason().contains("issued"), "{rejection}");
-    }
-
-    #[test]
-    fn the_first_principal_that_accepts_decides() {
-        let (team, device) = (key(1), key(2));
-        let chain = reader_chain(&team, &device, "spaces/b");
-        let a = RcanPrincipal::new(team.public()).with_root("spaces/a".parse().expect("a prefix"));
-        let b = RcanPrincipal::new(team.public()).with_root("spaces/b".parse().expect("a prefix"));
-        for order in [[a.clone(), b.clone()], [b, a]] {
-            let grant = tokens(&order, false)
-                .verify(&chain, &request(&device))
-                .expect("one root covers the chain")
-                .grant;
-            assert!(grant.allows_subscribe("spaces/b/cam"));
-            assert!(!grant.allows_subscribe("spaces/a/cam"));
-        }
-    }
-
-    #[test]
-    fn an_expired_chain_keeps_its_code_across_principals() {
-        let (team, device) = (key(1), key(2));
-        let capability = MoqCapability::new().with_subscribe(prefix("spaces/b"));
-        let chain = Chain::issue(
-            team.as_signing_key(),
-            device.public().as_verifying_key(),
-            &capability,
-            SystemTime::UNIX_EPOCH + Duration::from_secs(1),
-        )
-        .to_token();
-        let principals = [
-            RcanPrincipal::new(team.public()).with_root("spaces/a".parse().expect("a prefix")),
-            RcanPrincipal::new(team.public()).with_root("spaces/b".parse().expect("a prefix")),
-        ];
-        let rejection = tokens(&principals, false)
-            .verify(&chain, &request(&device))
-            .expect_err("expired");
-        assert!(
-            matches!(rejection.code(), moq_net::Error::Expired),
-            "{rejection}"
-        );
     }
 
     #[test]
