@@ -43,6 +43,8 @@ struct Options {
     /// Where the audio plays.
     #[debug(skip)]
     speaker: Option<Speaker>,
+    /// Whether the stats overlay is drawn, from `--debug`.
+    debug: bool,
 }
 
 impl Options {
@@ -59,6 +61,7 @@ impl Options {
             scan_camera: args.scan_camera.clone(),
             playback: args.playback,
             speaker,
+            debug: args.debug,
         }
     }
 }
@@ -765,7 +768,9 @@ mod window {
 
             let title = watching.title.clone();
             crate::ui::top_bar(ui, ctx, &title);
-            watching.remote.draw_overlay(ui, video_rect);
+            if self.options.debug {
+                watching.remote.draw_overlay(ui, video_rect);
+            }
 
             let mut rescan = false;
             crate::ui::control_panel(ctx, "watch-controls", |ui| {

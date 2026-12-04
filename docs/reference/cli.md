@@ -174,6 +174,7 @@ Subscribes to a broadcast and plays it. `irl play` is an alias.
 | `--no-video` | Play audio only. No window opens |
 | `--rendition <NAME>` | Play this rendition only, instead of adapting to the link |
 | `--fullscreen` | Start in fullscreen |
+| `--debug` | Show the stats overlay: link, decoding, audio and frame timing figures |
 | `--scan` | Read the ticket from a QR code held up to the camera |
 | `--scan-camera <SPEC>` | The camera `--scan` reads: `cam`, `cam:<id>`, or `rpicam` |
 | `--decoder <KIND>` | `auto` (default), `hardware` (`hw`), `software` (`sw`), or one backend: `videotoolbox`, `mediafoundation`, `mediacodec`, `nvdec`, `vaapi`, `v4l2`, `openh264` |

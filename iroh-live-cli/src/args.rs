@@ -507,6 +507,13 @@ pub(crate) struct WatchArgs {
     #[arg(long)]
     pub(crate) fullscreen: bool,
 
+    /// Show the stats overlay over the video.
+    ///
+    /// It shows the link, decoding, audio and frame timing figures, each a
+    /// section that opens a panel with sparklines.
+    #[arg(long)]
+    pub(crate) debug: bool,
+
     /// Audio output device, by the id `irl devices` lists.
     ///
     /// For example `alsa:default`. Default: the system default output.
