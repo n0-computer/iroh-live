@@ -106,7 +106,7 @@ Transport:
 | Flag | Description |
 |---|---|
 | `--name <NAME>` | Broadcast name, as the ticket carries it (default: `hello`) |
-| `--path <PATH>` | Publish at this path instead of at `live/<endpoint id>/<name>`, such as a path several publishers share on a media relay. Conflicts with `--name` |
+| `--path <PATH>` | Publish at this path instead of at `live/<endpoint id>/<name>`, such as a path several publishers share on a media relay. Prints the `irl watch --path` command for viewers instead of a ticket, since a viewer refuses a ticket whose publisher does not own its path. Conflicts with `--name` and the viewer token flags |
 | `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay, and name it in the ticket, so viewers watch through it |
 | `--relay-token-file <PATH>` | Present the token in this file to `--relay`: a JWT or an rcan chain |
 | `--relay-token <TOKEN>` | Present this token to `--relay`. Prefer the file or the `IRL_RELAY_TOKEN` variable, since other users can read a command line. The variable counts only with `--relay` and without either flag |

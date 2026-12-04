@@ -25,9 +25,16 @@ pub(crate) struct TransportArgs {
     /// Publishes at this path instead of at `live/<endpoint id>/<name>`.
     ///
     /// For a path that several publishers share on a media relay, such as
-    /// `channel/main`, which the relay must let this node publish at. The
-    /// ticket names this node and the path.
-    #[arg(long, value_name = "PATH", conflicts_with = "name", value_parser = parse_path)]
+    /// `channel/main`, which the relay must let this node publish at.
+    /// Prints no ticket, since a ticket's viewer refuses a path its
+    /// publisher does not own: viewers watch the path with `irl watch
+    /// --relay <RELAY> --path <PATH>`.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = ["name", "viewer_token", "viewer_token_file"],
+        value_parser = parse_path
+    )]
     pub(crate) path: Option<moq_net::Path>,
 
     /// Also push the broadcast to this media relay endpoint, and name it in the ticket.
