@@ -547,6 +547,17 @@ impl Config {
                     verifiers.join(", "),
                     format_duration(auth.max_session)
                 ));
+                match auth.own_paths {
+                    OwnPaths::None => {}
+                    OwnPaths::Tokens => lines.push(
+                        "  own paths: for chains from a principal without a root, and for JWTs \
+                         that publish somewhere and may grant every path"
+                            .to_owned(),
+                    ),
+                    OwnPaths::Everyone => {
+                        lines.push("  own paths: for every token, and without one".to_owned())
+                    }
+                }
             }
             if let Some(prefix) = auth
                 .public

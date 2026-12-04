@@ -287,9 +287,15 @@ pub enum OwnPaths {
     /// No client: a token grants exactly what it states.
     #[default]
     None,
-    /// Clients whose token may grant every path: a JWT rooted at `/` from a key without a scope, or a chain from a principal without a root.
+    /// Clients with a chain from a principal without a root, or a JWT that publishes somewhere and may grant every path.
+    ///
+    /// A chain is bound to its holder's key. A JWT is a bearer token, so a
+    /// read-only one, such as a viewer link, never adds them. The JWT must
+    /// be rooted at `/` and signed by a key without a scope.
     Tokens,
-    /// Every client, with a token or without. Anyone can make a new endpoint id, so anyone may publish.
+    /// Every client, with a token or without, and whatever its token grants.
+    ///
+    /// Anyone can make a new endpoint id, so anyone may publish.
     Everyone,
 }
 

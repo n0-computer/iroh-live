@@ -186,9 +186,17 @@ impl IrohTokens {
                 if let Some(revoked) = &revoked {
                     verifier = verifier.with_revocations(revoked.clone());
                 }
+                // A chain is bound to its holder's key, so the own paths it
+                // adds are the holder's. `everyone` adds them without a
+                // token, so to every chain too.
+                let own_paths = match own_paths {
+                    OwnPaths::None => false,
+                    OwnPaths::Tokens => principal.root.is_empty(),
+                    OwnPaths::Everyone => true,
+                };
                 Principal {
                     verifier,
-                    own_paths: own_paths != OwnPaths::None && principal.root.is_empty(),
+                    own_paths,
                 }
             })
             .collect();
@@ -234,7 +242,8 @@ impl IrohTokens {
             // A JWT is a bearer token that anyone it is shared with presents,
             // so it adds them only where it already lets its holder publish.
             OwnPaths::Tokens => unbounded && !authorization.grant.publish.is_empty(),
-            OwnPaths::Everyone => unbounded,
+            // `everyone` adds them without a token, so with any token too.
+            OwnPaths::Everyone => true,
         };
         Ok((authorization, own_paths))
     }
@@ -647,6 +656,25 @@ mod tests {
         let viewer = verifier.verify(&jwt(&key, ""), &request).expect("admitted");
         assert!(viewer.grant.allows_subscribe(&own));
         assert!(viewer.grant.publish.is_empty(), "{viewer:?}");
+    }
+
+    /// Under `--auth-own-paths everyone`, a token never grants less than no token: a scoped JWT and a rooted chain add the own paths too.
+    #[test]
+    fn own_paths_reach_every_token_under_everyone() {
+        let (team, device) = (key(1), key(2));
+        let own = format!("live/{}/cam", device.public());
+        let request = PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect);
+        let space = RcanPrincipal::new(team.public()).with_root(prefix("spaces/team"));
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (key, verifier) = jwt_tokens(dir.path(), config_with(&[space], OwnPaths::Everyone));
+        for token in [
+            jwt(&key, "spaces/team"),
+            jwt(&key, ""),
+            reader_chain(&team, &device, "spaces/team"),
+        ] {
+            let admitted = verifier.verify(&token, &request).expect("admitted");
+            assert!(admitted.grant.allows_publish(&own), "{admitted:?}");
+        }
     }
 
     /// In a key set that mixes keys with and without a scope, only a token of a key without one adds the own paths.

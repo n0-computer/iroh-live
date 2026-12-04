@@ -336,9 +336,19 @@ fn the_startup_lines_describe_the_access() {
     );
     assert!(text.contains("rcan chains from"), "{text}");
     assert!(text.contains("@spaces/team"), "{text}");
+    assert!(!text.contains("own paths"), "{text}");
     assert!(text.contains("sessions of at most 24h"), "{text}");
     assert!(text.contains("pulls: rcan chains"), "{text}");
     assert!(private.warnings.is_empty(), "{:?}", private.warnings);
+
+    for (who, line) in [
+        ("tokens", "own paths: for chains from a principal without a root, and for JWTs"),
+        ("everyone", "own paths: for every token, and without one"),
+    ] {
+        let access = load(&["--auth-key", keys.arg(), "--auth-own-paths", who]).expect("private");
+        let text = access.summary.join("\n");
+        assert!(text.contains(line), "{text}");
+    }
 
     let jwts = load(&["--auth-key", keys.arg(), "--max-token-lifetime", "never"]).expect("private");
     let text = jwts.summary.join("\n");

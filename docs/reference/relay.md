@@ -111,11 +111,15 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 - A session without any credential gets exactly the `--auth-public-*`
   prefixes, rooted at `/`, for browsers and iroh clients alike. Without
   prefixes it is refused.
-- `--auth-own-paths tokens` adds an iroh client's own paths when its token
-  may grant every path: a JWT rooted at `/` and signed by a key without a
-  scope, or a chain from a principal without a root. `--auth-own-paths everyone` adds them for every iroh
-  client, with a token or without. Anyone can make a new endpoint id, so
-  then anyone may publish.
+- `--auth-own-paths tokens` adds an iroh client's own paths when it holds
+  a chain from a principal without a root, which is bound to the client's
+  key, or a JWT that already lets it publish somewhere and may grant every
+  path: rooted at `/` and signed by a key without a scope. A JWT is a bearer
+  token, so a read-only one never adds them: a viewer link shared with
+  `?jwt=` would otherwise let anyone who opens it publish.
+- `--auth-own-paths everyone` adds them for every iroh client, with any
+  token or without one, so a token never grants less than no token. Anyone
+  can make a new endpoint id, so then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
   bound the media relay sends an iroh client a GOAWAY, and the client dials
   a new session with its token while the old one serves for up to five
