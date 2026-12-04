@@ -85,6 +85,12 @@ impl Served {
             drain: relay.shutdown().clone(),
         }
     }
+
+    /// Reports whether moq-relay's drain has started.
+    fn draining(&self) -> bool {
+        let mut drain = self.drain.clone();
+        n0_future::future::now_or_never(drain.started()).is_some()
+    }
 }
 
 /// Returns the session limits of `[limits.client]`, as moq-relay applies them to its clients.
@@ -158,8 +164,17 @@ impl IrohSessions {
         } = admitted;
         // Held while the session runs.
         let _pull = pull.map(|(pull, name)| crate::hold_pull(pull, name));
-        self.run(session, driver, expires, bound, &recheck, access_changes)
-            .await;
+        let drains = serving.is_some();
+        self.run(
+            session,
+            driver,
+            expires,
+            bound,
+            &recheck,
+            access_changes,
+            drains,
+        )
+        .await;
         // Counted in moq-relay's drain until the session ended.
         drop(serving);
         Ok(())
@@ -296,8 +311,12 @@ impl IrohSessions {
             handshake = handshake.with_subscriber(publish);
         }
         // Counted before the reply, as moq-relay counts its sessions, so a
-        // drain that starts meanwhile waits for this one.
-        let draining = self.served.drain.serve();
+        // drain that starts meanwhile waits for this one. A session that
+        // arrives once the drain started is not counted: an iroh-live client
+        // dials it on the GOAWAY, and leaves its old session only once the
+        // new one is up, so a drain that waited for it would never end
+        // early. It serves until the relay stops.
+        let draining = (!self.served.draining()).then(|| self.served.drain.serve());
         let (session, driver) =
             tokio::time::timeout(moq_transport_iroh::HANDSHAKE_TIMEOUT, handshake.ok())
                 .await
@@ -374,7 +393,12 @@ impl IrohSessions {
     /// its `--max-session` `bound` first, or whose grant changed, is asked to
     /// reconnect, and moq-relay's drain asks it the same. A session asked to
     /// leave is still decided: it closes when its authorization expires or
-    /// is refused, if that comes before the client leaves.
+    /// is refused, if that comes before the client leaves. A session that
+    /// arrived after the drain started `drains` not, and gets no GOAWAY.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the parts of one admitted session"
+    )]
     async fn run(
         &self,
         session: moq_net::Session,
@@ -383,6 +407,7 @@ impl IrohSessions {
         mut bound: Option<SystemTime>,
         recheck: &[Decided],
         access_changes: watch::Receiver<u64>,
+        drains: bool,
     ) {
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
@@ -412,7 +437,7 @@ impl IrohSessions {
                     return;
                 }
                 () = self.shutdown.cancelled() => break moq_net::Error::Cancel,
-                () = drain.started(), if !asked => {
+                () = drain.started(), if drains && !asked => {
                     info!("the relay is draining, asking the iroh client to reconnect");
                     draining = Some(Box::pin(self.served.drain.drain_session(&session)));
                 }
@@ -609,8 +634,8 @@ struct Admitted {
     access_changes: watch::Receiver<u64>,
     /// The pull of the ticket the session named, with that name.
     pull: Option<(PullGuard, String)>,
-    /// Counts the session in moq-relay's drain while it runs.
-    serving: moq_relay::shutdown::Serving,
+    /// Counts the session in moq-relay's drain while it runs, unless it arrived after the drain started.
+    serving: Option<moq_relay::shutdown::Serving>,
 }
 
 /// Waits until `deadline`, or forever without one.

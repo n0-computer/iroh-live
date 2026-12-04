@@ -5,9 +5,14 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use iroh_live_node::test_util::{endpoint, step};
+use iroh_live::layout::LiveLayout;
+use iroh_live_node::{
+    RelayConfig, RelayStatus,
+    test_util::{endpoint, step},
+};
 use iroh_live_relay::{Config, Relay, ShutdownTrigger};
 use moq_auth::{Algorithm, Claims, Key, KeySet};
+use n0_watcher::Watcher;
 use tokio::task::JoinHandle;
 
 /// A relay running in a task, drained with its trigger.
@@ -274,4 +279,35 @@ async fn a_session_past_max_session_closes_when_its_token_expires() {
     );
     relay.trigger.start();
     relay.stopped(since).await;
+}
+
+/// A drain ends once an iroh-live node moved off, though the node dials the relay again on its GOAWAY.
+///
+/// The node keeps its old session until a new one is up, so the relay
+/// serves the new one without counting it in the drain. Takes 15 seconds.
+#[tokio::test]
+async fn a_drain_ends_once_a_redialing_iroh_live_node_moved_off() {
+    let relay = Running::open().await;
+    let endpoint = endpoint().await;
+    let node = iroh_live::Node::new(endpoint.clone(), LiveLayout::default().config());
+    let link = node
+        .attach_relay(RelayConfig::iroh(relay.relay_id))
+        .expect("attach");
+    let mut status = link.status();
+    step("the relay link to connect", async {
+        while status.get() != RelayStatus::Connected {
+            status.updated().await.expect("link gone");
+        }
+    })
+    .await;
+    // A node redials on a GOAWAY only once its session lasted ten seconds,
+    // so a relay that drains every session is not dialed in a loop.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+
+    let since = Instant::now();
+    relay.trigger.start();
+    let took = relay.stopped(since).await;
+    assert!(took < Duration::from_secs(5), "the drain took {took:?}");
+    node.shutdown().await;
+    endpoint.close().await;
 }
