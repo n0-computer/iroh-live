@@ -548,37 +548,27 @@ key file, the revocations and the token verifier.
   which knows their endpoint id. On an open media relay it decides each
   session with `relay_policy()`: read the whole media relay, and publish
   under `live/<id>/` and `rooms/<id>/`. On a private one the policy is a
-  `Verify` over the crate-internal `IrohTokens`, with the public prefixes
-  as its fallback, or a refusal without them. `IrohTokens` sends a JWT to
-  the keys of the key file, and an `rcan2:` chain to the principal that
-  issued its first link. Every token must
-  expire within `--max-token-lifetime`. A chain may also end at the media
-  relay's own endpoint id, in a link the client signed.
-- The media relay reads the key file and the revocation file once a second,
-  each through an internal `WatchedFile`. When a file's text changes, the
-  media relay decides every live session again, so a key change reaches
-  live iroh sessions within a second. A key file that is gone refuses every
-  JWT, and one that does not parse keeps the keys last read. An
-  embedder's policy from `Access::set_iroh_policy` replaces the default one,
-  and setting it decides the live sessions again too.
-- A session lasts at most `--max-session`. At that bound, and after a key
-  change that changes the grant of a token that still verifies, the media
-  relay sends a GOAWAY. The client's relay link dials a new session while
-  the old one serves, and reports no refusal. When the token itself expires,
-  the media relay closes the session as expired, and the link redials with
-  the tokens set on it last.
+  `Verify` over the media relay's token verifier, with the public prefixes
+  as its fallback, or a refusal without them. An embedder's policy from
+  `Access::set_iroh_policy` replaces the default one.
+- When the key file or the revocation file changes, or the policy is
+  replaced, the media relay decides every live iroh session again. A
+  session the new decision refuses closes, and one whose grant changed gets
+  a GOAWAY, so its relay link dials a new session while the old one serves.
 - *Browsers* come in through moq-relay's server. On an open media relay,
   each admission gets the same open grant: read anything, and publish under
   the prefix `anon/`, reduced to the dialed path. That keeps a browser out
   of `live/` and `rooms/`, whose paths name an iroh publisher. On a private
   media relay, moq-auth's reference policy (`moq_auth::serve::Policy`)
-  decides them, with `--auth-key` and the public prefixes. A valid JWT
-  grants what its claims say, and the policy reads the key file again
-  when it changes. With `--auth-url`, moq-relay's own auth decides browsers.
+  decides them, with `--auth-key` and the public prefixes. With
+  `--auth-url`, moq-relay's own auth decides browsers.
 - A browser cannot present an rcan chain. A chain's last link must name the
   key that presents it, and only iroh's handshake proves which key a client
   holds. A browser reaches the media relay over WebTransport, with no client
   key, so a chain from a browser would be a bearer token with extra steps.
+
+The [media relay's access rules](../reference/relay.md#access) list what
+each session gets, and how token lifetimes and sessions are bounded.
 
 When a session names a broadcast ticket, the media relay *pulls* the
 broadcast, but only if the session may. Pulling is a right of its own, since

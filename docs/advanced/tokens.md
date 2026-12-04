@@ -202,37 +202,12 @@ node dials a new one that does, and it replaces the old session.
 
 ## On the media relay
 
-A media relay with `--auth-key` or `--rcan-principal` is private. A session
-with a valid token gets what the token grants, and one without a token gets
-only the `--auth-public*` prefixes, or nothing. See
-[Run a media relay](../guides/run-relay.md#choose-an-access-mode) and the
-[media relay's access rules](../reference/relay.md#access).
-
-- **JWTs** are for browsers. iroh clients may present them too, but a JWT
-  is a bearer token that works for whoever holds it. Prefer chains for iroh
-  clients, and use one key per media relay. The media relay verifies JWTs
-  with `--auth-key`.
-- **rcan chains** work for iroh clients only. The media relay accepts a chain
-  whose first link a `--rcan-principal` key issued, and whose last link
-  names the client's endpoint id. A client may also sign one more link to
-  the media relay's endpoint id, which only that media relay accepts. With
-  `KEY@ROOT`, the chain's grant is limited to that root. Its resources are
-  under `moq/`, and the media relay ignores grants on other resources.
-- A token grants what it states. `--auth-own-paths tokens` also lets token
-  holders publish at their own paths, `live/<id>/...` and `rooms/<id>/...`,
-  so one membership token with `--subscribe ''` serves every member. It
-  applies only to a JWT rooted at `/` and to a principal without a root.
-- Pulling a ticket is a right of its own, since it makes the media relay
-  dial a publisher the client names. A chain needs `read` and `use` on the
-  ticket's path, which `irl rcan mint --pull` grants. A JWT pulls only on a
-  media relay with `--open-pulls`, and then wherever it reads.
-- A token must expire, and so must every link of a chain. A token valid for
-  longer than `--max-token-lifetime`, 30 days by default, is refused.
-  `--max-token-lifetime never` accepts any lifetime, and tokens that never
-  expire.
-- A chain cannot be withdrawn before it expires, except by listing one of its
-  links in the media relay's `--rcan-revoked` file. `irl rcan revoke` prints
-  the line.
+A media relay with `--auth-key` or `--rcan-principal` is private. Browsers
+present JWTs, and iroh clients present JWTs or rcan chains from a
+`--rcan-principal` key. Prefer chains for iroh clients: a chain is bound to
+the client's endpoint id, while a JWT works for whoever holds it. The
+[media relay's access rules](../reference/relay.md#access) say what each
+token grants, and how pulls, lifetimes and revocation work.
 
 With `irl`, keys and chains come from the command line. `irl key <NAME>`
 prints the public key of a stored key and makes the key on first use. Keys

@@ -37,24 +37,13 @@ learn again.
 
 ## Choose an access mode
 
-Without auth flags the media relay is *open*. It suits a media relay on your
-own machine or a trusted network:
-
-- **Anyone who reaches the media relay reads every broadcast on it**, over
-  WebTransport or by its endpoint id. The media relay warns about this at
-  every start.
-- An iroh client may publish only at its own paths, the paths that name its
-  endpoint id. A browser may publish only under `anon/`.
-- The media relay pulls no tickets, so a browser opens a ticket only once its
-  publisher pushed it, or after you pass `--open-pulls`.
-- TLS uses a self-signed certificate, made at every start. The web page pins
-  its fingerprint, which works only when the page itself is loaded over plain
-  `http://`. There is no ACME.
-
-Any `--auth-*` or `--rcan-*` flag makes the media relay *private*. A session
-with a valid token gets what the token grants. A session without one gets
-the `--auth-public-*` prefixes, or is refused. The startup line says which
-mode the media relay runs in.
+Without auth flags the media relay is *open*: anyone who reaches it reads
+every broadcast on it, and it warns about this at every start. Use it on your
+own machine or a trusted network. Any `--auth-*` or `--rcan-*` flag makes it
+*private*, so a session gets what its token grants, or the public prefixes
+without one. The [access rules](../reference/relay.md#access) say exactly
+what each session gets, and the startup line says which mode the media relay
+runs in.
 
 Make a key pair and sign JWTs with the `moq` CLI from moq-cli, and give the
 media relay only the public key:
@@ -95,11 +84,8 @@ iroh-live-relay --rcan-principal <TEAM_KEY> --auth-own-paths tokens
 iroh-live-relay --auth-key public.jwk --open-pulls
 ```
 
-A token grants exactly what it states. A subscribe-only token publishes
-nothing unless the media relay runs `--auth-own-paths tokens`, which applies
-to JWTs rooted at `/` and to principals without a root, not to a token
-limited to a root below it. Give browsers JWTs and iroh clients rcan
-chains: a chain is bound to the client's key, and a JWT is not.
+Give browsers JWTs and iroh clients rcan chains: a chain is bound to the
+client's key, and a JWT is not.
 [Use tokens](../advanced/tokens.md#on-the-media-relay) shows how clients
 present a token, and how to issue rcan chains with `irl rcan`.
 
@@ -136,40 +122,6 @@ subscribe = ["demo"]
 
 The [relay reference](../reference/relay.md#config-file) lists the keys.
 
-### Keys, expiry and revocation
-
-- Tokens must expire, and so must every link of a chain. A private media
-  relay refuses a token without an expiry, and one valid for longer than
-  `--max-token-lifetime`, 30 days by default. `--max-token-lifetime never`
-  accepts both.
-- A session admitted with a token lasts at most `--max-session`, 24 hours by
-  default. The media relay then asks the client to reconnect, and an iroh
-  client dials a new session with its token. `irl publish` keeps running.
-- The media relay reads the key file again when it changes, and checks it
-  once a second. Removing a key refuses it for new sessions at once, and
-  closes the live iroh sessions it admitted within about a second. A browser
-  session keeps its grant until its token or `--max-session` expires.
-- An rcan chain stays valid until it expires, unless you list one of its
-  links in the `--rcan-revoked` file: `irl rcan revoke <CHAIN> --link <N>`
-  prints the line. The media relay reads the file every second and closes
-  the live sessions of the chains it now refuses. Keep device links short,
-  hours rather than days. Removing a `--rcan-principal` takes a restart,
-  which ends every session anyway.
-- Keep principal keys apart from node keys, on the operator's machine.
-  `irl key` stores them readable by this user only.
-
-### Pulls
-
-Pulling a ticket makes the media relay dial the ticket's publisher, so
-it is a right of its own. A chain needs `read` and `use` on the ticket's
-path, which `irl rcan mint --pull` grants. A JWT never pulls by itself,
-since its claims have no pull right of their own.
-
-`--open-pulls` lets every session that the media relay admits to read a
-ticket's path pull it instead. On an open media relay that is anyone. On a
-private one it is token holders, plus sessions without a token whose public
-prefixes reach `live/` or `rooms/`, which the media relay warns about.
-
 ## Put it on the internet
 
 The browser connection needs a certificate the browser trusts, or a page
@@ -198,8 +150,10 @@ Before you expose a media relay:
   and `rooms/`.
 - Keep the private JWK, principal keys and the iroh secret key private, and
   back up the iroh key.
-- Issue short-lived tokens, and give viewers links with `#jwt=`, not
-  `?jwt=`.
+- Issue short-lived tokens and device links, hours rather than days, and
+  give viewers links with `#jwt=`, not `?jwt=`. Tokens must expire within
+  `--max-token-lifetime`, 30 days by default.
+- Keep principal keys apart from node keys, on the operator's machine.
 - Calls and rooms publish to a set of peers, and never reach a media relay.
   Only broadcasts with the `Granted` audience do. Do not put a media relay's
   endpoint id in a `Peers` set: a media relay that pulls such a broadcast

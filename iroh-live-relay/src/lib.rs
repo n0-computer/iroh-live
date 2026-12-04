@@ -4,25 +4,15 @@
 //! session may read and publish depends on the relay's access mode.
 //!
 //! An *open* relay, the default, verifies no tokens. Every session reads
-//! every broadcast. An iroh client publishes only at its own paths, the
-//! paths that name its endpoint id ([`relay_policy`]), and a browser only
-//! under `anon/`. Use it on your own machine or a trusted network.
+//! every broadcast, an iroh client publishes only at its own paths
+//! ([`relay_policy`]), and a browser only under `anon/`. Any `--auth-*` or
+//! `--rcan-*` flag makes the relay *private*: a session gets what its token
+//! grants, or the `--auth-public-*` prefixes without one. Browsers present
+//! JWTs, and iroh clients JWTs or rcan chains.
 //!
-//! Any `--auth-*` or `--rcan-*` flag makes the relay *private*. A session with
-//! a valid token gets what the token grants, for at most `--max-session`. A
-//! session without a token gets the `--auth-public-*` prefixes, or is refused.
-//! A token that does not verify is refused, never narrowed to the public area.
-//! Browsers present JWTs, checked with `--auth-key` or by an `--auth-url`
-//! server. iroh clients present a JWT or an rcan chain from a
-//! `--rcan-principal`. A chain is bound to the client's endpoint id, while a
-//! JWT works for whoever holds it.
-//!
-//! A session that names a broadcast ticket gets it pulled: the relay dials
-//! the ticket's publisher and serves the broadcast. That makes the relay dial
-//! an endpoint the client chose, so pulling is a right of its own. A chain
-//! needs `read` and `use` on the ticket's path, and a JWT never pulls.
-//! `--open-pulls` lets any session that may read the path pull. Pulls are
-//! capped and rate limited ([`PullLimits`]).
+//! A session that names a broadcast ticket may have the relay pull it from
+//! its publisher, within the [`PullLimits`]. The media relay reference in the
+//! iroh-live docs lists the access and pull rules.
 //!
 //! # Examples
 //!

@@ -134,27 +134,20 @@ The media relay refuses to start when the flags contradict each other:
 
 ### Which verifier decides a token
 
-| Token | Browsers | iroh clients |
-|---|---|---|
-| A JWT | moq-auth's reference policy with `--auth-key`, or the server of `--auth-url` | The keys of `--auth-key` |
-| An rcan chain (`rcan2:...`) | Refused: a browser has no key to bind a chain to | The `--rcan-principal` whose key issued the first link |
-
-JWTs suit browsers, and chains suit iroh clients. A chain is bound to the
-client's endpoint id, while a JWT works for whoever holds it. The media relay
-decides an iroh session on one token, the first of the client's
-`RelayConfig::tokens`. A chain needs an `iroh://` relay link, and the key its
-last link names. A client may also sign one more link to the media relay's
+A browser's JWT goes to moq-auth's reference policy with `--auth-key`, or to
+the server of `--auth-url`, which decides browsers only. A browser cannot
+present an rcan chain, since it has no key to bind one to. An iroh client's
+JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
+`--rcan-principal` keys. The media relay decides an iroh session on the first
+of the client's `RelayConfig::tokens`, and a chain needs an `iroh://` relay
+link. A client may also sign one more link of its chain to the media relay's
 endpoint id, which only that media relay accepts.
 
-`--auth-url` decides browsers only, so iroh clients then need `--auth-key` or
-`--rcan-principal`, and the media relay warns without them. An iroh client's
-JWT that caps a rate, `{"path": [...], "rate": bps}`, is refused: the media
-relay does not enforce rate caps on iroh sessions, and dropping the cap would
-grant more than the token states.
-
-A browser presents its JWT as `#jwt=<token>` in the viewer's URL, as
-`?jwt=<token>`, or as a SETUP token. A session that presents two different
-JWTs is refused.
+An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is
+refused: the media relay does not enforce rate caps on iroh sessions, and
+dropping the cap would grant more than the token states. A browser presents
+its JWT as `#jwt=<token>` in the viewer's URL, as `?jwt=<token>`, or as a
+SETUP token. A session that presents two different JWTs is refused.
 
 ### Key changes
 
@@ -198,10 +191,6 @@ chains, and
 [Capability chains](../internals/auth-explained.md#capability-chains) has
 the format.
 
-The media relay checks a chain's link count, the size of each link, its
-format version, and that its links follow each other from a principal it
-trusts, before it verifies any signature.
-
 ### Revocation
 
 A chain stays valid until its earliest link expires, unless the media relay
@@ -212,75 +201,14 @@ reads the file again every second, and decides every live iroh session again
 when the list changed, so a session through a newly revoked link closes. A
 file that cannot be read later keeps the links last read.
 
-### Startup line
-
-The startup line of a private media relay lists what each kind of session
-gets:
-
-```text
-access: private
-  without a token: subscribe demo, publish nothing
-  tokens: JWTs checked with public.jwk, rcan chains from b5f4a1c2e0; a lifetime of at most 30d, sessions of at most 24h
-  pulls: rcan chains that grant read and use on the ticket's path
-```
-
 ## Embedding
 
-An application that embeds the media relay owns its iroh endpoint and
-router:
-
-- `Relay::bind(config, endpoint)` checks the config, reads its files and
-  binds the browser listeners. The media relay's endpoint id is the
-  endpoint's.
-- `relay.mount(router)` adds the iroh session handler under the moq ALPNs,
-  next to the application's own protocols.
-- `relay.run()` serves until a drain ends.
-
-`bind_endpoint()` binds the endpoint the CLI uses, with the key from the data
-directory, and `run(config)` is the CLI's whole composition. This media relay
-admits only the iroh clients in a contact list:
-
-```rust,ignore
-use iroh::protocol::Router;
-use iroh_live_relay::{Config, Relay};
-
-let endpoint = iroh_live_relay::bind_endpoint().await?;
-let relay = Relay::bind(config, endpoint.clone()).await?;
-let access = relay.access().clone();
-access.set_iroh_policy(
-    access
-        .default_iroh_policy()
-        .filter(move |request| contacts.read().expect("poisoned").contains(request.peer())),
-)?;
-let router = relay
-    .mount(Router::builder(endpoint))
-    .accept(b"example/echo/0".to_vec(), Echo)
-    .spawn();
-relay.run().await?;
-router.shutdown().await.ok();
-```
-
-`Relay::access` returns the media relay's `Access`, which holds its key file,
-revocations and token verifier. A clone stays usable after `run` takes the
-relay:
-
-- `set_iroh_policy` replaces the policy for iroh clients and decides the
-  live sessions again. Compose the new policy from `default_iroh_policy()`
-  to keep the media relay's checks. The media relay's tokens still decide
-  pulls.
-- `reauthorize_all` decides the live sessions again, after the state a
-  filter reads changed.
-- `set_iroh_policy` fails on an open media relay, since browsers read every
-  broadcast there. A custom policy needs a private one, so add any auth
-  setting, such as a public prefix.
-
-`web_routes()` and `with_web` add HTTP routes, and `with_signals(false)` with
-`shutdown_trigger()` hands the drain to the application.
-`Config::default()` holds the command line's defaults, and `Config::auth`
-holds the auth settings, as in the config file: `config.auth.rcan.principals`
-for `--rcan-principal`, or `config.auth.public.subscribe` for
-`--auth-public-subscribe`. `Config::pull_limits` takes a `PullLimits` and has
-no flag.
+An application can embed the media relay on its own iroh endpoint and
+router, with `Relay::bind`, `Relay::mount` and `Relay::run`, and replace the
+policy for iroh clients with `Access::set_iroh_policy`. The
+[crate docs](https://iroh.live/api/iroh_live_relay/) show both. `Config::default()`
+holds the command line's defaults, and `Config::pull_limits` sets the pull
+limits, which have no flag.
 
 ## Pulls
 
@@ -323,9 +251,6 @@ The media relay pulls only a ticket whose path is the publisher's own, such as
 | Pulls one client holds at once (a browser by IP address, an iroh client by endpoint id) | 16 |
 | New dials one client may start in a burst | 8 |
 | Time to earn one more dial | 5 s |
-
-An application that embeds the media relay sets other limits in
-`Config::pull_limits`.
 
 ## Ports
 

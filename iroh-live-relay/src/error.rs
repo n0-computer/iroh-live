@@ -43,7 +43,7 @@ pub enum Error {
     Timeout { path: Path, timeout: Duration },
     /// The session may not pull: its token grants no pull of the ticket's path, or it may not read the path.
     ///
-    /// See [`Pulls::with_open_pulls`](crate::pull::Pulls::with_open_pulls).
+    /// See [`Config::open_pulls`](crate::Config::open_pulls).
     #[error("this session may not have the relay pull {path}")]
     PullDenied { path: Path },
     /// A session asked for a ticket that holds a token.
