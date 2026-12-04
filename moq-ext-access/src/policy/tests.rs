@@ -255,10 +255,11 @@ fn the_default_fallback_requires_a_token() {
 #[test]
 fn a_token_query_is_read_too() {
     assert_eq!(SessionRequest::new("/a?token=t1").token(), Some("t1"));
-    // `jwt` wins over `token`, and a setup token over both.
+    // Two different query tokens are none, and a token set later wins.
+    assert_eq!(SessionRequest::new("/a?token=t1&jwt=j1").token(), None);
     assert_eq!(
-        SessionRequest::new("/a?token=t1&jwt=j1").token(),
-        Some("j1")
+        SessionRequest::new("/a?token=t1&jwt=t1").token(),
+        Some("t1")
     );
     assert_eq!(
         SessionRequest::new("/a?token=t1").with_token("s1").token(),
