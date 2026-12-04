@@ -101,6 +101,11 @@ relay cannot load a certificate of your own yet. Until it can:
   media relay does by default. The viewer sends a token from a plain
   `http://` page only to a media relay on loopback, so viewers on other
   machines reach the public area only.
+- Or put a TLS proxy with a real certificate in front of the HTTP port, and
+  bind that port to loopback with `--http-bind 127.0.0.1:8080`, which keeps
+  the WebSocket fallback on. Browsers load the page over `https://` and
+  connect over `wss://` through the proxy, token included, with more
+  latency under loss than WebTransport.
 - Or let publishers attach a relay link over `https://` to a moq-relay that
   has a real certificate, and send browsers there. A moq-relay cannot pull
   tickets over iroh.

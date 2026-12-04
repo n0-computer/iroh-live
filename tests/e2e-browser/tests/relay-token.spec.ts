@@ -293,3 +293,50 @@ test("a plain-HTTP page off this machine does not send the token over ws://", as
     await browser.close();
   }
 });
+
+test.describe("over the WebSocket fallback", () => {
+  // A private relay serves the fallback beyond loopback only with
+  // `--websocket on`, and warns that tokens then go in clear.
+  let fallback: PrivateRelayInfo;
+
+  test.beforeAll(async () => {
+    fallback = await startPrivateRelay(["--websocket", "on"]);
+  });
+
+  test.afterAll(async () => {
+    await stopRelay(fallback);
+  });
+
+  test("a viewer without WebTransport watches with its token on loopback", async ({ page }) => {
+    page.on("pageerror", (err) => console.log(`BROWSER ERROR: ${err}`));
+    expect(fallback.output.text).toMatch(/warning: --websocket on: .*in clear/);
+    // Without WebTransport, as in a browser that lacks it, the viewer
+    // connects over the fallback, which on loopback may carry the token.
+    await page.addInitScript(() => delete (window as any).WebTransport);
+    const sessions = await recordSessions(page);
+
+    const { publisher, ticket } = await startTicketPublisher("token-ws-test");
+    const from = fallback.output.text.length;
+    try {
+      const token = fallback.key.sign({ subscribe: ["**"] });
+      await page.goto(
+        `http://localhost:${fallback.httpPort}/?name=${encodeURIComponent(ticket)}#jwt=${token}`
+      );
+
+      const canvas = page.locator("moq-watch canvas");
+      await expect(canvas).toBeVisible({ timeout: 15_000 });
+      await expectVideoContent(canvas);
+
+      const opened = await sessions();
+      expect(opened.length).toBeGreaterThan(0);
+      for (const session of opened) {
+        expect(session.kind).toBe("websocket");
+        expect(new URL(session.url).hostname).toBe("localhost");
+        expect(new URL(session.url).searchParams.get("jwt")).toBe(token);
+      }
+      expect(fallback.output.text.slice(from)).not.toContain("refusing a browser session");
+    } finally {
+      publisher.kill();
+    }
+  });
+});
