@@ -230,23 +230,22 @@ impl LocalBroadcast {
     /// unless the spec has a video or an audio encoding, which decodes the
     /// whole file. When the video and the audio name the same file, as
     /// `MediaSpec::file` does, the file opens once and both play against
-    /// its clock. A track the file lacks, or one that
-    /// cannot go out, such as audio in another codec than AAC, is left out:
-    /// its slot stops and shows the reason in [`status`](Self::status). The
-    /// Raspberry Pi camera's `rpicam` publishes the H.264 the Pi encodes, at
-    /// the size and rate of the options. A passthrough source leaves
+    /// its clock. A track the file lacks, or one that cannot go out, such as
+    /// audio in another codec than AAC, is left out: its slot stops and shows
+    /// the reason in [`status`](Self::status). The Raspberry Pi camera's
+    /// `rpicam` publishes the H.264 the Pi encodes, at the size and rate of
+    /// the options. A passthrough source leaves
     /// [`video_source`](Self::video_source) empty.
     ///
     /// Every source opens before any is set, so a source that fails to open
     /// leaves the broadcast as it was. The last call wins: the call claims
     /// the slots its spec names a source for when it is made, before the
-    /// future runs. A
-    /// slot that a later `set_media`, a setter or a `clear_*` changes before
-    /// the future finishes keeps that change, and the source this call opened
-    /// for it is dropped. The options follow the same rule. An encoding
-    /// without a source claims nothing and applies when the future runs, so
-    /// a call still opening a source for that slot keeps it and uses the new
-    /// encoding.
+    /// future runs. A slot that a later `set_media`, a setter or a `clear_*`
+    /// changes before the future finishes keeps that change, and the source
+    /// this call opened for it is dropped. The options follow the same rule.
+    /// An encoding without a source claims nothing and applies when the
+    /// future runs, so a call still opening a source for that slot keeps it
+    /// and uses the new encoding.
     ///
     /// Cancellation safe: dropping the future drops the sources it opened.
     /// A dropped call, and one that fails, still counts as the last call of

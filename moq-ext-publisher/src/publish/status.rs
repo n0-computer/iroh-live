@@ -28,6 +28,7 @@ pub enum RenditionState {
 
 /// The state of both slots of a broadcast, and of every rendition.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PublishStatus {
     /// The video slot.
     pub video: SlotState,
