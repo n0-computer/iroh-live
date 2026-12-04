@@ -25,6 +25,9 @@
 //!
 //! #[derive(Parser)]
 //! struct Cli {
+//!     /// Reads settings from this TOML file, below the flags on the command line.
+//!     #[arg(long = "config", value_name = "PATH")]
+//!     config: Option<std::path::PathBuf>,
 //!     #[command(flatten)]
 //!     relay: iroh_live_relay::Config,
 //! }
@@ -32,8 +35,9 @@
 //! # async fn main_() -> Result<(), iroh_live_relay::Error> {
 //! let matches = Cli::command().get_matches();
 //! let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
-//! // Reads `--config`, under the flags given on the command line.
-//! iroh_live_relay::run(cli.relay.merge_file(&matches)?).await
+//! // Reads the file under the flags given on the command line.
+//! let config = cli.relay.merge_file(cli.config.as_deref(), &matches)?;
+//! iroh_live_relay::run(config).await
 //! # }
 //! ```
 //!
@@ -102,7 +106,7 @@
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -157,17 +161,6 @@ static WEB_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Config {
-    /// Reads settings from this TOML file, below the flags on the command line.
-    ///
-    /// The auth settings go in an `[auth]` table, see [`AuthConfig`], and
-    /// an unknown key is an error. A flag on the command line replaces the
-    /// file's value, a list included. A relative path in the file resolves
-    /// against the working directory, not the file's. Applied by
-    /// [`Config::merge_file`].
-    #[arg(long = "config", value_name = "PATH")]
-    #[serde(skip)]
-    pub config_file: Option<PathBuf>,
-
     /// Bind address for WebTransport over QUIC.
     #[arg(long, default_value = "[::]:4443")]
     pub bind: SocketAddr,
@@ -436,27 +429,30 @@ file_settings!(
 );
 
 impl Config {
-    /// Fills in the settings of [`config_file`](Self::config_file) that the command line did not set.
+    /// Fills in the settings of the TOML file at `path` that the command line did not set.
     ///
     /// `matches` is the command line this config was parsed from, which tells
-    /// the flags given from the defaults. [`run`] refuses a config whose file
-    /// was not merged.
+    /// the flags given from the defaults. The auth settings go in an `[auth]`
+    /// table, see [`AuthConfig`], and an unknown key is an error. A flag on
+    /// the command line replaces the file's value, a list included. A
+    /// relative path in the file resolves against the working directory, not
+    /// the file's. Without `path` the config stays as it is.
     ///
     /// # Errors
     ///
     /// Fails if the file cannot be read or parsed. [`Config::validate`]
     /// checks the merged settings.
-    pub fn merge_file(mut self, matches: &ArgMatches) -> Result<Self, Error> {
-        let Some(path) = self.config_file.take() else {
+    pub fn merge_file(mut self, path: Option<&Path>, matches: &ArgMatches) -> Result<Self, Error> {
+        let Some(path) = path else {
             return Ok(self);
         };
         let file_error = |message: String| {
             e!(Error::ConfigFile {
-                path: path.clone(),
+                path: path.to_owned(),
                 message
             })
         };
-        let text = std::fs::read_to_string(&path).map_err(|err| file_error(err.to_string()))?;
+        let text = std::fs::read_to_string(path).map_err(|err| file_error(err.to_string()))?;
         let file: Self =
             toml::from_str(&text).map_err(|err| file_error(toml_error(&text, &err)))?;
         self.take_file_settings(file, matches);
@@ -515,20 +511,6 @@ fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
     }
 }
 
-impl Config {
-    /// Refuses a config whose file was not merged, or whose access settings contradict each other.
-    fn check(&self) -> Result<(), Error> {
-        if let Some(path) = &self.config_file {
-            return Err(e!(Error::ConfigFile {
-                path: path.clone(),
-                message: "not read yet; call Config::merge_file with the command line first"
-                    .to_owned(),
-            }));
-        }
-        self.validate()
-    }
-}
-
 /// Runs a relay with `config` on the [default endpoint](bind_endpoint), as the CLI does.
 ///
 /// It is [`Relay::bind`], [`Relay::mount`] on a router of its own, and
@@ -542,7 +524,7 @@ impl Config {
 /// contradict each other, before it binds anything, and as [`bind_endpoint`] and
 /// [`Relay::bind`] do.
 pub async fn run(config: Config) -> Result<(), Error> {
-    config.check()?;
+    config.validate()?;
     let endpoint = bind_endpoint().await?;
     let relay = Relay::bind(config, endpoint.clone()).await?;
     print_startup(&relay);
@@ -958,6 +940,8 @@ mod tests {
 
     #[derive(Parser)]
     struct Cli {
+        #[arg(long = "config")]
+        config: Option<PathBuf>,
         #[command(flatten)]
         relay: Config,
     }
@@ -1100,7 +1084,7 @@ mod tests {
             .try_get_matches_from(std::iter::once("relay").chain(args.iter().copied()))
             .expect("valid flags");
         let cli = Cli::from_arg_matches(&matches).expect("valid flags");
-        cli.relay.merge_file(&matches)
+        cli.relay.merge_file(cli.config.as_deref(), &matches)
     }
 
     /// The example in the docs parses, so it stays in sync with the settings.
@@ -1143,14 +1127,13 @@ mod tests {
         assert!(text.contains("line 2"), "{text}");
     }
 
-    /// Every flag but `--config` itself is a setting of the file.
+    /// Every flag is a setting of the file.
     #[test]
     fn every_flag_is_a_file_setting() {
         let command = <Config as Args>::augment_args(clap::Command::new("relay"));
         let mut flags: Vec<&str> = command
             .get_arguments()
             .map(|arg| arg.get_id().as_str())
-            .filter(|id| *id != "config_file")
             .collect();
         let mut settings = FILE_SETTINGS.to_vec();
         flags.sort_unstable();
@@ -1197,7 +1180,6 @@ mod tests {
             config.auth.key.as_deref(),
             Some(std::path::Path::new("file.jwk"))
         );
-        assert!(config.config_file.is_none(), "merged once");
         let err = unknown.unwrap().expect_err("an unknown key");
         assert!(err.to_string().contains("keys"), "{err}");
         let err = conflict

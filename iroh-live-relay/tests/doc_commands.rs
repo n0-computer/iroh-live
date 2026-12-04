@@ -18,6 +18,8 @@ mod scan;
 /// The relay's command line, as its binary flattens it.
 #[derive(Debug, Parser)]
 struct Cli {
+    #[arg(long = "config")]
+    config: Option<std::path::PathBuf>,
     #[command(flatten)]
     relay: Config,
 }
@@ -47,7 +49,7 @@ fn every_relay_command_in_the_docs_parses() {
             // A command with `--config` takes its settings from a file the docs
             // show, which the relay's unit tests parse.
             let failure = match Cli::try_parse_from(&args) {
-                Ok(cli) if cli.relay.config_file.is_some() => {
+                Ok(cli) if cli.config.is_some() => {
                     parsed += 1;
                     continue;
                 }

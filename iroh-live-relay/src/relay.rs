@@ -78,12 +78,10 @@ impl Relay {
     /// # Errors
     ///
     /// Fails with [`Error::AccessConfig`] if the access settings contradict
-    /// each other, with [`Error::ConfigFile`] if the config names a file that
-    /// [`Config::merge_file`] did not merge, and with [`Error::Relay`] if a
-    /// listener does not bind.
+    /// each other, and with [`Error::Relay`] if a listener does not bind.
     pub async fn bind(config: Config, endpoint: Endpoint) -> Result<Self, Error> {
         iroh_live_node::crypto_provider();
-        config.check()?;
+        config.validate()?;
         let endpoint_id = endpoint.id();
         let mut access = Access::load(&config, endpoint_id)?;
         access.check_files();
