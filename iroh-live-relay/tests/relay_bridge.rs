@@ -3040,6 +3040,13 @@ async fn a_ticket_viewer_only_receives_the_ticket_from_its_relay() {
         .origin
         .route("demo/unrelated", origin::RouteOptions::default())
         .expect("a route");
+    let friend = iroh::SecretKey::generate().public();
+    let forged = live_path(friend, "cam");
+    let _forged = relay
+        .cluster
+        .origin
+        .route(forged.as_str(), origin::RouteOptions::default())
+        .expect("a route");
 
     // The viewer publishes to every peer its grants admit, a relay included.
     let (_viewer_endpoint, viewer) = relay_node().await;
@@ -3062,6 +3069,24 @@ async fn a_ticket_viewer_only_receives_the_ticket_from_its_relay() {
     assert!(
         !unrelated.is_ok_and(|routed| routed.is_ok()),
         "the ticket's relay fed the viewer's route table"
+    );
+    let direct = tokio::time::timeout(
+        Duration::from_secs(2),
+        viewer.subscribe(forged.as_str(), Reach::Direct(friend)),
+    )
+    .await;
+    assert!(
+        !direct.is_ok_and(|subscribed| subscribed.is_ok()),
+        "the ticket's relay answered a direct subscribe to another peer's path"
+    );
+    let relayed = tokio::time::timeout(
+        Duration::from_secs(2),
+        viewer.subscribe("demo/nowhere", Reach::Relays),
+    )
+    .await;
+    assert!(
+        matches!(relayed, Ok(Err(Error::NoRoute { .. }))),
+        "the ticket's relay counts as a relay of the node: {relayed:?}"
     );
 
     viewer.shutdown().await;
