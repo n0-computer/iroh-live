@@ -8,9 +8,9 @@ nothing on macOS and Windows. The [features reference](features.md#iroh-live-cli
 them. `record` and `run` never open a window.
 
 Every command reads its key from `IROH_SECRET` when it is set, so its
-tickets survive a restart, and its log filter from `RUST_LOG`. Without
-`RUST_LOG`, only errors are logged. See
-[Environment variables](#environment-variables).
+tickets survive a restart, and its log filter from `RUST_LOG`. Logs go to
+stderr. Without `RUST_LOG`, only errors are logged, and `irl devices` logs
+nothing. See [Environment variables](#environment-variables).
 
 Every command stops on Ctrl+C, also with its window hidden. The first Ctrl+C
 leaves rooms, closes the broadcasts and then the endpoint, so peers learn at
@@ -19,12 +19,15 @@ exits anyway if the shutdown takes longer than five seconds.
 
 ## `irl devices`
 
-Lists the cameras, displays, and audio devices of this machine. Each line
-starts with the identifier that `--video`, `--audio`, and `--audio-output`
-take.
+Lists the cameras, screens, and audio devices of this machine, grouped by
+kind. Each heading names the flag that takes the identifiers below it,
+`--video`, `--audio`, or `--audio-output`, and each line starts with an
+identifier, followed by the device's name. An identifier too long for the
+column has the name on the line below it. Under each camera, its sizes and
+frame rates follow.
 
 Windows and applications are listed on macOS only. On Linux the desktop
-portal's picker comes first in the displays and windows sections, as
+portal's picker comes first in the screens and windows sections, as
 `screen:portal` and `window:portal`. The X11 displays follow it, or a note
 when they cannot be listed. The audio outputs section needs the `playback`
 feature. A build with the `rpicam` feature adds a Raspberry Pi camera section,
@@ -444,7 +447,8 @@ key in a file with `iroh_live::load_or_create_secret_key(path)`.
 `RUST_LOG` takes a
 [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html):
 a default level, and levels per crate or module, separated by commas. Without
-it, `irl` and the examples log only errors, and the media relay logs at `info`.
+it, `irl` and the examples log only errors, `irl devices` logs nothing, and
+the media relay logs at `info`.
 
 ```sh
 RUST_LOG=info irl publish

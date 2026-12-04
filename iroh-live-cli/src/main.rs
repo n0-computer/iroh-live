@@ -1,6 +1,7 @@
 //! `irl`: publish and watch live media over iroh.
 
 use clap::{Parser, Subcommand};
+use tracing_subscriber::filter::{EnvFilter, LevelFilter};
 
 mod args;
 mod backend;
@@ -53,8 +54,8 @@ enum Command {
 
 /// Parses the command line and runs the chosen command.
 fn main() -> n0_error::Result {
-    tracing_subscriber::fmt::init();
     let cli = Cli::parse();
+    init_logging(&cli.command);
 
     // Windowed commands set up inside `block_on`, then hand the main thread to
     // eframe with the runtime entered. `block_on` in an egui callback panics.
@@ -76,6 +77,26 @@ fn main() -> n0_error::Result {
     shutdown::step("stopping the runtime");
     drop(rt);
     result
+}
+
+/// Sets up logging to stderr, with the filter from `RUST_LOG`.
+///
+/// Without `RUST_LOG`, only errors are logged, and `irl devices` logs
+/// nothing: its listing on stdout already says which enumeration failed.
+/// Logs go to stderr so they never mix with what a command prints for its
+/// user.
+fn init_logging(command: &Command) {
+    let default = match command {
+        Command::Devices => LevelFilter::OFF,
+        _ => LevelFilter::ERROR,
+    };
+    let filter = EnvFilter::builder()
+        .with_default_directive(default.into())
+        .from_env_lossy();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 }
 
 #[cfg(test)]
