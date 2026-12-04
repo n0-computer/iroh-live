@@ -65,7 +65,7 @@ impl IrohTokens {
         let keys = self
             .keys
             .as_ref()
-            .ok_or_else(|| Rejection::new("this relay verifies no JWTs, only rcan chains"))?;
+            .ok_or_else(|| Rejection::new("this relay verifies no JWTs"))?;
         if self.pulls {
             return Err(Rejection::new(
                 "a JWT never makes this relay pull; an rcan chain with the use verb does",
@@ -77,9 +77,7 @@ impl IrohTokens {
     /// Verifies a chain with the principal that issued it.
     fn verify_chain(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
         if self.principals.is_empty() {
-            return Err(Rejection::new(
-                "this relay verifies no rcan chains, only JWTs",
-            ));
+            return Err(Rejection::new("this relay verifies no rcan chains"));
         }
         let chain: Chain = token.parse()?;
         let verifier = self

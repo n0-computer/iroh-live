@@ -79,11 +79,14 @@ it is open.
 With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 
 - A session with a valid token gets what the token grants, and nothing more.
-  A token that does not verify is refused. It never falls back to the public
-  area.
-- A session without a token gets exactly the `--auth-public-*` prefixes,
-  rooted at `/`, for browsers and iroh clients alike. Without prefixes it is
-  refused.
+  A token that does not verify is refused, and so is one the media relay
+  has no key or principal for, a SETUP token of another kind, and one that
+  is not UTF-8. A session that presents a credential never falls back to
+  the public area, so a client that expects its token to be checked never
+  ends up anonymous.
+- A session without any credential gets exactly the `--auth-public-*`
+  prefixes, rooted at `/`, for browsers and iroh clients alike. Without
+  prefixes it is refused.
 - `--auth-own-paths everyone` adds an iroh client's own paths for every
   iroh client, with a token or without. Anyone can make a new endpoint id,
   so then anyone may publish.

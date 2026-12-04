@@ -175,9 +175,10 @@ impl Access {
             }
             None => (None, None),
         };
-        let tokens = config
-            .verifies_tokens()
-            .then(|| IrohTokens::new(key_file.clone(), config));
+        // A private relay verifies every token, so one it has no key or
+        // principal for is refused, never taken for no token at all.
+        let tokens =
+            (mode == AccessMode::Private).then(|| IrohTokens::new(key_file.clone(), config));
         let anonymous = config.anonymous();
         let browsers = match (config.auth.url.is_some(), mode) {
             (true, _) => Browsers::AuthServer,

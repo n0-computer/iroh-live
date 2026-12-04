@@ -182,11 +182,63 @@ fn the_token_bounds_must_be_longer_than_zero() {
 
 /// Decides an iroh client with no token under `access`.
 fn anonymous_iroh(access: &Access) -> Option<iroh_live_node::Grant> {
-    let peer = iroh::SecretKey::generate().public();
-    let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-    n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+    iroh_client(access, SessionRequest::default())
         .ok()
         .map(|authorization| authorization.grant)
+}
+
+/// Decides an iroh client that asked for `session` under `access`.
+fn iroh_client(access: &Access, session: SessionRequest) -> moq_ext_access::policy::Decision {
+    let peer = iroh::SecretKey::generate().public();
+    let request = PeerRequest::new(peer, session, Event::Connect);
+    n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+}
+
+/// A private relay refuses a credential it cannot verify, and admits only a client without one to its public area.
+#[test]
+fn a_private_relay_never_takes_a_credential_for_none() {
+    let keys = KeysFile::new();
+    let public = [
+        "--auth-public-subscribe",
+        "demo",
+        "--auth-own-paths",
+        "everyone",
+    ];
+    let public_only = load(&public).expect("a public area");
+    let keyed = load(&[&public[..], &["--auth-key", keys.arg()]].concat()).expect("keys");
+    let chains =
+        load(&[&public[..], &["--rcan-principal", &principal()]].concat()).expect("a principal");
+    let other_kind = moq_net::setup::Token::OUT_OF_BAND + 1;
+    let out_of_band = moq_net::setup::Token::OUT_OF_BAND;
+    for (name, access) in [
+        ("public only", &public_only),
+        ("keyed", &keyed),
+        ("chains", &chains),
+    ] {
+        let grant = anonymous_iroh(access).expect("a genuinely anonymous client");
+        assert!(grant.allows_subscribe("demo/stage"), "{name}");
+        for session in [
+            SessionRequest::default().with_token("a.b.c"),
+            SessionRequest::new("/?jwt=a.b.c"),
+            SessionRequest::from_setup("/", Some((other_kind, b"a.b.c"))),
+            SessionRequest::from_setup("/?jwt=a.b.c", Some((out_of_band, &[0xff, 0xfe]))),
+        ] {
+            let rejection = iroh_client(access, session.clone())
+                .expect_err(&format!("{name}: {session:?} took for anonymous"));
+            assert!(
+                matches!(rejection.code(), moq_net::Error::Unauthorized),
+                "{name}: {rejection}"
+            );
+        }
+    }
+    // A chain on a relay that verifies only JWTs, and the other way round.
+    let chain = format!("{}x", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+    let rejection =
+        iroh_client(&keyed, SessionRequest::default().with_token(chain)).expect_err("no principal");
+    assert!(rejection.reason().contains("no rcan chains"), "{rejection}");
+    let rejection =
+        iroh_client(&chains, SessionRequest::default().with_token("a.b.c")).expect_err("no key");
+    assert!(rejection.reason().contains("no JWTs"), "{rejection}");
 }
 
 #[test]

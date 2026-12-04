@@ -129,7 +129,6 @@ impl IrohSessions {
         // Logged without the query: a token rides it as `?jwt=`.
         let session = SessionRequest::from_handshake(&handshake);
         let path = session.path().to_owned();
-        let token = session.token().map(str::to_owned);
         // A ticket the relay pulls for the session, read under the name it asked for.
         let requested = match requested_ticket(handshake.path()) {
             Ok(requested) => requested,
@@ -149,10 +148,7 @@ impl IrohSessions {
                 let recheck = (authorization.grant.clone(), dialed.clone());
                 (authorization, false, vec![recheck])
             }),
-            Some((_, ticket)) => {
-                self.decide_ticket(peer, &dialed, token.as_deref(), ticket)
-                    .await
-            }
+            Some((_, ticket)) => self.decide_ticket(peer, &dialed, ticket).await,
         };
         let (mut authorization, reads_ticket, decided) = match admitted {
             Ok(admitted) => admitted,
@@ -167,7 +163,7 @@ impl IrohSessions {
             }
         };
         let mut bounded = false;
-        if token.is_some() {
+        if session.presents_credential() {
             (authorization.expires, bounded) = self.access.session_end(authorization.expires);
         }
         let recheck = decided
@@ -175,7 +171,7 @@ impl IrohSessions {
             .map(|(grant, request)| Decided {
                 request: PeerRequest::new(
                     *request.peer(),
-                    request_of(&request),
+                    request.request().clone(),
                     Event::Reauthorize,
                 ),
                 grant,
@@ -185,7 +181,7 @@ impl IrohSessions {
             Some((name, ticket)) => {
                 let at_ticket = PeerRequest::new(
                     peer,
-                    ticket_request(ticket, token.as_deref()),
+                    session.clone().with_path(ticket.path().as_str()),
                     Event::Connect,
                 );
                 let pull = self
@@ -282,10 +278,13 @@ impl IrohSessions {
         &self,
         peer: EndpointId,
         dialed: &PeerRequest,
-        token: Option<&str>,
         ticket: &BroadcastTicket,
     ) -> Result<(Authorization, bool, Vec<(Grant, PeerRequest)>), policy::Rejection> {
-        let at_ticket = PeerRequest::new(peer, ticket_request(ticket, token), Event::Connect);
+        let at_ticket = PeerRequest::new(
+            peer,
+            dialed.request().clone().with_path(ticket.path().as_str()),
+            Event::Connect,
+        );
         let mount = self.decide(&at_ticket).await?;
         let reads_ticket = mount.grant.allows_subscribe(ticket.path().as_str());
         let mut decided = vec![(mount.grant.clone(), at_ticket)];
@@ -415,24 +414,6 @@ impl IrohSessions {
             }
         }
         None
-    }
-}
-
-/// Returns the request of a session that dialed `ticket`'s path, presenting `token`.
-fn ticket_request(ticket: &BroadcastTicket, token: Option<&str>) -> SessionRequest {
-    let request = SessionRequest::new(ticket.path().as_str());
-    match token {
-        Some(token) => request.with_token(token),
-        None => request,
-    }
-}
-
-/// Returns the session request a policy saw in `request`.
-fn request_of(request: &PeerRequest) -> SessionRequest {
-    let session = SessionRequest::new(request.path());
-    match request.token() {
-        Some(token) => session.with_token(token),
-        None => session,
     }
 }
 
