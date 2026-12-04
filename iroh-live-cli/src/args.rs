@@ -614,6 +614,10 @@ pub(crate) enum RcanCommand {
     Mint(RcanMintArgs),
     /// Delegate a capability chain you hold to another key, the same or narrower.
     Delegate(RcanDelegateArgs),
+    /// Print the links of a capability chain, and the grant a relay computes.
+    Inspect(RcanInspectArgs),
+    /// Print the line that revokes one link of a chain, for a relay's --rcan-revoked file.
+    Revoke(RcanRevokeArgs),
 }
 
 /// What a new link grants, as `irl rcan mint` and `irl rcan delegate` take it.
@@ -691,6 +695,34 @@ pub(crate) struct RcanDelegateArgs {
     /// whole grant. With them, a grant wider than the chain's is refused.
     #[command(flatten)]
     pub(crate) grant: RcanGrantArgs,
+}
+
+/// Arguments for `irl rcan inspect`.
+#[derive(Args, Debug)]
+pub(crate) struct RcanInspectArgs {
+    /// The chain: a token or binary chain file, or `-` for standard input.
+    pub(crate) chain: PathBuf,
+
+    /// Checks the chain as a relay with this `--rcan-principal KEY` does.
+    #[arg(long, value_name = "KEY")]
+    pub(crate) principal: Option<iroh::PublicKey>,
+
+    /// The endpoint id that presents the chain. Defaults to the one its last link names.
+    #[arg(long, value_name = "ID", requires = "principal")]
+    pub(crate) peer: Option<EndpointId>,
+}
+
+/// Arguments for `irl rcan revoke`.
+#[derive(Args, Debug)]
+pub(crate) struct RcanRevokeArgs {
+    /// The chain: a token or binary chain file, or `-` for standard input.
+    pub(crate) chain: PathBuf,
+
+    /// The link to revoke, counting from 1 as `irl rcan inspect` does.
+    ///
+    /// Every chain delegated on from the link is refused too.
+    #[arg(long, value_name = "N")]
+    pub(crate) link: usize,
 }
 
 /// Arguments for `irl run`.

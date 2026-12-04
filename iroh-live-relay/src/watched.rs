@@ -1,6 +1,7 @@
-//! The file the relay reads again when it changes: the JWT keys.
+//! The files the relay reads again when they change: the JWT keys and the revoked chain links.
 
 use std::{
+    collections::HashSet,
     fmt,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -9,7 +10,9 @@ use std::{
 
 use iroh::EndpointId;
 use moq_auth::{KeySet, serve};
-use moq_ext_access::policy::{Decision, JwtVerifier, PeerRequest, Rejection, TokenVerifier};
+use moq_ext_access::policy::{
+    Decision, JwtVerifier, PeerRequest, Rejection, Revocations, TokenVerifier,
+};
 use n0_error::e;
 use tracing::{info, warn};
 
@@ -163,6 +166,53 @@ impl KeyFile {
     }
 }
 
+/// The revoked links of `--rcan-revoked`, in their binary form.
+///
+/// The file holds one link per line in base32, as `irl rcan revoke` prints
+/// it, and `#` comments. A file that is gone keeps the links last read, so
+/// removing it restores nothing.
+pub(crate) type RevocationFile = WatchedFile<HashSet<Vec<u8>>>;
+
+impl RevocationFile {
+    /// Reads the revoked links at `path`.
+    pub(crate) fn load(path: &Path) -> Result<Self, Error> {
+        let text = std::fs::read_to_string(path).map_err(|err| {
+            e!(Error::AccessConfig {
+                message: format!("--rcan-revoked {}: {err}", path.display()),
+            })
+        })?;
+        let links = parse_links(&text);
+        Ok(Self::new(path.to_owned(), text, links, |text| match text {
+            Some(text) => Ok(parse_links(text)),
+            None => Err("the file is gone".to_owned()),
+        }))
+    }
+}
+
+impl Revocations for RevocationFile {
+    fn is_revoked(&self, link: &[u8]) -> bool {
+        self.get().contains(link)
+    }
+}
+
+/// Parses the lines of a revocation file, skipping blank lines, comments and invalid lines.
+fn parse_links(text: &str) -> HashSet<Vec<u8>> {
+    text.lines()
+        .map(str::trim)
+        .enumerate()
+        .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|(nth, line)| {
+            match data_encoding::BASE32_NOPAD_NOCASE.decode(line.as_bytes()) {
+                Ok(link) => Some(link),
+                Err(err) => {
+                    warn!(line = nth + 1, error = %err, "skipping a revocation line that is no base32 link");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +265,28 @@ mod tests {
         assert!(matches!(err, Error::Keys { .. }), "{err:#}");
         let err = KeyFile::load(&dir.path().join("missing")).expect_err("no file");
         assert!(matches!(err, Error::Keys { .. }), "{err:#}");
+    }
+
+    #[test]
+    fn a_revocation_file_is_read_again_when_it_changes() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("revoked");
+        std::fs::write(&path, "# revoked links\n\nmfrgg\nnot base32!\n").expect("writes");
+        let file = RevocationFile::load(&path).expect("readable");
+        assert!(file.is_revoked(b"abc"));
+        assert!(!file.is_revoked(b"abd"));
+        assert!(!file.refresh(), "unchanged");
+
+        std::fs::write(&path, "mfrgg\nmfrgi\n").expect("writes");
+        assert!(file.refresh());
+        assert!(file.is_revoked(b"abd"));
+
+        // A file that is gone keeps the links last read.
+        std::fs::remove_file(&path).expect("removes");
+        assert!(!file.refresh());
+        assert!(file.is_revoked(b"abd"));
+
+        let missing = RevocationFile::load(&dir.path().join("missing")).expect_err("no file");
+        assert!(matches!(missing, Error::AccessConfig { .. }), "{missing}");
     }
 }

@@ -1,4 +1,8 @@
-use std::fmt;
+use std::{
+    collections::BTreeSet,
+    fmt,
+    sync::{Arc, Mutex},
+};
 
 use ed25519_dalek::SigningKey;
 
@@ -384,6 +388,9 @@ fn grants_on_other_resources_are_ignored() {
         .grant;
     assert_eq!(grant.publish, Prefixes::from(prefix("live/bob")));
     assert!(grant.subscribe.is_empty());
+    let summary = &chain.describe()[0];
+    assert_eq!(summary.grants, ["write:moq/live/bob/"]);
+    assert_eq!(summary.foreign, ["read,list:secret/app/"]);
 }
 
 /// A pull needs `read` and `use` on the ticket's path, in every link.
@@ -425,6 +432,36 @@ fn a_pull_needs_read_and_use() {
         .expect_err("the second link drops use");
 }
 
+/// A set of revoked links, for tests.
+#[derive(Debug, Default)]
+struct Revoked(Mutex<BTreeSet<Vec<u8>>>);
+
+impl Revocations for Revoked {
+    fn is_revoked(&self, link: &[u8]) -> bool {
+        self.0.lock().expect("poisoned").contains(link)
+    }
+}
+
+#[test]
+fn a_revoked_link_rejects_the_chain() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let chain = issue(&alice, &bob, &publish_under("bob"))
+        .delegate(&bob, phone.verifying_key(), None, hours(1))
+        .expect("delegated");
+    let revoked = Arc::new(Revoked::default());
+    let verifier = alice_verifier().with_revocations(revoked.clone());
+    verify(&verifier, &phone, &chain.to_token()).expect("nothing revoked");
+    let line = chain.link_string(1).expect("a second link");
+    let bytes = data_encoding::BASE32_NOPAD_NOCASE
+        .decode(line.as_bytes())
+        .expect("base32");
+    revoked.0.lock().expect("poisoned").insert(bytes);
+    let rejection = verify(&verifier, &phone, &chain.to_token()).expect_err("revoked");
+    assert!(rejection.reason().contains("link 2"), "{rejection}");
+    assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+    assert_eq!(chain.link_string(2), None);
+}
+
 #[test]
 fn an_auto_delegation_forwards_the_grant() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
@@ -436,6 +473,7 @@ fn an_auto_delegation_forwards_the_grant() {
         link_expiry(hours(1)),
     );
     let chain = raw_chain(vec![issued.links[0].clone(), auto]);
+    assert!(chain.describe()[1].auto);
     let grant = verify(&alice_verifier(), &phone, &chain.to_token())
         .expect("admitted")
         .grant;
@@ -515,9 +553,13 @@ fn a_capability_maps_to_its_resources_and_back() {
         .with_pull(prefix("live/alice"));
     let cap = capability.to_resource(MOUNT);
     assert_eq!(MoqCapability::from_resource(&cap, MOUNT), capability);
-    let mut expected = ResourceCap::prefix(b"moq/live/", Verbs::READ);
-    expected.grant_prefix(b"moq/live/alice/", Verbs::WRITE | Verbs::USE);
-    assert_eq!(cap, expected);
+    assert_eq!(
+        cap.spell(MOUNT)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>(),
+        ["read:moq/live/", "write,use:moq/live/alice/"]
+    );
     let all = MoqCapability::all().to_resource(MOUNT);
     assert_eq!(
         all,

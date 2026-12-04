@@ -7,6 +7,7 @@ use std::{
     borrow::Borrow,
     fmt,
     str::FromStr,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -192,6 +193,17 @@ impl MoqCapability {
     }
 }
 
+/// Revoked chain links, which a [`RcanVerifier`] asks about on every decision.
+///
+/// The verifier asks synchronously, so `is_revoked` must not block: keep the
+/// set in memory and fill it from elsewhere.
+pub trait Revocations: fmt::Debug + Send + Sync + 'static {
+    /// Returns `true` if the link with this encoding is revoked.
+    ///
+    /// The encoding is rcan's, which [`Chain::link_string`] spells in base32.
+    fn is_revoked(&self, link: &[u8]) -> bool;
+}
+
 /// What a [`RcanVerifier`] verifies a chain for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
@@ -242,6 +254,7 @@ pub enum Purpose {
 pub struct RcanVerifier {
     principal: VerifyingKey,
     root: Prefix,
+    revocations: Option<Arc<dyn Revocations>>,
 }
 
 impl RcanVerifier {
@@ -251,6 +264,7 @@ impl RcanVerifier {
         Self {
             principal,
             root: Prefix::all(),
+            revocations: None,
         }
     }
 
@@ -258,6 +272,13 @@ impl RcanVerifier {
     #[must_use]
     pub fn with_root(mut self, root: Prefix) -> Self {
         self.root = root;
+        self
+    }
+
+    /// Returns this verifier refusing chains that hold a link `revocations` lists.
+    #[must_use]
+    pub fn with_revocations(mut self, revocations: Arc<dyn Revocations>) -> Self {
+        self.revocations = Some(revocations);
         self
     }
 
@@ -330,6 +351,17 @@ impl RcanVerifier {
                 err => Rejection::new(format!("invalid capability chain: {err:#}")),
             });
         }
+        if let Some(revocations) = &self.revocations
+            && let Some(index) = chain
+                .links
+                .iter()
+                .position(|link| revocations.is_revoked(&link.encode()))
+        {
+            return Err(Rejection::new(format!(
+                "link {} of the capability chain is revoked",
+                index + 1
+            )));
+        }
         Ok(MoqCapability::from_resource(&chain.meet, MOUNT).within(&self.root))
     }
 }
@@ -381,6 +413,24 @@ pub struct Chain {
     links: Vec<Delegation<ResourceCap>>,
     /// What every link grants, which the chain grants.
     meet: ResourceCap,
+}
+
+/// One link of a [`Chain`], as [`Chain::describe`] shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LinkSummary {
+    /// The key that signed the link.
+    pub issuer: VerifyingKey,
+    /// The key the link names, which holds the chain next.
+    pub audience: VerifyingKey,
+    /// When the link stops being valid, or `None` if it never does.
+    pub expires: Option<SystemTime>,
+    /// Whether the link is an auto-delegation, which forwards what its issuer gets from any principal.
+    pub auto: bool,
+    /// The link's grants that name moq paths, in the text form, such as `read,write:moq/live/`.
+    pub grants: Vec<String>,
+    /// The link's grants that name no moq path, which a moq node ignores.
+    pub foreign: Vec<String>,
 }
 
 impl Chain {
@@ -488,6 +538,38 @@ impl Chain {
         MoqCapability::from_resource(&self.meet, MOUNT)
     }
 
+    /// Returns each link, with its grants in the text form, for display.
+    #[must_use]
+    pub fn describe(&self) -> Vec<LinkSummary> {
+        self.links
+            .iter()
+            .map(|link| {
+                let (grants, foreign): (Vec<_>, Vec<_>) = link
+                    .capability()
+                    .spell(MOUNT)
+                    .into_iter()
+                    .partition(|(_, moq)| *moq);
+                LinkSummary {
+                    issuer: *link.issuer(),
+                    audience: *link.audience(),
+                    expires: expiry_time(link.expires()),
+                    auto: link.capability_owner().is_none(),
+                    grants: grants.into_iter().map(|(text, _)| text).collect(),
+                    foreign: foreign.into_iter().map(|(text, _)| text).collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// Returns the link at `index`, counting from zero, as a revocation list names it.
+    ///
+    /// That is the lowercase, unpadded base32 of the link's encoding, which
+    /// [`Revocations::is_revoked`] gets decoded.
+    #[must_use]
+    pub fn link_string(&self, index: usize) -> Option<String> {
+        self.links.get(index).map(Delegation::encode_string)
+    }
+
     /// Returns the chain as a token: `rcan2:` and the lowercase, unpadded base32 of [`to_bytes`](Self::to_bytes).
     #[must_use]
     pub fn to_token(&self) -> String {
@@ -558,9 +640,15 @@ impl Chain {
 
 impl fmt::Debug for Chain {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let grants: Vec<String> = self
+            .meet
+            .spell(MOUNT)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
         f.debug_struct("Chain")
             .field("links", &self.links.len())
-            .field("capability", &self.capability())
+            .field("grants", &grants)
             .finish()
     }
 }
