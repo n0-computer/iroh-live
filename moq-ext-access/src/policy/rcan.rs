@@ -469,12 +469,19 @@ impl Chain {
             .min()
     }
 
-    /// Reports whether every link of the chain expires.
+    /// Returns when the chain's last link to expire stops being valid, or `None` if a link never expires.
+    ///
+    /// The chain stops authorizing at [`expires`](Self::expires), but each
+    /// link holder can keep delegating until its own link expires. A bound on
+    /// how long a token may live must therefore hold for this one.
     #[must_use]
-    pub fn every_link_expires(&self) -> bool {
+    pub fn latest_expiry(&self) -> Option<SystemTime> {
         self.links
             .iter()
-            .all(|link| matches!(link.expires(), Expires::At(_)))
+            .map(|link| expiry_time(link.expires()))
+            .try_fold(SystemTime::UNIX_EPOCH, |latest, expires| {
+                expires.map(|expires| latest.max(expires))
+            })
     }
 
     /// Returns what the chain grants on moq paths: the meet of all links.

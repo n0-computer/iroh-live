@@ -96,7 +96,10 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   The client sees no refusal. A session whose token expires first closes as
   expired.
 - A token valid for longer than `--max-token-lifetime` is refused, and so is
-  a token without an expiry, or a chain with a link that never expires.
+  a token without an expiry. The bound holds for every link of a chain,
+  since each holder can delegate until its own link expires: a chain with a
+  link that never expires, or outlives the bound, is refused even when a
+  later link is short. Its session ends with the earliest link.
   `--max-token-lifetime never` accepts them all.
 
 A private media relay with public prefixes has a *public area*. For example,

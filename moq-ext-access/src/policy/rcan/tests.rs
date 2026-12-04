@@ -316,7 +316,10 @@ fn the_earliest_link_sets_the_expiry() {
         authorization.expires,
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
     );
-    assert!(chain.every_link_expires());
+    assert_eq!(
+        chain.latest_expiry(),
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_001))
+    );
 }
 
 /// A link that never expires is reported, so a node can refuse it, and the others still bound the chain.
@@ -326,7 +329,7 @@ fn a_link_that_never_expires_is_reported() {
     let cap = publish_under("bob").to_resource(MOUNT);
     let forever = Delegation::issue(&alice, bob.verifying_key(), &cap, Expires::Never);
     let chain = raw_chain(vec![forever.clone()]);
-    assert!(!chain.every_link_expires());
+    assert_eq!(chain.latest_expiry(), None);
     assert_eq!(chain.expires(), None);
     let bounded = Delegation::delegate(
         &bob,
@@ -336,7 +339,7 @@ fn a_link_that_never_expires_is_reported() {
         Expires::At(3_000_000_000),
     );
     let chain = raw_chain(vec![forever, bounded]);
-    assert!(!chain.every_link_expires());
+    assert_eq!(chain.latest_expiry(), None);
     assert_eq!(
         chain.expires(),
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))

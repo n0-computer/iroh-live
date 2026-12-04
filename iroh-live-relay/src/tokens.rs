@@ -85,12 +85,13 @@ impl IrohTokens {
             .iter()
             .find(|verifier| verifier.principal() == chain.principal())
             .ok_or_else(|| Rejection::new("no rcan principal of this relay issued the chain"))?;
-        if self.max_lifetime != Duration::MAX && !chain.every_link_expires() {
-            return Err(Rejection::new(
-                "a link of the chain never expires, which this relay refuses unless \
-                 --max-token-lifetime is never",
-            ));
-        }
+        // Each link, not only the earliest: a holder delegates until its own link expires.
+        check_lifetime(
+            "a link of the chain",
+            chain.latest_expiry(),
+            self.max_lifetime,
+        )
+        .map_err(Rejection::new)?;
         let purpose = if self.pulls {
             Purpose::Pull
         } else {
@@ -101,27 +102,30 @@ impl IrohTokens {
 }
 
 /// Refuses a token that never expires, or stays valid for longer than `max` from now, as `--max-token-lifetime` does.
+pub(crate) fn check_token_expiry(expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
+    check_lifetime("the token", expires, max)
+}
+
+/// Refuses `what` if it never expires, or stays valid for longer than `max` from now.
 ///
-/// A `max` of [`Duration::MAX`] accepts any token. One second of slack keeps
+/// A `max` of [`Duration::MAX`] accepts any expiry. One second of slack keeps
 /// a chain signed for exactly `max` valid, since its expiry is one second
 /// after the last second its link names.
-pub(crate) fn check_token_expiry(expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
+fn check_lifetime(what: &str, expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
     if max == Duration::MAX {
         return Ok(());
     }
     let Some(expires) = expires else {
-        return Err(
-            "the token never expires, which this relay refuses unless --max-token-lifetime is never"
-                .to_owned(),
-        );
+        return Err(format!(
+            "{what} never expires, which this relay refuses unless --max-token-lifetime is never"
+        ));
     };
     let left = expires
         .duration_since(SystemTime::now())
         .unwrap_or_default();
     if left > max.saturating_add(Duration::from_secs(1)) {
         return Err(format!(
-            "the token is valid for another {}, longer than this relay's --max-token-lifetime \
-             of {}",
+            "{what} is valid for another {}, longer than this relay's --max-token-lifetime of {}",
             humantime::format_duration(Duration::from_secs(left.as_secs())),
             humantime::format_duration(max)
         ));
@@ -285,6 +289,55 @@ mod tests {
                 &request(&device),
             )
             .expect_err("longer than thirty days");
+    }
+
+    /// Every link must expire within the limit, so a long-lived parent cannot hide behind a short-lived child.
+    #[test]
+    fn every_link_must_expire_within_the_lifetime_limit() {
+        let (team, holder, device) = (key(1), key(2), key(3));
+        let verifier = tokens(&[team.public()], false);
+        let capability = MoqCapability::new().with_subscribe(Prefix::all());
+        let parent = Chain::issue(
+            team.as_signing_key(),
+            holder.public().as_verifying_key(),
+            &capability,
+            in_hours(60 * 24),
+        );
+        let child = parent
+            .delegate(
+                holder.as_signing_key(),
+                device.public().as_verifying_key(),
+                None,
+                in_hours(1),
+            )
+            .expect("delegated");
+        let rejection = verifier
+            .verify(&child.to_token(), &request(&device))
+            .expect_err("the parent outlives the limit");
+        assert!(
+            rejection.reason().contains("a link of the chain"),
+            "{rejection}"
+        );
+        // Both links within the limit: the session ends with the earliest.
+        let parent = Chain::issue(
+            team.as_signing_key(),
+            holder.public().as_verifying_key(),
+            &capability,
+            in_hours(10 * 24),
+        );
+        let child = parent
+            .delegate(
+                holder.as_signing_key(),
+                device.public().as_verifying_key(),
+                None,
+                in_hours(1),
+            )
+            .expect("delegated");
+        let authorization = verifier
+            .verify(&child.to_token(), &request(&device))
+            .expect("within the limit");
+        assert_eq!(authorization.expires, child.expires());
+        assert!(child.expires() < parent.expires());
     }
 
     /// A lifetime limit of `never` accepts any expiry and none, without overflowing.
