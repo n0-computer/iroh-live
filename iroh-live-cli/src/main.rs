@@ -37,7 +37,7 @@ struct Cli {
 enum Command {
     /// Place or answer a one-to-one video call.
     Call(Box<args::CallArgs>),
-    /// List cameras, displays, and audio devices.
+    /// List cameras, screens, and audio devices.
     Devices,
     /// Publish a capture device or a media file.
     Publish(Box<args::PublishArgs>),

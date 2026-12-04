@@ -68,10 +68,10 @@ GPU with limits below wgpu's defaults. A view logs once at INFO when its
 device leaves out a DMA-BUF import the adapter offers.
 
 `FrameView` draws frames that you hand it with `render_frame`, and
-`overlay::DebugOverlay` draws the stats bar that `irl watch --debug` shows. An egui
-update cannot await, so `Pending::spawn` runs a future such as a dial on the
-runtime, and the window calls `poll()` on each frame until the result is
-there. The [call tutorial](../guides/call-app.md) puts these together.
+`overlay::DebugOverlay` draws the stats bar that `irl watch --debug` shows.
+An egui update cannot await, so `Pending::spawn` runs a future such as a dial
+on the runtime, and the window calls `poll()` on each frame until the result
+is there. The [call tutorial](../guides/call-app.md) puts these together.
 
 ## Other toolkits
 
