@@ -265,12 +265,14 @@ impl SessionRequest {
         self
     }
 
-    /// Returns this request for `target`'s path, with the same query and credential.
+    /// Returns this request for `path`, with the same query and credential.
     ///
-    /// The query of `target`, if any, is ignored.
+    /// `path` is a path as it is, not a request target: a `?` in it is part
+    /// of the path, never the start of a query whose token the request would
+    /// then present.
     #[must_use]
-    pub fn with_path(mut self, target: &str) -> Self {
-        self.path = Self::new(target).path;
+    pub fn with_path(mut self, path: &str) -> Self {
+        path.trim_matches('/').clone_into(&mut self.path);
         self
     }
 
@@ -714,7 +716,12 @@ mod tests {
         assert!(!anonymous.presents_credential());
         let queried = SessionRequest::from_setup("/studio?jwt=q", None);
         assert!(queried.presents_credential());
-        assert_eq!(queried.with_path("/other?jwt=x").token(), Some("q"));
+        let moved = queried.with_path("/live/a/cam?jwt=x");
+        assert_eq!(moved.path(), "live/a/cam?jwt=x");
+        assert_eq!(moved.token(), Some("q"));
+        let plain = SessionRequest::default().with_path("live/a/cam?jwt=x");
+        assert_eq!(plain.token(), None, "a token in the path is no token");
+        assert!(!plain.presents_credential());
     }
 
     #[test]
