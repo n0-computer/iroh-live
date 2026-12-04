@@ -601,6 +601,20 @@ impl Config {
         if self.https_bind.is_some() && self.tls_cert.is_none() {
             return listen_error("--https-bind needs --tls-cert and --tls-key");
         }
+        // moq-relay reports a verified client certificate to whoever decides,
+        // and only an auth server reads it: `admit` would let a client in
+        // without one, as though the CA were not there.
+        let moq = &self.moq;
+        let client_ca = !(moq.listen.tls.root.is_empty()
+            && moq.web.https.root.is_empty()
+            && moq.cluster.listen.root.is_empty());
+        if client_ca && self.auth.url.is_none() {
+            return listen_error(
+                "moq.listen.tls.root, moq.web.https.root and moq.cluster.listen.root verify \
+                 client certificates, which only an --auth-url server weighs; remove them, or \
+                 decide sessions with --auth-url",
+            );
+        }
         if let Some(path) = &self.config_file {
             return Err(e!(Error::ConfigFile {
                 path: path.clone(),
@@ -622,7 +636,8 @@ impl Config {
 /// # Errors
 ///
 /// Fails with [`Error::AccessConfig`] if the access settings are missing or
-/// contradict each other, before it binds anything, and as [`bind_endpoint`] and
+/// contradict each other, and with [`Error::ListenConfig`] if the listener or
+/// TLS settings do, before it binds anything, and as [`bind_endpoint`] and
 /// [`Relay::bind`] do.
 pub async fn run(config: Config) -> Result<(), Error> {
     config.check()?;
@@ -1251,6 +1266,31 @@ mod tests {
         let mut config = Config::default();
         config.moq.cluster.lan.enabled = true;
         assert!(!relay::moq_config(&config).unwrap().cluster.lan.enabled);
+    }
+
+    /// A client CA is refused unless an auth server weighs the certificates it verifies.
+    #[test]
+    fn a_client_ca_needs_an_auth_server() {
+        let with_root = |url: Option<&str>, set: fn(&mut moq_relay::Config)| {
+            let mut config = Config::default();
+            match url {
+                Some(url) => config.auth.url = Some(url.parse().expect("a URL")),
+                None => config.auth.open = true,
+            }
+            set(&mut config.moq);
+            config.check()
+        };
+        let roots: [fn(&mut moq_relay::Config); 3] = [
+            |moq| moq.listen.tls.root = vec!["ca.pem".into()],
+            |moq| moq.web.https.root = vec!["ca.pem".into()],
+            |moq| moq.cluster.listen.root = vec!["ca.pem".into()],
+        ];
+        for set in roots {
+            let err = with_root(None, set).expect_err("a CA that nothing weighs");
+            assert!(matches!(err, Error::ListenConfig { .. }), "{err:#}");
+            assert!(err.to_string().contains("--auth-url"), "{err:#}");
+            with_root(Some("https://auth.example"), set).expect("a CA for the auth server");
+        }
     }
 
     /// The `[moq]` example in the relay reference parses.

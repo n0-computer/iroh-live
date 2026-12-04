@@ -126,7 +126,10 @@ refuses `listen.bind`, `listen.tls.cert`, `listen.tls.key`,
 `web.https.cert`, `web.https.key`, `web.ws`, `auth`, `file`, `log` and
 `handoff`, and names the flag to use instead. It refuses `cluster.lan`
 too: moq-relay lets a LAN peer read and publish every path, past the media
-relay's access settings. moq-relay's
+relay's access settings. The client CAs of `listen.tls.root`,
+`web.https.root` and `cluster.listen.root` need `--auth-url`, since only an
+auth server weighs the certificates they verify, and the media relay
+refuses them without it. moq-relay's
 [config reference](https://doc.moq.dev/bin/relay/config) documents the rest.
 
 A clustered media relay reads the broadcasts of the peers it dials, as

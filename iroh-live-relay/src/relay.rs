@@ -79,7 +79,8 @@ impl Relay {
     /// # Errors
     ///
     /// Fails with [`Error::AccessConfig`] if the access settings contradict
-    /// each other, with [`Error::ConfigFile`] if the config names a file that
+    /// each other, with [`Error::ListenConfig`] if the listener or TLS
+    /// settings do, with [`Error::ConfigFile`] if the config names a file that
     /// [`Config::merge_file`] did not merge, and with [`Error::Relay`] if a
     /// listener does not bind.
     pub async fn bind(config: Config, endpoint: Endpoint) -> Result<Self, Error> {
