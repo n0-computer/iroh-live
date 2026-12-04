@@ -3738,14 +3738,12 @@ name = "iroh-live-rooms"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "data-encoding",
  "derive_more",
  "iroh",
  "iroh-gossip",
  "iroh-live-node",
  "iroh-live-rooms",
  "iroh-smol-kv",
- "iroh-tickets",
  "moq-json",
  "moq-net",
  "n0-error",
@@ -3891,20 +3889,6 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "iroh-tickets"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da53233419ca36bf521ed45683b7748366f9b233032891eefc2d70567a84ac54"
-dependencies = [
- "data-encoding",
- "derive_more",
- "iroh-base",
- "n0-error",
- "postcard",
- "serde",
 ]
 
 [[package]]

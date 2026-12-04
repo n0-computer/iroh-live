@@ -145,6 +145,12 @@ impl Grant {
 pub mod token {
     use moq_net::setup::Token;
 
+    /// The prefix of an rcan capability chain's token, before the base32 of its binary form.
+    ///
+    /// It is named after rcan's format version 2. A ticket can so store a
+    /// chain in its binary form without the `rcan` feature.
+    pub const RCAN_CHAIN_PREFIX: &str = "rcan2:";
+
     /// Returns `token` as the MoQ SETUP carries it.
     #[must_use]
     pub fn setup_token(token: &str) -> Token {

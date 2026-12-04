@@ -18,7 +18,6 @@ iroh = { workspace = true }
 iroh-gossip = { workspace = true }
 iroh-live-node = { workspace = true }
 iroh-smol-kv = { workspace = true }
-iroh-tickets = { workspace = true }
 # The chat window track, see `chat`.
 moq-json = { workspace = true }
 moq-net = { workspace = true }
@@ -37,7 +36,6 @@ tracing = "0.1.44"
 test-util = []
 
 [dev-dependencies]
-data-encoding = "2.11.1"
 derive_more = { version = "2.1.1", features = ["deref"] }
 iroh-live-node = { workspace = true, features = ["test-util"] }
 # Turns on `test-util` for this crate's own tests.

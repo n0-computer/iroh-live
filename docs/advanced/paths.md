@@ -84,11 +84,14 @@ through DNS and [pkarr](https://pkarr.org) (signed records published to a
 DHT) on the internet, and through mDNS on a local network. That also keeps
 the QR code small.
 
-The string is `irl:` and the base32 of a binary payload that names its own
-format. A newer iroh-live may write a format an older one cannot read, which
-then fails with "this ticket needs a newer iroh-live, please upgrade". Parsing
-accepts either case, and `to_qr_string()` returns the uppercase form, which a
-QR code holds in fewer modules.
+The string is `irl:` and the base32 of a binary payload whose first
+field names the kind of ticket, broadcast or room, and the version of
+its fields. A newer iroh-live may write a kind or version an older one
+cannot read, which then fails with "this ticket needs a newer iroh-live,
+please upgrade". A token rides in its shortest form: an rcan chain in its
+binary form, and a JWT as its text. `Ticket` parses either kind. Parsing
+accepts either case, and `to_qr_string()` returns the uppercase form,
+which a QR code holds in fewer modules.
 
 A ticket may also name a media relay, with `with_relay`, and a token for the
 viewer to present there, with `with_token`. A viewer then reads the broadcast
@@ -101,9 +104,11 @@ one.
 ## Room tickets
 
 A `RoomTicket` holds a gossip topic and a list of *bootstrap members*, the
-members a new member joins through. Its string starts with `room:`, and its
-payload names its format as a broadcast ticket's does. `Room::ticket()` returns the room's ticket
-with this member listed, so share that one with the people who join.
+members a new member joins through. Its string is a ticket of the room kind,
+in the same `irl:` form as a broadcast ticket. Tickets of earlier versions,
+`ilv1:` and `room2`, are refused with a request for a new ticket.
+`Room::ticket()` returns the room's ticket with this member listed, so share
+that one with the people who join.
 
 A room ticket is a bearer secret: anyone who has it can join the room and
 read its broadcasts. Share it only with the people you invite.

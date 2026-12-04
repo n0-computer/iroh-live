@@ -18,7 +18,7 @@ use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
 use self::resource::{ResourceCap, Verb, moq_resource};
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
-use crate::{Grant, PeerId};
+use crate::{Grant, PeerId, token::RCAN_CHAIN_PREFIX as CHAIN_PREFIX};
 
 mod resource;
 
@@ -34,9 +34,6 @@ pub const MAX_LINK_BYTES: usize = 2 * 1024;
 /// carry grants on resources under another first segment, which a moq node
 /// ignores.
 pub const MOUNT: &str = "moq";
-
-/// The prefix of a capability chain token, named after rcan's format version 2.
-const CHAIN_PREFIX: &str = "rcan2:";
 
 /// The prefix of a chain token in rcan's version-1 format, which this crate refuses.
 const V1_PREFIX: &str = "rcan1:";
