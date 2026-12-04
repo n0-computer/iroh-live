@@ -465,4 +465,38 @@ mod tests {
         assert!(!file.refresh());
         assert!(file.is_revoked(&two));
     }
+
+    /// A list that drops a link lifts its revocation on the second check that reads it.
+    #[test]
+    fn a_dropped_link_is_lifted_on_the_second_check() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("revoked");
+        let ([first, second], [one, two]) = two_links();
+        std::fs::write(&path, format!("{first}\n{second}\n")).expect("writes");
+        let file = RevocationFile::load(&path).expect("two links");
+
+        std::fs::write(&path, format!("{second}\n")).expect("writes");
+        assert!(!file.refresh(), "the first check waits");
+        assert!(file.is_revoked(&one));
+        assert!(file.refresh(), "the second check applies it");
+        assert!(!file.is_revoked(&one) && file.is_revoked(&two));
+        assert!(!file.refresh(), "unchanged since");
+    }
+
+    /// A path that is there but cannot be read as a file keeps the links last read.
+    #[test]
+    fn an_unreadable_revocation_file_keeps_its_links() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("revoked");
+        let ([first, _], [one, _]) = two_links();
+        std::fs::write(&path, format!("{first}\n")).expect("writes");
+        let file = RevocationFile::load(&path).expect("a link");
+
+        // A directory in its place fails to read with an error other than not found.
+        std::fs::remove_file(&path).expect("removes");
+        std::fs::create_dir(&path).expect("a directory");
+        assert!(!file.refresh());
+        assert!(!file.refresh());
+        assert!(file.is_revoked(&one));
+    }
 }
