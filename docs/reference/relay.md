@@ -429,7 +429,7 @@ on the pulls the media relay holds at once is the bound that always holds.
 | Port | Protocol | Carries |
 |---|---|---|
 | 4443 | UDP | WebTransport over HTTP/3, for browsers |
-| 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP, or over HTTPS with `--tls-cert` |
+| 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP, or over HTTPS with `--tls-cert`. With `--tls-cert` it also takes MoQ sessions from clients that dial `tls://`, admitted like any other |
 | chosen by iroh | UDP | The media relay's iroh endpoint, for nodes |
 
 The iroh endpoint also announces itself over mDNS, so a node on the same LAN
