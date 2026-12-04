@@ -548,7 +548,7 @@ async fn a_queue_admits_a_token_within_the_grant_it_answers() {
         "bob connects with the token",
         bob.node.connect_with(
             alice.endpoint.addr(),
-            ConnectOptions::default().with_token("letmein"),
+            ConnectOptions::default().with_token("letmein".parse().expect("a token")),
         ),
     )
     .await
@@ -1301,5 +1301,24 @@ async fn attaching_a_relay_with_an_unusable_url_fails() {
             "{url}: {err:#}"
         );
     }
+    alice.shutdown().await;
+}
+
+/// A ticket whose media relay cannot be reached fails the subscribe, rather than wait for it.
+#[tokio::test]
+#[traced_test]
+async fn a_ticket_whose_relay_cannot_be_reached_fails() {
+    let alice = Peer::spawn().await;
+    let path = moq_net::Path::new(&alice.path("cam")).expect("a path");
+    let nowhere = iroh::SecretKey::generate().public();
+    let ticket = iroh_live_node::BroadcastTicket::at(alice.id(), path).with_relay(nowhere);
+    let err = tokio::time::timeout(
+        Duration::from_secs(10),
+        alice.node.subscribe_ticket(&ticket),
+    )
+    .await
+    .expect("the subscribe waits for a relay nobody runs")
+    .expect_err("resolved through a relay nobody runs");
+    assert!(matches!(err, Error::RelayUnreachable { .. }), "{err:#}");
     alice.shutdown().await;
 }

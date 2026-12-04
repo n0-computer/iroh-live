@@ -557,11 +557,15 @@ impl Node {
     /// grant narrows again, and moq ends what local readers read there.
     ///
     /// A ticket that names a [relay](BroadcastTicket::relay) is read from
-    /// that media relay only. The node attaches a link to it that presents
-    /// the ticket's [token](BroadcastTicket::token), and the subscription
-    /// detaches the link when it drops. The relay serves the broadcast at the
-    /// ticket's string without relay and token, which is then the
-    /// subscription's [path](Subscription::path).
+    /// that media relay only, and claims nothing. The node attaches a
+    /// receive-only link to it that presents the ticket's
+    /// [token](BroadcastTicket::token), offers the relay none of this node's
+    /// publications, and brings in only the ticket's broadcast, into an
+    /// [origin](Subscription::origin) of the subscription's own rather than
+    /// the route table. The subscription ends once that relay no longer
+    /// serves the broadcast, and detaches the link when it drops. The relay
+    /// serves the broadcast at the ticket's string without relay and token,
+    /// which is then the subscription's [path](Subscription::path).
     ///
     /// A ticket without a relay that carries a token presents it to the
     /// publisher, as [`connect_with`](Self::connect_with) with
@@ -572,8 +576,14 @@ impl Node {
     ///
     /// As [`claim_path`](Self::claim_path), and as [`subscribe`](Self::subscribe).
     /// Through a relay, fails with [`Error::RelayRefused`] if the relay
-    /// refuses the token, or a viewer without one. Without a relay, fails
-    /// with [`Error::Refused`] if the publisher refuses the session.
+    /// refuses the token, or a viewer without one, and with
+    /// [`Error::RelayUnreachable`] if its first dial fails. Once the relay
+    /// admitted the viewer, this waits until the relay serves the broadcast,
+    /// which a relay that neither pulls the ticket nor has it pushed never
+    /// does: bound the wait with a timeout. Without a relay, fails
+    /// with [`Error::Refused`] if the publisher refuses the session, and with
+    /// [`Error::TokenConflict`] if a session with the publisher presents
+    /// another token.
     pub async fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         route::subscribe_ticket(self, ticket).await
     }
@@ -608,14 +618,20 @@ impl Node {
 
     /// Dials `peer` with a token, a path, a cost, or iroh's connect options.
     ///
-    /// An existing session with the peer, or a dial in flight to it, is
-    /// returned as it is, and the options go unused. A session presents only
-    /// the token it opened with, so a token the existing session did not
-    /// present dials a new session, which replaces the existing one.
+    /// An existing session with the peer, or a dial in flight to it with the
+    /// same token, is returned as it is, and the other options go unused. A
+    /// session presents only the token it opened with, so a token no existing
+    /// session presented dials a new session. Once the peer accepted that
+    /// token, the new session announces for the peer and replaces the
+    /// sessions this node dialed without a token. Sessions the peer opened
+    /// stay open. A peer that refuses the token leaves the existing sessions
+    /// as they were.
     ///
     /// # Errors
     ///
-    /// As [`connect`](Self::connect).
+    /// As [`connect`](Self::connect). Fails with [`Error::TokenConflict`]
+    /// when a session with the peer, or a dial in flight to it, presents
+    /// another token.
     pub async fn connect_with(
         &self,
         peer: impl Into<EndpointAddr>,
