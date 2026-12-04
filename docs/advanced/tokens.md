@@ -107,8 +107,7 @@ let parsed: Chain = token.parse()?;
 ```
 
 A token is `rcan2:` followed by the lowercase base32 of the chain's binary
-form, `Chain::to_bytes`. Both forms hold the same links. Chains in the
-`rcan1:` format of earlier versions are refused and must be issued again.
+form, `Chain::to_bytes`. Both forms hold the same links.
 
 The device presents the encoded chain with `ConnectOptions::with_token` when it
 dials. [`iroh-live-node/examples/delegated_publisher.rs`](../../iroh-live-node/examples/delegated_publisher.rs)

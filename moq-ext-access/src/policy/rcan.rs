@@ -35,9 +35,6 @@ pub const MAX_LINK_BYTES: usize = 2 * 1024;
 /// ignores.
 pub const MOUNT: &str = "moq";
 
-/// The prefix of a chain token in rcan's version-1 format, which this crate refuses.
-const V1_PREFIX: &str = "rcan1:";
-
 /// The most bytes an encoded chain may take.
 const MAX_CHAIN_BYTES: usize = 1 + MAX_LINKS * (2 + MAX_LINK_BYTES);
 
@@ -48,9 +45,6 @@ pub enum ChainError {
     /// The token does not start with the prefix of an rcan chain.
     #[error("not an rcan capability chain")]
     NotAChain,
-    /// The token is a chain in rcan's version-1 format.
-    #[error("an rcan version 1 chain, which is no longer accepted: issue a new chain")]
-    Version1,
     /// The token holds no link.
     #[error("the capability chain is empty")]
     Empty,
@@ -718,10 +712,10 @@ impl Chain {
         Ok(Self { links, meet })
     }
 
-    /// Reports whether `token` starts like a chain, `rcan1:` included, without decoding it.
+    /// Reports whether `token` starts like a chain, without decoding it.
     #[must_use]
     pub fn is_chain(token: &str) -> bool {
-        token.starts_with(CHAIN_PREFIX) || token.starts_with(V1_PREFIX)
+        token.starts_with(CHAIN_PREFIX)
     }
 }
 
@@ -774,9 +768,6 @@ impl FromStr for Chain {
 
 /// Returns the binary form of a chain token, within the size limits.
 fn token_bytes(token: &str) -> Result<Vec<u8>, ChainError> {
-    if token.starts_with(V1_PREFIX) {
-        return Err(ChainError::Version1);
-    }
     let encoded = token
         .strip_prefix(CHAIN_PREFIX)
         .ok_or(ChainError::NotAChain)?;
@@ -791,7 +782,6 @@ fn token_bytes(token: &str) -> Result<Vec<u8>, ChainError> {
 /// Maps rcan's error from decoding one link.
 fn decode_error(err: DecodeError) -> ChainError {
     match err {
-        DecodeError::UnsupportedV1 { .. } => ChainError::Version1,
         DecodeError::InvalidSignature { .. } => ChainError::BadSignature,
         DecodeError::WrongCapability { .. } => ChainError::malformed(
             "a link's capability is not in the resource form, or of an unknown version",

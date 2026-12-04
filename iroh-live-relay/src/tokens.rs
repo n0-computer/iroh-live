@@ -399,10 +399,6 @@ mod tests {
             .verify(&chain, &request(&device))
             .expect_err("no principal");
         assert!(rejection.reason().contains("no rcan chains"), "{rejection}");
-        let v1 = verifier
-            .verify("rcan1:aaaa", &request(&device))
-            .expect_err("version 1");
-        assert!(v1.reason().contains("version 1"), "{v1}");
     }
 
     #[test]

@@ -247,17 +247,6 @@ fn a_link_over_the_size_limit_is_refused() {
 }
 
 #[test]
-fn a_version_1_chain_is_refused() {
-    let err = "rcan1:aaaa".parse::<Chain>().expect_err("version 1");
-    assert!(matches!(err, ChainError::Version1), "{err}");
-    assert!(Chain::is_chain("rcan1:aaaa"));
-    let mut link = issue(&key(1), &key(2), &publish_under("bob")).links[0].encode();
-    link[0] = 0x01;
-    let err = Chain::from_bytes(&chain_bytes(&[link])).expect_err("version 1");
-    assert!(matches!(err, ChainError::Version1), "{err}");
-}
-
-#[test]
 fn a_malformed_token_rejects() {
     let bob = key(2);
     for token in ["", "rcan2:", "rcan2:!!", "jwt", "rcan2:aaaa"] {
