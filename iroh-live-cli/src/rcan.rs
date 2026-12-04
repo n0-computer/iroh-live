@@ -279,7 +279,7 @@ fn inspect(args: &RcanInspectArgs) -> Result<String> {
             out.push_str(&format!(
                 "a relay with --rcan-principal {principal} refuses {}: {}\n",
                 peer.fmt_short(),
-                rejection
+                escaped(&rejection.to_string())
             ));
         }
     }
@@ -364,11 +364,26 @@ fn prefixes(prefixes: &Prefixes) -> String {
     prefixes
         .iter()
         .map(|prefix| match prefix.as_str() {
-            "" => "everything",
-            text => text,
+            "" => "everything".to_owned(),
+            text => escaped(text),
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Returns `text` with its control and format characters escaped, as `\n` or `\u{202e}`.
+///
+/// A chain comes from anyone, so its prefixes must not add lines to the
+/// output or reorder it on a terminal.
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '"' | '\'' | '\\' => out.push(c),
+            c => out.extend(c.escape_debug()),
+        }
+    }
+    out
 }
 
 /// Formats an expiry as a UTC time, and how far from now it is.
@@ -477,6 +492,27 @@ mod tests {
         assert!(shown.contains("admits"), "{shown}");
 
         mint(&team, &mint_args(alice.public())).expect_err("grants nothing");
+    }
+
+    /// A prefix with control or format characters cannot forge a line of the output, or reorder it.
+    #[test]
+    fn inspect_escapes_the_prefixes() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (team, alice) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+        let mut issue = mint_args(alice.public());
+        let forged = "x\nlink 9: forged\u{202e}cba\u{200b}/y";
+        issue.grant.subscribe = vec![forged.parse().expect("a prefix")];
+        issue.grant.pull = true;
+        let chain = mint(&team, &issue).expect("minted");
+        let shown = inspect(&RcanInspectArgs {
+            chain: chain_file(dir.path(), "forged.rcan", &chain.to_bytes()),
+            principal: Some(team.public()),
+            peer: None,
+        })
+        .expect("shown");
+        assert!(!shown.contains("\nlink 9"), "{shown}");
+        assert!(!shown.contains('\u{202e}') && !shown.contains('\u{200b}'), "{shown}");
+        assert!(shown.contains("\\u{202e}"), "{shown}");
     }
 
     /// A chain with more prefixes than a link holds, or an endless TTL, is refused, not written.

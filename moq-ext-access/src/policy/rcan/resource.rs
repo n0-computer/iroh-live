@@ -364,14 +364,14 @@ fn moq_prefix(mount: &str, start: &[u8], end: Option<&[u8]>) -> Option<Prefix> {
 
 /// Spells the keys from `from` up to `to` as a resource, or as a range if no resource fits.
 fn spell_resource(from: &[u8], to: Option<&[u8]>) -> String {
-    // A chain comes from anyone, so control characters never reach a terminal.
+    // A chain comes from anyone, so control and format characters, such as
+    // a newline or a right-to-left override, never reach a terminal.
     let text = |bytes: &[u8]| {
         let mut out = String::new();
         for c in String::from_utf8_lossy(bytes).chars() {
-            if c.is_control() {
-                out.extend(c.escape_default());
-            } else {
-                out.push(c);
+            match c {
+                '"' | '\'' | '\\' => out.push(c),
+                c => out.extend(c.escape_debug()),
             }
         }
         out
