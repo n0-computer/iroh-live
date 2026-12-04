@@ -3,8 +3,7 @@
 //! Every member publishes its camera and microphone as the `cam` broadcast and
 //! plays the broadcast of every other member. The tiles sit in a grid that
 //! changes its layout as members join and leave. Each tile has a thin frame,
-//! a tile under the pointer grows and sways a little, and a shader draws a slow
-//! drift of light behind the grid.
+//! and a tile under the pointer grows a little.
 //!
 //! ```sh
 //! cargo run --manifest-path moq-ext-bevy/Cargo.toml --example room -- --name a
@@ -12,10 +11,7 @@
 //! cargo run --manifest-path moq-ext-bevy/Cargo.toml --example room -- <TICKET> --name b
 //! ```
 
-use bevy::{
-    asset::embedded_asset, camera::ScalingMode, log::LogPlugin, prelude::*, reflect::TypePath,
-    render::render_resource::AsBindGroup, shader::ShaderRef,
-};
+use bevy::{camera::ScalingMode, log::LogPlugin, prelude::*};
 use clap::Parser;
 use iroh::EndpointId;
 use iroh_live::{
@@ -70,16 +66,6 @@ struct Tile {
     label: Entity,
 }
 
-/// The material of the plane behind the tiles, drawn by `backdrop.wesl` next to this file.
-#[derive(Debug, Clone, Asset, TypePath, AsBindGroup)]
-struct Backdrop {}
-
-impl Material for Backdrop {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://room/backdrop.wesl".into()
-    }
-}
-
 fn main() -> Result<()> {
     let rt = runtime::Runtime::new().std_context("starting tokio")?;
     let (node, view) = rt.block_on(join(&Args::parse()))?;
@@ -90,14 +76,12 @@ fn main() -> Result<()> {
         filter: "warn,wgpu=error,room=info".into(),
         ..default()
     };
-    app.add_plugins((DefaultPlugins.set(tokio.task_pools()).set(log), tokio));
-    // The shader lives in the binary, so it loads from any working directory.
-    // It goes in before the material's plugin, which loads it when added.
-    embedded_asset!(app, "examples", "backdrop.wesl");
     app.add_plugins((
+        DefaultPlugins.set(tokio.task_pools()).set(log),
+        tokio,
         VideoTexturePlugin::default(),
-        MaterialPlugin::<Backdrop>::default(),
     ))
+    .insert_resource(ClearColor(Color::srgb(0.015, 0.013, 0.027)))
     .insert_resource(view)
     .add_systems(Startup, setup)
     .add_systems(Update, (sync_tiles, animate).chain())
@@ -141,12 +125,8 @@ async fn join(args: &Args) -> Result<(RoomsNode, RoomView)> {
     Ok((node, view))
 }
 
-/// Spawns the camera, which shows the grid head-on, and the backdrop behind the grid.
-fn setup(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut backdrops: ResMut<Assets<Backdrop>>,
-) {
+/// Spawns the camera, which shows the grid head-on.
+fn setup(mut commands: Commands) {
     let projection = OrthographicProjection {
         scaling_mode: ScalingMode::AutoMin {
             min_width: VIEW.x + 1.0,
@@ -156,12 +136,6 @@ fn setup(
     };
     let camera = Transform::from_xyz(0.0, 0.0, 10.0);
     commands.spawn((Camera3d::default(), Projection::from(projection), camera));
-    // Large enough to fill a window of any shape.
-    commands.spawn((
-        Mesh3d(meshes.add(Rectangle::from_size(VIEW * 4.0))),
-        MeshMaterial3d(backdrops.add(Backdrop {})),
-        Transform::from_xyz(0.0, 0.0, -1.0),
-    ));
 }
 
 /// Adds a tile for each member that joined, removes the tiles of members that left, and names them.
@@ -251,7 +225,7 @@ fn sync_tiles(
 /// Moves the tiles to their grid cells and keeps the name labels at their corners.
 ///
 /// The own tile comes first. Each tile takes the shape of its picture, and
-/// the tile under the pointer grows and sways.
+/// the tile under the pointer grows.
 fn animate(
     time: Res<Time>,
     window: Single<&Window>,
@@ -282,12 +256,8 @@ fn animate(
         let inner = cell * 0.92;
         let fit = Vec2::new(inner.x.min(inner.y * aspect), inner.y.min(inner.x / aspect));
         transform.translation = transform.translation.lerp(home.extend(hover), step);
-        let (grow, sway) = (
-            1.0 + 0.04 * hover,
-            (time.elapsed_secs() * 3.0).sin() * 0.01 * hover,
-        );
+        let grow = 1.0 + 0.04 * hover;
         transform.scale = transform.scale.lerp((fit * grow).extend(1.0), step);
-        transform.rotation = Quat::from_rotation_z(sway);
 
         let corner = transform.translation - transform.scale / 2.0;
         if let Ok(at) = camera.world_to_viewport(eye, corner.with_z(0.0))
