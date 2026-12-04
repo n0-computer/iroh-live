@@ -447,7 +447,7 @@ impl Config {
             })
         };
         let text = std::fs::read_to_string(&path).map_err(|err| file_error(err.to_string()))?;
-        let file: Self = toml::from_str(&text).map_err(|err| file_error(err.to_string()))?;
+        let file: Self = toml::from_str(&text).map_err(|err| file_error(toml_error(&text, &err)))?;
         self.take_file_settings(file, matches);
         let public = &self.auth.public;
         if self.auth.url.is_some() && !(public.publish.is_empty() && public.subscribe.is_empty()) {
@@ -457,6 +457,20 @@ impl Config {
         }
         Ok(self)
     }
+}
+
+/// Describes a TOML error in `text` by its line and column, without quoting the line.
+///
+/// The line may hold a secret, such as the password of `auth.url`, and the
+/// error goes to stderr and the log.
+fn toml_error(text: &str, err: &toml::de::Error) -> String {
+    let Some(span) = err.span() else {
+        return err.message().to_owned();
+    };
+    let before = text.get(..span.start).unwrap_or(text);
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().map_or(0, |last| last.chars().count()) + 1;
+    format!("line {line}, column {column}: {}", err.message())
 }
 
 /// Parses a duration as `--max-session` does, such as `12h`.
@@ -1088,6 +1102,23 @@ mod tests {
         );
         // Left out, a setting keeps the command line's default.
         assert_eq!(config.bind, Config::default().bind);
+    }
+
+    /// A config file that does not parse is named by line and column, never by its text.
+    #[test]
+    fn a_config_parse_error_does_not_print_the_line() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("relay.toml");
+        std::fs::write(
+            &path,
+            "[auth]\nurl = \"https://relay:hunter2@auth.example/\" +\n",
+        )
+        .expect("writes the file");
+        let file = path.to_str().expect("a UTF-8 path");
+        let err = parse_with_file(&["--config", file]).expect_err("does not parse");
+        let text = format!("{err:#}");
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(text.contains("line 2"), "{text}");
     }
 
     /// Every flag but `--config` itself is a setting of the file.
