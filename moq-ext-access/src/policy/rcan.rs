@@ -74,6 +74,13 @@ pub enum ChainError {
     /// The signature of a link does not verify.
     #[error("a link of the capability chain has an invalid signature")]
     BadSignature,
+    /// A link is an rcan auto-delegation, which names no principal.
+    ///
+    /// Signed once, such a link would extend any later chain that ends at
+    /// its issuer, whichever principal that chain starts at. Nothing here
+    /// issues one, so a chain that holds one is refused.
+    #[error("a link of the capability chain is an auto-delegation, which names no principal")]
+    AutoDelegation,
 }
 
 impl ChainError {
@@ -339,6 +346,12 @@ where
     P: PeerId + Borrow<[u8; 32]>,
 {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
+        // Checked before decoding, which verifies every link's signature.
+        if Chain::principal_of(token)? != self.principal {
+            return Err(Rejection::new(
+                "another principal issued the capability chain",
+            ));
+        }
         self.verify_chain(&token.parse()?, request.peer(), Purpose::Session)
     }
 }
@@ -469,12 +482,22 @@ impl Chain {
             .min()
     }
 
-    /// Reports whether every link of the chain expires.
+    /// Returns when the chain's last link to expire stops being valid, or `None` if a link never expires.
+    ///
+    /// A link whose expiry the system clock cannot hold counts as one that
+    /// never expires.
+    ///
+    /// The chain stops authorizing at [`expires`](Self::expires), but each
+    /// link holder can keep delegating until its own link expires. A bound on
+    /// how long a token may live must therefore hold for this one.
     #[must_use]
-    pub fn every_link_expires(&self) -> bool {
+    pub fn latest_expiry(&self) -> Option<SystemTime> {
         self.links
             .iter()
-            .all(|link| matches!(link.expires(), Expires::At(_)))
+            .map(|link| expiry_time(link.expires()))
+            .try_fold(SystemTime::UNIX_EPOCH, |latest, expires| {
+                expires.map(|expires| latest.max(expires))
+            })
     }
 
     /// Returns what the chain grants on moq paths: the meet of all links.
@@ -529,10 +552,12 @@ impl Chain {
         let follows = links
             .windows(2)
             .all(|pair| pair[1].issuer() == pair[0].audience());
-        let owned = links.iter().all(|link| {
-            link.capability_owner()
-                .is_none_or(|owner| owner == principal)
-        });
+        if links.iter().any(|link| link.capability_owner().is_none()) {
+            return Err(ChainError::AutoDelegation);
+        }
+        let owned = links
+            .iter()
+            .all(|link| link.capability_owner() == Some(principal));
         if !follows || !owned {
             return Err(ChainError::Broken);
         }
@@ -542,6 +567,36 @@ impl Chain {
             .reduce(|meet, cap| meet.meet(&cap))
             .expect("a chain has a link");
         Ok(Self { links, meet })
+    }
+
+    /// Returns the key that issued the first link of the chain `token`, without verifying a signature.
+    ///
+    /// A verifier refuses a chain of a principal it does not know with this,
+    /// before decoding it verifies every link's signature. The key is only a
+    /// claim until the chain decodes.
+    ///
+    /// # Errors
+    ///
+    /// Fails as decoding does for a token that is not a chain, too large,
+    /// empty or malformed up to its first link's issuer.
+    pub fn principal_of(token: &str) -> Result<VerifyingKey, ChainError> {
+        let bytes = token_bytes(token)?;
+        if bytes.len() > MAX_CHAIN_BYTES {
+            return Err(ChainError::TooLarge);
+        }
+        let (raw, _) = postcard::take_from_bytes::<Vec<&[u8]>>(&bytes)
+            .map_err(|err| ChainError::malformed(format!("not a sequence of links: {err}")))?;
+        let first = raw.first().ok_or(ChainError::Empty)?;
+        // An encoded link is its version byte 2, then the issuer's key.
+        let issuer = match first.split_first() {
+            Some((2, rest)) => rest
+                .get(..32)
+                .and_then(|key| <[u8; 32]>::try_from(key).ok()),
+            _ => None,
+        }
+        .ok_or_else(|| ChainError::malformed("the first link names no issuer"))?;
+        VerifyingKey::from_bytes(&issuer)
+            .map_err(|_| ChainError::malformed("the first link's issuer is not an ed25519 key"))
     }
 
     /// Reports whether `token` starts like a chain, without decoding it.

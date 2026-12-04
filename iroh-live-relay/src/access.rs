@@ -167,24 +167,29 @@ impl Access {
     /// admit no reader, or a file cannot be read.
     pub(crate) fn load(config: &Config, relay_id: EndpointId) -> Result<Self, Error> {
         config.validate()?;
+        // Its secret key sits in the relay's data directory, so whoever reads
+        // that, from a backup or a shared volume, could mint any chain.
+        if config.auth.rcan.principals.contains(&relay_id) {
+            return Err(config_error(
+                "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
+                 relay's data directory; use a key kept apart from any node",
+            ));
+        }
         let mode = config.mode();
-        let (key_file, key_source) = match &config.auth.key {
-            Some(path) => {
-                let (file, source) = KeyFile::load(path)?;
-                (Some(file), Some(source))
-            }
-            None => (None, None),
-        };
-        let tokens = config
-            .verifies_tokens()
-            .then(|| IrohTokens::new(key_file.clone(), config));
+        let key_file = config.auth.key.as_deref().map(KeyFile::load).transpose()?;
+        // A private relay verifies every token, so one it has no key or
+        // principal for is refused, never taken for no token at all.
+        let tokens =
+            (mode == AccessMode::Private).then(|| IrohTokens::new(key_file.clone(), config));
         let anonymous = config.anonymous();
         let browsers = match (config.auth.url.is_some(), mode) {
             (true, _) => Browsers::AuthServer,
             (false, AccessMode::Open) => Browsers::Open,
             (false, AccessMode::Private) => {
+                // No keys: the policy refuses a well-formed JWT as `NoKeys`,
+                // and the relay verifies it with its own key file, which
+                // iroh clients use too.
                 let mut reference = serve::Policy::default();
-                reference.keys = key_source;
                 reference.public = anonymous.clone();
                 Browsers::Reference(Box::new(reference))
             }
@@ -205,7 +210,7 @@ impl Access {
             .map(|tokens| {
                 Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
             });
-        let (summary, warnings) = config.describe(mode, relay_id);
+        let (summary, warnings) = config.describe(mode);
         Ok(Self {
             mode,
             browsers,
@@ -244,6 +249,11 @@ impl Access {
         self.file_check = Some(Arc::new(AbortOnDropHandle::new(task)));
     }
 
+    /// Returns the JWT key file, if the relay verifies JWTs.
+    pub(crate) fn key_file(&self) -> Option<&KeyFile> {
+        self.key_file.as_ref()
+    }
+
     /// Returns a receiver that sees a new value whenever the live sessions should be decided again.
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
@@ -254,27 +264,36 @@ impl Access {
         self.iroh.read().expect("poisoned").clone()
     }
 
-    /// Returns when a session admitted with a token that `expires` ends, and whether `--max-session` ends it first.
-    pub(crate) fn session_end(&self, expires: Option<SystemTime>) -> (Option<SystemTime>, bool) {
-        // A bound past the clock's range is no bound.
-        match SystemTime::now().checked_add(self.max_session) {
-            Some(latest) if expires.is_none_or(|expires| latest < expires) => (Some(latest), true),
-            _ => (expires, false),
-        }
+    /// Returns when a session admitted with a token now reaches `--max-session`.
+    ///
+    /// A bound past the clock's range is no bound, `None`.
+    pub(crate) fn session_bound(&self) -> Option<SystemTime> {
+        SystemTime::now().checked_add(self.max_session)
+    }
+
+    /// Returns when a session first admitted at `start` ends on a token that `expires`, and whether `--max-session` ends it first.
+    pub(crate) fn session_end(
+        &self,
+        expires: Option<SystemTime>,
+        start: SystemTime,
+    ) -> (Option<SystemTime>, bool) {
+        session_end(expires, start.checked_add(self.max_session))
     }
 
     /// Starts the pull of `ticket` for a session that named it as `name`, if the session may pull.
     ///
-    /// With `--open-pulls` a session that reads the ticket's path may pull.
-    /// Without, the relay's pull policy must accept `request` at the ticket's
-    /// path, which takes an rcan chain. A browser has no request to pass,
-    /// since a JWT never pulls. Returns `None` for a session that reads the
-    /// path but may not pull: it reads what the publisher pushed there.
+    /// A session pulls only if it reads the ticket's path. With
+    /// `--open-pulls` that is enough. Without, the relay's pull policy must
+    /// also accept `request` at the ticket's path, which takes an rcan chain.
+    /// So a session policy that narrows what a chain reads also keeps it
+    /// from pulling. A browser has no request to pass, since a JWT never
+    /// pulls. Returns `None` for a session that reads the path but may not
+    /// pull: it reads what the publisher pushed there.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::PullDenied`] for a session that may neither pull
-    /// nor read the path, and as [`Pulls::start`] does.
+    /// Fails with [`Error::PullDenied`] for a session that may not read the
+    /// path, and as [`Pulls::start`] does.
     pub(crate) async fn start_pull(
         &self,
         pulls: &Pulls,
@@ -284,8 +303,13 @@ impl Access {
         reads_ticket: bool,
         request: Option<&PeerRequest>,
     ) -> Result<Option<PullGuard>, Error> {
+        if !reads_ticket {
+            return Err(e!(Error::PullDenied {
+                path: ticket.path().clone()
+            }));
+        }
         let may_pull = if self.open_pulls {
-            reads_ticket
+            true
         } else if let (Some(policy), Some(request)) = (&self.pull_tokens, request) {
             decide_within(&**policy, request, DECIDE_TIMEOUT)
                 .await
@@ -293,16 +317,11 @@ impl Access {
         } else {
             false
         };
-        match (may_pull, reads_ticket) {
-            (true, _) => pulls.start(client, name, ticket).map(Some),
-            (false, true) => {
-                debug!(path = %ticket.path(), "serving the ticket's path without a pull");
-                Ok(None)
-            }
-            (false, false) => Err(e!(Error::PullDenied {
-                path: ticket.path().clone()
-            })),
+        if !may_pull {
+            debug!(path = %ticket.path(), "serving the ticket's path without a pull");
+            return Ok(None);
         }
+        pulls.start(client, name, ticket).map(Some)
     }
 }
 
@@ -343,8 +362,13 @@ impl Config {
         self.auth.key.is_some() || !self.auth.rcan.principals.is_empty()
     }
 
-    /// Refuses settings that are missing, contradict each other or would admit no reader.
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    /// Checks the access settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::AccessConfig`] for settings that are missing,
+    /// contradict each other or would admit no reader.
+    pub fn validate(&self) -> Result<(), Error> {
         let auth = &self.auth;
         match (auth.open, self.has_private_setting()) {
             (false, false) => {
@@ -363,6 +387,19 @@ impl Config {
             }
             _ => {}
         }
+        for (flag, prefixes) in [
+            ("--auth-public-publish", &auth.public.publish),
+            ("--auth-public-subscribe", &auth.public.subscribe),
+        ] {
+            // A trailing comma or an empty variable in a list adds `""`, which
+            // covers every path: refused unless it stands alone.
+            if prefixes.len() > 1 && prefixes.iter().any(Prefix::is_empty) {
+                return Err(config_error(format!(
+                    "{flag} has an empty prefix next to others; an empty prefix covers every \
+                     path, so pass it alone as {flag} '' if that is meant"
+                )));
+            }
+        }
         if let Some(prefix) = auth
             .public
             .publish
@@ -380,10 +417,10 @@ impl Config {
                 "--max-token-lifetime must be longer than zero; it bounds how long a token stays valid",
             ));
         }
-        if auth.max_session.is_zero() {
+        if auth.max_session < Duration::from_secs(1) {
             // Every token session would get a GOAWAY on admission and redial at once.
             return Err(config_error(
-                "--max-session must be longer than zero; it bounds how long a token session lasts",
+                "--max-session must be at least a second; it bounds how long a token session lasts",
             ));
         }
         let admits_a_reader =
@@ -397,18 +434,11 @@ impl Config {
         Ok(())
     }
 
-    /// Returns the startup line that names the access mode of the relay at `relay_id`, and the warnings.
-    fn describe(&self, mode: AccessMode, relay_id: EndpointId) -> (String, Vec<String>) {
+    /// Returns the startup line that names the access mode, and the warnings.
+    fn describe(&self, mode: AccessMode) -> (String, Vec<String>) {
         let auth = &self.auth;
         let summary;
         let mut warnings = Vec::new();
-        if auth.rcan.principals.contains(&relay_id) {
-            warnings.push(
-                "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
-                 relay's data directory; use a key kept apart from any node"
-                    .to_owned(),
-            );
-        }
         if mode == AccessMode::Open {
             summary = format!(
                 "access: open; every session reads everything, browsers publish under {ANON}/ \
@@ -420,7 +450,32 @@ impl Config {
                     .to_owned(),
             );
         } else {
-            summary = "access: private".to_owned();
+            summary = format!(
+                "access: private; without a token, subscribe: {}; publish: {}",
+                list(&auth.public.subscribe),
+                list(&auth.public.publish)
+            );
+            if let Some(prefix) = auth
+                .public
+                .subscribe
+                .iter()
+                .find(|prefix| prefix.is_empty())
+            {
+                warnings.push(format!(
+                    "--auth-public-subscribe {prefix:?} lets sessions without a token read every \
+                     broadcast on this private relay; name the prefixes they may read instead"
+                ));
+            } else if let Some(prefix) = auth
+                .public
+                .subscribe
+                .iter()
+                .find(|prefix| reaches_owned(prefix))
+            {
+                warnings.push(format!(
+                    "--auth-public-subscribe {prefix:?} lets sessions without a token read iroh \
+                     publishers' broadcasts under live/ or rooms/"
+                ));
+            }
             if auth.url.is_some() && !self.verifies_tokens() {
                 warnings.push(
                     "--auth-url decides browsers only, so iroh clients without a public prefix \
@@ -449,6 +504,31 @@ impl Config {
         }
         (summary, warnings)
     }
+}
+
+/// Returns when a session whose authorization `expires` ends under `bound`, and whether the bound ends it first.
+///
+/// `None` is no expiry, and no bound.
+pub(crate) fn session_end(
+    expires: Option<SystemTime>,
+    bound: Option<SystemTime>,
+) -> (Option<SystemTime>, bool) {
+    match bound {
+        Some(bound) if expires.is_none_or(|expires| bound < expires) => (Some(bound), true),
+        _ => (expires, false),
+    }
+}
+
+/// Returns `prefixes` for the startup line: quoted, `""` for every path, or `none`.
+fn list(prefixes: &[Prefix]) -> String {
+    if prefixes.is_empty() {
+        return "none".to_owned();
+    }
+    prefixes
+        .iter()
+        .map(|prefix| format!("{:?}", prefix.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Returns an [`Error::AccessConfig`] with `message`.

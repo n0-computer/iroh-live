@@ -73,6 +73,19 @@ pub(crate) fn owns_by_id(peer: &EndpointId, path: &Path) -> bool {
 }
 
 impl Node {
+    /// Reports whether `peer` owns `path` here.
+    ///
+    /// The [`Layout::owner`](crate::layout::Layout::owner) of
+    /// [`NodeConfig::layout`](crate::NodeConfig::layout) decides if it is
+    /// set, and the generic rule of [`claim_path`](Self::claim_path)
+    /// otherwise.
+    pub(crate) fn owns(&self, peer: EndpointId, path: &Path) -> bool {
+        match &self.shared.layout {
+            Some(layout) => layout.owner(path.as_str()) == Some(peer),
+            None => owns_by_id(&peer, path),
+        }
+    }
+
     /// Widens what `peer` may publish on this node to `path`, for as long as the claim lives.
     ///
     /// moq grants are prefixes, so the claim covers every path beneath `path`
@@ -127,11 +140,7 @@ impl Node {
         if peer == self.shared.id {
             return Ok(unrecorded());
         }
-        let owned = match &self.shared.layout {
-            Some(layout) => layout.owner(path.as_str()) == Some(peer),
-            None => owns_by_id(&peer, path),
-        };
-        if !owned {
+        if !self.owns(peer, path) {
             // The authorization alone allows the path, so there is nothing to keep.
             if granted() {
                 return Ok(unrecorded());

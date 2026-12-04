@@ -37,8 +37,9 @@ let (session, driver) = moq_net::Client::new()
 `send_group` returns a `SendGroup`, which packs moq-net's group priority and
 each stream's order within its group into iroh's stream urgency. The heads of
 equal-priority groups share one urgency, and noq sends streams of one urgency
-round robin while send fairness is on, its default, so they share the bytes. The
-`SendGroup` docs and `docs/internals/transport.md` describe the mapping.
+round robin while they are incremental, which every send stream here is, so
+they share the bytes. The `SendGroup` docs and `docs/internals/transport.md`
+describe the mapping.
 `probe` and `receive_window` return `None`: iroh's
 congestion controller takes no probe target, and iroh does not report its
 receive windows. `export_keying_material` derives 32 bytes from the

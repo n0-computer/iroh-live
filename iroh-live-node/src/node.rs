@@ -557,22 +557,45 @@ impl Node {
     /// grant narrows again, and moq ends what local readers read there.
     ///
     /// A ticket that names a [relay](BroadcastTicket::relay) is read from
-    /// that media relay only. The node attaches a link to it that presents
-    /// the ticket's [token](BroadcastTicket::token), and the subscription
-    /// detaches the link when it drops. The relay serves the broadcast at the
-    /// ticket's string without relay and token, which is then the
-    /// subscription's [path](Subscription::path).
+    /// that media relay only, and claims nothing, but its peer must still own
+    /// its path, as for [`claim_path`](Self::claim_path). The node attaches a
+    /// receive-only link to it that presents the ticket's
+    /// [token](BroadcastTicket::token), offers the relay none of this node's
+    /// publications, and brings in only the ticket's broadcast, into an
+    /// [origin](Subscription::origin) of the subscription's own rather than
+    /// the route table. The subscription ends once that relay no longer
+    /// serves the broadcast, and detaches the link when it drops. The relay
+    /// serves the broadcast at the ticket's string without relay and token,
+    /// which is then the subscription's [path](Subscription::path).
+    ///
+    /// Nothing signs a broadcast end to end, so the relay a ticket names
+    /// decides what the viewer sees at the ticket's path, and it learns this
+    /// node's endpoint id. Such a ticket is only as trustworthy as that relay
+    /// and whoever sent the ticket. To read from the publisher instead, pass
+    /// `BroadcastTicket::at(ticket.peer(), ticket.path().clone())`, which
+    /// drops the relay and the token.
     ///
     /// A ticket without a relay that carries a token presents it to the
-    /// publisher, as [`connect_with`](Self::connect_with) with
-    /// [`ConnectOptions::with_token`] does. A publisher that wants no token
-    /// ignores it.
+    /// publisher on a session of the subscription's own, unless the route
+    /// table already serves the path. That session brings the publisher's
+    /// announcements into an [origin](Subscription::origin) of the
+    /// subscription rather than the route table, offers the publisher none of
+    /// this node's publications, and closes when the subscription drops. A
+    /// ticket comes from whoever shared it, so its token never changes what
+    /// this node's other sessions with the publisher may do, and no
+    /// [`connect`](Self::connect) returns that session. A publisher that wants
+    /// no token ignores it.
     ///
     /// # Errors
     ///
     /// As [`claim_path`](Self::claim_path), and as [`subscribe`](Self::subscribe).
-    /// Through a relay, fails with [`Error::RelayRefused`] if the relay
-    /// refuses the token, or a viewer without one. Without a relay, fails
+    /// Through a relay, fails with [`Error::NotOwner`] if the ticket's peer
+    /// does not own its path, with [`Error::RelayRefused`] if the relay
+    /// refuses the token, or a viewer without one, and with
+    /// [`Error::RelayUnreachable`] if its first dial fails. Once the relay
+    /// admitted the viewer, this waits until the relay serves the broadcast,
+    /// which a relay that neither pulls the ticket nor has it pushed never
+    /// does: bound the wait with a timeout. Without a relay, fails
     /// with [`Error::Refused`] if the publisher refuses the session.
     pub async fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         route::subscribe_ticket(self, ticket).await
@@ -608,14 +631,22 @@ impl Node {
 
     /// Dials `peer` with a token, a path, a cost, or iroh's connect options.
     ///
-    /// An existing session with the peer, or a dial in flight to it, is
-    /// returned as it is, and the options go unused. A session presents only
-    /// the token it opened with, so a token the existing session did not
-    /// present dials a new session, which replaces the existing one.
+    /// An existing session with the peer, or a dial in flight to it with the
+    /// same token, is returned as it is, and the other options go unused. A
+    /// session presents only the token it opened with, so a token no existing
+    /// session presented dials a new session. Once the peer accepted that
+    /// token, the new session announces for the peer and replaces the
+    /// sessions this node dialed without a token. Sessions the peer opened
+    /// stay open. A peer that refuses the token leaves the existing sessions
+    /// as they were. The session a ticket's token opened for
+    /// [`subscribe_ticket`](Self::subscribe_ticket) is never returned here,
+    /// and its token conflicts with none.
     ///
     /// # Errors
     ///
-    /// As [`connect`](Self::connect).
+    /// As [`connect`](Self::connect). Fails with [`Error::TokenConflict`]
+    /// when a session with the peer, or a dial in flight to it, presents
+    /// another token.
     pub async fn connect_with(
         &self,
         peer: impl Into<EndpointAddr>,
@@ -630,6 +661,33 @@ impl Node {
             .send(ActorMessage::Connect {
                 peer: peer.into(),
                 options,
+                reply,
+            })
+            .await
+            .map_err(|_| e!(Error::ShutDown))?;
+        reply_rx.await.map_err(|_| e!(Error::ShutDown))?
+    }
+
+    /// Dials a session of one ticket subscription's own, whose peer's announcements enter `origin`.
+    ///
+    /// No other connect shares the dial or gets the session, and its token
+    /// leaves the other sessions with the peer as they are.
+    pub(crate) async fn connect_ticket(
+        &self,
+        peer: EndpointAddr,
+        options: ConnectOptions,
+        origin: origin::Producer,
+    ) -> Result<Session, Error> {
+        if self.shared.shutdown.is_cancelled() {
+            return Err(e!(Error::ShutDown));
+        }
+        let (reply, reply_rx) = oneshot::channel();
+        self.shared
+            .actor
+            .send(ActorMessage::ConnectTicket {
+                peer,
+                options,
+                origin,
                 reply,
             })
             .await

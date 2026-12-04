@@ -243,6 +243,46 @@ mod tests {
         assert_eq!(args.transport.key.as_deref(), Some("camera"));
     }
 
+    /// A viewer token equal to the node's own relay token is refused.
+    #[test]
+    fn the_viewer_token_is_not_the_relay_token() {
+        let relay = iroh::SecretKey::generate().public().to_string();
+        let cli = Cli::try_parse_from([
+            "irl",
+            "publish",
+            "--relay",
+            &relay,
+            "--relay-token",
+            "same",
+            "--viewer-token",
+            "same",
+        ])
+        .expect("both tokens");
+        let Command::Publish(args) = cli.command else {
+            panic!("expected publish");
+        };
+        let err = args.transport.viewer_token().expect_err("the relay token");
+        assert!(err.to_string().contains("own relay token"), "{err}");
+    }
+
+    /// An empty prefix and a TTL in `M` are refused, and `--subscribe-all` reads every path.
+    #[test]
+    fn rcan_grants_are_spelled_without_surprises() {
+        let to = iroh::SecretKey::generate().public().to_string();
+        let parses = |extra: &[&str]| {
+            let args = ["irl", "rcan", "mint", "--key", "team", "--to", &to];
+            Cli::try_parse_from(args.iter().chain(extra)).is_ok()
+        };
+        assert!(parses(&["--subscribe", "live"]));
+        assert!(!parses(&["--subscribe", ""]), "an empty prefix");
+        assert!(!parses(&["--publish", " "]), "a blank prefix");
+        assert!(parses(&["--subscribe-all"]));
+        assert!(!parses(&["--subscribe-all", "--subscribe", "live"]));
+        assert!(parses(&["--all", "--ttl", "15m"]));
+        assert!(!parses(&["--all", "--ttl", "15M"]), "months");
+        assert!(parses(&["--all", "--ttl", "2months"]));
+    }
+
     /// `IRL_RELAY_TOKEN` yields to either flag, and counts only with `--relay`.
     #[test]
     fn the_relay_token_variable_yields_to_the_flags() {

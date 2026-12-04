@@ -180,19 +180,26 @@ impl Subscribed {
     }
 }
 
+/// Returns the progress line for watching `ticket`, without the ticket's token.
+///
+/// The token is the viewer's credential, and output is often captured.
+fn connecting(ticket: &BroadcastTicket) -> String {
+    let shown = ticket.without_token();
+    match ticket.relay() {
+        Some(relay) => format!(
+            "connecting to {shown} through media relay {} ...",
+            relay.fmt_short()
+        ),
+        None => format!("connecting to {shown} ..."),
+    }
+}
+
 /// Subscribes to `ticket`, printing progress.
 ///
 /// Prints a notice if the broadcast takes long to appear. Returns once a route
 /// is found, before the catalog arrives.
 pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<Subscribed> {
-    match ticket.relay() {
-        Some(relay) => println!(
-            "connecting to {} through media relay {} ...",
-            ticket.without_token(),
-            relay.fmt_short()
-        ),
-        None => println!("connecting to {ticket} ..."),
-    }
+    println!("{}", connecting(ticket));
     let mut subscribing = std::pin::pin!(async {
         let subscription = node.subscribe_ticket(ticket).await?;
         n0_error::Ok(Subscribed::open(subscription))
@@ -350,5 +357,27 @@ fn exit_on_refusal(link: RelayLink, relay: EndpointId) {
 pub(crate) fn print_qr(ticket: &str, no_qr: bool) {
     if !no_qr && let Err(err) = qr2term::print_qr(ticket) {
         warn!(error = %err, "could not print the QR code");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_progress_line_leaves_out_the_tickets_token() {
+        let peer = iroh::SecretKey::generate().public();
+        let direct = LiveLayout::default()
+            .ticket(peer, "cam")
+            .expect("a ticket")
+            .with_token("a.signed.jwt".parse().expect("a token"));
+        let relayed = direct
+            .clone()
+            .with_relay(iroh::SecretKey::generate().public());
+        for ticket in [direct, relayed] {
+            let line = connecting(&ticket);
+            assert!(!line.contains(&ticket.to_string()), "{line}");
+            assert!(line.contains(&ticket.without_token().to_string()), "{line}");
+        }
     }
 }

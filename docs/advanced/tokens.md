@@ -172,6 +172,13 @@ let subscription = node.subscribe_ticket(&shared.parse()?).await?;
 # }
 ```
 
+A viewer trusts the media relay a ticket names with the broadcast itself:
+nothing signs a broadcast end to end, so that relay decides what the viewer
+sees at the ticket's path, and it learns the viewer's endpoint id. Open a
+ticket with a relay only from someone you trust to pick the relay, or read
+from the publisher with `BroadcastTicket::at(ticket.peer(),
+ticket.path().clone())`, which drops the relay and the token.
+
 Anyone who has such a ticket can present its token, so give the token a
 short lifetime and only the right to read that one path. A JWT that only
 reads lets the media relay serve what the publisher pushed. A chain with
@@ -196,9 +203,16 @@ let config = NodeConfig::default().with_policy(Verify::new(verifier).with_fallba
 // Share `publication.ticket().with_token(token)`, with a chain to the viewer.
 ```
 
-A session presents only the token it opened with. If the viewer already has
-a session with the publisher that did not present the ticket's token, the
-node dials a new one that does, and it replaces the old session.
+A session presents only the token it opened with, so the ticket's token
+opens a session of the subscription's own. It brings in only the ticket's
+broadcast, offers the publisher none of the viewer's publications, and
+closes when the subscription drops. Whoever shared the ticket chose its
+token, so it never changes the viewer's other sessions with the publisher,
+and `Node::connect` never returns that session. If the viewer's route table
+already serves the path, the subscription reads it there and the token goes
+unused. A token the application presents itself with
+`ConnectOptions::with_token` is different: once the publisher accepted it,
+that session replaces the ones the node dialed without a token.
 
 ## On the media relay
 
@@ -226,7 +240,7 @@ irl key alice
 irl key cam
 
 # The operator issues membership to alice for 30 days.
-irl rcan mint --key team --to <ALICE_KEY> --subscribe '' --ttl 30d --out alice.chain
+irl rcan mint --key team --to <ALICE_KEY> --subscribe-all --ttl 30d --out alice.chain
 
 # Alice delegates it to her camera for 8 hours.
 irl rcan delegate alice.chain --key alice --to <CAM_KEY> --ttl 8h --out cam.chain

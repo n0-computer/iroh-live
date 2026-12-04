@@ -216,6 +216,28 @@ fn a_bad_token_never_falls_through() {
     assert!(matches!(rejection.code(), moq_net::Error::App(3)));
 }
 
+/// An unusable SETUP token is refused, and never taken for no token at all.
+#[test]
+fn an_unusable_credential_never_falls_through() {
+    let policy = Verify::new(Stub).with_fallback(Open(Grant::everything()));
+    let other = moq_net::setup::Token::OUT_OF_BAND + 1;
+    for event in [Event::Connect, Event::Reauthorize] {
+        let session = SessionRequest::from_setup("/?jwt=good", Some((other, b"good")));
+        let request = PeerRequest::new("bob".to_owned(), session, event);
+        let rejection = decide(&policy, &request).expect_err("an unusable credential");
+        assert!(rejection.reason().contains("unsupported"), "{rejection}");
+    }
+    let anonymous = PeerRequest::new(
+        "bob".to_owned(),
+        SessionRequest::from_setup("/", None),
+        Event::Connect,
+    );
+    assert_eq!(
+        decide(&policy, &anonymous).expect("anonymous").grant,
+        Grant::everything()
+    );
+}
+
 #[test]
 fn no_token_asks_the_fallback() {
     let policy = Verify::new(Stub).with_fallback(Open(Grant::subscribe_only()));
@@ -233,10 +255,11 @@ fn the_default_fallback_requires_a_token() {
 #[test]
 fn a_token_query_is_read_too() {
     assert_eq!(SessionRequest::new("/a?token=t1").token(), Some("t1"));
-    // `jwt` wins over `token`, and a setup token over both.
+    // Two different query tokens are none, and a token set later wins.
+    assert_eq!(SessionRequest::new("/a?token=t1&jwt=j1").token(), None);
     assert_eq!(
-        SessionRequest::new("/a?token=t1&jwt=j1").token(),
-        Some("j1")
+        SessionRequest::new("/a?token=t1&jwt=t1").token(),
+        Some("t1")
     );
     assert_eq!(
         SessionRequest::new("/a?token=t1").with_token("s1").token(),
