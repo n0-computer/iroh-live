@@ -101,6 +101,10 @@ impl<T> WatchedFile<T> {
                 return false;
             }
         };
+        // Parsed before taking the write lock, which would hold back every
+        // reader while the parser verifies signatures.
+        let changed = self.current.read().expect("poisoned").text != text;
+        let parsed = changed.then(|| (self.parse)(text.as_deref()));
         let mut current = self.current.write().expect("poisoned");
         if current.text == text {
             let Some(value) = current.pending.take() else {
@@ -110,7 +114,8 @@ impl<T> WatchedFile<T> {
             current.value = Arc::new(value);
             return true;
         }
-        let parsed = (self.parse)(text.as_deref());
+        // Another check changed the text in between, so parse what this one read.
+        let parsed = parsed.unwrap_or_else(|| (self.parse)(text.as_deref()));
         // Kept even when it does not parse, so the next check does not warn again.
         current.text = text;
         current.stale = parsed.is_err();
