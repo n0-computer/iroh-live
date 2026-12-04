@@ -57,8 +57,17 @@ narrows it for one broadcast:
   publisher as an ordinary peer, and then serve the broadcast to every
   session it admits.
 - `Audience::PeerGroup`, from `.to_peer_group(&group)`, reaches the members
-  of a peer group, and never a media relay. Peer groups are experimental,
-  see [Peer groups](peer-groups.md).
+  of a peer group, also when they forward for each other, and never a
+  media relay. Peer groups are experimental, see [Peer groups](peer-groups.md).
+
+A path with a segment that starts with `.`, such as a peer group's hints
+under `<root>/.hint/`, is left out of a default listing on every reader:
+an application that lists a root does not see it. A node still announces
+it to every session that its grant and its audience admit, media relays
+included for a `Granted` one, and anyone those admit may subscribe to it by
+name. A dot is not a privacy boundary: keep a path from a peer with the
+grant or the audience. Do not put a media relay's endpoint id in a peer
+group's member list, for the same reason as with `Peers`.
 
 When a set, a grant or a publication changes, the node updates every session
 at once. A peer that loses a path stops reading it.

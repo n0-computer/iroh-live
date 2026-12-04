@@ -421,7 +421,7 @@ impl State {
     pub(crate) fn add_publication(&mut self, id: u64, publication: PublicationEntry) {
         self.publications.insert(id, publication);
         self.update_published();
-        self.warn_hidden_parents(id);
+        self.warn_shadowed_parents(id);
         self.authorize_all();
     }
 
@@ -461,7 +461,7 @@ impl State {
         }
         debug!(path = %entry.path, ?audience, "audience changed");
         entry.audience = audience;
-        self.warn_hidden_parents(id);
+        self.warn_shadowed_parents(id);
         self.authorize_all();
     }
 
@@ -471,7 +471,7 @@ impl State {
     /// A link's grant is a set of prefixes, each covering its subtree, so a
     /// link the lower publication's audience leaves out cannot see the upper
     /// one either (see [`moq_ext_access::visible_paths`]).
-    fn hidden_parents(&self, id: u64) -> Vec<(&Path, &Path)> {
+    fn shadowed_parents(&self, id: u64) -> Vec<(&Path, &Path)> {
         let Some(entry) = self.publications.get(&id) else {
             return Vec::new();
         };
@@ -493,8 +493,8 @@ impl State {
     }
 
     /// Warns about each publication that publication `id` hides, or that hides it.
-    fn warn_hidden_parents(&self, id: u64) {
-        for (upper, lower) in self.hidden_parents(id) {
+    fn warn_shadowed_parents(&self, id: u64) {
+        for (upper, lower) in self.shadowed_parents(id) {
             warn!(
                 %upper,
                 %lower,
@@ -928,10 +928,22 @@ impl State {
 
 /// Returns what every link of the node serves its peer: the table's local view.
 ///
-/// It hides every route the node learned from a peer or a media relay, so the node
-/// never carries traffic between two of its links.
+/// It hides every route the node learned from a peer or a media relay, so the
+/// node never carries traffic between two of its links.
+///
+/// It also announces paths with a segment that starts with `.`, such as a
+/// peer group's hints under `<root>/.hint/`. moq leaves those out of a
+/// default listing on the reading side, per local reader, so a remote
+/// application that lists a root still does not see them. moq-lite-06, the
+/// version iroh peers speak, has no way for a reader to ask for them, so
+/// without this a hint would never reach another member. The grant and the
+/// audience decide who gets such a path, as for any other path: a dot is
+/// not access control.
+// TODO(lite-07): moq-lite-07 carries the reader's opt-in on each request,
+// and a Rust peer always opts in. `with_hidden(true)` then only changes what
+// moq-lite-06 and moq-transport peers see.
 pub(crate) fn served(table: &origin::Producer) -> origin::Consumer {
-    table.consume().local()
+    table.consume().local().with_hidden(true)
 }
 
 /// Returns the grant of an admitted session: `None` without an authorization or once it lapsed.
@@ -1393,9 +1405,9 @@ mod tests {
             SecretKey::generate().public(),
         );
         let peers = |set: &[EndpointId]| AudienceKind::Peers(set.iter().copied().collect());
-        let hidden = |state: &State, id| {
+        let shadowed = |state: &State, id| {
             state
-                .hidden_parents(id)
+                .shadowed_parents(id)
                 .into_iter()
                 .map(|(upper, lower)| (upper.as_str().to_owned(), lower.as_str().to_owned()))
                 .collect::<Vec<_>>()
@@ -1404,12 +1416,12 @@ mod tests {
 
         state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
         state.add_publication(11, table.publication("live/me/camx", peers(&[bob])));
-        assert!(hidden(&state, 11).is_empty(), "camx is not beneath cam");
+        assert!(shadowed(&state, 11).is_empty(), "camx is not beneath cam");
         assert!(grant_of(&state, LinkId(1)).subscribe.matches("live/me/cam"));
 
         state.add_publication(12, table.publication("live/me/cam/private", peers(&[bob])));
-        assert_eq!(hidden(&state, 12), pair);
-        assert_eq!(hidden(&state, 10), pair);
+        assert_eq!(shadowed(&state, 12), pair);
+        assert_eq!(shadowed(&state, 10), pair);
         assert!(
             !grant_of(&state, LinkId(1)).subscribe.matches("live/me/cam"),
             "the relay sees the parent of a publication it may not see"
@@ -1417,14 +1429,14 @@ mod tests {
 
         // An audience beneath that admits everyone the upper one does hides nothing.
         state.set_audience(10, peers(&[bob]));
-        assert!(hidden(&state, 12).is_empty());
+        assert!(shadowed(&state, 12).is_empty());
         state.set_audience(12, peers(&[bob, carol]));
-        assert!(hidden(&state, 12).is_empty());
+        assert!(shadowed(&state, 12).is_empty());
         state.set_audience(10, peers(&[bob, carol]));
         state.set_audience(12, peers(&[bob]));
-        assert_eq!(hidden(&state, 12), pair);
+        assert_eq!(shadowed(&state, 12), pair);
         state.set_audience(12, AudienceKind::Granted);
-        assert!(hidden(&state, 12).is_empty());
+        assert!(shadowed(&state, 12).is_empty());
     }
 
     #[tokio::test]
