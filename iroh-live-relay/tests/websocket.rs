@@ -80,17 +80,24 @@ async fn request(port: u16, method: &str, path: &str) -> String {
     response
 }
 
-/// A browser loads the viewer over plain HTTP from the root and by file name.
+/// A browser loads the viewer over plain HTTP from the root and by file name, with the WebSocket fallback served or not.
+///
+/// Without the fallback moq-relay has no route at `/` or below it, so the
+/// viewer must not depend on its routes to be reached.
 #[tokio::test]
 async fn a_plain_get_serves_the_viewer() {
-    let relay = start().await;
-    for path in ["/", "/?name=hello", "/index.html", "/publish.html"] {
-        let response = step("the viewer", get(relay.port, path)).await;
-        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
-        assert!(response.contains("text/html"), "{path}: {response}");
+    let open = start().await;
+    let private = start_with(private_beyond_loopback()).await;
+    for relay in [&open, &private] {
+        for path in ["/", "/?name=hello", "/index.html", "/publish.html"] {
+            let response = step("the viewer", get(relay.port, path)).await;
+            assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+            assert!(response.contains("text/html"), "{path}: {response}");
+            assert!(response.contains("<script"), "{path}: {response}");
+        }
+        let response = step("the fingerprint", get(relay.port, "/certificate.sha256")).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     }
-    let response = step("the fingerprint", get(relay.port, "/certificate.sha256")).await;
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 }
 
 /// A HEAD of the viewer answers as its GET does, without the body.

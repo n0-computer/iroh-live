@@ -9,6 +9,7 @@ use std::{
     },
 };
 
+use axum::routing::get;
 use iroh::{Endpoint, EndpointId, SecretKey, protocol::RouterBuilder};
 use iroh_live_node::{EndpointConfig, Mdns};
 use moq_relay::cluster::Cluster;
@@ -230,10 +231,20 @@ impl Relay {
     /// and apply CORS to GETs. A plain GET or HEAD of `/` or of a file of the
     /// viewer gets the viewer instead.
     pub fn web_routes(&self) -> axum::Router {
-        self.moq
-            .web()
-            .routes()
-            .layer(axum::middleware::from_fn(serve_viewer))
+        let routes = self.moq.web().routes();
+        // A layer wraps only the routes there are, and moq-relay adds its
+        // fallback after it. Its WebSocket routes cover `/` and every other
+        // path, so without them the viewer needs routes of its own. They
+        // answer what the viewer does not serve with a 404.
+        let routes = if self.websocket {
+            routes
+        } else {
+            let not_found = get(|| async { axum::http::StatusCode::NOT_FOUND });
+            routes
+                .route("/", not_found.clone())
+                .route("/{*path}", not_found)
+        };
+        routes.layer(axum::middleware::from_fn(serve_viewer))
     }
 
     /// Returns this relay serving `routes` over HTTP, instead of [`web_routes`](Self::web_routes).
