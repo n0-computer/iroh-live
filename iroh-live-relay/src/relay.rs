@@ -206,8 +206,9 @@ impl Relay {
             warn!(
                 relay = %self.endpoint_id,
                 router = %router.endpoint().id(),
-                "the relay is mounted on another endpoint than it was bound with, so chains \
-                 addressed to that endpoint are refused"
+                "the relay is mounted on another endpoint than it was bound with: clients dial \
+                 the relay's endpoint id, which is the bound endpoint's, so they do not reach \
+                 this router"
             );
         }
         self.mounted.store(true, Ordering::Relaxed);

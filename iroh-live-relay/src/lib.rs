@@ -201,8 +201,11 @@ pub struct AuthConfig {
 
     /// Asks this auth server about every browser session, as moq-relay does, and makes the relay private.
     ///
-    /// The server decides browsers only. iroh clients present tokens that
-    /// --auth-key or --rcan-principal verify, and are refused without them.
+    /// The server decides browsers only, and alone: --max-token-lifetime,
+    /// --max-session and the relay's refusals of chains and of tokens in a
+    /// ticket's path then hold for iroh clients only. iroh clients present
+    /// tokens that --auth-key or --rcan-principal verify, and are refused
+    /// without them.
     #[arg(
         id = "auth_url",
         long = "auth-url",
@@ -242,8 +245,9 @@ pub struct AuthConfig {
 
     /// Bounds how long a session admitted with a token lasts.
     ///
-    /// At this bound the relay sends a GOAWAY, and an iroh client dials a new
-    /// session with the same token.
+    /// At this bound the relay sends an iroh client a GOAWAY, and the client
+    /// dials a new session with the same token. A browser's session closes as
+    /// expired, and the viewer dials again.
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
     pub max_session: Duration,
 }

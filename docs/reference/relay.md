@@ -91,10 +91,11 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   iroh client, with a token or without. Anyone can make a new endpoint id,
   so then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
-  bound the media relay sends a GOAWAY, and an iroh client dials a new
-  session with its token while the old one serves for up to five seconds.
-  The client sees no refusal. A session whose token expires first closes as
-  expired.
+  bound the media relay sends an iroh client a GOAWAY, and the client dials
+  a new session with its token while the old one serves for up to five
+  seconds. The client sees no refusal. A browser gets no GOAWAY: moq-relay
+  closes its session as expired, and the viewer dials again. A session whose
+  token expires first closes as expired.
 - A token valid for longer than `--max-token-lifetime` is refused, and so is
   a token without an expiry. The bound holds for every link of a chain,
   since each holder can delegate until its own link expires: a chain with a
@@ -127,8 +128,12 @@ each other:
 
 ### Which verifier decides a token
 
-A browser's JWT goes to moq-auth's reference policy with `--auth-key`, or to
-the server of `--auth-url`, which decides browsers only. A browser cannot
+A browser's JWT is verified with the keys of `--auth-key`, the same keys an
+iroh client's JWT is, or goes to the server of `--auth-url`, which decides
+browsers only. With `--auth-url` the server alone decides a browser: the
+media relay's own rules, `--max-token-lifetime`, `--max-session`, the refusal
+of a chain and of a ticket with a token in its path, then hold for iroh
+clients only. A browser cannot
 present an rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first
@@ -191,6 +196,11 @@ media relay ignores them. A chain that grants no path is refused, and a
 chain stays valid until its earliest link expires. Every link must name the
 chain's principal as the capability's owner: an rcan auto-delegation, which
 names none, is refused.
+
+A chain names no media relay. It is valid at every media relay that trusts
+its principal, and its path prefixes are its only scope. A principal key
+that two media relays trust cannot issue a chain for one of them only: use a
+principal per media relay, or paths that only one of them serves.
 [Use tokens](../advanced/tokens.md#delegate-with-rcan) shows how to issue
 chains, and
 [Capability chains](../internals/auth-explained.md#capability-chains) has
@@ -307,7 +317,7 @@ the file is readable by its user only.
 Run an open media relay for local development, which pulls any ticket:
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
 ```
 
 Run a private media relay for token holders, with its key in a persistent
