@@ -156,6 +156,8 @@ pub enum Error {
     #[error("a session with {} presents another token", peer.fmt_short())]
     TokenConflict { peer: EndpointId },
     /// A peer group exists at the root, with other options.
+    ///
+    /// [`Node::peer_group_at`](crate::Node::peer_group_at) returns it.
     #[error("a peer group exists at {root} with other options")]
     PeerGroupExists { root: Path },
     /// A peer group's root covers or lies under another peer group's root.
@@ -173,9 +175,16 @@ pub enum Error {
     ///
     /// [`Node::peer_group`](crate::Node::peer_group) refuses the empty root,
     /// and a root that would overlap the node's own path convention, such
-    /// as `live` or `live/<id>` under the default one.
+    /// as `live` or `live/<id>` under the default one. A publication under
+    /// `<root>/.hint` of a peer group is refused, since the peer group's
+    /// hints live there.
     #[error("the path '{path}' is reserved: {reason}")]
     ReservedPath { path: Path, reason: &'static str },
+    /// A peer group hint that [`PeerGroup::apply_hint`](crate::peer_group::PeerGroup::apply_hint) refused.
+    #[error("invalid peer group hint: {reason}")]
+    InvalidHint {
+        reason: crate::peer_group::HintError,
+    },
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,

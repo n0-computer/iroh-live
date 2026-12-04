@@ -186,6 +186,7 @@ dependencies cannot be published. See
   acknowledgements, so its loss figure is rough.
 - Not every feature has been tried on every platform. See
   [Platform support](platforms.md).
-- No node forwards another node's broadcasts. Only a media relay does.
+- No node forwards another node's broadcasts, except members of a peer
+  group with forwarding on, which is experimental. A media relay does.
 - A media relay cannot revoke a JWT before it expires, except by removing its
   key, nor an rcan chain, except by removing its principal and restarting.
