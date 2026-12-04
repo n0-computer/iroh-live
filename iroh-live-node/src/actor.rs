@@ -7,6 +7,7 @@ use std::{
 };
 
 use iroh::{EndpointAddr, EndpointId};
+use moq_net::origin;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::{
@@ -46,6 +47,13 @@ pub(crate) enum ActorMessage {
         options: ConnectOptions,
         reply: oneshot::Sender<Result<Session, Error>>,
     },
+    /// Dials a session of one ticket subscription's own, whose peer's announcements enter `origin`.
+    ConnectTicket {
+        peer: EndpointAddr,
+        options: ConnectOptions,
+        origin: origin::Producer,
+        reply: oneshot::Sender<Result<Session, Error>>,
+    },
     Register {
         parts: Box<SessionParts>,
         reply: oneshot::Sender<Session>,
@@ -68,6 +76,8 @@ pub(crate) struct Actor {
     pending: HashMap<DialKey, Vec<oneshot::Sender<Result<Session, Error>>>>,
     dials: JoinSet<Result<SessionParts, Error>>,
     dial_ids: HashMap<tokio::task::Id, DialKey>,
+    /// The caller waiting on each dial for a ticket, which no other connect shares.
+    ticket_dials: HashMap<tokio::task::Id, oneshot::Sender<Result<Session, Error>>>,
     /// When each session is decided again.
     reauth: Reauth,
     /// The re-decides in flight.
@@ -97,6 +107,7 @@ impl Actor {
             pending: HashMap::new(),
             dials: JoinSet::new(),
             dial_ids: HashMap::new(),
+            ticket_dials: HashMap::new(),
             reauth: Reauth::default(),
             decisions: JoinSet::new(),
             decision_ids: HashMap::new(),
@@ -172,6 +183,9 @@ impl Actor {
                 reply.send(Err(e!(Error::ShutDown))).ok();
             }
         }
+        for (_, reply) in self.ticket_dials.drain() {
+            reply.send(Err(e!(Error::ShutDown))).ok();
+        }
         self.shared.done.set(true).ok();
     }
 
@@ -203,6 +217,12 @@ impl Actor {
                 options,
                 reply,
             } => self.connect(peer, options, reply),
+            ActorMessage::ConnectTicket {
+                peer,
+                options,
+                origin,
+                reply,
+            } => self.connect_ticket(peer, options, origin, reply),
             ActorMessage::Register { parts, reply } => {
                 reply.send(self.register(*parts)).ok();
             }
@@ -254,10 +274,37 @@ impl Actor {
         }
         info!(peer = %id.fmt_short(), "dialing");
         let handle = self.dials.spawn(
-            dial_session(self.shared.clone(), peer, options)
+            dial_session(self.shared.clone(), peer, options, None)
                 .instrument(info_span!("dial", peer = %id.fmt_short())),
         );
         self.dial_ids.insert(handle.id(), key);
+    }
+
+    /// Dials a session for one ticket subscription, whose peer's announcements enter `origin`.
+    ///
+    /// The session is the ticket's alone: no other connect shares the dial or
+    /// gets the session, it announces nothing into the route table, and the
+    /// token it presents leaves the other sessions with the peer as they are.
+    /// A ticket comes from whoever shared it, so its token must not decide
+    /// what the node's own sessions with the peer may do.
+    fn connect_ticket(
+        &mut self,
+        peer: EndpointAddr,
+        options: ConnectOptions,
+        origin: origin::Producer,
+        reply: oneshot::Sender<Result<Session, Error>>,
+    ) {
+        if self.shared.shutdown.is_cancelled() {
+            reply.send(Err(e!(Error::ShutDown))).ok();
+            return;
+        }
+        let id = peer.id;
+        info!(peer = %id.fmt_short(), "dialing for a ticket");
+        let handle = self.dials.spawn(
+            dial_session(self.shared.clone(), peer, options, Some(origin))
+                .instrument(info_span!("dial", peer = %id.fmt_short(), ticket = true)),
+        );
+        self.ticket_dials.insert(handle.id(), reply);
     }
 
     /// Reports whether a live session or a dial in flight with `peer` presents a token other than `token`.
@@ -267,12 +314,11 @@ impl Actor {
                 .as_deref()
                 .is_some_and(|presented| presented != token)
         };
-        let live = self
-            .peers
-            .get(peer)
-            .into_iter()
-            .flatten()
-            .any(|session| !session.is_closing() && other(&session.inner.presented));
+        let live = self.peers.get(peer).into_iter().flatten().any(|session| {
+            !session.is_closing()
+                && session.inner.ticket_origin.is_none()
+                && other(&session.inner.presented)
+        });
         live || self
             .pending
             .keys()
@@ -314,8 +360,9 @@ impl Actor {
 
     /// Returns the oldest live session with `peer` that answers a connect presenting `token`.
     ///
-    /// A connect without a token takes any session. One with a token takes
-    /// only a session this node dialed presenting it. A session stays listed
+    /// A connect without a token takes any session but a ticket's. One with a
+    /// token takes only a session this node dialed presenting it, never a
+    /// ticket's. A session stays listed
     /// until its task ends, a little after its connection, so the front of
     /// the list can be on its way out.
     fn compatible_session(&self, peer: &EndpointId, token: &Option<String>) -> Option<Session> {
@@ -323,7 +370,9 @@ impl Actor {
             sessions
                 .iter()
                 .find(|session| {
-                    !session.is_closing() && (token.is_none() || session.inner.presented == *token)
+                    !session.is_closing()
+                        && session.inner.ticket_origin.is_none()
+                        && (token.is_none() || session.inner.presented == *token)
                 })
                 .cloned()
         })
@@ -331,6 +380,17 @@ impl Actor {
 
     /// Registers the session a dial produced, or fails the callers waiting on it.
     fn dialed(&mut self, id: tokio::task::Id, result: Result<SessionParts, Error>) {
+        if let Some(reply) = self.ticket_dials.remove(&id) {
+            let result = result.map(|parts| self.register(parts));
+            if let Err(err) = &result {
+                info!(error = %err, "dial for a ticket failed");
+            }
+            // Nothing else uses the session of a subscribe that gave up.
+            if let Err(Ok(session)) = reply.send(result) {
+                session.close(moq_net::Error::Cancel);
+            }
+            return;
+        }
         let Some(key) = self.dial_ids.remove(&id) else {
             return;
         };
@@ -517,10 +577,12 @@ impl Actor {
             reauthorized,
             request,
             presented,
+            ticket_origin,
             moq,
             driver,
             auth,
         } = parts;
+        let ticket = ticket_origin.is_some();
         let latest_sample = LatestSample::default();
         let hop = Hop::of(&peer);
         let mut state = self.shared.state.lock().expect("poisoned");
@@ -532,6 +594,7 @@ impl Actor {
                 direction,
                 request,
                 presented,
+                ticket_origin,
                 connection,
                 moq,
                 hop,
@@ -551,6 +614,7 @@ impl Actor {
                     peer,
                     authorized: (!stale).then(|| Authorized::new(authorization.clone())),
                     accepted_token: false,
+                    ticket,
                 },
                 hop,
                 auth,

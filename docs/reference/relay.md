@@ -121,8 +121,10 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   bound the media relay sends an iroh client a GOAWAY, and the client dials
   a new session with its token while the old one serves for up to five
   seconds. The client sees no refusal. A browser gets no GOAWAY: moq-relay
-  closes its session as expired, and the viewer dials again. A session whose
-  token expires first closes as expired.
+  closes its session as expired, and the viewer dials again. The bound runs
+  from the session's first admission, so a fresh token a browser presents
+  in band does not extend it. A session whose token expires first closes as
+  expired.
 - A token valid for longer than `--max-token-lifetime` is refused, and so is
   a token without an expiry. The bound holds for every link of a chain,
   since each holder can delegate until its own link expires: a chain with a
@@ -152,6 +154,9 @@ each other:
 - A private media relay that would admit no reader: no key, no principal, no
   public subscribe prefix and no `--auth-url`.
 - A `--max-session` under a second, or a zero `--max-token-lifetime`.
+- An `--rcan-principal` that is the media relay's own endpoint id. Its
+  secret key sits in the relay's data directory, so anyone who reads that
+  directory, from a backup or a shared volume, could mint any chain.
 
 ### Which verifier decides a token
 
@@ -171,7 +176,8 @@ An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is
 refused: the media relay does not enforce rate caps on iroh sessions, and
 dropping the cap would grant more than the token states. A browser presents
 its JWT as `#jwt=<token>` in the viewer's URL, as `?jwt=<token>`, or as a
-SETUP token. A session that presents two different JWTs is refused.
+SETUP token. A session that presents two different tokens is refused,
+browser or iroh client.
 
 ### Key changes
 
@@ -190,13 +196,14 @@ is decided again:
 - A session keeps serving while its policy decides it again. A policy that
   does not answer within ten seconds leaves the session as it was, and the
   next change asks again.
-- A browser session keeps its grant until its token or `--max-session`
-  expires.
+- A browser session whose token no longer verifies loses its grant, and
+  moq-relay closes it. Otherwise it keeps its grant until its token or
+  `--max-session` expires.
 
 Browsers and iroh clients verify with the same keys, which the media relay
 reads from the file itself, so a JWK and a JWK set are both fine and a
 rotation from one to the other needs no restart. A file that is gone refuses
-every JWT and closes the iroh sessions it admitted. A file that is there but
+every JWT and closes the sessions it admitted, browser and iroh alike. A file that is there but
 does not parse, as it may be for a moment while an editor rewrites it,
 refuses new tokens and keeps the live sessions, which are decided again with
 the keys last read. To revoke every token, remove the file or write a set
@@ -277,9 +284,13 @@ it may publish, are decided at the path it dialed, the ticket's string.
 Whether it reads the pulled broadcast is decided at the ticket's path. So a
 token for `live/<id>/cam` lets it read that ticket and nothing else.
 
-The media relay pulls only a ticket whose path is the publisher's own, such as
-`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`, and refuses others with
-`NotOwner`. A pull ends ten seconds after the last session that named it.
+The media relay serves only a ticket whose path is its peer's own, such as
+`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`. It refuses a session
+that names any other ticket with `NotOwner`, whether it would pull the ticket
+or read what was pushed there, since a viewer takes what it reads for the
+ticket peer's broadcast. A viewer's node refuses such a ticket too, before it
+dials the media relay. A pull ends ten seconds after the last session that
+named it.
 
 | Pull limit | Default |
 |---|---|
@@ -287,6 +298,11 @@ The media relay pulls only a ticket whose path is the publisher's own, such as
 | Pulls one client holds at once (a browser by IP address, an iroh client by endpoint id) | 16 |
 | New dials one client may start in a burst | 8 |
 | Time to earn one more dial | 5 s |
+
+The per-client limits slow down one ordinary client, but they do not hold
+off a determined one: a new endpoint id costs nothing to make, and many
+browsers behind one proxy share its address and so its limits. The limit
+on the pulls the media relay holds at once is the bound that always holds.
 
 ## Ports
 

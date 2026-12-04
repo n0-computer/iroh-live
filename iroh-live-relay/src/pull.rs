@@ -7,8 +7,9 @@
 //! pull holds a [`PathClaim`] that lets the publisher announce the pulled path
 //! and the paths beneath it, so its other broadcasts stay out. The media relay pulls only a path
 //! the ticket's peer owns: its canonical `live/<peer>/<name>` path, or a room
-//! path with the peer as member. Anything else is refused with
-//! [`NotOwner`](iroh_live_node::Error::NotOwner). A session that named the
+//! path with the peer as member. A session that names any other ticket is
+//! refused with [`Error::NotOwner`] before it is decided, and the pull's
+//! claim checks again with [`NotOwner`](iroh_live_node::Error::NotOwner). A session that named the
 //! ticket reads it under the name it asked for through [`mounted`].
 //!
 //! A pull retires once no local session that named the ticket has held its
@@ -41,7 +42,9 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, Grant, Node, NodeConfig, PathClaim, Subscription, layout::LiveLayout, policy,
+    BroadcastTicket, Grant, Node, NodeConfig, PathClaim, Subscription,
+    layout::{Layout, LiveLayout},
+    policy,
 };
 use iroh_live_rooms::RoomsLayout;
 use moq_relay::cluster::Cluster;
@@ -200,6 +203,11 @@ const CLIENTS_KEPT: usize = 1024;
 /// Returns the layout whose paths a pull may claim: `live/` and room paths.
 fn pull_layout() -> (LiveLayout, RoomsLayout) {
     (LiveLayout::default(), RoomsLayout)
+}
+
+/// Reports whether the peer `ticket` names owns the ticket's path, so the media relay may serve it.
+pub(crate) fn owns(ticket: &BroadcastTicket) -> bool {
+    pull_layout().owner(ticket.path().as_str()) == Some(ticket.peer())
 }
 
 /// Returns `cluster` with `requested` reading the broadcast of `ticket`, which a session named as `requested`.
@@ -783,7 +791,6 @@ impl Drop for PublisherClaim {
 
 #[cfg(test)]
 mod tests {
-    use iroh_live_node::layout::Layout;
     use moq_net::Path;
 
     use super::*;

@@ -437,3 +437,32 @@ fn an_auth_url_without_an_iroh_verifier_warns() {
             .any(|warning| warning.contains("--auth-url decides browsers only"))
     );
 }
+
+/// A session's `--max-session` bound runs from its first admission, however late a token comes.
+#[test]
+fn the_session_bound_runs_from_the_first_admission() {
+    let keys = KeysFile::new();
+    let access = load(&["--auth-key", keys.arg(), "--max-session", "1h"]).expect("loads");
+    let start = SystemTime::now() - Duration::from_secs(50 * 60);
+    let fresh = SystemTime::now() + Duration::from_secs(3600);
+    let (end, bounded) = access.session_end(Some(fresh), start);
+    assert!(bounded, "a fresh token outlived the bound");
+    assert_eq!(end, Some(start + Duration::from_secs(3600)));
+    let soon = SystemTime::now() + Duration::from_secs(60);
+    assert_eq!(access.session_end(Some(soon), start), (Some(soon), false));
+}
+
+/// The relay's own endpoint id is no principal: its secret key sits in the relay's data directory.
+#[test]
+fn the_relays_own_id_is_no_principal() {
+    let relay = iroh::SecretKey::generate().public();
+    let config = parse(&["--rcan-principal", &relay.to_string()]);
+    match Access::load(&config, relay) {
+        Err(Error::AccessConfig { message, .. }) => {
+            assert!(message.contains("own endpoint id"), "{message}");
+        }
+        Err(other) => panic!("not an access error: {other:#}"),
+        Ok(_) => panic!("accepted the relay's own id as a principal"),
+    }
+    Access::load(&config, iroh::SecretKey::generate().public()).expect("another relay");
+}

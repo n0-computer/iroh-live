@@ -2232,6 +2232,45 @@ async fn a_key_file_that_breaks_or_goes_refuses_new_tokens_alike() {
     new.shutdown().await;
 }
 
+/// A live browser session loses its grant once the key file no longer verifies its token.
+///
+/// A file that does not parse keeps it, as it keeps an iroh client's. A file
+/// rotated to other keys, or removed, ends it.
+#[tokio::test]
+async fn a_removed_or_rotated_key_file_ends_live_browser_sessions() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let file = relay
+        .keys_file
+        .as_ref()
+        .expect("a key file")
+        .path()
+        .to_owned();
+    let token = || jwt(&keys, claims(&["studio"], &[""]));
+    let mut updates = relay.cluster.origin.consume().announced();
+    let _first = browser_publishing(&relay, "studio/first", &token()).await;
+    routed(&relay.cluster.origin.consume(), "studio/first").await;
+
+    std::fs::write(&file, "").expect("empties the file");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        routed_soon(&relay.cluster.origin, "studio/first").await,
+        "a file that does not parse ended a live browser session"
+    );
+
+    relay.rotate_keys(&signing_keys());
+    retracted(&mut updates, "studio/first").await;
+
+    // The relay reads the file once a second.
+    relay.rotate_keys(&keys);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let _second = browser_publishing(&relay, "studio/second", &token()).await;
+    routed(&relay.cluster.origin.consume(), "studio/second").await;
+    std::fs::remove_file(&file).expect("removes the file");
+    retracted(&mut updates, "studio/second").await;
+}
+
 /// With a key, an iroh client's session closes when its token expires, and its broadcast leaves.
 #[tokio::test]
 async fn an_iroh_clients_session_closes_when_its_token_expires() {
@@ -3097,6 +3136,51 @@ async fn a_token_that_only_reads_the_ticket_path_does_not_pull() {
     publisher.shutdown().await;
 }
 
+/// A session policy that admits what the relay's default admits, and lets nobody read.
+#[derive(Debug)]
+struct NoReads(Arc<dyn DynPolicy<iroh::EndpointId>>);
+
+impl Policy<iroh::EndpointId> for NoReads {
+    async fn decide(&self, request: &PeerRequest<iroh::EndpointId>) -> Decision {
+        let mut authorization = DynPolicy::decide(&*self.0, request).await?;
+        authorization.grant.subscribe = Default::default();
+        Ok(authorization)
+    }
+}
+
+/// A chain with read and use does not pull a ticket that the relay's session policy keeps it from reading.
+#[tokio::test]
+async fn a_session_policy_that_narrows_reads_keeps_a_chain_from_pulling() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let relay = TestRelay::with_config(principal_config(&team))
+        .start()
+        .await;
+    let access = relay.access();
+    access
+        .set_iroh_policy(NoReads(access.default_iroh_policy()))
+        .expect("a private relay");
+    let (publisher, broadcast, ticket) = start_publisher("narrowed").await;
+    let name = ticket.to_string();
+    let path = ticket.path().to_string();
+
+    let (_endpoint, client) = relay_node().await;
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
+    let chain = delegated_chain(&team, client.id(), capability, Duration::from_secs(600));
+    let link = attach_at_ticket(&client, &relay, &name, Some(chain));
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, &path).await,
+        "the relay pulled for a session its policy lets read nothing"
+    );
+
+    client.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
 /// A ticket's session publishes only what the path it dialed allows, and reads only the mount.
 ///
 /// The decision at the ticket's path adds reading the pulled broadcast and
@@ -3669,5 +3753,108 @@ async fn a_browser_keeps_to_the_token_bounds() {
     assert!(
         !routed_soon(&relay.cluster.origin, "studio/long").await,
         "a token past --max-token-lifetime was admitted"
+    );
+}
+
+/// The relay refuses a session that names a ticket whose peer does not own its path, on every transport.
+///
+/// Mallory pushes her own broadcast and shares a ticket that names a friend
+/// at her path. Served, the viewer would take her broadcast for the friend's.
+#[tokio::test]
+async fn a_ticket_whose_peer_does_not_own_its_path_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::shipped().http().start().await;
+    let (_mallory_endpoint, mallory) = relay_node().await;
+    let (path, _published) = publish_own(&mallory, "cam");
+    let _push = connected(
+        &mallory,
+        RelayConfig::iroh(relay.iroh_id).with_consume(false),
+    )
+    .await;
+    routed(&relay.cluster.origin.consume(), &path).await;
+    let friend = iroh::SecretKey::generate().public();
+    let forged = iroh_live::BroadcastTicket::at(friend, moq_net::Path::new(&path).expect("a path"));
+    let name = forged.to_string();
+
+    let (_viewer_endpoint, viewer) = relay_node().await;
+    let url = format!("iroh://{}/{name}", relay.iroh_id)
+        .parse()
+        .expect("a valid URL");
+    let link = viewer.attach_relay(RelayConfig::new(url)).expect("attach");
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+
+    let browser = moq_tokio::origin::spawn();
+    let mut url = relay.url();
+    url.set_path(&name);
+    let _session = tokio::time::timeout(
+        TIMEOUT,
+        noq_client()
+            .with_subscriber(browser.clone())
+            .connect(url)
+            .into_future(),
+    )
+    .await;
+    assert!(
+        !routed_soon(&browser, "").await,
+        "a browser read the forged ticket"
+    );
+    for path in [
+        format!("/announced/{name}"),
+        format!("/fetch/{name}/catalog.json"),
+    ] {
+        let (status, body) = http_get(&relay, &path).await;
+        assert!(
+            (400..500).contains(&status),
+            "{path} answered {status}: {body}"
+        );
+    }
+
+    viewer.shutdown().await;
+    mallory.shutdown().await;
+}
+
+/// Dials `relay` as a bare iroh client whose setup path carries `query`.
+///
+/// moq-lite-06, which iroh peers negotiate, has no SETUP token, so a token
+/// rides the setup path's query. Returns whether the relay still serves the
+/// session after a second.
+async fn admits_query(relay: &TestRelay, query: &str) -> bool {
+    let endpoint = endpoint().await;
+    let transport = moq_transport_iroh::Transport::connect(&endpoint, relay.iroh_id)
+        .await
+        .expect("dials the relay");
+    let url = format!("moqt://iroh/?{query}").parse().expect("a URL");
+    let connected = moq_net::Client::new()
+        .with_url(url)
+        .connect(moq_net::time::Instant::now(), transport)
+        .await;
+    let Ok((session, driver)) = connected else {
+        return false;
+    };
+    let _driver = AbortOnDropHandle::new(tokio::spawn(async move {
+        moq_net::time::run(driver).await;
+    }));
+    let served = tokio::time::timeout(Duration::from_secs(1), session.closed())
+        .await
+        .is_err();
+    endpoint.close().await;
+    served
+}
+
+/// An iroh client that presents two different tokens is refused, though each verifies.
+#[tokio::test]
+async fn an_iroh_client_that_presents_two_tokens_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let first = jwt(&keys, claims(&["tokens"], &[""]));
+    let second = jwt(&keys, claims(&["other"], &[""]));
+    assert!(
+        admits_query(&relay, &format!("jwt={first}&token={first}")).await,
+        "the same token twice was refused"
+    );
+    assert!(
+        !admits_query(&relay, &format!("jwt={first}&token={second}")).await,
+        "two different tokens were admitted"
     );
 }
