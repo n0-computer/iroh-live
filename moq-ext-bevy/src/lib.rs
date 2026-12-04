@@ -64,10 +64,10 @@ use bevy::{
 use moq_ext_player::Player;
 pub use moq_ext_sources::{VideoFrames, pending::Pending};
 use moq_video::{
-    Frame, Surface,
+    Frame,
     render::{Config, Renderer},
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 pub use self::runtime::TokioPlugin;
 
@@ -272,24 +272,14 @@ fn extract_videos(
     }
 }
 
-/// How a frame reached its texture, logged when it changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Path {
-    /// A GPU surface imported without a copy, converted by a shader.
-    GpuImport,
-    /// CPU YUV planes uploaded, converted by a shader.
-    GpuUpload,
-    /// Converted to RGBA on the CPU and uploaded.
-    Cpu,
-}
-
 /// The render-world state of one video.
 struct VideoRenderer {
     /// `None` when the renderer could not be built on this device.
     renderer: Option<Renderer>,
     /// The newest frame not yet drawn, kept until its image is ready.
     pending: Option<Arc<Frame>>,
-    path: Option<Path>,
+    /// Whether a failed GPU render has been logged, so it is logged once.
+    fallback_logged: bool,
 }
 
 /// One [`VideoRenderer`] per main-world video entity.
@@ -328,7 +318,7 @@ fn draw_videos(
             VideoRenderer {
                 renderer,
                 pending: None,
-                path: None,
+                fallback_logged: false,
             }
         });
         if let Some(frame) = &video.frame {
@@ -345,33 +335,29 @@ fn draw_videos(
         {
             continue;
         }
-        let path = draw(
+        draw(
             state.renderer.as_mut(),
+            &mut state.fallback_logged,
             device,
             queue,
             &frame,
             &image.texture,
         );
         state.pending = None;
-        if let Some(path) = path
-            && state.path != Some(path)
-        {
-            info!(entity = %video.entity, ?path, "video texture path");
-            state.path = Some(path);
-        }
     }
 }
 
-/// Draws `frame` into `target` and returns the path it took.
+/// Draws `frame` into `target`, on the GPU if it can, else on the CPU.
 ///
-/// Returns `None` when even the CPU conversion failed.
+/// The first failed GPU render is logged and sets `fallback_logged`.
 fn draw(
     renderer: Option<&mut Renderer>,
+    fallback_logged: &mut bool,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     frame: &Frame,
     target: &wgpu::Texture,
-) -> Option<Path> {
+) {
     let rendered = renderer.map(|renderer| renderer.render(frame));
     match rendered {
         // The output follows the frame's size, which the caller matched with
@@ -384,19 +370,20 @@ fn draw(
                 texture.size(),
             );
             queue.submit([encoder.finish()]);
-            return Some(match frame.surface {
-                Surface::I420(_) => Path::GpuUpload,
-                _ => Path::GpuImport,
-            });
+            return;
         }
-        Some(Err(err)) => debug!(error = %err, "GPU video render failed, converting on the CPU"),
+        Some(Err(err)) if !std::mem::replace(fallback_logged, true) => {
+            warn!(error = %err, "GPU video render failed, converting on the CPU");
+        }
         _ => {}
     }
-    let rgba = frame
-        .surface
-        .to_rgba(&Default::default())
-        .inspect_err(|err| warn!(error = %err, "could not convert a video frame to RGBA"))
-        .ok()?;
+    let rgba = match frame.surface.to_rgba(&Default::default()) {
+        Ok(rgba) => rgba,
+        Err(err) => {
+            warn!(error = %err, "could not convert a video frame to RGBA");
+            return;
+        }
+    };
     queue.write_texture(
         target.as_image_copy(),
         rgba.data(),
@@ -407,7 +394,6 @@ fn draw(
         },
         target.size(),
     );
-    Some(Path::Cpu)
 }
 
 #[cfg(test)]
@@ -415,7 +401,7 @@ mod tests {
     use bevy::asset::AssetPlugin;
     use iroh_live::moq_net::Timestamp;
     use moq_ext_sources::frames::FrameSlot;
-    use moq_video::Size;
+    use moq_video::{Size, Surface};
 
     use super::*;
 
