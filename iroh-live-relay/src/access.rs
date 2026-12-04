@@ -517,7 +517,10 @@ impl Config {
                     .rcan
                     .principals
                     .iter()
-                    .map(|principal| principal.key().fmt_short().to_string())
+                    .map(|principal| match principal.root().as_str() {
+                        "" => principal.key().fmt_short().to_string(),
+                        root => format!("{}@{root}", principal.key().fmt_short()),
+                    })
                     .collect();
                 verifiers.push(format!("rcan chains from {}", principals.join(", ")));
             }

@@ -235,7 +235,9 @@ pub struct InvalidPrincipal {
 /// The text splits at the first `@`, which a key never holds. `KEY` parses
 /// as `K`, such as an iroh public key. `ROOT` is a literal path that limits
 /// what the principal's chains grant, and may start and end with `/`.
-/// Without it the principal's chains may grant every path.
+/// Without it the principal's chains may grant every path. An `@` with an
+/// empty root, or `/` alone, is refused, so that an unset variable in
+/// `$KEY@$ROOT` does not grant every path.
 ///
 /// # Errors
 ///
@@ -259,13 +261,22 @@ where
         text: text.to_owned(),
         reason,
     };
-    let (key, root) = text.split_once('@').unwrap_or((text, ""));
+    let (key, root) = match text.split_once('@') {
+        Some((key, root)) => (key, Some(root)),
+        None => (text, None),
+    };
     let key = key
         .parse::<K>()
         .map_err(|err| invalid(format!("the key does not parse: {err}")))?;
-    let root = match root.trim_matches('/') {
-        "" => Prefix::all(),
-        root => root
+    let root = match root.map(|root| root.trim_matches('/')) {
+        None => Prefix::all(),
+        // Likely `$KEY@$ROOT` with an unset variable, which must not mean every path.
+        Some("") => {
+            return Err(invalid(
+                "the root after `@` is empty; leave out the `@` for every path".to_owned(),
+            ));
+        }
+        Some(root) => root
             .parse::<Prefix>()
             .map_err(|err| invalid(format!("the root is not a literal path: {err}")))?,
     };

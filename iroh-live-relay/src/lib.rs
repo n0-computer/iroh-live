@@ -330,7 +330,8 @@ pub struct RcanConfig {
     /// Accepts rcan capability chains that this key issued, from iroh clients, and makes the relay private.
     ///
     /// `KEY` is the principal's key as `irl key` prints it, and `ROOT` an
-    /// optional literal path that limits what its chains grant. Repeatable.
+    /// optional literal path that limits what its chains grant. An `@` with
+    /// nothing after it is refused. Repeatable.
     /// A chain grants the moq path `P` as the resource `moq/P/`: `read`
     /// subscribes, `write` publishes, and `read` with `use` pulls.
     #[arg(

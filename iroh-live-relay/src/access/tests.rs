@@ -335,6 +335,7 @@ fn the_startup_lines_describe_the_access() {
         "{text}"
     );
     assert!(text.contains("rcan chains from"), "{text}");
+    assert!(text.contains("@spaces/team"), "{text}");
     assert!(text.contains("sessions of at most 24h"), "{text}");
     assert!(text.contains("pulls: rcan chains"), "{text}");
     assert!(private.warnings.is_empty(), "{:?}", private.warnings);

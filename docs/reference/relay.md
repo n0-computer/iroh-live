@@ -154,9 +154,11 @@ each other:
   public subscribe prefix and no `--auth-url`.
 - `--auth-own-paths tokens` without `--auth-key` or `--rcan-principal`, and
   `--rcan-revoked` without `--rcan-principal`.
-- An `--rcan-principal` root with `*` or `**`, or one that is not a valid
-  path, an `--rcan-revoked` file that cannot be read, and one with a line
-  that is no link.
+- An `--rcan-principal` root with `*` or `**`, one that is not a valid path,
+  and an empty one after the `@`, as an unset variable in `$KEY@$ROOT`
+  leaves.
+- An `--rcan-revoked` file that cannot be read, or that has a line that is
+  no link.
 - A `--max-session` under a second, or a zero `--max-token-lifetime`.
 - An `--rcan-principal` that is the media relay's own endpoint id. Its
   secret key sits in the relay's data directory, so anyone who reads that

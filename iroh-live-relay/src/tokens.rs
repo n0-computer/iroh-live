@@ -427,6 +427,9 @@ mod tests {
             format!("{team}@spaces//team"),
             "not-a-key".to_owned(),
             "not-a-key@spaces".to_owned(),
+            // An unset variable in `$KEY@$ROOT` must not grant the whole relay.
+            format!("{team}@"),
+            format!("{team}@/"),
         ] {
             let err = bad.parse::<RcanPrincipal>().expect_err(&bad);
             assert!(matches!(err, Error::AccessConfig { .. }), "{err}");
