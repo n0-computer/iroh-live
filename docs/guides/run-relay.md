@@ -150,9 +150,8 @@ Before you expose a media relay:
   and `rooms/`.
 - Keep the private JWK, principal keys and the iroh secret key private, and
   back up the iroh key.
-- Issue short-lived tokens and device links, hours rather than days, and
-  give viewers links with `#jwt=`, not `?jwt=`. Tokens must expire within
-  `--max-token-lifetime`, 30 days by default.
+- Issue short-lived tokens and device links, hours rather than days. Tokens
+  must expire within `--max-token-lifetime`, 30 days by default.
 - Keep principal keys apart from node keys, on the operator's machine.
 - Calls and rooms publish to a set of peers, and never reach a media relay.
   Only broadcasts with the `Granted` audience do. Do not put a media relay's
