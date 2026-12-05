@@ -93,6 +93,9 @@ endpoint ids.
 A list flag is an array, such as `subscribe = ["demo"]`, a switch is a
 boolean, and a value or a duration is a string, such as
 `own_paths = "tokens"` or `max_session = "12h"`. An unknown key is an error.
+A relative path in the file, such as `key = "public.jwk"`, resolves against
+the media relay's working directory, as on the command line, and not
+against the file's directory.
 A flag on the command line replaces the file's value, a list included.
 [Run a media relay](../guides/run-relay.md#from-a-config-file) has an
 example.
@@ -108,10 +111,16 @@ file. The ones that matter most:
 - `drain_timeout`: how long a session may keep running after a shutdown
   signal, 10 seconds by default.
 - `[moq.internal] listen`: an ops listener with Prometheus `/metrics`,
-  `/health`, `/nodes` and `/sessions`. Bind it to loopback or a private
-  network, since it asks for no credential and lists every session; the
-  media relay warns otherwise.
-- `[moq.stats]`: live stats published as MoQ broadcasts.
+  `/health`, `/nodes` and `/sessions`. It asks for no credential, lists
+  every session with its address and path, and takes
+  `POST /sessions/revalidate`, which has the media relay decide its
+  sessions again. Bind it to loopback: the media relay warns when it
+  listens anywhere else, a private network included, which then needs a
+  firewall in front.
+- `[moq.stats]`: live stats published as MoQ broadcasts under
+  `moq.stats.prefix`, `.stats` by default. They name every session's path,
+  and any session that may read the prefix reads them, so the media relay
+  warns when a public subscribe prefix covers it, or the relay is open.
 - `[moq.quic]`, `[moq.runtime]`: QUIC tuning and worker threads.
 - `[moq.cluster]` and `[moq.connect]`: the peers the media relay dials to
   form a cluster, and how it dials them.
@@ -131,9 +140,17 @@ The media relay sets the listeners, TLS and auth itself, so the table
 refuses `listen.bind`, `listen.tcp`, `listen.unix`, `listen.tls.cert`,
 `listen.tls.key`, `listen.tls.generate`, `web.http.listen`,
 `web.https.listen`, `web.https.cert`, `web.https.key`, `web.ws`, `auth`,
-`file`, `log` and `handoff`, and names the flag to use instead. It refuses `cluster.lan`
-too: moq-relay lets a LAN peer read and publish every path, past the media
-relay's access settings. The client CAs of `listen.tls.root`,
+`file`, `log` and `handoff`, and names the flag to use instead. It refuses
+moq-relay's released `server`, `client` and `listen.listen` keys too. It
+refuses `cluster.lan`: moq-relay lets a LAN peer read and publish every
+path, past the media relay's access settings. It refuses
+`connect.tls.insecure`, which would let anyone on the network path pose as
+a cluster peer. Pin a peer's certificate with `connect.tls.fingerprint`
+instead, or trust its CA with `connect.tls.root`; the media relay warns
+that a pinned certificate must be pinned again when it is renewed. These
+refusals apply to the config file: an application that embeds the media
+relay and builds its `Config` in code gets its `moq` settings as they
+are. The client CAs of `listen.tls.root`,
 `web.https.root` and `cluster.listen.root` need `--auth-url`, since only an
 auth server weighs the certificates they verify, and the media relay
 refuses them without it. moq-relay's
@@ -142,7 +159,7 @@ refuses them without it. moq-relay's
 A clustered media relay shares its broadcasts with the peers it dials, as
 moq-relay does: each peer reads every broadcast on it and publishes at any
 path, whatever the access settings say, and the media relay warns about
-this when it is private. List only relays you trust as much as this one.
+this, open or private. List only relays you trust as much as this one.
 A peer that dials this media relay is admitted like any
 session, by its token or the public area. It becomes a cluster peer, whose
 broadcasts count as routes rather than ingest, only with a grant that names
@@ -208,11 +225,15 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 - A session without any credential gets exactly the `--auth-public-*`
   prefixes, rooted at `/`, for browsers and iroh clients alike. Without
   prefixes it is refused.
-- `--auth-own-paths tokens` adds an iroh client's own paths when its token
-  may grant every path: a JWT rooted at `/` and signed by a key without a
-  scope, or a chain from a principal without a root. `--auth-own-paths everyone` adds them for every iroh
-  client, with a token or without. Anyone can make a new endpoint id, so
-  then anyone may publish.
+- `--auth-own-paths tokens` adds an iroh client's own paths when it holds
+  a chain from a principal without a root, which is bound to the client's
+  key, or a JWT that already lets it publish somewhere and may grant every
+  path: rooted at `/` and signed by a key without a scope. A JWT is a bearer
+  token, so a read-only one never adds them: a viewer link shared with
+  `?jwt=` would otherwise let anyone who opens it publish.
+- `--auth-own-paths everyone` adds them for every iroh client, with any
+  token or without one, so a token never grants less than no token. Anyone
+  can make a new endpoint id, so then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
   bound the media relay sends an iroh client a GOAWAY, and the client dials
   a new session with its token while the old one serves for up to five
@@ -239,7 +260,8 @@ each other:
 
 - No access setting at all.
 - `--auth-open` with any setting of a private media relay.
-
+- `--auth-url` with an `--auth-public-*` prefix, on the command line or in a
+  config file.
 - A public publish prefix that reaches `live/<id>/...` or `rooms/<id>/...`,
   such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for
@@ -364,7 +386,16 @@ applies only when the next check reads the same file, and a file that is
 gone or cannot be read keeps the links last read, so a file caught
 mid-rewrite lifts no revocation. Write the new list to another file, such
 as `revoked.txt.new`, and rename it over the old one with
-`mv revoked.txt.new revoked.txt`, which replaces it at once.
+`mv revoked.txt.new revoked.txt`, so the media relay never reads it
+half-written: its new links still apply at once, and the links it drops on
+the second check. A byte order mark at the start of the file and Windows
+line endings are fine.
+
+A line revokes one link, not a key. A link names the key it delegates to,
+and the holder of the link before it can sign a new link to that same key,
+which no line in the file covers. When a device's key leaks, revoke its
+link, and have whoever delegated to it stop doing so, or revoke their link
+too and issue the rest of the chain again.
 
 ## Embedding
 
@@ -434,7 +465,7 @@ on the pulls the media relay holds at once is the bound that always holds.
 | Port | Protocol | Carries |
 |---|---|---|
 | 4443 | UDP | WebTransport over HTTP/3, for browsers |
-| 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP, or over HTTPS with `--tls-cert` |
+| 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP, or over HTTPS with `--tls-cert`. With `--tls-cert` it also takes MoQ sessions from clients that dial `tls://`, admitted like any other |
 | chosen by iroh | UDP | The media relay's iroh endpoint, for nodes |
 
 The iroh endpoint also announces itself over mDNS, so a node on the same LAN

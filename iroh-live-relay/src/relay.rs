@@ -82,14 +82,12 @@ impl Relay {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] if the access settings contradict
-    /// each other, with [`Error::ListenConfig`] if the listener or TLS
-    /// settings do, with [`Error::ConfigFile`] if the config names a file that
-    /// [`Config::merge_file`] did not merge, and with [`Error::Relay`] if a
+    /// Fails with [`Error::InvalidConfig`] if the access, listener or TLS
+    /// settings contradict each other, and with [`Error::Relay`] if a
     /// listener does not bind.
     pub async fn bind(config: Config, endpoint: Endpoint) -> Result<Self, Error> {
         iroh_live_node::crypto_provider();
-        config.check()?;
+        config.validate()?;
         let endpoint_id = endpoint.id();
         let mut access = Access::load(&config, endpoint_id)?;
         access.check_files();
@@ -280,6 +278,11 @@ impl Relay {
 }
 
 /// Returns moq-relay's config: the `[moq]` settings, with the listeners, TLS and auth the relay sets.
+///
+/// The config file's `[moq]` table refuses the keys that would reach past
+/// the relay's listeners and access settings, see `REFUSED_MOQ_SETTINGS`.
+/// A `Config` built in code is the embedder's, and its other `moq`
+/// settings apply as they are.
 pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
     let mut moq = config.moq.clone();
     // `admit` decides browsers unless an auth server does. The public
@@ -287,10 +290,6 @@ pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
     // clients alike.
     moq.auth = moq_relay::auth::Config::default();
     moq.auth.url = config.auth.url.clone();
-    moq.file = None;
-    moq.handoff = moq_relay::handoff::Config::default();
-    // moq-relay admits a LAN peer to every path itself, without asking `admit`.
-    moq.cluster.lan = moq_relay::cluster::LanConfig::default();
     // The viewer serves `/` and every other path, which the WebSocket
     // fallback would take.
     moq.web.ws = false;
@@ -310,13 +309,6 @@ pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
         })?,
     };
     moq.listen.bind = Some(moq_tokio::listen::Bind::Addr(quic_bind));
-    // Plain TCP and Unix sockets would carry sessions, and their tokens, past
-    // the listeners the relay reports and warns about.
-    moq.listen.tcp = moq_tokio::tcp::Config::default();
-    #[cfg(unix)]
-    {
-        moq.listen.unix = moq_tokio::unix::Config::default();
-    }
     match tls {
         Some((cert, key)) => {
             // moq-relay reloads both files when they change, for QUIC and HTTPS alike.

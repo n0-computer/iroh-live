@@ -11,6 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// A relay and its router, which serve until dropped.
 struct Running {
     relay_quic: std::net::SocketAddr,
+    http: Option<std::net::SocketAddr>,
     https: Option<std::net::SocketAddr>,
     internal: Option<std::net::SocketAddr>,
     cluster: moq_relay::cluster::Cluster,
@@ -30,6 +31,7 @@ async fn start(mut config: Config) -> Running {
         .with_signals(false);
     Running {
         relay_quic: relay.quic_addr(),
+        http: relay.http_addr(),
         https: relay.https_addr(),
         internal: relay.internal_addr(),
         cluster: relay.cluster().clone(),
@@ -102,6 +104,58 @@ async fn a_certificate_of_its_own_serves_webtransport_and_https() {
     assert!(
         body.contains("<html") || body.contains("<!DOCTYPE"),
         "{body}"
+    );
+}
+
+/// With a certificate, `--http-bind` adds the viewer over plain HTTP next to the HTTPS one.
+#[tokio::test]
+async fn a_certificate_and_http_bind_serve_both_viewers() {
+    let mut config = with_certificate();
+    config.http_bind = Some("127.0.0.1:0".parse().expect("an address"));
+    let relay = start(config).await;
+    let http = relay.http.expect("a plain HTTP listener");
+    let https = relay.https.expect("an HTTPS listener");
+    assert_ne!(http.port(), https.port());
+    let page = step(
+        "the viewer over plain HTTP",
+        reqwest::get(format!("http://127.0.0.1:{}/", http.port())),
+    )
+    .await
+    .expect("the relay serves plain HTTP");
+    assert!(page.status().is_success());
+}
+
+/// With a certificate, the HTTPS port also takes a MoQ session over TLS, which the relay admits like any other.
+#[tokio::test]
+async fn the_https_port_admits_a_tls_session() {
+    let relay = start(with_certificate()).await;
+    let https = relay.https.expect("an HTTPS listener");
+    let published = moq_tokio::origin::spawn();
+    let _broadcast = published
+        .route("anon/over-tls", origin::RouteOptions::default())
+        .expect("a broadcast");
+    let url: url::Url = format!("tls://localhost:{}", https.port())
+        .parse()
+        .expect("a url");
+    let _session = step(
+        "the session over TLS",
+        trusting_client()
+            .with_publisher(published.consume())
+            .connect(url)
+            .into_future(),
+    )
+    .await
+    .expect("the relay admits a session over TLS");
+    let mut follow = relay
+        .cluster
+        .origin
+        .consume()
+        .follow("anon/over-tls", None)
+        .expect("a valid path");
+    let routed = tokio::time::timeout(Duration::from_secs(10), follow.available()).await;
+    assert!(
+        matches!(routed, Ok(Ok(Some(_)))),
+        "the broadcast published over TLS never reached the relay"
     );
 }
 

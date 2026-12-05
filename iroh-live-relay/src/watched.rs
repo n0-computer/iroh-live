@@ -101,6 +101,10 @@ impl<T> WatchedFile<T> {
                 return false;
             }
         };
+        // Parsed before taking the write lock, which would hold back every
+        // reader while the parser verifies signatures.
+        let changed = self.current.read().expect("poisoned").text != text;
+        let parsed = changed.then(|| (self.parse)(text.as_deref()));
         let mut current = self.current.write().expect("poisoned");
         if current.text == text {
             let Some(value) = current.pending.take() else {
@@ -110,7 +114,8 @@ impl<T> WatchedFile<T> {
             current.value = Arc::new(value);
             return true;
         }
-        let parsed = (self.parse)(text.as_deref());
+        // Another check changed the text in between, so parse what this one read.
+        let parsed = parsed.unwrap_or_else(|| (self.parse)(text.as_deref()));
         // Kept even when it does not parse, so the next check does not warn again.
         current.text = text;
         current.stale = parsed.is_err();
@@ -234,7 +239,9 @@ fn parse_keys(text: &str) -> Result<KeySet, moq_auth::Error> {
 /// at once. A list that drops a link applies only once the next check, a
 /// second later, reads the same file, and a file that is gone keeps the
 /// links last read, so a file caught mid-rewrite lifts no revocation.
-/// Writing a new file and renaming it over the old one replaces it at once.
+/// Writing a new file and renaming it over the old one means the relay
+/// never reads it half-written: its new links apply at once, and the links
+/// it drops a check later.
 pub(crate) type RevocationFile = WatchedFile<HashSet<Vec<u8>>>;
 
 impl RevocationFile {
@@ -242,11 +249,11 @@ impl RevocationFile {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] if the file cannot be read, or a
+    /// Fails with [`Error::InvalidConfig`] if the file cannot be read, or a
     /// line is no link.
     pub(crate) fn load(path: &Path) -> Result<Self, Error> {
         let config_error = |reason: String| {
-            e!(Error::AccessConfig {
+            e!(Error::InvalidConfig {
                 message: format!("--rcan-revoked {}: {reason}", path.display()),
             })
         };
@@ -278,6 +285,8 @@ impl Revocations for RevocationFile {
 ///
 /// Fails with the number of the first line that is no link, and why.
 fn parse_links(text: &str) -> Result<HashSet<Vec<u8>>, String> {
+    // Some editors start a file with a byte order mark; elsewhere it refuses the line.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     text.lines()
         .map(str::trim)
         .enumerate()
@@ -422,11 +431,11 @@ mod tests {
         ] {
             std::fs::write(&path, &bad).expect("writes");
             let err = RevocationFile::load(&path).expect_err("a bad line");
-            assert!(matches!(err, Error::AccessConfig { .. }), "{err}");
+            assert!(matches!(err, Error::InvalidConfig { .. }), "{err}");
             assert!(err.to_string().contains("line 2"), "{err}");
         }
         let missing = RevocationFile::load(&dir.path().join("missing")).expect_err("no file");
-        assert!(matches!(missing, Error::AccessConfig { .. }), "{missing}");
+        assert!(matches!(missing, Error::InvalidConfig { .. }), "{missing}");
     }
 
     /// A reload adds links at once, keeps every link on a bad line, and drops links only once the file is stable.
@@ -465,5 +474,56 @@ mod tests {
         assert!(!file.refresh());
         assert!(!file.refresh());
         assert!(file.is_revoked(&two));
+    }
+
+    /// A list that drops a link lifts its revocation on the second check that reads it.
+    #[test]
+    fn a_dropped_link_is_lifted_on_the_second_check() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("revoked");
+        let ([first, second], [one, two]) = two_links();
+        std::fs::write(&path, format!("{first}\n{second}\n")).expect("writes");
+        let file = RevocationFile::load(&path).expect("two links");
+
+        std::fs::write(&path, format!("{second}\n")).expect("writes");
+        assert!(!file.refresh(), "the first check waits");
+        assert!(file.is_revoked(&one));
+        assert!(file.refresh(), "the second check applies it");
+        assert!(!file.is_revoked(&one) && file.is_revoked(&two));
+        assert!(!file.refresh(), "unchanged since");
+    }
+
+    /// A path that is there but cannot be read as a file keeps the links last read.
+    #[test]
+    fn an_unreadable_revocation_file_keeps_its_links() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("revoked");
+        let ([first, _], [one, _]) = two_links();
+        std::fs::write(&path, format!("{first}\n")).expect("writes");
+        let file = RevocationFile::load(&path).expect("a link");
+
+        // A directory in its place fails to read with an error other than not found.
+        std::fs::remove_file(&path).expect("removes");
+        std::fs::create_dir(&path).expect("a directory");
+        assert!(!file.refresh());
+        assert!(!file.refresh());
+        assert!(file.is_revoked(&one));
+    }
+
+    /// A file saved with a byte order mark or Windows line endings reads as the same links.
+    #[test]
+    fn a_revocation_file_takes_a_byte_order_mark_and_crlf() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("revoked");
+        let ([first, second], [one, two]) = two_links();
+        for text in [
+            format!("\u{feff}{first}\r\n{second}\r\n"),
+            format!("\u{feff}# revoked links\r\n{first}\r\n{second}"),
+            format!("{first}\r\n{second}\r\n"),
+        ] {
+            std::fs::write(&path, &text).expect("writes");
+            let file = RevocationFile::load(&path).expect("two links");
+            assert!(file.is_revoked(&one) && file.is_revoked(&two), "{text:?}");
+        }
     }
 }

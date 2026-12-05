@@ -53,7 +53,8 @@ impl Peers {
             warn!("--cluster-peer lists this relay's own endpoint id, which it skips");
         }
         let peers = listed.iter().copied().filter(|id| *id != own).collect();
-        // TODO(upstream): `limits::Peer::resolve`, once the moq pin makes it public.
+        // TODO(upstream): `limits::Peer::resolve` (moq-dev/moq#10666), once
+        // the moq pin makes it public.
         let mut resolved = moq_net::session::Limits::default();
         resolved.announces = limits.announces;
         resolved.live_edges = (limits.live_edges > 0).then_some(limits.live_edges);
@@ -81,7 +82,8 @@ impl Peers {
     /// The handles moq-relay's own peer dials take: the peer is offered every
     /// broadcast, hidden ones included, and what it announces enters the
     /// cluster as routes learned on a peer link.
-    // TODO(upstream): `Cluster::peer_link`, once the moq pin has it.
+    // TODO(upstream): `Cluster::peer_link` (moq-dev/moq#10666), once the moq
+    // pin has it.
     pub(crate) fn link(&self, cluster: &Cluster) -> PeerLink {
         let subscriber = cluster.origin.clone().with_link(Link::Peer);
         PeerLink {

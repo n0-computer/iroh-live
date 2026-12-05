@@ -244,10 +244,11 @@ irl rcan mint --key team --to <ALICE_KEY> --subscribe-all --ttl 30d --out alice.
 # Alice delegates it to her camera for 8 hours.
 irl rcan delegate alice.chain --key alice --to <CAM_KEY> --ttl 8h --out cam.chain
 
-# The links, and what a media relay with this principal grants the camera.
-irl rcan inspect cam.chain --principal <TEAM_KEY>
+# The links, and what the chain grants under moq/.
+irl rcan inspect cam.chain
 
-# Should the camera's link leak: the line for the --rcan-revoked file.
+# Should the camera's key leak: the line for the --rcan-revoked file. It
+# revokes this link only, so alice must not delegate to that key again.
 irl rcan revoke cam.chain --link 2
 
 # The camera publishes with its key and the chain.
