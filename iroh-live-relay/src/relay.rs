@@ -19,8 +19,8 @@ use tokio_util::sync::DropGuard;
 use tracing::{info, warn};
 
 use crate::{
-    Access, Browsers, Config, Error, admit, iroh_sessions::IrohSessions, pull, relay_error,
-    serve_embedded_file, shared_port,
+    Access, Browsers, Config, Error, admit, cluster, iroh_sessions::IrohSessions, pull,
+    relay_error, serve_embedded_file, shared_port,
 };
 
 /// A relay with its listeners bound, ready to mount on a router and run.
@@ -51,6 +51,10 @@ pub struct Relay {
     moq: moq_relay::Relay,
     access: Access,
     sessions: IrohSessions,
+    /// Dials the cluster peers this relay dials, once it runs.
+    endpoint: Endpoint,
+    /// The relays this relay links to as cluster peers.
+    peers: cluster::Peers,
     endpoint_id: EndpointId,
     quic_addr: SocketAddr,
     http_addr: Option<SocketAddr>,
@@ -102,8 +106,10 @@ impl Relay {
             .ok_or_else(|| relay_error(anyhow::anyhow!("the QUIC listener is not bound")))?;
         let web_addrs = moq.web_addrs();
 
-        let pulls =
-            pull::Pulls::new(endpoint, moq.cluster().clone()).with_limits(config.pull_limits);
+        let peers =
+            cluster::Peers::new(endpoint_id, &config.cluster.peers, &config.moq.limits.peer);
+        let pulls = pull::Pulls::new(endpoint.clone(), moq.cluster().clone())
+            .with_limits(config.pull_limits);
         // Without an auth server, `admit` decides every browser session.
         let admissions = moq
             .admissions()
@@ -121,12 +127,15 @@ impl Relay {
         };
         // Not moq-relay's iroh listener: `IrohSessions` accepts iroh clients,
         // since it knows who they are.
-        let sessions = IrohSessions::new(moq.cluster().clone(), pulls, access.clone());
+        let sessions =
+            IrohSessions::new(moq.cluster().clone(), pulls, access.clone(), peers.clone());
         let mut relay = Self {
             moq,
             access,
             _stop_sessions: sessions.stop_on_drop(),
             sessions,
+            endpoint,
+            peers,
             endpoint_id,
             quic_addr,
             http_addr: web_addrs.http,
@@ -244,6 +253,8 @@ impl Relay {
 
     /// Serves browsers until a drain ends, then closes the iroh sessions.
     ///
+    /// It dials the cluster peers it links to, and keeps their links up while
+    /// it serves; a drain closes them last, once the browser sessions left.
     /// With signals, the first SIGINT or SIGTERM drains the browser sessions,
     /// and a second one ends the relay at once. Dropping the future stops the
     /// listeners and the accepted connections, and the iroh session handler
@@ -257,9 +268,12 @@ impl Relay {
         if !self.mounted.load(Ordering::Relaxed) {
             warn!("the relay is not mounted on a router, so it refuses every iroh client");
         }
+        let dialed = cluster::Dialed::start(&self.endpoint, self.moq.cluster(), &self.peers);
         // The rest of `self` drops on return, or with the future, which
         // stops the iroh session handler.
-        self.moq.run().await.map_err(relay_error)
+        let result = self.moq.run().await.map_err(relay_error);
+        dialed.close().await;
+        result
     }
 }
 

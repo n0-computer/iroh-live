@@ -285,6 +285,105 @@ impl RelayLink {
     }
 }
 
+/// A MoQ session over iroh that stays up, carrying origins the caller owns.
+///
+/// It runs the dial loop of an `iroh://` [`RelayLink`] without a [`Node`]:
+/// it dials the endpoint its URL names, redials with backoff when the
+/// session drops or the peer refuses it, and on a GOAWAY dials the
+/// replacement while the drained session serves on. Each session runs the
+/// [`moq_net::Client`] it was started with, which carries the origins, and
+/// requests the URL's path. The routes the peer announces carry a hop
+/// derived from its endpoint id, as a relay link's do.
+///
+/// Dropping it closes the session at once; [`close`](Self::close) lets the
+/// session tell its peer first.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn run(endpoint: iroh::Endpoint, peer: iroh::EndpointId, origin: moq_net::origin::Producer)
+/// # -> Result<(), iroh_live_node::Error> {
+/// use iroh_live_node::IrohLink;
+///
+/// let client = moq_net::Client::new()
+///     .with_publisher(origin.consume())
+///     .with_subscriber(origin);
+/// let url = format!("iroh://{peer}/").parse().expect("a valid URL");
+/// let link = IrohLink::spawn(endpoint, url, client)?;
+/// // ...
+/// link.close().await;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(derive_more::Debug)]
+pub struct IrohLink {
+    /// The URL without its query and fragment.
+    url: Url,
+    status: Watchable<RelayStatus>,
+    stop: CancellationToken,
+    #[debug(skip)]
+    task: AbortOnDropHandle<()>,
+}
+
+impl IrohLink {
+    /// Starts a link to the endpoint `url` names, `iroh://<endpoint-id>/<path>`, whose sessions run `client`.
+    ///
+    /// The link runs on a task of the current Tokio runtime, in the current
+    /// tracing span, until it is closed or dropped.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::InvalidRelayUrl`] if `url` is not an `iroh://` URL
+    /// whose host is an endpoint id.
+    pub fn spawn(
+        endpoint: iroh::Endpoint,
+        url: Url,
+        client: moq_net::Client,
+    ) -> Result<Self, Error> {
+        let peer = iroh_relay(&url)?.ok_or_else(|| invalid_url(&url, "not an iroh:// URL"))?;
+        let client = client.with_peer_node(Hop::of(&peer).id());
+        let status = Watchable::new(RelayStatus::Connecting);
+        let stop = CancellationToken::new();
+        let uplink = IrohUplink::new(endpoint, client, None, status.clone());
+        let task = {
+            let (url, stop, status) = (url.clone(), stop.clone(), status.clone());
+            tokio::spawn(
+                async move {
+                    redial(uplink, &url, &auth::Tokens::new(Vec::new()), &stop).await;
+                    status.set(RelayStatus::Detached).ok();
+                }
+                .instrument(tracing::Span::current()),
+            )
+        };
+        Ok(Self {
+            url: redacted(&url),
+            status,
+            stop,
+            task: AbortOnDropHandle::new(task),
+        })
+    }
+
+    /// Returns the link's status, which changes as its sessions come and go.
+    #[must_use]
+    pub fn status(&self) -> n0_watcher::Direct<RelayStatus> {
+        self.status.watch()
+    }
+
+    /// Closes the link's sessions, and waits a few seconds at most for them to tell the peer.
+    pub async fn close(self) {
+        let Self {
+            url, stop, task, ..
+        } = self;
+        stop.cancel();
+        if tokio::time::timeout(crate::actor::SHUTDOWN_GRACE, task)
+            .await
+            .is_err()
+        {
+            warn!(%url, "the iroh link did not close in time, aborting it");
+        }
+    }
+}
+
 /// A receive-only link to the media relay a ticket names, for the subscription that reads the ticket.
 ///
 /// The link offers the media relay none of the node's publications, and
@@ -449,6 +548,7 @@ fn attach_with(node: &Node, config: RelayConfig, carries: Carries) -> Result<Rel
     info!(%url, ?role, "attaching relay");
     let (uplink, tokens) = uplink(
         &config,
+        &shared.shutdown,
         iroh_relay,
         &hop,
         publisher.clone(),
@@ -549,15 +649,17 @@ fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
 /// the link shares.
 fn uplink(
     config: &RelayConfig,
+    shutdown: &CancellationToken,
     iroh_relay: Option<EndpointId>,
     hop: &Hop,
     publisher: Option<origin::Consumer>,
     subscriber: Option<origin::Producer>,
 ) -> Result<(Uplink, auth::Tokens), Error> {
     if let Some(relay) = iroh_relay {
+        // Stopped by a detach, and by the node's shutdown.
         let uplink = Uplink::Iroh {
             relay,
-            stop: CancellationToken::new(),
+            stop: shutdown.child_token(),
         };
         return Ok((uplink, auth::Tokens::new(config.tokens.clone())));
     }
@@ -644,6 +746,8 @@ enum Uplink {
     /// session is established.
     Tokio(Box<moq_tokio::Connecting>),
     /// An iroh dial loop to the media relay with endpoint id `relay`, stopped by cancelling `stop`.
+    ///
+    /// `stop` is a child of the node's shutdown token.
     Iroh {
         relay: EndpointId,
         stop: CancellationToken,
@@ -738,13 +842,7 @@ fn policy_config() -> reconnect::Config {
     config
 }
 
-/// Runs an `iroh://` relay link until it is stopped.
-///
-/// moq's connect policy ends when its first walk reaches no session, and when
-/// the media relay refuses tokens that did not change since. This starts it again
-/// after a pause instead, so the link stays attached to a media relay that is down
-/// at attach time. The pause doubles up to [`REDIAL_MAX`], and resets when a
-/// run ends a session that lasted [`STABLE_SESSION`] (see [`next_pause`]).
+/// Runs an `iroh://` relay link until it is stopped, as [`redial`] does.
 async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToken) {
     let LinkParts {
         shared,
@@ -765,25 +863,38 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
     }
-    let mut uplink = IrohUplink {
-        endpoint: shared.endpoint.clone(),
+    let uplink = IrohUplink::new(
+        shared.endpoint.clone(),
         client,
-        latest_sample,
-        sampler: link::SharedSampler::default(),
-        status: status.clone(),
-        monitor: None,
-        drivers: JoinSet::new(),
-        established: None,
-    };
+        Some(latest_sample),
+        status.clone(),
+    );
+    redial(uplink, &config.url, &tokens, &stop).await;
+    status.set(RelayStatus::Detached).ok();
+    shared.state.lock().expect("poisoned").remove_link(link);
+}
+
+/// Drives an iroh link's dials until `stop` is cancelled.
+///
+/// moq's connect policy ends when its first walk reaches no session, and when
+/// the peer refuses tokens that did not change since. This starts it again
+/// after a pause instead, so the link stays up to a peer that is down when it
+/// starts. The pause doubles up to [`REDIAL_MAX`], and resets when a run ends
+/// a session that lasted [`STABLE_SESSION`] (see [`next_pause`]).
+async fn redial(
+    mut uplink: IrohUplink,
+    url: &Url,
+    tokens: &auth::Tokens,
+    stop: &CancellationToken,
+) {
+    let status = uplink.status.clone();
     let mut pause = REDIAL_MIN;
     loop {
-        let mut policy =
-            Reconnect::new(policy_config(), vec![config.url.clone()], kio::clock::now())
-                .expect("one target and a nonzero healthy threshold")
-                .with_tokens(tokens.clone());
+        let mut policy = Reconnect::new(policy_config(), vec![url.clone()], kio::clock::now())
+            .expect("one target and a nonzero healthy threshold")
+            .with_tokens(tokens.clone());
         let ended = tokio::select! {
             _ = stop.cancelled() => None,
-            _ = shared.shutdown.cancelled() => None,
             ended = uplink.run(&mut policy) => Some(ended),
         };
         let Some(ended) = ended else {
@@ -815,14 +926,11 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
             .ok();
         tokio::select! {
             _ = stop.cancelled() => break,
-            _ = shared.shutdown.cancelled() => break,
             _ = tokio::time::sleep(jittered) => {}
         }
         pause = (pause * 2).min(REDIAL_MAX);
     }
     uplink.offline();
-    status.set(RelayStatus::Detached).ok();
-    shared.state.lock().expect("poisoned").remove_link(link);
 }
 
 /// Why a dial or a session of an iroh relay link failed.
@@ -861,7 +969,8 @@ struct IrohUplink {
     endpoint: iroh::Endpoint,
     /// The client every dial starts from, before the policy adds the URL and tokens.
     client: moq_net::Client,
-    latest_sample: LatestSample,
+    /// Where the live session's network samples go, `None` for a link that is not sampled.
+    latest_sample: Option<LatestSample>,
     sampler: link::SharedSampler,
     status: Watchable<RelayStatus>,
     /// Reads the live session into `latest_sample`.
@@ -873,6 +982,25 @@ struct IrohUplink {
 }
 
 impl IrohUplink {
+    /// Creates the uplink that dials over `endpoint` with `client`, and reports to `status`.
+    fn new(
+        endpoint: iroh::Endpoint,
+        client: moq_net::Client,
+        latest_sample: Option<LatestSample>,
+        status: Watchable<RelayStatus>,
+    ) -> Self {
+        Self {
+            endpoint,
+            client,
+            latest_sample,
+            sampler: link::SharedSampler::default(),
+            status,
+            monitor: None,
+            drivers: JoinSet::new(),
+            established: None,
+        }
+    }
+
     /// Drives `policy` until it ends, dialing each attempt it asks for.
     async fn run(&mut self, policy: &mut Reconnect<Url, LinkFailure>) -> Result<(), LinkFailure> {
         let mut dial: Option<Dialing> = None;
@@ -972,12 +1100,14 @@ impl IrohUplink {
         });
         // A new session is a new path, even if QUIC numbers it alike.
         self.sampler.lock().expect("poisoned").new_session();
-        self.monitor = Some(AbortOnDropHandle::new(tokio::spawn(link::monitor_direct(
-            session.clone(),
-            connection,
-            self.latest_sample.clone(),
-            self.sampler.clone(),
-        ))));
+        self.monitor = self.latest_sample.clone().map(|latest_sample| {
+            AbortOnDropHandle::new(tokio::spawn(link::monitor_direct(
+                session.clone(),
+                connection,
+                latest_sample,
+                self.sampler.clone(),
+            )))
+        });
         policy.connected(kio::clock::now(), session);
     }
 
@@ -985,8 +1115,10 @@ impl IrohUplink {
     fn offline(&mut self) {
         // The monitor must not overwrite the cleared reading.
         self.monitor = None;
-        let generation = self.sampler.lock().expect("poisoned").path_generation();
-        self.latest_sample.clear(generation);
+        if let Some(latest_sample) = &self.latest_sample {
+            let generation = self.sampler.lock().expect("poisoned").path_generation();
+            latest_sample.clear(generation);
+        }
     }
 
     /// Closes the live session and one draining after a GOAWAY, letting each finish.

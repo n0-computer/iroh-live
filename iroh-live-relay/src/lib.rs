@@ -125,6 +125,7 @@ use serde::Deserialize;
 use tracing::{debug, info, warn};
 
 mod access;
+mod cluster;
 mod error;
 mod iroh_sessions;
 #[cfg(feature = "test-util")]
@@ -221,6 +222,35 @@ pub struct Config {
     #[arg(skip)]
     #[serde(skip)]
     pub pull_limits: PullLimits,
+
+    /// The relays this relay links to over iroh as cluster peers.
+    #[command(flatten)]
+    pub cluster: ClusterConfig,
+}
+
+/// The relays a relay links to over iroh as cluster peers: the `--cluster-peer` flag, or the `[cluster]` table of a config file.
+///
+/// Two relays link when each lists the other, and the one with the lower
+/// endpoint id dials. A link carries broadcasts both ways, as a moq-relay
+/// cluster link does: each relay offers the other every broadcast, and takes
+/// the other's at any path. A relay accepts a link only from a relay it
+/// lists, whatever tokens the dialer holds.
+#[derive(Args, Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ClusterConfig {
+    /// Links to the relay with this endpoint id as a cluster peer, if it lists this relay too.
+    ///
+    /// The peer reads every broadcast on this relay and publishes at any
+    /// path, so list only relays you trust as much as this one. Repeatable,
+    /// or comma separated. In the file, `peers` in a `[cluster]` table.
+    #[arg(
+        id = "cluster_peer",
+        long = "cluster-peer",
+        value_name = "ENDPOINT_ID",
+        value_delimiter = ','
+    )]
+    pub peers: Vec<iroh::EndpointId>,
 }
 
 /// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags, or the `[auth]` table of a config file.
@@ -419,6 +449,13 @@ impl Default for PublicArea {
     }
 }
 
+impl Default for ClusterConfig {
+    /// Returns a config that links to no relay.
+    fn default() -> Self {
+        from_empty_command_line()
+    }
+}
+
 impl Default for RcanConfig {
     /// Returns a config that accepts no chains.
     fn default() -> Self {
@@ -463,6 +500,7 @@ file_settings!(
     "max_token_lifetime" => auth.max_token_lifetime,
     "max_session" => auth.max_session,
     "open_pulls" => open_pulls,
+    "cluster_peer" => cluster.peers,
 );
 
 impl Config {
@@ -931,7 +969,8 @@ async fn browser_session_grant(
         // and alone as `NoKeys`. The relay verifies it with its own key file,
         // so browsers and iroh clients see the same keys at the same moment.
         // TODO(upstream): give the policy the parsed keys as
-        // `serve::Keys::Loaded` once moq-auth has it, and drop this arm.
+        // `serve::Keys::Loaded` (moq-dev/moq#10666) once the moq pin has
+        // it, and drop this arm.
         Err(moq_auth::serve::Denial::NoKeys) => {
             let token = token
                 .as_deref()
@@ -1460,5 +1499,23 @@ mod tests {
             assert!(!text.contains("hunter2"), "{text}");
             assert!(text.contains("auth.url"), "{text}");
         }
+    }
+    /// The `[cluster]` table lists the cluster peers, and `--cluster-peer` replaces them.
+    #[test]
+    fn cluster_peers_come_from_the_file_or_the_flag() {
+        let (a, b) = (
+            iroh::SecretKey::generate().public(),
+            iroh::SecretKey::generate().public(),
+        );
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("relay.toml");
+        std::fs::write(&path, format!("[cluster]\npeers = [\"{a}\"]\n")).expect("writes the file");
+        let file = path.to_str().expect("a UTF-8 path");
+        let from_file = parse_with_file(&["--config", file]).expect("merged");
+        assert_eq!(from_file.cluster.peers, [a]);
+        let b_text = b.to_string();
+        let from_flag =
+            parse_with_file(&["--config", file, "--cluster-peer", &b_text]).expect("merged");
+        assert_eq!(from_flag.cluster.peers, [b]);
     }
 }

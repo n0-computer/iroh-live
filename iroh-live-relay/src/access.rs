@@ -647,6 +647,16 @@ impl Config {
             "none; see --open-pulls"
         };
         lines.push(format!("  pulls: {pulls}"));
+        if !self.cluster.peers.is_empty() {
+            let peers: Vec<_> = self.cluster.peers.iter().map(ToString::to_string).collect();
+            lines.push(format!("  cluster peers over iroh: {}", peers.join(", ")));
+            warnings.push(
+                "the --cluster-peer relays read every broadcast on this relay, and publish at \
+                 any path, whatever the access settings; list only relays you trust as much as \
+                 this one"
+                    .to_owned(),
+            );
+        }
         let anonymous_pulls =
             mode == AccessMode::Open || auth.public.subscribe.iter().any(reaches_owned);
         if self.open_pulls && anonymous_pulls {
