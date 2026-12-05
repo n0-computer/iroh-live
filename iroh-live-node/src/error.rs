@@ -157,6 +157,27 @@ pub enum Error {
     /// waits for the first to finish.
     #[error("a dial to {} presents another token", peer.fmt_short())]
     TokenConflict { peer: EndpointId },
+    /// A peer group exists at the root, with other options.
+    #[error("a peer group exists at {root} with other options")]
+    PeerGroupExists { root: Path },
+    /// A peer group's root covers or lies under another peer group's root.
+    #[error("the peer group root {root} overlaps the peer group root {other}")]
+    PeerGroupOverlap { root: Path, other: Path },
+    /// A publication's path and its peer group audience do not match.
+    ///
+    /// A path under a peer group's root, `root`, needs
+    /// [`PeerGroup::audience`](crate::peer_group::PeerGroup::audience). A peer
+    /// group audience needs a path under the root of its peer group, and
+    /// `root` is `None` when the path lies under no peer group's root.
+    #[error("the publication at {path} does not match its peer group audience")]
+    NotPeerGroupAudience { path: Path, root: Option<Path> },
+    /// A path that a convention of the node reserves.
+    ///
+    /// [`Node::peer_group`](crate::Node::peer_group) refuses the empty root,
+    /// and a root that would overlap the node's own path convention, such
+    /// as `live` or `live/<id>` under the default one.
+    #[error("the path '{path}' is reserved: {reason}")]
+    ReservedPath { path: Path, reason: &'static str },
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,
