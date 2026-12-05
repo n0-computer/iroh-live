@@ -1,7 +1,6 @@
-//! The file the relay reads again when it changes: the JWT keys.
+//! The JWT key file, which the relay reads again when it changes.
 
 use std::{
-    fmt,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
@@ -15,117 +14,29 @@ use tracing::{info, warn};
 
 use crate::Error;
 
-/// A file whose parsed value the relay keeps, and reads again on [`refresh`](Self::refresh).
+/// The JWT keys of `--auth-key`, read again when the file changes.
 ///
-/// The parser gets the file's text, or `None` once the file is gone. A file
-/// that cannot be read for another reason, or does not parse, keeps the
-/// value last parsed, and a file that does not parse marks it stale until
-/// it parses again. Clones share the value.
-pub(crate) struct WatchedFile<T> {
+/// The relay's one reader of the file: iroh clients and browsers verify
+/// with the same keys, read at the same moment. Once the file is gone every
+/// JWT is refused. A file that cannot be read for another reason, or does
+/// not parse, as it may for a moment while an editor rewrites it, keeps the
+/// keys last read: it refuses new tokens and keeps the live sessions it
+/// admitted, which are decided again with those keys. Clones share the
+/// keys.
+#[derive(Clone, derive_more::Debug)]
+pub(crate) struct KeyFile {
     path: PathBuf,
-    parse: fn(Option<&str>) -> Result<T, String>,
-    current: Arc<RwLock<Current<T>>>,
+    #[debug(skip)]
+    current: Arc<RwLock<Current>>,
 }
 
-/// The text last read, and the value last parsed.
-struct Current<T> {
+/// The text last read, and the keys last parsed, `None` once the file is gone.
+struct Current {
     text: Option<String>,
-    value: Arc<T>,
+    keys: Arc<Option<JwtVerifier>>,
     /// Whether the text last read did not parse.
     stale: bool,
 }
-
-impl<T> Clone for WatchedFile<T> {
-    fn clone(&self) -> Self {
-        Self {
-            path: self.path.clone(),
-            parse: self.parse,
-            current: self.current.clone(),
-        }
-    }
-}
-
-impl<T> fmt::Debug for WatchedFile<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WatchedFile")
-            .field("path", &self.path)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<T> WatchedFile<T> {
-    /// Watches the file at `path`, whose `text` parsed as `value`.
-    fn new(
-        path: PathBuf,
-        text: String,
-        value: T,
-        parse: fn(Option<&str>) -> Result<T, String>,
-    ) -> Self {
-        Self {
-            path,
-            parse,
-            current: Arc::new(RwLock::new(Current {
-                text: Some(text),
-                value: Arc::new(value),
-                stale: false,
-            })),
-        }
-    }
-
-    /// Returns the value last parsed.
-    pub(crate) fn get(&self) -> Arc<T> {
-        self.current.read().expect("poisoned").value.clone()
-    }
-
-    /// Reads the file again, and reports whether its value changed.
-    ///
-    /// It reads the whole file each time, at most [`MAX_KEY_FILE_BYTES`]
-    /// and one, and compares the text: a file rewritten within the same
-    /// second may keep its size and modification time. A file past the
-    /// limit counts as one that does not parse. It blocks on the file
-    /// system, so run it off the async runtime.
-    pub(crate) fn refresh(&self) -> bool {
-        let path = self.path.display();
-        let text = match read_bounded(&self.path) {
-            Ok(text) => text,
-            Err(err) => {
-                warn!(%path, error = %err, "cannot read the file, keeping what it held");
-                return false;
-            }
-        };
-        let mut current = self.current.write().expect("poisoned");
-        if current.text == text {
-            return false;
-        }
-        let parsed = match &text {
-            Some(text) if text.len() > MAX_KEY_FILE_BYTES => Err(too_large()),
-            text => (self.parse)(text.as_deref()),
-        };
-        // Kept even when it does not parse, so the next check does not warn again.
-        current.text = text;
-        current.stale = parsed.is_err();
-        match parsed {
-            Ok(value) => {
-                info!(%path, "read the changed file");
-                current.value = Arc::new(value);
-                true
-            }
-            Err(reason) => {
-                warn!(%path, %reason, "the changed file does not parse, keeping what it held");
-                false
-            }
-        }
-    }
-}
-
-/// The JWT keys of `--auth-key`, or `None` once the file is gone, which refuses every JWT.
-///
-/// The relay's one reader of the file: iroh clients and browsers verify
-/// with the same keys, read at the same moment. A file that does not parse,
-/// as it may for a moment while an editor rewrites it, refuses new tokens
-/// and keeps the live sessions it admitted, which are decided again with
-/// the keys last read.
-pub(crate) type KeyFile = WatchedFile<Option<JwtVerifier>>;
 
 impl KeyFile {
     /// Reads the JWT keys at `path`: a JWK set, or a single JWK.
@@ -151,17 +62,62 @@ impl KeyFile {
             })
             .map_err(|err| keys_error(err.into()))?;
         let keys = parse_keys(&text).map_err(keys_error)?;
-        Ok(Self::new(
-            path.to_owned(),
-            text,
-            Some(JwtVerifier::new(keys)),
-            |text| match text {
-                Some(text) => parse_keys(text)
-                    .map(|keys| Some(JwtVerifier::new(keys)))
-                    .map_err(|err| err.to_string()),
-                None => Ok(None),
-            },
-        ))
+        Ok(Self {
+            path: path.to_owned(),
+            current: Arc::new(RwLock::new(Current {
+                text: Some(text),
+                keys: Arc::new(Some(JwtVerifier::new(keys))),
+                stale: false,
+            })),
+        })
+    }
+
+    /// Returns the keys last parsed, `None` once the file is gone.
+    pub(crate) fn get(&self) -> Arc<Option<JwtVerifier>> {
+        self.current.read().expect("poisoned").keys.clone()
+    }
+
+    /// Reads the file again, and reports whether its keys changed.
+    ///
+    /// It reads the whole file each time, at most [`MAX_KEY_FILE_BYTES`]
+    /// and one, and compares the text: a file rewritten within the same
+    /// second may keep its size and modification time. A file past the
+    /// limit counts as one that does not parse. It blocks on the file
+    /// system, so run it off the async runtime.
+    pub(crate) fn refresh(&self) -> bool {
+        let path = self.path.display();
+        let text = match read_bounded(&self.path) {
+            Ok(text) => text,
+            Err(err) => {
+                warn!(%path, error = %err, "cannot read the key file, keeping the keys it held");
+                return false;
+            }
+        };
+        let mut current = self.current.write().expect("poisoned");
+        if current.text == text {
+            return false;
+        }
+        let parsed = match &text {
+            None => Ok(None),
+            Some(text) if text.len() > MAX_KEY_FILE_BYTES => Err(too_large()),
+            Some(text) => parse_keys(text)
+                .map(|keys| Some(JwtVerifier::new(keys)))
+                .map_err(|err| err.to_string()),
+        };
+        // Kept even when it does not parse, so the next check does not warn again.
+        current.text = text;
+        current.stale = parsed.is_err();
+        match parsed {
+            Ok(keys) => {
+                info!(%path, "read the changed key file");
+                current.keys = Arc::new(keys);
+                true
+            }
+            Err(reason) => {
+                warn!(%path, %reason, "the changed key file does not parse, keeping the keys it held");
+                false
+            }
+        }
     }
 
     /// Returns the keys a new token is verified with.
@@ -171,7 +127,7 @@ impl KeyFile {
     /// Fails with the reason when the file is gone, or does not parse.
     pub(crate) fn for_new_tokens(&self) -> Result<JwtVerifier, &'static str> {
         let current = self.current.read().expect("poisoned");
-        match (current.value.as_ref(), current.stale) {
+        match (current.keys.as_ref(), current.stale) {
             (None, _) => Err(GONE),
             (Some(_), true) => {
                 Err("the relay's JWT key file does not parse, so it refuses new JWTs until it does")
