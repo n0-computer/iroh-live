@@ -17,7 +17,10 @@ use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
 use self::resource::ResourceCap;
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
-use crate::{Grant, PeerId, token::RCAN_CHAIN_PREFIX as CHAIN_PREFIX};
+use crate::{
+    Grant, PeerId,
+    token::{MAX_CHAIN_BYTES, RCAN_CHAIN_PREFIX as CHAIN_PREFIX, chain_token},
+};
 
 mod resource;
 
@@ -33,9 +36,6 @@ pub const MAX_LINK_BYTES: usize = 2 * 1024;
 /// carry grants on resources under another first segment, which a moq node
 /// ignores.
 pub const MOUNT: &str = "moq";
-
-/// The most bytes an encoded chain may take.
-const MAX_CHAIN_BYTES: usize = 1 + MAX_LINKS * (2 + MAX_LINK_BYTES);
 
 /// An error from building or decoding a [`Chain`].
 #[stack_error(derive)]
@@ -479,10 +479,7 @@ impl Chain {
     /// Returns the chain as a token: `rcan2:` and the lowercase, unpadded base32 of [`to_bytes`](Self::to_bytes).
     #[must_use]
     pub fn to_token(&self) -> String {
-        let encoded = data_encoding::BASE32_NOPAD
-            .encode(&self.to_bytes())
-            .to_ascii_lowercase();
-        format!("{CHAIN_PREFIX}{encoded}")
+        chain_token(&self.to_bytes())
     }
 
     /// Returns the binary form: the postcard sequence of the encoded links.

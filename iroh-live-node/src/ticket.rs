@@ -7,7 +7,7 @@
 use std::{fmt, hash::Hash, str::FromStr};
 
 use iroh::EndpointId;
-use moq_ext_access::token::RCAN_CHAIN_PREFIX;
+use moq_ext_access::token::{MAX_CHAIN_BYTES, chain_bytes, chain_token};
 use moq_net::{Path, auth::Token};
 use n0_error::e;
 use serde::{Deserialize, Serialize};
@@ -206,12 +206,6 @@ impl Ticket {
 /// The most bytes of a token in a broadcast ticket that is no rcan chain, such as a JWT.
 const MAX_TEXT_TOKEN: usize = 8 * 1024;
 
-/// The most bytes of an rcan chain in a broadcast ticket: a chain of the most links, each of the most bytes, a verifier accepts.
-///
-/// The `rcan` feature's `MAX_LINKS` and `MAX_LINK_BYTES`, which a build
-/// without it lacks.
-const MAX_CHAIN_TOKEN: usize = 1 + 8 * (2 + 2 * 1024);
-
 /// The binary payload of a ticket string, one variant per kind and version.
 ///
 /// postcard writes the variant's index first, so a decoder reads the kind
@@ -254,15 +248,8 @@ enum WireToken {
 impl From<&Token> for WireToken {
     fn from(token: &Token) -> Self {
         let text = token.as_str();
-        let chain = text
-            .strip_prefix(RCAN_CHAIN_PREFIX)
-            .and_then(|encoded| {
-                data_encoding::BASE32_NOPAD_NOCASE
-                    .decode(encoded.as_bytes())
-                    .ok()
-            })
-            // Only a token that spells its bytes as a chain token does, so it reads back the same.
-            .filter(|bytes| chain_token(bytes) == text);
+        // Only a token that spells its bytes as a chain token does, so it reads back the same.
+        let chain = chain_bytes(text).filter(|bytes| chain_token(bytes) == text);
         match chain {
             Some(bytes) => Self::RcanChain(bytes),
             None => Self::Text(text.to_owned()),
@@ -287,20 +274,12 @@ impl TryFrom<WireToken> for Token {
 fn check_token(token: &WireToken) -> Result<(), Error> {
     let long = match token {
         WireToken::Text(text) => text.len() > MAX_TEXT_TOKEN,
-        WireToken::RcanChain(bytes) => bytes.len() > MAX_CHAIN_TOKEN,
+        WireToken::RcanChain(bytes) => bytes.len() > MAX_CHAIN_BYTES,
     };
     if long {
         return Err(invalid("the token is too long"));
     }
     Ok(())
-}
-
-/// Returns the token form of an rcan chain's binary form: `rcan2:` and its lowercase, unpadded base32.
-fn chain_token(bytes: &[u8]) -> String {
-    let encoded = data_encoding::BASE32_NOPAD
-        .encode(bytes)
-        .to_ascii_lowercase();
-    format!("{RCAN_CHAIN_PREFIX}{encoded}")
 }
 
 impl From<&BroadcastTicket> for Wire {
@@ -589,7 +568,7 @@ mod tests {
             peer,
             path: vec![Segment::Name("cam".into())],
             relay: None,
-            token: Some(WireToken::RcanChain(vec![0; MAX_CHAIN_TOKEN + 1])),
+            token: Some(WireToken::RcanChain(vec![0; MAX_CHAIN_BYTES + 1])),
         };
         assert!(refused(&encode(&chain), "too long"));
     }
@@ -616,7 +595,7 @@ mod tests {
             .with_token(token(&"j".repeat(MAX_TEXT_TOKEN + 1)))
             .expect_err("a JWT past the bound");
         assert!(matches!(err, Error::InvalidTicket { .. }), "{err}");
-        let chain = chain_token(&vec![0; MAX_CHAIN_TOKEN + 1]);
+        let chain = chain_token(&vec![0; MAX_CHAIN_BYTES + 1]);
         let err = at()
             .with_token(token(&chain))
             .expect_err("a chain past the bound");
@@ -661,13 +640,6 @@ mod tests {
         let overlong = [&[0x80, 0x00][..], &bytes[1..]].concat();
         let overlong = format!("irl:{}", data_encoding::BASE32_NOPAD.encode(&overlong));
         assert!(overlong.parse::<Ticket>().is_err(), "{overlong}");
-    }
-
-    #[cfg(feature = "rcan")]
-    #[test]
-    fn the_chain_bound_is_the_verifiers() {
-        use moq_ext_access::policy::{MAX_LINK_BYTES, MAX_LINKS};
-        assert_eq!(MAX_CHAIN_TOKEN, 1 + MAX_LINKS * (2 + MAX_LINK_BYTES));
     }
 
     #[test]
