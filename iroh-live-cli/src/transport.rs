@@ -241,7 +241,7 @@ pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
         ticket = ticket.with_relay(relay);
     }
     if let Some(token) = args.viewer_token()? {
-        ticket = ticket.with_token(token);
+        ticket = ticket.with_token(token)?;
     }
     match (args.no_serve, args.relay) {
         (true, None) => warn!(
@@ -414,7 +414,8 @@ mod tests {
         let direct = LiveLayout::default()
             .ticket(peer, "cam")
             .expect("a ticket")
-            .with_token("a.signed.jwt".parse().expect("a token"));
+            .with_token("a.signed.jwt".parse().expect("a token"))
+            .expect("a short token");
         let relayed = direct
             .clone()
             .with_relay(iroh::SecretKey::generate().public());

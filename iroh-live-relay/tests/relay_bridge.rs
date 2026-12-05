@@ -3500,7 +3500,8 @@ async fn a_ticket_viewer_presents_the_tickets_token() {
     let token = jwt(&keys, claims(&[], &[ticket.path().as_str()]));
     let ticket = ticket
         .with_relay(relay.iroh_id)
-        .with_token(token.parse().expect("not empty"));
+        .with_token(token.parse().expect("not empty"))
+        .expect("a short token");
     // The ticket survives its string form, as a viewer gets it.
     let ticket: iroh_live::BroadcastTicket = ticket.to_string().parse().expect("a ticket");
 
@@ -3534,11 +3535,14 @@ async fn a_refused_ticket_token_fails_the_subscribe() {
     let ticket = ticket.with_relay(relay.iroh_id);
 
     let (_endpoint, viewer) = relay_node().await;
-    let forged = ticket.clone().with_token(
-        jwt(&signing_keys(), claims(&[], &[&path]))
-            .parse()
-            .expect("a token"),
-    );
+    let forged = ticket
+        .clone()
+        .with_token(
+            jwt(&signing_keys(), claims(&[], &[&path]))
+                .parse()
+                .expect("a token"),
+        )
+        .expect("a short token");
     let err = step("refused", viewer.subscribe_ticket(&forged))
         .await
         .expect_err("a token from other keys");
@@ -3555,7 +3559,9 @@ async fn a_refused_ticket_token_fails_the_subscribe() {
 
     let past = SystemTime::now() - Duration::from_secs(60);
     let token = jwt(&keys, expiring_at(claims(&[], &[&path]), past));
-    let expired = ticket.with_token(token.parse().expect("a token"));
+    let expired = ticket
+        .with_token(token.parse().expect("a token"))
+        .expect("a short token");
     let err = step("expired", viewer.subscribe_ticket(&expired))
         .await
         .expect_err("an expired token");
@@ -3664,11 +3670,15 @@ async fn a_relay_ticket_resolves_only_through_its_relay() {
     .expect("the other relay pulls the ticket");
     first_frame(&through_other.broadcast(), "catalog.json").await;
 
-    let forged = ticket.clone().with_relay(named.iroh_id).with_token(
-        jwt(&signing_keys(), claims(&[], &[&path]))
-            .parse()
-            .expect("a token"),
-    );
+    let forged = ticket
+        .clone()
+        .with_relay(named.iroh_id)
+        .with_token(
+            jwt(&signing_keys(), claims(&[], &[&path]))
+                .parse()
+                .expect("a token"),
+        )
+        .expect("a short token");
     let err = step("refused", viewer.subscribe_ticket(&forged))
         .await
         .expect_err("the other relay served a ticket that names the refusing one");
@@ -3676,7 +3686,8 @@ async fn a_relay_ticket_resolves_only_through_its_relay() {
 
     let valid = ticket
         .with_relay(named.iroh_id)
-        .with_token(jwt(&keys, claims(&[], &[&path])).parse().expect("a token"));
+        .with_token(jwt(&keys, claims(&[], &[&path])).parse().expect("a token"))
+        .expect("a short token");
     let through_named = step(
         "subscribe through the named relay",
         viewer.subscribe_ticket(&valid),
@@ -3709,7 +3720,9 @@ async fn a_ticket_with_a_token_in_the_path_is_refused() {
     let _ = tracing_subscriber::fmt::try_init();
     let relay = TestRelay::shipped().open_pulls().start().await;
     let (publisher, broadcast, ticket) = start_publisher("leaky").await;
-    let leaky = ticket.with_token("a.signed.jwt".parse().expect("a token"));
+    let leaky = ticket
+        .with_token("a.signed.jwt".parse().expect("a token"))
+        .expect("a short token");
 
     let (_endpoint, viewer) = relay_node().await;
     let url = format!("iroh://{}/{leaky}", relay.iroh_id)
@@ -3730,7 +3743,9 @@ async fn a_ticket_with_a_token_in_the_path_is_refused_on_every_transport() {
     let _ = tracing_subscriber::fmt::try_init();
     let relay = TestRelay::shipped().open_pulls().http().start().await;
     let (publisher, broadcast, ticket) = start_publisher("leaky").await;
-    let leaky = ticket.with_token("a.signed.jwt".parse().expect("a token"));
+    let leaky = ticket
+        .with_token("a.signed.jwt".parse().expect("a token"))
+        .expect("a short token");
     let name = leaky.to_string();
 
     let _browser = browser_at(&relay, &name, None).await;

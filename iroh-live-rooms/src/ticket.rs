@@ -22,10 +22,13 @@ pub struct RoomTicket {
 
 impl RoomTicket {
     /// Creates a ticket for `topic_id`, bootstrapping from `bootstrap`.
+    ///
+    /// It keeps the first [`Ticket::MAX_BOOTSTRAP`] peers, as many as a
+    /// ticket string holds, so every ticket that builds parses.
     #[must_use]
     pub fn new(topic_id: TopicId, bootstrap: impl IntoIterator<Item = EndpointId>) -> Self {
         Self {
-            bootstrap: bootstrap.into_iter().collect(),
+            bootstrap: bootstrap.into_iter().take(Ticket::MAX_BOOTSTRAP).collect(),
             topic_id,
         }
     }
@@ -101,6 +104,18 @@ impl<'de> Deserialize<'de> for RoomTicket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ticket keeps as many bootstrap peers as its string holds, so it parses back as it was built.
+    #[test]
+    fn a_ticket_with_many_peers_parses_back() {
+        let peers = (0..=Ticket::MAX_BOOTSTRAP)
+            .map(|_| iroh::SecretKey::generate().public())
+            .collect::<Vec<_>>();
+        let ticket = RoomTicket::new(RoomTicket::generate().topic_id(), peers.clone());
+        assert_eq!(ticket.bootstrap(), &peers[..Ticket::MAX_BOOTSTRAP]);
+        let parsed: RoomTicket = ticket.to_string().parse().expect("parse");
+        assert_eq!(parsed, ticket);
+    }
 
     #[test]
     fn a_ticket_round_trips_through_its_string() {

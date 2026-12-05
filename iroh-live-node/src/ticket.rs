@@ -55,6 +55,8 @@ pub enum Ticket {
         /// The gossip topic that identifies the room.
         topic: [u8; 32],
         /// The peers a joiner contacts first.
+        ///
+        /// The string form holds the first [`MAX_BOOTSTRAP`](Self::MAX_BOOTSTRAP) of them.
         bootstrap: Vec<EndpointId>,
     },
 }
@@ -84,7 +86,7 @@ pub enum Ticket {
 /// let path = Path::new(&format!("live/{peer}/studio"))?;
 /// let ticket = BroadcastTicket::at(peer, path)
 ///     .with_relay(relay)
-///     .with_token("a.signed.jwt".parse()?);
+///     .with_token("a.signed.jwt".parse()?)?;
 /// assert!(ticket.to_string().starts_with("irl:"));
 /// let parsed: BroadcastTicket = ticket.to_string().parse()?;
 /// assert_eq!(parsed, ticket);
@@ -126,10 +128,16 @@ impl BroadcastTicket {
     /// The token is a JWT or an rcan chain. The viewer presents it to the
     /// ticket's relay, or, for a ticket without a relay, to the publisher
     /// when it dials it, as [`ConnectOptions::with_token`](crate::ConnectOptions::with_token) does.
-    #[must_use]
-    pub fn with_token(mut self, token: Token) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::InvalidTicket`] for a token longer than parsing
+    /// accepts: a JWT over 8 KiB, or an rcan chain of more links or bytes
+    /// than a verifier takes. Every ticket that builds thus parses.
+    pub fn with_token(mut self, token: Token) -> Result<Self, Error> {
+        check_token(&WireToken::from(&token))?;
         self.token = Some(token);
-        self
+        Ok(self)
     }
 
     /// Returns a copy of this ticket without its token, to log or to share in a browser link.
@@ -266,18 +274,25 @@ impl TryFrom<WireToken> for Token {
     type Error = Error;
 
     fn try_from(token: WireToken) -> Result<Self, Self::Error> {
+        check_token(&token)?;
         let text = match token {
-            WireToken::Text(text) if text.len() > MAX_TEXT_TOKEN => {
-                return Err(invalid("the token is too long"));
-            }
-            WireToken::RcanChain(bytes) if bytes.len() > MAX_CHAIN_TOKEN => {
-                return Err(invalid("the token is too long"));
-            }
             WireToken::Text(text) => text,
             WireToken::RcanChain(bytes) => chain_token(&bytes),
         };
         text.parse().map_err(|_| invalid("empty token"))
     }
+}
+
+/// Refuses a token longer than a ticket may hold.
+fn check_token(token: &WireToken) -> Result<(), Error> {
+    let long = match token {
+        WireToken::Text(text) => text.len() > MAX_TEXT_TOKEN,
+        WireToken::RcanChain(bytes) => bytes.len() > MAX_CHAIN_TOKEN,
+    };
+    if long {
+        return Err(invalid("the token is too long"));
+    }
+    Ok(())
 }
 
 /// Returns the token form of an rcan chain's binary form: `rcan2:` and its lowercase, unpadded base32.
@@ -378,10 +393,15 @@ impl fmt::Display for Ticket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Broadcast(ticket) => ticket.fmt(f),
+            // Parsing refuses more, so the string leaves the rest out.
             Self::Room { topic, bootstrap } => write_wire(
                 &Wire::RoomV1 {
                     topic: *topic,
-                    bootstrap: bootstrap.clone(),
+                    bootstrap: bootstrap
+                        .iter()
+                        .take(Self::MAX_BOOTSTRAP)
+                        .copied()
+                        .collect(),
                 },
                 f,
             ),
@@ -519,7 +539,10 @@ mod tests {
         assert_eq!(round_trip(&plain), plain);
         let relayed = plain.clone().with_relay(id());
         assert_eq!(round_trip(&relayed), relayed);
-        let with_token = relayed.clone().with_token(token("a.signed.jwt"));
+        let with_token = relayed
+            .clone()
+            .with_token(token("a.signed.jwt"))
+            .expect("a short token");
         let parsed = round_trip(&with_token);
         assert_eq!(parsed, with_token);
         assert_eq!(parsed.token().map(Token::as_str), Some("a.signed.jwt"));
@@ -555,9 +578,13 @@ mod tests {
         };
         assert!(refused(&encode(&room), "too many bootstrap peers"));
 
-        let path = format!("live/{peer}/cam");
-        let jwt = ticket(peer, &path).with_token(token(&"j".repeat(MAX_TEXT_TOKEN + 1)));
-        assert!(refused(&jwt.to_string(), "too long"));
+        let jwt = Wire::BroadcastV1 {
+            peer,
+            path: vec![Segment::Name("cam".into())],
+            relay: None,
+            token: Some(WireToken::Text("j".repeat(MAX_TEXT_TOKEN + 1))),
+        };
+        assert!(refused(&encode(&jwt), "too long"));
         let chain = Wire::BroadcastV1 {
             peer,
             path: vec![Segment::Name("cam".into())],
@@ -565,6 +592,35 @@ mod tests {
             token: Some(WireToken::RcanChain(vec![0; MAX_CHAIN_TOKEN + 1])),
         };
         assert!(refused(&encode(&chain), "too long"));
+    }
+
+    /// Building keeps to the bounds parsing holds, so every ticket that prints parses.
+    #[test]
+    fn a_ticket_that_builds_parses() {
+        let room = Ticket::Room {
+            topic: [7; 32],
+            bootstrap: (0..=Ticket::MAX_BOOTSTRAP).map(|_| id()).collect(),
+        };
+        match room.to_string().parse::<Ticket>().expect("a room") {
+            Ticket::Room { bootstrap, .. } => assert_eq!(bootstrap.len(), Ticket::MAX_BOOTSTRAP),
+            other => panic!("not a room: {other:?}"),
+        }
+
+        let peer = id();
+        let at = || ticket(peer, &format!("live/{peer}/cam"));
+        let jwt = at()
+            .with_token(token(&"j".repeat(MAX_TEXT_TOKEN)))
+            .expect("at the bound");
+        assert_eq!(round_trip(&jwt), jwt);
+        let err = at()
+            .with_token(token(&"j".repeat(MAX_TEXT_TOKEN + 1)))
+            .expect_err("a JWT past the bound");
+        assert!(matches!(err, Error::InvalidTicket { .. }), "{err}");
+        let chain = chain_token(&vec![0; MAX_CHAIN_TOKEN + 1]);
+        let err = at()
+            .with_token(token(&chain))
+            .expect_err("a chain past the bound");
+        assert!(matches!(err, Error::InvalidTicket { .. }), "{err}");
     }
 
     #[test]
@@ -643,7 +699,8 @@ mod tests {
         let peer = id();
         let with_chain = ticket(peer, &format!("live/{peer}/cam"))
             .with_relay(id())
-            .with_token(token(&chain_text));
+            .with_token(token(&chain_text))
+            .expect("a short chain");
         let parsed = round_trip(&with_chain);
         assert_eq!(parsed.token().map(Token::as_str), Some(chain_text.as_str()));
         let text = with_chain.to_string();
@@ -655,7 +712,9 @@ mod tests {
         );
         // A token that only looks like a chain keeps its exact text.
         let upper = format!("rcan2:{}", chain_text[6..].to_ascii_uppercase());
-        let kept = ticket(peer, "cam").with_token(token(&upper));
+        let kept = ticket(peer, "cam")
+            .with_token(token(&upper))
+            .expect("a short token");
         assert_eq!(round_trip(&kept), kept);
     }
 
@@ -698,7 +757,8 @@ mod tests {
         let secret = "eyJhbGciOiJIUzI1NiJ9.secret.signature";
         let ticket = ticket(id(), "cam")
             .with_relay(id())
-            .with_token(token(secret));
+            .with_token(token(secret))
+            .expect("a short token");
         let debug = format!("{ticket:?}");
         assert!(!debug.contains(secret), "{debug}");
         assert!(debug.contains("bytes"), "{debug}");

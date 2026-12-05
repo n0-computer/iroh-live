@@ -301,7 +301,10 @@ async fn a_direct_ticket_presents_its_token() {
     let mallory = Peer::bare(NodeConfig::default()).await;
     let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
 
-    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let ticket = cam
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
         .await
         .expect("the token admits bob");
@@ -328,7 +331,10 @@ async fn a_publisher_without_a_policy_ignores_a_tickets_token() {
     let bob = Peer::bare(NodeConfig::default()).await;
     let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
 
-    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let ticket = cam
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
         .await
         .expect("the token is ignored");
@@ -428,7 +434,8 @@ async fn a_tickets_token_leaves_the_viewers_other_sessions() {
 
     let ticket = cam
         .ticket()
-        .with_token(viewer_token_under(&bob, &alice.path("cam")));
+        .with_token(viewer_token_under(&bob, &alice.path("cam")))
+        .expect("a short token");
     let viewing = step("bob opens the ticket", bob.node.subscribe_ticket(&ticket))
         .await
         .expect("the token admits bob");
@@ -546,7 +553,10 @@ async fn two_tickets_with_other_tokens_for_one_publisher_both_read() {
     let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
     let mic = publish(&alice.node, alice.path("mic"), Audience::Granted).expect("publish");
 
-    let first = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let first = cam
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     let subscription = step("bob subscribes", bob.node.subscribe_ticket(&first))
         .await
         .expect("the token admits bob");
@@ -554,7 +564,10 @@ async fn two_tickets_with_other_tokens_for_one_publisher_both_read() {
 
     // Another chain for the same viewer, so another token.
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let second = mic.ticket().with_token(viewer_token(&bob, &alice));
+    let second = mic
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     assert_ne!(first.token(), second.token());
     let other = step("bob subscribes again", bob.node.subscribe_ticket(&second))
         .await
@@ -600,7 +613,8 @@ async fn a_refused_token_leaves_the_session_it_would_replace() {
     // A path the table does not route yet, so the ticket dials.
     let mic = moq_net::Path::new(&alice.path("mic")).expect("a path");
     let forged = iroh_live_node::BroadcastTicket::at(alice.id(), mic)
-        .with_token("not.a.chain".parse().expect("a token"));
+        .with_token("not.a.chain".parse().expect("a token"))
+        .expect("a short token");
     let err = step("bob subscribes with the forged token", async {
         bob.node.subscribe_ticket(&forged).await
     })
@@ -648,7 +662,10 @@ async fn a_tickets_token_leaves_the_session_the_publisher_opened() {
         .await
         .expect("bob admits alice");
 
-    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let ticket = cam
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
         .await
         .expect("the token admits bob");

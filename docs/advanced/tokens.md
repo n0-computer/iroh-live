@@ -167,7 +167,7 @@ subscription drops, and a refused or expired token fails the subscribe with
 # async fn run(node: Node, ticket: BroadcastTicket, relay: EndpointId, token: Token)
 # -> Result<(), Box<dyn std::error::Error>> {
 // The publisher's side: share this string.
-let shared = ticket.with_relay(relay).with_token(token).to_string();
+let shared = ticket.with_relay(relay).with_token(token)?.to_string();
 // The viewer's side.
 let subscription = node.subscribe_ticket(&shared.parse()?).await?;
 # drop(subscription);
