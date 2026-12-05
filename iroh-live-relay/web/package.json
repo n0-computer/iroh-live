@@ -4,9 +4,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite --open",
-    "build": "vite build"
+    "build": "vite build",
+    "test": "node --test src/*.test.ts"
   },
   "dependencies": {
+    "@moq/net": "0.3.5",
     "@moq/publish": "0.4.7",
     "@moq/watch": "0.5.4"
   },

@@ -305,6 +305,11 @@ jobs:
       - name: Build relay + CLI + examples
         run: cargo make e2e-prebuild
 
+      # The prebuild installed the web client's packages.
+      - name: Test the web client
+        working-directory: iroh-live-relay/web
+        run: npm test
+
       - name: Install Playwright
         working-directory: tests/e2e-browser
         run: |
