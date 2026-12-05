@@ -102,7 +102,10 @@ async fn a_plain_get_serves_the_viewer() {
             assert!(response.contains("<script"), "{path}: {response}");
             // An old `?jwt=` link must not leave in a `Referer`.
             let head = response.to_ascii_lowercase();
-            assert!(head.contains("referrer-policy: no-referrer"), "{path}: {response}");
+            assert!(
+                head.contains("referrer-policy: no-referrer"),
+                "{path}: {response}"
+            );
         }
         let response = step("the fingerprint", get(relay.port, "/certificate.sha256")).await;
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
@@ -193,14 +196,18 @@ async fn a_private_relay_beyond_loopback_serves_websocket_for_a_public_area_or_w
     assert!(result.is_err() && !refused(result), "no fallback to dial");
 
     let relay = start_with(private_beyond_loopback()).await;
-    let session = websocket(relay.port).await.expect("the public area's fallback");
+    let session = websocket(relay.port)
+        .await
+        .expect("the public area's fallback");
     assert_eq!(session.transport(), Some(moq_tokio::Transport::WebSocket));
 
-    let mut config = config;
     config.websocket = WebSocketFallback::On;
     let relay = start_with(config).await;
     // Served, and the session refused: it reads nothing without a token.
-    assert!(refused(websocket(relay.port).await), "the fallback is served");
+    assert!(
+        refused(websocket(relay.port).await),
+        "the fallback is served"
+    );
 
     let mut config = private_beyond_loopback();
     config.bind = "127.0.0.1:0".parse().expect("an address");

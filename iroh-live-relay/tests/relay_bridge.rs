@@ -2031,7 +2031,12 @@ async fn a_websocket_session_reads_a_private_path_only_with_a_valid_token() {
     let mut url = relay.url();
     url.query_pairs_mut()
         .append_pair("jwt", &jwt(&keys, claims(&["studio"], &[])));
-    let _publisher = established(noq_client().with_publisher(publisher.consume()).connect(url)).await;
+    let _publisher = established(
+        noq_client()
+            .with_publisher(publisher.consume())
+            .connect(url),
+    )
+    .await;
     routed(&relay.cluster.origin.consume(), "studio/cam").await;
 
     // Whether a WebSocket session with `token` sees the broadcast.
@@ -2048,13 +2053,25 @@ async fn a_websocket_session_reads_a_private_path_only_with_a_valid_token() {
             routed_soon(&reader, "studio/cam").await
         }
     };
-    assert!(!reads(None).await, "a session without a token read a private path");
+    assert!(
+        !reads(None).await,
+        "a session without a token read a private path"
+    );
     let forged = jwt(&signing_keys(), claims(&[], &["studio"]));
-    assert!(!reads(Some(forged)).await, "a forged token read a private path");
+    assert!(
+        !reads(Some(forged)).await,
+        "a forged token read a private path"
+    );
     let elsewhere = jwt(&keys, claims(&[], &["elsewhere"]));
-    assert!(!reads(Some(elsewhere)).await, "a token for another path read it");
+    assert!(
+        !reads(Some(elsewhere)).await,
+        "a token for another path read it"
+    );
     let valid = jwt(&keys, claims(&[], &["studio"]));
-    assert!(reads(Some(valid)).await, "a valid token did not read its path");
+    assert!(
+        reads(Some(valid)).await,
+        "a valid token did not read its path"
+    );
 }
 
 /// With a key file, a browser's token verifies against the keys the file holds now.

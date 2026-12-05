@@ -983,7 +983,11 @@ mod tests {
         for remote in ["127.0.0.1:5000", "[::1]:5000", "[::ffff:127.0.0.1]:5000"] {
             check_cleartext_token(&session(ws, remote), false).expect(remote);
         }
-        for remote in ["192.168.1.10:5000", "[fd00::1]:5000", "[::ffff:192.168.1.10]:5000"] {
+        for remote in [
+            "192.168.1.10:5000",
+            "[fd00::1]:5000",
+            "[::ffff:192.168.1.10]:5000",
+        ] {
             let err = check_cleartext_token(&session(ws, remote), false).expect_err(remote);
             assert!(err.contains("in clear"), "{err}");
             check_cleartext_token(&session(ws, remote), true).expect("--websocket on");
@@ -1018,4 +1022,5 @@ mod tests {
             ])
             .is_err()
         );
-    }}
+    }
+}

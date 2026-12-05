@@ -329,7 +329,12 @@ fn the_websocket_fallback_stays_off_where_it_would_carry_tokens_in_clear() {
     // Anonymous reads of the public area are in clear anyway, and the relay
     // refuses a token on `ws://` from another machine.
     assert!(serves(&["--auth-public-subscribe", "demo"]));
-    assert!(serves(&["--auth-key", key, "--auth-public-subscribe", "demo"]));
+    assert!(serves(&[
+        "--auth-key",
+        key,
+        "--auth-public-subscribe",
+        "demo"
+    ]));
     assert!(!serves(&[
         "--auth-key",
         key,
