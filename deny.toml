@@ -37,7 +37,8 @@ ignore = [
 
 [sources]
 allow-git = [
-    "https://github.com/moq-dev/moq",
+    # NOT FOR MERGE: moq-dev/moq is unused while every moq crate comes from the fork.
+    # "https://github.com/moq-dev/moq",
     # NOT FOR MERGE: the moq patch in the root Cargo.toml.
     "https://github.com/Frando/moq",
     "https://github.com/Frando/rind",
