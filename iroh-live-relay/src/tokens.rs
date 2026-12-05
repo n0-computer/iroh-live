@@ -8,7 +8,7 @@ use std::{
 
 use iroh::EndpointId;
 use moq_ext_access::policy::{
-    Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier,
+    Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, Revocations, TokenVerifier,
 };
 
 use crate::{Config, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
@@ -68,13 +68,23 @@ impl Decoded {
 
 impl IrohTokens {
     /// Creates a verifier of JWTs with `keys`, and of chains that the config's principals issued.
-    pub(crate) fn new(keys: Option<KeyFile>, config: &Config) -> Self {
+    pub(crate) fn new(
+        keys: Option<KeyFile>,
+        revoked: Option<Arc<dyn Revocations>>,
+        config: &Config,
+    ) -> Self {
         let principals = config
             .auth
             .rcan
             .principals
             .iter()
-            .map(|principal| RcanVerifier::new(principal.as_verifying_key()))
+            .map(|principal| {
+                let verifier = RcanVerifier::new(principal.as_verifying_key());
+                match &revoked {
+                    Some(revoked) => verifier.with_revocations(revoked.clone()),
+                    None => verifier,
+                }
+            })
             .collect();
         Self {
             keys,
@@ -250,7 +260,7 @@ mod tests {
     }
 
     fn tokens(principals: &[PublicKey], own_paths: bool) -> IrohTokens {
-        IrohTokens::new(None, &config(principals, own_paths))
+        IrohTokens::new(None, None, &config(principals, own_paths))
     }
 
     #[test]
@@ -313,7 +323,7 @@ mod tests {
         let principals = [team.public()];
         let mut limited = config(&principals, false);
         limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
-        let verifier = IrohTokens::new(None, &limited);
+        let verifier = IrohTokens::new(None, None, &limited);
         verifier
             .verify(
                 &reader_chain(&team, &device, in_hours(7 * 24)),
@@ -406,7 +416,7 @@ mod tests {
         let renewed = long
             .delegate(alice.as_signing_key(), holder, None, in_hours(1))
             .expect("alice holds the chain");
-        IrohTokens::new(None, &limited)
+        IrohTokens::new(None, None, &limited)
             .verify(&renewed.to_token(), &request(&alice))
             .expect_err("the first link is valid for longer than the limit");
     }

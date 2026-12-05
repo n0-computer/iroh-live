@@ -8,6 +8,7 @@
 use std::{
     collections::BTreeSet,
     future::IntoFuture,
+    path::Path,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -2785,6 +2786,41 @@ async fn a_browser_with_a_chain_is_refused() {
     assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
 }
 
+/// Writes the first link of `token`'s chain to the revocation file `revoked`, as an operator would.
+fn revoke_first_link(revoked: &Path, token: &str) {
+    let chain: Chain = token.parse().expect("a chain");
+    let link = chain.link_string(0).expect("a first link");
+    std::fs::write(revoked, format!("{link}\n")).expect("writes the file");
+}
+
+/// A link revoked while the relay runs closes a session that a custom policy over the relay's tokens admitted.
+#[tokio::test]
+async fn a_revocation_closes_a_session_a_custom_policy_admitted() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let revoked = NamedTempFile::new().expect("a temp file");
+    let mut config = principal_config(&team);
+    config.auth.rcan.revoked = Some(revoked.path().to_owned());
+    let relay = TestRelay::with_config(config).start().await;
+    let access = relay.access();
+    access
+        .set_iroh_policy(access.default_iroh_policy().filter(|_| true))
+        .expect("a private relay");
+
+    let (_endpoint, device) = relay_node().await;
+    let _cam = publish_at(&device, "tokens/cam");
+    let capability = MoqCapability::new().with_publish(prefix("tokens"));
+    let chain = delegated_chain(&team, device.id(), capability, Duration::from_secs(600));
+    let mut updates = relay.cluster.origin.consume().announced();
+    let link = attach_with_token(&device, &relay, Some(chain.clone()));
+    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+
+    revoke_first_link(revoked.path(), &chain);
+    retracted(&mut updates, "tokens/cam").await;
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    device.shutdown().await;
+}
+
 /// Returns the config of a private relay that takes a custom iroh policy, where clients publish at their own paths.
 fn for_a_custom_policy() -> Config {
     let mut config = Config::default();
@@ -3083,6 +3119,50 @@ async fn a_token_that_only_reads_the_ticket_path_does_not_pull() {
 
     jwt_holder.shutdown().await;
     reader.shutdown().await;
+    puller.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// A chain with read and use pulls nothing once one of its links is revoked.
+#[tokio::test]
+async fn a_revoked_chain_does_not_pull() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let (publisher, broadcast, ticket) = start_publisher("guarded").await;
+    let name = ticket.to_string();
+    let path = ticket.path().to_string();
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
+    let (_revoked_endpoint, revoked_holder) = relay_node().await;
+    let chain = delegated_chain(
+        &team,
+        revoked_holder.id(),
+        capability.clone(),
+        Duration::from_secs(600),
+    );
+    let revoked = NamedTempFile::new().expect("a temp file");
+    revoke_first_link(revoked.path(), &chain);
+    let mut config = principal_config(&team);
+    config.auth.rcan.revoked = Some(revoked.path().to_owned());
+    let relay = TestRelay::with_config(config).start().await;
+
+    let _revoked_link = attach_at_ticket(&revoked_holder, &relay, &name, Some(chain));
+    assert!(
+        !routed_soon(&relay.cluster.origin, &path).await,
+        "the relay pulled for a revoked chain"
+    );
+
+    let (_puller_endpoint, puller) = relay_node().await;
+    let chain = delegated_chain(&team, puller.id(), capability, Duration::from_secs(600));
+    let _puller_link = attach_at_ticket(&puller, &relay, &name, Some(chain));
+    assert!(
+        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
+        "the relay did not pull for a chain that is not revoked"
+    );
+
+    revoked_holder.shutdown().await;
     puller.shutdown().await;
     drop(broadcast);
     publisher.shutdown().await;

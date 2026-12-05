@@ -306,6 +306,17 @@ pub struct RcanConfig {
     /// subscribes, `write` publishes, and `read` with `use` pulls.
     #[arg(id = "rcan_principal", long = "rcan-principal", value_name = "KEY")]
     pub principals: Vec<iroh::PublicKey>,
+
+    /// Refuses rcan capability chains that hold a link this file lists.
+    ///
+    /// One link per line, as `irl rcan revoke` prints it, and `#` comments.
+    /// Any other line refuses the file. The relay reads it every second and
+    /// closes the sessions it now refuses. A new link applies at once, and a
+    /// list that drops a link once a second check reads the same file.
+    /// Replace the file by renaming a new one over it, so the relay never
+    /// reads it half-written.
+    #[arg(id = "rcan_revoked", long = "rcan-revoked", value_name = "PATH")]
+    pub revoked: Option<PathBuf>,
 }
 
 /// Returns the settings of an empty command line.

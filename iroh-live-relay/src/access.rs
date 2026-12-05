@@ -11,7 +11,7 @@ use iroh_live_node::{
     policy::{DynPolicy, PeerRequest, Policy},
 };
 use moq_auth::{Permissions, serve};
-use moq_ext_access::policy::{Verify, decide_within};
+use moq_ext_access::policy::{Revocations, Verify, decide_within};
 use moq_net::{Prefix, Prefixes};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
@@ -23,7 +23,7 @@ use crate::{
     iroh_sessions::{ANON, anonymous_policy, relay_policy},
     pull::{Client, PullGuard, Pulls},
     tokens::IrohTokens,
-    watched::KeyFile,
+    watched::{KeyFile, RevocationFile},
 };
 
 /// Whether a relay admits sessions without a token to everything, or only to its public area.
@@ -39,7 +39,7 @@ pub enum AccessMode {
     Private,
 }
 
-/// How often the relay checks its JWT key file for changes.
+/// How often the relay checks its JWT key file and its revocation file for changes.
 const FILE_CHECK: Duration = Duration::from_secs(1);
 
 /// The roots of the paths that name an iroh publisher, `live/<id>/...` and `rooms/<id>/...`.
@@ -54,8 +54,9 @@ fn reaches_owned(prefix: &Prefix) -> bool {
 ///
 /// Each relay builds one from its [`Config`] and its endpoint id, and
 /// [`Relay::access`](crate::Relay::access) returns it. It reads the JWT key
-/// file once a second, and has the live iroh sessions decided again when it
-/// changes. Clones are cheap and share all of it.
+/// file and the revocation file once a second, and has the live iroh
+/// sessions decided again when either changes. Clones are cheap and share
+/// all of it.
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
@@ -74,6 +75,7 @@ pub struct Access {
     /// The longest a token may stay valid from the time it is presented, [`Duration::MAX`] for no bound.
     pub(crate) max_token_lifetime: Duration,
     key_file: Option<KeyFile>,
+    revoked: Option<RevocationFile>,
     /// The startup line that names the access mode.
     summary: String,
     /// What the operator should know about the access at startup.
@@ -177,10 +179,21 @@ impl Access {
         }
         let mode = config.mode();
         let key_file = config.auth.key.as_deref().map(KeyFile::load).transpose()?;
+        let revoked = config
+            .auth
+            .rcan
+            .revoked
+            .as_deref()
+            .map(RevocationFile::load)
+            .transpose()?;
         // A private relay verifies every token, so one it has no key or
         // principal for is refused, never taken for no token at all.
-        let tokens =
-            (mode == AccessMode::Private).then(|| IrohTokens::new(key_file.clone(), config));
+        let tokens = (mode == AccessMode::Private).then(|| {
+            let revoked = revoked
+                .clone()
+                .map(|file| Arc::new(file) as Arc<dyn Revocations>);
+            IrohTokens::new(key_file.clone(), revoked, config)
+        });
         let anonymous = config.anonymous();
         let browsers = match (config.auth.url.is_some(), mode) {
             (true, _) => Browsers::AuthServer,
@@ -221,6 +234,7 @@ impl Access {
             max_session: config.auth.max_session,
             max_token_lifetime: config.auth.max_token_lifetime,
             key_file,
+            revoked,
             summary,
             warnings,
             changes: Arc::new(watch::Sender::new(0)),
@@ -228,20 +242,27 @@ impl Access {
         })
     }
 
-    /// Reads the key file once a second, and counts its changes.
+    /// Reads the key file and the revocation file once a second, and counts their changes.
     ///
     /// Must run within a tokio runtime.
     pub(crate) fn check_files(&mut self) {
-        let Some(keys) = self.key_file.clone() else {
+        if self.key_file.is_none() && self.revoked.is_none() {
             return;
-        };
-        let changes = self.changes.clone();
+        }
+        let (keys, revoked, changes) = (
+            self.key_file.clone(),
+            self.revoked.clone(),
+            self.changes.clone(),
+        );
         let task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(FILE_CHECK);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 interval.tick().await;
-                if keys.refresh() {
+                // `|`, not `||`: both files are read on every tick.
+                let changed = keys.as_ref().is_some_and(KeyFile::refresh)
+                    | revoked.as_ref().is_some_and(RevocationFile::refresh);
+                if changed {
                     changes.send_modify(|count| *count += 1);
                 }
             }
@@ -421,6 +442,11 @@ impl Config {
             // Every token session would get a GOAWAY on admission and redial at once.
             return Err(config_error(
                 "--max-session must be at least a second; it bounds how long a token session lasts",
+            ));
+        }
+        if auth.rcan.revoked.is_some() && auth.rcan.principals.is_empty() {
+            return Err(config_error(
+                "--rcan-revoked applies to rcan chains, but no --rcan-principal verifies them",
             ));
         }
         let admits_a_reader =

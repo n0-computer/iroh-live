@@ -44,7 +44,7 @@ enum Command {
     Key(args::KeyArgs),
     /// Publish a capture device or a media file.
     Publish(Box<args::PublishArgs>),
-    /// Mint or delegate rcan capability chains.
+    /// Mint, delegate, inspect or revoke rcan capability chains.
     #[command(subcommand)]
     Rcan(args::RcanCommand),
     /// Record a remote broadcast to a file, without a window.

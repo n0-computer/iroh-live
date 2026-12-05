@@ -186,7 +186,7 @@ binds with one.
 
 ## `irl rcan`
 
-`irl rcan` mints and delegates the rcan capability chains
+`irl rcan` mints, delegates, inspects and revokes the rcan capability chains
 that a media relay's `--rcan-principal` accepts. See
 [Use tokens](../advanced/tokens.md#on-the-media-relay).
 
@@ -195,6 +195,8 @@ irl rcan mint --key <NAME> --to <KEY> [--subscribe <PREFIX>]... [--subscribe-all
   [--publish <PREFIX>]... [--all] [--pull] [--ttl <DURATION>] [--out <PATH>]
 irl rcan delegate <PATH> --key <NAME> --to <KEY> [--subscribe <PREFIX>]... [--subscribe-all] \
   [--publish <PREFIX>]... [--pull] [--ttl <DURATION>] [--out <PATH>]
+irl rcan inspect <PATH>
+irl rcan revoke <PATH> --link <N>
 ```
 
 `mint` issues a new chain, signed with the principal's stored key
@@ -222,6 +224,21 @@ would. `--ttl` is how long the new link is valid (default: `1h`), such as
 relay refuses a chain valid for longer than its `--max-token-lifetime`, 30
 days by default. Every command that reads a chain, `irl publish
 --relay-token-file` too, takes either form.
+
+`inspect` prints each link: its issuer, its audience, its expiry,
+and its grants in the text form, such as `read:moq/live/` or
+`write:moq/live/alice/`. It then prints the grant of the whole chain
+under `moq/`, which is what every link grants, and the grants a media
+relay ignores because they name no moq path. `inspect` escapes control
+and format characters in the paths it prints, since a chain comes from
+anyone.
+
+`revoke` prints link `--link` of the chain, counting from 1 as `inspect`
+does, as a line for the media relay's `--rcan-revoked` file. The media relay
+then refuses every chain that holds that link, including the chains delegated
+on from it. It revokes that link and not its key: a new link to the same key
+is valid until its own line is in the file, see
+[Revocation](relay.md#revocation).
 
 ## `irl watch`
 

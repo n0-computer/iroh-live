@@ -24,7 +24,7 @@
 //!
 //! A moq path `P` is the resource `<mount>/P/`.
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, collections::BTreeMap, fmt};
 
 use moq_net::{Prefix, Prefixes};
 use serde::{Deserialize, Serialize};
@@ -44,8 +44,8 @@ const ALL_ADMIN: u8 = (1 << 6) - 1;
 bitflags::bitflags! {
     /// A set of the resource form's verbs, with the bit each sets in a boundary.
     ///
-    /// A moq node acts on `read`, `write` and `use`. It still decodes the
-    /// others, so a chain that carries them round-trips.
+    /// A moq node acts on `read`, `write` and `use`. It still decodes and spells
+    /// the others, so a chain that carries them round-trips and shows them.
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
     pub(crate) struct Verbs: u8 {
         /// Reads a resource, which lets a moq holder subscribe.
@@ -60,6 +60,22 @@ bitflags::bitflags! {
         const USE = 1 << 4;
         /// Configures a resource, which a moq node ignores.
         const CONFIGURE = 1 << 5;
+    }
+}
+
+impl fmt::Display for Verbs {
+    /// Spells the set as the text form does: `all`, or the verbs joined by commas.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_all() {
+            return f.write_str("all");
+        }
+        for (nth, (name, _)) in self.iter_names().enumerate() {
+            if nth > 0 {
+                f.write_str(",")?;
+            }
+            f.write_str(&name.to_ascii_lowercase())?;
+        }
+        Ok(())
     }
 }
 
@@ -267,6 +283,27 @@ impl ResourceCap {
             .filter_map(|(start, end)| moq_prefix(mount, start, end.as_deref()))
             .collect()
     }
+
+    /// Returns each grant in the text form, with whether it names a moq path under `mount`.
+    ///
+    /// Each verb's maximal intervals are spelled once, so `read:moq/live/`
+    /// with `read,write:moq/live/alice/` spells as `read:moq/live/` and
+    /// `write:moq/live/alice/`.
+    pub(crate) fn spell(&self, mount: &str) -> Vec<(String, bool)> {
+        let mut grants: BTreeMap<(Vec<u8>, Option<Vec<u8>>), Verbs> = BTreeMap::new();
+        for verb in Verbs::all().iter() {
+            for interval in self.intervals(verb) {
+                grants.entry(interval).or_default().insert(verb);
+            }
+        }
+        grants
+            .into_iter()
+            .map(|((start, end), verbs)| {
+                let text = format!("{verbs}:{}", spell_resource(&start, end.as_deref()));
+                (text, moq_prefix(mount, &start, end.as_deref()).is_some())
+            })
+            .collect()
+    }
 }
 
 /// Returns the canonical boundaries for `values`, whose keys strictly increase.
@@ -323,6 +360,18 @@ fn moq_prefix(mount: &str, start: &[u8], end: Option<&[u8]>) -> Option<Prefix> {
     let path = start.strip_prefix(root.as_bytes())?.strip_suffix(b"/")?;
     let prefix: Prefix = std::str::from_utf8(path).ok()?.parse().ok()?;
     (!prefix.is_empty() && holds_subtree(start)).then_some(prefix)
+}
+
+/// Spells the keys from `from` up to `to` as a resource, or as a range if no resource fits.
+fn spell_resource(from: &[u8], to: Option<&[u8]>) -> String {
+    let text = |bytes: &[u8]| super::escape_untrusted(&String::from_utf8_lossy(bytes));
+    match to {
+        None if from.is_empty() => "*".to_owned(),
+        Some(to) if to.strip_suffix(&[0]) == Some(from) => text(from),
+        Some(to) if from.ends_with(b"/") && successor(from).as_deref() == Some(to) => text(from),
+        Some(to) => format!("[{}, {})", text(from), text(to)),
+        None => format!("[{}, )", text(from)),
+    }
 }
 
 #[cfg(test)]
@@ -456,9 +505,34 @@ mod tests {
         assert_eq!(team.meet(&ResourceCap::default()), ResourceCap::default());
     }
 
-    /// Each verb keeps its bit of the shared layout.
     #[test]
-    fn verbs_keep_their_bits() {
+    fn a_grant_spells_as_the_text_form() {
+        let mut cap = ResourceCap::prefix(b"moq/live/", Verbs::READ);
+        cap.grant_prefix(b"moq/live/alice/", Verbs::READ | Verbs::WRITE);
+        cap.grant_prefix(b"secret/app/", Verbs::READ | Verbs::LIST);
+        assert_eq!(
+            cap.spell("moq"),
+            [
+                ("read:moq/live/".to_owned(), true),
+                ("write:moq/live/alice/".to_owned(), true),
+                ("read,list:secret/app/".to_owned(), false),
+            ]
+        );
+        assert_eq!(
+            ResourceCap::prefix(b"", Verbs::all()).spell("moq"),
+            [("all:*".to_owned(), true)]
+        );
+        let odd = decode_boundaries(&[(b"moq/a/", Verbs::READ.bits()), (b"moq/c/", 0)])
+            .expect("canonical");
+        assert_eq!(
+            odd.spell("moq"),
+            [("read:[moq/a/, moq/c/)".to_owned(), true)]
+        );
+    }
+
+    /// Each verb keeps its bit of the shared layout and its name in the text form.
+    #[test]
+    fn verbs_keep_their_bits_and_text() {
         assert_eq!(Verbs::all().bits(), (1 << 6) - 1);
         assert_eq!(
             Verbs::all()
@@ -466,6 +540,21 @@ mod tests {
                 .map(|verb| verb.bits())
                 .collect::<Vec<_>>(),
             [1, 2, 4, 8, 16, 32]
+        );
+        assert_eq!(
+            (Verbs::LIST | Verbs::DESTROY | Verbs::CONFIGURE).to_string(),
+            "list,destroy,configure"
+        );
+        assert_eq!((Verbs::READ | Verbs::USE).to_string(), "read,use");
+        assert_eq!(Verbs::all().to_string(), "all");
+    }
+
+    #[test]
+    fn a_control_character_is_spelled_escaped() {
+        let cap = ResourceCap::prefix(b"moq/a\x1b[2J/", Verbs::READ);
+        assert_eq!(
+            cap.spell("moq"),
+            [("read:moq/a\\u{1b}[2J/".to_owned(), true)]
         );
     }
 
@@ -513,6 +602,10 @@ mod tests {
         ])
         .expect("canonical");
         assert!(single.moq_prefixes("moq", Verbs::READ).is_empty());
+        assert_eq!(
+            single.spell("moq"),
+            [("read:moq/live/alice".to_owned(), false)]
+        );
         // Nor does a prefix `moq/live/alice` reach `moq/live/alicea/`.
         assert!(
             !ResourceCap::prefix(b"moq/live/alice/", Verbs::READ)

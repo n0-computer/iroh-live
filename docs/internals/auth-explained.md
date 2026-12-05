@@ -545,7 +545,7 @@ before the old ones expire.
 The media relay is open with `--auth-open`, private with any other
 `--auth-*` or `--rcan-*` setting, and refuses to start without either. `Relay::bind` builds the media relay's
 `Access` from the flags. It is the one owner of both doors' rules, the
-key file and the token verifier.
+key file, the revocations and the token verifier.
 
 - *iroh clients* come in through the media relay's iroh session handler,
   which knows their endpoint id. On an open media relay it decides each
@@ -554,7 +554,8 @@ key file and the token verifier.
   `Verify` over the media relay's token verifier, with the public prefixes
   as its fallback, or a refusal without them. An embedder's policy from
   `Access::set_iroh_policy` replaces the default one.
-- When the key file changes, or the policy is replaced, the media relay decides every live iroh session again. A
+- When the key file or the revocation file changes, or the policy is
+  replaced, the media relay decides every live iroh session again. A
   session the new decision refuses closes, and one whose grant changed gets
   a GOAWAY, so its relay link dials a new session while the old one serves.
 - *Browsers* come in through moq-relay's server. On an open media relay,
@@ -596,10 +597,13 @@ first hop. Options include forwarding only `Granted` publications on links
 that declare themselves forwarders, rcan capabilities to serve a path to a
 set, and end-to-end encryption.
 
-**Revocation of rcan chains.** A chain stays valid until its earliest link
-expires. Neither a list of revoked links nor revocation statements signed by
-a link's issuer are read yet. Short-lived links and `--max-token-lifetime`
-bound the damage meanwhile.
+**Signed revocation of rcan chains.** A chain stays valid until its earliest
+link expires, unless the verifier's `Revocations` set lists one of its
+links. The media relay fills that set from its `--rcan-revoked` file,
+which the operator writes, and an embedder may fill it from any source.
+Revocation statements signed by a link's issuer, which a holder could
+publish without the operator, are not read yet. Short-lived links and
+`--max-token-lifetime` bound the damage meanwhile.
 
 ## Cheat sheet
 

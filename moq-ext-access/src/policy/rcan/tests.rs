@@ -1,4 +1,8 @@
-use std::fmt;
+use std::{
+    collections::BTreeSet,
+    fmt,
+    sync::{Arc, Mutex},
+};
 
 use ed25519_dalek::SigningKey;
 
@@ -408,6 +412,9 @@ fn grants_on_other_resources_are_ignored() {
         .grant;
     assert_eq!(grant.publish, Prefixes::from(prefix("live/bob")));
     assert!(grant.subscribe.is_empty());
+    let summary = &chain.describe()[0];
+    assert_eq!(summary.grants, ["write:moq/live/bob/"]);
+    assert_eq!(summary.foreign, ["read,list:secret/app/"]);
 }
 
 /// A pull needs `read` and `use` on the ticket's path, in every link.
@@ -447,6 +454,70 @@ fn a_pull_needs_read_and_use() {
     alice_verifier()
         .verify_chain(&narrowed, &device(&phone), Purpose::Pull)
         .expect_err("the second link drops use");
+}
+
+/// A set of revoked links, for tests.
+#[derive(Debug, Default)]
+struct Revoked(Mutex<BTreeSet<Vec<u8>>>);
+
+impl Revocations for Revoked {
+    fn is_revoked(&self, link: &[u8]) -> bool {
+        self.0.lock().expect("poisoned").contains(link)
+    }
+}
+
+#[test]
+fn a_revoked_link_rejects_the_chain() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let chain = issue(&alice, &bob, &publish_under("bob"))
+        .delegate(&bob, phone.verifying_key(), None, hours(1))
+        .expect("delegated");
+    let revoked = Arc::new(Revoked::default());
+    let verifier = alice_verifier().with_revocations(revoked.clone());
+    verify(&verifier, &phone, &chain.to_token()).expect("nothing revoked");
+    let line = chain.link_string(1).expect("a second link");
+    let bytes = data_encoding::BASE32_NOPAD_NOCASE
+        .decode(line.as_bytes())
+        .expect("base32");
+    revoked.0.lock().expect("poisoned").insert(bytes);
+    let rejection = verify(&verifier, &phone, &chain.to_token()).expect_err("revoked");
+    assert!(rejection.reason().contains("link 2"), "{rejection}");
+    assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+    assert_eq!(chain.link_string(2), None);
+}
+
+/// A revocation line decodes only as a whole, signed link, so a typo never leaves the link valid.
+#[test]
+fn a_revocation_line_is_a_signed_link() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let chain = issue(&alice, &bob, &publish_under("bob"))
+        .delegate(&bob, phone.verifying_key(), None, hours(1))
+        .expect("delegated");
+    let line = chain.link_string(1).expect("a second link");
+    let link = Chain::parse_link(&line).expect("a link");
+    assert_eq!(link, chain.links[1].encode());
+    assert_eq!(
+        Chain::parse_link(&line.to_ascii_uppercase()).expect("any case"),
+        link
+    );
+    // A signature that does not verify, as from a flipped character.
+    let mut bytes = link.clone();
+    *bytes.last_mut().expect("a signature") ^= 1;
+    let flipped = data_encoding::BASE32_NOPAD
+        .encode(&bytes)
+        .to_ascii_lowercase();
+    let err = Chain::parse_link(&flipped).expect_err("a bad signature");
+    assert!(matches!(err, ChainError::BadSignature), "{err}");
+    for bad in [
+        chain.to_token(),
+        format!("{line} # bob's phone"),
+        format!("\u{feff}{line}"),
+        line[..line.len() - 4].to_owned(),
+        "mfrgg".to_owned(),
+        String::new(),
+    ] {
+        Chain::parse_link(&bad).expect_err("not a link");
+    }
 }
 
 /// An auto-delegation names no principal, so a chain that holds one is refused rather than forwarded.
@@ -555,9 +626,13 @@ fn a_capability_maps_to_its_resources_and_back() {
         .with_pull(prefix("live/alice"));
     let cap = capability.to_resource(MOUNT);
     assert_eq!(MoqCapability::from_resource(&cap, MOUNT), capability);
-    let mut expected = ResourceCap::prefix(b"moq/live/", Verbs::READ);
-    expected.grant_prefix(b"moq/live/alice/", Verbs::WRITE | Verbs::USE);
-    assert_eq!(cap, expected);
+    assert_eq!(
+        cap.spell(MOUNT)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect::<Vec<_>>(),
+        ["read:moq/live/", "write,use:moq/live/alice/"]
+    );
     let all = MoqCapability::all().to_resource(MOUNT);
     assert_eq!(
         all,

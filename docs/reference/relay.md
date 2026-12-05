@@ -39,6 +39,7 @@ the media relay at once.
 | `--auth-open` | off | Opens the media relay: anyone who reaches it reads every broadcast, see [Open](#open) |
 | `--auth-key <PATH>` | none | Verifies JWTs from browsers and iroh clients with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
 | `--rcan-principal <KEY>` | none | Accepts rcan capability chains that this key issued, from iroh clients. Repeatable |
+| `--rcan-revoked <PATH>` | none | Refuses chains that hold a link this file lists, see [Revocation](#revocation) |
 | `--auth-url <URL>` | none | Asks this auth server about every browser session, as moq-relay does |
 | `--auth-public-publish <PREFIX>` | none | Lets sessions without a token publish under these prefixes |
 | `--auth-public-subscribe <PREFIX>` | none | Lets sessions without a token subscribe under these prefixes |
@@ -126,6 +127,8 @@ each other:
   every path, so pass it alone, as `''`, if that is meant.
 - A private media relay that would admit no reader: no key, no principal, no
   public subscribe prefix and no `--auth-url`.
+- `--rcan-revoked` without `--rcan-principal`, or a file it names that
+  cannot be read.
 - A `--max-session` under a second, or a zero `--max-token-lifetime`.
 - An `--rcan-principal` that is the media relay's own endpoint id. Its
   secret key sits in the relay's data directory, so anyone who reads that
@@ -213,6 +216,35 @@ principal per media relay, or paths that only one of them serves.
 chains, and
 [Capability chains](../internals/auth-explained.md#capability-chains) has
 the format.
+
+### Revocation
+
+The media relay refuses a chain that holds a link its `--rcan-revoked` file
+lists, and so every chain delegated on from that link. The file holds one
+link per line, as the lowercase base32 of its encoding, which `irl rcan
+revoke` prints. Blank lines and lines starting with `#` are skipped. Every
+other line must be a whole link whose signature verifies, so a typo, a
+pasted `rcan2:` token or a comment after a link is an error: the media relay
+refuses to start with such a line, and keeps the links last read when a
+changed file has one.
+
+The media relay reads the file again every second, and decides every live
+iroh session again when the list changed, so a session through a newly
+revoked link closes. A new link applies at once. A list that drops a link
+applies only when the next check reads the same file, and a file that is
+gone or cannot be read keeps the links last read, so a file caught
+mid-rewrite lifts no revocation. Write the new list to another file, such
+as `revoked.txt.new`, and rename it over the old one with
+`mv revoked.txt.new revoked.txt`, so the media relay never reads it
+half-written: its new links still apply at once, and the links it drops on
+the second check. A byte order mark at the start of the file and Windows
+line endings are fine.
+
+A line revokes one link, not a key. A link names the key it delegates to,
+and the holder of the link before it can sign a new link to that same key,
+which no line in the file covers. When a device's key leaks, revoke its
+link, and have whoever delegated to it stop doing so, or revoke their link
+too and issue the rest of the chain again.
 
 ## Embedding
 
@@ -322,6 +354,7 @@ The media relay does not read `IROH_SECRET`. Its key lives in a file, see
 |---|---|
 | `$IROH_LIVE_RELAY_DATA/iroh_secret_key`, or `<data dir>/iroh-live-relay/iroh_secret_key` | The media relay's secret key, which fixes its endpoint id |
 | `--auth-key` | The JWT verification keys, read every second |
+| `--rcan-revoked` | Revoked chain links, read every second |
 
 `<data dir>` is the platform's data directory, such as `~/.local/share` on
 Linux. The media relay makes the directory and the key on its first start. A
