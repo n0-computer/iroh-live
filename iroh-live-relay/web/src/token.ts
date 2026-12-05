@@ -4,14 +4,19 @@
  * A link carries the token in its fragment, `#jwt=<TOKEN>`, which the browser
  * never sends to a server. `?jwt=` is read too, for older links, but it
  * reaches the server and the logs on the way, so the docs discourage it.
+ *
+ * This module imports nothing, so `node --test` runs its tests without a
+ * browser.
  */
 
 /**
  * Reads the token from the page's address and removes it from the address bar.
  *
- * Removing it keeps the token out of the history, out of a link copied from
- * the address bar, and out of the link the viewer writes when it starts
- * watching.
+ * Removing it keeps the token out of a link copied from the address bar, and
+ * out of the link the viewer writes when it starts watching. It does not
+ * remove the token from the browser's history: the address the page was
+ * opened with may stay there, in autocomplete and in a synced profile, so
+ * hand out short-lived tokens.
  */
 export function takeToken(): string | undefined {
   const url = new URL(window.location.href);
@@ -60,24 +65,18 @@ export function relayUrl(base: string, path: string, token: string | undefined):
   return { url: url.toString(), withheld: false, websocket };
 }
 
-/** Returns whether `hostname`, as a URL spells it, names this machine. */
-function isLoopback(hostname: string): boolean {
+/**
+ * Returns whether `hostname`, as a URL spells it, names this machine.
+ *
+ * A URL writes an IPv4-mapped address in hex, so `[::ffff:127.0.0.1]` is
+ * `[::ffff:7f00:1]` here.
+ */
+export function isLoopback(hostname: string): boolean {
   return (
     hostname === "localhost" ||
     hostname.endsWith(".localhost") ||
     hostname === "[::1]" ||
-    /^127\.\d+\.\d+\.\d+$/.test(hostname)
+    /^127\.\d+\.\d+\.\d+$/.test(hostname) ||
+    /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(hostname)
   );
-}
-
-/**
- * Returns why the page cannot connect with its token, if it cannot.
- *
- * Without the WebSocket fallback a page needs WebTransport, which a plain
- * `http:` page on another machine does not have, since it is not a secure
- * context.
- */
-export function unreachable(relay: RelayUrl): string | undefined {
-  if (relay.websocket || "WebTransport" in window) return undefined;
-  return "not connecting: this plain HTTP page would send the token in clear, open this page over https";
 }

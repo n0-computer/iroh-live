@@ -262,7 +262,9 @@ https://relay.example/?name=<TICKET>#jwt=<TOKEN>
 The browser does not send the fragment with the request for the page, so
 the token stays out of the request and the server's logs. The viewer then
 removes it from the address bar and presents it to the media relay that
-served the page, as `?jwt=` on its session URL. Over plain `http://` that
+served the page, as `?jwt=` on its session URL. The address the page was
+opened with can still stay in the browser's history, its autocomplete and a
+synced profile, so give such links short-lived tokens. Over plain `http://` that
 URL crosses the network in clear when the session falls back to WebSocket,
 so the viewer sends a token over plain HTTP only to a media relay on the
 same machine, and otherwise does not connect: serve the page over

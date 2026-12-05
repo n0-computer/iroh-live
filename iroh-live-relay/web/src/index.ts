@@ -1,6 +1,7 @@
 import MoqWatch from "@moq/watch/element";
 
-import { relayUrl, takeToken, unreachable } from "./token";
+import { connect } from "./connect";
+import { takeToken } from "./token";
 
 export { MoqWatch };
 
@@ -23,20 +24,10 @@ function startWatch(name: string) {
 
   // Logs the relay and the name, never the URL with the token.
   console.log("watch", { url: baseUrl, name: trimmed, token: token !== undefined });
-  const relay = relayUrl(baseUrl, trimmed, token);
-  if (relay.withheld) console.warn("not sending the token to a relay on another origin");
-  if (!relay.websocket) console.warn("no WebSocket fallback: it would send the token in clear");
-  // Read at each connection attempt, so set before the URL starts one.
-  watch.connection.websocket = { ...watch.connection.websocket, enabled: relay.websocket };
-  const blocked = unreachable(relay);
-  watch.url = blocked ? "" : relay.url;
+  const note = connect(watch, baseUrl, trimmed, token);
   watch.name = "";
 
-  nowWatching.textContent = relay.withheld
-    ? `${trimmed} (token not sent: the relay is on another origin)`
-    : blocked
-      ? `${trimmed} (${blocked})`
-      : trimmed;
+  nowWatching.textContent = note ? `${trimmed} (${note})` : trimmed;
   landing.style.display = "none";
   player.classList.add("active");
 
