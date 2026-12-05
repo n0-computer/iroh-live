@@ -214,6 +214,42 @@ fn a_broken_or_forged_chain_is_refused() {
     assert!(matches!(err, ChainError::BadSignature), "{err}");
 }
 
+/// A principal's first link followed by links that do not follow it is refused as broken, before their signatures are checked.
+///
+/// Anyone who holds a principal's first link, as a ticket carries it, can
+/// add links signed with keys of their own. Each such signature verifies,
+/// so only checking the links' issuers first keeps the relay from
+/// verifying all of them.
+#[test]
+fn links_that_do_not_follow_are_refused_before_their_signatures() {
+    let (alice, bob, mallory) = (key(1), key(2), key(9));
+    let issued = issue(&alice, &bob, &publish_under("bob")).links[0].encode();
+    // Signed by mallory, whom nobody delegated to, with the signature broken:
+    // checked first, it would be refused as a bad signature.
+    let junk = Delegation::delegate(
+        &mallory,
+        mallory.verifying_key(),
+        alice.verifying_key(),
+        &publish_under("bob").to_resource(MOUNT),
+        link_expiry(hours(1)),
+    );
+    let chain = chain_bytes(&[issued, forged(&junk), forged(&junk)]);
+    let err = Chain::from_bytes(&chain).expect_err("broken");
+    assert!(matches!(err, ChainError::Broken), "{err}");
+    // A verifier refuses it as unauthorized, like any chain that does not decode.
+    let token = format!(
+        "{CHAIN_PREFIX}{}",
+        data_encoding::BASE32_NOPAD
+            .encode(&chain)
+            .to_ascii_lowercase()
+    );
+    let rejection = verify(&alice_verifier(), &bob, &token).expect_err("broken");
+    assert!(
+        matches!(rejection.code(), moq_net::Error::Unauthorized),
+        "{rejection}"
+    );
+}
+
 #[test]
 fn a_link_over_the_size_limit_is_refused() {
     let err = Chain::from_bytes(&chain_bytes(&[vec![2; MAX_LINK_BYTES + 1]])).expect_err("large");

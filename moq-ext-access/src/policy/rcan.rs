@@ -544,6 +544,17 @@ impl Chain {
         if raw.iter().any(|link| link.len() > MAX_LINK_BYTES) {
             return Err(ChainError::TooLarge);
         }
+        // Each link must name the one before's audience as its issuer. Read
+        // from the unverified headers first, so a chain that anyone could
+        // extend with links of their own costs one signature, not one per link.
+        let keys = raw
+            .iter()
+            .map(|link| link_keys(link))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| ChainError::malformed("a link names no issuer and audience"))?;
+        if keys.windows(2).any(|pair| pair[1].0 != pair[0].1) {
+            return Err(ChainError::Broken);
+        }
         let links = raw
             .into_iter()
             .map(|link| Delegation::<ResourceCap>::decode(link).map_err(decode_error))
@@ -658,6 +669,19 @@ fn token_bytes(token: &str) -> Result<Vec<u8>, ChainError> {
     data_encoding::BASE32_NOPAD_NOCASE
         .decode(encoded.as_bytes())
         .map_err(|err| ChainError::malformed(format!("not base32: {err}")))
+}
+
+/// Returns the issuer and audience an encoded link names, without verifying its signature.
+///
+/// An encoded link is its version byte 2, the issuer's key and the
+/// audience's key, then the rest. Returns `None` for any other start.
+fn link_keys(link: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    let (2, rest) = link.split_first()? else {
+        return None;
+    };
+    let issuer = rest.get(..32)?.try_into().ok()?;
+    let audience = rest.get(32..64)?.try_into().ok()?;
+    Some((issuer, audience))
 }
 
 /// Maps rcan's error from decoding one link.
