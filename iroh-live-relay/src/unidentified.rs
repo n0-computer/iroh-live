@@ -366,6 +366,27 @@ mod tests {
         }
     }
 
+    /// A token that grants publishing only where an unidentified client may not is refused with a reason that names the rule.
+    #[test]
+    fn a_grant_the_own_paths_rule_empties_is_refused_by_name() {
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        let (access, _dir) = keyed(&key);
+        let mut claims = moq_auth::Claims::default()
+            .with_publish(["live".parse::<moq_auth::Prefix>().expect("a prefix")]);
+        claims.expires = Some(
+            (SystemTime::now() + Duration::from_secs(3600))
+                .try_into()
+                .expect("after 1970"),
+        );
+        let token = key.sign(&claims).expect("signed");
+        let session =
+            session_of(&request(Some(&format!("jwt={token}")), None), false).expect("a session");
+        let rejection = access
+            .decide_unidentified(&session, "/", Event::Connect)
+            .expect_err("nothing left to grant");
+        assert!(rejection.reason().contains("own paths"), "{rejection}");
+    }
+
     /// `?token=` is a credential for an unidentified client as for an identified one: verified, never ignored.
     #[test]
     fn a_token_query_is_a_credential() {

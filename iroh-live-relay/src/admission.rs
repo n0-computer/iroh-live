@@ -123,7 +123,8 @@ impl Access {
     ///
     /// # Errors
     ///
-    /// Returns the rejection: of a credential the relay cannot verify, with
+    /// Returns the rejection: of a grant that the own-paths rule leaves
+    /// empty, of a credential the relay cannot verify, with
     /// [`unavailable`](crate::watched::unavailable)'s code while the key
     /// file is unusable, of a chain, which needs an identified client, and of
     /// a session without a credential the relay has no rule for.
@@ -151,7 +152,16 @@ impl Access {
         // under the owned roots, whatever its token grants. The grant is
         // rooted where moq-relay roots it: its own root, or the dialed path.
         let root = grant.root.clone().unwrap_or_else(|| path.to_owned());
+        let granted = !grant.publish.path.is_empty();
         grant.publish.path = paths::own_publish(&grant.publish.path, &root, None);
+        if granted && grant.publish.path.is_empty() && grant.subscribe.path.is_empty() {
+            // Named here, rather than refused by moq-relay as a useless grant.
+            return Err(Rejection::new(format!(
+                "the token grants publishing only under {}, where only identified (iroh) \
+                 clients publish, at their own paths, and nothing else",
+                paths::owned_roots("or"),
+            )));
+        }
         Ok(grant)
     }
 
