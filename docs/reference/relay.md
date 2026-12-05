@@ -175,11 +175,12 @@ link.
 
 An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is
 refused: the media relay does not enforce rate caps on iroh sessions, and
-dropping the cap would grant more than the token states. An unidentified client presents
-its JWT as `?jwt=<token>` on its WebTransport URL, or as a SETUP token. A
-client that names one `?token=`, as an iroh client may, is refused rather
-than taken for a session without a token. A session that presents two
-different tokens is refused, whatever its client.
+dropping the cap would grant more than the token states. An unidentified
+client's JWT keeps its rate caps, which moq-relay enforces. Both kinds of
+client present a token the same ways: as `?jwt=<token>` or `?token=<token>`
+in the URL, or as a SETUP token. A session that presents two different
+tokens, a SETUP token of another kind, or one that is not UTF-8, is refused,
+whatever its client.
 
 ### Key changes
 
@@ -198,9 +199,12 @@ is decided again:
 - A session keeps serving while its policy decides it again. A policy that
   does not answer within ten seconds leaves the session as it was, and the
   next change asks again.
-- An unidentified client's session whose token no longer verifies loses its grant, and
-  moq-relay closes it. Otherwise it keeps its grant until its token or
-  `--max-session` expires.
+- An unidentified client's session is decided again by the same rules. One
+  the new decision refuses, such as for a token that no longer verifies,
+  loses its grant, and moq-relay closes it. One whose grant changed gets the
+  new grant in place, since moq-relay applies a changed lease to the live
+  session, rather than a GOAWAY. Otherwise it keeps its grant until its
+  token or `--max-session` expires.
 
 Both kinds of client verify with the same keys, which the media relay
 reads from the file itself, so a JWK and a JWK set are both fine and a

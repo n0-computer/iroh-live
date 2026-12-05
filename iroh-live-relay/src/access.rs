@@ -7,12 +7,11 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant,
     policy::{DynPolicy, PeerRequest, Policy},
 };
-use moq_auth::{Permissions, serve};
 use moq_ext_access::policy::{Verify, decide_within};
-use moq_net::{Prefix, Prefixes};
+use moq_net::Prefix;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::sync::watch;
@@ -20,8 +19,8 @@ use tracing::{debug, info};
 
 use crate::{
     Config, Error, OwnPaths,
-    iroh_sessions::{ANON, anonymous_policy},
-    paths::{owned_roots, reaches_owned, relay_policy},
+    admission::{ANON, Anonymous, identified_policy},
+    paths::{owned_roots, reaches_owned},
     pull::{Client, PullGuard, Pulls},
     tokens::IrohTokens,
     watched::KeyFile,
@@ -52,8 +51,10 @@ const FILE_CHECK: Duration = Duration::from_secs(1);
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
-    /// How the sessions of unidentified clients are decided.
-    pub(crate) unidentified: Unidentified,
+    /// Whether the `--auth-url` server decides unidentified clients, inside moq-relay.
+    pub(crate) auth_server: bool,
+    /// What a session without a credential gets.
+    pub(crate) anonymous: Anonymous,
     /// Decides iroh clients unless the relay got another policy.
     default_iroh: Arc<dyn DynPolicy<EndpointId>>,
     /// Decides iroh clients now: the default, or the one [`set_iroh_policy`](Self::set_iroh_policy) set.
@@ -78,21 +79,6 @@ pub struct Access {
     file_check: Option<Arc<AbortOnDropHandle<()>>>,
 }
 
-/// How the relay decides the sessions of unidentified clients.
-///
-/// An unidentified client, such as a browser, OBS or the `moq` CLI, reaches
-/// the relay through moq-relay over TLS, and is known only by the bearer
-/// token it presents, if any.
-#[derive(Debug, Clone)]
-pub(crate) enum Unidentified {
-    /// Every session gets [`unidentified_open_grant`](crate::iroh_sessions::unidentified_open_grant).
-    Open,
-    /// moq-auth's reference policy decides, with the relay's keys and public prefixes.
-    Reference(Box<serve::Policy>),
-    /// The `--auth-url` server decides, inside moq-relay.
-    AuthServer,
-}
-
 impl Access {
     /// Returns the access mode.
     #[must_use]
@@ -104,7 +90,7 @@ impl Access {
     ///
     /// A client with a token gets what the token grants, and one without a
     /// token gets the public prefixes on a private relay. On an open relay
-    /// it is [`relay_policy`].
+    /// it is [`relay_policy`](crate::relay_policy).
     #[must_use]
     pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
         self.default_iroh.clone()
@@ -178,29 +164,12 @@ impl Access {
         // principal for is refused, never taken for no token at all.
         let tokens =
             (mode == AccessMode::Private).then(|| IrohTokens::new(key_file.clone(), config));
-        let anonymous = config.anonymous();
-        let unidentified = match (config.auth.url.is_some(), mode) {
-            (true, _) => Unidentified::AuthServer,
-            (false, AccessMode::Open) => Unidentified::Open,
-            (false, AccessMode::Private) => {
-                // No keys: the policy refuses a well-formed JWT as `NoKeys`,
-                // and the relay verifies it with its own key file, which
-                // iroh clients use too.
-                let mut reference = serve::Policy::default();
-                reference.public = anonymous.clone();
-                Unidentified::Reference(Box::new(reference))
-            }
-        };
-        let anonymous_iroh = match mode {
-            AccessMode::Open => Arc::new(relay_policy()),
-            AccessMode::Private => {
-                anonymous_policy(&anonymous, config.auth.own_paths == OwnPaths::Everyone)
-            }
-        };
-        let default_iroh: Arc<dyn DynPolicy<EndpointId>> = match &tokens {
-            Some(tokens) => Arc::new(Verify::new(tokens.clone()).with_fallback(anonymous_iroh)),
-            None => anonymous_iroh,
-        };
+        let anonymous = Anonymous::new(
+            mode == AccessMode::Open,
+            config.anonymous(),
+            config.auth.own_paths == OwnPaths::Everyone,
+        );
+        let default_iroh = identified_policy(anonymous.clone(), tokens.clone());
         // No fallback: a pull needs a chain, since a JWT never pulls.
         let pull_tokens = tokens
             .filter(|_| !config.auth.rcan_principals.is_empty())
@@ -210,7 +179,8 @@ impl Access {
         let (summary, warnings) = config.describe(mode);
         Ok(Self {
             mode,
-            unidentified,
+            auth_server: config.auth.url.is_some(),
+            anonymous,
             iroh: Arc::new(RwLock::new(default_iroh.clone())),
             default_iroh,
             pull_tokens,
@@ -357,12 +327,12 @@ impl Config {
     }
 
     /// Returns what a session without a token gets in private mode, rooted at `/`.
-    fn anonymous(&self) -> Permissions {
+    fn anonymous(&self) -> Grant {
         let auth = &self.auth;
-        Permissions::new(
-            auth.public_publish.iter().cloned().collect::<Prefixes>(),
-            auth.public_subscribe.iter().cloned().collect::<Prefixes>(),
-        )
+        Grant {
+            subscribe: auth.public_subscribe.iter().cloned().collect(),
+            publish: auth.public_publish.iter().cloned().collect(),
+        }
     }
 
     /// Reports whether something verifies tokens locally: a key file or a principal.

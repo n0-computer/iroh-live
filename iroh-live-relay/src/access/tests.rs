@@ -5,6 +5,7 @@ use iroh_live_node::{
 };
 
 use super::*;
+use crate::relay_policy;
 
 #[derive(Parser)]
 struct Cli {
@@ -387,7 +388,7 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
 #[test]
 fn an_auth_url_without_an_iroh_verifier_warns() {
     let access = load(&["--auth-url", "https://auth.example"]).expect("private");
-    assert!(matches!(access.unidentified, Unidentified::AuthServer));
+    assert!(access.auth_server);
     assert!(
         access
             .warnings
@@ -421,7 +422,7 @@ fn an_auth_url_with_a_principal_decides_iroh_clients_by_chain() {
         &team.public().to_string(),
     ])
     .expect("private");
-    assert!(matches!(access.unidentified, Unidentified::AuthServer));
+    assert!(access.auth_server);
     assert!(
         !access
             .warnings

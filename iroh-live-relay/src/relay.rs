@@ -19,8 +19,8 @@ use tokio_util::sync::DropGuard;
 use tracing::{info, warn};
 
 use crate::{
-    Access, Config, Error, admit, iroh_sessions::IrohSessions, pull, relay_error,
-    serve_embedded_file, shared_port,
+    Access, Config, Error, iroh_sessions::IrohSessions, pull, relay_error, serve_embedded_file,
+    shared_port, unidentified::admit,
 };
 
 /// A relay with its listeners bound, ready to mount on a router and run.
@@ -129,9 +129,7 @@ impl Relay {
         let pulls =
             pull::Pulls::new(endpoint, moq.cluster().clone()).with_limits(config.pull_limits);
         // Without an auth server, `admit` decides every browser session.
-        let admissions = moq
-            .admissions()
-            .filter(|_| !matches!(access.unidentified, crate::access::Unidentified::AuthServer));
+        let admissions = moq.admissions().filter(|_| !access.auth_server);
         let admit_task = match admissions {
             Some(admissions) => Some(AbortOnDropHandle::new(tokio::spawn(admit(
                 admissions,

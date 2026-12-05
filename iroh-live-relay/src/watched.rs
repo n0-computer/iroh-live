@@ -144,17 +144,26 @@ impl KeyFile {
     /// session is decided with the keys last read, and closes as
     /// unauthorized once the file is gone.
     pub(crate) fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
-        let verifier = match request.event() {
+        self.verifier(request.event())?.verify(token, request)
+    }
+
+    /// Returns the keys a token is verified with for `event`, as [`verify`](Self::verify) picks them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the rejection of a new session while the file is gone or does
+    /// not parse, and of a live one once the file is gone.
+    pub(crate) fn verifier(&self, event: Event) -> Result<JwtVerifier, Rejection> {
+        match event {
             Event::Connect => self
                 .for_new_tokens()
-                .map_err(|reason| Rejection::new(reason).with_code(unavailable()))?,
+                .map_err(|reason| Rejection::new(reason).with_code(unavailable())),
             Event::Reauthorize => self
                 .get()
                 .as_ref()
                 .clone()
-                .ok_or_else(|| Rejection::new(GONE))?,
-        };
-        verifier.verify(token, request)
+                .ok_or_else(|| Rejection::new(GONE)),
+        }
     }
 }
 
