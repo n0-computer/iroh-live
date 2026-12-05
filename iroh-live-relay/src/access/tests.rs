@@ -396,6 +396,71 @@ fn an_auth_url_without_an_iroh_verifier_warns() {
     );
 }
 
+/// With `--auth-url`, browsers still load the viewer and its pin over plain HTTP, which warns as it does without.
+#[test]
+fn an_auth_url_on_plain_http_warns() {
+    let warns = |bind: &str| {
+        load(&["--auth-url", "https://auth.example", "--bind", bind])
+            .expect("private")
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("plain HTTP"))
+    };
+    assert!(warns("[::]:4443"));
+    assert!(!warns("127.0.0.1:4443"));
+}
+
+/// `--auth-url` with a principal: the server decides browsers, and the principal's chains decide iroh clients.
+#[test]
+fn an_auth_url_with_a_principal_decides_iroh_clients_by_chain() {
+    let team = iroh::SecretKey::generate();
+    let access = load(&[
+        "--auth-url",
+        "https://auth.example",
+        "--rcan-principal",
+        &team.public().to_string(),
+    ])
+    .expect("private");
+    assert!(matches!(access.browsers, Browsers::AuthServer));
+    assert!(
+        !access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("decides browsers only")),
+        "{:?}",
+        access.warnings
+    );
+    assert!(
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("plain HTTP")),
+        "{:?}",
+        access.warnings
+    );
+    assert!(anonymous_iroh(&access).is_none(), "no public area");
+    let device = iroh::SecretKey::generate();
+    let chain = moq_ext_access::policy::Chain::issue(
+        team.as_signing_key(),
+        device.public().as_verifying_key(),
+        &moq_ext_access::policy::MoqCapability::new()
+            .with_subscribe("demo".parse::<Prefix>().expect("a prefix")),
+        SystemTime::now() + Duration::from_secs(3600),
+    )
+    .to_token();
+    let request = PeerRequest::new(
+        device.public(),
+        SessionRequest::default().with_token(chain),
+        Event::Connect,
+    );
+    let grant =
+        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+            .expect("the principal's chain")
+            .grant;
+    assert!(grant.allows_subscribe("demo/stage"));
+    assert!(!grant.allows_subscribe("live/someone/cam"));
+}
+
 /// A session's `--max-session` bound runs from its first admission, however late a token comes.
 #[test]
 fn the_session_bound_runs_from_the_first_admission() {

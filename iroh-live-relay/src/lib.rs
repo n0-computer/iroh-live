@@ -195,9 +195,9 @@ pub struct AuthConfig {
     ///
     /// The file holds a JWK or a JWK set, as `moq auth` writes them. A JWT is
     /// a bearer token, so prefer --rcan-principal chains for iroh clients.
-    /// The relay reads the file again when it changes: live iroh sessions see
-    /// the change within a second, browser sessions when their token or
-    /// --max-session expires.
+    /// The relay reads the file again when it changes, and decides every live
+    /// session again within a second: an iroh session or a browser session
+    /// whose token no longer verifies ends.
     #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
     pub key: Option<PathBuf>,
 

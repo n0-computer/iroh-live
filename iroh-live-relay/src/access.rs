@@ -491,8 +491,10 @@ impl Config {
                 );
             }
             let http = self.http_bind.unwrap_or(self.bind);
+            // An auth server admits browsers too: they still load the page
+            // and the pin over this listener.
             let browsers_admitted =
-                auth.url.is_none() && (auth.key.is_some() || !auth.public.subscribe.is_empty());
+                auth.url.is_some() || auth.key.is_some() || !auth.public.subscribe.is_empty();
             if browsers_admitted && !http.ip().is_loopback() {
                 warnings.push(format!(
                     "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
