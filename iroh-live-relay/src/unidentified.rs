@@ -47,36 +47,31 @@ use crate::{
 /// from the session's first admission, so renewing it never extends the
 /// session.
 pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Access) {
-    // Yields the id of a session that ended, or `None` for an attached credential.
+    // The tasks that hold the leases, with the session each holds one for,
+    // so a task that panicked still releases its session's start.
     let mut held = JoinSet::new();
-    // When each live session was first admitted, by its id.
-    let mut started: HashMap<String, SystemTime> = HashMap::new();
+    let mut holders: HashMap<tokio::task::Id, String> = HashMap::new();
+    let mut starts = Starts::default();
     loop {
         let admission = tokio::select! {
             admission = admissions.next() => match admission {
                 Some(admission) => admission,
                 None => break,
             },
-            Some(ended) = held.join_next(), if !held.is_empty() => {
-                if let Ok(Some(id)) = ended {
-                    started.remove(&id);
+            Some(ended) = held.join_next_with_id(), if !held.is_empty() => {
+                let task = match ended {
+                    Ok((task, ())) => task,
+                    Err(err) => err.id(),
+                };
+                if let Some(id) = holders.remove(&task) {
+                    starts.release(&id);
                 }
                 continue;
             }
         };
         let attached = admission.attached();
         let id = admission.request.id.clone();
-        let start = match started.get(&id) {
-            Some(start) if attached => *start,
-            _ => {
-                if attached {
-                    debug!(
-                        "an attached admission for a session not admitted here, bounding it from now"
-                    );
-                }
-                SystemTime::now()
-            }
-        };
+        let start = starts.start(&id, attached, SystemTime::now());
         // Each admission logs how the client reached the relay.
         let span = info_span!(
             "unidentified_client",
@@ -107,18 +102,59 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Acce
         // The lease ends with the session, and the pull's claim with it.
         let (lease, consumer) = lease::Producer::new(grant);
         admission.grant(consumer);
-        if !attached {
-            started.insert(id.clone(), start);
-        }
+        starts.hold(&id, start);
         let access = access.clone();
-        held.spawn(
+        let task = held.spawn(
             async move {
                 let _pull = pull;
                 hold_lease(lease, recheck, &access, changes).await;
-                (!attached).then_some(id)
             }
             .instrument(span),
         );
+        holders.insert(task.id(), id);
+    }
+}
+
+/// When each live session was first admitted, and how many of its credentials hold a lease.
+///
+/// A session's start stays while any of its credentials holds a lease, its
+/// first one or one it presented in band, so renewing a token never
+/// extends the session, not even once the first credential is revoked.
+#[derive(Debug, Default)]
+struct Starts(HashMap<String, (SystemTime, usize)>);
+
+impl Starts {
+    /// Returns when the session `id` started, for an admission at `now`.
+    ///
+    /// An `attached` admission belongs to a session admitted before, and
+    /// takes its start. One for a session not held here starts now.
+    fn start(&self, id: &str, attached: bool, now: SystemTime) -> SystemTime {
+        match self.0.get(id) {
+            Some((start, _)) if attached => *start,
+            _ => {
+                if attached {
+                    debug!(
+                        "an attached admission for a session not admitted here, bounding it from now"
+                    );
+                }
+                now
+            }
+        }
+    }
+
+    /// Records that a credential of the session `id`, which started at `start`, holds a lease.
+    fn hold(&mut self, id: &str, start: SystemTime) {
+        self.0.entry(id.to_owned()).or_insert((start, 0)).1 += 1;
+    }
+
+    /// Records that a credential of the session `id` no longer holds a lease, and forgets the session with its last.
+    fn release(&mut self, id: &str) {
+        if let Some((_, held)) = self.0.get_mut(id) {
+            *held -= 1;
+            if *held == 0 {
+                self.0.remove(id);
+            }
+        }
     }
 }
 
@@ -322,6 +358,31 @@ mod tests {
             value: token.as_bytes().to_vec(),
         });
         request
+    }
+
+    /// A session's start outlives a revoked first credential while an in-band one holds a lease.
+    #[test]
+    fn a_renewal_keeps_the_sessions_start_after_the_first_credential_goes() {
+        let mut starts = Starts::default();
+        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let later = first + Duration::from_secs(3600);
+        let start = starts.start("s", false, first);
+        starts.hold("s", start);
+        assert_eq!(
+            starts.start("s", true, later),
+            first,
+            "a renewal takes the start"
+        );
+        starts.hold("s", first);
+        // The first credential is revoked; the renewal holds on.
+        starts.release("s");
+        assert_eq!(starts.start("s", true, later), first);
+        starts.release("s");
+        assert_eq!(
+            starts.start("s", true, later),
+            later,
+            "a session no longer held starts again"
+        );
     }
 
     /// A renewal on a session dialed with `?jwt=` presents the new token alone.
