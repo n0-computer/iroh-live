@@ -1,12 +1,12 @@
-//! Sessions from iroh clients, decided by a policy on their endpoint id.
+//! Sessions from identified clients: iroh nodes, decided by a policy on their endpoint id.
 //!
 //! moq-tokio's server has no iroh backend, and an iroh session's auth request
 //! would carry no peer identity anyway. So the media relay accepts iroh sessions
-//! itself with [`IrohSessions`], and asks a [`Policy`] about each. On an open
-//! relay, [`relay_policy`] lets each client publish only at its own paths, the
-//! paths that name it: `live/<its id>/...` and `rooms/<its id>/...`.
-//! Browsers come in through moq-relay's server, and [`browser_grant`] keeps
-//! them to names under [`ANON`].
+//! itself with [`IrohSessions`], and asks a
+//! [`Policy`](iroh_live_node::policy::Policy) about each. On an open relay,
+//! [`relay_policy`](crate::paths::relay_policy) lets each client publish only
+//! at its own paths. Unidentified clients come in through moq-relay's server,
+//! and [`unidentified_open_grant`] keeps them to names under [`ANON`] there.
 
 use std::{
     pin::Pin,
@@ -70,7 +70,7 @@ impl IrohSessions {
     /// Creates the handler for `cluster`, which decides sessions with `access`.
     ///
     /// A session that names a ticket in its path pulls the ticket's
-    /// broadcast, as a browser's does, if `pulls` let it. A session that may
+    /// broadcast, as an unidentified client's does, if `pulls` let it. A session that may
     /// not pull, or would exceed the pulls' [`Limits`](crate::pull::Limits),
     /// is refused.
     pub(crate) fn new(cluster: Cluster, pulls: Pulls, access: Access) -> Self {
@@ -611,23 +611,23 @@ impl ProtocolHandler for IrohSessions {
     }
 }
 
-/// The prefix a browser without a token publishes under, as moq-relay's
+/// The prefix an unidentified client without a token publishes under, as moq-relay's
 /// anonymous rules name it.
 pub(crate) const ANON: &str = "anon";
 
-/// Returns the grant for a browser that dialed `path`: subscribe anywhere, publish under [`ANON`].
+/// Returns the grant on an open relay for an unidentified client that dialed `path`: subscribe anywhere, publish under [`ANON`].
 ///
 /// The rule is rooted at `/` and reduced to the dialed path, as moq-relay does
 /// with its public rules. The grant itself is rooted at the dialed path, so
-/// granting the unreduced rule would let a browser that dials `/live/<id>`
-/// publish beneath it. [`ANON`] keeps a browser out of `live/` and `rooms/`,
+/// granting the unreduced rule would let a client that dials `/live/<id>`
+/// publish beneath it. [`ANON`] keeps such a client out of `live/` and `rooms/`,
 /// whose paths name an iroh publisher.
 ///
 /// # Errors
 ///
 /// Returns an error if `path` is not a valid path.
-pub(crate) fn browser_grant(path: &str) -> Result<moq_auth::Grant, moq_auth::Error> {
-    let rules = browser_rules();
+pub(crate) fn unidentified_open_grant(path: &str) -> Result<moq_auth::Grant, moq_auth::Error> {
+    let rules = unidentified_open_rules();
     let rule = moq_auth::Claims::default()
         .with_publish(rules.publish)
         .with_subscribe(rules.subscribe);
@@ -638,10 +638,10 @@ pub(crate) fn browser_grant(path: &str) -> Result<moq_auth::Grant, moq_auth::Err
     ))
 }
 
-/// Returns what a browser may do without a token, rooted at `/`.
+/// Returns what an unidentified client may do on an open relay, rooted at `/`.
 ///
 /// It may subscribe anywhere and publish under [`ANON`].
-pub(crate) fn browser_rules() -> moq_auth::Permissions {
+pub(crate) fn unidentified_open_rules() -> moq_auth::Permissions {
     moq_auth::Permissions::new(
         ANON.parse::<Prefix>().expect("a valid prefix"),
         Prefixes::all(),
@@ -840,9 +840,9 @@ mod tests {
         assert!(!scope.matches("cam"));
     }
 
-    /// Returns whether [`browser_grant`] lets a browser at the root publish at `path`.
+    /// Returns whether [`unidentified_open_grant`] lets a browser at the root publish at `path`.
     fn a_browser_may_publish(path: &str) -> bool {
-        browser_grant("/")
+        unidentified_open_grant("/")
             .expect("a grant")
             .publish
             .path
@@ -864,7 +864,7 @@ mod tests {
 
     /// The grant is rooted at the dialed path, so its publish half must not reach below it.
     #[test]
-    fn a_browser_grant_is_reduced_to_the_dialed_path() {
+    fn a_unidentified_open_grant_is_reduced_to_the_dialed_path() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         for dialed in [
             format!("/live/{peer}"),
@@ -872,7 +872,7 @@ mod tests {
             "/live".to_owned(),
             "/hello".to_owned(),
         ] {
-            let grant = browser_grant(&dialed).expect("a grant");
+            let grant = unidentified_open_grant(&dialed).expect("a grant");
             assert!(
                 !grant.publish.path.matches("cam"),
                 "a browser at {dialed} may publish cam beneath it"
@@ -880,10 +880,10 @@ mod tests {
             assert!(grant.subscribe.path.matches("cam"), "{dialed}");
         }
         // A path under the anonymous prefix may be published at and beneath.
-        let grant = browser_grant("/anon/hello").expect("a grant");
+        let grant = unidentified_open_grant("/anon/hello").expect("a grant");
         assert!(grant.publish.path.matches(""));
         assert!(grant.publish.path.matches("cam"));
-        let grant = browser_grant("/anon").expect("a grant");
+        let grant = unidentified_open_grant("/anon").expect("a grant");
         assert!(grant.publish.path.matches("cam"));
     }
 
@@ -893,7 +893,7 @@ mod tests {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         let path = LiveLayout::default().path(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
-        let grant = browser_grant(&format!("/{ticket}")).expect("a grant");
+        let grant = unidentified_open_grant(&format!("/{ticket}")).expect("a grant");
         assert!(grant.publish.path.is_empty());
         assert!(grant.subscribe.path.matches(""));
     }

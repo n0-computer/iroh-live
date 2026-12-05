@@ -33,8 +33,8 @@ use crate::{
 pub enum AccessMode {
     /// Every session reads every broadcast, and the relay verifies no tokens.
     ///
-    /// Browsers publish under `anon/`, and iroh clients at their own paths.
-    /// Only `--auth-open` selects it.
+    /// Unidentified clients publish under `anon/`, and identified (iroh)
+    /// clients at their own paths. Only `--auth-open` selects it.
     Open,
     /// Token holders get what their token grants, others the `--auth-public-*` prefixes.
     Private,
@@ -52,8 +52,8 @@ const FILE_CHECK: Duration = Duration::from_secs(1);
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
-    /// How browser sessions are decided.
-    pub(crate) browsers: Browsers,
+    /// How the sessions of unidentified clients are decided.
+    pub(crate) unidentified: Unidentified,
     /// Decides iroh clients unless the relay got another policy.
     default_iroh: Arc<dyn DynPolicy<EndpointId>>,
     /// Decides iroh clients now: the default, or the one [`set_iroh_policy`](Self::set_iroh_policy) set.
@@ -78,10 +78,14 @@ pub struct Access {
     file_check: Option<Arc<AbortOnDropHandle<()>>>,
 }
 
-/// How the relay decides browser sessions.
+/// How the relay decides the sessions of unidentified clients.
+///
+/// An unidentified client, such as a browser, OBS or the `moq` CLI, reaches
+/// the relay through moq-relay over TLS, and is known only by the bearer
+/// token it presents, if any.
 #[derive(Debug, Clone)]
-pub(crate) enum Browsers {
-    /// Every session gets [`browser_grant`](crate::iroh_sessions::browser_grant).
+pub(crate) enum Unidentified {
+    /// Every session gets [`unidentified_open_grant`](crate::iroh_sessions::unidentified_open_grant).
     Open,
     /// moq-auth's reference policy decides, with the relay's keys and public prefixes.
     Reference(Box<serve::Policy>),
@@ -115,12 +119,12 @@ impl Access {
     /// # Errors
     ///
     /// Fails with [`Error::AccessConfig`] on an open relay, which serves
-    /// browsers every broadcast whatever the policy.
+    /// unidentified clients every broadcast whatever the policy.
     pub fn set_iroh_policy(&self, policy: impl Policy<EndpointId>) -> Result<(), Error> {
         if self.mode == AccessMode::Open {
             return Err(config_error(
-                "a custom iroh policy needs a private relay, since an open one serves browsers \
-                 every broadcast; replace --auth-open with a private setting, such as a public prefix",
+                "a custom iroh policy needs a private relay, since an open one serves unidentified \
+                 clients every broadcast; replace --auth-open with a private setting, such as a public prefix",
             ));
         }
         info!("the relay decides iroh clients with a custom policy");
@@ -175,16 +179,16 @@ impl Access {
         let tokens =
             (mode == AccessMode::Private).then(|| IrohTokens::new(key_file.clone(), config));
         let anonymous = config.anonymous();
-        let browsers = match (config.auth.url.is_some(), mode) {
-            (true, _) => Browsers::AuthServer,
-            (false, AccessMode::Open) => Browsers::Open,
+        let unidentified = match (config.auth.url.is_some(), mode) {
+            (true, _) => Unidentified::AuthServer,
+            (false, AccessMode::Open) => Unidentified::Open,
             (false, AccessMode::Private) => {
                 // No keys: the policy refuses a well-formed JWT as `NoKeys`,
                 // and the relay verifies it with its own key file, which
                 // iroh clients use too.
                 let mut reference = serve::Policy::default();
                 reference.public = anonymous.clone();
-                Browsers::Reference(Box::new(reference))
+                Unidentified::Reference(Box::new(reference))
             }
         };
         let anonymous_iroh = match mode {
@@ -206,7 +210,7 @@ impl Access {
         let (summary, warnings) = config.describe(mode);
         Ok(Self {
             mode,
-            browsers,
+            unidentified,
             iroh: Arc::new(RwLock::new(default_iroh.clone())),
             default_iroh,
             pull_tokens,
@@ -446,8 +450,8 @@ impl Config {
         let mut warnings = Vec::new();
         if mode == AccessMode::Open {
             summary = format!(
-                "access: open; every session reads everything, browsers publish under {ANON}/ \
-                 and iroh clients at their own paths"
+                "access: open; every session reads everything, unidentified clients publish \
+                 under {ANON}/ and identified (iroh) clients at their own paths"
             );
             warnings.push(
                 "access is open: anyone who reaches the relay reads every broadcast on it; replace \
@@ -482,17 +486,18 @@ impl Config {
             }
             if auth.url.is_some() && !self.verifies_tokens() {
                 warnings.push(
-                    "--auth-url decides browsers only, so iroh clients without a public prefix \
-                     are refused; add --auth-key <PATH> or --rcan-principal <KEY> to admit them"
+                    "--auth-url decides unidentified clients only, so identified (iroh) clients \
+                     without a public prefix are refused; add --auth-key <PATH> or \
+                     --rcan-principal <KEY> to admit them"
                         .to_owned(),
                 );
             }
             let http = self.http_bind.unwrap_or(self.bind);
-            // An auth server admits browsers too: they still load the page
-            // and the pin over this listener.
-            let browsers_admitted =
+            // An auth server admits unidentified clients too: browsers still
+            // load the page and the pin over this listener.
+            let unidentified_admitted =
                 auth.url.is_some() || auth.key.is_some() || !auth.public_subscribe.is_empty();
-            if browsers_admitted && !http.ip().is_loopback() {
+            if unidentified_admitted && !http.ip().is_loopback() {
                 warnings.push(format!(
                     "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
                      loads: a browser's token is only as safe as the network; put a TLS proxy in \

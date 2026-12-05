@@ -146,7 +146,8 @@ A `Chain` converts into a `Token` with `Token::from(chain)`, or `chain.into()`
 where a `Token` is expected. A chain needs an `iroh://` relay link, and a node
 bound with the key its last link names, through
 `EndpointConfig::with_secret_key`. An `https://` link reaches the media relay
-as a browser does, and browsers present JWTs only.
+as an [unidentified client](../reference/relay.md#access), as a browser
+does, and so presents JWTs only.
 
 When the media relay refuses the token, an `iroh://` link reports
 `RelayStatus::Refused(Refusal::Unauthorized)`, or `Refusal::Expired` for an
@@ -222,10 +223,12 @@ with `Error::TokenConflict`.
 
 ## On the media relay
 
-A media relay with `--auth-key` or `--rcan-principal` is private. Browsers
-present JWTs, and iroh clients present JWTs or rcan chains from a
-`--rcan-principal` key. Prefer chains for iroh clients: a chain is bound to
-the client's endpoint id, while a JWT works for whoever holds it. The
+A media relay with `--auth-key` or `--rcan-principal` is private.
+[Unidentified clients](../reference/relay.md#access), such as browsers,
+present bearer tokens (JWTs), and identified clients, iroh nodes, present
+JWTs or key-bound rcan chains from a `--rcan-principal` key. Prefer chains
+for iroh nodes: a chain is bound to the client's endpoint id, while a JWT
+works for whoever holds it. The
 [media relay's access rules](../reference/relay.md#access) say what each
 token grants, and how pulls and token lifetimes work.
 

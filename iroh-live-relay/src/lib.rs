@@ -1,15 +1,19 @@
-//! A media relay that serves iroh-live broadcasts to browsers.
+//! A media relay that serves iroh-live broadcasts to browsers, native moq clients and iroh nodes.
 //!
-//! Browsers connect over WebTransport, iroh clients over iroh. What each
-//! session may read and publish depends on the relay's access mode.
+//! An *identified* client proved its endpoint key in the handshake: an iroh
+//! node, over iroh. An *unidentified* client is known only by the bearer
+//! token it presents, if any: a browser over WebTransport, or a native moq
+//! client such as OBS or the `moq` CLI over QUIC. What each session may
+//! read and publish depends on the relay's access mode.
 //!
 //! A relay needs an access setting to start. Any `--auth-*` or `--rcan-*`
 //! flag makes it *private*: a session gets what its token grants, or the
-//! `--auth-public-*` prefixes without one. Browsers present JWTs, and iroh
-//! clients JWTs or rcan chains. `--auth-open` makes it *open* instead: it
-//! verifies no tokens, every session reads every broadcast, an iroh client
-//! publishes only at its own paths ([`relay_policy`]), and a browser only
-//! under `anon/`.
+//! `--auth-public-*` prefixes without one. Unidentified clients present
+//! bearer tokens (JWTs), and identified clients bearer tokens or key-bound
+//! rcan chains. `--auth-open` makes it *open* instead: it verifies no
+//! tokens, every session reads every broadcast, an identified client
+//! publishes only at its own paths ([`relay_policy`]), and an unidentified
+//! one only under `anon/`.
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`]. The media relay reference in the
@@ -35,7 +39,7 @@
 //! ```
 //!
 //! An application that embeds the relay owns the endpoint and its router.
-//! [`Relay::bind`] binds the browser listeners, [`Relay::mount`] adds the
+//! [`Relay::bind`] binds the listeners of unidentified clients, [`Relay::mount`] adds the
 //! relay to the router next to the application's own protocols, and
 //! [`Relay::run`] serves. This relay admits only the iroh clients in a
 //! contact list, under its own rules, and serves one more HTTP route:
@@ -114,7 +118,7 @@ use moq_net::Prefix;
 use moq_relay::auth::Admissions;
 use n0_error::{AnyError, e};
 use n0_future::task::{AbortOnDropHandle, JoinSet};
-use tracing::{debug, info, warn};
+use tracing::{Instrument, debug, info, info_span, warn};
 
 mod access;
 mod error;
@@ -129,8 +133,8 @@ mod tokens;
 mod watched;
 
 use self::{
-    access::Browsers,
-    iroh_sessions::{browser_grant, requested_ticket},
+    access::Unidentified,
+    iroh_sessions::{requested_ticket, unidentified_open_grant},
 };
 pub use self::{
     access::{Access, AccessMode},
@@ -185,8 +189,8 @@ pub struct Config {
 pub struct AuthConfig {
     /// Opens the relay: every session reads every broadcast, and no token is verified.
     ///
-    /// Browsers publish under `anon/`, and iroh clients at their own paths.
-    /// Anyone who reaches the relay reads everything on it, so it suits local
+    /// Unidentified clients publish under `anon/`, and identified (iroh)
+    /// clients at their own paths. Anyone who reaches the relay reads everything on it, so it suits local
     /// and development use. It contradicts every other access setting.
     #[arg(id = "auth_open", long = "auth-open")]
     pub open: bool,
@@ -196,18 +200,18 @@ pub struct AuthConfig {
     /// The file holds a JWK or a JWK set, as `moq auth` writes them. A JWT is
     /// a bearer token, so prefer --rcan-principal chains for iroh clients.
     /// The relay reads the file again when it changes, and decides every live
-    /// session again within a second: an iroh session or a browser session
-    /// whose token no longer verifies ends.
+    /// session again within a second: a session whose token no longer
+    /// verifies ends, whatever its client.
     #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
     pub key: Option<PathBuf>,
 
-    /// Asks this auth server about every browser session, as moq-relay does, and makes the relay private.
+    /// Asks this auth server about every unidentified client's session, as moq-relay does, and makes the relay private.
     ///
-    /// The server decides browsers only, and alone: --max-token-lifetime,
-    /// --max-session and the relay's refusals of chains and of tokens in a
-    /// ticket's path then hold for iroh clients only. iroh clients present
-    /// tokens that --auth-key or --rcan-principal verify, and are refused
-    /// without them.
+    /// The server decides unidentified clients only, and alone:
+    /// --max-token-lifetime, --max-session and the relay's refusals of chains
+    /// and of tokens in a ticket's path then hold for identified (iroh)
+    /// clients only. Those present tokens that --auth-key or --rcan-principal
+    /// verify, and are refused without them.
     #[arg(
         id = "auth_url",
         long = "auth-url",
@@ -270,9 +274,9 @@ pub struct AuthConfig {
 
     /// Bounds how long a session admitted with a token lasts.
     ///
-    /// At this bound the relay sends an iroh client a GOAWAY, and the client
-    /// dials a new session with the same token. A browser's session closes as
-    /// expired, and the viewer dials again.
+    /// At this bound the relay sends an identified (iroh) client a GOAWAY, and
+    /// the client dials a new session with the same token. An unidentified
+    /// client's session closes as expired, and the client dials again.
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
     pub max_session: Duration,
 }
@@ -402,7 +406,7 @@ pub(crate) fn relay_error(err: anyhow::Error) -> Error {
 /// Answers the media relay's admissions until the media relay drops its auth.
 ///
 /// `access` decides each session: on an open relay every session gets
-/// [`browser_grant`], and on a private one moq-auth's reference policy
+/// [`unidentified_open_grant`], and on a private one moq-auth's reference policy
 /// decides with the relay's keys and public prefixes. The same admissions
 /// cover WebTransport sessions and moq-relay's HTTP routes, `/announced` and
 /// `/fetch`, so both get the same rules.
@@ -454,10 +458,18 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, access
         let mut changes = access.changes();
         changes.mark_unchanged();
         let forbidden = |reason: String| moq_relay::auth::Error::Forbidden(reason);
+        // Each admission logs how the client reached the relay.
+        let span = info_span!(
+            "unidentified_client",
+            transport = ?admission.request.transport,
+            alpn = admission.request.alpn.as_deref(),
+            implementation = admission.request.implementation.as_deref(),
+            remote = ?admission.request.remote,
+        );
         let requested = match requested_ticket(&admission.request.path) {
             Ok(requested) => requested,
             Err(err) => {
-                info!(error = %err, "refusing a browser session");
+                info!(parent: &span, error = %err, "refusing an unidentified client");
                 admission.refuse(forbidden(err.to_string()));
                 continue;
             }
@@ -467,17 +479,18 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, access
         let decided_at = requested
             .as_ref()
             .map(|(_, ticket)| format!("/{}", ticket.path()));
-        let decided =
-            browser_session_grant(&admission, &access, decided_at.as_deref(), start).await;
+        let decided = unidentified_grant(&admission, &access, decided_at.as_deref(), start)
+            .instrument(span.clone())
+            .await;
         let (mut grant, presented) = match decided {
             Ok(decided) => decided,
             Err(err) => {
-                info!(path = %admission.request.path, error = %err, "refusing a browser session");
+                info!(parent: &span, path = %admission.request.path, error = %err, "refusing an unidentified client");
                 admission.refuse(err);
                 continue;
             }
         };
-        // A browser has no own paths, so it publishes nothing under the
+        // An unidentified client has no own paths, so it publishes nothing under the
         // owned roots, whatever its token grants. The grant is rooted where
         // moq-relay roots it: its own root, or the dialed path.
         let root = grant
@@ -495,28 +508,29 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, access
             grant
                 .mounts
                 .insert(String::new(), ticket.path().to_string());
-            debug!(path = %admission.request.path, "admitting a ticket's session");
+            debug!(parent: &span, path = %admission.request.path, "admitting a ticket's session");
             // An attached admission verifies a token for a session already
             // held, which holds the pull already.
             if !attached {
                 let client = pull::Client::from_addr(admission.request.remote);
-                // No pull request: a browser presents a JWT at most, which never pulls.
+                // No pull request: an unidentified client presents a JWT at most, which never pulls.
                 match access
                     .start_pull(&pulls, client, &name, &ticket, reads_ticket, None)
+                    .instrument(span.clone())
                     .await
                 {
-                    // A browser's pull is never decided on a token, so it
+                    // An unidentified client's pull is never decided on a token, so it
                     // has no expiry of its own.
                     Ok(guard) => pull = guard.map(|(guard, _)| hold_pull(guard, name)),
                     Err(err) => {
-                        info!(path = %admission.request.path, error = %err, "refusing a browser session's pull");
+                        info!(parent: &span, path = %admission.request.path, error = %err, "refusing an unidentified client's pull");
                         admission.refuse(forbidden(err.to_string()));
                         continue;
                     }
                 }
             }
         } else {
-            debug!(path = %admission.request.path, attached, "admitting a session");
+            debug!(parent: &span, path = %admission.request.path, attached, "admitting a session");
         }
         // The lease ends with the session, and the pull's claim with it.
         let (lease, consumer) = lease::Producer::new(grant);
@@ -533,13 +547,13 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, access
     }
 }
 
-/// A token a browser session presented, and the path it was verified at.
+/// A token an unidentified client presented, and the path it was verified at.
 struct Presented {
     token: String,
     path: String,
 }
 
-/// Holds a browser session's `lease` until the session ends.
+/// Holds an unidentified client's `lease` until the session ends.
 ///
 /// When the key file changes, the token the session `presented` is verified
 /// again with the keys last read, and the lease revoked once no key verifies
@@ -572,20 +586,20 @@ async fn hold_lease(
                 .is_some_and(|keys| keys.verify_grant(&presented.token, &presented.path).is_ok())
         });
         if !verifies {
-            info!(path = %presented.path, "the relay's keys no longer verify a browser session's token, revoking it");
+            info!(path = %presented.path, "the relay's keys no longer verify an unidentified client's token, revoking its grant");
             lease.revoke(lease::Reason::Refused);
             return;
         }
     }
 }
 
-/// Returns the grant of a browser session, as `access` decides it, and the token it verified.
+/// Returns the grant of an unidentified client's session, as `access` decides it, and the token it verified.
 ///
 /// The session is decided at `path` if set, else at the path it dialed. An
 /// attached admission is decided on the credential it presented in band. A
 /// grant for a token ends `--max-session` after `start`, when the session
 /// was first admitted.
-async fn browser_session_grant(
+async fn unidentified_grant(
     admission: &moq_relay::auth::Admission,
     access: &Access,
     path: Option<&str>,
@@ -593,19 +607,19 @@ async fn browser_session_grant(
 ) -> Result<(moq_auth::Grant, Option<Presented>), moq_relay::auth::Error> {
     let request = &admission.request;
     let forbidden = |reason: String| moq_relay::auth::Error::Forbidden(reason);
-    let reference = match &access.browsers {
-        Browsers::Reference(reference) => reference,
-        Browsers::Open => {
-            return browser_grant(path.unwrap_or(&request.path))
+    let reference = match &access.unidentified {
+        Unidentified::Reference(reference) => reference,
+        Unidentified::Open => {
+            return unidentified_open_grant(path.unwrap_or(&request.path))
                 .map(|grant| (grant, None))
                 .map_err(|err| forbidden(err.to_string()));
         }
         // moq-relay asks the auth server itself, and the relay never runs
         // `admit` then. A session that gets here anyway is refused, never
         // given the open grant.
-        Browsers::AuthServer => {
+        Unidentified::AuthServer => {
             return Err(forbidden(
-                "the auth server decides browser sessions, not the relay".to_owned(),
+                "the auth server decides unidentified clients, not the relay".to_owned(),
             ));
         }
     };
@@ -615,7 +629,7 @@ async fn browser_session_grant(
         Ok(grant) => grant,
         // The policy holds no keys, so it refuses a JWT it found well-formed
         // and alone as `NoKeys`. The relay verifies it with its own key file,
-        // so browsers and iroh clients see the same keys at the same moment.
+        // so both kinds of client see the same keys at the same moment.
         // TODO(upstream): give the policy the parsed keys as
         // `serve::Keys::Loaded` once moq-auth has it, and drop this arm.
         Err(moq_auth::serve::Denial::NoKeys) => {
@@ -653,7 +667,7 @@ async fn browser_session_grant(
     ))
 }
 
-/// Returns the request the reference policy decides a browser session on, at `path` if set.
+/// Returns the request the reference policy decides an unidentified client's session on, at `path` if set.
 ///
 /// An `attached` admission verifies a credential for a session already held.
 /// moq-relay then leaves the connection's query as dialed, which may still
@@ -682,11 +696,11 @@ fn decided_request(
     Ok(request)
 }
 
-/// Returns the token a browser session presents: in its SETUP, else as `?jwt=` in its URL.
+/// Returns the token an unidentified client presents: in its SETUP, else as `?jwt=` in its URL.
 ///
 /// # Errors
 ///
-/// Fails for an rcan chain, which a browser cannot hold: it has no key the
+/// Fails for an rcan chain, which an unidentified client cannot hold: it has no key the
 /// chain could be bound to. Fails for a `?token=` too, which an iroh client
 /// presents a token as: the reference policy reads `?jwt=` only, and would
 /// otherwise take the session for one without a token.
@@ -696,7 +710,9 @@ fn presented_token(request: &moq_auth::Request) -> Result<Option<String>, String
             .any(|(key, value)| key == "token" && !value.is_empty())
     });
     if named_token {
-        return Err("a browser presents its token as ?jwt=, not ?token=".to_owned());
+        return Err(
+            "an unidentified client presents its bearer token as ?jwt=, not ?token=".to_owned(),
+        );
     }
     let token = match &request.token {
         Some(token) => String::from_utf8(token.value.clone()).ok(),
@@ -707,7 +723,7 @@ fn presented_token(request: &moq_auth::Request) -> Result<Option<String>, String
         }),
     };
     if token.as_deref().is_some_and(Chain::is_chain) {
-        return Err("rcan chains are for iroh clients; a browser presents a JWT".to_owned());
+        return Err("rcan chains are key-bound and need an identified (iroh) client; present a bearer token (JWT)".to_owned());
     }
     Ok(token)
 }
@@ -863,7 +879,7 @@ mod tests {
         });
         for request in [in_url, in_setup] {
             let err = presented_token(&request).expect_err("a chain");
-            assert!(err.contains("rcan chains are for iroh clients"), "{err}");
+            assert!(err.contains("rcan chains are key-bound"), "{err}");
         }
         let mut jwt = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
         jwt.query = Some("jwt=a.b.c".to_owned());

@@ -76,7 +76,7 @@ pub struct Limits {
     pub total: usize,
     /// The most pulls one client holds at once, over all its sessions.
     ///
-    /// A browser counts as a client by its IP address, an iroh client by its
+    /// An unidentified client counts by its IP address, an identified one by its
     /// endpoint id. Defaults to 16.
     pub per_client: usize,
     /// How many new dials one client may start in a burst.
@@ -111,7 +111,7 @@ impl Default for Limits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Client {
-    /// A browser, by its IP address.
+    /// An unidentified client, by its IP address.
     Addr(IpAddr),
     /// An iroh client, by its endpoint id.
     ///

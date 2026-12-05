@@ -16,7 +16,7 @@ use crate::Error;
 
 /// The JWT keys of `--auth-key`, read again when the file changes.
 ///
-/// The relay's one reader of the file: iroh clients and browsers verify
+/// The relay's one reader of the file: identified and unidentified clients verify
 /// with the same keys, read at the same moment. Once the file is gone every
 /// JWT is refused. A file that cannot be read for another reason, or does
 /// not parse, as it may for a moment while an editor rewrites it, keeps the
@@ -161,7 +161,7 @@ impl KeyFile {
 /// Returns the code a session is refused with while the relay cannot verify tokens.
 ///
 /// It is the code moq-relay closes a session with while its auth server is
-/// down, so a browser and an iroh client see the same one. A client takes
+/// down, so both kinds of client see the same one. A client takes
 /// it as a failed dial, not as a refusal of its token.
 pub(crate) fn unavailable() -> moq_net::Error {
     let unavailable = moq_relay::auth::Error::Unavailable(String::new());

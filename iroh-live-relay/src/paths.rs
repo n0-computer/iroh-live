@@ -61,7 +61,7 @@ pub(crate) fn owned_roots(conjunction: &str) -> String {
 ///
 /// A prefix outside the roots stays. One that reaches them keeps only the
 /// part of `peer`'s own paths it covers, and a session without a peer, a
-/// browser, keeps nothing of it. A prefix set cannot hold "everything but
+/// browser or another unidentified client, keeps nothing of it. A prefix set cannot hold "everything but
 /// these roots", so a prefix above them, such as `""`, is cut to the own
 /// paths alone. `root` is the path the prefixes are relative to, `""` for
 /// an absolute grant. A prefix that does not fit under `root` is dropped.
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(owned_roots("and"), "live/ and rooms/");
     }
 
-    /// An iroh client's grant reaches the roots only at its own paths, and a browser's not at all.
+    /// An identified client's grant reaches the roots only at its own paths, and an unidentified one's not at all.
     #[test]
     fn a_publish_grant_reaches_the_roots_only_at_own_paths() {
         let (me, other) = (peer(1), peer(2));
@@ -125,13 +125,13 @@ mod tests {
                 !cut.matches(&format!("rooms/{other}/topic/cam")),
                 "{grant:?}"
             );
-            let browser = own_publish(&prefixes(grant), "", None);
+            let unidentified = own_publish(&prefixes(grant), "", None);
             assert!(
-                !browser.matches(&mine) && !browser.matches(&my_room),
+                !unidentified.matches(&mine) && !unidentified.matches(&my_room),
                 "{grant:?}"
             );
         }
-        // A prefix outside the roots stays, for a browser too.
+        // A prefix outside the roots stays, for an unidentified client too.
         let studio = prefixes(&["studio", "live"]);
         assert_eq!(own_publish(&studio, "", None), prefixes(&["studio"]));
         // `""` is cut to the own paths alone, since a set cannot leave the roots out.
