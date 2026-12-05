@@ -236,9 +236,11 @@ impl Actor {
     /// a plain one otherwise. Callers that ask with the same token while a
     /// dial is in flight wait on that dial. A token no live session presented
     /// is dialed with, and once the peer accepted it, the new session
-    /// replaces the sessions this node dialed without a token. A session
-    /// presents one token, so a token while a session or a dial with another
-    /// one is live fails with [`Error::TokenConflict`].
+    /// replaces the sessions of its kind this node dialed without a token or
+    /// with another token, so an application rotates its token by connecting
+    /// with the new one. Only a dial in flight with another token fails a
+    /// connect, with [`Error::TokenConflict`]: the two would race to replace
+    /// each other.
     fn connect(
         &mut self,
         peer: EndpointAddr,
@@ -261,7 +263,7 @@ impl Actor {
         }
         if let Some(token) = &token {
             if self.other_token(&id, token) {
-                info!(peer = %id.fmt_short(), "a session with the peer presents another token");
+                info!(peer = %id.fmt_short(), "a dial to the peer presents another token");
                 reply.send(Err(e!(Error::TokenConflict { peer: id }))).ok();
                 return;
             }
@@ -310,29 +312,25 @@ impl Actor {
         self.ticket_dials.insert(handle.id(), reply);
     }
 
-    /// Reports whether a live session or a dial in flight with `peer` presents a token other than `token`.
+    /// Reports whether a dial in flight with `peer` presents a token other than `token`.
+    ///
+    /// A live session with another token is no conflict: the new token's
+    /// session replaces it once the peer accepts the new token.
     fn other_token(&self, peer: &EndpointId, token: &str) -> bool {
-        let other = |presented: &Option<String>| {
-            presented
-                .as_deref()
-                .is_some_and(|presented| presented != token)
-        };
-        let live = self.peers.get(peer).into_iter().flatten().any(|session| {
-            !session.is_closing()
-                && session.inner.ticket_origin.is_none()
-                && other(&session.inner.presented)
-        });
-        live || self
-            .pending
-            .keys()
-            .any(|(waiting, _, presented)| waiting == peer && other(presented))
+        self.pending.keys().any(|(waiting, _, presented)| {
+            waiting == peer
+                && presented
+                    .as_deref()
+                    .is_some_and(|presented| presented != token)
+        })
     }
 
     /// Applies the peer's judgement of the token the session on `link` presented.
     ///
     /// An accepted token makes the session the one that announces for the
-    /// peer, and closes the sessions this node dialed without a token. Their
-    /// subscriptions move to the new session. Sessions the peer opened stay.
+    /// peer, and closes the sessions this node dialed without a token or
+    /// with another one. Their subscriptions move to the new session.
+    /// Sessions the peer opened, and a ticket's sessions, stay.
     fn token_judged(&mut self, link: LinkId, accepted: bool) {
         let Some(session) = self.session(link).filter(|session| !session.is_closing()) else {
             return;
@@ -342,7 +340,8 @@ impl Actor {
             return;
         }
         let peer = session.inner.peer;
-        info!(peer = %peer.fmt_short(), %link, "the peer accepted the token, replacing the sessions without one");
+        info!(peer = %peer.fmt_short(), %link, "the peer accepted the token, replacing the sessions without it");
+        let (presented, kind) = (session.inner.presented.clone(), session.inner.kind);
         self.shared
             .state
             .lock()
@@ -351,9 +350,10 @@ impl Actor {
         for session in self.peers.get(&peer).into_iter().flatten() {
             let inner = &session.inner;
             if inner.link != link
-                && inner.kind == session.inner.kind
+                && inner.kind == kind
                 && inner.direction == Direction::Dialed
-                && inner.presented.is_none()
+                && inner.ticket_origin.is_none()
+                && inner.presented != presented
                 && !session.is_closing()
             {
                 debug!(peer = %peer.fmt_short(), link = %inner.link, "replacing the session with one that presents the token");

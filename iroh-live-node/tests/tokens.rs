@@ -67,6 +67,22 @@ fn chain_to(device: &Peer, valid: Duration) -> String {
     .to_token()
 }
 
+/// Spawns alice with `config`, and bob: a plain node, or with `spawned` one with the default policy of `Peer::spawn`.
+async fn pair(config: NodeConfig, spawned: bool) -> (Peer, Peer) {
+    let alice = Peer::bare(config).await;
+    let bob = match spawned {
+        true => Peer::spawn().await,
+        false => Peer::bare(NodeConfig::default()).await,
+    };
+    (alice, bob)
+}
+
+/// Shuts `alice` and `bob` down.
+async fn shut_down(alice: &Peer, bob: &Peer) {
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
 /// Connects `from` to `to` presenting `token`.
 async fn connect_with_token(from: &Peer, to: &Peer, token: String) -> Result<(), Error> {
     let options = ConnectOptions::default().with_token(token.parse().expect("a token"));
@@ -92,8 +108,7 @@ async fn admitted(node: &Peer, peer: &Peer) -> Authorization {
 #[tokio::test]
 #[traced_test]
 async fn a_delegated_device_publishes_into_the_space() {
-    let alice = Peer::bare(alice_config()).await;
-    let bob = Peer::spawn().await;
+    let (alice, bob) = pair(alice_config(), true).await;
     let cam = publish(&bob.node, "spaces/alice/bob/cam", Audience::Granted).expect("publish");
     let elsewhere = publish(&bob.node, "spaces/carol/cam", Audience::Granted).expect("publish");
 
@@ -121,15 +136,13 @@ async fn a_delegated_device_publishes_into_the_space() {
     .expect_err("resolved a path outside the capability");
     assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }
 
 #[tokio::test]
 #[traced_test]
 async fn a_chain_presented_by_another_device_is_refused() {
-    let alice = Peer::bare(alice_config()).await;
-    let bob = Peer::spawn().await;
+    let (alice, bob) = pair(alice_config(), true).await;
     let mallory = Peer::spawn().await;
     match connect_with_token(&mallory, &alice, chain_to(&bob, Duration::from_secs(3600))).await {
         Err(err) => assert!(matches!(err, Error::Refused { .. }), "{err:#}"),
@@ -146,16 +159,14 @@ async fn a_chain_presented_by_another_device_is_refused() {
             .await;
         }
     }
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
     mallory.shutdown().await;
 }
 
 #[tokio::test]
 #[traced_test]
 async fn an_expired_delegation_narrows_the_device_to_the_fallback() {
-    let alice = Peer::bare(alice_config()).await;
-    let bob = Peer::spawn().await;
+    let (alice, bob) = pair(alice_config(), true).await;
     connect_with_token(&bob, &alice, chain_to(&bob, Duration::from_secs(2)))
         .await
         .expect("admitted while the chain is valid");
@@ -180,8 +191,7 @@ async fn an_expired_delegation_narrows_the_device_to_the_fallback() {
         "narrowed, not closed"
     );
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }
 
 /// A policy that counts the decisions of the one it wraps.
@@ -262,8 +272,7 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
     assert_eq!(dialed.grant(), Grant::subscribe_only());
 
     tokened.shutdown().await;
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }
 
 /// Returns a node that admits only peers presenting a chain of alice's account.
@@ -296,12 +305,14 @@ fn viewer_token_under(viewer: &Peer, prefix: &str) -> Token {
 #[tokio::test]
 #[traced_test]
 async fn a_direct_ticket_presents_its_token() {
-    let alice = Peer::bare(closed_config()).await;
-    let bob = Peer::bare(NodeConfig::default()).await;
+    let (alice, bob) = pair(closed_config(), false).await;
     let mallory = Peer::bare(NodeConfig::default()).await;
     let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
 
-    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let ticket = cam
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
         .await
         .expect("the token admits bob");
@@ -315,8 +326,7 @@ async fn a_direct_ticket_presents_its_token() {
     .expect_err("admitted without a token");
     assert!(matches!(err, Error::Refused { .. }), "{err:#}");
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
     mallory.shutdown().await;
 }
 
@@ -324,18 +334,19 @@ async fn a_direct_ticket_presents_its_token() {
 #[tokio::test]
 #[traced_test]
 async fn a_publisher_without_a_policy_ignores_a_tickets_token() {
-    let alice = Peer::bare(NodeConfig::default()).await;
-    let bob = Peer::bare(NodeConfig::default()).await;
+    let (alice, bob) = pair(NodeConfig::default(), false).await;
     let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
 
-    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let ticket = cam
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
         .await
         .expect("the token is ignored");
     read_counter(&subscription.broadcast()).await;
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }
 
 /// A token the application presents replaces a session with the publisher that did not present it.
@@ -383,8 +394,7 @@ async fn an_own_token_replaces_a_session_without_it() {
     })
     .await;
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }
 
 /// A ticket's token leaves the viewer's other sessions with the publisher as they were.
@@ -428,7 +438,8 @@ async fn a_tickets_token_leaves_the_viewers_other_sessions() {
 
     let ticket = cam
         .ticket()
-        .with_token(viewer_token_under(&bob, &alice.path("cam")));
+        .with_token(viewer_token_under(&bob, &alice.path("cam")))
+        .expect("a short token");
     let viewing = step("bob opens the ticket", bob.node.subscribe_ticket(&ticket))
         .await
         .expect("the token admits bob");
@@ -471,8 +482,7 @@ async fn a_tickets_token_leaves_the_viewers_other_sessions() {
     )
     .await;
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }
 
 /// A policy that admits a session presenting the token `good`, and refuses other peers.
@@ -532,21 +542,72 @@ async fn concurrent_connects_with_two_tokens_fail_clearly() {
     let good = good.expect("the good token admits carol");
     assert_eq!(good.direction(), Direction::Dialed);
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
     carol.shutdown().await;
+}
+
+/// A policy that admits a session presenting a token that starts with `good`, and refuses other peers.
+///
+/// It admits every session this node dials.
+#[derive(Debug, Clone, Copy)]
+struct GoodTokens;
+
+impl Policy<EndpointId> for GoodTokens {
+    async fn decide(&self, request: &PeerRequest) -> Decision {
+        match (request.direction(), request.token()) {
+            (Direction::Dialed, _) => Ok(Grant::subscribe_only().into()),
+            (_, Some(token)) if token.starts_with("good") => Ok(Grant::subscribe_only().into()),
+            _ => Err(Rejection::new("not a good token")),
+        }
+    }
+}
+
+/// An application rotates its token: the new token's session replaces the old one's once the peer accepts it.
+#[tokio::test]
+#[traced_test]
+async fn a_new_token_replaces_the_session_of_the_old_one() {
+    let (alice, bob) = pair(NodeConfig::default().with_policy(GoodTokens), true).await;
+    let first = connect_presenting(&bob, &alice, "good-1")
+        .await
+        .expect("the first token admits bob");
+    let second = connect_presenting(&bob, &alice, "good-2").await;
+    assert!(!conflict(&second), "{second:?}");
+    let second = second.expect("the second token admits bob");
+    assert_ne!(first, second);
+    step(
+        "the first token's session closes once the peer accepted the second",
+        first.closed(),
+    )
+    .await;
+    let again = connect_presenting(&bob, &alice, "good-2")
+        .await
+        .expect("the second token's session");
+    assert_eq!(again, second);
+
+    // A token the peer refuses leaves the session it has.
+    dial_refused(connect_presenting(&bob, &alice, "bad").await).await;
+    stays_pending(
+        "a refused token closed the live session",
+        Duration::from_secs(1),
+        second.closed(),
+    )
+    .await;
+
+    shut_down(&alice, &bob).await;
 }
 
 /// Two tickets with other tokens for one publisher each read over a session of their own.
 #[tokio::test]
 #[traced_test]
 async fn two_tickets_with_other_tokens_for_one_publisher_both_read() {
-    let alice = Peer::bare(closed_config()).await;
-    let bob = Peer::bare(NodeConfig::default()).await;
+    let (alice, bob) = pair(closed_config(), false).await;
     let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
     let mic = publish(&alice.node, alice.path("mic"), Audience::Granted).expect("publish");
 
-    let first = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let first = cam
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     let subscription = step("bob subscribes", bob.node.subscribe_ticket(&first))
         .await
         .expect("the token admits bob");
@@ -554,7 +615,10 @@ async fn two_tickets_with_other_tokens_for_one_publisher_both_read() {
 
     // Another chain for the same viewer, so another token.
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let second = mic.ticket().with_token(viewer_token(&bob, &alice));
+    let second = mic
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     assert_ne!(first.token(), second.token());
     let other = step("bob subscribes again", bob.node.subscribe_ticket(&second))
         .await
@@ -577,16 +641,14 @@ async fn two_tickets_with_other_tokens_for_one_publisher_both_read() {
     )
     .await;
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }
 
 /// A token the publisher refuses leaves the session it would have replaced, and what reads over it.
 #[tokio::test]
 #[traced_test]
 async fn a_refused_token_leaves_the_session_it_would_replace() {
-    let alice = Peer::bare(alice_config()).await;
-    let bob = Peer::bare(NodeConfig::default()).await;
+    let (alice, bob) = pair(alice_config(), false).await;
     let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
     let plain = step(
         "bob subscribes without a token",
@@ -600,7 +662,8 @@ async fn a_refused_token_leaves_the_session_it_would_replace() {
     // A path the table does not route yet, so the ticket dials.
     let mic = moq_net::Path::new(&alice.path("mic")).expect("a path");
     let forged = iroh_live_node::BroadcastTicket::at(alice.id(), mic)
-        .with_token("not.a.chain".parse().expect("a token"));
+        .with_token("not.a.chain".parse().expect("a token"))
+        .expect("a short token");
     let err = step("bob subscribes with the forged token", async {
         bob.node.subscribe_ticket(&forged).await
     })
@@ -615,8 +678,7 @@ async fn a_refused_token_leaves_the_session_it_would_replace() {
     .await;
     read_counter(&plain.broadcast()).await;
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }
 
 /// A policy that admits every session this node dials with nothing, and verifies the ones it accepts.
@@ -648,7 +710,10 @@ async fn a_tickets_token_leaves_the_session_the_publisher_opened() {
         .await
         .expect("bob admits alice");
 
-    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
+    let ticket = cam
+        .ticket()
+        .with_token(viewer_token(&bob, &alice))
+        .expect("a short token");
     let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
         .await
         .expect("the token admits bob");
@@ -665,8 +730,7 @@ async fn a_tickets_token_leaves_the_session_the_publisher_opened() {
     )
     .await;
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }
 
 /// A policy that admits every session, and decides each dial slowly.
@@ -717,6 +781,5 @@ async fn an_inbound_session_does_not_answer_a_connect_with_a_token() {
         "the connect got the session alice opened, which presented no token"
     );
 
-    alice.shutdown().await;
-    bob.shutdown().await;
+    shut_down(&alice, &bob).await;
 }

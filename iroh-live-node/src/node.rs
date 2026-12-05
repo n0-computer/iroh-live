@@ -722,9 +722,10 @@ impl Node {
     /// session presents only the token it opened with, so a token no existing
     /// session presented dials a new session. Once the peer accepted that
     /// token, the new session announces for the peer and replaces the
-    /// sessions this node dialed without a token. Sessions the peer opened
-    /// stay open. A peer that refuses the token leaves the existing sessions
-    /// as they were. The session a ticket's token opened for
+    /// sessions this node dialed without a token or with another one, so an
+    /// application renews its token by connecting with the new one before
+    /// the old one expires. Sessions the peer opened stay open. A peer that
+    /// refuses the token leaves the existing sessions as they were. The session a ticket's token opened for
     /// [`subscribe_ticket`](Self::subscribe_ticket) is never returned here,
     /// and its token conflicts with none.
     ///
@@ -735,8 +736,8 @@ impl Node {
     /// # Errors
     ///
     /// As [`connect`](Self::connect). Fails with [`Error::TokenConflict`]
-    /// when a session with the peer, or a dial in flight to it, presents
-    /// another token.
+    /// while a dial to the peer with another token is in flight, since the
+    /// two would replace each other.
     pub async fn connect_with(
         &self,
         peer: impl Into<EndpointAddr>,

@@ -567,14 +567,15 @@ key file and the token verifier.
 - When the key file changes, or the policy is replaced, the media relay decides every live iroh session again. A
   session the new decision refuses closes, and one whose grant changed gets
   a GOAWAY, so its relay link dials a new session while the old one serves.
-- *Browsers* come in through moq-relay's server. On an open media relay,
-  each admission gets the same open grant: read anything, and publish under
-  the prefix `anon/`, reduced to the dialed path. That keeps a browser out
-  of `live/` and `rooms/`, whose paths name an iroh publisher. On a private
-  media relay, moq-auth's reference policy (`moq_auth::serve::Policy`)
-  decides them, with `--auth-key` and the public prefixes. With
-  `--auth-url`, moq-relay's own auth decides browsers.
-- A browser cannot present an rcan chain. A chain's last link must name the
+- *Unidentified clients*, browsers and native moq clients, come in through
+  moq-relay's server. The media relay decides them with the same rules as
+  iroh clients, in one place: on an open media relay every session reads
+  anything, and an unidentified one publishes under the prefix `anon/`,
+  reduced to the dialed path. That keeps it out of `live/` and `rooms/`,
+  whose paths name an iroh publisher. On a private media relay its JWT is
+  verified with `--auth-key`, and without one it gets the public prefixes.
+  With `--auth-url`, moq-relay's own auth decides unidentified clients.
+- An unidentified client cannot present an rcan chain. A chain's last link must name the
   key that presents it, and only iroh's handshake proves which key a client
   holds. A browser reaches the media relay over WebTransport, with no client
   key, so a chain from a browser would be a bearer token with extra steps.

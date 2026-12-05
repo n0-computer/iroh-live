@@ -1,7 +1,8 @@
 # `iroh-live-relay` reference
 
-`iroh-live-relay` is the media relay server. It serves broadcasts to browsers
-over WebTransport and to iroh clients over iroh.
+`iroh-live-relay` is the media relay server. It serves broadcasts to iroh
+nodes over iroh, to browsers over WebTransport, and to native moq clients
+over QUIC.
 [iroh relays and media relays](../concepts/relays.md) explains what a media
 relay does, and [Run a media relay](../guides/run-relay.md) how to deploy one.
 
@@ -19,7 +20,7 @@ warnings about it, and the addresses it listens at:
 
 ```text
 iroh endpoint: <ENDPOINT_ID>
-access: open; every session reads everything, browsers publish under anon/ and iroh clients at their own paths
+access: open; every session reads everything, unidentified clients publish under anon/ and identified (iroh) clients at their own paths
 warning: access is open: anyone who reaches the relay reads every broadcast on it; ...
 http port: 4443
 iroh-live relay listening at http://localhost:4443
@@ -27,7 +28,7 @@ iroh-live relay listening at http://localhost:4443
   needs a browser with WebTransport: Chromium, or Firefox 153+
 ```
 
-The first SIGINT or SIGTERM drains the browser sessions, and a second one ends
+The first SIGINT or SIGTERM drains the sessions of unidentified clients, and a second one ends
 the media relay at once.
 
 ## Flags
@@ -37,9 +38,9 @@ the media relay at once.
 | `--bind <ADDR>` | `[::]:4443` | WebTransport bind address, over UDP. With port 0, the media relay picks a port that is free over both UDP and TCP, so the web viewer can share it |
 | `--http-bind <ADDR>` | the address `--bind` bound, over TCP | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
 | `--auth-open` | off | Opens the media relay: anyone who reaches it reads every broadcast, see [Open](#open) |
-| `--auth-key <PATH>` | none | Verifies JWTs from browsers and iroh clients with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
+| `--auth-key <PATH>` | none | Verifies JWTs from both kinds of client with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
 | `--rcan-principal <KEY>` | none | Accepts rcan capability chains that this key issued, from iroh clients. Repeatable |
-| `--auth-url <URL>` | none | Asks this auth server about every browser session, as moq-relay does |
+| `--auth-url <URL>` | none | Asks this auth server about every unidentified client's session, as moq-relay does |
 | `--auth-public-publish <PREFIX>` | none | Lets sessions without a token publish under these prefixes |
 | `--auth-public-subscribe <PREFIX>` | none | Lets sessions without a token subscribe under these prefixes |
 | `--auth-own-paths <WHO>` | `none` | Lets these iroh clients also publish at their own paths: `none` or `everyone`, see [Private](#private) |
@@ -59,18 +60,42 @@ TLS certificates are self-signed and generated at startup. There is no ACME.
 
 ## Access
 
+The media relay tells two kinds of client apart:
+
+- An *identified* client proved its endpoint key in the handshake. Today
+  that is an iroh node over iroh, which the media relay knows by its
+  endpoint id.
+- An *unidentified* client reaches the media relay over TLS through
+  moq-relay, and is known only by the bearer token it presents, if any: a
+  browser over WebTransport, or a native moq client such as OBS or the
+  `moq` CLI over QUIC.
+
+Credentials come in two kinds as well. A *key-bound* credential, an rcan
+chain, names the key that may present it, so only an identified client can
+use one. A *bearer* credential, a JWT, works for whoever holds it, and
+either kind of client can present one.
+
 *Own paths* are the paths that name a client's endpoint id:
-`live/<id>/...` and `rooms/<id>/...`, as `relay_paths().owned_paths(id)`
-returns them. Only iroh clients have an endpoint id. A node whose convention
-is not `live/` publishes its named broadcasts here only where a token or a
-public prefix grants their paths.
+`live/<id>/...` and `rooms/<id>/...` by default, as
+`default_path_ownership()` gives them; an embedder sets another rule in
+`Config::path_ownership`. Only iroh clients have an endpoint id. A node
+whose convention is not `live/` publishes its named broadcasts here only
+where a token, a public prefix or the relay's rule grants their paths.
+A viewer takes a broadcast under `live/` or `rooms/` for the publisher its
+path names, so in either access mode, whatever a token grants, an iroh client
+publishes there only at its own paths, and an unidentified client not at
+all. A grant is
+a set of prefixes, which cannot say "everything except `live/`", so a
+publish grant of `""` or `live` is narrowed to the client's own paths: a
+token that should also publish elsewhere names those prefixes, such as
+`studio`.
 
 ### Open
 
 With `--auth-open` the media relay is open, and verifies no tokens:
 
 - An iroh client reads the whole media relay and publishes at its own paths.
-- A browser reads the whole media relay and publishes under `anon/`, which
+- An unidentified client reads the whole media relay and publishes under `anon/`, which
   keeps it out of `live/` and `rooms/`.
 
 Anyone who reaches an open media relay reads every broadcast on it, so it
@@ -81,14 +106,15 @@ it is open.
 
 With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 
-- A session with a valid token gets what the token grants, and nothing more.
-  A token that does not verify is refused, and so is one the media relay
+- A session with a valid token gets what the token grants, and nothing more,
+  except that it publishes under `live/` and `rooms/` only at its
+  [own paths](#access). A token that does not verify is refused, and so is one the media relay
   has no key or principal for, a SETUP token of another kind, and one that
   is not UTF-8. A session that presents a credential never falls back to
   the public area, so a client that expects its token to be checked never
   ends up anonymous.
 - A session without any credential gets exactly the `--auth-public-*`
-  prefixes, rooted at `/`, for browsers and iroh clients alike. Without
+  prefixes, rooted at `/`, for both kinds of client alike. Without
   prefixes it is refused.
 - `--auth-own-paths everyone` adds an iroh client's own paths for every
   iroh client, with a token or without. Anyone can make a new endpoint id,
@@ -96,11 +122,13 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 - A session admitted with a token lasts at most `--max-session`. At that
   bound the media relay sends an iroh client a GOAWAY, and the client dials
   a new session with its token while the old one serves for up to five
-  seconds. The client sees no refusal. A browser gets no GOAWAY: moq-relay
+  seconds. The client sees no refusal. An unidentified client gets no GOAWAY: moq-relay
   closes its session as expired, and the viewer dials again. The bound runs
-  from the session's first admission, so a fresh token a browser presents
-  in band does not extend it. A session whose token expires first closes as
-  expired.
+  from the session's first admission, so a fresh token an unidentified client presents
+  in band does not extend it. When an iroh client's token expires first, the
+  media relay sends a GOAWAY too: a client that renewed its token moves to a
+  new session with it, and one that did not is refused as expired when it
+  dials again. An unidentified client's session closes as expired.
 - A token valid for longer than `--max-token-lifetime` is refused, and so is
   a token without an expiry. The bound holds for every link of a chain,
   since each holder can delegate until its own link expires: a chain with a
@@ -136,12 +164,13 @@ each other:
 
 ### Which verifier decides a token
 
-A browser's JWT is verified with the keys of `--auth-key`, the same keys an
+An unidentified client's JWT is verified with the keys of `--auth-key`, the same keys an
 iroh client's JWT is, or goes to the server of `--auth-url`, which decides
-browsers only. With `--auth-url` the server alone decides a browser: the
+unidentified clients only. With `--auth-url` the server alone decides an unidentified client: the
 media relay's own rules, `--max-token-lifetime`, `--max-session`, the refusal
-of a chain and of a ticket with a token in its path, then hold for iroh
-clients only. A browser cannot
+of a chain and of a ticket with a token in its path, and the limit on
+publishing under `live/` and `rooms/`, then hold for iroh clients only, so
+the server must keep unidentified clients out of those paths itself. An unidentified client cannot
 present an rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first
@@ -150,10 +179,12 @@ link.
 
 An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is
 refused: the media relay does not enforce rate caps on iroh sessions, and
-dropping the cap would grant more than the token states. A browser presents
-its JWT as `?jwt=<token>` on its WebTransport URL, or as a SETUP token. A
-session that presents two different tokens is refused, browser or iroh
-client.
+dropping the cap would grant more than the token states. An unidentified
+client's JWT keeps its rate caps, which moq-relay enforces. Both kinds of
+client present a token the same ways: as `?jwt=<token>` or `?token=<token>`
+in the URL, or as a SETUP token. A session that presents two different
+tokens, a SETUP token of another kind, or one that is not UTF-8, is refused,
+whatever its client.
 
 ### Key changes
 
@@ -172,17 +203,23 @@ is decided again:
 - A session keeps serving while its policy decides it again. A policy that
   does not answer within ten seconds leaves the session as it was, and the
   next change asks again.
-- A browser session whose token no longer verifies loses its grant, and
-  moq-relay closes it. Otherwise it keeps its grant until its token or
-  `--max-session` expires.
+- An unidentified client's session is decided again by the same rules. One
+  the new decision refuses, such as for a token that no longer verifies,
+  loses its grant, and moq-relay closes it. One whose grant changed gets the
+  new grant in place, since moq-relay applies a changed lease to the live
+  session, rather than a GOAWAY. Otherwise it keeps its grant until its
+  token or `--max-session` expires.
 
-Browsers and iroh clients verify with the same keys, which the media relay
+Both kinds of client verify with the same keys, which the media relay
 reads from the file itself, so a JWK and a JWK set are both fine and a
 rotation from one to the other needs no restart. A file that is gone refuses
-every JWT and closes the sessions it admitted, browser and iroh alike. A file that is there but
+every JWT and closes the sessions it admitted, of both kinds. A file that is there but
 does not parse, as it may be for a moment while an editor rewrites it,
 refuses new tokens and keeps the live sessions, which are decided again with
-the keys last read. To revoke every token, remove the file or write a set
+the keys last read. While the file is gone or does not parse, a new session
+with a JWT is refused as the media relay being unavailable, not as its token
+being bad, so a client keeps dialing and gets in once the file is usable
+again. To revoke every token, remove the file or write a set
 without its keys; write a new file and rename it over the old one, so the
 media relay never reads it half-written.
 
@@ -249,7 +286,7 @@ JWT claims cannot tell reading from pulling, so a JWT never pulls without
 lets a JWT that reads the ticket's path pull it.
 
 A media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
-With `--auth-url`, browsers pull nothing. A session that names a ticket but
+With `--auth-url`, unidentified clients pull nothing. A session that names a ticket but
 may not pull it still reads the ticket's path, if it may read there. It then
 gets what the publisher pushed, and waits for a publisher that has not pushed
 yet. The media relay refuses a session that names a ticket with a token, since
@@ -271,20 +308,50 @@ named it.
 | Pull limit | Default |
 |---|---|
 | Pulls the media relay holds at once | 256 |
-| Pulls one client holds at once (a browser by IP address, an iroh client by endpoint id) | 16 |
+| Pulls one client holds at once (an unidentified client by IP address, an identified one by endpoint id) | 16 |
 | New dials one client may start in a burst | 8 |
 | Time to earn one more dial | 5 s |
 
+A pull dials the endpoint id the ticket names, at the addresses and home
+relay that discovery (DNS, pkarr, mDNS) publishes for it. Whoever makes a
+new endpoint id chooses those, so a client allowed to pull can make the
+media relay send QUIC packets to any address, internal ones included, and
+connect to any relay URL over HTTPS. What it sends there is a QUIC handshake
+or an iroh relay request it does not choose, and it reads no answer. The
+pull right and the limits below bound this. Grant pulls only to clients you
+trust that far, or run the media relay where its network reaches nothing it
+must not.
+
 The per-client limits slow down one ordinary client, but they do not hold
 off a determined one: a new endpoint id costs nothing to make, and many
-browsers behind one proxy share its address and so its limits. The limit
+unidentified clients behind one proxy share its address and so its limits. The limit
 on the pulls the media relay holds at once is the bound that always holds.
+
+## Native moq clients
+
+A native moq client, such as OBS with a moq output or the `moq` CLI, is an
+unidentified client like a browser, and dials the QUIC port directly:
+
+- URL: `https://<host>:4443/<path>`, or `moqt://`. The path is the session's
+  root, so `/` lets it name full paths.
+- TLS: the certificate is self-signed, so the client either pins its
+  SHA-256 fingerprint, which `http://<host>:4443/certificate.sha256` serves
+  and moq-tokio fetches for an `http://` URL, or skips verification on a
+  trusted network.
+- Token: a JWT as `?jwt=<token>` in the URL, or as a SETUP token. An rcan
+  chain is refused, since the client proves no key.
+- Paths: it publishes under the token's publish prefixes, outside `live/`
+  and `rooms/`, which hold identified clients' own paths, and on an open
+  media relay under `anon/`. Viewers find the broadcast at that path.
+- `--max-session`: the session closes as expired at the bound, with no
+  GOAWAY, so the client dials again, with a fresh token if its token
+  expired.
 
 ## Ports
 
 | Port | Protocol | Carries |
 |---|---|---|
-| 4443 | UDP | WebTransport over HTTP/3, for browsers |
+| 4443 | UDP | QUIC with TLS: WebTransport over HTTP/3 for browsers, and moq over raw QUIC for native clients |
 | 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP |
 | chosen by iroh | UDP | The media relay's iroh endpoint, for nodes |
 

@@ -1,18 +1,13 @@
 //! The relay's token verifier for iroh clients: JWTs and rcan capability chains.
 
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
-};
+use std::time::{Duration, SystemTime};
 
 use iroh::EndpointId;
-use iroh_live_node::PathOwnership;
 use moq_ext_access::policy::{
     Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier,
 };
 
-use crate::{Config, OwnPaths, iroh_sessions::relay_paths, watched::KeyFile};
+use crate::{Config, OwnPaths, paths::Ownership, watched::KeyFile};
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
@@ -28,43 +23,12 @@ pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
     /// Whether a token also lets the client publish at its own paths, as `--auth-own-paths everyone` does.
     own_paths: bool,
+    /// The rule that names each client's own paths, from `Config::path_ownership`.
+    ownership: Ownership,
     principals: Vec<RcanVerifier>,
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
     pulls: bool,
-    /// The chains decoded last, shared by every clone.
-    decoded: Arc<Mutex<Decoded>>,
-}
-
-/// How many decoded chains [`Decoded`] keeps.
-const DECODED_CHAINS: usize = 64;
-
-/// The chains of the configured principals decoded last, by token.
-///
-/// Decoding verifies every link's signature, and one session that names a
-/// ticket is decided at two paths and for its pull, then again on every key
-/// file change. A chain decodes the same whenever it is presented, as its
-/// expiry is checked at each decision, so each is decoded once while it is
-/// among the last [`DECODED_CHAINS`].
-#[derive(Debug, Default)]
-struct Decoded(VecDeque<(String, Chain)>);
-
-impl Decoded {
-    /// Returns the chain `token` decoded to, if it is among the last decoded.
-    fn get(&self, token: &str) -> Option<Chain> {
-        self.0
-            .iter()
-            .find(|(decoded, _)| decoded == token)
-            .map(|(_, chain)| chain.clone())
-    }
-
-    /// Records that `token` decoded to `chain`, forgetting the oldest beyond the limit.
-    fn insert(&mut self, token: &str, chain: Chain) {
-        if self.0.len() >= DECODED_CHAINS {
-            self.0.pop_front();
-        }
-        self.0.push_back((token.to_owned(), chain));
-    }
 }
 
 impl IrohTokens {
@@ -72,8 +36,7 @@ impl IrohTokens {
     pub(crate) fn new(keys: Option<KeyFile>, config: &Config) -> Self {
         let principals = config
             .auth
-            .rcan
-            .principals
+            .rcan_principals
             .iter()
             .map(|principal| RcanVerifier::new(principal.as_verifying_key()))
             .collect();
@@ -81,10 +44,10 @@ impl IrohTokens {
             keys,
             // `everyone` gets them without a token, so with one too.
             own_paths: config.auth.own_paths == OwnPaths::Everyone,
+            ownership: config.path_ownership.clone(),
             principals,
             max_lifetime: config.auth.max_token_lifetime,
             pulls: false,
-            decoded: Default::default(),
         }
     }
 
@@ -118,15 +81,12 @@ impl IrohTokens {
         if self.principals.is_empty() {
             return Err(Rejection::new("this relay verifies no rcan chains"));
         }
-        // The principal first: decoding verifies every signature, which a
-        // chain of a principal the relay does not know must not cost.
-        let principal = Chain::principal_of(token)?;
+        let chain: Chain = token.parse()?;
         let verifier = self
             .principals
             .iter()
-            .find(|verifier| verifier.principal() == principal)
+            .find(|verifier| verifier.principal() == chain.principal())
             .ok_or_else(|| Rejection::new("no rcan principal of this relay issued the chain"))?;
-        let chain = self.decode(token)?;
         // Each link, not only the earliest: a holder delegates until its own link expires.
         check_lifetime(
             "a link of the chain",
@@ -140,19 +100,6 @@ impl IrohTokens {
             Purpose::Session
         };
         verifier.verify_chain(&chain, request.peer(), purpose)
-    }
-
-    /// Decodes the chain `token`, or returns it as decoded before.
-    fn decode(&self, token: &str) -> Result<Chain, Rejection> {
-        if let Some(chain) = self.decoded.lock().expect("poisoned").get(token) {
-            return Ok(chain);
-        }
-        let chain: Chain = token.parse()?;
-        self.decoded
-            .lock()
-            .expect("poisoned")
-            .insert(token, chain.clone());
-        Ok(chain)
     }
 }
 
@@ -201,7 +148,7 @@ impl TokenVerifier<EndpointId> for IrohTokens {
             authorization
                 .grant
                 .publish
-                .extend(relay_paths().owned_paths(request.peer()));
+                .extend(self.ownership.owned_paths(request.peer()).iter().cloned());
         }
         Ok(authorization)
     }
@@ -240,23 +187,10 @@ mod tests {
         .to_token()
     }
 
-    /// Returns a chain from `principal` to `holder` that reads `prefix`, valid for an hour.
-    fn chain_over(principal: &SecretKey, holder: &SecretKey, prefix: &str) -> String {
-        let capability =
-            MoqCapability::new().with_subscribe(prefix.parse::<Prefix>().expect("a prefix"));
-        Chain::issue(
-            principal.as_signing_key(),
-            holder.public().as_verifying_key(),
-            &capability,
-            in_hours(1),
-        )
-        .to_token()
-    }
-
     /// Returns a config with `principals`, and with `--auth-own-paths everyone` if `own_paths`.
     fn config(principals: &[PublicKey], own_paths: bool) -> Config {
         let mut config = Config::default();
-        config.auth.rcan.principals = principals.to_vec();
+        config.auth.rcan_principals = principals.to_vec();
         if own_paths {
             config.auth.own_paths = OwnPaths::Everyone;
         }
@@ -318,57 +252,6 @@ mod tests {
         assert!(grant.allows_publish(&own));
         assert!(grant.allows_publish(&format!("rooms/{}/topic/cam", device.public())));
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
-    }
-
-    /// The own-path flag widens what a token publishes, never what it reads.
-    #[test]
-    fn a_token_with_own_paths_keeps_its_subscribe_half() {
-        let (team, device) = (key(1), key(2));
-        let id = device.public();
-        let verifier = tokens(&[team.public()], true);
-        let grant = verifier
-            .verify(&chain_over(&team, &device, "a"), &request(&device))
-            .expect("accepted")
-            .grant;
-        assert!(grant.allows_subscribe("a/cam"));
-        for own in [format!("live/{id}/cam"), format!("rooms/{id}/topic/cam")] {
-            assert!(grant.allows_publish(&own), "{own}");
-            assert!(!grant.allows_subscribe(&own), "{own}");
-        }
-        assert!(!grant.allows_subscribe("b/cam"));
-        assert!(!grant.allows_subscribe(&format!("live/{}/cam", key(9).public())));
-        assert!(!grant.allows_publish("a/cam"), "the chain only reads");
-    }
-
-    /// A token holder gets its token's grant, and a peer without one its own paths.
-    #[test]
-    fn the_open_rules_are_the_fallback_of_a_verifier() {
-        let (team, device, anonymous) = (key(1), key(2), key(3));
-        let policy = moq_ext_access::policy::Verify::new(tokens(&[team.public()], false))
-            .with_fallback(moq_ext_access::policy::PublishOwnPaths(relay_paths()));
-        let decide = |request: &PeerRequest<EndpointId>| {
-            n0_future::future::block_on(moq_ext_access::policy::Policy::decide(&policy, request))
-                .expect("admitted")
-                .grant
-        };
-
-        let chain = chain_over(&team, &device, "a");
-        let with_token = PeerRequest::new(
-            device.public(),
-            SessionRequest::default().with_token(chain),
-            Event::Connect,
-        );
-        let holder = decide(&with_token);
-        assert!(holder.allows_subscribe("a/cam"));
-        assert!(!holder.allows_subscribe("b/cam"));
-        assert!(!holder.allows_publish(&format!("live/{}/cam", device.public())));
-
-        let peer = anonymous.public();
-        let own = decide(&request(&anonymous));
-        assert!(own.allows_publish(&format!("live/{peer}/cam")));
-        assert!(own.allows_publish(&format!("rooms/{peer}/topic/cam")));
-        assert!(!own.allows_publish(&format!("live/{}/cam", device.public())));
-        assert!(own.allows_subscribe("b/cam"));
     }
 
     /// Every link must expire, and the chain must not outlive `--max-token-lifetime`.
@@ -483,46 +366,5 @@ mod tests {
         check_token_expiry(None, Duration::MAX).expect("no limit");
         let err = check_token_expiry(None, Duration::from_secs(3600)).expect_err("never expires");
         assert!(err.contains("never"), "{err}");
-    }
-
-    /// A chain of an unknown principal is refused before its signatures are checked, and a known one decodes once.
-    #[test]
-    fn a_chain_is_matched_to_a_principal_first_and_decoded_once() {
-        let (team, stranger, device) = (key(1), key(3), key(2));
-        let verifier = tokens(&[team.public()], false);
-        // A stranger's chain with a broken signature names the principal
-        // that issued it, which is all the relay reads of it.
-        let mut bytes = reader_chain(&stranger, &device, in_hours(1))
-            .parse::<Chain>()
-            .expect("a chain")
-            .to_bytes();
-        *bytes.last_mut().expect("a signature") ^= 1;
-        let forged = format!(
-            "rcan2:{}",
-            data_encoding::BASE32_NOPAD
-                .encode(&bytes)
-                .to_ascii_lowercase()
-        );
-        let rejection = verifier
-            .verify(&forged, &request(&device))
-            .expect_err("a stranger's chain");
-        assert!(
-            rejection.reason().contains("no rcan principal"),
-            "{rejection}"
-        );
-        assert!(verifier.decoded.lock().expect("poisoned").0.is_empty());
-
-        let chain = reader_chain(&team, &device, in_hours(1));
-        let pulls = verifier.for_pulls();
-        verifier
-            .verify(&chain, &request(&device))
-            .expect("a session");
-        pulls
-            .verify(&chain, &request(&device))
-            .expect_err("reads but never pulls");
-        verifier
-            .verify(&chain, &request(&device))
-            .expect("a session again");
-        assert_eq!(verifier.decoded.lock().expect("poisoned").0.len(), 1);
     }
 }
