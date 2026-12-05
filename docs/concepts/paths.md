@@ -136,9 +136,11 @@ from that media relay and does not dial the publisher:
 
 ```rust,no_run
 # use iroh_live::{Publication, Token, media::LocalBroadcast};
-# fn f(publication: Publication<LocalBroadcast>, relay: iroh::EndpointId, viewer_token: Token) {
-let ticket = publication.ticket().with_relay(relay).with_token(viewer_token);
+# fn f(publication: Publication<LocalBroadcast>, relay: iroh::EndpointId, viewer_token: Token)
+# -> Result<(), iroh_live::node::Error> {
+let ticket = publication.ticket().with_relay(relay).with_token(viewer_token)?;
 println!("{ticket}");
+# Ok(())
 # }
 ```
 
