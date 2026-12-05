@@ -259,14 +259,26 @@ pub(crate) async fn subscribe_path(
 
 /// Advertises this node's broadcast at `path` and returns what the preview shows for it.
 ///
-/// Prints the ticket unless nothing can reach the broadcast, and attaches the
-/// media relay if one was named. The ticket then names the media relay, and
-/// the viewer token if one was given. A `--path` broadcast gets no ticket,
-/// since a viewer refuses a ticket whose publisher does not own the path,
-/// and the path is shown instead.
+/// Prints the ticket, and attaches the media relay if one was named. The
+/// ticket then names the media relay, and the viewer token if one was
+/// given. A `--path` broadcast gets no ticket, since a viewer refuses a
+/// ticket whose publisher does not own the path, and the path and the
+/// command that watches it are shown instead.
 pub(crate) fn advertise(node: &Node, args: &TransportArgs, path: &Path) -> Result<String> {
+    if args.no_serve && args.relay.is_none() {
+        warn!(
+            "--no-serve without --relay: nothing can reach this broadcast, since \
+             this node neither accepts subscribers nor pushes to a media relay"
+        );
+    }
     let shown = match args.path {
-        Some(_) => advertise_path(args, path),
+        Some(_) => {
+            let watch = args.relay.map(|relay| {
+                format!(", which viewers watch with:\n  irl watch --relay {relay} --path {path}")
+            });
+            println!("publishing at {path}{}", watch.unwrap_or_default());
+            path.to_string()
+        }
         None => advertise_ticket(node, args, path)?,
     };
     if let Some(relay) = args.relay {
@@ -284,38 +296,14 @@ fn advertise_ticket(node: &Node, args: &TransportArgs, path: &Path) -> Result<St
     if let Some(token) = args.viewer_token()? {
         ticket = ticket.with_token(token);
     }
-    match (args.no_serve, args.relay) {
-        (true, None) => warn!(
-            "--no-serve without --relay: nothing can reach this broadcast, since \
-             this node neither accepts subscribers nor pushes to a media relay"
-        ),
-        (no_serve, relay) => {
-            if no_serve {
-                println!("not serving: viewers reach this broadcast through the media relay");
-            } else if relay.is_some() {
-                println!("viewers of this ticket watch through the media relay");
-            }
-            println!("publishing at {ticket}");
-            print_qr(&ticket.to_qr_string(), args.no_qr);
-        }
+    if args.no_serve && args.relay.is_some() {
+        println!("not serving: viewers reach this broadcast through the media relay");
+    } else if args.relay.is_some() {
+        println!("viewers of this ticket watch through the media relay");
     }
+    println!("publishing at {ticket}");
+    print_qr(&ticket.to_qr_string(), args.no_qr);
     Ok(ticket.to_string())
-}
-
-/// Prints how viewers find the broadcast at the `--path` `path`, and returns the path.
-fn advertise_path(args: &TransportArgs, path: &Path) -> String {
-    match (args.no_serve, args.relay) {
-        (true, None) => warn!(
-            "--no-serve without --relay: nothing can reach this broadcast, since \
-             this node neither accepts subscribers nor pushes to a media relay"
-        ),
-        (_, Some(relay)) => {
-            println!("publishing at {path}, which viewers watch with:");
-            println!("  irl watch --relay {relay} --path {path}");
-        }
-        (false, None) => println!("publishing at {path}"),
-    }
-    path.to_string()
 }
 
 /// Attaches to `relay` for `path`, presenting `token` if set, and redialing it if the session drops.
