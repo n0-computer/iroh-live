@@ -1,17 +1,28 @@
 //! A token verifier for rcan capability chains, bound to the peer's key.
+//!
+//! A chain is a sequence of rcan delegations in format version 2, each
+//! carrying a capability in the resource form, see [`MoqCapability`].
 
 use std::{
     borrow::Borrow,
+    fmt,
+    str::FromStr,
     time::{Duration, SystemTime},
 };
 
-use ed25519_dalek::VerifyingKey;
-use moq_net::{InvalidPrefix, Prefix, Prefixes};
-use rcan::{Authorizer, Capability, Expires, Rcan};
-use serde::{Deserialize, Serialize};
+use ed25519_dalek::{SigningKey, VerifyingKey};
+use moq_net::{Prefix, Prefixes};
+use n0_error::stack_error;
+use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
+use self::resource::ResourceCap;
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
-use crate::{Grant, PeerId};
+use crate::{
+    Grant, PeerId,
+    token::{MAX_CHAIN_BYTES, RCAN_CHAIN_PREFIX as CHAIN_PREFIX, chain_token},
+};
+
+mod resource;
 
 /// The most links a capability chain may have.
 pub const MAX_LINKS: usize = 8;
@@ -19,43 +30,106 @@ pub const MAX_LINKS: usize = 8;
 /// The most bytes one encoded link of a capability chain may take.
 pub const MAX_LINK_BYTES: usize = 2 * 1024;
 
-/// The prefix of an encoded capability chain.
+/// The first segment of every moq resource.
 ///
-/// The `1` names rcan's version-1 token format, which this crate reads.
-const PREFIX: &str = "rcan1:";
+/// The moq path `live/alice` is the resource `moq/live/alice/`. A chain may
+/// carry grants on resources under another first segment, which a moq node
+/// ignores.
+pub const MOUNT: &str = "moq";
 
-/// What a holder may do at a moq node: publish and subscribe under a root.
+/// An error from building or decoding a [`Chain`].
+#[stack_error(derive)]
+#[non_exhaustive]
+pub enum ChainError {
+    /// The token does not start with the prefix of an rcan chain.
+    #[error("not an rcan capability chain")]
+    NotAChain,
+    /// The token holds no link.
+    #[error("the capability chain is empty")]
+    Empty,
+    /// The token, or one of its links, is larger than the limits allow.
+    #[error("the capability chain is too large")]
+    TooLarge,
+    /// The chain holds more than [`MAX_LINKS`] links, or a delegation would make it.
+    #[error("the capability chain has {links} links, more than {MAX_LINKS} allow")]
+    TooManyLinks {
+        /// The links the chain holds or would hold.
+        links: usize,
+    },
+    /// A link is not issued by the key the link before names, or delegates another principal's capability.
+    #[error("the links of the capability chain do not follow each other from one principal")]
+    Broken,
+    /// The signing key is not the one the chain's last link names.
+    #[error("the signing key does not hold the capability chain: its last link names another key")]
+    NotHolder,
+    /// The capability to delegate is wider than the chain's grant.
+    #[error("the capability is wider than the one the chain grants")]
+    Wider,
+    /// The token is not base32, or a link or its capability does not decode.
+    #[error("invalid capability chain: {reason}")]
+    Malformed {
+        /// Why the token does not decode.
+        reason: String,
+    },
+    /// The signature of a link does not verify.
+    #[error("a link of the capability chain has an invalid signature")]
+    BadSignature,
+    /// A link is an rcan auto-delegation, which names no principal.
+    ///
+    /// Signed once, such a link would extend any later chain that ends at
+    /// its issuer, whichever principal that chain starts at. Nothing here
+    /// issues one, so a chain that holds one is refused.
+    #[error("a link of the capability chain is an auto-delegation, which names no principal")]
+    AutoDelegation,
+}
+
+impl ChainError {
+    fn malformed(reason: impl fmt::Display) -> Self {
+        Self::Malformed {
+            reason: reason.to_string(),
+        }
+    }
+}
+
+impl From<ChainError> for Rejection {
+    /// Returns the rejection of a session that presented a chain that does not decode.
+    fn from(err: ChainError) -> Self {
+        Self::new(err.to_string())
+    }
+}
+
+/// What a holder may publish, subscribe to and have a node pull, as a chain link carries it.
 ///
-/// The prefixes are relative to [`root`](Self::root), as in a moq-auth JWT,
-/// and each covers its path and every path beneath it. One capability permits
-/// another when its paths cover the other's.
-///
-/// On the wire each prefix is spelled as the subtree pattern it covers,
-/// `foo/**` or `**`, which verifiers from before prefixes read the same way.
-/// A chain from such a verifier's era whose members are literal paths, such
-/// as `bob/cam` or `""`, does not verify: rcan checks a link's signature over
-/// the capability written again, and a literal is now written as its
-/// subtree. Such a chain must be issued again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(into = "Wire", try_from = "Wire")]
+/// Each absolute prefix `P` becomes the resource `moq/P/`. Subscribing is
+/// the `read` verb, publishing `write`, and pulling `use`. A node pulls only
+/// where `read` and `use` hold together, since a pull makes it dial an
+/// endpoint the holder chose, so a pull prefix counts only where a subscribe
+/// prefix covers it. A resource without the trailing `/` names a single key,
+/// which grants nothing on a moq node.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MoqCapability {
-    /// The path the prefixes are relative to.
-    pub root: String,
-    /// The paths the holder may publish, relative to the root.
+    /// The paths the holder may publish.
     pub publish: Prefixes,
-    /// The paths the holder may subscribe to, relative to the root.
+    /// The paths the holder may subscribe to.
     pub subscribe: Prefixes,
+    /// The paths the holder may have a node pull a ticket under, with the `use` verb.
+    pub pull: Prefixes,
 }
 
 impl MoqCapability {
-    /// Returns a capability under `root` that grants nothing yet.
+    /// Returns a capability that grants nothing yet.
     #[must_use]
-    pub fn new(root: impl Into<String>) -> Self {
-        Self {
-            root: root.into(),
-            publish: Prefixes::new(),
-            subscribe: Prefixes::new(),
-        }
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns a capability to publish and subscribe to every path, without pulls.
+    #[must_use]
+    pub fn all() -> Self {
+        Self::new()
+            .with_publish(Prefixes::all())
+            .with_subscribe(Prefixes::all())
     }
 
     /// Returns this capability with `publish` as the paths the holder may publish.
@@ -72,122 +146,51 @@ impl MoqCapability {
         self
     }
 
-    /// Returns the grant this capability gives, with absolute prefixes.
-    fn grant(&self) -> Result<Grant, InvalidPrefix> {
-        Ok(Grant {
-            subscribe: self.subscribe.rooted(&self.root)?,
-            publish: self.publish.rooted(&self.root)?,
-        })
-    }
-}
-
-impl Capability for MoqCapability {
-    fn permits(&self, other: &Self) -> bool {
-        match (self.grant(), other.grant()) {
-            (Ok(mine), Ok(theirs)) => {
-                mine.publish.covers(&theirs.publish) && mine.subscribe.covers(&theirs.subscribe)
-            }
-            _ => false,
-        }
-    }
-}
-
-/// The wire form of a [`MoqCapability`].
-///
-/// An enum, so a later kind of capability, such as one to serve paths to a
-/// set of peers, can join without breaking the tokens issued before it.
-#[derive(Clone, Serialize, Deserialize)]
-enum Wire {
-    Access {
-        root: String,
-        publish: Vec<String>,
-        subscribe: Vec<String>,
-    },
-}
-
-impl From<MoqCapability> for Wire {
-    /// Spells each prefix as the subtree pattern it covers, `foo/**` or `**`.
+    /// Returns this capability with `pull` as the paths the holder may have a node pull under.
     ///
-    /// Verifiers that read members as patterns then grant the same subtree,
-    /// and rcan checks a link's signature over the payload written again, so
-    /// a chain must read back to the bytes it was signed as.
-    fn from(capability: MoqCapability) -> Self {
-        let strings = |prefixes: &Prefixes| prefixes.iter().map(written_prefix).collect();
-        Self::Access {
-            publish: strings(&capability.publish),
-            subscribe: strings(&capability.subscribe),
-            root: capability.root,
+    /// A pull also needs subscribing to the path.
+    #[must_use]
+    pub fn with_pull(mut self, pull: impl Into<Prefixes>) -> Self {
+        self.pull = pull.into();
+        self
+    }
+
+    /// Returns the grant to subscribe and publish this capability gives.
+    #[must_use]
+    pub fn grant(&self) -> Grant {
+        Grant {
+            subscribe: self.subscribe.clone(),
+            publish: self.publish.clone(),
+        }
+    }
+
+    /// Returns this capability limited to the paths under `root`.
+    fn within(self, root: &Prefix) -> Self {
+        let root = Prefixes::from(root.clone());
+        Self {
+            subscribe: self.subscribe.intersect(&root),
+            publish: self.publish.intersect(&root),
+            pull: self.pull.intersect(&root),
         }
     }
 }
 
-impl TryFrom<Wire> for MoqCapability {
-    type Error = InvalidPrefix;
-
-    fn try_from(wire: Wire) -> Result<Self, Self::Error> {
-        let Wire::Access {
-            root,
-            publish,
-            subscribe,
-        } = wire;
-        let prefixes = |strings: Vec<String>| {
-            strings
-                .iter()
-                .map(|text| wire_prefix(text))
-                .collect::<Result<Prefixes, _>>()
-        };
-        Ok(Self {
-            root,
-            publish: prefixes(publish)?,
-            subscribe: prefixes(subscribe)?,
-        })
-    }
-}
-
-/// Spells a prefix as the subtree pattern it covers in a capability's wire form.
-///
-/// The empty prefix is `**`, and any other is `foo/**`, except a prefix
-/// already as deep as a path may be, which can have nothing beneath it and is
-/// written as is. [`wire_prefix`] reads each spelling back to the same prefix.
-fn written_prefix(prefix: &Prefix) -> String {
-    match prefix.as_str() {
-        "" => "**".to_owned(),
-        text if moq_net::path::parts(text).count() == moq_net::Path::MAX_PARTS => text.to_owned(),
-        text => format!("{text}/**"),
-    }
-}
-
-/// Parses a prefix of a capability's wire form.
-///
-/// A subtree is spelled `foo/**`, and every path `**`. Those read as the
-/// prefixes `foo` and the empty prefix. Any other wildcard is refused,
-/// including `/**`, which names no subtree. Other text parses as a prefix.
-fn wire_prefix(text: &str) -> Result<Prefix, InvalidPrefix> {
-    let head = match text.strip_suffix("/**") {
-        Some(head) if !head.is_empty() => head,
-        _ if text == "**" => "",
-        _ => text,
-    };
-    // A wildcard left in the head names something other than one subtree.
-    if head.contains('*') {
-        return Err(InvalidPrefix::Wildcard(text.to_owned()));
-    }
-    head.parse()
+/// What a [`RcanVerifier`] verifies a chain for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    /// A session: the grant holds the paths the chain lets the holder subscribe to and publish.
+    Session,
+    /// A pull: the grant's subscribe half holds the paths where the chain grants `read` and `use` together.
+    Pull,
 }
 
 /// A [`TokenVerifier`] of rcan capability chains that a principal issued.
 ///
-/// The principal is the key whose space the verifier shares, such as a
-/// node's own key or an app's account key. A chain starts with a
-/// [`MoqCapability`] the principal issued and may delegate it, narrowing
-/// it, up to [`MAX_LINKS`] links. Its last link must name the peer that
-/// presents it, as the transport authenticated it, so a stolen chain is
-/// useless without the peer's key.
-///
-/// A valid chain admits the peer with the last link's capability, which must
-/// lie within the verifier's root. The authorization expires with the
-/// earliest link: rcan's `valid_until` names the last second a link is
-/// valid, so the authorization expires one second after it.
+/// A chain starts with a link the principal issued, and grants the meet of
+/// its links, so a later link never widens it. The chain is bound to the
+/// peer the transport authenticated: its last link names the peer, so a
+/// stolen chain is useless without the peer's key. The authorization
+/// expires with the earliest link.
 ///
 /// The peer id must borrow as its 32-byte ed25519 public key, as iroh's
 /// `EndpointId` does.
@@ -195,38 +198,122 @@ fn wire_prefix(text: &str) -> Result<Prefix, InvalidPrefix> {
 /// # Examples
 ///
 /// ```
+/// use std::time::{Duration, SystemTime};
+///
 /// use ed25519_dalek::SigningKey;
-/// use moq_ext_access::policy::{MoqCapability, RcanVerifier, encode_chain};
-/// use rcan::{Expires, Rcan};
+/// use moq_ext_access::policy::{Chain, MoqCapability, RcanVerifier};
 ///
 /// let alice = SigningKey::from_bytes(&[1; 32]);
 /// let device = SigningKey::from_bytes(&[2; 32]);
 /// let capability =
-///     MoqCapability::new("spaces/alice").with_publish("device".parse::<moq_net::Prefix>()?);
-/// let link = Rcan::issuing_builder(&alice, device.verifying_key(), capability)
-///     .sign(Expires::valid_for(std::time::Duration::from_secs(3600)));
+///     MoqCapability::new().with_publish("spaces/alice/device".parse::<moq_net::Prefix>()?);
+/// let chain = Chain::issue(
+///     &alice,
+///     device.verifying_key(),
+///     &capability,
+///     SystemTime::now() + Duration::from_secs(3600),
+/// );
 /// // The device presents this as its token:
-/// let token = encode_chain(&[link]);
+/// let token = chain.to_token();
 ///
 /// // The node that shares alice's space verifies it:
-/// let verifier = RcanVerifier::new(alice.verifying_key(), "spaces/alice");
+/// let verifier = RcanVerifier::new(alice.verifying_key()).with_root("spaces/alice".parse()?);
 /// # drop((token, verifier));
 /// # Ok::<_, moq_net::InvalidPrefix>(())
 /// ```
 #[derive(Debug, Clone)]
 pub struct RcanVerifier {
     principal: VerifyingKey,
-    root: String,
+    root: Prefix,
 }
 
 impl RcanVerifier {
-    /// Creates a verifier for the chains `principal` issued under `root`.
+    /// Creates a verifier for the chains `principal` issued, over every path.
     #[must_use]
-    pub fn new(principal: VerifyingKey, root: impl Into<String>) -> Self {
+    pub fn new(principal: VerifyingKey) -> Self {
         Self {
             principal,
-            root: root.into(),
+            root: Prefix::all(),
         }
+    }
+
+    /// Returns this verifier limited to the paths under `root`, which every grant is intersected with.
+    #[must_use]
+    pub fn with_root(mut self, root: Prefix) -> Self {
+        self.root = root;
+        self
+    }
+
+    /// Returns the principal whose chains this verifier accepts.
+    #[must_use]
+    pub fn principal(&self) -> VerifyingKey {
+        self.principal
+    }
+
+    /// Verifies `chain` as presented by `holder`, and returns what it authorizes for `purpose`.
+    ///
+    /// For a [`Purpose::Session`] this is [`TokenVerifier::verify`] for a
+    /// chain decoded already, so a caller that picks a verifier by
+    /// [`Chain::principal`] decodes it once. A chain that grants nothing for
+    /// `purpose` under the root is a rejection.
+    pub fn verify_chain<H>(&self, chain: &Chain, holder: &H, purpose: Purpose) -> Decision
+    where
+        H: Borrow<[u8; 32]>,
+    {
+        let capability = self.check(chain, holder.borrow())?;
+        let grant = match purpose {
+            Purpose::Session => capability.grant(),
+            Purpose::Pull => Grant {
+                subscribe: capability.pull,
+                publish: Prefixes::new(),
+            },
+        };
+        if grant.subscribe.is_empty() && grant.publish.is_empty() {
+            return Err(Rejection::new(match purpose {
+                Purpose::Session => "the capability chain grants no path under the root",
+                Purpose::Pull => {
+                    "the capability chain allows no pulls: it grants read and use together on no path"
+                }
+            }));
+        }
+        Ok(Authorization {
+            grant,
+            expires: chain.expires(),
+        })
+    }
+
+    /// Checks `chain` as presented by `holder`, and returns its capability under the root.
+    fn check(&self, chain: &Chain, holder: &[u8; 32]) -> Result<MoqCapability, Rejection> {
+        let peer = VerifyingKey::from_bytes(holder)
+            .map_err(|_| Rejection::new("the holder is not an ed25519 key"))?;
+        if chain.principal() != self.principal {
+            return Err(Rejection::new(
+                "another principal issued the capability chain",
+            ));
+        }
+        if chain.holder() != peer {
+            return Err(Rejection::new(
+                "the capability chain is bound to another key than the peer's",
+            ));
+        }
+        let proofs: Vec<&Delegation<ResourceCap>> = chain.links.iter().collect();
+        // Every link permits the meet, so this checks the links' expiry, the
+        // principal, the owners and the invoker.
+        if let Err(err) =
+            Authorizer::new(self.principal).check_invocation_from(peer, chain.meet.clone(), &proofs)
+        {
+            return Err(match err {
+                // The chain runs from the principal to the peer, which the
+                // checks above and the decoding made sure of, so only a
+                // genuine chain gets this code.
+                InvocationError::Expired { .. } => {
+                    Rejection::new("a link of the capability chain expired")
+                        .with_code(moq_net::Error::Expired)
+                }
+                err => Rejection::new(format!("invalid capability chain: {err:#}")),
+            });
+        }
+        Ok(chain.meet.0.clone().within(&self.root))
     }
 }
 
@@ -235,125 +322,336 @@ where
     P: PeerId + Borrow<[u8; 32]>,
 {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
-        let invoker = VerifyingKey::from_bytes(request.peer().borrow())
-            .map_err(|_| Rejection::new("the peer id is not an ed25519 key"))?;
-        let chain = decode_chain(token)?;
-        let leaf = chain
-            .last()
-            .ok_or_else(|| Rejection::new("the capability chain is empty"))?
-            .capability()
-            .clone();
-        if !within(&leaf.root, &self.root) {
-            return Err(Rejection::new(format!(
-                "the capability's root {:?} is outside {:?}",
-                leaf.root, self.root
-            )));
+        self.verify_chain(&token.parse()?, request.peer(), Purpose::Session)
+    }
+}
+
+/// A capability chain, from the principal that issued it to the key that holds it.
+///
+/// Decoding checks the shape of the chain and every signature, but not
+/// expiry or who presents it: a [`RcanVerifier`] checks those. A peer
+/// presents it as a [`to_token`](Self::to_token), and a chain file holds
+/// its [`to_bytes`](Self::to_bytes).
+///
+/// # Examples
+///
+/// ```
+/// use std::time::{Duration, SystemTime};
+///
+/// use ed25519_dalek::SigningKey;
+/// use moq_ext_access::policy::{Chain, MoqCapability};
+///
+/// let team = SigningKey::from_bytes(&[1; 32]);
+/// let alice = SigningKey::from_bytes(&[2; 32]);
+/// let camera = SigningKey::from_bytes(&[3; 32]);
+/// let member = MoqCapability::new().with_subscribe(moq_net::Prefix::all());
+/// let in_days = |days: u64| SystemTime::now() + Duration::from_secs(days * 24 * 3600);
+/// let to_alice = Chain::issue(&team, alice.verifying_key(), &member, in_days(30));
+/// // Alice hands the same grant on to her camera, for a day.
+/// let to_camera = to_alice
+///     .delegate(&alice, camera.verifying_key(), None, in_days(1))
+///     .expect("alice holds the chain");
+/// let token = to_camera.to_token();
+/// assert_eq!(token.parse::<Chain>().expect("decodes"), to_camera);
+/// ```
+#[derive(Clone, PartialEq, Eq)]
+pub struct Chain {
+    links: Vec<Delegation<ResourceCap>>,
+    /// What every link grants, which the chain grants.
+    meet: ResourceCap,
+}
+
+impl Chain {
+    /// Returns a chain of one link: `principal` issues `capability` to `to`.
+    ///
+    /// The link is valid through the second of `expires`.
+    #[must_use]
+    pub fn issue(
+        principal: &SigningKey,
+        to: VerifyingKey,
+        capability: &MoqCapability,
+        expires: SystemTime,
+    ) -> Self {
+        let cap = ResourceCap(capability.clone());
+        let link = Delegation::issue(principal, to, &cap, link_expiry(expires));
+        Self {
+            links: vec![link],
+            meet: cap,
         }
-        let proofs: Vec<&Rcan<MoqCapability>> = chain.iter().collect();
-        if let Err(err) =
-            Authorizer::new(self.principal).check_invocation_from(invoker, leaf.clone(), &proofs)
-        {
-            // rcan fails an expired link like any other. Only a chain that
-            // runs from the principal to the invoker counts as expired, so a
-            // forged or foreign chain never picks its own rejection code.
-            let now = SystemTime::now();
-            if chain.iter().any(|link| !link.expires().is_valid_at(now))
-                && runs_between(&chain, &self.principal, &invoker)
-            {
-                return Err(Rejection::new("a link of the capability chain expired")
-                    .with_code(moq_net::Error::Expired));
-            }
-            return Err(Rejection::new(format!("invalid capability chain: {err:#}")));
+    }
+
+    /// Returns this chain with one more link, from its holder to `to`, that passes on `capability`.
+    ///
+    /// With `None` the link passes on the chain's whole grant, including
+    /// grants on resources outside [`MOUNT`].
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`ChainError::NotHolder`] if `holder` is not the key the
+    /// last link names, with [`ChainError::TooManyLinks`] if the chain
+    /// already has [`MAX_LINKS`] links, and with [`ChainError::Wider`] if
+    /// `capability` grants more than the chain.
+    pub fn delegate(
+        &self,
+        holder: &SigningKey,
+        to: VerifyingKey,
+        capability: Option<&MoqCapability>,
+        expires: SystemTime,
+    ) -> Result<Self, ChainError> {
+        let cap = match capability {
+            Some(capability) => ResourceCap(capability.clone()),
+            None => self.meet.clone(),
+        };
+        if !self.meet.permits(&cap) {
+            return Err(ChainError::Wider);
         }
-        let grant = leaf
-            .grant()
-            .map_err(|err| Rejection::new(format!("invalid capability: {err}")))?;
-        let expires = chain
+        if self.links.len() >= MAX_LINKS {
+            return Err(ChainError::TooManyLinks {
+                links: self.links.len() + 1,
+            });
+        }
+        if holder.verifying_key() != self.holder() {
+            return Err(ChainError::NotHolder);
+        }
+        let link = Delegation::delegate(holder, to, self.principal(), &cap, link_expiry(expires));
+        let mut links = self.links.clone();
+        links.push(link);
+        Ok(Self {
+            links,
+            meet: self.meet.meet(&cap),
+        })
+    }
+
+    /// Returns the key that issued the first link.
+    #[must_use]
+    pub fn principal(&self) -> VerifyingKey {
+        *self.links[0].issuer()
+    }
+
+    /// Returns the key the last link names, which holds the chain.
+    #[must_use]
+    pub fn holder(&self) -> VerifyingKey {
+        *self.links[self.links.len() - 1].audience()
+    }
+
+    /// Returns how many links the chain has, at least one.
+    #[must_use]
+    pub fn link_count(&self) -> usize {
+        self.links.len()
+    }
+
+    /// Returns when the chain stops authorizing, or `None` if no link expires.
+    ///
+    /// rcan's expiry names the last second a link is valid, so the chain
+    /// expires one second after its earliest link's.
+    #[must_use]
+    pub fn expires(&self) -> Option<SystemTime> {
+        self.links
             .iter()
-            .filter_map(|link| match link.expires() {
-                Expires::Never => None,
-                // Valid through the whole second it names. A time beyond the
-                // clock's range is never, and the other links still bound it.
-                Expires::At(secs) => {
-                    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs.saturating_add(1)))
-                }
+            .filter_map(|link| expiry_time(link.expires()))
+            .min()
+    }
+
+    /// Returns when the chain's last link to expire stops being valid, or `None` if a link never expires.
+    ///
+    /// A link whose expiry the system clock cannot hold counts as one that
+    /// never expires.
+    ///
+    /// The chain stops authorizing at [`expires`](Self::expires), but each
+    /// link holder can keep delegating until its own link expires. A bound on
+    /// how long a token may live must therefore hold for this one.
+    #[must_use]
+    pub fn latest_expiry(&self) -> Option<SystemTime> {
+        self.links
+            .iter()
+            .map(|link| expiry_time(link.expires()))
+            .try_fold(SystemTime::UNIX_EPOCH, |latest, expires| {
+                expires.map(|expires| latest.max(expires))
             })
-            .min();
-        Ok(Authorization { grant, expires })
     }
-}
 
-/// Reports whether `chain` delegates `principal`'s capability link by link to `invoker`.
-fn runs_between(
-    chain: &[Rcan<MoqCapability>],
-    principal: &VerifyingKey,
-    invoker: &VerifyingKey,
-) -> bool {
-    let mut issuer = principal;
-    for link in chain {
-        if link.issuer() != issuer || link.capability_issuer() != principal {
-            return false;
+    /// Returns what the chain grants on moq paths: the meet of all links.
+    #[must_use]
+    pub fn capability(&self) -> MoqCapability {
+        self.meet.0.clone()
+    }
+
+    /// Returns the chain as a token: `rcan2:` and the lowercase, unpadded base32 of [`to_bytes`](Self::to_bytes).
+    #[must_use]
+    pub fn to_token(&self) -> String {
+        chain_token(&self.to_bytes())
+    }
+
+    /// Returns the binary form: the postcard sequence of the encoded links.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        postcard::to_stdvec(&self.links).expect("encoding into a vec cannot fail")
+    }
+
+    /// Decodes the binary form, within the size limits.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the [`ChainError`] that names the first problem.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChainError> {
+        if bytes.len() > MAX_CHAIN_BYTES {
+            return Err(ChainError::TooLarge);
         }
-        issuer = link.audience();
+        let (raw, rest) = postcard::take_from_bytes::<Vec<&[u8]>>(bytes)
+            .map_err(|err| ChainError::malformed(format!("not a sequence of links: {err}")))?;
+        if !rest.is_empty() {
+            return Err(ChainError::malformed("trailing bytes after the last link"));
+        }
+        if raw.is_empty() {
+            return Err(ChainError::Empty);
+        }
+        if raw.len() > MAX_LINKS {
+            return Err(ChainError::TooManyLinks { links: raw.len() });
+        }
+        if raw.iter().any(|link| link.len() > MAX_LINK_BYTES) {
+            return Err(ChainError::TooLarge);
+        }
+        // Each link must name the one before's audience as its issuer. Read
+        // from the unverified headers first, so links appended with keys
+        // that do not continue the chain cost no signature check. A chain
+        // whose headers do link up, under any principal and for any holder,
+        // is still verified link by link up to its first bad signature,
+        // before a verifier compares its principal and holder: at most
+        // `MAX_LINKS` checks. rcan reads a link's keys only while verifying it.
+        let keys = raw
+            .iter()
+            .map(|link| link_keys(link))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| ChainError::malformed("a link names no issuer and audience"))?;
+        if keys.windows(2).any(|pair| pair[1].0 != pair[0].1) {
+            return Err(ChainError::Broken);
+        }
+        let links = raw
+            .into_iter()
+            .map(|link| Delegation::<ResourceCap>::decode(link).map_err(decode_error))
+            .collect::<Result<Vec<_>, _>>()?;
+        let principal = links[0].issuer();
+        let follows = links
+            .windows(2)
+            .all(|pair| pair[1].issuer() == pair[0].audience());
+        if links.iter().any(|link| link.capability_owner().is_none()) {
+            return Err(ChainError::AutoDelegation);
+        }
+        let owned = links
+            .iter()
+            .all(|link| link.capability_owner() == Some(principal));
+        if !follows || !owned {
+            return Err(ChainError::Broken);
+        }
+        let meet = links
+            .iter()
+            .map(Delegation::capability)
+            .reduce(|meet, cap| meet.meet(&cap))
+            .expect("a chain has a link");
+        Ok(Self { links, meet })
     }
-    issuer == invoker
+
+    /// Reports whether `token` starts like a chain, without decoding it.
+    #[must_use]
+    pub fn is_chain(token: &str) -> bool {
+        token.starts_with(CHAIN_PREFIX)
+    }
 }
 
-/// Encodes a capability chain as a token, first link first.
-///
-/// The token is `rcan1:` and the lowercase, unpadded base32 of the postcard
-/// encoding of the links. A peer presents it as its session token, and a
-/// [`RcanVerifier`] reads it.
-#[must_use]
-pub fn encode_chain(chain: &[Rcan<MoqCapability>]) -> String {
-    let bytes = postcard::to_stdvec(chain).expect("encoding into a vec cannot fail");
-    let encoded = data_encoding::BASE32_NOPAD
-        .encode(&bytes)
-        .to_ascii_lowercase();
-    format!("{PREFIX}{encoded}")
+impl fmt::Debug for Chain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Chain")
+            .field("links", &self.links.len())
+            .field("capability", &self.capability())
+            .finish()
+    }
 }
 
-/// Decodes a token from [`encode_chain`], within the size limits.
-///
-/// Decoding checks each link's signature.
-fn decode_chain(token: &str) -> Result<Vec<Rcan<MoqCapability>>, Rejection> {
+impl fmt::Display for Chain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_token())
+    }
+}
+
+impl From<Chain> for moq_net::auth::Token {
+    /// Returns the chain's [token form](Chain::to_token), to present to a relay.
+    fn from(chain: Chain) -> Self {
+        Self::from(&chain)
+    }
+}
+
+impl From<&Chain> for moq_net::auth::Token {
+    /// Returns the chain's [token form](Chain::to_token), to present to a relay.
+    fn from(chain: &Chain) -> Self {
+        chain
+            .to_token()
+            .parse()
+            .expect("a chain token has its prefix, so it is not empty")
+    }
+}
+
+impl FromStr for Chain {
+    type Err = ChainError;
+
+    /// Decodes a token from [`to_token`](Chain::to_token), in either case, as [`from_bytes`](Chain::from_bytes) does.
+    fn from_str(token: &str) -> Result<Self, Self::Err> {
+        Self::from_bytes(&token_bytes(token)?)
+    }
+}
+
+/// Returns the binary form of a chain token, within the size limits.
+fn token_bytes(token: &str) -> Result<Vec<u8>, ChainError> {
     let encoded = token
-        .strip_prefix(PREFIX)
-        .ok_or_else(|| Rejection::new("not an rcan capability chain"))?;
-    let limit = data_encoding::BASE32_NOPAD.encode_len(MAX_LINKS * MAX_LINK_BYTES);
-    if encoded.len() > limit {
-        return Err(Rejection::new("the capability chain is too large"));
+        .strip_prefix(CHAIN_PREFIX)
+        .ok_or(ChainError::NotAChain)?;
+    if encoded.len() > data_encoding::BASE32_NOPAD.encode_len(MAX_CHAIN_BYTES) {
+        return Err(ChainError::TooLarge);
     }
-    let bytes = data_encoding::BASE32_NOPAD_NOCASE
+    data_encoding::BASE32_NOPAD_NOCASE
         .decode(encoded.as_bytes())
-        .map_err(|err| Rejection::new(format!("the capability chain is not base32: {err}")))?;
-    let chain: Vec<Rcan<MoqCapability>> = postcard::from_bytes(&bytes)
-        .map_err(|err| Rejection::new(format!("invalid capability chain: {err}")))?;
-    if chain.len() > MAX_LINKS {
-        return Err(Rejection::new(format!(
-            "the capability chain has {} links, more than {MAX_LINKS}",
-            chain.len()
-        )));
-    }
-    if chain
-        .iter()
-        .any(|link| link.encode().len() > MAX_LINK_BYTES)
-    {
-        return Err(Rejection::new(
-            "a link of the capability chain is too large",
-        ));
-    }
-    Ok(chain)
+        .map_err(|err| ChainError::malformed(format!("not base32: {err}")))
 }
 
-/// Reports whether `path` is `root` or lies below it, segment by segment.
-fn within(path: &str, root: &str) -> bool {
-    let (path, root) = (path.trim_matches('/'), root.trim_matches('/'));
-    root.is_empty()
-        || path == root
-        || path
-            .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with('/'))
+/// Returns the issuer and audience an encoded link names, without verifying its signature.
+///
+/// An encoded link is its version byte 2, the issuer's key and the
+/// audience's key, then the rest. Returns `None` for any other start.
+fn link_keys(link: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    let (2, rest) = link.split_first()? else {
+        return None;
+    };
+    let issuer = rest.get(..32)?.try_into().ok()?;
+    let audience = rest.get(32..64)?.try_into().ok()?;
+    Some((issuer, audience))
+}
+
+/// Maps rcan's error from decoding one link.
+fn decode_error(err: DecodeError) -> ChainError {
+    match err {
+        DecodeError::InvalidSignature { .. } => ChainError::BadSignature,
+        DecodeError::WrongCapability { .. } => ChainError::malformed(
+            "a link's capability is not in the resource form, or of an unknown version",
+        ),
+        err => ChainError::malformed(err),
+    }
+}
+
+/// Returns the rcan expiry of a link valid through the second of `at`.
+fn link_expiry(at: SystemTime) -> Expires {
+    Expires::At(
+        at.duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+    )
+}
+
+/// Returns when a link with `expires` stops being valid, one second after the last it names.
+fn expiry_time(expires: &Expires) -> Option<SystemTime> {
+    match expires {
+        Expires::Never => None,
+        Expires::At(secs) => {
+            SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs.saturating_add(1)))
+        }
+    }
 }
 
 #[cfg(test)]

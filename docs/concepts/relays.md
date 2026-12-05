@@ -43,6 +43,8 @@ from nodes, and serves both. It gets a broadcast in one of two ways:
 
 - **Pull.** A viewer asks for a broadcast by its ticket. The media relay
   dials the publisher over iroh and subscribes. The publisher does nothing.
+  A ticket can name the media relay, so a viewer goes there and not to the
+  publisher.
 - **Push.** The publisher keeps a session open to the media relay, a *relay
   link* from `Node::attach_relay`. The media relay then receives every
   publication that the publisher's grant and audience allow.
@@ -51,9 +53,12 @@ Either way, many viewers share one upstream session to the publisher.
 
 A media relay reads the media it forwards. Send a broadcast to one only if
 you trust whoever runs it, and only if it keeps each publisher to its own
-paths. By default the `iroh-live-relay` server lets anyone read every
-broadcast on it, so read [Run a media relay](../guides/run-relay.md) before
-you expose one.
+paths. The `iroh-live-relay` server needs an access setting to start. With
+`--auth-open` it is *open*: anyone who reaches it reads every broadcast on
+it. Any other `--auth-*` or `--rcan-*` flag makes it *private*. A session with a valid token, a JWT or, for iroh clients, an rcan
+capability chain, then gets what the token grants. A session without one
+gets the public prefixes, or nothing. Read
+[Run a media relay](../guides/run-relay.md) before you expose one.
 
 ## Where to go next
 

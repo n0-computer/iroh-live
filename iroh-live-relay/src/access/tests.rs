@@ -1,0 +1,512 @@
+use clap::Parser;
+use iroh_live_node::{
+    SessionRequest,
+    policy::{Event, PeerRequest},
+};
+
+use super::*;
+use crate::relay_policy;
+
+#[derive(Parser)]
+struct Cli {
+    #[command(flatten)]
+    relay: Config,
+}
+
+fn parse(args: &[&str]) -> Config {
+    Cli::try_parse_from(std::iter::once("relay").chain(args.iter().copied()))
+        .map(|cli| cli.relay)
+        .unwrap_or_else(|err| panic!("{args:?} parse: {err}"))
+}
+
+/// A JWT key file in a temp dir that lives as long as this.
+struct KeysFile {
+    _dir: tempfile::TempDir,
+    path: String,
+}
+
+impl KeysFile {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("keys.jwk");
+        moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
+            .expect("a key")
+            .to_file(&path)
+            .expect("writes the key");
+        let path = path.to_str().expect("a UTF-8 temp path").to_owned();
+        Self { _dir: dir, path }
+    }
+
+    fn arg(&self) -> &str {
+        &self.path
+    }
+}
+
+/// Loads the access state of `args`, for a relay with a fresh endpoint id.
+fn load(args: &[&str]) -> Result<Access, Error> {
+    Access::load(&parse(args), iroh::SecretKey::generate().public())
+}
+
+fn principal() -> String {
+    iroh::SecretKey::generate().public().to_string()
+}
+
+/// Returns the message of the access error `args` fail with.
+fn refused(args: &[&str]) -> String {
+    match load(args) {
+        Err(Error::AccessConfig { message, .. }) => message,
+        Err(other) => panic!("not an access error: {other:#}"),
+        Ok(access) => panic!("accepted as {:?}", access.mode),
+    }
+}
+
+#[test]
+fn any_auth_setting_makes_the_relay_private() {
+    assert_eq!(parse(&["--auth-open"]).mode(), AccessMode::Open);
+    let keys = KeysFile::new();
+    let key = principal();
+    for args in [
+        vec!["--auth-key", keys.arg()],
+        vec!["--rcan-principal", key.as_str()],
+        vec!["--auth-url", "https://auth.example"],
+        vec!["--auth-public-publish", "demo"],
+        vec!["--auth-public-subscribe", "demo"],
+        vec!["--auth-own-paths", "everyone"],
+    ] {
+        assert_eq!(parse(&args).mode(), AccessMode::Private, "{args:?}");
+    }
+    // Neither the session bound nor the pull flag is an auth setting.
+    let open = load(&[
+        "--auth-open",
+        "--max-session",
+        "1h",
+        "--open-pulls",
+        "--auth-own-paths",
+        "none",
+    ])
+    .expect("open");
+    assert_eq!(open.mode(), AccessMode::Open);
+}
+
+#[test]
+fn a_relay_without_an_access_setting_is_refused() {
+    for args in [
+        &[][..],
+        &["--open-pulls", "--max-session", "1h"],
+        &["--auth-own-paths", "none"],
+    ] {
+        let message = refused(args);
+        assert!(message.contains("no access setting"), "{message}");
+        assert!(message.contains("--auth-open"), "{message}");
+    }
+}
+
+#[test]
+fn auth_open_contradicts_the_private_settings() {
+    let keys = KeysFile::new();
+    let key = principal();
+    for args in [
+        vec!["--auth-key", keys.arg()],
+        vec!["--rcan-principal", key.as_str()],
+        vec!["--auth-url", "https://auth.example"],
+        vec!["--auth-public-subscribe", ""],
+        vec!["--auth-own-paths", "everyone"],
+    ] {
+        let message = refused(&[&["--auth-open"][..], &args].concat());
+        assert!(message.contains("contradicts"), "{args:?}: {message}");
+    }
+}
+
+#[test]
+fn a_relay_that_admits_no_reader_is_refused() {
+    for args in [
+        &["--auth-own-paths", "everyone"][..],
+        &["--auth-public-publish", "demo"],
+    ] {
+        let message = refused(args);
+        assert!(message.contains("every reader"), "{message}");
+    }
+}
+
+#[test]
+fn a_custom_iroh_policy_needs_a_private_relay() {
+    let err = load(&["--auth-open"])
+        .expect("open")
+        .set_iroh_policy(relay_policy())
+        .expect_err("browsers would read everything");
+    assert!(err.to_string().contains("private relay"), "{err}");
+    load(&["--auth-public-subscribe", "demo"])
+        .expect("private")
+        .set_iroh_policy(relay_policy())
+        .expect("a private relay");
+}
+
+#[test]
+fn a_public_publish_prefix_cannot_reach_iroh_paths() {
+    for prefix in ["live", "", "rooms", "live/someone", "rooms/someone/topic"] {
+        let message = refused(&["--auth-public-publish", prefix]);
+        assert!(message.contains("--auth-public-publish"), "{message}");
+    }
+    for prefix in ["demo", "livestream"] {
+        load(&[
+            "--auth-public-publish",
+            prefix,
+            "--auth-public-subscribe",
+            prefix,
+        ])
+        .expect("outside live/ and rooms/");
+    }
+    load(&["--auth-public-subscribe", ""]).expect("reading is fine");
+}
+
+#[test]
+fn a_public_wildcard_is_refused() {
+    for flag in ["--auth-public-publish", "--auth-public-subscribe"] {
+        for wildcard in ["demo/**", "**", "*/cam"] {
+            assert!(
+                Cli::try_parse_from(["relay", flag, wildcard]).is_err(),
+                "{flag} {wildcard}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_token_bounds_must_be_longer_than_zero() {
+    let keys = KeysFile::new();
+    let key = principal();
+    for short in ["0s", "1ns", "999ms"] {
+        let message = refused(&["--auth-key", keys.arg(), "--max-session", short]);
+        assert!(message.contains("--max-session"), "{short}: {message}");
+    }
+    load(&["--auth-key", keys.arg(), "--max-session", "1s"]).expect("a second");
+    let message = refused(&["--rcan-principal", &key, "--max-token-lifetime", "0s"]);
+    assert!(message.contains("--max-token-lifetime"), "{message}");
+}
+
+/// Decides an iroh client with no token under `access`.
+fn anonymous_iroh(access: &Access) -> Option<iroh_live_node::Grant> {
+    iroh_client(access, SessionRequest::default())
+        .ok()
+        .map(|authorization| authorization.grant)
+}
+
+/// Decides an iroh client that asked for `session` under `access`.
+fn iroh_client(access: &Access, session: SessionRequest) -> moq_ext_access::policy::Decision {
+    let peer = iroh::SecretKey::generate().public();
+    let request = PeerRequest::new(peer, session, Event::Connect);
+    n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+}
+
+/// A private relay refuses a credential it cannot verify, and admits only a client without one to its public area.
+#[test]
+fn a_private_relay_never_takes_a_credential_for_none() {
+    let keys = KeysFile::new();
+    let public = [
+        "--auth-public-subscribe",
+        "demo",
+        "--auth-own-paths",
+        "everyone",
+    ];
+    let public_only = load(&public).expect("a public area");
+    let keyed = load(&[&public[..], &["--auth-key", keys.arg()]].concat()).expect("keys");
+    let chains =
+        load(&[&public[..], &["--rcan-principal", &principal()]].concat()).expect("a principal");
+    let other_kind = moq_net::setup::Token::OUT_OF_BAND + 1;
+    let out_of_band = moq_net::setup::Token::OUT_OF_BAND;
+    for (name, access) in [
+        ("public only", &public_only),
+        ("keyed", &keyed),
+        ("chains", &chains),
+    ] {
+        let grant = anonymous_iroh(access).expect("a genuinely anonymous client");
+        assert!(grant.allows_subscribe("demo/stage"), "{name}");
+        for session in [
+            SessionRequest::default().with_token("a.b.c"),
+            SessionRequest::new("/?jwt=a.b.c"),
+            SessionRequest::from_setup("/", Some((other_kind, b"a.b.c"))),
+            SessionRequest::from_setup("/?jwt=a.b.c", Some((out_of_band, &[0xff, 0xfe]))),
+        ] {
+            let rejection = iroh_client(access, session.clone())
+                .expect_err(&format!("{name}: {session:?} took for anonymous"));
+            assert!(
+                matches!(rejection.code(), moq_net::Error::Unauthorized),
+                "{name}: {rejection}"
+            );
+        }
+    }
+    // A chain on a relay that verifies only JWTs, and the other way round.
+    let chain = format!("{}x", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+    let rejection =
+        iroh_client(&keyed, SessionRequest::default().with_token(chain)).expect_err("no principal");
+    assert!(rejection.reason().contains("no rcan chains"), "{rejection}");
+    let rejection =
+        iroh_client(&chains, SessionRequest::default().with_token("a.b.c")).expect_err("no key");
+    assert!(rejection.reason().contains("no JWTs"), "{rejection}");
+}
+
+#[test]
+fn the_modes_compose_the_iroh_policy() {
+    let open = load(&["--auth-open"]).expect("open");
+    let grant = anonymous_iroh(&open).expect("an open relay admits anyone");
+    assert!(grant.allows_subscribe("live/someone/cam"));
+    assert!(open.pull_tokens.is_none());
+
+    let key = principal();
+    let private = load(&["--rcan-principal", &key]).expect("private");
+    assert!(anonymous_iroh(&private).is_none());
+    assert!(private.pull_tokens.is_some());
+
+    let area = load(&[
+        "--rcan-principal",
+        &key,
+        "--auth-public-publish",
+        "demo",
+        "--auth-public-subscribe",
+        "demo",
+    ])
+    .expect("a public area");
+    let grant = anonymous_iroh(&area).expect("the public area admits anyone");
+    assert!(grant.allows_subscribe("demo/stage") && grant.allows_publish("demo/stage"));
+    assert!(!grant.allows_subscribe("live/someone/cam"));
+
+    // JWTs never pull, so a key file alone has no pull policy.
+    let keys = KeysFile::new();
+    let jwts = load(&["--auth-key", keys.arg()]).expect("private");
+    assert!(jwts.pull_tokens.is_none());
+}
+
+#[test]
+fn the_startup_line_names_the_mode_and_the_warnings_follow() {
+    let open = load(&["--auth-open"]).expect("open");
+    assert!(open.summary.starts_with("access: open"));
+    assert!(
+        open.warnings
+            .iter()
+            .any(|warning| warning.contains("access is open"))
+    );
+
+    let keys = KeysFile::new();
+    let local = load(&["--auth-key", keys.arg(), "--bind", "127.0.0.1:0"]).expect("private");
+    assert_eq!(
+        local.summary,
+        "access: private; without a token, subscribe: none; publish: none"
+    );
+    assert!(local.warnings.is_empty(), "{:?}", local.warnings);
+    let exposed = load(&["--auth-key", keys.arg()]).expect("private");
+    assert!(
+        exposed
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("plain HTTP")),
+        "{:?}",
+        exposed.warnings
+    );
+}
+
+/// The startup line names the public area, a public area that reads everything or iroh paths warns, and a stray empty prefix is refused.
+#[test]
+fn a_public_area_is_named_and_a_wide_one_warns() {
+    let key = principal();
+    let area = |subscribe: &str| {
+        load(&[
+            "--rcan-principal",
+            &key,
+            "--auth-public-subscribe",
+            subscribe,
+            "--bind",
+            "127.0.0.1:0",
+        ])
+    };
+    let warned =
+        |access: &Access, what: &str| access.warnings.iter().any(|warning| warning.contains(what));
+    let demo = area("demo,talks").expect("a public area");
+    assert!(
+        demo.summary
+            .contains("subscribe: \"demo\", \"talks\"; publish: none"),
+        "{}",
+        demo.summary
+    );
+    assert!(demo.warnings.is_empty(), "{:?}", demo.warnings);
+    let everything = area("").expect("everything, spelled out");
+    assert!(
+        everything.summary.contains("subscribe: \"\";"),
+        "{}",
+        everything.summary
+    );
+    assert!(
+        warned(&everything, "read every broadcast"),
+        "{:?}",
+        everything.warnings
+    );
+    let owned = area("live/someone").expect("an iroh path");
+    assert!(
+        warned(&owned, "under live/ or rooms/"),
+        "{:?}",
+        owned.warnings
+    );
+    for list in ["demo,", ",demo", "demo,,talks"] {
+        let Err(Error::AccessConfig { message, .. }) = area(list) else {
+            panic!("{list:?} accepted");
+        };
+        assert!(message.contains("empty prefix"), "{message}");
+    }
+    let message = refused(&[
+        "--auth-public-subscribe",
+        "demo",
+        "--auth-public-publish",
+        "demo,",
+    ]);
+    assert!(
+        message.contains("--auth-public-publish has an empty prefix"),
+        "{message}"
+    );
+}
+
+#[test]
+fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
+    let key = principal();
+    let warns = |subscribe: &str| {
+        load(&[
+            "--rcan-principal",
+            &key,
+            "--auth-public-subscribe",
+            subscribe,
+            "--open-pulls",
+        ])
+        .expect("private")
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("--open-pulls"))
+    };
+    assert!(warns(""));
+    // A ticket's name may span segments, so a prefix below `live/<id>/<name>` still reaches pulls.
+    assert!(warns("live/someone/cams/hd"));
+    assert!(!warns("demo"));
+}
+
+#[test]
+fn an_auth_url_without_an_iroh_verifier_warns() {
+    let access = load(&["--auth-url", "https://auth.example"]).expect("private");
+    assert!(access.auth_server);
+    assert!(
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("--auth-url decides unidentified clients only"))
+    );
+}
+
+/// With `--auth-url`, browsers still load the viewer and its pin over plain HTTP, which warns as it does without.
+#[test]
+fn an_auth_url_on_plain_http_warns() {
+    let warns = |bind: &str| {
+        load(&["--auth-url", "https://auth.example", "--bind", bind])
+            .expect("private")
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("plain HTTP"))
+    };
+    assert!(warns("[::]:4443"));
+    assert!(!warns("127.0.0.1:4443"));
+}
+
+/// With `--auth-url` the relay cannot cut the server's grants to own paths, and warns that the server must.
+#[test]
+fn an_auth_url_warns_that_the_server_keeps_own_paths() {
+    let access = load(&[
+        "--auth-url",
+        "https://auth.example",
+        "--bind",
+        "127.0.0.1:0",
+    ])
+    .expect("private");
+    assert!(
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("--auth-url") && warning.contains("live/ or rooms/")),
+        "{:?}",
+        access.warnings
+    );
+}
+
+/// `--auth-url` with a principal: the server decides browsers, and the principal's chains decide iroh clients.
+#[test]
+fn an_auth_url_with_a_principal_decides_iroh_clients_by_chain() {
+    let team = iroh::SecretKey::generate();
+    let access = load(&[
+        "--auth-url",
+        "https://auth.example",
+        "--rcan-principal",
+        &team.public().to_string(),
+    ])
+    .expect("private");
+    assert!(access.auth_server);
+    assert!(
+        !access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("decides unidentified clients only")),
+        "{:?}",
+        access.warnings
+    );
+    assert!(
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("plain HTTP")),
+        "{:?}",
+        access.warnings
+    );
+    assert!(anonymous_iroh(&access).is_none(), "no public area");
+    let device = iroh::SecretKey::generate();
+    let chain = moq_ext_access::policy::Chain::issue(
+        team.as_signing_key(),
+        device.public().as_verifying_key(),
+        &moq_ext_access::policy::MoqCapability::new()
+            .with_subscribe("demo".parse::<Prefix>().expect("a prefix")),
+        SystemTime::now() + Duration::from_secs(3600),
+    )
+    .to_token();
+    let request = PeerRequest::new(
+        device.public(),
+        SessionRequest::default().with_token(chain),
+        Event::Connect,
+    );
+    let grant =
+        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+            .expect("the principal's chain")
+            .grant;
+    assert!(grant.allows_subscribe("demo/stage"));
+    assert!(!grant.allows_subscribe("live/someone/cam"));
+}
+
+/// A session's `--max-session` bound runs from its first admission, however late a token comes.
+#[test]
+fn the_session_bound_runs_from_the_first_admission() {
+    let keys = KeysFile::new();
+    let access = load(&["--auth-key", keys.arg(), "--max-session", "1h"]).expect("loads");
+    let start = SystemTime::now() - Duration::from_secs(50 * 60);
+    let fresh = SystemTime::now() + Duration::from_secs(3600);
+    let (end, bounded) = access.session_end(Some(fresh), start);
+    assert!(bounded, "a fresh token outlived the bound");
+    assert_eq!(end, Some(start + Duration::from_secs(3600)));
+    let soon = SystemTime::now() + Duration::from_secs(60);
+    assert_eq!(access.session_end(Some(soon), start), (Some(soon), false));
+}
+
+/// The relay's own endpoint id is no principal: its secret key sits in the relay's data directory.
+#[test]
+fn the_relays_own_id_is_no_principal() {
+    let relay = iroh::SecretKey::generate().public();
+    let config = parse(&["--rcan-principal", &relay.to_string()]);
+    match Access::load(&config, relay) {
+        Err(Error::AccessConfig { message, .. }) => {
+            assert!(message.contains("own endpoint id"), "{message}");
+        }
+        Err(other) => panic!("not an access error: {other:#}"),
+        Ok(_) => panic!("accepted the relay's own id as a principal"),
+    }
+    Access::load(&config, iroh::SecretKey::generate().public()).expect("another relay");
+}

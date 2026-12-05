@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use iroh::EndpointId;
-use iroh_live::{BroadcastTicket, layout::LiveLayout, rooms::RoomTicket};
+use iroh_live::{BroadcastTicket, Token, layout::LiveLayout, rooms::RoomTicket};
 use n0_error::{Result, anyerr};
 use serde::Deserialize;
 
@@ -22,10 +22,11 @@ pub(crate) struct TransportArgs {
     #[arg(long, default_value = "hello")]
     pub(crate) name: String,
 
-    /// Also push the broadcast to this media relay endpoint.
+    /// Also push the broadcast to this media relay endpoint, and name it in the ticket.
     ///
-    /// Use a media relay that keeps each publisher to its own paths, as
-    /// iroh-live-relay does. Elsewhere a viewer can be served a forgery.
+    /// Viewers of the ticket then watch through the media relay. Use one
+    /// that keeps each publisher to its own paths, as iroh-live-relay does.
+    /// Elsewhere a viewer can be served a forgery.
     #[arg(long)]
     pub(crate) relay: Option<EndpointId>,
 
@@ -36,9 +37,96 @@ pub(crate) struct TransportArgs {
     /// Suppress the terminal QR code.
     #[arg(long)]
     pub(crate) no_qr: bool,
+
+    /// Presents this token to --relay: a JWT, or an rcan capability chain.
+    ///
+    /// Other users of this machine can read a command line, so prefer
+    /// --relay-token-file or the IRL_RELAY_TOKEN environment variable. The
+    /// variable is read only with --relay and without either flag.
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        requires = "relay",
+        conflicts_with = "relay_token_file"
+    )]
+    pub(crate) relay_token: Option<Token>,
+
+    /// Presents the token in this file to --relay: a JWT, or an rcan capability chain.
+    ///
+    /// A chain may be in its token form or its binary form, as `irl rcan
+    /// mint --out` writes it.
+    #[arg(long, value_name = "PATH", requires = "relay")]
+    pub(crate) relay_token_file: Option<PathBuf>,
+
+    /// Puts this token in the printed ticket, for viewers to present to --relay.
+    ///
+    /// It is the viewers' token, not this node's: a JWT, or an rcan chain
+    /// for one viewer's key. Anyone who has the ticket can use it, so give
+    /// it a short lifetime and only the right to read this broadcast.
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        requires = "relay",
+        conflicts_with = "viewer_token_file"
+    )]
+    pub(crate) viewer_token: Option<Token>,
+
+    /// Puts the token in this file in the printed ticket, for viewers to present to --relay.
+    ///
+    /// As --viewer-token. A chain may be in its token or its binary form.
+    #[arg(long, value_name = "PATH", requires = "relay")]
+    pub(crate) viewer_token_file: Option<PathBuf>,
+
+    /// Binds with the stored key of this name, in `<config dir>/iroh-live/secret_keys`.
+    ///
+    /// Create it first with `irl key <NAME>`. A node that presents an rcan
+    /// chain binds with the key the chain names.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) key: Option<String>,
 }
 
+/// The environment variable `irl publish` reads a relay token from.
+pub(crate) const RELAY_TOKEN_VAR: &str = "IRL_RELAY_TOKEN";
+
 impl TransportArgs {
+    /// Returns the token to present to the relay, from --relay-token, its file, or its variable.
+    ///
+    /// The flags win over the variable, which counts only with --relay.
+    pub(crate) fn relay_token(&self) -> Result<Option<Token>> {
+        self.relay_token_from(std::env::var(RELAY_TOKEN_VAR).ok())
+    }
+
+    /// Returns the token to present to the relay, with `var` as the variable's value.
+    pub(crate) fn relay_token_from(&self, var: Option<String>) -> Result<Option<Token>> {
+        let var = var.filter(|_| self.relay.is_some());
+        read_token(
+            self.relay_token.as_ref(),
+            self.relay_token_file.as_deref(),
+            var,
+            "relay",
+        )
+    }
+
+    /// Returns the token for viewers to present to the relay, from --viewer-token or its file.
+    ///
+    /// Refuses the token this node presents to the relay, which the ticket
+    /// would hand to every viewer.
+    pub(crate) fn viewer_token(&self) -> Result<Option<Token>> {
+        let viewer = read_token(
+            self.viewer_token.as_ref(),
+            self.viewer_token_file.as_deref(),
+            None,
+            "viewer",
+        )?;
+        if viewer.is_some() && viewer == self.relay_token()? {
+            return Err(anyerr!(
+                "the viewer token is this node's own relay token, which the ticket would \
+                 hand to every viewer; give viewers a token of their own"
+            ));
+        }
+        Ok(viewer)
+    }
+
     /// Returns whether the node accepts subscribers, which `--no-serve` turns off.
     pub(crate) fn inbound(&self) -> Inbound {
         if self.no_serve {
@@ -47,6 +135,25 @@ impl TransportArgs {
             Inbound::Accept
         }
     }
+}
+
+/// Returns the `which` token of a flag, of its file, or of an environment variable, in that order.
+fn read_token(
+    flag: Option<&Token>,
+    file: Option<&std::path::Path>,
+    var: Option<String>,
+    which: &str,
+) -> Result<Option<Token>> {
+    let text = match (flag, file, var) {
+        (Some(token), _, _) => return Ok(Some(token.clone())),
+        (None, Some(path), _) => crate::rcan::read_token_file(path)?,
+        (None, None, Some(var)) => var,
+        (None, None, None) => return Ok(None),
+    };
+    text.trim()
+        .parse()
+        .map(Some)
+        .map_err(|err| anyerr!("invalid {which} token: {err}"))
 }
 
 /// The default keyframe interval, in seconds.
@@ -441,6 +548,10 @@ pub(crate) struct RoomArgs {
 #[derive(Args, Debug)]
 pub(crate) struct RemoteArgs {
     /// Ticket that `irl publish` printed.
+    ///
+    /// A ticket that names a media relay is read through that relay, which
+    /// decides what is shown, so open such a ticket only from someone you
+    /// trust.
     #[arg(conflicts_with_all = ["endpoint_id", "broadcast_name"])]
     pub(crate) ticket: Option<BroadcastTicket>,
 
@@ -512,6 +623,144 @@ pub(crate) struct WatchArgs {
     /// For example `alsa:default`. Default: the system default output.
     #[arg(long, value_name = "ID")]
     pub(crate) audio_output: Option<String>,
+}
+
+/// Arguments for `irl key`.
+#[derive(Args, Debug)]
+pub(crate) struct KeyArgs {
+    /// Name of the stored key, in `<config dir>/iroh-live/secret_keys`.
+    pub(crate) name: String,
+}
+
+/// The `irl rcan` subcommands.
+#[derive(Subcommand, Debug)]
+pub(crate) enum RcanCommand {
+    /// Issue a new capability chain with a principal's key.
+    Mint(RcanMintArgs),
+    /// Delegate a capability chain you hold to another key, the same or narrower.
+    Delegate(RcanDelegateArgs),
+}
+
+/// What a new link grants, as `irl rcan mint` and `irl rcan delegate` take it.
+#[derive(Args, Debug, Clone)]
+pub(crate) struct RcanGrantArgs {
+    /// A path prefix the holder may subscribe under. Repeatable.
+    ///
+    /// In the chain it is the resource `moq/<prefix>/` with the `read` verb.
+    /// An empty prefix is refused, since it covers every path: use
+    /// --subscribe-all for that.
+    #[arg(long, value_name = "PREFIX", value_parser = prefix_arg)]
+    pub(crate) subscribe: Vec<moq_net::Prefix>,
+
+    /// Lets the holder subscribe under every path.
+    #[arg(long, conflicts_with = "subscribe")]
+    pub(crate) subscribe_all: bool,
+
+    /// A path prefix the holder may publish under. Repeatable.
+    ///
+    /// In the chain it is the resource `moq/<prefix>/` with the `write` verb.
+    /// An empty prefix is refused, since it covers every path.
+    #[arg(long, value_name = "PREFIX", value_parser = prefix_arg)]
+    pub(crate) publish: Vec<moq_net::Prefix>,
+
+    /// Lets the holder have a relay pull tickets under its --subscribe prefixes.
+    ///
+    /// In the chain it is the `use` verb next to `read` on the same resources.
+    /// It needs --subscribe or --subscribe-all.
+    #[arg(long)]
+    pub(crate) pull: bool,
+
+    /// How long the new link is valid, such as 15m, 8h or 7d.
+    ///
+    /// `M` is refused, since it reads as months. A relay refuses a chain
+    /// valid for longer than its --max-token-lifetime, 30 days by default.
+    #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = ttl_arg)]
+    pub(crate) ttl: std::time::Duration,
+
+    /// Writes the chain to this file in its binary form, instead of printing its token.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) out: Option<PathBuf>,
+}
+
+/// Parses a non-empty path prefix, for `--subscribe` and `--publish`.
+///
+/// The empty prefix covers every path, and an empty shell variable spells
+/// it by accident.
+fn prefix_arg(text: &str) -> std::result::Result<moq_net::Prefix, String> {
+    if text.trim().is_empty() {
+        return Err("an empty prefix covers every path; name a prefix, or use \
+                    --subscribe-all or --all"
+            .to_owned());
+    }
+    text.parse().map_err(|err| format!("{err}"))
+}
+
+/// Parses a duration for `--ttl`, refusing the unit `M`.
+///
+/// humantime reads `M` as months and `m` as minutes, and `15M` meant as
+/// minutes would make a link valid for over a year.
+fn ttl_arg(text: &str) -> std::result::Result<std::time::Duration, String> {
+    let months = text
+        .split(|c: char| c.is_ascii_digit() || c.is_whitespace())
+        .any(|unit| unit == "M");
+    if months {
+        return Err(
+            "`M` reads as months; write `m` for minutes, `d` for days or `months` in full"
+                .to_owned(),
+        );
+    }
+    humantime::parse_duration(text).map_err(|err| err.to_string())
+}
+
+/// Arguments for `irl rcan mint`.
+#[derive(Args, Debug)]
+pub(crate) struct RcanMintArgs {
+    /// Name of the stored principal key that signs.
+    ///
+    /// Keep principal keys on the operator's machine, and do not publish
+    /// with them.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) key: String,
+
+    /// The public key or endpoint id the chain names, which holds it.
+    #[arg(long, value_name = "KEY")]
+    pub(crate) to: iroh::PublicKey,
+
+    /// Grants subscribing and publishing under every path.
+    ///
+    /// iroh-live-relay keeps publishing under `live/` and `rooms/` to the
+    /// holder's own paths, those that name its key, whatever a chain grants.
+    /// A grant cannot leave those out of every path, so there this chain
+    /// publishes at the holder's own paths only. For more, pass
+    /// --subscribe-all and a --publish for each prefix.
+    #[arg(long, conflicts_with_all = ["subscribe", "subscribe_all", "publish"])]
+    pub(crate) all: bool,
+
+    #[command(flatten)]
+    pub(crate) grant: RcanGrantArgs,
+}
+
+/// Arguments for `irl rcan delegate`.
+#[derive(Args, Debug)]
+pub(crate) struct RcanDelegateArgs {
+    /// The chain to delegate: a token or binary chain file, or `-` for standard input.
+    pub(crate) chain: PathBuf,
+
+    /// Name of the stored key that signs: the one the chain's last link names.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) key: String,
+
+    /// The public key or endpoint id the new link names, which holds the chain next.
+    #[arg(long, value_name = "KEY")]
+    pub(crate) to: iroh::PublicKey,
+
+    /// Narrows the new link to the --subscribe, --publish and --pull it names.
+    ///
+    /// Without --subscribe, --subscribe-all and --publish the new link
+    /// passes on the chain's whole grant. With them, a grant wider than the
+    /// chain's is refused.
+    #[command(flatten)]
+    pub(crate) grant: RcanGrantArgs,
 }
 
 /// Arguments for `irl run`.

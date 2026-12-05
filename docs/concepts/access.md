@@ -41,7 +41,9 @@ narrows it for one broadcast:
 - `Audience::Granted`, the default, reaches every session whose grant covers
   the path, attached media relays included.
 - `Audience::Peers(set)` reaches only the peers in the set, and never a
-  media relay. Calls and rooms use it.
+  media relay. Calls and rooms use it. Do not put a media relay's endpoint
+  id in the set: a media relay that pulls the broadcast dials the publisher
+  as an ordinary peer, and then serves it to every session it admits.
 
 When a set, a grant or a publication changes, the node updates every session
 at once. A peer that loses a path stops reading it.
@@ -59,21 +61,25 @@ supports two kinds:
   without the device's secret key. Only nodes can present one.
 
 A node checks tokens with a policy that you set in code. The media relay
-checks JWTs against a key file. [Use tokens](../advanced/tokens.md) shows both.
+checks JWTs against a key file, and rcan chains against the principal keys
+it trusts. [Use tokens](../advanced/tokens.md) shows both.
 
 ## The trust model
 
 - The transport proves each peer's endpoint id. Nothing else a peer sends is
   authentic unless a token signs it.
 - A peer that may publish only under its own id cannot pose as another
-  publisher. The layouts keep peers to their own paths.
+  publisher. The layouts keep peers to their *own paths*, the paths that
+  name its endpoint id: `live/<id>/...` and `rooms/<id>/...`.
 - A relay link sees every `Granted` publication, and may forward it to anyone
-  the media relay admits. Attach only media relays that keep each publisher to its own
-  paths.
+  the media relay admits. Attach only media relays that keep each publisher
+  to its own paths. `iroh-live-relay` admits anyone when it is open, and
+  only token holders and its public area when it is private.
 - A broadcast ticket is not a secret. A room ticket is: anyone who has it
   can join and read the room.
 - A JWT is a bearer token: anyone who holds it may use it. An rcan chain
-  works only for the endpoint its last link names.
+  works only for the endpoint its last link names, so give JWTs to browsers
+  and chains to iroh clients.
 
 ## Where to go next
 

@@ -63,7 +63,7 @@ features.
 
 ### iroh-live
 
-Only `crypto-aws-lc-rs` is on by default. `player` is the receive side,
+`crypto-aws-lc-rs` and `rcan` are on by default. `player` is the receive side,
 `publisher` the send side. A device feature turns on its side; a backend or codec feature
 turns on no side and applies to whichever side is on.
 
@@ -90,7 +90,7 @@ turns on no side and applies to whichever side is on.
 | `v4l2` | The V4L2 memory-to-memory H.264 codec of ARM SoCs, such as a Pi 4 | no side | Linux |
 | `rooms` | `iroh_live::rooms`, the `iroh-live-rooms` crate, and `RoomsNode` | | all |
 | `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs | | all |
-| `rcan` | `policy::RcanVerifier`, which verifies rcan capability chains | | all |
+| `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains. On by default | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |
 
 Without `player` or `publisher`, `iroh-live` is the node, tickets, layouts
@@ -128,8 +128,11 @@ asks for `crypto-rind` still runs on aws-lc-rs unless it also sets
 `default-features = false`:
 
 ```toml
-iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-rind", "full"] }
+iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-rind", "rcan", "full"] }
 ```
+
+`default-features = false` also turns `rcan` off, so list it again, as above,
+if the app verifies or builds rcan chains.
 
 Any crate in the graph that depends on iroh-live, iroh-live-node or
 iroh-live-relay with default features turns aws-lc-rs back on, so a library
@@ -197,8 +200,12 @@ define them:
 | `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2` | none |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
-| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs` |
+| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs`, `rcan` |
 | `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog` | `crypto-aws-lc-rs` |
+
+`moq-ext-access` keeps `rcan` off by default, since it does not assume a
+transport whose peers hold ed25519 keys. `iroh-live-relay` always builds the
+JWT and rcan verifiers.
 
 `moq-ext-publisher` and `moq-ext-player` encode and decode with no feature at
 all. They cannot open a device or draw until `capture`, `playback` or

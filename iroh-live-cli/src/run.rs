@@ -6,11 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use iroh::SecretKey;
 use iroh_live::{
     BroadcastTicket, EndpointConfig, Node,
     layout::LiveLayout,
-    load_or_create_secret_key,
     media::{self, LocalBroadcast, Player, PlayerConfig, RenditionMode},
 };
 use n0_error::{Result, anyerr};
@@ -21,6 +19,7 @@ use tracing::{info, warn};
 
 use crate::{
     args::{CaptureArgs, RunArgs},
+    keys,
     playback::Speaker,
     record::{RecordOptions, Recording},
     source,
@@ -45,8 +44,8 @@ pub(crate) fn run(args: RunArgs, rt: &tokio::runtime::Runtime) -> Result {
 pub(crate) struct RunConfig {
     /// Name of a stored secret key, so the session's tickets survive a restart.
     ///
-    /// The key lives in `<config dir>/iroh-live/secret_keys/<name>.key` and is
-    /// generated on first use.
+    /// The key lives in `<config dir>/iroh-live/secret_keys/<name>.key`, and
+    /// `irl key <name>` creates it.
     pub(crate) secret_key_name: Option<String>,
 
     /// The broadcasts this session publishes.
@@ -144,7 +143,7 @@ async fn run_session(config: RunConfig) -> Result {
         Inbound::Accept
     };
     let endpoint_config = match &config.secret_key_name {
-        Some(name) => EndpointConfig::default().with_secret_key(stored_secret_key(name)?),
+        Some(name) => EndpointConfig::default().with_secret_key(keys::stored_secret_key(name)?),
         None => EndpointConfig::from_env()?,
     };
     let node = transport::bind_node_with(endpoint_config, inbound).await?;
@@ -197,7 +196,6 @@ async fn run_streams(node: &Node, config: &RunConfig) -> Result {
     for (recv, result) in n0_future::join_all(setups).await {
         match result {
             Ok((receiver, recording)) => {
-                println!("[recv] {}: subscribed to {}", recv.name, recv.ticket);
                 if let (Some(recording), Some(path)) = (recording, &recv.record) {
                     let path = path.display().to_string();
                     println!("[recv] {}: recording to {path}", recv.name);
@@ -278,10 +276,16 @@ async fn setup_recv(
     let ticket: BroadcastTicket = config.ticket.parse().map_err(|err| {
         anyerr!(
             "invalid ticket: {err}; it should be the string `irl publish` \
-             printed, starting with `ilv1:`"
+             printed, starting with `irl:`"
         )
     })?;
     let sub = transport::subscribe(node, &ticket).await?;
+    // The ticket's token is the viewer's credential, kept out of the output.
+    println!(
+        "[recv] {}: subscribed to {}",
+        config.name,
+        ticket.without_token()
+    );
     let catalog = crate::playback::catalog(&sub.broadcast).await?;
 
     let recording = match &config.record {
@@ -323,36 +327,6 @@ fn play_audio(
         .play(config)
         .inspect_err(|err| warn!(name, error = %err, "audio failed to play"))
         .ok()
-}
-
-/// Checks that `name` is a single, non-empty file name.
-///
-/// `dir.join(name)` escapes `dir` for an absolute name or `..`. This catches
-/// config typos. It is not a security check.
-fn check_key_name(name: &str) -> Result<()> {
-    if !name.is_empty() && Path::new(name).file_name() == Some(name.as_ref()) {
-        return Ok(());
-    }
-    Err(anyerr!(
-        "secret_key_name = {name:?} is not a file name; it names one file in \
-         this platform's config directory, so it cannot be a path or empty",
-    ))
-}
-
-/// Loads the named secret key, generating and storing one on first use.
-fn stored_secret_key(name: &str) -> Result<SecretKey> {
-    check_key_name(name)?;
-    let dir = dirs::config_dir()
-        .ok_or_else(|| anyerr!("cannot find this platform's config directory"))?
-        .join("iroh-live")
-        .join("secret_keys");
-    std::fs::create_dir_all(&dir)
-        .map_err(|err| anyerr!("failed to create {}: {err}", dir.display()))?;
-    let path = dir.join(format!("{name}.key"));
-    let key = load_or_create_secret_key(&path)
-        .map_err(|err| anyerr!("failed to load {}: {err}", path.display()))?;
-    info!(name, path = %path.display(), "session secret key ready");
-    Ok(key)
 }
 
 #[cfg(test)]
@@ -420,7 +394,7 @@ mod tests {
             r#"
             [[recv]]
             name = "friend"
-            ticket = "ilv1:abc/hello"
+            ticket = "irl:abc"
             "#,
         )
         .expect("only `name` and `ticket` are required");
@@ -461,19 +435,5 @@ mod tests {
             err.to_string().contains("failed to read"),
             "unexpected: {err}"
         );
-    }
-
-    /// A key name that would escape the key directory is refused.
-    #[test]
-    fn a_key_name_is_one_file_name() {
-        check_key_name("laptop").expect("an ordinary name");
-        check_key_name("laptop.2").expect("a dot inside a name is still a name");
-
-        for name in ["", "/tmp/evil", "../../evil", "a/b", ".", ".."] {
-            assert!(
-                check_key_name(name).is_err(),
-                "{name:?} is not a file name in the key directory",
-            );
-        }
     }
 }

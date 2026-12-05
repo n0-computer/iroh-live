@@ -132,11 +132,12 @@ more than one feature on, ring wins over aws-lc-rs, and both over rind, so
 
 `examples/delegated_publisher.rs` lets a device publish into another
 account's space on an rcan capability chain. Run it with
-`cargo run -p iroh-live-node --features rcan --example delegated_publisher`.
+`cargo run -p iroh-live-node --example delegated_publisher`.
 
 ## Features
 
-`jwt` and `rcan` add the token verifiers to `policy`. `qlog` writes a qlog
+`jwt` and `rcan` add the token verifiers to `policy`, and `rcan` is on by
+default. `qlog` writes a qlog
 trace of every connection into the directory `QLOGDIR` names.
 [Cargo features](../docs/reference/features.md) lists them, and says how
 much disk the traces take.

@@ -4,11 +4,13 @@ use std::{ops::Deref, sync::Arc, time::Duration};
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Mdns, Node, RelayConfig, RelayLink, Subscription,
+    BroadcastTicket, EndpointConfig, Mdns, Node, RelayConfig, RelayLink, RelayStatus, Subscription,
     layout::LiveLayout,
     media::{RemoteBroadcast, SubscriptionExt},
+    node::Refusal,
 };
 use n0_error::Result;
+use n0_watcher::Watcher;
 use tracing::{info, warn};
 
 use crate::args::TransportArgs;
@@ -95,6 +97,17 @@ pub(crate) async fn bind_node(inbound: Inbound) -> Result<SharedNode> {
     bind_node_with(EndpointConfig::from_env()?, inbound).await
 }
 
+/// Binds an endpoint for `args`, with the stored key `--key` names if set.
+pub(crate) async fn bind_transport(args: &TransportArgs) -> Result<SharedNode> {
+    let config = match &args.key {
+        Some(name) => {
+            EndpointConfig::default().with_secret_key(crate::keys::stored_secret_key(name)?)
+        }
+        None => EndpointConfig::from_env()?,
+    };
+    bind_node_with(config, args.inbound()).await
+}
+
 /// Binds an endpoint with `config` and starts the MoQ transport on it.
 ///
 /// A ticket carries no addresses, so the endpoint uses mDNS on top of the
@@ -165,12 +178,26 @@ impl Subscribed {
     }
 }
 
+/// Returns the progress line for watching `ticket`, without the ticket's token.
+///
+/// The token is the viewer's credential, and output is often captured.
+fn connecting(ticket: &BroadcastTicket) -> String {
+    let shown = ticket.without_token();
+    match ticket.relay() {
+        Some(relay) => format!(
+            "connecting to {shown} through media relay {} ...",
+            relay.fmt_short()
+        ),
+        None => format!("connecting to {shown} ..."),
+    }
+}
+
 /// Subscribes to `ticket`, printing progress.
 ///
 /// Prints a notice if the broadcast takes long to appear. Returns once a route
 /// is found, before the catalog arrives.
 pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<Subscribed> {
-    println!("connecting to {ticket} ...");
+    println!("{}", connecting(ticket));
     let mut subscribing = std::pin::pin!(async {
         let subscription = node.subscribe_ticket(ticket).await?;
         n0_error::Ok(Subscribed::open(subscription))
@@ -205,38 +232,55 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
 
 /// Advertises this node's broadcast and returns its ticket.
 ///
-/// Prints the ticket unless `--no-serve` is set, and attaches the media relay if one
-/// was named.
+/// Prints the ticket unless nothing can reach the broadcast, and attaches the
+/// media relay if one was named. The ticket then names the media relay, and
+/// the viewer token if one was given.
 pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
-    let ticket = LiveLayout::default()
-        .ticket(node.id(), &args.name)?
-        .to_string();
+    let mut ticket = LiveLayout::default().ticket(node.id(), &args.name)?;
+    if let Some(relay) = args.relay {
+        ticket = ticket.with_relay(relay);
+    }
+    if let Some(token) = args.viewer_token()? {
+        ticket = ticket.with_token(token)?;
+    }
     match (args.no_serve, args.relay) {
-        (true, Some(_)) => {
-            println!("not serving: subscribers reach this broadcast through the media relay")
-        }
         (true, None) => warn!(
             "--no-serve without --relay: nothing can reach this broadcast, since \
              this node neither accepts subscribers nor pushes to a media relay"
         ),
-        (false, _) => {
+        (no_serve, relay) => {
+            if no_serve {
+                println!("not serving: viewers reach this broadcast through the media relay");
+            } else if relay.is_some() {
+                println!("viewers of this ticket watch through the media relay");
+            }
             println!("publishing at {ticket}");
-            print_qr(&ticket, args.no_qr);
+            print_qr(&ticket.to_qr_string(), args.no_qr);
         }
     }
 
     if let Some(relay) = args.relay {
-        attach_relay(node, relay, &args.name)?;
+        let link = attach_relay(node, relay, &args.name, args.relay_token()?)?;
+        exit_on_refusal(link, relay);
     }
-    Ok(ticket)
+    Ok(ticket.to_string())
 }
 
-/// Attaches to `relay`, redialing it if the session drops.
+/// Attaches to `relay`, presenting `token` if set, and redialing it if the session drops.
 ///
 /// The media relay receives every public broadcast of this node. The link does not
 /// consume, or it would mirror the media relay's whole namespace into the route table.
-fn attach_relay(node: &Node, relay: EndpointId, name: &str) -> Result<RelayLink> {
-    let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
+fn attach_relay(
+    node: &Node,
+    relay: EndpointId,
+    name: &str,
+    token: Option<moq_net::auth::Token>,
+) -> Result<RelayLink> {
+    let mut config = RelayConfig::iroh(relay).with_consume(false);
+    if let Some(token) = token {
+        config = config.with_token(token);
+    }
+    let link = node.attach_relay(config)?;
     let path = LiveLayout::default()
         .ticket(node.id(), name)?
         .path()
@@ -246,11 +290,139 @@ fn attach_relay(node: &Node, relay: EndpointId, name: &str) -> Result<RelayLink>
     Ok(link)
 }
 
+/// Ends the process with an error once `relay` refuses the link's token for good.
+///
+/// A refused link would otherwise redial in silence, which looks like a
+/// relay that is down. An expired token ends it at once. Any other refusal
+/// ends it only once it lasted [`LASTING_REFUSAL`], since a relay may refuse
+/// for a moment while its keys change, and the link redials meanwhile.
+fn exit_on_refusal(link: RelayLink, relay: EndpointId) {
+    tokio::spawn(async move {
+        let mut status = link.status();
+        let mut refusals = Refusals::default();
+        loop {
+            let current = status.get();
+            let Some(exit_at) = refusals.exit_at(current, tokio::time::Instant::now()) else {
+                if status.updated().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            tokio::select! {
+                () = tokio::time::sleep_until(exit_at) => {}
+                updated = status.updated() => {
+                    if updated.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            }
+            let why = match current {
+                RelayStatus::Refused(Refusal::Expired) => "the token expired; sign a fresh one",
+                _ => {
+                    "it admits only token holders, and does not accept this token, or there \
+                     is none; pass one with --relay-token-file"
+                }
+            };
+            warn!(relay = %relay.fmt_short(), status = ?current, "the relay refused the token");
+            eprintln!("error: relay {relay} refused this node: {why}");
+            crate::shutdown::exit_at_once(1);
+        }
+    });
+}
+
+/// How long a relay's refusal of the token, other than as expired, must last before `irl publish` exits.
+///
+/// Longer than a few redials with the link's backoff.
+const LASTING_REFUSAL: Duration = Duration::from_secs(10);
+
+/// Tracks a relay link's refusals, to tell a lasting one from a passing one.
+#[derive(Debug, Default)]
+struct Refusals {
+    /// When the link started reporting a refusal without a status in between.
+    since: Option<tokio::time::Instant>,
+}
+
+impl Refusals {
+    /// Records that the link reports `status` at `now`, and returns when to exit if it stays.
+    ///
+    /// An expired token exits at once, any other refusal once it lasted
+    /// [`LASTING_REFUSAL`], and any other status not at all.
+    fn exit_at(
+        &mut self,
+        status: RelayStatus,
+        now: tokio::time::Instant,
+    ) -> Option<tokio::time::Instant> {
+        match status {
+            RelayStatus::Refused(Refusal::Expired) => Some(now),
+            RelayStatus::Refused(_) => Some(*self.since.get_or_insert(now) + LASTING_REFUSAL),
+            _ => {
+                self.since = None;
+                None
+            }
+        }
+    }
+}
+
 /// Prints a QR code of `ticket`, unless `no_qr` suppresses it.
 ///
 /// A failure is only logged.
 pub(crate) fn print_qr(ticket: &str, no_qr: bool) {
     if !no_qr && let Err(err) = qr2term::print_qr(ticket) {
         warn!(error = %err, "could not print the QR code");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refusal that passes, as while a relay's key file is rewritten, does not exit; a lasting one or an expired token does.
+    #[test]
+    fn only_a_lasting_refusal_exits() {
+        let start = tokio::time::Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let refused = RelayStatus::Refused(Refusal::Unauthorized);
+        let mut refusals = Refusals::default();
+        assert_eq!(refusals.exit_at(RelayStatus::Connected, at(0)), None);
+        assert_eq!(
+            refusals.exit_at(refused, at(1)),
+            Some(at(1) + LASTING_REFUSAL)
+        );
+        // Still refused on a redial: the deadline stays where it was.
+        assert_eq!(
+            refusals.exit_at(refused, at(3)),
+            Some(at(1) + LASTING_REFUSAL)
+        );
+        // A redial that is not refused, such as while the relay cannot read
+        // its keys, starts over.
+        assert_eq!(refusals.exit_at(RelayStatus::Reconnecting, at(4)), None);
+        assert_eq!(
+            refusals.exit_at(refused, at(5)),
+            Some(at(5) + LASTING_REFUSAL)
+        );
+        assert_eq!(refusals.exit_at(RelayStatus::Connected, at(6)), None);
+        assert_eq!(
+            refusals.exit_at(RelayStatus::Refused(Refusal::Expired), at(7)),
+            Some(at(7))
+        );
+    }
+
+    #[test]
+    fn the_progress_line_leaves_out_the_tickets_token() {
+        let peer = iroh::SecretKey::generate().public();
+        let direct = LiveLayout::default()
+            .ticket(peer, "cam")
+            .expect("a ticket")
+            .with_token("a.signed.jwt".parse().expect("a token"))
+            .expect("a short token");
+        let relayed = direct
+            .clone()
+            .with_relay(iroh::SecretKey::generate().public());
+        for ticket in [direct, relayed] {
+            let line = connecting(&ticket);
+            assert!(!line.contains(&ticket.to_string()), "{line}");
+            assert!(line.contains(&ticket.without_token().to_string()), "{line}");
+        }
     }
 }

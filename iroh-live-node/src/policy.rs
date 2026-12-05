@@ -13,8 +13,8 @@
 //!
 //! To admit the peers that present a token, wrap a [`TokenVerifier`] in a
 //! [`Verify`]. The `jwt` feature adds `JwtVerifier`, for moq-relay's JWTs,
-//! and the `rcan` feature adds `RcanVerifier`, for capability chains bound to
-//! the peer's key. A dial carries no token, so it gets the verifier's
+//! and the `rcan` feature, on by default, adds `RcanVerifier`, for capability
+//! chains bound to the peer's key. A dial carries no token, so it gets the verifier's
 //! fallback: with the default [`Closed`], every dial of the node fails with
 //! [`Error::Rejected`](crate::Error::Rejected). Give a node that dials a
 //! fallback, or check `request.direction()` in it.
@@ -55,7 +55,7 @@ pub use moq_ext_access::policy::{
 };
 #[cfg(feature = "rcan")]
 pub use moq_ext_access::policy::{
-    MAX_LINK_BYTES, MAX_LINKS, MoqCapability, RcanVerifier, encode_chain,
+    Chain, ChainError, MAX_LINK_BYTES, MAX_LINKS, MOUNT, MoqCapability, Purpose, RcanVerifier,
 };
 
 /// A peer's request for a session with this node, as a policy sees it.

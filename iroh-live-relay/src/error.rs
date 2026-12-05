@@ -12,6 +12,7 @@ use n0_error::{AnyError, stack_error};
 /// same failure. The node's errors sit in a [`Box`], since they are large.
 #[stack_error(derive, add_meta)]
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Error {
     /// The ticket's peer may not publish the ticket's path.
     ///
@@ -40,11 +41,23 @@ pub enum Error {
     /// The publisher did not announce the path in time.
     #[error("the publisher did not announce {path} within {timeout:?}")]
     Timeout { path: Path, timeout: Duration },
-    /// The session may not pull: it has no token that grants reading the ticket's path.
+    /// The session may not pull: its token grants no pull of the ticket's path, or it may not read the path.
     ///
-    /// See [`Access`](crate::pull::Access).
-    #[error("pulling a ticket through this relay needs a token that grants reading {path}")]
+    /// See [`Config::open_pulls`](crate::Config::open_pulls).
+    #[error("this session may not have the relay pull {path}")]
     PullDenied { path: Path },
+    /// A session asked for a ticket whose peer does not own the ticket's path.
+    ///
+    /// The relay serves only a ticket whose path is its peer's own, such as
+    /// `live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`.
+    #[error("{} does not own {path}", peer.fmt_short())]
+    NotOwner { path: Path, peer: EndpointId },
+    /// A session asked for a ticket that holds a token.
+    ///
+    /// A path shows up in logs, so a token belongs in the session's
+    /// credentials. Ask for the ticket without its token.
+    #[error("the requested ticket holds a token; present the token as a credential instead")]
+    TokenInPath,
     /// The media relay already holds as many pulls as its limits allow.
     #[error("the relay already holds its limit of {limit} pulls")]
     PullLimit { limit: usize },
@@ -84,7 +97,10 @@ pub enum Error {
         #[error(source, std_err)]
         source: Arc<moq_auth::Error>,
     },
-    /// The media relay failed to start or stopped with an error.
+    /// The access configuration contradicts itself, or would admit nobody.
+    #[error("{message}")]
+    AccessConfig { message: String },
+    /// The moq relay failed to start or stopped with an error.
     #[error("the moq relay failed")]
     Relay {
         #[error(source, std_err)]

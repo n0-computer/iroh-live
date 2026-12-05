@@ -49,9 +49,10 @@ async fn setup(args: &CallArgs) -> Result<Local> {
         // Published once, to nobody: each call offers it to its peer.
         let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(node, &LiveLayout::default())?;
         source::configure(&broadcast, &args.capture, speaker.as_ref()).await?;
-        let ticket = calls.ticket().to_string();
+        let ticket = calls.ticket();
+        transport::print_qr(&ticket.to_qr_string(), args.no_qr);
+        let ticket = ticket.to_string();
         println!("your call ticket: {ticket}");
-        transport::print_qr(&ticket, args.no_qr);
         info!(ticket, "waiting for a call");
         Ok((broadcast, calls, ticket))
     })

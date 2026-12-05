@@ -12,7 +12,9 @@
 //!
 //! The default build carries no JWT or crypto stack. The `jwt` feature adds
 //! `policy::JwtVerifier` on moq-auth, and the `rcan` feature adds
-//! `policy::RcanVerifier` on ed25519 capability chains. A conversion between
+//! `policy::RcanVerifier` on ed25519 capability chains in rcan's delegation
+//! format version 2. No `rcan` type is part of the public API, so a release of
+//! `rcan` with the same format is no breaking change here. A conversion between
 //! [`Grant`] and `moq_auth::Grant` is left out on purpose: expiry lives on
 //! [`policy::Authorization`], not on the grant.
 
@@ -143,6 +145,36 @@ impl Grant {
 pub mod token {
     use moq_net::setup::Token;
 
+    /// The prefix of an rcan capability chain's token, before the base32 of its binary form.
+    ///
+    /// It is named after rcan's format version 2. A ticket can so store a
+    /// chain in its binary form without the `rcan` feature.
+    pub const RCAN_CHAIN_PREFIX: &str = "rcan2:";
+
+    /// The most bytes the binary form of an rcan chain may take.
+    ///
+    /// Eight links of at most 2 KiB each, the `rcan` feature's `MAX_LINKS`
+    /// and `MAX_LINK_BYTES`, each with its postcard length.
+    pub const MAX_CHAIN_BYTES: usize = 1 + 8 * (2 + 2 * 1024);
+
+    /// Returns the token form of an rcan chain's binary form: [`RCAN_CHAIN_PREFIX`] and its lowercase, unpadded base32.
+    #[must_use]
+    pub fn chain_token(bytes: &[u8]) -> String {
+        let encoded = data_encoding::BASE32_NOPAD
+            .encode(bytes)
+            .to_ascii_lowercase();
+        format!("{RCAN_CHAIN_PREFIX}{encoded}")
+    }
+
+    /// Returns the binary form an rcan chain token spells, in either case, or `None` for a token that is no chain.
+    #[must_use]
+    pub fn chain_bytes(token: &str) -> Option<Vec<u8>> {
+        let encoded = token.strip_prefix(RCAN_CHAIN_PREFIX)?;
+        data_encoding::BASE32_NOPAD_NOCASE
+            .decode(encoded.as_bytes())
+            .ok()
+    }
+
     /// Returns `token` as the MoQ SETUP carries it.
     #[must_use]
     pub fn setup_token(token: &str) -> Token {
@@ -173,13 +205,25 @@ pub mod token {
 
 /// What a peer asked for when it opened a session.
 ///
-/// Its `Debug` output names the query keys and whether a token is present,
-/// but never a query value or the token, so a request is safe to log.
+/// Its `Debug` output names the query keys and whether a credential is
+/// present, but never a query value or the token, so a request is safe to log.
 #[derive(Clone, Default)]
 pub struct SessionRequest {
     path: String,
     query: Vec<(String, String)>,
-    token: Option<String>,
+    credential: Credential,
+}
+
+/// The credential a peer presented outside the request target.
+#[derive(Clone, Default)]
+enum Credential {
+    /// None: the token is the one in the query, if any.
+    #[default]
+    InQuery,
+    /// A token, such as the out-of-band token of a MoQ SETUP.
+    Token(String),
+    /// A credential no verifier can read: of another kind, not UTF-8, or one of two different tokens.
+    Unusable,
 }
 
 impl fmt::Debug for SessionRequest {
@@ -188,7 +232,7 @@ impl fmt::Debug for SessionRequest {
         f.debug_struct("SessionRequest")
             .field("path", &self.path)
             .field("query_keys", &keys)
-            .field("token", &self.token().map(|_| "<redacted>"))
+            .field("token", &self.presents_credential().then_some("<redacted>"))
             .finish()
     }
 }
@@ -201,11 +245,31 @@ impl SessionRequest {
         let query = url::form_urlencoded::parse(query.as_bytes())
             .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect();
-        Self {
+        let mut request = Self {
             path: path.trim_matches('/').to_owned(),
             query,
-            token: None,
+            credential: Credential::InQuery,
+        };
+        if request.query_tokens().nth(1).is_some() {
+            request.credential = Credential::Unusable;
         }
+        request
+    }
+
+    /// Returns the distinct tokens of the query: its `jwt` and `token` values.
+    fn query_tokens(&self) -> impl Iterator<Item = &str> {
+        let mut seen = Vec::new();
+        self.query
+            .iter()
+            .filter(|(key, _)| key == "jwt" || key == "token")
+            .map(|(_, value)| value.as_str())
+            .filter(move |value| {
+                let new = !seen.contains(value);
+                if new {
+                    seen.push(*value);
+                }
+                new
+            })
     }
 
     /// Returns what a client asked for in its MoQ SETUP: a path, and maybe a token.
@@ -219,24 +283,46 @@ impl SessionRequest {
 
     /// Returns the request of a SETUP with `target` and a token of the given type and bytes.
     ///
-    /// Only an out-of-band token, type [`moq_net::setup::Token::OUT_OF_BAND`],
-    /// that is valid UTF-8 counts.
+    /// An out-of-band token, type [`moq_net::setup::Token::OUT_OF_BAND`],
+    /// that is valid UTF-8 is the request's token. Any other token is
+    /// unusable: the request then has no [`token`](Self::token), not even one
+    /// from the query, but still [presents a credential](Self::presents_credential),
+    /// so a policy can refuse it rather than take the peer for anonymous. So
+    /// is a token that differs from one in the query, and two different
+    /// tokens in the query: a session presents one token.
     #[must_use]
     pub fn from_setup(target: &str, token: Option<(u64, &[u8])>) -> Self {
-        let request = Self::new(target);
-        let token = token
-            .filter(|(kind, _)| *kind == moq_net::setup::Token::OUT_OF_BAND)
-            .and_then(|(_, value)| std::str::from_utf8(value).ok());
-        match token {
-            Some(token) => request.with_token(token),
-            None => request,
+        let mut request = Self::new(target);
+        if let Some((kind, value)) = token {
+            request.credential = match std::str::from_utf8(value) {
+                Ok(token)
+                    if kind == moq_net::setup::Token::OUT_OF_BAND
+                        && matches!(request.credential, Credential::InQuery)
+                        && request.query_tokens().all(|queried| queried == token) =>
+                {
+                    Credential::Token(token.to_owned())
+                }
+                _ => Credential::Unusable,
+            };
         }
+        request
     }
 
     /// Sets the token the peer presented outside the target, such as in its MoQ SETUP.
     #[must_use]
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
-        self.token = Some(token.into());
+        self.credential = Credential::Token(token.into());
+        self
+    }
+
+    /// Returns this request for `path`, with the same query and credential.
+    ///
+    /// `path` is a path as it is, not a request target: a `?` in it is part
+    /// of the path, never the start of a query whose token the request would
+    /// then present.
+    #[must_use]
+    pub fn with_path(mut self, path: &str) -> Self {
+        path.trim_matches('/').clone_into(&mut self.path);
         self
     }
 
@@ -259,13 +345,25 @@ impl SessionRequest {
     ///
     /// That is the token set with [`with_token`](Self::with_token), or else the
     /// `jwt` query parameter, or else the `token` one. Writers use `jwt`, which
-    /// moq-relay reads.
+    /// moq-relay reads. A request whose SETUP token is unusable has none: see
+    /// [`presents_credential`](Self::presents_credential).
     #[must_use]
     pub fn token(&self) -> Option<&str> {
-        self.token
-            .as_deref()
-            .or_else(|| self.query("jwt"))
-            .or_else(|| self.query("token"))
+        match &self.credential {
+            Credential::Token(token) => Some(token),
+            Credential::Unusable => None,
+            Credential::InQuery => self.query("jwt").or_else(|| self.query("token")),
+        }
+    }
+
+    /// Reports whether the peer presented a credential, usable or not.
+    ///
+    /// It is true when the request has a [`token`](Self::token), and also
+    /// when its SETUP carried a token of another kind or one that is not
+    /// UTF-8. A peer for which this is false is anonymous.
+    #[must_use]
+    pub fn presents_credential(&self) -> bool {
+        matches!(self.credential, Credential::Unusable) || self.token().is_some()
     }
 }
 
@@ -278,6 +376,11 @@ pub enum Audience<P: PeerId> {
     ///
     /// Never offered to media relays. The publication holds the set: change it
     /// through a clone of the watchable.
+    ///
+    /// Do not put a relay's endpoint id in the set. A relay that pulls the
+    /// publication dials the publisher as an ordinary peer, so a set that
+    /// names it lets the relay read the publication, and the relay then
+    /// serves it to every session its own policy admits.
     Peers(n0_watcher::Watchable<BTreeSet<P>>),
 }
 
@@ -634,27 +737,72 @@ mod tests {
     #[test]
     fn a_setup_token_out_of_band_becomes_the_token() {
         let token = token::setup_token("from-setup");
-        let request =
-            SessionRequest::from_setup("/studio?jwt=from-query", Some((token.kind, &token.value)));
-        assert_eq!(request.path(), "studio");
-        assert_eq!(request.token(), Some("from-setup"));
+        for target in [
+            "/studio",
+            "/studio?jwt=from-setup",
+            "/studio?jwt=from-setup&x=1",
+        ] {
+            let request = SessionRequest::from_setup(target, Some((token.kind, &token.value)));
+            assert_eq!(request.path(), "studio");
+            assert_eq!(request.token(), Some("from-setup"), "{target}");
+        }
     }
 
+    /// A session that presents two different tokens presents an unusable credential, which a policy refuses.
     #[test]
-    fn a_setup_token_of_another_kind_leaves_the_query_token() {
+    fn two_different_tokens_are_an_unusable_credential() {
+        let token = token::setup_token("from-setup");
+        for target in [
+            "/studio?jwt=from-query",
+            "/studio?token=from-query",
+            "/studio?jwt=from-setup&token=other",
+        ] {
+            let request = SessionRequest::from_setup(target, Some((token.kind, &token.value)));
+            assert_eq!(request.token(), None, "{target}");
+            assert!(request.presents_credential(), "{target}");
+        }
+        for target in ["/studio?jwt=a&token=b", "/studio?jwt=a&jwt=b"] {
+            for request in [
+                SessionRequest::new(target),
+                SessionRequest::from_setup(target, None),
+            ] {
+                assert_eq!(request.token(), None, "{target}");
+                assert!(request.presents_credential(), "{target}");
+            }
+        }
+        let same = SessionRequest::new("/studio?jwt=a&token=a");
+        assert_eq!(same.token(), Some("a"));
+    }
+
+    /// A SETUP token of another kind, or not UTF-8, is a credential with no token, query or not.
+    #[test]
+    fn an_unusable_setup_token_is_still_a_credential() {
         let other = moq_net::setup::Token::OUT_OF_BAND + 1;
-        let request = SessionRequest::from_setup("/studio?jwt=from-query", Some((other, b"x")));
-        assert_eq!(request.token(), Some("from-query"));
-        let request = SessionRequest::from_setup("/studio", Some((other, b"x")));
-        assert_eq!(request.token(), None);
-    }
-
-    #[test]
-    fn a_setup_token_that_is_not_utf8_is_ignored() {
         let kind = moq_net::setup::Token::OUT_OF_BAND;
-        let request = SessionRequest::from_setup("/studio?token=t", Some((kind, &[0xff, 0xfe])));
-        assert_eq!(request.token(), Some("t"));
-        assert_eq!(SessionRequest::from_setup("/studio", None).token(), None);
+        for (target, token) in [
+            ("/studio?jwt=from-query", (other, &b"x"[..])),
+            ("/studio", (other, &b"x"[..])),
+            ("/studio?token=t", (kind, &[0xff, 0xfe][..])),
+        ] {
+            let request = SessionRequest::from_setup(target, Some(token));
+            assert_eq!(request.token(), None, "{target}");
+            assert!(request.presents_credential(), "{target}");
+            assert!(format!("{request:?}").contains("<redacted>"));
+            let moved = request.with_path("/elsewhere");
+            assert_eq!(moved.path(), "elsewhere");
+            assert!(moved.presents_credential() && moved.token().is_none());
+        }
+        let anonymous = SessionRequest::from_setup("/studio", None);
+        assert_eq!(anonymous.token(), None);
+        assert!(!anonymous.presents_credential());
+        let queried = SessionRequest::from_setup("/studio?jwt=q", None);
+        assert!(queried.presents_credential());
+        let moved = queried.with_path("/live/a/cam?jwt=x");
+        assert_eq!(moved.path(), "live/a/cam?jwt=x");
+        assert_eq!(moved.token(), Some("q"));
+        let plain = SessionRequest::default().with_path("live/a/cam?jwt=x");
+        assert_eq!(plain.token(), None, "a token in the path is no token");
+        assert!(!plain.presents_credential());
     }
 
     #[test]

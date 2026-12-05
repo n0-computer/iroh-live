@@ -78,5 +78,5 @@ both sides as complete programs, with their imports.
 - The [guides](../docs/SUMMARY.md) cover calls, rooms, custom paths,
   media relays, recording, access control and data tracks.
 - [Cargo features](../docs/reference/features.md) lists this crate's
-  features. None is on by default.
+  features. `crypto-aws-lc-rs` and `rcan` are on by default.
 - The crate docs list the main types and which futures are cancellation safe.

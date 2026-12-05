@@ -35,7 +35,6 @@ lto = "thin"
 iroh = { version = "1.6.0", default-features = false, features = ["metrics", "portmapper", "fast-apple-datapath"] }
 iroh-gossip = "0.103.0"
 noq-proto = { version = "1.6", default-features = false }
-iroh-tickets = "1.0.0"
 iroh-smol-kv = { version = "0.5.0", default-features = false }
 hang = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
 moq-net = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", features = ["async"] }
@@ -48,6 +47,9 @@ moq-relay = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", default
 moq-tokio = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", default-features = false }
 # moq-net's poll primitives (`Waiter`, `Bridge`, `wait`), no longer re-exported.
 kio = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
+# rcan's delegation format version 2. Its crate version is still 0.4.1, the
+# number of the version-1 release on crates.io, so bump the rev, not the version.
+rcan = { git = "https://github.com/n0-computer/rcan", rev = "302152f3d3bb2d22a2975951c24fb52c81f4f414" }
 
 # UI. egui-wgpu pins the wgpu major it links, and `moq_video::render` hands back
 # a `wgpu::Texture` from its own build of wgpu 30. A texture from a different

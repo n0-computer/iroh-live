@@ -11,16 +11,19 @@ media relay pulls a broadcast from its publisher when a session names its ticket
 ## Running
 
 ```sh
-cargo run -p iroh-live-relay -- --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
 ```
 
 Then open `http://localhost:4443/?name=<TICKET>`, over `http`, not `https`.
-`--open-pulls` lets any session make the media relay pull a ticket, which suits a
-media relay on your own machine only.
+`--open-pulls` lets any session the media relay admits to read a ticket's
+path make it pull that ticket. On this open media relay that is every
+session, which suits a media relay on your own machine only.
 
-By default, anyone may connect and read every broadcast on the media relay.
-`--auth-key` changes what sessions with a valid JWT may do, and takes
-nothing from sessions without one. Read
+The media relay needs an access setting, and refuses to start without one.
+`--auth-open` makes it open: anyone may connect and read every broadcast on
+it, and it says so at startup. Any other `--auth-*` or `--rcan-*` flag makes
+it private, so only token holders read, and sessions without a token get only
+the `--auth-public-*` prefixes. Read
 [Run a media relay](../docs/guides/run-relay.md) before you expose a
 media relay.
 
@@ -33,5 +36,7 @@ media relay.
 - [Peer-to-peer and the media relay](../docs/internals/p2p-relay.md): how pulls
   start, share and end their upstream sessions.
 
-A binary that embeds the media relay calls `iroh_live_relay::run` with a `Config`,
-whose `iroh_policy` and `pull_limits` have no command line flags.
+An application that embeds the media relay binds it on its own endpoint
+with `Relay::bind`, mounts it on the endpoint's router next to its own
+protocols, and runs it. `Access::set_iroh_policy` replaces the policy for
+iroh clients. See [Embedding](../docs/reference/relay.md#embedding).
