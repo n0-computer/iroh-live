@@ -119,10 +119,16 @@ impl IrohSessions {
             recheck,
             access_changes,
             pull,
+            pull_expires,
         } = admitted;
         // Held while the session runs.
         let _pull = pull.map(|(pull, name)| crate::hold_pull(pull, name));
-        self.run(session, driver, expires, bound, &recheck, access_changes)
+        let end = SessionEnd {
+            expires,
+            bound,
+            pull_expires,
+        };
+        self.run(session, driver, end, &recheck, access_changes)
             .await;
         Ok(())
     }
@@ -235,7 +241,7 @@ impl IrohSessions {
                     )
                     .await;
                 match pull {
-                    Ok(pull) => pull.map(|pull| (pull, name.clone())),
+                    Ok(pull) => pull.map(|(pull, expires)| (pull, name.clone(), expires)),
                     Err(err) => {
                         info!(error = %err, "refusing the iroh client's pull");
                         let code = match err {
@@ -291,15 +297,20 @@ impl IrohSessions {
                 .await
                 .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
                 .map_err(AcceptError::from_err)?;
-        info!(%path, grant = ?authorization.grant, reads_ticket, expires = ?authorization.expires, ?bound, "iroh client admitted");
+        // The session ends with the decision that allowed its pull, too.
+        let pull_expires = pull.as_ref().and_then(|(_, _, expires)| *expires);
+        let expires = earliest(authorization.expires, pull_expires);
+        let pull = pull.map(|(pull, name, _)| (pull, name));
+        info!(%path, grant = ?authorization.grant, publish = ?own_publish, reads_ticket, ?expires, ?bound, "iroh client admitted");
         Ok(Admitted {
             session,
             driver,
-            expires: authorization.expires,
+            expires,
             bound,
             recheck,
             access_changes,
             pull,
+            pull_expires,
         })
     }
 
@@ -354,20 +365,24 @@ impl IrohSessions {
         ))
     }
 
-    /// Runs an admitted session until it ends, its authorization `expires`, or the media relay shuts down.
+    /// Runs an admitted session until it ends, reaches its `end`, or the media relay shuts down.
     ///
     /// When the access changes, the decisions in `recheck` are made again,
-    /// and their earliest expiry replaces `expires`. A session that reaches
-    /// its `--max-session` `bound` first is asked to reconnect.
+    /// and their earliest expiry, capped by the pull's, replaces the
+    /// authorization's. A session that reaches its end is asked to reconnect.
     async fn run(
         &self,
         session: moq_net::Session,
         driver: moq_net::Driver,
-        mut expires: Option<SystemTime>,
-        bound: Option<SystemTime>,
+        end: SessionEnd,
         recheck: &[Decided],
         access_changes: watch::Receiver<u64>,
     ) {
+        let SessionEnd {
+            mut expires,
+            bound,
+            pull_expires,
+        } = end;
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
@@ -416,7 +431,8 @@ impl IrohSessions {
                     deciding = None;
                     match decided {
                         Err(ending) => break ending,
-                        Ok(now) if now != expires => {
+                        Ok(now) if earliest(now, pull_expires) != expires => {
+                            let now = earliest(now, pull_expires);
                             info!(expires = ?now, "the access changed the session's expiry");
                             expires = now;
                         }
@@ -538,6 +554,21 @@ struct Decided {
     grant: Grant,
 }
 
+/// When an admitted session ends.
+struct SessionEnd {
+    /// When the decisions that admitted the session expire, `None` for never.
+    expires: Option<SystemTime>,
+    /// When the session reaches the relay's `--max-session`, if it presented a credential.
+    bound: Option<SystemTime>,
+    /// When the decision that allowed the session's pull expires, which no later decision extends.
+    pull_expires: Option<SystemTime>,
+}
+
+/// Returns the earlier of two expiries, where `None` is never.
+fn earliest(a: Option<SystemTime>, b: Option<SystemTime>) -> Option<SystemTime> {
+    [a, b].into_iter().flatten().min()
+}
+
 /// An iroh client's session after its handshake, before it runs.
 struct Admitted {
     session: moq_net::Session,
@@ -552,6 +583,8 @@ struct Admitted {
     access_changes: watch::Receiver<u64>,
     /// The pull of the ticket the session named, with that name.
     pull: Option<(PullGuard, String)>,
+    /// When the decision that allowed the pull expires, `None` for never or no pull.
+    pull_expires: Option<SystemTime>,
 }
 
 /// Waits until `deadline`, or forever without one.

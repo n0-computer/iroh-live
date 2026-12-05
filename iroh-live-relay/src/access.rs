@@ -286,7 +286,9 @@ impl Access {
     /// So a session policy that narrows what a chain reads also keeps it
     /// from pulling. A browser has no request to pass, since a JWT never
     /// pulls. Returns `None` for a session that reads the path but may not
-    /// pull: it reads what the publisher pushed there.
+    /// pull: it reads what the publisher pushed there. A pull comes with when
+    /// the decision that allowed it expires, `None` for never, which the
+    /// session must not outlive.
     ///
     /// # Errors
     ///
@@ -300,26 +302,30 @@ impl Access {
         ticket: &BroadcastTicket,
         reads_ticket: bool,
         request: Option<&PeerRequest>,
-    ) -> Result<Option<PullGuard>, Error> {
+    ) -> Result<Option<(PullGuard, Option<SystemTime>)>, Error> {
         if !reads_ticket {
             return Err(e!(Error::PullDenied {
                 path: ticket.path().clone()
             }));
         }
         let may_pull = if self.open_pulls {
-            true
+            Some(None)
         } else if let (Some(policy), Some(request)) = (&self.pull_tokens, request) {
             decide_within(&**policy, request, DECIDE_TIMEOUT)
                 .await
-                .is_ok_and(|auth| auth.grant.allows_subscribe(ticket.path().as_str()))
+                .ok()
+                .filter(|auth| auth.grant.allows_subscribe(ticket.path().as_str()))
+                .map(|auth| auth.expires)
         } else {
-            false
+            None
         };
-        if !may_pull {
+        let Some(expires) = may_pull else {
             debug!(path = %ticket.path(), "serving the ticket's path without a pull");
             return Ok(None);
-        }
-        pulls.start(client, name, ticket).map(Some)
+        };
+        pulls
+            .start(client, name, ticket)
+            .map(|pull| Some((pull, expires)))
     }
 }
 

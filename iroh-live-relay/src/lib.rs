@@ -537,7 +537,9 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, access
                     .start_pull(&pulls, client, &name, &ticket, reads_ticket, None)
                     .await
                 {
-                    Ok(guard) => pull = guard.map(|guard| hold_pull(guard, name)),
+                    // A browser's pull is never decided on a token, so it
+                    // has no expiry of its own.
+                    Ok(guard) => pull = guard.map(|(guard, _)| hold_pull(guard, name)),
                     Err(err) => {
                         info!(path = %admission.request.path, error = %err, "refusing a browser session's pull");
                         admission.refuse(forbidden(err.to_string()));

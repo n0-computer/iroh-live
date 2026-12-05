@@ -286,6 +286,16 @@ named it.
 | New dials one client may start in a burst | 8 |
 | Time to earn one more dial | 5 s |
 
+A pull dials the endpoint id the ticket names, at the addresses and home
+relay that discovery (DNS, pkarr, mDNS) publishes for it. Whoever makes a
+new endpoint id chooses those, so a client allowed to pull can make the
+media relay send QUIC packets to any address, internal ones included, and
+connect to any relay URL over HTTPS. What it sends there is a QUIC handshake
+or an iroh relay request it does not choose, and it reads no answer. The
+pull right and the limits below bound this. Grant pulls only to clients you
+trust that far, or run the media relay where its network reaches nothing it
+must not.
+
 The per-client limits slow down one ordinary client, but they do not hold
 off a determined one: a new endpoint id costs nothing to make, and many
 browsers behind one proxy share its address and so its limits. The limit

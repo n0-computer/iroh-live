@@ -3244,6 +3244,47 @@ async fn a_session_policy_that_narrows_reads_keeps_a_chain_from_pulling() {
     publisher.shutdown().await;
 }
 
+/// A pull ends when the chain that granted it expires, though the session's policy ignores tokens.
+///
+/// The session policy admits every client to read, so only the pull's own
+/// decision holds the chain's expiry.
+#[tokio::test]
+async fn a_pull_ends_when_the_chain_that_granted_it_expires() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let team = iroh::SecretKey::generate();
+    let relay = TestRelay::with_config(principal_config(&team))
+        .start()
+        .await;
+    relay
+        .access()
+        .set_iroh_policy(moq_ext_access::policy::from_fn(
+            |_: &PeerRequest<iroh::EndpointId>| Ok(iroh_live_node::Grant::subscribe_only().into()),
+        ))
+        .expect("a private relay");
+    let (publisher, broadcast, ticket) = start_publisher("expiring").await;
+    let name = ticket.to_string();
+    let path = ticket.path().to_string();
+
+    let (_endpoint, client) = relay_node().await;
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
+    let chain = delegated_chain(&team, client.id(), capability, Duration::from_secs(3));
+    let _link = attach_at_ticket(&client, &relay, &name, Some(chain));
+    assert!(
+        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
+        "the relay did not pull for a chain with read and use"
+    );
+    assert!(
+        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, false).await,
+        "the pull outlived the chain that granted it"
+    );
+
+    client.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
 /// A ticket's session publishes only what the path it dialed allows, and reads only the mount.
 ///
 /// The decision at the ticket's path adds reading the pulled broadcast and
