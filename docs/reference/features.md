@@ -30,6 +30,7 @@ the rooms crate as `iroh_live::rooms` behind the `rooms` feature.
 | [`moq-ext-json`](../../moq-ext-json) | `ValueWriter`: a latest-value JSON track writer that stamps each update | no |
 | [`moq-ext-sources`](../../moq-ext-sources) | Video and audio sources: test pattern, files, capture, push senders | no |
 | [`moq-ext-egui`](../../moq-ext-egui) | egui video views and the debug overlay | no |
+| [`moq-ext-bevy`](../../moq-ext-bevy) | Bevy video textures, in a workspace of its own | no |
 | [`iroh-live-cli`](../../iroh-live-cli) | The `irl` binary | yes |
 | [`iroh-live-relay`](../../iroh-live-relay) | The media relay server | yes |
 
