@@ -215,7 +215,10 @@ and `Node::connect` never returns that session. If the viewer's route table
 already serves the path, the subscription reads it there and the token goes
 unused. A token the application presents itself with
 `ConnectOptions::with_token` is different: once the publisher accepted it,
-that session replaces the ones the node dialed without a token.
+that session replaces the ones the node dialed without a token or with
+another one. To renew a token before it expires, connect again with the new
+one. Only a connect while a dial with another token is still in flight fails,
+with `Error::TokenConflict`.
 
 ## On the media relay
 

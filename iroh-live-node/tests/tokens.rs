@@ -544,6 +544,58 @@ async fn concurrent_connects_with_two_tokens_fail_clearly() {
     carol.shutdown().await;
 }
 
+/// A policy that admits a session presenting a token that starts with `good`, and refuses other peers.
+///
+/// It admits every session this node dials.
+#[derive(Debug, Clone, Copy)]
+struct GoodTokens;
+
+impl Policy<EndpointId> for GoodTokens {
+    async fn decide(&self, request: &PeerRequest) -> Decision {
+        match (request.direction(), request.token()) {
+            (Direction::Dialed, _) => Ok(Grant::subscribe_only().into()),
+            (_, Some(token)) if token.starts_with("good") => Ok(Grant::subscribe_only().into()),
+            _ => Err(Rejection::new("not a good token")),
+        }
+    }
+}
+
+/// An application rotates its token: the new token's session replaces the old one's once the peer accepts it.
+#[tokio::test]
+#[traced_test]
+async fn a_new_token_replaces_the_session_of_the_old_one() {
+    let alice = Peer::bare(NodeConfig::default().with_policy(GoodTokens)).await;
+    let bob = Peer::spawn().await;
+    let first = connect_presenting(&bob, &alice, "good-1")
+        .await
+        .expect("the first token admits bob");
+    let second = connect_presenting(&bob, &alice, "good-2").await;
+    assert!(!conflict(&second), "{second:?}");
+    let second = second.expect("the second token admits bob");
+    assert_ne!(first, second);
+    step(
+        "the first token's session closes once the peer accepted the second",
+        first.closed(),
+    )
+    .await;
+    let again = connect_presenting(&bob, &alice, "good-2")
+        .await
+        .expect("the second token's session");
+    assert_eq!(again, second);
+
+    // A token the peer refuses leaves the session it has.
+    dial_refused(connect_presenting(&bob, &alice, "bad").await).await;
+    stays_pending(
+        "a refused token closed the live session",
+        Duration::from_secs(1),
+        second.closed(),
+    )
+    .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
 /// Two tickets with other tokens for one publisher each read over a session of their own.
 #[tokio::test]
 #[traced_test]
