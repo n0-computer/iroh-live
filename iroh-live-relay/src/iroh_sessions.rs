@@ -61,8 +61,46 @@ pub(crate) struct IrohSessions {
     /// Pulls the broadcasts that sessions name by ticket.
     pulls: Pulls,
     access: Access,
+    /// moq-relay's session limits and drain, which iroh sessions share with browsers.
+    #[debug(skip)]
+    served: Served,
     /// Cancelled when the router shuts down or the owning relay drops, which closes every session.
     shutdown: CancellationToken,
+}
+
+/// The parts of moq-relay that bound and drain its own sessions.
+#[derive(Clone)]
+pub(crate) struct Served {
+    /// The per-session limits moq-relay gives a client, `[limits.client]`.
+    limits: moq_net::session::Limits,
+    /// moq-relay's drain: a session counted here gets a GOAWAY when it starts.
+    drain: moq_relay::shutdown::Observer,
+}
+
+impl Served {
+    /// Takes the limits and drain of `relay`.
+    pub(crate) fn new(relay: &moq_relay::Relay) -> Self {
+        Self {
+            limits: client_limits(&relay.config().limits.client),
+            drain: relay.shutdown().clone(),
+        }
+    }
+
+    /// Reports whether moq-relay's drain has started.
+    fn draining(&self) -> bool {
+        let mut drain = self.drain.clone();
+        n0_future::future::now_or_never(drain.started()).is_some()
+    }
+}
+
+/// Returns the session limits of `[limits.client]`, as moq-relay applies them to its clients.
+// TODO(upstream): moq-relay resolves these in `limits::Client::resolve`,
+// which is crate-private. Call it once it is public.
+fn client_limits(config: &moq_relay::limits::Client) -> moq_net::session::Limits {
+    let mut limits = moq_net::session::Limits::default();
+    limits.announces = config.announces;
+    limits.live_edges = (config.live_edges > 0).then_some(config.live_edges);
+    limits
 }
 
 impl IrohSessions {
@@ -72,11 +110,15 @@ impl IrohSessions {
     /// broadcast, as a browser's does, if `pulls` let it. A session that may
     /// not pull, or would exceed the pulls' [`Limits`](crate::pull::Limits),
     /// is refused.
-    pub(crate) fn new(cluster: Cluster, pulls: Pulls, access: Access) -> Self {
+    ///
+    /// Each session gets moq-relay's client limits, and drains with a GOAWAY
+    /// when moq-relay drains, as [`Served`] holds them.
+    pub(crate) fn new(cluster: Cluster, pulls: Pulls, access: Access, served: Served) -> Self {
         Self {
             cluster,
             pulls,
             access,
+            served,
             shutdown: CancellationToken::new(),
         }
     }
@@ -110,19 +152,7 @@ impl IrohSessions {
             }
             admitted = self.admit(connection) => admitted?,
         };
-        let Admitted {
-            session,
-            driver,
-            expires,
-            bound,
-            recheck,
-            access_changes,
-            pull,
-        } = admitted;
-        // Held while the session runs.
-        let _pull = pull.map(|(pull, name)| crate::hold_pull(pull, name));
-        self.run(session, driver, expires, bound, &recheck, access_changes)
-            .await;
+        self.run(admitted).await;
         Ok(())
     }
 
@@ -263,18 +293,29 @@ impl IrohSessions {
             })
             .transpose()
             .map_err(AcceptError::from_err)?;
-        let mut handshake = handshake;
+        let mut handshake = handshake.with_limits(self.served.limits);
         if let Some(serving) = serving {
             handshake = handshake.with_publisher(serving);
         }
         if let Some(publish) = publish {
             handshake = handshake.with_subscriber(publish);
         }
-        let (session, driver) =
-            tokio::time::timeout(moq_transport_iroh::HANDSHAKE_TIMEOUT, handshake.ok())
-                .await
-                .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
-                .map_err(AcceptError::from_err)?;
+        // Counted before the reply, as moq-relay counts its sessions, so a
+        // drain that starts meanwhile waits for this one. A session that
+        // arrives once the drain started is not counted: an iroh-live client
+        // dials it on the GOAWAY, and leaves its old session only once the
+        // new one is up, so a drain that waited for it would never end
+        // early. It serves until the drain's deadline, or until the relay
+        // stops.
+        let draining = (!self.served.draining()).then(|| self.served.drain.serve());
+        // Bounded by the drain's deadline too, so a peer that stalls the
+        // reply cannot hold the drain past it.
+        let reply = self.served.drain.until_deadline(handshake.ok());
+        let (session, driver) = tokio::time::timeout(moq_transport_iroh::HANDSHAKE_TIMEOUT, reply)
+            .await
+            .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
+            .ok_or_else(|| AcceptError::from_err(moq_net::Error::GoawayTimeout))?
+            .map_err(AcceptError::from_err)?;
         info!(%path, grant = ?authorization.grant, reads_ticket, expires = ?authorization.expires, ?bound, "iroh client admitted");
         Ok(Admitted {
             session,
@@ -284,6 +325,7 @@ impl IrohSessions {
             recheck,
             access_changes,
             pull,
+            serving: draining,
         })
     }
 
@@ -342,16 +384,28 @@ impl IrohSessions {
     ///
     /// When the access changes, the decisions in `recheck` are made again,
     /// and their earliest expiry replaces `expires`. A session that reaches
-    /// its `--max-session` `bound` first is asked to reconnect.
-    async fn run(
-        &self,
-        session: moq_net::Session,
-        driver: moq_net::Driver,
-        mut expires: Option<SystemTime>,
-        bound: Option<SystemTime>,
-        recheck: &[Decided],
-        access_changes: watch::Receiver<u64>,
-    ) {
+    /// its `--max-session` `bound` first, or whose grant changed, is asked to
+    /// reconnect, and moq-relay's drain asks it the same. A session asked to
+    /// leave is still decided: it closes when its authorization expires or
+    /// is refused, if that comes before the client leaves. A session that
+    /// arrived after the drain started gets no GOAWAY.
+    async fn run(&self, admitted: Admitted) {
+        let Admitted {
+            session,
+            driver,
+            mut expires,
+            mut bound,
+            recheck,
+            access_changes,
+            pull,
+            serving,
+        } = admitted;
+        let drains = serving.is_some();
+        // Held while the session runs, and `serving` counts it in moq-relay's drain.
+        let _held = (
+            pull.map(|(pull, name)| crate::hold_pull(pull, name)),
+            serving,
+        );
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
@@ -359,7 +413,12 @@ impl IrohSessions {
         // driver, so a slow policy never stalls the session, and a newer
         // change replaces it.
         let mut deciding: Option<Pin<Box<dyn Future<Output = Redecided> + Send + '_>>> = None;
-        let ending = loop {
+        let mut drain = self.served.drain.clone();
+        // Whether the drain asked the session to leave, which its deadline then closes.
+        let mut drained = false;
+        // When the relay closes a session it asked to reconnect, if the client did not leave.
+        let mut leave_by: Option<SystemTime> = None;
+        let code = loop {
             let (deadline, bounded) = session_end(expires, bound);
             let changed = async {
                 match access_changes.as_mut() {
@@ -367,36 +426,60 @@ impl IrohSessions {
                     None => std::future::pending().await,
                 }
             };
+            // Whether the session was asked to leave, by the relay or by its drain.
+            let asked = drained || leave_by.is_some();
             tokio::select! {
                 err = &mut run => {
                     debug!(error = %err, "iroh session ended");
                     return;
                 }
-                () = self.shutdown.cancelled() => break Ending::Close(moq_net::Error::Cancel),
-                () = until(deadline) => {
-                    if bounded {
-                        info!("the iroh client's session reached --max-session, asking it to reconnect");
-                        break Ending::Reconnect;
+                () = self.shutdown.cancelled() => break moq_net::Error::Cancel,
+                () = drain.started(), if drains && !asked => {
+                    info!("the relay is draining, asking the iroh client to reconnect");
+                    match reconnect(&session, false, None, drain.drain_timeout) {
+                        Ok(_) => drained = true,
+                        Err(code) => break code,
                     }
-                    info!("the iroh client's authorization expired, closing its session");
-                    break Ending::Close(moq_net::Error::Expired);
+                }
+                // Every session ends with the drain, and one the relay asked to
+                // reconnect before it gets no second GOAWAY.
+                _ = self.served.drain.until_deadline(std::future::pending::<()>()) => {
+                    break moq_net::Error::GoawayTimeout;
+                }
+                () = until(deadline) => {
+                    if !bounded {
+                        info!("the iroh client's authorization expired, closing its session");
+                        break moq_net::Error::Expired;
+                    }
+                    info!("the iroh client's session reached --max-session, asking it to reconnect");
+                    // From here on the token's own expiry ends the session.
+                    bound = None;
+                    match reconnect(&session, asked, leave_by, DRAIN_DEADLINE) {
+                        Ok(by) => leave_by = Some(by),
+                        Err(code) => break code,
+                    }
+                }
+                () = until(leave_by) => {
+                    debug!("the iroh client did not reconnect in time, closing its session");
+                    break moq_net::Error::Cancel;
                 }
                 live = changed => {
                     if !live {
                         access_changes = None;
                         continue;
                     }
-                    deciding = Some(Box::pin(self.decide_again(recheck, expires)));
+                    deciding = Some(Box::pin(self.decide_again(&recheck, expires)));
                 }
-                decided = async {
-                    match deciding.as_mut() {
-                        Some(deciding) => deciding.await,
-                        None => std::future::pending().await,
-                    }
-                } => {
+                decided = poll_some(&mut deciding) => {
                     deciding = None;
                     match decided {
-                        Err(ending) => break ending,
+                        Err(Ending::Close(code)) => break code,
+                        Err(Ending::Reconnect) => {
+                            match reconnect(&session, asked, leave_by, DRAIN_DEADLINE) {
+                                Ok(by) => leave_by = Some(by),
+                                Err(code) => break code,
+                            }
+                        }
                         Ok(now) if now != expires => {
                             info!(expires = ?now, "the access changed the session's expiry");
                             expires = now;
@@ -406,29 +489,48 @@ impl IrohSessions {
                 }
             }
         };
-        if matches!(ending, Ending::Reconnect) {
-            let goaway = moq_net::goaway::Goaway::new().with_timeout(Some(DRAIN_DEADLINE));
-            match session.goaway(goaway) {
-                // The driver closes the session at the deadline, if the client did not.
-                Ok(()) => tokio::select! {
-                    _ = tokio::time::timeout(DRAIN_DEADLINE + CLOSE_GRACE, &mut run) => {
-                        debug!("the drained iroh session ended");
-                        return;
-                    }
-                    () = self.shutdown.cancelled() => {}
-                },
-                Err(err) => debug!(error = %err, "could not send the GOAWAY"),
-            }
-        }
-        let code = match ending {
-            Ending::Close(code) => code,
-            Ending::Reconnect => moq_net::Error::Cancel,
-        };
         // The driver keeps running, so the session can tell its peer.
         session.abort(code);
         if tokio::time::timeout(CLOSE_GRACE, run).await.is_err() {
             warn!(grace = ?CLOSE_GRACE, "iroh session did not close in time");
         }
+    }
+}
+
+/// Asks the client of `session` to reconnect, and returns when the relay closes the session if it did not.
+///
+/// A session already `asked` to leave, by an earlier GOAWAY or by the
+/// drain, gets no second GOAWAY, and keeps `leave_by` if that is earlier.
+/// Either way the session serves for at most `within` more.
+///
+/// # Errors
+///
+/// Returns the code to close the session with if the GOAWAY cannot be sent.
+fn reconnect(
+    session: &moq_net::Session,
+    asked: bool,
+    leave_by: Option<SystemTime>,
+    within: Duration,
+) -> Result<SystemTime, moq_net::Error> {
+    let by = SystemTime::now() + within;
+    if asked {
+        return Ok(leave_by.map_or(by, |leave_by| leave_by.min(by)));
+    }
+    let goaway = moq_net::goaway::Goaway::new().with_timeout(Some(within));
+    match session.goaway(goaway) {
+        Ok(()) => Ok(by),
+        Err(err) => {
+            debug!(error = %err, "could not send the GOAWAY");
+            Err(moq_net::Error::Cancel)
+        }
+    }
+}
+
+/// Awaits the future in `slot`, or forever while it is empty.
+async fn poll_some<T>(slot: &mut Option<Pin<Box<dyn Future<Output = T> + Send + '_>>>) -> T {
+    match slot.as_mut() {
+        Some(future) => future.await,
+        None => std::future::pending().await,
     }
 }
 
@@ -533,6 +635,8 @@ struct Admitted {
     access_changes: watch::Receiver<u64>,
     /// The pull of the ticket the session named, with that name.
     pull: Option<(PullGuard, String)>,
+    /// Counts the session in moq-relay's drain while it runs, unless it arrived after the drain started.
+    serving: Option<moq_relay::shutdown::Serving>,
 }
 
 /// Waits until `deadline`, or forever without one.

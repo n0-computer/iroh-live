@@ -19,8 +19,9 @@ use tokio_util::sync::DropGuard;
 use tracing::{info, warn};
 
 use crate::{
-    Access, Browsers, Config, Error, admit, iroh_sessions::IrohSessions, pull, relay_error,
-    serve_embedded_file, shared_port,
+    Access, Browsers, Config, Error, admit,
+    iroh_sessions::{IrohSessions, Served},
+    pull, relay_error, serve_embedded_file, shared_port,
 };
 
 /// A relay with its listeners bound, ready to mount on a router and run.
@@ -145,7 +146,12 @@ impl Relay {
         };
         // Not moq-relay's iroh listener: `IrohSessions` accepts iroh clients,
         // since it knows who they are.
-        let sessions = IrohSessions::new(moq.cluster().clone(), pulls, access.clone());
+        let sessions = IrohSessions::new(
+            moq.cluster().clone(),
+            pulls,
+            access.clone(),
+            Served::new(&moq),
+        );
         let mut relay = Self {
             moq,
             access,
@@ -251,13 +257,15 @@ impl Relay {
         ShutdownTrigger(self.moq.shutdown_trigger().clone())
     }
 
-    /// Serves browsers until a drain ends, then closes the iroh sessions.
+    /// Serves browsers until a drain ends, then closes any iroh session left.
     ///
-    /// With signals, the first SIGINT or SIGTERM drains the browser sessions,
-    /// and a second one ends the relay at once. Dropping the future stops the
-    /// listeners and the accepted connections, and the iroh session handler
-    /// as a return does. The router, with the caller's other protocols, stays
-    /// the caller's to shut down.
+    /// With signals, the first SIGINT or SIGTERM drains every session,
+    /// browsers and iroh clients alike, and a second one ends the relay at
+    /// once. A drained session gets a GOAWAY and moq-relay's `drain_timeout`
+    /// to leave. Dropping the future stops the listeners and the accepted
+    /// connections, and the iroh session handler as a return does. The
+    /// router, with the caller's other protocols, stays the caller's to shut
+    /// down.
     ///
     /// # Errors
     ///
