@@ -53,6 +53,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 toml = "1"
 # Parses `--max-session`, and formats it for the startup line.
 humantime = "2.3"
+humantime-serde = "1.1.1"
 # The certificate resolver moq-relay's listeners serve, and the CA file of
 # `--tls-acme-ca`. Already in the tree through moq and iroh.
 rustls = { version = "0.23", default-features = false, features = ["std"] }

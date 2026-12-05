@@ -46,7 +46,7 @@ impl Acme {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::ListenConfig`] if `--tls-acme-ca` cannot be read.
+    /// Fails with [`Error::InvalidConfig`] if `--tls-acme-ca` cannot be read.
     pub(crate) fn start(settings: &AcmeSettings) -> Result<Self, Error> {
         let provider = iroh_live_node::crypto_provider();
         let config = match &settings.ca {
@@ -128,5 +128,5 @@ fn read_roots(path: &std::path::Path) -> Result<RootCertStore, Error> {
 }
 
 fn listen_error(message: String) -> Error {
-    e!(Error::ListenConfig { message })
+    e!(Error::InvalidConfig { message })
 }

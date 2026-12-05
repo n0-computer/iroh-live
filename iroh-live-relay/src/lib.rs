@@ -25,6 +25,9 @@
 //!
 //! #[derive(Parser)]
 //! struct Cli {
+//!     /// Reads settings from this TOML file, below the flags on the command line.
+//!     #[arg(long = "config", value_name = "PATH")]
+//!     config: Option<std::path::PathBuf>,
 //!     #[command(flatten)]
 //!     relay: iroh_live_relay::Config,
 //! }
@@ -32,8 +35,9 @@
 //! # async fn main_() -> Result<(), iroh_live_relay::Error> {
 //! let matches = Cli::command().get_matches();
 //! let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
-//! // Reads `--config`, under the flags given on the command line.
-//! iroh_live_relay::run(cli.relay.merge_file(&matches)?).await
+//! // Reads the file under the flags given on the command line.
+//! let config = cli.relay.merge_file(cli.config.as_deref(), &matches)?;
+//! iroh_live_relay::run(config).await
 //! # }
 //! ```
 //!
@@ -102,7 +106,7 @@
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -159,15 +163,6 @@ static WEB_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Config {
-    /// Reads settings from this TOML file, below the flags on the command line.
-    ///
-    /// The auth settings go in an `[auth]` table, see [`AuthConfig`], and
-    /// an unknown key is an error. A flag on the command line replaces the
-    /// file's value, a list included. Applied by [`Config::merge_file`].
-    #[arg(long = "config", value_name = "PATH")]
-    #[serde(skip)]
-    pub config_file: Option<PathBuf>,
-
     /// Bind address for WebTransport over QUIC.
     #[arg(long, default_value = "[::]:4443")]
     pub bind: SocketAddr,
@@ -246,8 +241,10 @@ pub struct Config {
     /// `limits`, `quic`, `internal`, `stats`, `cluster` and `drain_timeout`,
     /// and refuses the ones the relay sets itself: the listeners, TLS, auth,
     /// logging and socket handoff. It refuses LAN discovery too, whose peers
-    /// moq-relay admits to every path without the relay's access settings.
-    /// [`Relay::bind`] replaces those in code too.
+    /// moq-relay admits to every path without the relay's access settings,
+    /// and dialing cluster peers without checking their certificates. Set
+    /// in code, [`Relay::bind`] replaces the listeners, TLS and auth, and
+    /// takes the rest as it is.
     #[arg(skip)]
     #[serde(deserialize_with = "moq_settings")]
     pub moq: moq_relay::Config,
@@ -310,6 +307,7 @@ pub struct AuthConfig {
         value_name = "URL",
         conflicts_with_all = ["auth_public_publish", "auth_public_subscribe"]
     )]
+    #[serde(deserialize_with = "auth_url")]
     pub url: Option<url::Url>,
 
     /// Lets iroh clients also publish at their own paths, `live/<id>/...` and `rooms/<id>/...`.
@@ -348,7 +346,7 @@ pub struct AuthConfig {
     /// dials a new session with the same token. A browser's session closes as
     /// expired, and the viewer dials again.
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
-    #[serde(deserialize_with = "duration")]
+    #[serde(with = "humantime_serde")]
     pub max_session: Duration,
 }
 
@@ -363,9 +361,15 @@ pub enum OwnPaths {
     /// No client: a token grants exactly what it states.
     #[default]
     None,
-    /// Clients whose token may grant every path: a JWT rooted at `/` from a key without a scope, or a chain from a principal without a root.
+    /// Clients with a chain from a principal without a root, or a JWT that publishes somewhere and may grant every path.
+    ///
+    /// A chain is bound to its holder's key. A JWT is a bearer token, so a
+    /// read-only one, such as a viewer link, never adds them. The JWT must
+    /// be rooted at `/` and signed by a key without a scope.
     Tokens,
-    /// Every client, with a token or without. Anyone can make a new endpoint id, so anyone may publish.
+    /// Every client, with a token or without, and whatever its token grants.
+    ///
+    /// Anyone can make a new endpoint id, so anyone may publish.
     Everyone,
 }
 
@@ -421,9 +425,10 @@ pub struct RcanConfig {
     ///
     /// One link per line, as `irl rcan revoke` prints it, and `#` comments.
     /// Any other line refuses the file. The relay reads it every second and
-    /// closes the sessions it now refuses. A list that drops a link applies
-    /// once a second check reads the same file, so replace it by renaming a
-    /// new file over it.
+    /// closes the sessions it now refuses. A new link applies at once, and a
+    /// list that drops a link once a second check reads the same file.
+    /// Replace the file by renaming a new one over it, so the relay never
+    /// reads it half-written.
     #[arg(id = "rcan_revoked", long = "rcan-revoked", value_name = "PATH")]
     pub revoked: Option<PathBuf>,
 }
@@ -511,38 +516,35 @@ file_settings!(
 );
 
 impl Config {
-    /// Fills in the settings of [`config_file`](Self::config_file) that the command line did not set.
+    /// Fills in the settings of the TOML file at `path` that the command line did not set.
     ///
     /// `matches` is the command line this config was parsed from, which tells
-    /// the flags given from the defaults. [`run`] refuses a config whose file
-    /// was not merged.
+    /// the flags given from the defaults. The auth settings go in an `[auth]`
+    /// table, see [`AuthConfig`], and an unknown key is an error. A flag on
+    /// the command line replaces the file's value, a list included. A
+    /// relative path in the file resolves against the working directory, not
+    /// the file's. Without `path` the config stays as it is.
     ///
     /// # Errors
     ///
-    /// Fails if the file cannot be read or parsed, or sets `auth.url` next to
-    /// public prefixes, which the command line refuses too.
-    pub fn merge_file(mut self, matches: &ArgMatches) -> Result<Self, Error> {
-        let Some(path) = self.config_file.take() else {
+    /// Fails if the file cannot be read or parsed. [`Config::validate`]
+    /// checks the merged settings.
+    pub fn merge_file(mut self, path: Option<&Path>, matches: &ArgMatches) -> Result<Self, Error> {
+        let Some(path) = path else {
             return Ok(self);
         };
         let file_error = |message: String| {
             e!(Error::ConfigFile {
-                path: path.clone(),
+                path: path.to_owned(),
                 message
             })
         };
-        let text = std::fs::read_to_string(&path).map_err(|err| file_error(err.to_string()))?;
+        let text = std::fs::read_to_string(path).map_err(|err| file_error(err.to_string()))?;
         let mut file: Self =
             toml::from_str(&text).map_err(|err| file_error(toml_error(&text, &err)))?;
         // No flag sets the `[moq]` table.
         self.moq = std::mem::take(&mut file.moq);
         self.take_file_settings(file, matches);
-        let public = &self.auth.public;
-        if self.auth.url.is_some() && !(public.publish.is_empty() && public.subscribe.is_empty()) {
-            return Err(file_error(
-                "auth.url takes no public prefixes, as on the command line".to_owned(),
-            ));
-        }
         Ok(self)
     }
 }
@@ -550,6 +552,17 @@ impl Config {
 /// The keys of moq-relay's config that the `[moq]` table refuses, each with why.
 const REFUSED_MOQ_SETTINGS: &[(&[&str], &str)] = &[
     (&["listen", "bind"], "is set by --bind"),
+    (&["listen", "listen"], "is set by --bind"),
+    (
+        &["server"],
+        "is the released name of [moq.listen], which the relay sets",
+    ),
+    (&["client"], "is the released name of [moq.connect]"),
+    (
+        &["connect", "tls", "insecure"],
+        "is refused: it would let anyone on the path pose as a cluster peer, which reads and \
+         publishes every path; trust the peers with moq.connect.tls.root or fingerprint",
+    ),
     (
         &["listen", "tcp"],
         "is not supported: the relay's listeners are --bind, --http-bind and --https-bind",
@@ -627,10 +640,17 @@ fn toml_error(text: &str, err: &toml::de::Error) -> String {
     format!("line {line}, column {column}: {}", err.message())
 }
 
-/// Parses a duration as `--max-session` does, such as `12h`.
-fn duration<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+/// Parses `auth.url`, with an error that does not quote the URL.
+///
+/// The URL may carry the auth server's secret as its password, and the url
+/// crate's own error quotes the whole string.
+fn auth_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<url::Url>, D::Error> {
     let text = String::deserialize(deserializer)?;
-    humantime::parse_duration(&text).map_err(serde::de::Error::custom)
+    url::Url::parse(&text)
+        .map(Some)
+        .map_err(|err| serde::de::Error::custom(format!("auth.url is no valid URL: {err}")))
 }
 
 /// Parses a token lifetime as `--max-token-lifetime` does: a duration, or `never`.
@@ -648,54 +668,9 @@ fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
 }
 
 impl Config {
-    /// Refuses a config whose file was not merged, or whose access or listener settings contradict each other.
-    fn check(&self) -> Result<(), Error> {
-        let listen_error = |message: &str| {
-            Err(e!(Error::ListenConfig {
-                message: message.to_owned()
-            }))
-        };
-        if self.tls_cert.is_some() != self.tls_key.is_some() {
-            return listen_error("--tls-cert and --tls-key go together");
-        }
-        if !self.tls_acme.is_empty() && self.tls_cert.is_some() {
-            return listen_error(
-                "--tls-acme gets a certificate, --tls-cert names one: choose one of them",
-            );
-        }
-        if self.https_bind.is_some() && self.tls_cert.is_none() && self.tls_acme.is_empty() {
-            return listen_error("--https-bind needs --tls-cert and --tls-key, or --tls-acme");
-        }
-        self.check_acme()?;
-        // moq-relay reports a verified client certificate to whoever decides,
-        // and only an auth server reads it: `admit` would let a client in
-        // without one, as though the CA were not there.
-        let moq = &self.moq;
-        let client_ca = !(moq.listen.tls.root.is_empty()
-            && moq.web.https.root.is_empty()
-            && moq.cluster.listen.root.is_empty());
-        if client_ca && self.auth.url.is_none() {
-            return listen_error(
-                "moq.listen.tls.root, moq.web.https.root and moq.cluster.listen.root verify \
-                 client certificates, which only an --auth-url server weighs; remove them, or \
-                 decide sessions with --auth-url",
-            );
-        }
-        if let Some(path) = &self.config_file {
-            return Err(e!(Error::ConfigFile {
-                path: path.clone(),
-                message: "not read yet; call Config::merge_file with the command line first"
-                    .to_owned(),
-            }));
-        }
-        self.validate()
-    }
-}
-
-impl Config {
     /// Refuses ACME settings without --tls-acme, or a domain the CA cannot validate.
     fn check_acme(&self) -> Result<(), Error> {
-        let listen_error = |message: String| Err(e!(Error::ListenConfig { message }));
+        let listen_error = |message: String| Err(access::config_error(message));
         if self.tls_acme.is_empty() {
             for (flag, set) in [
                 ("--tls-acme-contact", self.tls_acme_contact.is_some()),
@@ -833,12 +808,11 @@ pub(crate) enum AcmeDirectory {
 ///
 /// # Errors
 ///
-/// Fails with [`Error::AccessConfig`] if the access settings are missing or
-/// contradict each other, and with [`Error::ListenConfig`] if the listener or
-/// TLS settings do, before it binds anything, and as [`bind_endpoint`] and
-/// [`Relay::bind`] do.
+/// Fails with [`Error::InvalidConfig`] if the access settings are missing,
+/// or the access, listener or TLS settings contradict each other, before it
+/// binds anything, and as [`bind_endpoint`] and [`Relay::bind`] do.
 pub async fn run(config: Config) -> Result<(), Error> {
-    config.check()?;
+    config.validate()?;
     let endpoint = bind_endpoint().await?;
     let relay = Relay::bind(config, endpoint.clone()).await?;
     print_startup(&relay);
@@ -1299,6 +1273,8 @@ mod tests {
 
     #[derive(Parser)]
     struct Cli {
+        #[arg(long = "config")]
+        config: Option<PathBuf>,
         #[command(flatten)]
         relay: Config,
     }
@@ -1441,10 +1417,10 @@ mod tests {
             .try_get_matches_from(std::iter::once("relay").chain(args.iter().copied()))
             .expect("valid flags");
         let cli = Cli::from_arg_matches(&matches).expect("valid flags");
-        cli.relay.merge_file(&matches)
+        cli.relay.merge_file(cli.config.as_deref(), &matches)
     }
 
-    /// The `[moq]` table reaches moq-relay's config, and a key the relay sets itself is refused.
+    /// The `[moq]` table reaches moq-relay's config, and refuses each key the relay sets itself or that reaches past its access settings.
     #[test]
     fn the_moq_table_takes_moq_relay_settings_but_not_the_relays_own() {
         let config: Config = toml::from_str(
@@ -1457,61 +1433,29 @@ mod tests {
             config.moq.internal.listen,
             Some("127.0.0.1:9100".parse().unwrap())
         );
-        for (table, flag) in [
+        for (table, why) in [
             ("[moq.listen]\nbind = \"[::]:443\"", "--bind"),
             ("[moq.listen.tls]\ncert = \"a.pem\"", "--tls-cert"),
+            ("[moq.listen.tcp]\nbind = \"[::]:4444\"", "--bind"),
+            ("[moq.listen.unix]\nbind = \"/run/relay.sock\"", "--bind"),
             ("[moq.web]\nws = true", "WebSocket"),
             ("[moq.auth]\npublic = [\"\"]", "--auth-*"),
             ("[moq.log]\nlevel = \"debug\"", "RUST_LOG"),
+            ("[moq.cluster.lan]\nenabled = true", "moq.cluster.lan"),
+            ("[moq.listen]\nlisten = \"[::]:443\"", "--bind"),
+            ("[moq.server]\nbind = \"[::]:443\"", "[moq.listen]"),
+            ("[moq.client.tls]\nroot = [\"ca.pem\"]", "[moq.connect]"),
+            (
+                "[moq.connect.tls]\ninsecure = true",
+                "pose as a cluster peer",
+            ),
         ] {
             let err = toml::from_str::<Config>(table)
                 .expect_err(table)
                 .to_string();
-            assert!(err.contains(flag), "{table}: {err}");
+            assert!(err.contains(why), "{table}: {err}");
         }
         assert!(toml::from_str::<Config>("[moq]\nnot_a_setting = 1").is_err());
-    }
-
-    /// LAN discovery is refused, since moq-relay grants a LAN peer every path without asking `admit`.
-    #[test]
-    fn the_moq_table_refuses_lan_discovery() {
-        let err = toml::from_str::<Config>("[moq.cluster.lan]\nenabled = true")
-            .expect_err("LAN discovery")
-            .to_string();
-        assert!(err.contains("moq.cluster.lan"), "{err}");
-        let mut config = Config::default();
-        config.moq.cluster.lan.enabled = true;
-        assert!(
-            !relay::moq_config(&config, None)
-                .unwrap()
-                .cluster
-                .lan
-                .enabled
-        );
-    }
-
-    /// moq-relay's plain TCP and Unix socket listeners are refused, since the relay owns its listeners.
-    #[test]
-    fn the_moq_table_refuses_the_stream_listeners() {
-        for table in [
-            "[moq.listen.tcp]\nbind = \"[::]:4444\"",
-            "[moq.listen.unix]\nbind = \"/run/relay.sock\"",
-        ] {
-            let err = toml::from_str::<Config>(table)
-                .expect_err(table)
-                .to_string();
-            assert!(err.contains("--bind"), "{table}: {err}");
-        }
-        let mut config = Config::default();
-        config.moq.listen.tcp.bind = Some("[::]:4444".parse().unwrap());
-        assert!(
-            relay::moq_config(&config, None)
-                .unwrap()
-                .listen
-                .tcp
-                .bind
-                .is_none()
-        );
     }
 
     /// A client CA is refused unless an auth server weighs the certificates it verifies.
@@ -1524,7 +1468,7 @@ mod tests {
                 None => config.auth.open = true,
             }
             set(&mut config.moq);
-            config.check()
+            config.validate()
         };
         let roots: [fn(&mut moq_relay::Config); 3] = [
             |moq| moq.listen.tls.root = vec!["ca.pem".into()],
@@ -1533,7 +1477,7 @@ mod tests {
         ];
         for set in roots {
             let err = with_root(None, set).expect_err("a CA that nothing weighs");
-            assert!(matches!(err, Error::ListenConfig { .. }), "{err:#}");
+            assert!(matches!(err, Error::InvalidConfig { .. }), "{err:#}");
             assert!(err.to_string().contains("--auth-url"), "{err:#}");
             with_root(Some("https://auth.example"), set).expect("a CA for the auth server");
         }
@@ -1574,7 +1518,7 @@ mod tests {
             let mut config = parse(args).expect("checked later, with the file merged");
             config.auth.open = true;
             assert!(
-                matches!(config.check(), Err(Error::ListenConfig { .. })),
+                matches!(config.validate(), Err(Error::InvalidConfig { .. })),
                 "{args:?}"
             );
         }
@@ -1633,14 +1577,13 @@ mod tests {
         assert!(text.contains("line 2"), "{text}");
     }
 
-    /// Every flag but `--config` itself is a setting of the file.
+    /// Every flag is a setting of the file.
     #[test]
     fn every_flag_is_a_file_setting() {
         let command = <Config as Args>::augment_args(clap::Command::new("relay"));
         let mut flags: Vec<&str> = command
             .get_arguments()
             .map(|arg| arg.get_id().as_str())
-            .filter(|id| *id != "config_file")
             .collect();
         let mut settings = FILE_SETTINGS.to_vec();
         flags.sort_unstable();
@@ -1652,7 +1595,7 @@ mod tests {
     fn check_args(args: &[&str]) -> Result<Config, Error> {
         let mut config = parse(args).expect("valid flags");
         config.auth.open = true;
-        config.check().map(|()| config)
+        config.validate().map(|()| config)
     }
 
     /// `--tls-acme` takes domains, alone or with `--https-bind`, and its other flags need it.
@@ -1691,7 +1634,7 @@ mod tests {
                     checked.unwrap_or_else(|err| panic!("{args:?}: {err:#}"));
                 }
                 false => assert!(
-                    matches!(checked, Err(Error::ListenConfig { .. })),
+                    matches!(checked, Err(Error::InvalidConfig { .. })),
                     "{args:?} without the acme feature"
                 ),
             }
@@ -1704,7 +1647,7 @@ mod tests {
             &["--tls-acme-ca", "ca.pem"],
         ] {
             assert!(
-                matches!(check_args(args), Err(Error::ListenConfig { .. })),
+                matches!(check_args(args), Err(Error::InvalidConfig { .. })),
                 "{args:?}"
             );
         }
@@ -1735,11 +1678,11 @@ mod tests {
             &["relay.example.com", "--tls-acme-ca", "ca.pem"],
         ] {
             assert!(
-                matches!(acme(rest), Err(Error::ListenConfig { .. })),
+                matches!(acme(rest), Err(Error::InvalidConfig { .. })),
                 "{rest:?}"
             );
         }
-        // clap refuses both on the command line, and `check` both from a file.
+        // clap refuses both on the command line, and `validate` both from a file.
         assert!(
             parse(&[
                 "--tls-acme",
@@ -1755,9 +1698,12 @@ mod tests {
              tls_acme_directory = \"https://ca.internal/dir\"\n[auth]\nopen = true\n",
         )
         .expect("the file's keys");
-        assert!(matches!(config.check(), Err(Error::ListenConfig { .. })));
+        assert!(matches!(
+            config.validate(),
+            Err(Error::InvalidConfig { .. })
+        ));
         config.tls_acme_staging = false;
-        assert_eq!(config.check().is_ok(), cfg!(feature = "acme"));
+        assert_eq!(config.validate().is_ok(), cfg!(feature = "acme"));
     }
 
     /// The ACME settings default to Let's Encrypt with the cache in the data directory.
@@ -1842,6 +1788,12 @@ mod tests {
             .map(|()| parse_with_file(&["--config", file]));
         let conflict = std::fs::write(&path, "[auth]\nurl = \"https://auth.example\"\n")
             .map(|()| parse_with_file(&["--config", file, "--auth-public-subscribe", "anon"]));
+        let in_code = {
+            let mut config = Config::default();
+            config.auth.url = Some("https://auth.example".parse().expect("a URL"));
+            config.auth.public.subscribe = vec!["anon".parse().expect("a prefix")];
+            config.validate()
+        };
         let config = config.expect("merged");
         assert_eq!(config.auth.max_session, Duration::from_secs(3600));
         assert_eq!(
@@ -1852,10 +1804,35 @@ mod tests {
             config.auth.key.as_deref(),
             Some(std::path::Path::new("file.jwk"))
         );
-        assert!(config.config_file.is_none(), "merged once");
         let err = unknown.unwrap().expect_err("an unknown key");
         assert!(err.to_string().contains("keys"), "{err}");
-        let err = conflict.unwrap().expect_err("a URL and public prefixes");
-        assert!(matches!(err, Error::ConfigFile { .. }), "{err}");
+        let err = conflict
+            .unwrap()
+            .expect("merged")
+            .validate()
+            .expect_err("a URL and public prefixes");
+        assert!(matches!(err, Error::InvalidConfig { .. }), "{err}");
+        // An embedder's config that never saw the command line is refused too.
+        let err = in_code.expect_err("a URL and public prefixes");
+        assert!(err.to_string().contains("--auth-url"), "{err}");
+    }
+
+    /// An `auth.url` that is no URL is reported without its text, which may hold the auth server's password.
+    #[test]
+    fn an_invalid_auth_url_does_not_print_its_password() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("relay.toml");
+        let file = path.to_str().expect("a UTF-8 path");
+        for url in [
+            "https://relay:hunter2@auth example/",
+            "//relay:hunter2@auth.example/",
+            "https://relay:hunter2@auth.example:99999/",
+        ] {
+            std::fs::write(&path, format!("[auth]\nurl = \"{url}\"\n")).expect("writes the file");
+            let err = parse_with_file(&["--config", file]).expect_err(url);
+            let text = format!("{err:#}");
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(text.contains("auth.url"), "{text}");
+        }
     }
 }

@@ -123,7 +123,7 @@ impl Access {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] on an open relay, which serves
+    /// Fails with [`Error::InvalidConfig`] on an open relay, which serves
     /// browsers every broadcast whatever the policy.
     pub fn set_iroh_policy(&self, policy: impl Policy<EndpointId>) -> Result<(), Error> {
         if self.mode == AccessMode::Open {
@@ -176,7 +176,7 @@ impl Access {
             .rcan
             .principals
             .iter()
-            .any(|principal| principal.key() == relay_id)
+            .any(|principal| *principal.key() == relay_id)
         {
             return Err(config_error(
                 "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
@@ -389,13 +389,42 @@ impl Config {
         self.auth.key.is_some() || !self.auth.rcan.principals.is_empty()
     }
 
-    /// Checks the access settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
+    /// Checks the settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] for settings that are missing,
-    /// contradict each other or would admit no reader.
+    /// Fails with [`Error::InvalidConfig`] for access settings that are
+    /// missing, contradict each other or would admit no reader, and for
+    /// listener or TLS settings that contradict each other.
     pub fn validate(&self) -> Result<(), Error> {
+        if self.tls_cert.is_some() != self.tls_key.is_some() {
+            return Err(config_error("--tls-cert and --tls-key go together"));
+        }
+        if !self.tls_acme.is_empty() && self.tls_cert.is_some() {
+            return Err(config_error(
+                "--tls-acme gets a certificate, --tls-cert names one: choose one of them",
+            ));
+        }
+        if self.https_bind.is_some() && self.tls_cert.is_none() && self.tls_acme.is_empty() {
+            return Err(config_error(
+                "--https-bind needs --tls-cert and --tls-key, or --tls-acme",
+            ));
+        }
+        self.check_acme()?;
+        // moq-relay reports a verified client certificate to whoever decides,
+        // and only an auth server reads it: `admit` would let a client in
+        // without one, as though the CA were not there.
+        let moq = &self.moq;
+        let client_ca = !(moq.listen.tls.root.is_empty()
+            && moq.web.https.root.is_empty()
+            && moq.cluster.listen.root.is_empty());
+        if client_ca && self.auth.url.is_none() {
+            return Err(config_error(
+                "moq.listen.tls.root, moq.web.https.root and moq.cluster.listen.root verify \
+                 client certificates, which only an --auth-url server weighs; remove them, or \
+                 decide sessions with --auth-url",
+            ));
+        }
         let auth = &self.auth;
         match (auth.open, self.has_private_setting()) {
             (false, false) => {
@@ -413,6 +442,14 @@ impl Config {
                 ));
             }
             _ => {}
+        }
+        if auth.url.is_some()
+            && !(auth.public.publish.is_empty() && auth.public.subscribe.is_empty())
+        {
+            return Err(config_error(
+                "--auth-url conflicts with the --auth-public-* prefixes, as in moq-relay; pass one \
+                 or the other",
+            ));
         }
         for (flag, prefixes) in [
             ("--auth-public-publish", &auth.public.publish),
@@ -459,7 +496,7 @@ impl Config {
                 return Err(config_error(format!(
                     "--rcan-principal {} is listed more than once; give each key one root, \
                      or use a key per root",
-                    principal.key().fmt_short()
+                    principal.key()
                 )));
             }
         }
@@ -526,14 +563,12 @@ impl Config {
                 verifiers.push(format!("JWTs checked with {}", path.display()));
             }
             if !auth.rcan.principals.is_empty() {
+                // In full: a short form of two keys may read the same.
                 let principals: Vec<String> = auth
                     .rcan
                     .principals
                     .iter()
-                    .map(|principal| match principal.root().as_str() {
-                        "" => principal.key().fmt_short().to_string(),
-                        root => format!("{}@{root}", principal.key().fmt_short()),
-                    })
+                    .map(ToString::to_string)
                     .collect();
                 verifiers.push(format!("rcan chains from {}", principals.join(", ")));
             }
@@ -547,6 +582,17 @@ impl Config {
                     verifiers.join(", "),
                     format_duration(auth.max_session)
                 ));
+                match auth.own_paths {
+                    OwnPaths::None => {}
+                    OwnPaths::Tokens => lines.push(
+                        "  own paths: for chains from a principal without a root, and for JWTs \
+                         that publish somewhere and may grant every path"
+                            .to_owned(),
+                    ),
+                    OwnPaths::Everyone => {
+                        lines.push("  own paths: for every token, and without one".to_owned())
+                    }
+                }
             }
             if let Some(prefix) = auth
                 .public
@@ -599,29 +645,8 @@ impl Config {
                     ),
                 });
             }
-            // A dialed peer is offered the whole origin, as moq-relay clusters do.
-            let cluster = &self.moq.cluster;
-            if !cluster.connect.is_empty() || cluster.api.url.is_some() {
-                warnings.push(
-                    "the cluster peers in [moq.cluster] read every broadcast on this private \
-                     relay, and publish at any path, whatever their tokens grant; list only \
-                     relays you trust as much as this one"
-                        .to_owned(),
-                );
-            }
         }
-        if let Some(internal) = self
-            .moq
-            .internal
-            .listen
-            .filter(|internal| !internal.ip().is_loopback())
-        {
-            warnings.push(format!(
-                "moq-relay's internal listener on {internal} asks for no credential, and lists \
-                 every session with its address and path; bind it to loopback or a private \
-                 network"
-            ));
-        }
+        warnings.extend(self.moq_warnings(mode));
         let pulls = if self.open_pulls {
             "any session that may read the ticket's path"
         } else if !auth.rcan.principals.is_empty() {
@@ -639,6 +664,59 @@ impl Config {
             );
         }
         (lines, warnings)
+    }
+}
+
+impl Config {
+    /// Returns the warnings about the `[moq]` settings that reach past the access settings.
+    fn moq_warnings(&self, mode: AccessMode) -> Vec<String> {
+        let moq = &self.moq;
+        let mut warnings = Vec::new();
+        // A dialed peer is offered the whole origin, as moq-relay clusters do.
+        if !moq.cluster.connect.is_empty() || moq.cluster.api.url.is_some() {
+            warnings.push(
+                "the cluster peers in [moq.cluster] read every broadcast on this relay, and \
+                 publish at any path, past its access settings; list only relays you trust as \
+                 much as this one"
+                    .to_owned(),
+            );
+        }
+        if !moq.connect.tls.fingerprint.is_empty() {
+            warnings.push(
+                "moq.connect.tls.fingerprint trusts the cluster peers by their certificate's \
+                 hash instead of a CA, so a peer's renewed certificate fails until the list \
+                 names it too"
+                    .to_owned(),
+            );
+        }
+        if moq.stats.enabled {
+            let stats = moq.stats.prefix.trim_matches('/');
+            let public = match mode {
+                AccessMode::Open => Some("every session of this open relay".to_owned()),
+                AccessMode::Private => self
+                    .auth
+                    .public
+                    .subscribe
+                    .iter()
+                    .find(|prefix| prefix.overlaps(stats))
+                    .map(|prefix| format!("--auth-public-subscribe {prefix:?}")),
+            };
+            if let Some(public) = public {
+                warnings.push(format!(
+                    "[moq.stats] publishes every session's path under {stats}/, which {public} \
+                     reads; move moq.stats.prefix out of the public area"
+                ));
+            }
+        }
+        if let Some(internal) = moq.internal.listen.filter(|addr| !addr.ip().is_loopback()) {
+            warnings.push(format!(
+                "moq-relay's internal listener on {internal} asks for no credential: it lists \
+                 every session with its address and path, and POST /sessions/revalidate has the \
+                 relay decide its sessions again; bind it to loopback, or keep it behind a \
+                 firewall"
+            ));
+        }
+        warnings
     }
 }
 
@@ -691,9 +769,9 @@ fn list(prefixes: &[Prefix]) -> String {
         .join(", ")
 }
 
-/// Returns an [`Error::AccessConfig`] with `message`.
-fn config_error(message: impl Into<String>) -> Error {
-    e!(Error::AccessConfig {
+/// Returns an [`Error::InvalidConfig`] with `message`.
+pub(crate) fn config_error(message: impl Into<String>) -> Error {
+    e!(Error::InvalidConfig {
         message: message.into(),
     })
 }

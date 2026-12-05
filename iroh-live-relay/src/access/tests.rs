@@ -54,7 +54,7 @@ fn principal() -> String {
 /// Returns the message of the access error `args` fail with.
 fn refused(args: &[&str]) -> String {
     match load(args) {
-        Err(Error::AccessConfig { message, .. }) => message,
+        Err(Error::InvalidConfig { message, .. }) => message,
         Err(other) => panic!("not an access error: {other:#}"),
         Ok(access) => panic!("accepted as {:?}", access.mode),
     }
@@ -334,11 +334,27 @@ fn the_startup_lines_describe_the_access() {
         text.contains("without a token: subscribe \"demo\", publish none"),
         "{text}"
     );
-    assert!(text.contains("rcan chains from"), "{text}");
-    assert!(text.contains("@spaces/team"), "{text}");
+    // The key in full, since two short forms may read the same.
+    assert!(
+        text.contains(&format!("rcan chains from {key}@spaces/team")),
+        "{text}"
+    );
+    assert!(!text.contains("own paths"), "{text}");
     assert!(text.contains("sessions of at most 24h"), "{text}");
     assert!(text.contains("pulls: rcan chains"), "{text}");
     assert!(private.warnings.is_empty(), "{:?}", private.warnings);
+
+    for (who, line) in [
+        (
+            "tokens",
+            "own paths: for chains from a principal without a root, and for JWTs",
+        ),
+        ("everyone", "own paths: for every token, and without one"),
+    ] {
+        let access = load(&["--auth-key", keys.arg(), "--auth-own-paths", who]).expect("private");
+        let text = access.summary.join("\n");
+        assert!(text.contains(line), "{text}");
+    }
 
     let jwts = load(&["--auth-key", keys.arg(), "--max-token-lifetime", "never"]).expect("private");
     let text = jwts.summary.join("\n");
@@ -391,7 +407,7 @@ fn a_public_area_is_named_and_a_wide_one_warns() {
         owned.warnings
     );
     for list in ["demo,", ",demo", "demo,,talks"] {
-        let Err(Error::AccessConfig { message, .. }) = area(list) else {
+        let Err(Error::InvalidConfig { message, .. }) = area(list) else {
             panic!("{list:?} accepted");
         };
         assert!(message.contains("empty prefix"), "{message}");
@@ -476,7 +492,7 @@ fn the_relays_own_id_is_no_principal() {
     let relay = iroh::SecretKey::generate().public();
     let config = parse(&["--rcan-principal", &relay.to_string()]);
     match Access::load(&config, relay) {
-        Err(Error::AccessConfig { message, .. }) => {
+        Err(Error::InvalidConfig { message, .. }) => {
             assert!(message.contains("own endpoint id"), "{message}");
         }
         Err(other) => panic!("not an access error: {other:#}"),
@@ -518,22 +534,58 @@ fn an_internal_listener_beyond_loopback_warns() {
         .any(|warning| warning.contains("internal listener"))
     };
     assert!(warns("0.0.0.0:9100"));
+    // A private network address warns too: the listener takes requests from anyone who reaches it.
+    assert!(warns("10.0.0.5:9100"));
     assert!(!warns("127.0.0.1:9100"));
 }
 
+/// Reports whether a relay with `args` and the `[moq]` table `moq` warns with a line that holds `needle`.
+fn warns_with_moq(args: &[&str], moq: &str, needle: &str) -> bool {
+    warnings_with_moq(args, moq)
+        .iter()
+        .any(|warning| warning.contains(needle))
+}
+
+/// Cluster peers publish at any path past the access settings, so an open relay warns too.
 #[test]
-fn cluster_peers_on_a_private_relay_warn() {
+fn cluster_peers_warn_on_any_relay() {
     let keys = KeysFile::new();
     let peers = "[cluster]\nconnect = [\"https://peer.example\"]\n";
-    let warns = |args: &[&str], moq: &str| {
-        warnings_with_moq(args, moq)
-            .iter()
-            .any(|warning| warning.contains("cluster peers"))
-    };
-    assert!(warns(&["--auth-key", keys.arg()], peers));
-    assert!(!warns(&["--auth-key", keys.arg()], ""));
-    // An open relay already lets everyone read everything.
-    assert!(!warns(&["--auth-open"], peers));
+    assert!(warns_with_moq(
+        &["--auth-key", keys.arg()],
+        peers,
+        "cluster peers"
+    ));
+    assert!(!warns_with_moq(
+        &["--auth-key", keys.arg()],
+        "",
+        "cluster peers"
+    ));
+    assert!(warns_with_moq(&["--auth-open"], peers, "cluster peers"));
+}
+
+/// Pinning the cluster peers' certificates warns that a renewal needs a new pin.
+#[test]
+fn a_pinned_peer_certificate_warns() {
+    let pinned = "[connect.tls]\nfingerprint = [\"00ff\"]\n";
+    assert!(warns_with_moq(&["--auth-open"], pinned, "fingerprint"));
+    assert!(!warns_with_moq(&["--auth-open"], "", "fingerprint"));
+}
+
+/// Stats under a public subscribe prefix, or on an open relay, warn that anyone reads every session's path.
+#[test]
+fn stats_in_the_public_area_warn() {
+    let stats = |prefix: &str| format!("[stats]\nenabled = true\nprefix = \"{prefix}\"\n");
+    let public = ["--auth-public-subscribe", "demo"];
+    assert!(warns_with_moq(&public, &stats("demo/stats"), "[moq.stats]"));
+    assert!(!warns_with_moq(&public, &stats(".stats"), "[moq.stats]"));
+    assert!(warns_with_moq(
+        &["--auth-open"],
+        &stats(".stats"),
+        "[moq.stats]"
+    ));
+    let everything = ["--auth-public-subscribe", ""];
+    assert!(warns_with_moq(&everything, &stats(".stats"), "[moq.stats]"));
 }
 
 #[test]

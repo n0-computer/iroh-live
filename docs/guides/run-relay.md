@@ -68,8 +68,10 @@ Then pick the flags for the media relay you want:
 # Private: only token holders.
 iroh-live-relay --auth-key public.jwk
 
-# Private, and any token holder also publishes at its own paths, so one
-# shared token with --subscribe '' serves every member.
+# Private, and an iroh client whose JWT may publish somewhere also publishes
+# at its own paths, so one shared member token, such as one signed with
+# --publish members --subscribe '', serves every member. A read-only JWT
+# adds no own paths, as anyone it reaches can present it.
 iroh-live-relay --auth-key public.jwk --auth-own-paths tokens
 
 # A public area: anyone watches demo/, and only token holders read the rest
@@ -105,7 +107,8 @@ media relay pull tickets, and anyone may watch `demo/`:
 [auth]
 # The public key that `moq auth generate` wrote, for JWTs.
 key = "/etc/iroh-live-relay/public.jwk"
-# Token holders also publish at their own paths.
+# Chain holders, and JWT holders that publish, also publish at their own
+# paths.
 own_paths = "tokens"
 max_token_lifetime = "7d"
 max_session = "12h"

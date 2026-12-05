@@ -3706,6 +3706,7 @@ dependencies = [
  "derive_more",
  "dirs",
  "humantime",
+ "humantime-serde",
  "include_dir",
  "iroh",
  "iroh-live",
