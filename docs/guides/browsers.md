@@ -51,7 +51,8 @@ https://relay.example/?name=<TICKET>#jwt=<TOKEN>
 The viewer removes the token from the address bar and sends it only to the
 media relay that served the page. It does not send a token from a plain
 `http://` page on another machine, since such a page has no WebTransport,
-and its WebSocket fallback would carry the token in clear. Behind a TLS
+and its WebSocket fallback would carry the token in clear. Opened without a
+token, such a page reads a public area over the fallback. Behind a TLS
 proxy the page is `https://`, and the viewer connects over the WebSocket
 fallback as `wss://`, since the browser does not trust the media relay's
 self-signed WebTransport certificate there. Browsers present JWTs only:

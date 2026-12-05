@@ -3,7 +3,7 @@
 use std::future::IntoFuture;
 
 use iroh_live_node::test_util::{endpoint, step};
-use iroh_live_relay::{Config, OwnPaths, Relay, WebSocketFallback};
+use iroh_live_relay::{Config, Relay, WebSocketFallback};
 use moq_net::origin;
 use n0_future::task::AbortOnDropHandle;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -136,7 +136,15 @@ async fn the_relay_routes_answer_beside_the_viewer() {
             assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
             assert!(!response.contains("<script"), "{path}: {response}");
         }
-        for path in ["/fetch/anon/missing/track", "/nothing-here.js", "//index.html"] {
+        // moq-relay's fetch route parses the group before it waits for the
+        // broadcast, so a bad one answers at once, and not with a 404.
+        let response = step(
+            "a fetch",
+            get(relay.port, "/fetch/anon/missing/track?group=invalid"),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+        for path in ["/nothing-here.js", "//index.html"] {
             let response = step("no such file", get(relay.port, path)).await;
             assert!(response.starts_with("HTTP/1.1 4"), "{path}: {response}");
             assert!(!response.contains("<script"), "{path}: {response}");
@@ -173,9 +181,16 @@ async fn websocket(port: u16) -> moq_tokio::Result<moq_tokio::Connection> {
 async fn a_private_relay_beyond_loopback_serves_websocket_for_a_public_area_or_when_asked() {
     let mut config = private_beyond_loopback();
     config.auth.public.subscribe.clear();
-    config.auth.own_paths = OwnPaths::Everyone;
+    // A reader with a chain from this principal is the only one admitted.
+    config.auth.rcan.principals = vec![iroh::SecretKey::generate().public()];
+    // Whether the relay refused the session itself, rather than serving no
+    // fallback to dial.
+    let refused = |result: moq_tokio::Result<moq_tokio::Connection>| {
+        result.is_err_and(|err| format!("{err:?}").contains("Unauthorized"))
+    };
     let relay = start_with(config.clone()).await;
-    assert!(websocket(relay.port).await.is_err());
+    let result = websocket(relay.port).await;
+    assert!(result.is_err() && !refused(result), "no fallback to dial");
 
     let relay = start_with(private_beyond_loopback()).await;
     let session = websocket(relay.port).await.expect("the public area's fallback");
@@ -184,8 +199,8 @@ async fn a_private_relay_beyond_loopback_serves_websocket_for_a_public_area_or_w
     let mut config = config;
     config.websocket = WebSocketFallback::On;
     let relay = start_with(config).await;
-    let session = websocket(relay.port).await.expect("the fallback connects");
-    assert_eq!(session.transport(), Some(moq_tokio::Transport::WebSocket));
+    // Served, and the session refused: it reads nothing without a token.
+    assert!(refused(websocket(relay.port).await), "the fallback is served");
 
     let mut config = private_beyond_loopback();
     config.bind = "127.0.0.1:0".parse().expect("an address");
