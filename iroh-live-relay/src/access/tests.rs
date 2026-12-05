@@ -558,3 +558,27 @@ fn plain_http_next_to_a_certificate_warns_that_the_viewer_cannot_pin_it() {
     assert!(!warning.contains("pass --tls-cert"), "{warning}");
     assert!(warning.contains("https://"), "{warning}");
 }
+
+#[test]
+fn cluster_peers_over_iroh_are_listed_and_warn() {
+    let peer = iroh::SecretKey::generate().public();
+    let mut config = parse(&["--auth-open"]);
+    config.cluster.peers = vec![peer];
+    let access = Access::load(&config, iroh::SecretKey::generate().public()).expect("valid access");
+    assert!(
+        access
+            .summary()
+            .iter()
+            .any(|line| line.contains(&peer.to_string())),
+        "{:?}",
+        access.summary()
+    );
+    assert!(
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("--cluster-peer")),
+        "{:?}",
+        access.warnings
+    );
+}
