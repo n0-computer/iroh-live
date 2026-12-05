@@ -54,8 +54,6 @@ pub struct Relay {
     endpoint_id: EndpointId,
     quic_addr: SocketAddr,
     http_addr: SocketAddr,
-    /// Whether the HTTP listener serves the WebSocket fallback.
-    websocket: bool,
     /// Whether [`mount`](Self::mount) was called, so [`run`](Self::run) can warn if not.
     mounted: AtomicBool,
     /// Answers the browser admissions, unless an auth server does.
@@ -114,8 +112,7 @@ impl Relay {
         // Self-signed TLS. No ACME yet.
         relay_config.listen.tls.generate = vec!["localhost".to_string()];
         relay_config.web.http.listen = Some(http_bind);
-        let websocket = config.serves_websocket();
-        relay_config.web.ws = websocket;
+        relay_config.web.ws = config.serves_websocket();
         let mut moq = moq_relay::Relay::load(relay_config)
             .await
             .map_err(relay_error)?;
@@ -155,7 +152,6 @@ impl Relay {
             endpoint_id,
             quic_addr,
             http_addr,
-            websocket,
             mounted: AtomicBool::new(false),
             _admit_task: admit_task,
         };
@@ -200,7 +196,7 @@ impl Relay {
     /// Reports whether the HTTP listener serves the WebSocket fallback, as [`Config::serves_websocket`] decides.
     #[must_use]
     pub fn serves_websocket(&self) -> bool {
-        self.websocket
+        self.moq.config().web.ws
     }
 
     /// Mounts the relay's iroh session handler on `router` under the moq ALPNs.
@@ -226,21 +222,21 @@ impl Relay {
     /// Returns the relay's HTTP routes: moq-relay's and the web viewer's.
     ///
     /// Add routes to them and pass the result to [`with_web`](Self::with_web).
-    ///
-    /// The routes cover every path, with the fallback or with a 404 of their
-    /// own, so a [`fallback`](axum::Router::fallback) added to them never
-    /// runs: add a route for each path to serve.
     /// moq-relay's routes serve `/certificate.sha256`, the WebSocket fallback
     /// on every other path if [`serves_websocket`](Self::serves_websocket),
     /// and apply CORS to GETs. A plain GET or HEAD of `/` or of a file of the
     /// viewer gets the viewer instead.
+    ///
+    /// The routes cover every path, with the fallback or with a 404 of their
+    /// own, so a [`fallback`](axum::Router::fallback) added to them never
+    /// runs: add a route for each path to serve.
     pub fn web_routes(&self) -> axum::Router {
         let routes = self.moq.web().routes();
         // A layer wraps only the routes there are, and moq-relay adds its
         // fallback after it. Its WebSocket routes cover `/` and every other
         // path, so without them the viewer needs routes of its own. They
         // answer what the viewer does not serve with a 404.
-        let routes = if self.websocket {
+        let routes = if self.serves_websocket() {
             routes
         } else {
             let not_found = get(|| async { axum::http::StatusCode::NOT_FOUND });
