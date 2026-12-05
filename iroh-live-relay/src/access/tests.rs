@@ -551,8 +551,16 @@ fn warns_with_moq(args: &[&str], moq: &str, needle: &str) -> bool {
 fn cluster_peers_warn_on_any_relay() {
     let keys = KeysFile::new();
     let peers = "[cluster]\nconnect = [\"https://peer.example\"]\n";
-    assert!(warns_with_moq(&["--auth-key", keys.arg()], peers, "cluster peers"));
-    assert!(!warns_with_moq(&["--auth-key", keys.arg()], "", "cluster peers"));
+    assert!(warns_with_moq(
+        &["--auth-key", keys.arg()],
+        peers,
+        "cluster peers"
+    ));
+    assert!(!warns_with_moq(
+        &["--auth-key", keys.arg()],
+        "",
+        "cluster peers"
+    ));
     assert!(warns_with_moq(&["--auth-open"], peers, "cluster peers"));
 }
 
@@ -571,7 +579,11 @@ fn stats_in_the_public_area_warn() {
     let public = ["--auth-public-subscribe", "demo"];
     assert!(warns_with_moq(&public, &stats("demo/stats"), "[moq.stats]"));
     assert!(!warns_with_moq(&public, &stats(".stats"), "[moq.stats]"));
-    assert!(warns_with_moq(&["--auth-open"], &stats(".stats"), "[moq.stats]"));
+    assert!(warns_with_moq(
+        &["--auth-open"],
+        &stats(".stats"),
+        "[moq.stats]"
+    ));
     let everything = ["--auth-public-subscribe", ""];
     assert!(warns_with_moq(&everything, &stats(".stats"), "[moq.stats]"));
 }

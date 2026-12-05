@@ -503,7 +503,10 @@ impl Config {
 const REFUSED_MOQ_SETTINGS: &[(&[&str], &str)] = &[
     (&["listen", "bind"], "is set by --bind"),
     (&["listen", "listen"], "is set by --bind"),
-    (&["server"], "is the released name of [moq.listen], which the relay sets"),
+    (
+        &["server"],
+        "is the released name of [moq.listen], which the relay sets",
+    ),
     (&["client"], "is the released name of [moq.connect]"),
     (
         &["connect", "tls", "insecure"],
@@ -1242,7 +1245,10 @@ mod tests {
             ("[moq.listen]\nlisten = \"[::]:443\"", "--bind"),
             ("[moq.server]\nbind = \"[::]:443\"", "[moq.listen]"),
             ("[moq.client.tls]\nroot = [\"ca.pem\"]", "[moq.connect]"),
-            ("[moq.connect.tls]\ninsecure = true", "pose as a cluster peer"),
+            (
+                "[moq.connect.tls]\ninsecure = true",
+                "pose as a cluster peer",
+            ),
         ] {
             let err = toml::from_str::<Config>(table)
                 .expect_err(table)
