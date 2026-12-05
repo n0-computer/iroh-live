@@ -17,12 +17,12 @@ use crate::Error;
 /// The JWT keys of `--auth-key`, read again when the file changes.
 ///
 /// The relay's one reader of the file: identified and unidentified clients verify
-/// with the same keys, read at the same moment. Once the file is gone every
-/// JWT is refused. A file that cannot be read for another reason, or does
-/// not parse, as it may for a moment while an editor rewrites it, keeps the
-/// keys last read: it refuses new tokens and keeps the live sessions it
-/// admitted, which are decided again with those keys. Clones share the
-/// keys.
+/// with the same keys, read at the same moment. A file that is missing,
+/// cannot be read, or does not parse, as it may for a moment while an
+/// editor rewrites it, keeps the keys last read: it refuses new tokens and
+/// keeps the live sessions it admitted, which are decided again with those
+/// keys. A file missing at two checks in a row is gone, and every JWT is
+/// refused. Clones share the keys.
 #[derive(Clone, derive_more::Debug)]
 pub(crate) struct KeyFile {
     path: PathBuf,
@@ -30,12 +30,23 @@ pub(crate) struct KeyFile {
     current: Arc<RwLock<Current>>,
 }
 
-/// The text last read, and the keys last parsed, `None` once the file is gone.
+/// What the last check saw, and the keys last parsed, `None` once the file is gone.
 struct Current {
-    text: Option<String>,
+    seen: Seen,
     keys: Arc<Option<JwtVerifier>>,
-    /// Whether the text last read did not parse.
+    /// Whether the last check found the file unusable: missing, unreadable, or not parsing.
     stale: bool,
+}
+
+/// What one check of the key file saw.
+#[derive(PartialEq, Eq)]
+enum Seen {
+    /// The file's text, at most [`MAX_KEY_FILE_BYTES`] and one bytes of it.
+    Text(String),
+    /// No file.
+    Missing,
+    /// A file that cannot be read, with the reason.
+    Unreadable(String),
 }
 
 impl KeyFile {
@@ -65,7 +76,7 @@ impl KeyFile {
         Ok(Self {
             path: path.to_owned(),
             current: Arc::new(RwLock::new(Current {
-                text: Some(text),
+                seen: Seen::Text(text),
                 keys: Arc::new(Some(JwtVerifier::new(keys))),
                 stale: false,
             })),
@@ -82,63 +93,83 @@ impl KeyFile {
     /// It reads the whole file each time, at most [`MAX_KEY_FILE_BYTES`]
     /// and one, and compares the text: a file rewritten within the same
     /// second may keep its size and modification time. A file past the
-    /// limit counts as one that does not parse. It blocks on the file
-    /// system, so run it off the async runtime.
+    /// limit counts as one that does not parse. A file missing for the
+    /// first time only refuses new tokens, since an editor or a copy may
+    /// replace it by deleting it first, and is gone at the next check. Each
+    /// change of state is logged once. It blocks on the file system, so run
+    /// it off the async runtime.
     pub(crate) fn refresh(&self) -> bool {
         let path = self.path.display();
-        let text = match read_bounded(&self.path) {
-            Ok(text) => text,
-            Err(err) => {
-                warn!(%path, error = %err, "cannot read the key file, keeping the keys it held");
-                return false;
-            }
+        let seen = match read_bounded(&self.path) {
+            Ok(Some(text)) => Seen::Text(text),
+            Ok(None) => Seen::Missing,
+            Err(err) => Seen::Unreadable(err.to_string()),
+        };
+        // Parsed before the lock, which verifiers wait on.
+        let parsed = match &seen {
+            Seen::Text(text) if text.len() > MAX_KEY_FILE_BYTES => Some(Err(too_large())),
+            Seen::Text(text) => Some(
+                parse_keys(text)
+                    .map(JwtVerifier::new)
+                    .map_err(|err| err.to_string()),
+            ),
+            Seen::Missing | Seen::Unreadable(_) => None,
         };
         let mut current = self.current.write().expect("poisoned");
-        if current.text == text {
+        if current.seen == seen {
+            // Missing at a second check in a row: gone.
+            if seen == Seen::Missing && current.keys.is_some() {
+                warn!(%path, "the key file is still missing, refusing every JWT");
+                current.keys = Arc::new(None);
+                return true;
+            }
             return false;
         }
-        let parsed = match &text {
-            None => Ok(None),
-            Some(text) if text.len() > MAX_KEY_FILE_BYTES => Err(too_large()),
-            Some(text) => parse_keys(text)
-                .map(|keys| Some(JwtVerifier::new(keys)))
-                .map_err(|err| err.to_string()),
-        };
-        // Kept even when it does not parse, so the next check does not warn again.
-        current.text = text;
-        current.stale = parsed.is_err();
-        match parsed {
-            Ok(keys) => {
-                info!(%path, "read the changed key file");
-                current.keys = Arc::new(keys);
-                true
+        // The state is kept even when it is not usable, so the next check does not warn again.
+        current.stale = true;
+        match (&seen, parsed) {
+            (Seen::Missing, _) => {
+                warn!(%path, "the key file is missing, refusing new JWTs; live sessions end if it is still missing at the next check");
             }
-            Err(reason) => {
+            (Seen::Unreadable(reason), _) => {
+                warn!(%path, %reason, "cannot read the key file, refusing new JWTs and keeping the keys it held");
+            }
+            (Seen::Text(_), Some(Ok(keys))) => {
+                info!(%path, "read the changed key file");
+                current.keys = Arc::new(Some(keys));
+                current.stale = false;
+                current.seen = seen;
+                return true;
+            }
+            (Seen::Text(_), parsed) => {
+                let reason = parsed.and_then(Result::err).unwrap_or_default();
                 warn!(%path, %reason, "the changed key file does not parse, keeping the keys it held");
-                false
             }
         }
+        current.seen = seen;
+        false
     }
 
     /// Returns the keys a new token is verified with.
     ///
     /// # Errors
     ///
-    /// Fails with the reason when the file is gone, or does not parse.
+    /// Fails with the reason when the file is gone, or missing, unreadable or not parsing at the last check.
     pub(crate) fn for_new_tokens(&self) -> Result<JwtVerifier, &'static str> {
         let current = self.current.read().expect("poisoned");
         match (current.keys.as_ref(), current.stale) {
             (None, _) => Err(GONE),
-            (Some(_), true) => {
-                Err("the relay's JWT key file does not parse, so it refuses new JWTs until it does")
-            }
+            (Some(_), true) => Err(
+                "the relay's JWT key file is missing, unreadable or does not parse, so it refuses \
+                 new JWTs until it is usable",
+            ),
             (Some(verifier), false) => Ok(verifier.clone()),
         }
     }
 
     /// Verifies a JWT with the keys last read.
     ///
-    /// A new session is refused while the file is gone or does not parse,
+    /// A new session is refused while the file is gone or unusable,
     /// with [`unavailable`]'s code: the relay cannot judge the token then,
     /// so the client should dial again rather than give up on it. A live
     /// session is decided with the keys last read, and closes as
@@ -246,9 +277,57 @@ mod tests {
 
         // Removed, every token is refused.
         std::fs::remove_file(&path).expect("removes");
+        keys.refresh();
         assert!(keys.refresh());
         assert!(keys.get().is_none());
         assert!(keys.for_new_tokens().is_err());
+    }
+
+    /// A file missing at one check refuses new tokens and keeps live sessions; missing at two, it is gone.
+    #[test]
+    fn a_key_file_is_gone_only_when_missing_at_two_checks() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("keys.jwk");
+        std::fs::write(&path, jwk()).expect("writes");
+        let keys = KeyFile::load(&path).expect("a key");
+        std::fs::remove_file(&path).expect("removes");
+        assert!(!keys.refresh(), "a file missing for a moment");
+        assert!(keys.get().is_some(), "live sessions keep the keys");
+        assert!(keys.for_new_tokens().is_err(), "new tokens wait");
+        // Back before the next check: nothing ended.
+        std::fs::write(&path, jwk()).expect("writes");
+        assert!(keys.refresh(), "another key");
+        assert!(keys.for_new_tokens().is_ok());
+        std::fs::remove_file(&path).expect("removes");
+        assert!(!keys.refresh());
+        assert!(keys.refresh(), "still missing: gone");
+        assert!(keys.get().is_none());
+        assert!(!keys.refresh(), "gone stays gone");
+    }
+
+    /// A file that cannot be read refuses new tokens and keeps live sessions, as one that does not parse.
+    #[test]
+    fn an_unreadable_key_file_refuses_new_tokens_and_keeps_live_ones() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("keys.jwk");
+        std::fs::write(&path, jwk()).expect("writes");
+        let keys = KeyFile::load(&path).expect("a key");
+        // Not UTF-8.
+        std::fs::write(&path, [0xff, 0xfe, 0xfd]).expect("writes");
+        assert!(!keys.refresh());
+        assert!(keys.get().is_some());
+        assert!(keys.for_new_tokens().is_err());
+        assert!(!keys.refresh(), "unchanged");
+        // A directory where the file was.
+        std::fs::remove_file(&path).expect("removes");
+        std::fs::create_dir(&path).expect("a directory");
+        assert!(!keys.refresh());
+        assert!(keys.get().is_some());
+        assert!(keys.for_new_tokens().is_err());
+        std::fs::remove_dir(&path).expect("removes");
+        std::fs::write(&path, jwk()).expect("writes");
+        assert!(keys.refresh());
+        assert!(keys.for_new_tokens().is_ok());
     }
 
     /// While the file does not parse, a new session's JWT is refused and a live one's still verifies.

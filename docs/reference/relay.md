@@ -209,16 +209,17 @@ is decided again:
 
 Both kinds of client verify with the same keys, which the media relay
 reads from the file itself, so a JWK and a JWK set are both fine and a
-rotation from one to the other needs no restart. A file that is gone refuses
-every JWT and closes the sessions it admitted, of both kinds. A file that is there but
-does not parse, as it may be for a moment while an editor rewrites it,
-refuses new tokens and keeps the live sessions, which are decided again with
-the keys last read. While the file is gone or does not parse, a new session
-with a JWT is refused as the media relay being unavailable, not as its token
-being bad, so a client keeps dialing and gets in once the file is usable
-again. To revoke every token, remove the file or write a set
-without its keys; write a new file and rename it over the old one, so the
-media relay never reads it half-written.
+rotation from one to the other needs no restart. A file that is missing,
+cannot be read, or does not parse, as it may be for a moment while an
+editor rewrites it, refuses new tokens and keeps the live sessions, which
+are decided again with the keys last read. Meanwhile a new session with a
+JWT is refused as the media relay being unavailable, not as its token being
+bad, so a client keeps dialing and gets in once the file is usable again.
+A file missing at two checks in a row, a second apart, is gone: it refuses
+every JWT and closes the sessions it admitted, of both kinds. To revoke
+every token, remove the file or write a set without its keys. To replace
+it, write a new file and rename it over the old one, so the media relay
+never reads it half-written or misses it.
 
 Principals are fixed for the media relay's lifetime. Removing one takes a
 restart.
