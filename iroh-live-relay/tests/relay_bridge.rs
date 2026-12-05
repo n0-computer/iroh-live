@@ -2660,26 +2660,36 @@ async fn public_own_paths_admit_publishing_and_no_reads() {
     holder.shutdown().await;
 }
 
-/// A subscribe-only token publishes at the client's own paths only under `--auth-own-paths`.
+/// A JWT publishes at the client's own paths under `--auth-own-paths tokens` only if it already publishes, and under `everyone` always.
+///
+/// A JWT is a bearer token, so a read-only one, such as a viewer link,
+/// must not let whoever holds it publish.
 #[tokio::test]
-async fn a_reader_token_publishes_at_own_paths_only_when_the_relay_allows_it() {
+async fn a_jwt_publishes_at_own_paths_only_where_the_relay_allows_it() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
-    for own_paths in [false, true] {
+    let reader = jwt(&keys, claims(&[], &["live"]));
+    let publisher = jwt(&keys, claims(&["demo"], &["live"]));
+    for (own_paths, token, adds) in [
+        (OwnPaths::None, &reader, false),
+        (OwnPaths::None, &publisher, false),
+        (OwnPaths::Tokens, &reader, false),
+        (OwnPaths::Tokens, &publisher, true),
+        (OwnPaths::Everyone, &reader, true),
+    ] {
         let mut config = Config::default();
-        if own_paths {
-            config.auth.own_paths = OwnPaths::Tokens;
-        }
+        config.auth.own_paths = own_paths;
         let relay = TestRelay::with_config(config).keys(&keys).start().await;
         let (_endpoint, client) = relay_node().await;
         let (own, _own) = publish_own(&client, "cam");
         let _other = publish_at(&client, "tokens/cam");
-        let link = attach_with_token(&client, &relay, Some(jwt(&keys, claims(&[], &["live"]))));
+        let link = attach_with_token(&client, &relay, Some(token.clone()));
         status_becomes(&link, RelayStatus::Connected).await;
+        let publishes = token == &publisher;
         assert_eq!(
             routed_soon(&relay.cluster.origin, &own).await,
-            own_paths,
-            "own paths with --auth-own-paths tokens: {own_paths}"
+            adds,
+            "own paths with --auth-own-paths {own_paths:?} and a JWT that publishes: {publishes}"
         );
         assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
         client.shutdown().await;
