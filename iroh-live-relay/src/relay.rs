@@ -53,7 +53,8 @@ pub struct Relay {
     sessions: IrohSessions,
     endpoint_id: EndpointId,
     quic_addr: SocketAddr,
-    http_addr: SocketAddr,
+    http_addr: Option<SocketAddr>,
+    https_addr: Option<SocketAddr>,
     /// Whether [`mount`](Self::mount) was called, so [`run`](Self::run) can warn if not.
     mounted: AtomicBool,
     /// Answers the browser admissions, unless an auth server does.
@@ -77,8 +78,9 @@ impl Relay {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] if the access settings contradict
-    /// each other, and with [`Error::Relay`] if a listener does not bind.
+    /// Fails with [`Error::InvalidConfig`] if the access, listener or TLS
+    /// settings contradict each other, and with [`Error::Relay`] if a
+    /// listener does not bind.
     pub async fn bind(config: Config, endpoint: Endpoint) -> Result<Self, Error> {
         iroh_live_node::crypto_provider();
         config.validate()?;
@@ -92,41 +94,13 @@ impl Relay {
             warn!("{warning}");
         }
 
-        let mut relay_config = moq_relay::Config::default();
-        // The public prefixes stay with the relay's own `admit`, which applies
-        // them to browsers and iroh clients alike.
-        relay_config.auth.url = config.auth.url.clone();
-        // HTTP shares the QUIC port unless told otherwise. On port 0 moq-relay
-        // would draw a separate port for each, and the page, which dials the
-        // port it was served from, would find no QUIC listener there.
-        let (quic_bind, http_bind) = match config.http_bind {
-            Some(http_bind) => (config.bind, http_bind),
-            None => {
-                let bind = shared_port(config.bind).map_err(|err| {
-                    relay_error(
-                        anyhow::Error::new(err).context("no port is free for both QUIC and HTTP"),
-                    )
-                })?;
-                (bind, bind)
-            }
-        };
-        relay_config.listen.bind = Some(moq_tokio::listen::Bind::Addr(quic_bind));
-        // Self-signed TLS. No ACME yet.
-        relay_config.listen.tls.generate = vec!["localhost".to_string()];
-        relay_config.web.http.listen = Some(http_bind);
-        // The viewer serves `/` and every other path, which the WebSocket
-        // fallback would take.
-        relay_config.web.ws = false;
-        let mut moq = moq_relay::Relay::load(relay_config)
+        let mut moq = moq_relay::Relay::load(moq_config(&config)?)
             .await
             .map_err(relay_error)?;
         let quic_addr = moq
             .quic_addr()
             .ok_or_else(|| relay_error(anyhow::anyhow!("the QUIC listener is not bound")))?;
-        let http_addr = moq
-            .web_addrs()
-            .http
-            .ok_or_else(|| relay_error(anyhow::anyhow!("the HTTP listener is not bound")))?;
+        let web_addrs = moq.web_addrs();
 
         let pulls =
             pull::Pulls::new(endpoint, moq.cluster().clone()).with_limits(config.pull_limits);
@@ -155,7 +129,8 @@ impl Relay {
             sessions,
             endpoint_id,
             quic_addr,
-            http_addr,
+            http_addr: web_addrs.http,
+            https_addr: web_addrs.https,
             mounted: AtomicBool::new(false),
             _admit_task: admit_task,
         };
@@ -191,10 +166,24 @@ impl Relay {
         self.quic_addr
     }
 
-    /// Returns the address of the web viewer's HTTP listener.
+    /// Returns the address of the web viewer's HTTP listener, if it has one.
+    ///
+    /// A relay with a certificate of its own serves HTTP only with `--http-bind`.
     #[must_use]
-    pub fn http_addr(&self) -> SocketAddr {
+    pub fn http_addr(&self) -> Option<SocketAddr> {
         self.http_addr
+    }
+
+    /// Returns the address of the web viewer's HTTPS listener, if it has one.
+    #[must_use]
+    pub fn https_addr(&self) -> Option<SocketAddr> {
+        self.https_addr
+    }
+
+    /// Returns the address of moq-relay's internal listener, with `/metrics` and `/sessions`, if it has one.
+    #[must_use]
+    pub fn internal_addr(&self) -> Option<SocketAddr> {
+        self.moq.internal().addr()
     }
 
     /// Mounts the relay's iroh session handler on `router` under the moq ALPNs.
@@ -272,6 +261,61 @@ impl Relay {
         // stops the iroh session handler.
         self.moq.run().await.map_err(relay_error)
     }
+}
+
+/// Returns moq-relay's config: the `[moq]` settings, with the listeners, TLS and auth the relay sets.
+///
+/// The config file's `[moq]` table refuses the keys that would reach past
+/// the relay's listeners and access settings, see `REFUSED_MOQ_SETTINGS`.
+/// A `Config` built in code is the embedder's, and its other `moq`
+/// settings apply as they are.
+pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
+    let mut moq = config.moq.clone();
+    // `admit` decides browsers unless an auth server does. The public
+    // prefixes stay with `admit`, which applies them to browsers and iroh
+    // clients alike.
+    moq.auth = moq_relay::auth::Config::default();
+    moq.auth.url = config.auth.url.clone();
+    // The viewer serves `/` and every other path, which the WebSocket
+    // fallback would take.
+    moq.web.ws = false;
+    let tls = config.tls_cert.clone().zip(config.tls_key.clone());
+    // The web listener the page comes from shares the QUIC port unless told
+    // otherwise. On port 0 moq-relay would draw a separate port for each, and
+    // the page, which dials the port it was served from, would find no QUIC
+    // listener there.
+    let page_bind = match tls {
+        Some(_) => config.https_bind,
+        None => config.http_bind,
+    };
+    let quic_bind = match page_bind {
+        Some(_) => config.bind,
+        None => shared_port(config.bind).map_err(|err| {
+            relay_error(anyhow::Error::new(err).context("no port is free for both QUIC and HTTP"))
+        })?,
+    };
+    moq.listen.bind = Some(moq_tokio::listen::Bind::Addr(quic_bind));
+    match tls {
+        Some((cert, key)) => {
+            // moq-relay reloads both files when they change, for QUIC and HTTPS alike.
+            moq.listen.tls.cert = vec![cert.clone()];
+            moq.listen.tls.key = vec![key.clone()];
+            moq.listen.tls.generate = Vec::new();
+            moq.web.https.cert = vec![cert];
+            moq.web.https.key = vec![key];
+            moq.web.https.listen = Some(page_bind.unwrap_or(quic_bind));
+            moq.web.http.listen = config.http_bind;
+        }
+        None => {
+            // Self-signed: the page pins it through `/certificate.sha256`.
+            moq.listen.tls.cert = Vec::new();
+            moq.listen.tls.key = Vec::new();
+            moq.listen.tls.generate = vec!["localhost".to_string()];
+            moq.web.https = moq_relay::web::Https::default();
+            moq.web.http.listen = Some(page_bind.unwrap_or(quic_bind));
+        }
+    }
+    Ok(moq)
 }
 
 /// A handle that drains a [`Relay`] from another task.

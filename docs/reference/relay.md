@@ -37,7 +37,10 @@ the media relay at once.
 |---|---|---|
 | `--config <PATH>` | none | Reads these settings from a TOML file, below the flags on the command line, see [Config file](#config-file) |
 | `--bind <ADDR>` | `[::]:4443` | WebTransport bind address, over UDP. With port 0, the media relay picks a port that is free over both UDP and TCP, so the web viewer can share it |
-| `--http-bind <ADDR>` | the address `--bind` bound, over TCP | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
+| `--http-bind <ADDR>` | the address `--bind` bound, over TCP, without `--tls-cert` | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
+| `--tls-cert <PATH>` | none | Serves WebTransport and HTTPS with this PEM certificate chain instead of a self-signed one. Needs `--tls-key` |
+| `--tls-key <PATH>` | none | The PEM private key of `--tls-cert` |
+| `--https-bind <ADDR>` | the address `--bind` bound, over TCP, with `--tls-cert` | HTTPS bind address for the web viewer |
 | `--auth-open` | off | Opens the media relay: anyone who reaches it reads every broadcast, see [Open](#open) |
 | `--auth-key <PATH>` | none | Verifies JWTs from browsers and iroh clients with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
 | `--rcan-principal <KEY[@ROOT]>` | none | Accepts rcan capability chains that this key issued, from iroh clients. `ROOT` limits what they grant. Repeatable, once per key |
@@ -58,12 +61,21 @@ with the `--auth-public-*` flags, as in moq-relay. Every `--auth-*` and
 `--rcan-*` flag makes the media relay private, except `--auth-open`, the
 duration flags and `--auth-own-paths none`.
 
-TLS certificates are self-signed and generated at startup. There is no ACME.
+Without `--tls-cert`, the TLS certificate is self-signed and generated at
+startup, and the viewer is on plain HTTP, from where it pins the
+certificate. With `--tls-cert` and `--tls-key`, WebTransport and the viewer
+over HTTPS present that certificate, and plain HTTP is served only with
+`--http-bind`. The viewer on that plain HTTP port cannot connect, since
+browsers pin only certificates valid for two weeks at most, so send
+browsers to the HTTPS one. The media relay reads both files again when they change, so
+a renewed certificate needs no restart. There is no ACME: renew the files
+with a tool such as certbot.
 
 ### Config file
 
 `--config <PATH>` takes every flag above from a TOML file. `--bind`,
-`--http-bind` and `--open-pulls` are top-level keys. The auth settings go in
+`--http-bind`, `--tls-cert`, `--tls-key`, `--https-bind` and `--open-pulls`
+are top-level keys, named as the flags with `_` for `-`. The auth settings go in
 an `[auth]` table, with these keys:
 
 - `key`, `url` and `own_paths` for `--auth-key`, `--auth-url` and
@@ -83,6 +95,72 @@ against the file's directory.
 A flag on the command line replaces the file's value, a list included.
 [Run a media relay](../guides/run-relay.md#from-a-config-file) has an
 example.
+
+### moq-relay settings
+
+The media relay runs moq-relay inside it, and a `[moq]` table in the config
+file takes moq-relay's own settings, with the keys of moq-relay's config
+file. The ones that matter most:
+
+- `[moq.cache]`: how much memory the group cache may use.
+- `[moq.limits.client]`: the per-session limits, which iroh clients get too.
+- `drain_timeout`: how long a session may keep running after a shutdown
+  signal, 10 seconds by default.
+- `[moq.internal] listen`: an ops listener with Prometheus `/metrics`,
+  `/health`, `/nodes` and `/sessions`. It asks for no credential, lists
+  every session with its address and path, and takes
+  `POST /sessions/revalidate`, which has the media relay decide its
+  sessions again. Bind it to loopback: the media relay warns when it
+  listens anywhere else, a private network included, which then needs a
+  firewall in front.
+- `[moq.stats]`: live stats published as MoQ broadcasts under
+  `moq.stats.prefix`, `.stats` by default. They name every session's path,
+  and any session that may read the prefix reads them, so the media relay
+  warns when a public subscribe prefix covers it, or the relay is open.
+- `[moq.quic]`, `[moq.runtime]`: QUIC tuning and worker threads.
+- `[moq.cluster]` and `[moq.connect]`: the peers the media relay dials to
+  form a cluster, and how it dials them.
+
+```toml
+[moq]
+drain_timeout = "20s"
+
+[moq.internal]
+listen = "127.0.0.1:9100"
+
+[moq.cluster]
+connect = ["https://relay-eu.example.com"]
+```
+
+The media relay sets the listeners, TLS and auth itself, so the table
+refuses `listen.bind`, `listen.tcp`, `listen.unix`, `listen.tls.cert`,
+`listen.tls.key`, `listen.tls.generate`, `web.http.listen`,
+`web.https.listen`, `web.https.cert`, `web.https.key`, `web.ws`, `auth`,
+`file`, `log` and `handoff`, and names the flag to use instead. It refuses
+moq-relay's released `server`, `client` and `listen.listen` keys too. It
+refuses `cluster.lan`: moq-relay lets a LAN peer read and publish every
+path, past the media relay's access settings. It refuses
+`connect.tls.insecure`, which would let anyone on the network path pose as
+a cluster peer. Pin a peer's certificate with `connect.tls.fingerprint`
+instead, or trust its CA with `connect.tls.root`; the media relay warns
+that a pinned certificate must be pinned again when it is renewed. These
+refusals apply to the config file: an application that embeds the media
+relay and builds its `Config` in code gets its `moq` settings as they
+are. The client CAs of `listen.tls.root`,
+`web.https.root` and `cluster.listen.root` need `--auth-url`, since only an
+auth server weighs the certificates they verify, and the media relay
+refuses them without it. moq-relay's
+[config reference](https://doc.moq.dev/bin/relay/config) documents the rest.
+
+A clustered media relay shares its broadcasts with the peers it dials, as
+moq-relay does: each peer reads every broadcast on it and publishes at any
+path, whatever the access settings say, and the media relay warns about
+this, open or private. List only relays you trust as much as this one.
+A peer that dials this media relay is admitted like any
+session, by its token or the public area. It becomes a cluster peer, whose
+broadcasts count as routes rather than ingest, only with a grant that names
+a link, which only an `--auth-url` server such as `moq auth serve
+--mtls-link peer` gives today.
 
 ## Access
 
@@ -354,7 +432,7 @@ on the pulls the media relay holds at once is the bound that always holds.
 | Port | Protocol | Carries |
 |---|---|---|
 | 4443 | UDP | WebTransport over HTTP/3, for browsers |
-| 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP |
+| 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP, or over HTTPS with `--tls-cert`. With `--tls-cert` it also takes MoQ sessions from clients that dial `tls://`, admitted like any other |
 | chosen by iroh | UDP | The media relay's iroh endpoint, for nodes |
 
 The iroh endpoint also announces itself over mDNS, so a node on the same LAN

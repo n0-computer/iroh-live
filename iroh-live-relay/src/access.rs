@@ -123,7 +123,7 @@ impl Access {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] on an open relay, which serves
+    /// Fails with [`Error::InvalidConfig`] on an open relay, which serves
     /// browsers every broadcast whatever the policy.
     pub fn set_iroh_policy(&self, policy: impl Policy<EndpointId>) -> Result<(), Error> {
         if self.mode == AccessMode::Open {
@@ -389,13 +389,34 @@ impl Config {
         self.auth.key.is_some() || !self.auth.rcan.principals.is_empty()
     }
 
-    /// Checks the access settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
+    /// Checks the settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] for settings that are missing,
-    /// contradict each other or would admit no reader.
+    /// Fails with [`Error::InvalidConfig`] for access settings that are
+    /// missing, contradict each other or would admit no reader, and for
+    /// listener or TLS settings that contradict each other.
     pub fn validate(&self) -> Result<(), Error> {
+        if self.tls_cert.is_some() != self.tls_key.is_some() {
+            return Err(config_error("--tls-cert and --tls-key go together"));
+        }
+        if self.https_bind.is_some() && self.tls_cert.is_none() {
+            return Err(config_error("--https-bind needs --tls-cert and --tls-key"));
+        }
+        // moq-relay reports a verified client certificate to whoever decides,
+        // and only an auth server reads it: `admit` would let a client in
+        // without one, as though the CA were not there.
+        let moq = &self.moq;
+        let client_ca = !(moq.listen.tls.root.is_empty()
+            && moq.web.https.root.is_empty()
+            && moq.cluster.listen.root.is_empty());
+        if client_ca && self.auth.url.is_none() {
+            return Err(config_error(
+                "moq.listen.tls.root, moq.web.https.root and moq.cluster.listen.root verify \
+                 client certificates, which only an --auth-url server weighs; remove them, or \
+                 decide sessions with --auth-url",
+            ));
+        }
         let auth = &self.auth;
         match (auth.open, self.has_private_setting()) {
             (false, false) => {
@@ -593,17 +614,31 @@ impl Config {
                         .to_owned(),
                 );
             }
-            let http = self.http_bind.unwrap_or(self.bind);
+            // With a certificate the viewer is on HTTPS, and plain HTTP only on request.
+            let http = match self.tls_cert {
+                Some(_) => self.http_bind,
+                None => Some(self.http_bind.unwrap_or(self.bind)),
+            };
             let browsers_admitted =
                 auth.url.is_none() && (auth.key.is_some() || !auth.public.subscribe.is_empty());
-            if browsers_admitted && !http.ip().is_loopback() {
-                warnings.push(format!(
-                    "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
-                     loads: a browser's token is only as safe as the network; put a TLS proxy in \
-                     front, or use a trusted network"
-                ));
+            if let Some(http) = http.filter(|http| browsers_admitted && !http.ip().is_loopback()) {
+                warnings.push(match self.tls_cert {
+                    // Browsers pin only certificates valid for two weeks at most.
+                    Some(_) => format!(
+                        "the web viewer on {http} is plain HTTP, and its page cannot pin the \
+                         --tls-cert certificate, so it cannot connect; send browsers to the \
+                         https:// viewer, and leave out --http-bind unless something else needs it"
+                    ),
+                    None => format!(
+                        "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
+                         loads: a browser's token is only as safe as the network; pass \
+                         --tls-cert and --tls-key, put a TLS proxy in front, or use a trusted \
+                         network"
+                    ),
+                });
             }
         }
+        warnings.extend(self.moq_warnings(mode));
         let pulls = if self.open_pulls {
             "any session that may read the ticket's path"
         } else if !auth.rcan.principals.is_empty() {
@@ -621,6 +656,59 @@ impl Config {
             );
         }
         (lines, warnings)
+    }
+}
+
+impl Config {
+    /// Returns the warnings about the `[moq]` settings that reach past the access settings.
+    fn moq_warnings(&self, mode: AccessMode) -> Vec<String> {
+        let moq = &self.moq;
+        let mut warnings = Vec::new();
+        // A dialed peer is offered the whole origin, as moq-relay clusters do.
+        if !moq.cluster.connect.is_empty() || moq.cluster.api.url.is_some() {
+            warnings.push(
+                "the cluster peers in [moq.cluster] read every broadcast on this relay, and \
+                 publish at any path, past its access settings; list only relays you trust as \
+                 much as this one"
+                    .to_owned(),
+            );
+        }
+        if !moq.connect.tls.fingerprint.is_empty() {
+            warnings.push(
+                "moq.connect.tls.fingerprint trusts the cluster peers by their certificate's \
+                 hash instead of a CA, so a peer's renewed certificate fails until the list \
+                 names it too"
+                    .to_owned(),
+            );
+        }
+        if moq.stats.enabled {
+            let stats = moq.stats.prefix.trim_matches('/');
+            let public = match mode {
+                AccessMode::Open => Some("every session of this open relay".to_owned()),
+                AccessMode::Private => self
+                    .auth
+                    .public
+                    .subscribe
+                    .iter()
+                    .find(|prefix| prefix.overlaps(stats))
+                    .map(|prefix| format!("--auth-public-subscribe {prefix:?}")),
+            };
+            if let Some(public) = public {
+                warnings.push(format!(
+                    "[moq.stats] publishes every session's path under {stats}/, which {public} \
+                     reads; move moq.stats.prefix out of the public area"
+                ));
+            }
+        }
+        if let Some(internal) = moq.internal.listen.filter(|addr| !addr.ip().is_loopback()) {
+            warnings.push(format!(
+                "moq-relay's internal listener on {internal} asks for no credential: it lists \
+                 every session with its address and path, and POST /sessions/revalidate has the \
+                 relay decide its sessions again; bind it to loopback, or keep it behind a \
+                 firewall"
+            ));
+        }
+        warnings
     }
 }
 
@@ -673,9 +761,9 @@ fn list(prefixes: &[Prefix]) -> String {
         .join(", ")
 }
 
-/// Returns an [`Error::AccessConfig`] with `message`.
+/// Returns an [`Error::InvalidConfig`] with `message`.
 fn config_error(message: impl Into<String>) -> Error {
-    e!(Error::AccessConfig {
+    e!(Error::InvalidConfig {
         message: message.into(),
     })
 }
