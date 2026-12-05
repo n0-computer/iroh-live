@@ -806,7 +806,9 @@ pub(crate) fn hold_pull(
 /// Serves the embedded web viewer to a plain GET or HEAD of `/` or of one of its files.
 ///
 /// Every other request, a WebSocket upgrade included, goes on to moq-relay's
-/// routes, whose catch-all serves the WebSocket fallback on any path.
+/// routes, whose catch-all serves the WebSocket fallback on any path. A file
+/// says to send no `Referer`, so a token in the query of an old `?jwt=` link
+/// does not leave with the page's requests.
 pub(crate) async fn serve_viewer(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -832,7 +834,10 @@ pub(crate) async fn serve_viewer(
     {
         return (
             axum::http::StatusCode::OK,
-            [(axum::http::header::CONTENT_TYPE, mime_from_path(path))],
+            [
+                (axum::http::header::CONTENT_TYPE, mime_from_path(path)),
+                (axum::http::header::REFERRER_POLICY, "no-referrer"),
+            ],
             file.contents(),
         )
             .into_response();
@@ -1013,5 +1018,4 @@ mod tests {
             ])
             .is_err()
         );
-    }
-}
+    }}

@@ -100,6 +100,9 @@ async fn a_plain_get_serves_the_viewer() {
             assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
             assert!(response.contains("text/html"), "{path}: {response}");
             assert!(response.contains("<script"), "{path}: {response}");
+            // An old `?jwt=` link must not leave in a `Referer`.
+            let head = response.to_ascii_lowercase();
+            assert!(head.contains("referrer-policy: no-referrer"), "{path}: {response}");
         }
         let response = step("the fingerprint", get(relay.port, "/certificate.sha256")).await;
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");

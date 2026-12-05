@@ -1,6 +1,7 @@
 import { chromium, test, expect, Page } from "@playwright/test";
 import { mkdirSync } from "fs";
 import { join } from "path";
+import { isLoopback } from "../../../iroh-live-relay/web/src/token";
 import { writeAuthKey } from "../fixtures/auth";
 import { expectVideoContent, startTicketPublisher } from "../fixtures/publisher";
 import {
@@ -51,48 +52,28 @@ async function recordSessions(page: Page): Promise<() => Promise<Session[]>> {
   await page.addInitScript(() => {
     const sessions: { kind: string; url: string; closed: boolean }[] = [];
     (window as any).__sessions = sessions;
-    // A page that is not a secure context has no WebTransport.
-    const NativeWebTransport = (window as any).WebTransport;
-    if (NativeWebTransport) {
-      (window as any).WebTransport = class extends NativeWebTransport {
-        constructor(url: string | URL, options?: object) {
+    // Replaces the constructor `name` with one that records each session it
+    // opens, and marks it closed once `onClose` sees it close. A page that is
+    // not a secure context has no WebTransport, and only some browsers have
+    // `WebSocketStream`, so a missing one is left alone.
+    const record = (name: string, kind: string, onClose: (session: any, done: () => void) => void) => {
+      const Native = (window as any)[name];
+      if (!Native) return;
+      (window as any)[name] = class extends Native {
+        constructor(url: string | URL, options?: unknown) {
           super(url, options);
-          const session = { kind: "webtransport", url: String(url), closed: false };
+          const session = { kind, url: String(url), closed: false };
           sessions.push(session);
-          const close = () => (session.closed = true);
-          (this as any).closed.then(close, close);
+          onClose(this, () => (session.closed = true));
         }
       };
-    }
-    const NativeWebSocket = window.WebSocket;
-    (window as any).WebSocket = class extends NativeWebSocket {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        const session = { kind: "websocket", url: String(url), closed: false };
-        sessions.push(session);
-        this.addEventListener("close", () => (session.closed = true));
-      }
     };
-    const NativeWebSocketStream = (window as any).WebSocketStream;
-    if (NativeWebSocketStream) {
-      (window as any).WebSocketStream = class extends NativeWebSocketStream {
-        constructor(url: string | URL, options?: object) {
-          super(url, options);
-          const session = { kind: "websocket", url: String(url), closed: false };
-          sessions.push(session);
-          const close = () => (session.closed = true);
-          (this as any).closed.then(close, close);
-        }
-      };
-    }
+    const settled = (session: any, done: () => void) => session.closed.then(done, done);
+    record("WebTransport", "webtransport", settled);
+    record("WebSocket", "websocket", (session, done) => session.addEventListener("close", done));
+    record("WebSocketStream", "websocket", settled);
   });
   return () => page.evaluate(() => (window as any).__sessions as Session[]);
-}
-
-/** Returns whether `url` names this machine. */
-function isLoopback(url: string): boolean {
-  const host = new URL(url).hostname;
-  return host === "localhost" || host === "[::1]" || host.startsWith("127.");
 }
 
 /**
@@ -105,7 +86,7 @@ function expectNoCleartextToken(sessions: Session[], token: string) {
     (session) =>
       session.kind === "websocket" &&
       new URL(session.url).protocol === "ws:" &&
-      !isLoopback(session.url) &&
+      !isLoopback(new URL(session.url).hostname) &&
       session.url.includes(token)
   );
   expect(cleartext).toEqual([]);
@@ -120,9 +101,31 @@ function forbidTokenInRequests(page: Page, token: string): string[] {
   return leaked;
 }
 
-test("a #jwt= token watches a private relay and leaves the address bar", async ({
-  page,
-}) => {
+/**
+ * Opens a page in its own browser, which takes `relay.test` for another machine.
+ *
+ * `relay.test` resolves to this machine, but the page does not know that: to
+ * the browser it is a remote host over plain HTTP, so the viewer must keep
+ * the token off `ws://`. With `secure`, the browser treats the relay's origin
+ * there as a secure context, as it would an `https:` page, so the page has
+ * WebTransport. The browser's flags need a browser of its own.
+ */
+async function remotePage(
+  port: number,
+  secure: boolean
+): Promise<{ page: Page; url: string; close: () => Promise<void> }> {
+  const url = `http://relay.test:${port}`;
+  const args = ["--ignore-certificate-errors", "--host-resolver-rules=MAP relay.test 127.0.0.1"];
+  if (secure) args.push(`--unsafely-treat-insecure-origin-as-secure=${url}`);
+  const browser = await chromium.launch({ args });
+  const page = await browser.newPage();
+  return { page, url, close: () => browser.close() };
+}
+
+test("a #jwt= token watches a private relay and leaves the address bar", async () => {
+  // Another machine, so a `ws://` session with the token would be in clear.
+  const remote = await remotePage(relay.httpPort, true);
+  const page = remote.page;
   page.on("pageerror", (err) => console.log(`BROWSER ERROR: ${err}`));
   const sessions = await recordSessions(page);
 
@@ -132,9 +135,7 @@ test("a #jwt= token watches a private relay and leaves the address bar", async (
     const token = relay.key.sign({ subscribe: ["**"] });
     const leaked = forbidTokenInRequests(page, token);
 
-    await page.goto(
-      `http://localhost:${relay.httpPort}/?name=${encodeURIComponent(ticket)}#jwt=${token}`
-    );
+    await page.goto(`${remote.url}/?name=${encodeURIComponent(ticket)}#jwt=${token}`);
 
     // The token leaves the address bar at once, and the shareable link the
     // viewer writes keeps the name.
@@ -147,6 +148,8 @@ test("a #jwt= token watches a private relay and leaves the address bar", async (
       expect(new URL(session.url).searchParams.get("jwt")).toBe(token);
     }
     expectNoCleartextToken(await sessions(), token);
+    // Plain HTTP to another machine: no WebSocket fallback at all.
+    expect((await sessions()).every((session) => session.kind === "webtransport")).toBe(true);
 
     // The token grants reading the ticket's path, and the relay runs with
     // `--open-pulls`, so it pulls the ticket.
@@ -160,8 +163,10 @@ test("a #jwt= token watches a private relay and leaves the address bar", async (
     // A WebSocket that lost the race to WebTransport may have closed.
     const webtransport = (await sessions()).filter((session) => session.kind === "webtransport");
     expect(webtransport.every((session) => !session.closed)).toBe(true);
+    expectNoCleartextToken(await sessions(), token);
   } finally {
     publisher.kill();
+    await remote.close();
   }
 });
 
@@ -232,20 +237,26 @@ const badTokens: { name: string; token: () => string }[] = [
 ];
 
 for (const bad of badTokens) {
-  test(`the private relay refuses ${bad.name}`, async ({ page }) => {
-    const sessions = await recordSessions(page);
-    const token = bad.token();
-    const from = relay.output.text.length;
+  test(`the private relay refuses ${bad.name}`, async () => {
+    // Another machine, so a `ws://` session with the token would be in clear.
+    const remote = await remotePage(relay.httpPort, true);
+    try {
+      const sessions = await recordSessions(remote.page);
+      const token = bad.token();
+      const from = relay.output.text.length;
 
-    await page.goto(`http://localhost:${relay.httpPort}/?name=private-test#jwt=${token}`);
+      await remote.page.goto(`${remote.url}/?name=private-test#jwt=${token}`);
 
-    await waitForRelayOutput(relay, /refusing a browser session/, from);
-    await expect
-      .poll(async () => (await sessions()).some((session) => session.closed), {
-        timeout: 15_000,
-      })
-      .toBe(true);
-    expectNoCleartextToken(await sessions(), token);
+      await waitForRelayOutput(relay, /refusing a browser session/, from);
+      await expect
+        .poll(async () => (await sessions()).some((session) => session.closed), {
+          timeout: 15_000,
+        })
+        .toBe(true);
+      expectNoCleartextToken(await sessions(), token);
+    } finally {
+      await remote.close();
+    }
   });
 }
 
@@ -280,20 +291,16 @@ test.describe("on a relay with a public area", () => {
 });
 
 test("a plain-HTTP page off this machine does not send the token over ws://", async () => {
-  // `relay.test` resolves to this machine, but the page does not know that:
-  // to the browser it is a remote host over plain HTTP. Such a page is not a
-  // secure context, so it has no WebTransport, and only a WebSocket could
-  // carry the session, in clear. The resolver rule needs its own browser.
-  const browser = await chromium.launch({
-    args: ["--ignore-certificate-errors", "--host-resolver-rules=MAP relay.test 127.0.0.1"],
-  });
+  // Not a secure context, so the page has no WebTransport, and only a
+  // WebSocket could carry the session, in clear.
+  const remote = await remotePage(relay.httpPort, false);
   try {
-    const page = await browser.newPage();
+    const page = remote.page;
     const sessions = await recordSessions(page);
     const token = relay.key.sign({ subscribe: ["**"] });
     const leaked = forbidTokenInRequests(page, token);
 
-    await page.goto(`http://relay.test:${relay.httpPort}/?name=private-test#jwt=${token}`);
+    await page.goto(`${remote.url}/?name=private-test#jwt=${token}`);
 
     expect(page.url()).not.toContain("jwt");
     await expect(page.locator("#now-watching")).toContainText("open this page over https");
@@ -306,13 +313,14 @@ test("a plain-HTTP page off this machine does not send the token over ws://", as
     expectNoCleartextToken(await sessions(), token);
     expect(leaked).toEqual([]);
   } finally {
-    await browser.close();
+    await remote.close();
   }
 });
 
 test.describe("over the WebSocket fallback", () => {
-  // A private relay serves the fallback beyond loopback only with
-  // `--websocket on`, and warns that tokens then go in clear.
+  // A private relay without a public area serves the fallback beyond
+  // loopback only with `--websocket on`, which also takes tokens from other
+  // machines there, and warns that they then go in clear.
   let fallback: PrivateRelayInfo;
 
   test.beforeAll(async () => {
