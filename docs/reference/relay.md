@@ -160,8 +160,9 @@ An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is
 refused: the media relay does not enforce rate caps on iroh sessions, and
 dropping the cap would grant more than the token states. A browser presents
 its JWT as `?jwt=<token>` on its WebTransport URL, or as a SETUP token. A
-session that presents two different tokens is refused, browser or iroh
-client.
+browser that names one `?token=`, as an iroh client may, is refused rather
+than taken for a session without a token. A session that presents two
+different tokens is refused, browser or iroh client.
 
 ### Key changes
 

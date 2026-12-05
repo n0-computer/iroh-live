@@ -3797,6 +3797,34 @@ async fn a_bad_token_never_falls_back_to_the_public_area() {
     client.shutdown().await;
 }
 
+/// A browser that presents its JWT as `?token=` is refused, never taken for a session without a token.
+///
+/// An iroh client's `?token=` is a credential, so a browser's must not be
+/// ignored and leave it in the public area.
+#[tokio::test]
+async fn a_browsers_token_query_is_refused_not_ignored() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::with_config(public_area())
+        .keys(&keys)
+        .start()
+        .await;
+    let browser = moq_tokio::origin::spawn();
+    let _route = browser
+        .route("demo/browser", origin::RouteOptions::default())
+        .expect("broadcast");
+    let mut url = relay.url();
+    url.query_pairs_mut()
+        .append_pair("token", &jwt(&keys, claims(&["studio"], &[""])));
+    let connection = noq_client().with_publisher(browser.consume()).connect(url);
+    // Held, since dropping the connection would close the session.
+    let _session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, "demo/browser").await,
+        "a browser with ?token= was admitted to the public area"
+    );
+}
+
 /// A chain bound to one device is refused from another, which holds no key it names.
 #[tokio::test]
 async fn a_chain_for_another_device_is_refused() {

@@ -719,8 +719,17 @@ fn decided_request(
 /// # Errors
 ///
 /// Fails for an rcan chain, which a browser cannot hold: it has no key the
-/// chain could be bound to.
+/// chain could be bound to. Fails for a `?token=` too, which an iroh client
+/// presents a token as: the reference policy reads `?jwt=` only, and would
+/// otherwise take the session for one without a token.
 fn presented_token(request: &moq_auth::Request) -> Result<Option<String>, String> {
+    let named_token = request.query.as_deref().is_some_and(|query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, value)| key == "token" && !value.is_empty())
+    });
+    if named_token {
+        return Err("a browser presents its token as ?jwt=, not ?token=".to_owned());
+    }
     let token = match &request.token {
         Some(token) => String::from_utf8(token.value.clone()).ok(),
         None => request.query.as_deref().and_then(|query| {
@@ -891,6 +900,24 @@ mod tests {
         let mut jwt = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
         jwt.query = Some("jwt=a.b.c".to_owned());
         assert_eq!(presented_token(&jwt).unwrap().as_deref(), Some("a.b.c"));
+    }
+
+    /// A browser's `?token=` is refused: an iroh client's is a credential, and a browser's must not pass for none.
+    #[test]
+    fn a_browsers_token_query_is_refused() {
+        for query in [
+            "token=a.b.c",
+            "jwt=a.b.c&token=a.b.c",
+            "token=a.b.c&other=1",
+        ] {
+            let mut request = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+            request.query = Some(query.to_owned());
+            let err = presented_token(&request).expect_err(query);
+            assert!(err.contains("?jwt="), "{query}: {err}");
+        }
+        let mut empty = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
+        empty.query = Some("token=".to_owned());
+        assert_eq!(presented_token(&empty).expect("an empty value"), None);
     }
 
     #[test]
