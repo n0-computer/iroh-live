@@ -19,7 +19,7 @@ use tokio::sync::watch;
 use tracing::{debug, info};
 
 use crate::{
-    Config, Error, OwnPaths,
+    Config, Error, OwnPaths, WebSocketFallback,
     iroh_sessions::{ANON, anonymous_policy, relay_policy},
     pull::{Client, PullGuard, Pulls},
     tokens::IrohTokens,
@@ -73,6 +73,8 @@ pub struct Access {
     max_session: Duration,
     /// The longest a token may stay valid from the time it is presented, [`Duration::MAX`] for no bound.
     pub(crate) max_token_lifetime: Duration,
+    /// Whether a WebSocket session from another machine may present a token, as with `--websocket on`.
+    pub(crate) cleartext_tokens: bool,
     key_file: Option<KeyFile>,
     /// The startup line that names the access mode.
     summary: String,
@@ -220,6 +222,7 @@ impl Access {
             open_pulls: config.open_pulls,
             max_session: config.auth.max_session,
             max_token_lifetime: config.auth.max_token_lifetime,
+            cleartext_tokens: config.websocket == WebSocketFallback::On,
             key_file,
             summary,
             warnings,
@@ -335,6 +338,31 @@ impl Config {
         } else {
             AccessMode::Private
         }
+    }
+
+    /// Reports whether the relay serves the WebSocket fallback, as `--websocket` and the access mode decide.
+    ///
+    /// By default a private relay serves it if its HTTP listener is on
+    /// loopback, as behind a TLS proxy on the same machine, or if it has a
+    /// public area to read. A `ws://` session from another machine crosses
+    /// the network in clear, so the relay refuses a token on one unless
+    /// `--websocket on`, and such a session reads the public area only.
+    #[must_use]
+    pub fn serves_websocket(&self) -> bool {
+        match self.websocket {
+            WebSocketFallback::On => true,
+            WebSocketFallback::Off => false,
+            WebSocketFallback::Auto => {
+                self.mode() == AccessMode::Open
+                    || is_loopback(self.http_listener().ip())
+                    || !self.auth.public.subscribe.is_empty()
+            }
+        }
+    }
+
+    /// Returns the address the HTTP listener binds, before a free port replaces port 0.
+    fn http_listener(&self) -> std::net::SocketAddr {
+        self.http_bind.unwrap_or(self.bind)
     }
 
     /// Reports whether any setting of a private relay is set.
@@ -483,14 +511,21 @@ impl Config {
                         .to_owned(),
                 );
             }
-            let http = self.http_bind.unwrap_or(self.bind);
+            let http = self.http_listener();
             let browsers_admitted =
                 auth.url.is_none() && (auth.key.is_some() || !auth.public.subscribe.is_empty());
-            if browsers_admitted && !http.ip().is_loopback() {
+            if browsers_admitted && !is_loopback(http.ip()) {
                 warnings.push(format!(
                     "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
                      loads: a browser's token is only as safe as the network; put a TLS proxy in \
                      front, or use a trusted network"
+                ));
+            }
+            if self.websocket == WebSocketFallback::On && !is_loopback(http.ip()) {
+                warnings.push(format!(
+                    "--websocket on: the WebSocket fallback on {http} is plain ws://, so a \
+                     browser without WebTransport sends its token and gets its media in clear; \
+                     put a TLS proxy in front, which browsers reach over wss://, or drop the flag"
                 ));
             }
         }
@@ -536,6 +571,11 @@ fn config_error(message: impl Into<String>) -> Error {
     e!(Error::AccessConfig {
         message: message.into(),
     })
+}
+
+/// Reports whether `ip` is a loopback address, an IPv4 one mapped into IPv6 included.
+pub(crate) fn is_loopback(ip: std::net::IpAddr) -> bool {
+    ip.to_canonical().is_loopback()
 }
 
 #[cfg(test)]

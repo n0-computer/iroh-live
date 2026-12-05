@@ -173,6 +173,17 @@ pub struct Config {
     #[arg(long)]
     pub open_pulls: bool,
 
+    /// When to serve the WebSocket fallback, for browsers without WebTransport.
+    ///
+    /// The fallback runs on the plain HTTP port, so a `ws://` session sends a
+    /// browser's token, and its media, in clear. `auto` serves it on an open
+    /// relay, and on a private one if its HTTP listener is on loopback, as
+    /// behind a TLS proxy on the same machine, which browsers reach over
+    /// `wss://`, or if it has a public area to read. Except with `on`, the
+    /// relay refuses a token on a WebSocket session from another machine.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t)]
+    pub websocket: WebSocketFallback,
+
     /// Bounds the pulls the media relay holds and starts.
     #[arg(skip)]
     pub pull_limits: PullLimits,
@@ -265,6 +276,26 @@ pub enum OwnPaths {
     None,
     /// Every client, with a token or without. Anyone can make a new endpoint id, so anyone may publish.
     Everyone,
+}
+
+/// When the relay serves moq-relay's WebSocket fallback, as `--websocket` takes it.
+///
+/// The fallback carries a session over TCP on the HTTP port, for browsers
+/// without WebTransport and networks that block UDP. That port speaks plain
+/// HTTP, so unless a TLS proxy fronts it the session is `ws://`, and a
+/// browser's token and media cross the network in clear. The relay refuses
+/// a token on a WebSocket session whose peer is not on loopback, unless
+/// [`On`](Self::On), so a token is never accepted in clear.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+#[non_exhaustive]
+pub enum WebSocketFallback {
+    /// On an open relay, and on a private one whose HTTP listener is on loopback or that has a public area.
+    #[default]
+    Auto,
+    /// Always, and with tokens from any peer, for a TLS proxy on another machine: without one, tokens go in clear.
+    On,
+    /// Never: browsers without WebTransport cannot connect.
+    Off,
 }
 
 /// What sessions without a token may do: the `--auth-public-*` flags.
@@ -399,7 +430,11 @@ fn print_startup(relay: &Relay) {
     } else {
         println!("  WebTransport on UDP {quic_port}, web viewer on TCP {http_port}");
     }
-    println!("  needs a browser with WebTransport: Chromium, or Firefox 153+");
+    if relay.serves_websocket() {
+        println!("  browsers without WebTransport fall back to WebSocket on TCP {http_port}");
+    } else {
+        println!("  no WebSocket fallback, so browsers need WebTransport; see --websocket");
+    }
 }
 
 /// Returns `bind` with a port that is free over both UDP and TCP, when `bind` asks for any port.
@@ -632,6 +667,9 @@ async fn browser_session_grant(
     };
     let request = decided_request(request, admission.attached(), path).map_err(forbidden)?;
     let token = presented_token(&request).map_err(forbidden)?;
+    if token.is_some() {
+        check_cleartext_token(&request, access.cleartext_tokens).map_err(forbidden)?;
+    }
     let mut grant = match reference.decide(&request).await {
         Ok(grant) => grant,
         // The policy holds no keys, so it refuses a JWT it found well-formed
@@ -701,6 +739,30 @@ fn decided_request(
     Ok(request)
 }
 
+/// Refuses a token that a WebSocket session from another machine presents, unless `anywhere`.
+///
+/// The HTTP port speaks plain HTTP, so such a session's `ws://` URL or SETUP
+/// carried the token across the network in clear. A TLS proxy on the same
+/// machine reaches the relay from loopback, so its `wss://` sessions pass.
+/// `--websocket on` sets `anywhere`, for a TLS proxy on another machine.
+///
+/// # Errors
+///
+/// Fails for a WebSocket session whose peer is not on loopback, or unknown.
+fn check_cleartext_token(request: &moq_auth::Request, anywhere: bool) -> Result<(), String> {
+    let local = request
+        .remote
+        .is_some_and(|remote| access::is_loopback(remote.ip()));
+    if request.transport != moq_auth::Transport::WebSocket || anywhere || local {
+        return Ok(());
+    }
+    Err(
+        "a token over ws:// from another machine crossed the network in clear; \
+         open the page over https"
+            .to_owned(),
+    )
+}
+
 /// Returns the token a browser session presents: in its SETUP, else as `?jwt=` in its URL.
 ///
 /// # Errors
@@ -741,24 +803,46 @@ pub(crate) fn hold_pull(
     }))
 }
 
-/// Serves a file of the embedded web viewer, or a 404.
+/// Serves the embedded web viewer to a plain GET or HEAD of `/` or of one of its files.
 ///
-/// The file says to send no `Referer`, so a token in the query of an old
-/// `?jwt=` link does not leave with the page's requests.
-pub(crate) fn serve_embedded_file(path: &str) -> axum::response::Response {
-    let mime = mime_from_path(path);
-    match WEB_DIR.get_file(path) {
-        Some(file) => (
+/// Every other request, a WebSocket upgrade included, goes on to moq-relay's
+/// routes, whose catch-all serves the WebSocket fallback on any path. A file
+/// says to send no `Referer`, so a token in the query of an old `?jwt=` link
+/// does not leave with the page's requests.
+pub(crate) async fn serve_viewer(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    // Only a WebSocket upgrade goes on: a browser ignores another, such as
+    // `h2c`, and loads the page.
+    let upgrade = request
+        .headers()
+        .get(axum::http::header::UPGRADE)
+        .is_some_and(|upgrade| upgrade.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let method = request.method();
+    let reads = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
+    // One leading slash, so `//index.html` is no file of the viewer.
+    let path = match request.uri().path().strip_prefix('/') {
+        Some("") => Some("index.html"),
+        Some(path) if !path.starts_with('/') => Some(path),
+        _ => None,
+    };
+    let file = path.and_then(|path| Some((path, WEB_DIR.get_file(path)?)));
+    if reads
+        && !upgrade
+        && let Some((path, file)) = file
+    {
+        return (
             axum::http::StatusCode::OK,
             [
-                (axum::http::header::CONTENT_TYPE, mime),
+                (axum::http::header::CONTENT_TYPE, mime_from_path(path)),
                 (axum::http::header::REFERRER_POLICY, "no-referrer"),
             ],
             file.contents(),
         )
-            .into_response(),
-        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+            .into_response();
     }
+    next.run(request).await
 }
 
 /// Returns the content type for a file name, from its extension.
@@ -886,6 +970,34 @@ mod tests {
         assert_eq!(presented_token(&jwt).unwrap().as_deref(), Some("a.b.c"));
     }
 
+    /// A token on a WebSocket session from another machine crossed the network in clear, so it is refused unless `--websocket on` takes it.
+    #[test]
+    fn a_websocket_token_from_another_machine_is_refused() {
+        let session = |transport, remote: &str| {
+            let mut request = moq_auth::Request::new("relay", transport, "/demo");
+            request.remote = Some(remote.parse().expect("an address"));
+            request
+        };
+        let ws = moq_auth::Transport::WebSocket;
+        let quic = moq_auth::Transport::Quic;
+        for remote in ["127.0.0.1:5000", "[::1]:5000", "[::ffff:127.0.0.1]:5000"] {
+            check_cleartext_token(&session(ws, remote), false).expect(remote);
+        }
+        for remote in [
+            "192.168.1.10:5000",
+            "[fd00::1]:5000",
+            "[::ffff:192.168.1.10]:5000",
+        ] {
+            let err = check_cleartext_token(&session(ws, remote), false).expect_err(remote);
+            assert!(err.contains("in clear"), "{err}");
+            check_cleartext_token(&session(ws, remote), true).expect("--websocket on");
+            check_cleartext_token(&session(quic, remote), false).expect("WebTransport");
+        }
+        let mut unknown = session(ws, "127.0.0.1:5000");
+        unknown.remote = None;
+        check_cleartext_token(&unknown, false).expect_err("no peer address");
+    }
+
     #[test]
     fn the_default_config_is_the_empty_command_line() {
         let config = Config::default();
@@ -910,19 +1022,5 @@ mod tests {
             ])
             .is_err()
         );
-    }
-
-    /// The viewer's files tell the browser to send no `Referer`, which an old `?jwt=` link would put the token in.
-    #[test]
-    fn the_viewer_sends_no_referrer() {
-        for path in ["index.html", "publish.html"] {
-            let response = serve_embedded_file(path);
-            assert_eq!(response.status(), axum::http::StatusCode::OK, "{path}");
-            assert_eq!(
-                response.headers()[axum::http::header::REFERRER_POLICY],
-                "no-referrer",
-                "{path}"
-            );
-        }
     }
 }
