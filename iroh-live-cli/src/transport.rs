@@ -265,9 +265,8 @@ pub(crate) async fn subscribe_path(
         relay.fmt_short()
     );
     let subscription = node
-        .subscribe(path.clone(), Reach::Relays)
-        .await?
-        .keep_open();
+        .subscribe_kept_open(path.clone(), Reach::Relays)
+        .await?;
     info!(relay = %relay.fmt_short(), %path, "subscribed");
     Ok(Subscribed::open(subscription))
 }

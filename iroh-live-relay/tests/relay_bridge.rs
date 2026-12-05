@@ -3794,7 +3794,7 @@ async fn sources_take_turns_at_one_path() {
 /// A viewer that keeps its subscription open plays the next source after a gap.
 ///
 /// The gap is longer than a remote broadcast waits for a change of route, so
-/// without [`keep_open`](iroh_live_node::Subscription::keep_open) both the
+/// without [`subscribe_kept_open`](iroh_live_node::Node::subscribe_kept_open) both the
 /// subscription and its remote broadcast would close in it.
 #[tokio::test]
 async fn a_viewer_kept_open_plays_the_next_source_after_a_gap() {
@@ -3813,11 +3813,10 @@ async fn a_viewer_kept_open_plays_the_next_source_after_a_gap() {
     let _viewer_link = connected(&viewer, RelayConfig::iroh(relay.iroh_id)).await;
     let subscription = step(
         "subscribe timeout",
-        viewer.subscribe("channel/main", Reach::Relays),
+        viewer.subscribe_kept_open("channel/main", Reach::Relays),
     )
     .await
-    .expect("a viewer without a token reads channel/")
-    .keep_open();
+    .expect("a viewer without a token reads channel/");
     let remote = subscription.remote_broadcast();
     let player = remote.play(PlayerConfig::default()).expect("play");
     let mut frames = player.video_frames();
@@ -3868,11 +3867,10 @@ async fn a_viewer_kept_open_closes_when_its_node_shuts_down() {
     let _viewer_link = connected(&viewer, RelayConfig::iroh(relay.iroh_id)).await;
     let subscription = step(
         "subscribe timeout",
-        viewer.subscribe("channel/main", Reach::Relays),
+        viewer.subscribe_kept_open("channel/main", Reach::Relays),
     )
     .await
-    .expect("a viewer without a token reads channel/")
-    .keep_open();
+    .expect("a viewer without a token reads channel/");
     assert!(subscription.keeps_open());
     let remote = subscription.remote_broadcast();
 

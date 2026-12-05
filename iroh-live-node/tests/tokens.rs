@@ -320,28 +320,6 @@ async fn a_direct_ticket_presents_its_token() {
     mallory.shutdown().await;
 }
 
-/// A ticket read over a session its token opened ignores `keep_open`, since that session is not dialed again.
-#[tokio::test]
-#[traced_test]
-async fn a_tickets_session_ignores_keep_open() {
-    let alice = Peer::bare(closed_config()).await;
-    let bob = Peer::bare(NodeConfig::default()).await;
-    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
-
-    let ticket = cam.ticket().with_token(viewer_token(&bob, &alice));
-    let subscription = step("bob subscribes", bob.node.subscribe_ticket(&ticket))
-        .await
-        .expect("the token admits bob")
-        .keep_open();
-    assert!(!subscription.keeps_open());
-
-    cam.unpublish();
-    step("the subscription stays open", subscription.closed()).await;
-
-    alice.shutdown().await;
-    bob.shutdown().await;
-}
-
 /// A publisher that wants no token serves a ticket that carries one.
 #[tokio::test]
 #[traced_test]

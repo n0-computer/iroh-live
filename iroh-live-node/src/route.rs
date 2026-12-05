@@ -10,10 +10,7 @@
 //! into an origin of the ticket's subscription and are served nothing.
 
 use std::{
-    sync::{
-        Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -85,10 +82,7 @@ struct SubscriptionInner {
     /// Cancelled once nothing serves the path, or with the route table.
     ended: CancellationToken,
     /// Whether the follow task waits for a new route once nothing serves the path.
-    keep_open: Arc<AtomicBool>,
-    /// Whether the follow task can wait for a new route: it follows every
-    /// identity at the path, and has a stream of the routes to wait on.
-    may_keep_open: bool,
+    keep_open: bool,
     /// Follows the path for as long as the subscription lives.
     _follow: AbortOnDropHandle<()>,
     /// The link the subscription reads from, if it does not follow the whole table.
@@ -206,21 +200,25 @@ impl Subscription {
     ///
     /// `pin` is the link that serves the subscription, if `origin` holds
     /// routes of other links too. `identity` is the one the subscription
-    /// follows, if limited to one. Must run inside a tokio runtime.
+    /// follows, if limited to one. With `keep_open`, the subscription waits
+    /// for a new route once nothing serves the path, unless it follows one
+    /// identity. Must run inside a tokio runtime.
     pub(crate) fn new(
         path: Path,
         origin: origin::Consumer,
         broadcast: broadcast::Consumer,
         pin: Option<LinkId>,
         identity: Option<Identity>,
+        keep_open: bool,
         shared: Weak<Shared>,
     ) -> Self {
         let routes = Routes::new(&origin, &path);
         let current = watch::Sender::new(broadcast);
         let ended = CancellationToken::new();
-        let keep_open = Arc::new(AtomicBool::new(false));
         let following = origin.follow(&path, identity.clone()).ok();
-        let may_keep_open = identity.is_none() && following.is_some();
+        // A pinned subscription closes with its identity, and one without a
+        // stream of routes has nothing to wait on.
+        let keep_open = keep_open && identity.is_none() && following.is_some();
         // A subscription made outside a node waits for its route table alone.
         let shutdown = shared
             .upgrade()
@@ -233,7 +231,7 @@ impl Subscription {
             following,
             current.clone(),
             ended.clone(),
-            keep_open.clone(),
+            keep_open,
             shutdown,
         ));
         Self {
@@ -243,7 +241,6 @@ impl Subscription {
                 current,
                 ended,
                 keep_open,
-                may_keep_open,
                 _follow: AbortOnDropHandle::new(follow),
                 pin,
                 routes: Mutex::new(routes),
@@ -390,41 +387,12 @@ impl Subscription {
         Some((link, state.links.get(&link)?))
     }
 
-    /// Keeps the subscription open while nothing serves the path, and returns it.
-    ///
-    /// For a path that sources take turns at, with gaps between the turns.
-    /// Without this, the subscription closes once no route has served the
-    /// path for a moment. With it, the subscription waits for the next route,
-    /// and closes once the node shuts down. Meanwhile
-    /// [`broadcast`](Self::broadcast) returns the ended broadcast. Every clone
-    /// shares the setting, since they share one subscription: a clone that
-    /// keeps open keeps the others open too, and a `RemoteBroadcast` made
-    /// from any of them afterwards.
-    ///
-    /// Some subscriptions ignore it, since no new route can come: one pinned
-    /// to one identity, as [`Session::subscribe`] returns, which closes with
-    /// that identity, one that reads a ticket over a session its token
-    /// opened, which is not dialed again, and one that has closed already.
-    /// [`keeps_open`](Self::keeps_open) then reports `false`.
-    #[must_use]
-    pub fn keep_open(self) -> Self {
-        let inner = &self.inner;
-        if inner.may_keep_open
-            && inner.ticket_session.get().is_none()
-            && !inner.ended.is_cancelled()
-        {
-            inner.keep_open.store(true, Ordering::Relaxed);
-        }
-        self
-    }
-
     /// Reports whether the subscription stays open while nothing serves the path.
     ///
-    /// `false` once the subscription has closed. See
-    /// [`keep_open`](Self::keep_open).
+    /// True for one from [`Node::subscribe_kept_open`] until it closes.
     #[must_use]
     pub fn keeps_open(&self) -> bool {
-        self.inner.keep_open.load(Ordering::Relaxed) && !self.inner.ended.is_cancelled()
+        self.inner.keep_open && !self.inner.ended.is_cancelled()
     }
 
     /// Returns the broadcasts that serve the path, the current one first.
@@ -455,7 +423,7 @@ impl Subscription {
     ///
     /// A pinned subscription never moves to another identity, and ends once
     /// its own no longer serves the path. One that
-    /// [keeps open](Self::keep_open) ends once the node shuts down.
+    /// [keeps open](Self::keeps_open) ends once the node shuts down.
     /// Cancellation safe.
     pub async fn closed(&self) {
         self.inner.ended.cancelled().await;
@@ -482,7 +450,7 @@ async fn follow(
     mut following: Option<origin::Following>,
     current: watch::Sender<broadcast::Consumer>,
     ended: CancellationToken,
-    keep_open: Arc<AtomicBool>,
+    keep_open: bool,
     shutdown: CancellationToken,
 ) {
     let _ended = ended.drop_guard();
@@ -529,7 +497,7 @@ async fn follow(
             }
             _ if identity.is_none()
                 && following.is_some()
-                && keep_open.load(Ordering::Relaxed)
+                && keep_open
                 && !shutdown.is_cancelled() =>
             {
                 info!(%path, "nothing serves the path, waiting for a route");
@@ -553,7 +521,7 @@ pub(crate) async fn subscribe_ticket(
     let claim = node.claim_path(peer, path)?;
     let subscription = match ticket.token() {
         Some(token) => subscribe_presenting(node, path.clone(), peer, token.clone()).await?,
-        None => subscribe(node, path.clone(), Reach::Both(peer)).await?,
+        None => subscribe(node, path.clone(), Reach::Both(peer), false).await?,
     };
     Ok(subscription.holding(claim))
 }
@@ -580,7 +548,7 @@ async fn subscribe_presenting(
     let table = node.shared.table.consume();
     if let Ok(broadcast) = table.request(&path, None).await {
         debug!(%path, "resolved through an existing route");
-        return Ok(subscription(&node.shared, path, table, broadcast));
+        return Ok(subscription(&node.shared, path, table, broadcast, false));
     }
     if peer == node.shared.id {
         return Err(e!(Error::NoRoute { path }));
@@ -597,7 +565,7 @@ async fn subscribe_presenting(
             Err(err) => return Err(err),
         },
     };
-    outcome(&node.shared, path, table, resolved)
+    outcome(&node.shared, path, table, resolved, false)
 }
 
 /// Opens a session with `peer` that presents `token`, for one ticket subscription to `path`.
@@ -641,6 +609,7 @@ async fn ticket_session(
         broadcast,
         Some(session.inner.link),
         None,
+        false,
         Arc::downgrade(&node.shared),
     );
     Ok(subscription.holding_ticket_session(held))
@@ -705,6 +674,7 @@ async fn subscribe_through_relay(
         broadcast,
         Some(link.id()),
         None,
+        false,
         Arc::downgrade(&node.shared),
     );
     Ok(subscription.holding_ticket_link(link))
@@ -746,10 +716,14 @@ fn live_route(event: &RouteEvent) -> Option<&moq_net::announce::Announce> {
 }
 
 /// Resolves `path` in the route table, for [`Node::subscribe`](crate::Node::subscribe).
+///
+/// With `keep_open`, the subscription waits through gaps, as
+/// [`Node::subscribe_kept_open`](crate::Node::subscribe_kept_open) asks.
 pub(crate) async fn subscribe(
     node: &Node,
     path: Path,
     reach: Reach,
+    keep_open: bool,
 ) -> Result<Subscription, Error> {
     check_path(&path)?;
     if node.shared.shutdown.is_cancelled() {
@@ -759,7 +733,13 @@ pub(crate) async fn subscribe(
     // A route the table already knows answers at once.
     if let Ok(broadcast) = table.request(&path, None).await {
         debug!(%path, "resolved through an existing route");
-        return Ok(subscription(&node.shared, path, table, broadcast));
+        return Ok(subscription(
+            &node.shared,
+            path,
+            table,
+            broadcast,
+            keep_open,
+        ));
     }
 
     let (dial, relays) = match reach {
@@ -775,7 +755,7 @@ pub(crate) async fn subscribe(
         }
         debug!(%path, "waiting for a relay to route the path");
         let resolved = routed(&table, &path).await;
-        return outcome(&node.shared, path, table, resolved);
+        return outcome(&node.shared, path, table, resolved, keep_open);
     };
 
     debug!(%path, peer = %peer.fmt_short(), relays, "dialing the publisher");
@@ -785,7 +765,7 @@ pub(crate) async fn subscribe(
     };
     tokio::pin!(routed);
     let connected = tokio::select! {
-        resolved = &mut routed => return outcome(&node.shared, path, table, resolved),
+        resolved = &mut routed => return outcome(&node.shared, path, table, resolved, keep_open),
         connected = node.connect(peer) => connected,
     };
     match connected {
@@ -800,7 +780,7 @@ pub(crate) async fn subscribe(
             // The session ending is the end of the wait unless a relay can
             // still bring the path.
             let closed = tokio::select! {
-                resolved = &mut routed => return outcome(&node.shared, path, table, resolved),
+                resolved = &mut routed => return outcome(&node.shared, path, table, resolved, keep_open),
                 closed = session.closed() => closed,
             };
             if !relays {
@@ -818,7 +798,7 @@ pub(crate) async fn subscribe(
         Err(err) => return Err(err),
     }
     let resolved = routed.await;
-    outcome(&node.shared, path, table, resolved)
+    outcome(&node.shared, path, table, resolved, keep_open)
 }
 
 /// Reports whether a session closed with `code` because the peer refused it.
@@ -855,22 +835,25 @@ fn outcome(
     path: Path,
     table: origin::Consumer,
     resolved: Result<broadcast::Consumer, moq_net::Error>,
+    keep_open: bool,
 ) -> Result<Subscription, Error> {
     match resolved {
-        Ok(broadcast) => Ok(subscription(shared, path, table, broadcast)),
+        Ok(broadcast) => Ok(subscription(shared, path, table, broadcast, keep_open)),
         Err(moq_net::Error::Closed) => Err(e!(Error::ShutDown)),
         Err(source) => Err(e!(Error::Unresolved { path, source })),
     }
 }
 
-/// Returns a subscription to `path` that follows the route table.
+/// Returns a subscription to `path` that follows the route table, and waits through gaps with `keep_open`.
 fn subscription(
     shared: &Arc<Shared>,
     path: Path,
     table: origin::Consumer,
     broadcast: broadcast::Consumer,
+    keep_open: bool,
 ) -> Subscription {
-    Subscription::new(path, table, broadcast, None, None, Arc::downgrade(shared))
+    let shared = Arc::downgrade(shared);
+    Subscription::new(path, table, broadcast, None, None, keep_open, shared)
 }
 
 #[cfg(test)]
@@ -885,14 +868,18 @@ mod tests {
     struct Followed {
         current: watch::Sender<broadcast::Consumer>,
         ended: CancellationToken,
-        keep_open: Arc<AtomicBool>,
         shutdown: CancellationToken,
         _task: AbortOnDropHandle<()>,
     }
 
     impl Followed {
-        /// Resolves `path` in `table` and follows it, pinned to `identity` if given.
-        async fn start(table: &origin::Producer, path: &str, identity: Option<Identity>) -> Self {
+        /// Resolves `path` in `table` and follows it, pinned to `identity` if given, waiting through gaps with `keep_open`.
+        async fn start(
+            table: &origin::Producer,
+            path: &str,
+            identity: Option<Identity>,
+            keep_open: bool,
+        ) -> Self {
             let path = Path::new(path).expect("a path");
             let consumer = table.consume();
             let broadcast =
@@ -902,7 +889,6 @@ mod tests {
                     .expect("a route serves the path");
             let current = watch::Sender::new(broadcast);
             let ended = CancellationToken::new();
-            let keep_open = Arc::new(AtomicBool::new(false));
             let shutdown = CancellationToken::new();
             let following = consumer.follow(&path, identity.clone()).ok();
             let task = tokio::spawn(follow(
@@ -912,13 +898,12 @@ mod tests {
                 following,
                 current.clone(),
                 ended.clone(),
-                keep_open.clone(),
+                keep_open,
                 shutdown.clone(),
             ));
             Self {
                 current,
                 ended,
-                keep_open,
                 shutdown,
                 _task: AbortOnDropHandle::new(task),
             }
@@ -959,7 +944,7 @@ mod tests {
     async fn a_cheaper_instance_taking_over_moves_the_subscription() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 5);
-        let followed = Followed::start(&table, "cam", None).await;
+        let followed = Followed::start(&table, "cam", None, false).await;
         assert_eq!(followed.identity(), Some(first.identity()));
 
         let second = route(&table, "cam", 1);
@@ -972,7 +957,7 @@ mod tests {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 1);
         let second = route(&table, "cam", 5);
-        let followed = Followed::start(&table, "cam", None).await;
+        let followed = Followed::start(&table, "cam", None, false).await;
         assert_eq!(followed.identity(), Some(first.identity()));
 
         drop(first);
@@ -984,7 +969,7 @@ mod tests {
     async fn a_successor_that_routes_just_after_the_end_takes_over() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 1);
-        let followed = Followed::start(&table, "cam", None).await;
+        let followed = Followed::start(&table, "cam", None, false).await;
         // Long enough that the end is not a quick one.
         tokio::time::sleep(Duration::from_millis(1100)).await;
 
@@ -1005,7 +990,8 @@ mod tests {
             .await
             .expect("resolved in time")
             .expect("a route serves the path");
-        let subscription = Subscription::new(path, consumer, broadcast, None, None, Weak::new());
+        let subscription =
+            Subscription::new(path, consumer, broadcast, None, None, false, Weak::new());
         let mut broadcasts = subscription.broadcasts();
         let next = async |broadcasts: &mut (dyn Stream<Item = broadcast::Consumer> + Unpin)| {
             tokio::time::timeout(TIMEOUT, n0_future::StreamExt::next(broadcasts))
@@ -1025,7 +1011,7 @@ mod tests {
     async fn the_subscription_ends_once_nothing_serves_the_path() {
         let table = moq_tokio::origin::spawn();
         let only = route(&table, "cam", 1);
-        let followed = Followed::start(&table, "cam", None).await;
+        let followed = Followed::start(&table, "cam", None, false).await;
 
         drop(only);
         followed.ends().await;
@@ -1035,8 +1021,7 @@ mod tests {
     async fn a_subscription_kept_open_waits_through_a_gap() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 1);
-        let followed = Followed::start(&table, "cam", None).await;
-        followed.keep_open.store(true, Ordering::Relaxed);
+        let followed = Followed::start(&table, "cam", None, true).await;
 
         drop(first);
         tokio::time::sleep(REASK_PAUSE * 5).await;
@@ -1054,8 +1039,7 @@ mod tests {
     async fn a_subscription_kept_open_ends_with_the_node() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 1);
-        let followed = Followed::start(&table, "cam", None).await;
-        followed.keep_open.store(true, Ordering::Relaxed);
+        let followed = Followed::start(&table, "cam", None, true).await;
 
         drop(first);
         tokio::time::sleep(REASK_PAUSE * 3).await;
@@ -1064,11 +1048,12 @@ mod tests {
         followed.ends().await;
     }
 
-    /// Returns a subscription to `path` in `table`, pinned to `identity` if given.
+    /// Returns a subscription to `path` in `table`, kept open as asked, pinned to `identity` if given.
     async fn subscription(
         table: &origin::Producer,
         path: &str,
         identity: Option<Identity>,
+        keep_open: bool,
     ) -> Subscription {
         let path = Path::new(path).expect("a path");
         let consumer = table.consume();
@@ -1076,31 +1061,33 @@ mod tests {
             .await
             .expect("resolved in time")
             .expect("a route serves the path");
-        Subscription::new(path, consumer, broadcast, None, identity, Weak::new())
+        Subscription::new(
+            path,
+            consumer,
+            broadcast,
+            None,
+            identity,
+            keep_open,
+            Weak::new(),
+        )
     }
 
     #[tokio::test]
-    async fn keep_open_is_shared_by_clones_and_ignored_once_closed_or_pinned() {
+    async fn keeps_open_reports_the_option_until_the_subscription_closes() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 1);
 
-        let open = subscription(&table, "cam", None).await;
-        let clone = open.clone().keep_open();
-        assert!(clone.keeps_open());
-        assert!(open.keeps_open(), "a clone shares the setting");
-
-        let pinned = subscription(&table, "cam", Some(first.identity()))
-            .await
-            .keep_open();
+        let open = subscription(&table, "cam", None, true).await;
+        assert!(open.keeps_open());
+        let pinned = subscription(&table, "cam", Some(first.identity()), true).await;
         assert!(!pinned.keeps_open(), "a pinned subscription keeps open");
+        let plain = subscription(&table, "cam", None, false).await;
+        assert!(!plain.keeps_open());
 
-        let ended = subscription(&table, "cam", None).await;
         drop(first);
-        tokio::time::timeout(TIMEOUT, ended.closed())
+        tokio::time::timeout(TIMEOUT, plain.closed())
             .await
             .expect("the subscription ended in time");
-        let ended = ended.keep_open();
-        assert!(!ended.keeps_open(), "a closed subscription keeps open");
         assert!(open.keeps_open(), "a kept-open one closed in the gap");
     }
 
@@ -1108,8 +1095,7 @@ mod tests {
     async fn a_pinned_subscription_kept_open_still_ends_with_its_instance() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 1);
-        let followed = Followed::start(&table, "cam", Some(first.identity())).await;
-        followed.keep_open.store(true, Ordering::Relaxed);
+        let followed = Followed::start(&table, "cam", Some(first.identity()), true).await;
 
         drop(first);
         followed.ends().await;
@@ -1119,7 +1105,7 @@ mod tests {
     async fn a_pinned_subscription_never_moves_to_another_instance() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 5);
-        let followed = Followed::start(&table, "cam", Some(first.identity())).await;
+        let followed = Followed::start(&table, "cam", Some(first.identity()), false).await;
 
         let _second = route(&table, "cam", 1);
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1132,7 +1118,7 @@ mod tests {
     async fn a_pinned_subscription_stays_while_its_instance_serves() {
         let table = moq_tokio::origin::spawn();
         let first = route(&table, "cam", 1);
-        let followed = Followed::start(&table, "cam", Some(first.identity())).await;
+        let followed = Followed::start(&table, "cam", Some(first.identity()), false).await;
 
         let other = route(&table, "other", 1);
         tokio::time::sleep(Duration::from_millis(200)).await;

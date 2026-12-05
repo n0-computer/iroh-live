@@ -133,8 +133,8 @@ The browser viewer reloads the broadcast when it ends, and does the same. A view
 watches one source, by its ticket or with `--endpoint-id`, stops when that
 source stops.
 
-From Rust, `Subscription::keep_open` asks for the same behaviour. A remote
-broadcast made from the subscription afterwards waits through the gaps too:
+From Rust, `Node::subscribe_kept_open` asks for the same behaviour. A
+remote broadcast made from the subscription waits through the gaps too:
 
 ```rust,no_run
 use iroh::EndpointId;
@@ -146,9 +146,8 @@ use iroh_live::{
 async fn watch_channel(node: &Node, relay: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
     let _link = node.attach_relay(RelayConfig::iroh(relay))?;
     let subscription = node
-        .subscribe("channel/main", Reach::Relays)
-        .await?
-        .keep_open();
+        .subscribe_kept_open("channel/main", Reach::Relays)
+        .await?;
     let player = subscription
         .remote_broadcast()
         .play(PlayerConfig::default())?;

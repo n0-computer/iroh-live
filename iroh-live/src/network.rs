@@ -31,7 +31,7 @@ pub trait SubscriptionExt: sealed::Sealed {
     /// it was resolved in, so a change of route does not end it, and its
     /// players adapt to the link that serves it. A subscription on one
     /// session re-resolves through that session only. One that
-    /// [keeps open](Subscription::keep_open) reads each broadcast the
+    /// [keeps open](Subscription::keeps_open) reads each broadcast the
     /// subscription moves to, waits through the gaps between them, and
     /// closes with the subscription. It reads the broadcasts the
     /// subscription hands it rather than the route table, so its
