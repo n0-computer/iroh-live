@@ -152,31 +152,7 @@ impl IrohSessions {
             }
             admitted = self.admit(connection) => admitted?,
         };
-        let Admitted {
-            session,
-            driver,
-            expires,
-            bound,
-            recheck,
-            access_changes,
-            pull,
-            serving,
-        } = admitted;
-        // Held while the session runs.
-        let _pull = pull.map(|(pull, name)| crate::hold_pull(pull, name));
-        let drains = serving.is_some();
-        self.run(
-            session,
-            driver,
-            expires,
-            bound,
-            &recheck,
-            access_changes,
-            drains,
-        )
-        .await;
-        // Counted in moq-relay's drain until the session ended.
-        drop(serving);
+        self.run(admitted).await;
         Ok(())
     }
 
@@ -412,21 +388,24 @@ impl IrohSessions {
     /// reconnect, and moq-relay's drain asks it the same. A session asked to
     /// leave is still decided: it closes when its authorization expires or
     /// is refused, if that comes before the client leaves. A session that
-    /// arrived after the drain started `drains` not, and gets no GOAWAY.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the parts of one admitted session"
-    )]
-    async fn run(
-        &self,
-        session: moq_net::Session,
-        driver: moq_net::Driver,
-        mut expires: Option<SystemTime>,
-        mut bound: Option<SystemTime>,
-        recheck: &[Decided],
-        access_changes: watch::Receiver<u64>,
-        drains: bool,
-    ) {
+    /// arrived after the drain started gets no GOAWAY.
+    async fn run(&self, admitted: Admitted) {
+        let Admitted {
+            session,
+            driver,
+            mut expires,
+            mut bound,
+            recheck,
+            access_changes,
+            pull,
+            serving,
+        } = admitted;
+        let drains = serving.is_some();
+        // Held while the session runs, and `serving` counts it in moq-relay's drain.
+        let _held = (
+            pull.map(|(pull, name)| crate::hold_pull(pull, name)),
+            serving,
+        );
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
@@ -489,7 +468,7 @@ impl IrohSessions {
                         access_changes = None;
                         continue;
                     }
-                    deciding = Some(Box::pin(self.decide_again(recheck, expires)));
+                    deciding = Some(Box::pin(self.decide_again(&recheck, expires)));
                 }
                 decided = poll_some(&mut deciding) => {
                     deciding = None;
