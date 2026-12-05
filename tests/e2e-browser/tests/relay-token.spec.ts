@@ -1,6 +1,7 @@
 import { chromium, test, expect, Page } from "@playwright/test";
 import { mkdirSync } from "fs";
 import { join } from "path";
+import { isLoopback } from "../../../iroh-live-relay/web/src/token";
 import { writeAuthKey } from "../fixtures/auth";
 import { expectVideoContent, startTicketPublisher } from "../fixtures/publisher";
 import {
@@ -51,48 +52,28 @@ async function recordSessions(page: Page): Promise<() => Promise<Session[]>> {
   await page.addInitScript(() => {
     const sessions: { kind: string; url: string; closed: boolean }[] = [];
     (window as any).__sessions = sessions;
-    // A page that is not a secure context has no WebTransport.
-    const NativeWebTransport = (window as any).WebTransport;
-    if (NativeWebTransport) {
-      (window as any).WebTransport = class extends NativeWebTransport {
-        constructor(url: string | URL, options?: object) {
+    // Replaces the constructor `name` with one that records each session it
+    // opens, and marks it closed once `onClose` sees it close. A page that is
+    // not a secure context has no WebTransport, and only some browsers have
+    // `WebSocketStream`, so a missing one is left alone.
+    const record = (name: string, kind: string, onClose: (session: any, done: () => void) => void) => {
+      const Native = (window as any)[name];
+      if (!Native) return;
+      (window as any)[name] = class extends Native {
+        constructor(url: string | URL, options?: unknown) {
           super(url, options);
-          const session = { kind: "webtransport", url: String(url), closed: false };
+          const session = { kind, url: String(url), closed: false };
           sessions.push(session);
-          const close = () => (session.closed = true);
-          (this as any).closed.then(close, close);
+          onClose(this, () => (session.closed = true));
         }
       };
-    }
-    const NativeWebSocket = window.WebSocket;
-    (window as any).WebSocket = class extends NativeWebSocket {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        const session = { kind: "websocket", url: String(url), closed: false };
-        sessions.push(session);
-        this.addEventListener("close", () => (session.closed = true));
-      }
     };
-    const NativeWebSocketStream = (window as any).WebSocketStream;
-    if (NativeWebSocketStream) {
-      (window as any).WebSocketStream = class extends NativeWebSocketStream {
-        constructor(url: string | URL, options?: object) {
-          super(url, options);
-          const session = { kind: "websocket", url: String(url), closed: false };
-          sessions.push(session);
-          const close = () => (session.closed = true);
-          (this as any).closed.then(close, close);
-        }
-      };
-    }
+    const settled = (session: any, done: () => void) => session.closed.then(done, done);
+    record("WebTransport", "webtransport", settled);
+    record("WebSocket", "websocket", (session, done) => session.addEventListener("close", done));
+    record("WebSocketStream", "websocket", settled);
   });
   return () => page.evaluate(() => (window as any).__sessions as Session[]);
-}
-
-/** Returns whether `url` names this machine. */
-function isLoopback(url: string): boolean {
-  const host = new URL(url).hostname;
-  return host === "localhost" || host === "[::1]" || host.startsWith("127.");
 }
 
 /**
@@ -105,7 +86,7 @@ function expectNoCleartextToken(sessions: Session[], token: string) {
     (session) =>
       session.kind === "websocket" &&
       new URL(session.url).protocol === "ws:" &&
-      !isLoopback(session.url) &&
+      !isLoopback(new URL(session.url).hostname) &&
       session.url.includes(token)
   );
   expect(cleartext).toEqual([]);
