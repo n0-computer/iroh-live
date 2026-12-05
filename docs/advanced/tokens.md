@@ -121,7 +121,10 @@ cargo run -p iroh-live-node --example delegated_publisher
 
 A relay link presents its tokens on every dial, the first as the connection
 credential. A JWT and an rcan chain travel the same way. `RelayLink::tokens().set`
-replaces them on a live link, before the old ones expire:
+replaces them on a live link, before the old ones expire. A session keeps
+the token it opened with, so renewing it is a reconnect: when the old token
+expires, `iroh-live-relay` asks the link to reconnect, and the link dials
+with the new token without reporting a refusal:
 
 ```rust,no_run
 use iroh::EndpointId;

@@ -51,8 +51,10 @@ const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 /// It decides each session with the relay's [`Access::set_iroh_policy`], by
 /// default [`Access::default_iroh_policy`]. A rejection closes
 /// the session with the rejection's code. An authorization's grant bounds
-/// what the client publishes into the cluster and what it reads from it,
-/// and the session closes when the authorization expires.
+/// what the client publishes into the cluster and what it reads from it.
+/// When the authorization expires the session gets a GOAWAY, so a client
+/// that renewed its token reconnects with it, and one that did not is
+/// refused as expired.
 #[derive(Clone, derive_more::Debug)]
 pub(crate) struct IrohSessions {
     #[debug(skip)]
@@ -161,6 +163,18 @@ impl IrohSessions {
             }),
             Some((_, ticket)) => self.decide_ticket(peer, &dialed, ticket).await,
         };
+        // A decision that expired already is refused here, or the session
+        // would be asked to reconnect as soon as it ran, again and again.
+        let admitted = admitted.and_then(|(authorization, reads_ticket, decided)| {
+            if authorization
+                .expires
+                .is_some_and(|expires| expires <= SystemTime::now())
+            {
+                return Err(policy::Rejection::new("the authorization expired")
+                    .with_code(moq_net::Error::Expired));
+            }
+            Ok((authorization, reads_ticket, decided))
+        });
         let (authorization, reads_ticket, decided) = match admitted {
             Ok(admitted) => admitted,
             Err(rejection) => {
@@ -376,12 +390,15 @@ impl IrohSessions {
                 }
                 () = self.shutdown.cancelled() => break Ending::Close(moq_net::Error::Cancel),
                 () = until(deadline) => {
+                    // Asked to reconnect either way: a client that renewed its
+                    // token moves to a new session with it, and one that did
+                    // not is refused as expired when it dials again.
                     if bounded {
                         info!("the iroh client's session reached --max-session, asking it to reconnect");
-                        break Ending::Reconnect;
+                    } else {
+                        info!("the iroh client's authorization expired, asking it to reconnect");
                     }
-                    info!("the iroh client's authorization expired, closing its session");
-                    break Ending::Close(moq_net::Error::Expired);
+                    break Ending::Reconnect;
                 }
                 live = changed => {
                     if !live {

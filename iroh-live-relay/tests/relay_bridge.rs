@@ -2316,6 +2316,45 @@ async fn a_relay_link_presents_a_fresh_token_when_it_redials() {
     holder.shutdown().await;
 }
 
+/// An iroh relay link that renewed its token before the old one expired moves to a new session, and reports no refusal.
+///
+/// At the old token's expiry the relay asks the client to reconnect, as at
+/// `--max-session`, and the client dials with the token set on it now.
+#[tokio::test]
+async fn a_renewed_token_moves_an_iroh_link_without_a_refusal() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let (_endpoint, holder) = relay_node().await;
+    let _cam = publish_at(&holder, "tokens/cam");
+    let first = jwt(
+        &keys,
+        expiring_at(
+            claims(&["tokens"], &[""]),
+            SystemTime::now() + Duration::from_secs(3),
+        ),
+    );
+    let link = attach_with_token(&holder, &relay, Some(first));
+    let statuses = record_statuses(&link);
+    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+    let fresh = jwt(&keys, claims(&["tokens"], &[""]))
+        .parse()
+        .expect("not empty");
+    link.tokens().set(vec![fresh]);
+    // Past the first token's expiry and the drain after it.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+    status_becomes(&link, RelayStatus::Connected).await;
+    let seen = statuses.seen();
+    assert!(
+        !seen
+            .iter()
+            .any(|status| matches!(status, RelayStatus::Refused(_))),
+        "a renewed token's link reported a refusal: {seen:?}"
+    );
+    holder.shutdown().await;
+}
+
 /// An https relay link presents the tokens set on it, so its route outlives the first token.
 #[tokio::test]
 async fn an_https_relay_link_presents_a_fresh_token() {

@@ -248,7 +248,9 @@ impl RelayLink {
     ///
     /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial,
     /// and a media relay that refused the old ones is dialed again at once. Set new
-    /// ones before the old ones expire.
+    /// ones before the old ones expire: iroh-live-relay asks the link to
+    /// reconnect when the token its session presented expires, and the link
+    /// then presents the new ones without reporting a refusal.
     #[must_use]
     pub fn tokens(&self) -> auth::Tokens {
         self.inner.tokens.clone()

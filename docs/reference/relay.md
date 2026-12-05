@@ -104,8 +104,10 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   seconds. The client sees no refusal. A browser gets no GOAWAY: moq-relay
   closes its session as expired, and the viewer dials again. The bound runs
   from the session's first admission, so a fresh token a browser presents
-  in band does not extend it. A session whose token expires first closes as
-  expired.
+  in band does not extend it. When an iroh client's token expires first, the
+  media relay sends a GOAWAY too: a client that renewed its token moves to a
+  new session with it, and one that did not is refused as expired when it
+  dials again. A browser's session closes as expired.
 - A token valid for longer than `--max-token-lifetime` is refused, and so is
   a token without an expiry. The bound holds for every link of a chain,
   since each holder can delegate until its own link expires: a chain with a
