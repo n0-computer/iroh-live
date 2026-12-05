@@ -1,10 +1,11 @@
 use clap::Parser;
 use iroh_live_node::{
     SessionRequest,
-    policy::{Event, PeerRequest},
+    policy::{Event, PeerRequest, PublishOwnPaths},
 };
 
 use super::*;
+use crate::default_path_ownership;
 
 #[derive(Parser)]
 struct Cli {
@@ -131,12 +132,12 @@ fn a_relay_that_admits_no_reader_is_refused() {
 fn a_custom_iroh_policy_needs_a_private_relay() {
     let err = load(&["--auth-open"])
         .expect("open")
-        .set_iroh_policy(PublishOwnPaths(relay_paths()))
+        .set_iroh_policy(PublishOwnPaths(default_path_ownership()))
         .expect_err("browsers would read everything");
     assert!(err.to_string().contains("private relay"), "{err}");
     load(&["--auth-public-subscribe", "demo"])
         .expect("private")
-        .set_iroh_policy(PublishOwnPaths(relay_paths()))
+        .set_iroh_policy(PublishOwnPaths(default_path_ownership()))
         .expect("a private relay");
 }
 
@@ -420,13 +421,78 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
 #[test]
 fn an_auth_url_without_an_iroh_verifier_warns() {
     let access = load(&["--auth-url", "https://auth.example"]).expect("private");
-    assert!(matches!(access.browsers, Browsers::AuthServer));
+    assert!(access.auth_server);
     assert!(
         access
             .warnings
             .iter()
-            .any(|warning| warning.contains("--auth-url decides browsers only"))
+            .any(|warning| warning.contains("--auth-url decides unidentified clients only"))
     );
+}
+
+/// With `--auth-url`, browsers still load the viewer and its pin over plain HTTP, which warns as it does without.
+#[test]
+fn an_auth_url_on_plain_http_warns() {
+    let warns = |bind: &str| {
+        load(&["--auth-url", "https://auth.example", "--bind", bind])
+            .expect("private")
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("plain HTTP"))
+    };
+    assert!(warns("[::]:4443"));
+    assert!(!warns("127.0.0.1:4443"));
+}
+
+/// `--auth-url` with a principal: the server decides browsers, and the principal's chains decide iroh clients.
+#[test]
+fn an_auth_url_with_a_principal_decides_iroh_clients_by_chain() {
+    let team = iroh::SecretKey::generate();
+    let access = load(&[
+        "--auth-url",
+        "https://auth.example",
+        "--rcan-principal",
+        &team.public().to_string(),
+    ])
+    .expect("private");
+    assert!(access.auth_server);
+    assert!(
+        !access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("decides unidentified clients only")),
+        "{:?}",
+        access.warnings
+    );
+    assert!(
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("plain HTTP")),
+        "{:?}",
+        access.warnings
+    );
+    assert!(anonymous_iroh(&access).is_none(), "no public area");
+    let device = iroh::SecretKey::generate();
+    let chain = moq_ext_access::policy::Chain::issue(
+        team.as_signing_key(),
+        device.public().as_verifying_key(),
+        &moq_ext_access::policy::MoqCapability::new()
+            .with_subscribe("demo".parse::<Prefix>().expect("a prefix")),
+        SystemTime::now() + Duration::from_secs(3600),
+    )
+    .to_token();
+    let request = PeerRequest::new(
+        device.public(),
+        SessionRequest::default().with_token(chain),
+        Event::Connect,
+    );
+    let grant =
+        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+            .expect("the principal's chain")
+            .grant;
+    assert!(grant.allows_subscribe("demo/stage"));
+    assert!(!grant.allows_subscribe("live/someone/cam"));
 }
 
 /// A session's `--max-session` bound runs from its first admission, however late a token comes.
@@ -459,11 +525,21 @@ fn the_relays_own_id_is_no_principal() {
 }
 
 #[test]
-fn the_owned_roots_are_the_roots_of_relay_paths() {
-    let (live_paths, _room_paths) = relay_paths();
-    assert_eq!(
-        owned_roots(),
-        [live_paths.root().to_string(), RoomPaths::ROOT.to_owned()]
-    );
-    assert_eq!(owned_roots(), ["live".to_owned(), "rooms".to_owned()]);
+fn a_public_publish_prefix_may_not_reach_the_rules_domain() {
+    let mut config = parse(&[
+        "--auth-public-publish",
+        "studio",
+        "--auth-public-subscribe",
+        "demo",
+    ]);
+    config.path_ownership = Arc::new(iroh_live_node::LivePaths::with_root(
+        "studio".parse().expect("a prefix"),
+    ));
+    let message = match Access::load(&config, iroh::SecretKey::generate().public()) {
+        Err(Error::AccessConfig { message, .. }) => message,
+        Err(other) => panic!("not an access error: {other:#}"),
+        Ok(_) => panic!("accepted a public prefix in the rule's domain"),
+    };
+    assert!(message.contains("studio/"), "{message}");
+    assert!(!message.contains("live/"), "{message}");
 }

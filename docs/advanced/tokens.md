@@ -133,7 +133,10 @@ cargo run -p iroh-live-node --example delegated_publisher
 
 A relay link presents its tokens on every dial, the first as the connection
 credential. A JWT and an rcan chain travel the same way. `RelayLink::tokens().set`
-replaces them on a live link, before the old ones expire:
+replaces them on a live link, before the old ones expire. A session keeps
+the token it opened with, so renewing it is a reconnect: when the old token
+expires, `iroh-live-relay` asks the link to reconnect, and the link dials
+with the new token without reporting a refusal:
 
 ```rust,no_run
 use iroh::EndpointId;
@@ -155,7 +158,8 @@ A `Chain` converts into a `Token` with `Token::from(chain)`, or `chain.into()`
 where a `Token` is expected. A chain needs an `iroh://` relay link, and a node
 bound with the key its last link names, through
 `EndpointConfig::with_secret_key`. An `https://` link reaches the media relay
-as a browser does, and browsers present JWTs only.
+as an [unidentified client](../reference/relay.md#access), as a browser
+does, and so presents JWTs only.
 
 When the media relay refuses the token, an `iroh://` link reports
 `RelayStatus::Refused(Refusal::Unauthorized)`, or `Refusal::Expired` for an
@@ -179,7 +183,7 @@ subscription drops, and a refused or expired token fails the subscribe with
 let shared = publication
     .ticket()
     .with_relay(relay)
-    .with_token(viewer_token)
+    .with_token(viewer_token)?
     .to_string();
 // The viewer's side.
 let subscription = node.subscribe_ticket(&shared.parse()?).await?;
@@ -228,14 +232,19 @@ and `Node::connect` never returns that session. If the viewer's route table
 already serves the path, the subscription reads it there and the token goes
 unused. A token the application presents itself with
 `ConnectOptions::with_token` is different: once the publisher accepted it,
-that session replaces the ones the node dialed without a token.
+that session replaces the ones the node dialed without a token or with
+another one. To renew a token before it expires, connect again with the new
+one. Only a connect while a dial with another token is still in flight fails,
+with `Error::TokenConflict`.
 
 ## On the media relay
 
-A media relay with `--auth-key` or `--rcan-principal` is private. Browsers
-present JWTs, and iroh clients present JWTs or rcan chains from a
-`--rcan-principal` key. Prefer chains for iroh clients: a chain is bound to
-the client's endpoint id, while a JWT works for whoever holds it. The
+A media relay with `--auth-key` or `--rcan-principal` is private.
+[Unidentified clients](../reference/relay.md#access), such as browsers,
+present bearer tokens (JWTs), and identified clients, iroh nodes, present
+JWTs or key-bound rcan chains from a `--rcan-principal` key. Prefer chains
+for iroh nodes: a chain is bound to the client's endpoint id, while a JWT
+works for whoever holds it. The
 [media relay's access rules](../reference/relay.md#access) say what each
 token grants, and how pulls and token lifetimes work.
 

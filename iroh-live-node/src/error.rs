@@ -149,11 +149,13 @@ pub enum Error {
     /// The media relay that a ticket names could not be reached.
     #[error("the media relay {} could not be reached", relay.fmt_short())]
     RelayUnreachable { relay: EndpointId },
-    /// A session with the peer presents another token.
+    /// A dial to the peer with another token is in flight.
     ///
-    /// A session presents one token, and a node keeps the sessions with one
-    /// peer to one token. Close the session with the other token first.
-    #[error("a session with {} presents another token", peer.fmt_short())]
+    /// A node keeps its sessions with one peer to one token, and the session
+    /// of a newly accepted token replaces the others. Two dials with
+    /// different tokens would race to replace each other, so the second
+    /// waits for the first to finish.
+    #[error("a dial to {} presents another token", peer.fmt_short())]
     TokenConflict { peer: EndpointId },
     /// The node has shut down.
     #[error("the node has shut down")]

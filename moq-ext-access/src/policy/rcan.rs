@@ -15,9 +15,12 @@ use moq_net::{Prefix, Prefixes};
 use n0_error::stack_error;
 use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
-use self::resource::{ResourceCap, Verbs, moq_resource};
+use self::resource::ResourceCap;
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
-use crate::{Grant, PeerId, token::RCAN_CHAIN_PREFIX as CHAIN_PREFIX};
+use crate::{
+    Grant, PeerId,
+    token::{MAX_CHAIN_BYTES, RCAN_CHAIN_PREFIX as CHAIN_PREFIX, chain_token},
+};
 
 mod resource;
 
@@ -33,9 +36,6 @@ pub const MAX_LINK_BYTES: usize = 2 * 1024;
 /// carry grants on resources under another first segment, which a moq node
 /// ignores.
 pub const MOUNT: &str = "moq";
-
-/// The most bytes an encoded chain may take.
-const MAX_CHAIN_BYTES: usize = 1 + MAX_LINKS * (2 + MAX_LINK_BYTES);
 
 /// An error from building or decoding a [`Chain`].
 #[stack_error(derive)]
@@ -161,30 +161,6 @@ impl MoqCapability {
         Grant {
             subscribe: self.subscribe.clone(),
             publish: self.publish.clone(),
-        }
-    }
-
-    /// Returns this capability in the resource form, under `mount`.
-    fn to_resource(&self, mount: &str) -> ResourceCap {
-        let mut cap = ResourceCap::default();
-        for (prefixes, verb) in [
-            (&self.subscribe, Verbs::READ),
-            (&self.publish, Verbs::WRITE),
-            (&self.pull, Verbs::USE),
-        ] {
-            for prefix in prefixes {
-                cap.grant_prefix(&moq_resource(mount, prefix), verb);
-            }
-        }
-        cap
-    }
-
-    /// Returns what `cap` grants on the moq paths under `mount`.
-    fn from_resource(cap: &ResourceCap, mount: &str) -> Self {
-        Self {
-            subscribe: cap.moq_prefixes(mount, Verbs::READ),
-            publish: cap.moq_prefixes(mount, Verbs::WRITE),
-            pull: cap.moq_prefixes(mount, Verbs::READ | Verbs::USE),
         }
     }
 
@@ -337,7 +313,7 @@ impl RcanVerifier {
                 err => Rejection::new(format!("invalid capability chain: {err:#}")),
             });
         }
-        Ok(MoqCapability::from_resource(&chain.meet, MOUNT).within(&self.root))
+        Ok(chain.meet.0.clone().within(&self.root))
     }
 }
 
@@ -346,12 +322,6 @@ where
     P: PeerId + Borrow<[u8; 32]>,
 {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
-        // Checked before decoding, which verifies every link's signature.
-        if Chain::principal_of(token)? != self.principal {
-            return Err(Rejection::new(
-                "another principal issued the capability chain",
-            ));
-        }
         self.verify_chain(&token.parse()?, request.peer(), Purpose::Session)
     }
 }
@@ -402,7 +372,7 @@ impl Chain {
         capability: &MoqCapability,
         expires: SystemTime,
     ) -> Self {
-        let cap = capability.to_resource(MOUNT);
+        let cap = ResourceCap(capability.clone());
         let link = Delegation::issue(principal, to, &cap, link_expiry(expires));
         Self {
             links: vec![link],
@@ -429,7 +399,7 @@ impl Chain {
         expires: SystemTime,
     ) -> Result<Self, ChainError> {
         let cap = match capability {
-            Some(capability) => capability.to_resource(MOUNT),
+            Some(capability) => ResourceCap(capability.clone()),
             None => self.meet.clone(),
         };
         if !self.meet.permits(&cap) {
@@ -503,16 +473,13 @@ impl Chain {
     /// Returns what the chain grants on moq paths: the meet of all links.
     #[must_use]
     pub fn capability(&self) -> MoqCapability {
-        MoqCapability::from_resource(&self.meet, MOUNT)
+        self.meet.0.clone()
     }
 
     /// Returns the chain as a token: `rcan2:` and the lowercase, unpadded base32 of [`to_bytes`](Self::to_bytes).
     #[must_use]
     pub fn to_token(&self) -> String {
-        let encoded = data_encoding::BASE32_NOPAD
-            .encode(&self.to_bytes())
-            .to_ascii_lowercase();
-        format!("{CHAIN_PREFIX}{encoded}")
+        chain_token(&self.to_bytes())
     }
 
     /// Returns the binary form: the postcard sequence of the encoded links.
@@ -544,6 +511,17 @@ impl Chain {
         if raw.iter().any(|link| link.len() > MAX_LINK_BYTES) {
             return Err(ChainError::TooLarge);
         }
+        // Each link must name the one before's audience as its issuer. Read
+        // from the unverified headers first, so a chain that anyone could
+        // extend with links of their own costs one signature, not one per link.
+        let keys = raw
+            .iter()
+            .map(|link| link_keys(link))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| ChainError::malformed("a link names no issuer and audience"))?;
+        if keys.windows(2).any(|pair| pair[1].0 != pair[0].1) {
+            return Err(ChainError::Broken);
+        }
         let links = raw
             .into_iter()
             .map(|link| Delegation::<ResourceCap>::decode(link).map_err(decode_error))
@@ -567,36 +545,6 @@ impl Chain {
             .reduce(|meet, cap| meet.meet(&cap))
             .expect("a chain has a link");
         Ok(Self { links, meet })
-    }
-
-    /// Returns the key that issued the first link of the chain `token`, without verifying a signature.
-    ///
-    /// A verifier refuses a chain of a principal it does not know with this,
-    /// before decoding it verifies every link's signature. The key is only a
-    /// claim until the chain decodes.
-    ///
-    /// # Errors
-    ///
-    /// Fails as decoding does for a token that is not a chain, too large,
-    /// empty or malformed up to its first link's issuer.
-    pub fn principal_of(token: &str) -> Result<VerifyingKey, ChainError> {
-        let bytes = token_bytes(token)?;
-        if bytes.len() > MAX_CHAIN_BYTES {
-            return Err(ChainError::TooLarge);
-        }
-        let (raw, _) = postcard::take_from_bytes::<Vec<&[u8]>>(&bytes)
-            .map_err(|err| ChainError::malformed(format!("not a sequence of links: {err}")))?;
-        let first = raw.first().ok_or(ChainError::Empty)?;
-        // An encoded link is its version byte 2, then the issuer's key.
-        let issuer = match first.split_first() {
-            Some((2, rest)) => rest
-                .get(..32)
-                .and_then(|key| <[u8; 32]>::try_from(key).ok()),
-            _ => None,
-        }
-        .ok_or_else(|| ChainError::malformed("the first link names no issuer"))?;
-        VerifyingKey::from_bytes(&issuer)
-            .map_err(|_| ChainError::malformed("the first link's issuer is not an ed25519 key"))
     }
 
     /// Reports whether `token` starts like a chain, without decoding it.
@@ -658,6 +606,19 @@ fn token_bytes(token: &str) -> Result<Vec<u8>, ChainError> {
     data_encoding::BASE32_NOPAD_NOCASE
         .decode(encoded.as_bytes())
         .map_err(|err| ChainError::malformed(format!("not base32: {err}")))
+}
+
+/// Returns the issuer and audience an encoded link names, without verifying its signature.
+///
+/// An encoded link is its version byte 2, the issuer's key and the
+/// audience's key, then the rest. Returns `None` for any other start.
+fn link_keys(link: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    let (2, rest) = link.split_first()? else {
+        return None;
+    };
+    let issuer = rest.get(..32)?.try_into().ok()?;
+    let audience = rest.get(32..64)?.try_into().ok()?;
+    Some((issuer, audience))
 }
 
 /// Maps rcan's error from decoding one link.
