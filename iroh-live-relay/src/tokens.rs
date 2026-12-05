@@ -11,7 +11,6 @@ use moq_ext_access::policy::{
     Authorization, Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, Revocations,
     TokenVerifier,
 };
-use moq_net::Prefix;
 
 use crate::{Config, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
 
@@ -284,6 +283,7 @@ mod tests {
     use iroh::SecretKey;
     use iroh_live_node::SessionRequest;
     use moq_ext_access::policy::{Event, MoqCapability};
+    use moq_net::Prefix;
 
     use super::*;
 
