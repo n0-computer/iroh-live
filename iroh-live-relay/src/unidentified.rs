@@ -106,8 +106,7 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Acce
         let access = access.clone();
         let task = held.spawn(
             async move {
-                let _pull = pull;
-                hold_lease(lease, recheck, &access, changes).await;
+                hold_lease(lease, recheck, pull, &access, changes).await;
             }
             .instrument(span),
         );
@@ -180,6 +179,13 @@ struct Recheck {
 }
 
 impl Recheck {
+    /// Reports whether `decided` lets a ticket's session read the ticket's broadcast, which is the grant's root since it was decided at the broadcast's path.
+    ///
+    /// A session that names no ticket reads none.
+    fn reads_ticket(&self, decided: &moq_auth::Grant) -> bool {
+        self.mount.is_some() && decided.subscribe.path.matches("")
+    }
+
     /// Returns the lease's grant for `decided`: with the ticket's mount, and ending at the session's end.
     fn grant(
         &self,
@@ -242,7 +248,7 @@ async fn admit_one(
             debug!(path = %request.path, "admitting a ticket's session");
             // Whether the session may read the ticket's broadcast, which is
             // the grant's root since it was decided at the broadcast's path.
-            let reads_ticket = recheck.decided.subscribe.path.matches("");
+            let reads_ticket = recheck.reads_ticket(&recheck.decided);
             let client = pull::Client::from_addr(request.remote);
             // No pull request: an unidentified client presents a JWT at
             // most, which never pulls, so its pull has no expiry of its own.
@@ -264,10 +270,12 @@ async fn admit_one(
 ///
 /// A decision that refuses the session now revokes the lease, such as for a
 /// token that the keys no longer verify. One that grants something else
-/// updates the lease, which moq-relay applies to the live session.
+/// updates the lease, which moq-relay applies to the live session, and
+/// drops the session's `pull` once it no longer reads the ticket.
 async fn hold_lease(
     lease: lease::Producer,
     mut recheck: Recheck,
+    mut pull: Option<HeldPull>,
     access: &Access,
     mut changes: watch::Receiver<u64>,
 ) {
@@ -292,6 +300,10 @@ async fn hold_lease(
             Ok((decided, _)) if decided == recheck.decided => {}
             Ok((decided, grant)) => {
                 info!(path = %recheck.decided_at, "the access changed an unidentified client's grant, updating it");
+                if pull.is_some() && !recheck.reads_ticket(&decided) {
+                    info!(path = %recheck.decided_at, "the session no longer reads the ticket, dropping its pull");
+                    pull = None;
+                }
                 recheck.decided = decided;
                 lease.update(grant);
             }
@@ -358,6 +370,30 @@ mod tests {
             value: token.as_bytes().to_vec(),
         });
         request
+    }
+
+    /// A ticket's session holds its pull only while its decision reads the ticket's broadcast.
+    #[test]
+    fn a_ticket_session_reads_the_ticket_only_while_its_grant_does() {
+        let recheck = |mount: Option<&str>| Recheck {
+            session: SessionRequest::new("/"),
+            decided_at: "/live/peer/cam".to_owned(),
+            mount: mount.map(str::to_owned),
+            start: SystemTime::now(),
+            decided: moq_auth::Grant::default(),
+        };
+        let reads = moq_auth::Grant::new(moq_net::Prefixes::new(), moq_net::Prefixes::all());
+        let narrowed = moq_auth::Grant::default();
+        let ticket = recheck(Some("live/peer/cam"));
+        assert!(ticket.reads_ticket(&reads));
+        assert!(
+            !ticket.reads_ticket(&narrowed),
+            "a narrowed grant reads the ticket"
+        );
+        assert!(
+            !recheck(None).reads_ticket(&reads),
+            "a session without a ticket reads one"
+        );
     }
 
     /// A session's start outlives a revoked first credential while an in-band one holds a lease.
