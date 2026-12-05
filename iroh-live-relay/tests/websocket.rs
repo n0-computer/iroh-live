@@ -69,11 +69,17 @@ async fn get(port: u16, path: &str) -> String {
 
 /// Sends a plain HTTP/1.1 request with `method` for `path` and returns the response head and body.
 async fn request(port: u16, method: &str, path: &str) -> String {
+    request_with(port, method, path, "").await
+}
+
+/// Sends a plain HTTP/1.1 request with `method` for `path` and the `headers` lines, and returns the response head and body.
+async fn request_with(port: u16, method: &str, path: &str, headers: &str) -> String {
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connects");
-    let request =
-        format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}\r\n"
+    );
     stream.write_all(request.as_bytes()).await.expect("writes");
     let mut response = String::new();
     stream.read_to_string(&mut response).await.expect("reads");
@@ -112,6 +118,37 @@ async fn a_head_of_the_viewer_answers_like_its_get() {
     }
 }
 
+/// moq-relay's routes answer beside the viewer, and a path that is neither gets a 404, with the WebSocket fallback served or not.
+#[tokio::test]
+async fn the_relay_routes_answer_beside_the_viewer() {
+    let open = start().await;
+    let mut off = Config::default();
+    off.bind = "127.0.0.1:0".parse().expect("an address");
+    off.auth.open = true;
+    off.websocket = WebSocketFallback::Off;
+    let off = start_with(off).await;
+    for relay in [&open, &off] {
+        for path in ["/health", "/announced", "/announced/anon"] {
+            let response = step("a relay route", get(relay.port, path)).await;
+            assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+            assert!(!response.contains("<script"), "{path}: {response}");
+        }
+        for path in ["/fetch/anon/missing/track", "/nothing-here.js", "//index.html"] {
+            let response = step("no such file", get(relay.port, path)).await;
+            assert!(response.starts_with("HTTP/1.1 4"), "{path}: {response}");
+            assert!(!response.contains("<script"), "{path}: {response}");
+        }
+        // A browser ignores an upgrade it did not ask for, and loads the page.
+        let response = step(
+            "the viewer",
+            request_with(relay.port, "GET", "/", "Upgrade: h2c\r\n"),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.contains("<script"), "{response}");
+    }
+}
+
 /// Dials the relay at `port` over the WebSocket fallback, as a client without WebTransport.
 async fn websocket(port: u16) -> moq_tokio::Result<moq_tokio::Connection> {
     let url = format!("ws://127.0.0.1:{port}/demo");
@@ -137,17 +174,17 @@ async fn a_private_relay_beyond_loopback_serves_websocket_for_a_public_area_or_w
     let relay = start_with(config.clone()).await;
     assert!(websocket(relay.port).await.is_err());
 
-    let mut config = private_beyond_loopback();
-    config.websocket = WebSocketFallback::On;
-    let relay = start_with(config).await;
-    let session = websocket(relay.port).await.expect("the fallback connects");
-    assert_eq!(session.transport(), Some(moq_tokio::Transport::WebSocket));
-
     let relay = start_with(private_beyond_loopback()).await;
     let session = websocket(relay.port).await.expect("the public area's fallback");
     assert_eq!(session.transport(), Some(moq_tokio::Transport::WebSocket));
 
     let mut config = config;
+    config.websocket = WebSocketFallback::On;
+    let relay = start_with(config).await;
+    let session = websocket(relay.port).await.expect("the fallback connects");
+    assert_eq!(session.transport(), Some(moq_tokio::Transport::WebSocket));
+
+    let mut config = private_beyond_loopback();
     config.bind = "127.0.0.1:0".parse().expect("an address");
     let relay = start_with(config).await;
     let _session = websocket(relay.port)

@@ -226,6 +226,10 @@ impl Relay {
     /// Returns the relay's HTTP routes: moq-relay's and the web viewer's.
     ///
     /// Add routes to them and pass the result to [`with_web`](Self::with_web).
+    ///
+    /// The routes cover every path, with the fallback or with a 404 of their
+    /// own, so a [`fallback`](axum::Router::fallback) added to them never
+    /// runs: add a route for each path to serve.
     /// moq-relay's routes serve `/certificate.sha256`, the WebSocket fallback
     /// on every other path if [`serves_websocket`](Self::serves_websocket),
     /// and apply CORS to GETs. A plain GET or HEAD of `/` or of a file of the

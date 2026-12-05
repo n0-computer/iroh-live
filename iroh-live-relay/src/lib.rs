@@ -811,22 +811,31 @@ pub(crate) async fn serve_viewer(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let upgrade = request.headers().contains_key(axum::http::header::UPGRADE);
+    // Only a WebSocket upgrade goes on: a browser ignores another, such as
+    // `h2c`, and loads the page.
+    let upgrade = request
+        .headers()
+        .get(axum::http::header::UPGRADE)
+        .is_some_and(|upgrade| upgrade.as_bytes().eq_ignore_ascii_case(b"websocket"));
     let method = request.method();
     let reads = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
-    if reads && !upgrade {
-        let path = match request.uri().path().trim_start_matches('/') {
-            "" => "index.html",
-            path => path,
-        };
-        if let Some(file) = WEB_DIR.get_file(path) {
-            return (
-                axum::http::StatusCode::OK,
-                [(axum::http::header::CONTENT_TYPE, mime_from_path(path))],
-                file.contents(),
-            )
-                .into_response();
-        }
+    // One leading slash, so `//index.html` is no file of the viewer.
+    let path = match request.uri().path().strip_prefix('/') {
+        Some("") => Some("index.html"),
+        Some(path) if !path.starts_with('/') => Some(path),
+        _ => None,
+    };
+    let file = path.and_then(|path| Some((path, WEB_DIR.get_file(path)?)));
+    if reads
+        && !upgrade
+        && let Some((path, file)) = file
+    {
+        return (
+            axum::http::StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, mime_from_path(path))],
+            file.contents(),
+        )
+            .into_response();
     }
     next.run(request).await
 }
@@ -956,15 +965,6 @@ mod tests {
         assert_eq!(presented_token(&jwt).unwrap().as_deref(), Some("a.b.c"));
     }
 
-    #[test]
-    fn the_default_config_is_the_empty_command_line() {
-        let config = Config::default();
-        assert_eq!(config.bind, "[::]:4443".parse().unwrap());
-        assert!(config.auth.key.is_none() && config.auth.own_paths == OwnPaths::None);
-        assert_eq!(
-            config.auth.max_session,
-            parse(&[]).unwrap().auth.max_session
-        );
     /// A token on a WebSocket session from another machine crossed the network in clear, so it is refused unless `--websocket on` takes it.
     #[test]
     fn a_websocket_token_from_another_machine_is_refused() {
@@ -989,6 +989,15 @@ mod tests {
         check_cleartext_token(&unknown, false).expect_err("no peer address");
     }
 
+    #[test]
+    fn the_default_config_is_the_empty_command_line() {
+        let config = Config::default();
+        assert_eq!(config.bind, "[::]:4443".parse().unwrap());
+        assert!(config.auth.key.is_none() && config.auth.own_paths == OwnPaths::None);
+        assert_eq!(
+            config.auth.max_session,
+            parse(&[]).unwrap().auth.max_session
+        );
     }
 
     #[test]
