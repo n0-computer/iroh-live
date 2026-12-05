@@ -135,8 +135,37 @@ carries the page and its certificate pin, so on a private media relay a
 browser's token is only as safe as the network. The media relay warns about
 this when the viewer listens beyond loopback.
 
-On the internet, give the media relay a certificate for its host name, such
-as one from Let's Encrypt:
+On the internet, give the media relay a certificate for its host name. It
+gets one from Let's Encrypt itself with `--tls-acme`:
+
+```sh
+export IROH_LIVE_RELAY_DATA=/var/lib/iroh-live-relay
+iroh-live-relay --bind '[::]:443' --auth-key keys.jwk \
+  --tls-acme relay.example.com --tls-acme-contact ops@example.com
+```
+
+Point the domain's DNS at the host and open UDP and TCP 443 first. Let's
+Encrypt checks that the media relay holds the domain by connecting to TCP
+port 443 of the domain, and the media relay answers on its HTTPS listener,
+which shares the `--bind` port. The check never runs over QUIC, so TCP 443
+has to reach the media relay even though browsers then use UDP. Behind a NAT
+or a load balancer, forward TCP 443 to the HTTPS listener without
+terminating TLS there. The media relay warns at startup if its HTTPS
+listener is not on port 443.
+
+The first certificate arrives within seconds to a minute, and the log says
+`serving a new certificate`. The media relay renews it before it expires and
+keeps it, with the ACME account key, in `acme/` under
+`IROH_LIVE_RELAY_DATA`, so a restart does not order a new one. Keep that
+directory on a persistent volume: Let's Encrypt allows only a few new
+certificates per week for the same domains.
+
+To try a setup first, add `--tls-acme-staging` and a scratch
+`--tls-acme-cache`. Let's Encrypt's staging CA has far higher rate limits,
+and browsers do not trust its certificates, so drop both flags once the
+certificate arrives.
+
+A certificate from elsewhere, such as one that certbot renews, works too:
 
 ```sh
 iroh-live-relay --bind '[::]:443' --auth-key keys.jwk \
@@ -144,9 +173,11 @@ iroh-live-relay --bind '[::]:443' --auth-key keys.jwk \
   --tls-key /etc/letsencrypt/live/relay.example.com/privkey.pem
 ```
 
-The viewer is then at `https://relay.example.com/`, and WebTransport on UDP
-443 presents the same certificate. The media relay reads both files again
-when they change, so a renewal needs no restart. Open UDP and TCP 443.
+The media relay reads both files again when they change, so a renewal needs
+no restart.
+
+Either way, the viewer is then at `https://relay.example.com/`, and
+WebTransport on UDP 443 presents the same certificate. Open UDP and TCP 443.
 
 ## Checklist
 

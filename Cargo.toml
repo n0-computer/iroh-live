@@ -101,3 +101,33 @@ mod_module_files = "deny"
 [patch.crates-io]
 rind = { git = "https://github.com/Frando/rind", rev = "554655499c1a66e1b672b4e930272996e038d598" }
 rind-rustls = { git = "https://github.com/Frando/rind", rev = "554655499c1a66e1b672b4e930272996e038d598" }
+
+# NOT FOR MERGE: moq-relay's certificate resolver hook (`tls::Listen::resolver`,
+# `web::Https::resolver`, `web::Https::handshake_alpn`), backported onto the
+# pinned rev on a fork. Drop this, and the fork in deny.toml, once the hook is
+# in a moq rev the workspace pins.
+[patch."https://github.com/moq-dev/moq"]
+hang = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+kio = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+kio-macros = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+kongest = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+kopus = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+kuic = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-audio = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-auth = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-crypto = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-json = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-loc = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-msf = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-mux = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-net = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-nvenc = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-relay = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-sock = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-stats = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-tokio = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-uring = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-v4l = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-vaapi = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+moq-video = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }
+qmux = { git = "https://github.com/Frando/moq", rev = "bec9670d2dd19ed1b9af5f8e252091cb21617cb2" }

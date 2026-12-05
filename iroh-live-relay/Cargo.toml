@@ -54,17 +54,28 @@ toml = "1"
 # Parses `--max-session`, and formats it for the startup line.
 humantime = "2.3"
 humantime-serde = "1.1.1"
+# The certificate resolver moq-relay's listeners serve, and the CA file of
+# `--tls-acme-ca`. Already in the tree through moq and iroh.
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+# Certificates from Let's Encrypt or another ACME CA, with `--tls-acme`. It
+# signs its requests with ring or aws-lc-rs, which the `crypto-*` features pick.
+tokio-rustls-acme = { version = "0.11", default-features = false, features = ["tls-webpki-roots"], optional = true }
 
 [features]
 # aws-lc-rs until kixel-ai/rind#1278 is released, then `crypto-rind`. See
 # iroh-live-node's features.
-default = ["crypto-aws-lc-rs"]
+default = ["crypto-aws-lc-rs", "acme"]
 # The rustls backend for iroh, moq-relay's listeners and its clients, see
 # `iroh_live_node::crypto_provider`. With more than one on, ring wins over
 # aws-lc-rs, and both over rind, so `crypto-rind` needs default features off.
 crypto-rind = ["iroh-live-node/crypto-rind"]
-crypto-ring = ["iroh-live-node/crypto-ring"]
-crypto-aws-lc-rs = ["iroh-live-node/crypto-aws-lc-rs"]
+crypto-ring = ["iroh-live-node/crypto-ring", "tokio-rustls-acme?/tls-ring"]
+crypto-aws-lc-rs = ["iroh-live-node/crypto-aws-lc-rs", "tokio-rustls-acme?/tls-aws-lc-rs"]
+# Certificates from an ACME CA such as Let's Encrypt, with `--tls-acme`. On
+# by default. ACME signs its requests with ring or aws-lc-rs, not rind, so it
+# needs `crypto-ring` or `crypto-aws-lc-rs`; a `crypto-rind` build leaves it
+# off and refuses `--tls-acme`.
+acme = ["dep:tokio-rustls-acme"]
 # qlog traces of every iroh connection, written into `QLOGDIR` if set. This
 # does not cover the browsers' connections, which moq-relay serves.
 qlog = ["iroh-live-node/qlog"]
@@ -86,6 +97,10 @@ serial_test = "4"
 tempfile = "3"
 # Fetches the viewer over HTTPS, on the provider the relay installs.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+# The certificate of the local ACME CA in the `acme` test, on rind's keys so
+# the test builds with every crypto backend. Both are in the tree through moq.
+rcgen = { version = "0.14", default-features = false, features = ["pem"] }
+rind-rcgen = "0.14"
 # Splits the shell lines of the docs in the `doc_commands` test.
 shlex = "1.3"
 url = "2"
