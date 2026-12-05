@@ -7,7 +7,7 @@
 use std::{fmt, hash::Hash, str::FromStr};
 
 use iroh::EndpointId;
-use moq_ext_access::token::RCAN_CHAIN_PREFIX;
+use moq_ext_access::token::{MAX_CHAIN_BYTES, chain_bytes, chain_token};
 use moq_net::{Path, auth::Token};
 use n0_error::e;
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,8 @@ pub enum Ticket {
         /// The room's owner, if it has one.
         owner: Option<EndpointId>,
         /// The peers a joiner contacts first.
+        ///
+        /// The string form holds the first [`MAX_BOOTSTRAP`](Self::MAX_BOOTSTRAP) of them.
         bootstrap: Vec<EndpointId>,
     },
 }
@@ -86,7 +88,7 @@ pub enum Ticket {
 /// let path = Path::new(&format!("live/{peer}/studio"))?;
 /// let ticket = BroadcastTicket::at(peer, path)
 ///     .with_relay(relay)
-///     .with_token("a.signed.jwt".parse()?);
+///     .with_token("a.signed.jwt".parse()?)?;
 /// assert!(ticket.to_string().starts_with("irl:"));
 /// let parsed: BroadcastTicket = ticket.to_string().parse()?;
 /// assert_eq!(parsed, ticket);
@@ -128,10 +130,16 @@ impl BroadcastTicket {
     /// The token is a JWT or an rcan chain. The viewer presents it to the
     /// ticket's relay, or, for a ticket without a relay, to the publisher
     /// when it dials it, as [`ConnectOptions::with_token`](crate::ConnectOptions::with_token) does.
-    #[must_use]
-    pub fn with_token(mut self, token: Token) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::InvalidTicket`] for a token longer than parsing
+    /// accepts: a JWT over 8 KiB, or an rcan chain of more links or bytes
+    /// than a verifier takes. Every ticket that builds thus parses.
+    pub fn with_token(mut self, token: Token) -> Result<Self, Error> {
+        check_token(&WireToken::from(&token))?;
         self.token = Some(token);
-        self
+        Ok(self)
     }
 
     /// Returns a copy of this ticket without its token, to log or to share in a browser link.
@@ -200,12 +208,6 @@ impl Ticket {
 /// The most bytes of a token in a broadcast ticket that is no rcan chain, such as a JWT.
 const MAX_TEXT_TOKEN: usize = 8 * 1024;
 
-/// The most bytes of an rcan chain in a broadcast ticket: a chain of the most links, each of the most bytes, a verifier accepts.
-///
-/// The `rcan` feature's `MAX_LINKS` and `MAX_LINK_BYTES`, which a build
-/// without it lacks.
-const MAX_CHAIN_TOKEN: usize = 1 + 8 * (2 + 2 * 1024);
-
 /// The binary payload of a ticket string, one variant per kind and version.
 ///
 /// postcard writes the variant's index first, so a decoder reads the kind
@@ -249,15 +251,8 @@ enum WireToken {
 impl From<&Token> for WireToken {
     fn from(token: &Token) -> Self {
         let text = token.as_str();
-        let chain = text
-            .strip_prefix(RCAN_CHAIN_PREFIX)
-            .and_then(|encoded| {
-                data_encoding::BASE32_NOPAD_NOCASE
-                    .decode(encoded.as_bytes())
-                    .ok()
-            })
-            // Only a token that spells its bytes as a chain token does, so it reads back the same.
-            .filter(|bytes| chain_token(bytes) == text);
+        // Only a token that spells its bytes as a chain token does, so it reads back the same.
+        let chain = chain_bytes(text).filter(|bytes| chain_token(bytes) == text);
         match chain {
             Some(bytes) => Self::RcanChain(bytes),
             None => Self::Text(text.to_owned()),
@@ -269,13 +264,8 @@ impl TryFrom<WireToken> for Token {
     type Error = Error;
 
     fn try_from(token: WireToken) -> Result<Self, Self::Error> {
+        check_token(&token)?;
         let text = match token {
-            WireToken::Text(text) if text.len() > MAX_TEXT_TOKEN => {
-                return Err(invalid("the token is too long"));
-            }
-            WireToken::RcanChain(bytes) if bytes.len() > MAX_CHAIN_TOKEN => {
-                return Err(invalid("the token is too long"));
-            }
             WireToken::Text(text) => text,
             WireToken::RcanChain(bytes) => chain_token(&bytes),
         };
@@ -283,12 +273,16 @@ impl TryFrom<WireToken> for Token {
     }
 }
 
-/// Returns the token form of an rcan chain's binary form: `rcan2:` and its lowercase, unpadded base32.
-fn chain_token(bytes: &[u8]) -> String {
-    let encoded = data_encoding::BASE32_NOPAD
-        .encode(bytes)
-        .to_ascii_lowercase();
-    format!("{RCAN_CHAIN_PREFIX}{encoded}")
+/// Refuses a token longer than a ticket may hold.
+fn check_token(token: &WireToken) -> Result<(), Error> {
+    let long = match token {
+        WireToken::Text(text) => text.len() > MAX_TEXT_TOKEN,
+        WireToken::RcanChain(bytes) => bytes.len() > MAX_CHAIN_BYTES,
+    };
+    if long {
+        return Err(invalid("the token is too long"));
+    }
+    Ok(())
 }
 
 impl From<&BroadcastTicket> for Wire {
@@ -391,6 +385,7 @@ impl fmt::Display for Ticket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Broadcast(ticket) => ticket.fmt(f),
+            // Parsing refuses more, so the string leaves the rest out.
             Self::Room {
                 secret,
                 owner,
@@ -399,7 +394,11 @@ impl fmt::Display for Ticket {
                 &Wire::RoomV1 {
                     secret: *secret,
                     owner: *owner,
-                    bootstrap: bootstrap.clone(),
+                    bootstrap: bootstrap
+                        .iter()
+                        .take(Self::MAX_BOOTSTRAP)
+                        .copied()
+                        .collect(),
                 },
                 f,
             ),
@@ -537,7 +536,10 @@ mod tests {
         assert_eq!(round_trip(&plain), plain);
         let relayed = plain.clone().with_relay(id());
         assert_eq!(round_trip(&relayed), relayed);
-        let with_token = relayed.clone().with_token(token("a.signed.jwt"));
+        let with_token = relayed
+            .clone()
+            .with_token(token("a.signed.jwt"))
+            .expect("a short token");
         let parsed = round_trip(&with_token);
         assert_eq!(parsed, with_token);
         assert_eq!(parsed.token().map(Token::as_str), Some("a.signed.jwt"));
@@ -574,16 +576,50 @@ mod tests {
         };
         assert!(refused(&encode(&room), "too many bootstrap peers"));
 
-        let path = format!("live/{peer}/cam");
-        let jwt = ticket(peer, &path).with_token(token(&"j".repeat(MAX_TEXT_TOKEN + 1)));
-        assert!(refused(&jwt.to_string(), "too long"));
+        let jwt = Wire::BroadcastV1 {
+            peer,
+            path: vec![Segment::Name("cam".into())],
+            relay: None,
+            token: Some(WireToken::Text("j".repeat(MAX_TEXT_TOKEN + 1))),
+        };
+        assert!(refused(&encode(&jwt), "too long"));
         let chain = Wire::BroadcastV1 {
             peer,
             path: vec![Segment::Name("cam".into())],
             relay: None,
-            token: Some(WireToken::RcanChain(vec![0; MAX_CHAIN_TOKEN + 1])),
+            token: Some(WireToken::RcanChain(vec![0; MAX_CHAIN_BYTES + 1])),
         };
         assert!(refused(&encode(&chain), "too long"));
+    }
+
+    /// Building keeps to the bounds parsing holds, so every ticket that prints parses.
+    #[test]
+    fn a_ticket_that_builds_parses() {
+        let room = Ticket::Room {
+            secret: [7; 32],
+            owner: None,
+            bootstrap: (0..=Ticket::MAX_BOOTSTRAP).map(|_| id()).collect(),
+        };
+        match room.to_string().parse::<Ticket>().expect("a room") {
+            Ticket::Room { bootstrap, .. } => assert_eq!(bootstrap.len(), Ticket::MAX_BOOTSTRAP),
+            other => panic!("not a room: {other:?}"),
+        }
+
+        let peer = id();
+        let at = || ticket(peer, &format!("live/{peer}/cam"));
+        let jwt = at()
+            .with_token(token(&"j".repeat(MAX_TEXT_TOKEN)))
+            .expect("at the bound");
+        assert_eq!(round_trip(&jwt), jwt);
+        let err = at()
+            .with_token(token(&"j".repeat(MAX_TEXT_TOKEN + 1)))
+            .expect_err("a JWT past the bound");
+        assert!(matches!(err, Error::InvalidTicket { .. }), "{err}");
+        let chain = chain_token(&vec![0; MAX_CHAIN_BYTES + 1]);
+        let err = at()
+            .with_token(token(&chain))
+            .expect_err("a chain past the bound");
+        assert!(matches!(err, Error::InvalidTicket { .. }), "{err}");
     }
 
     #[test]
@@ -626,13 +662,6 @@ mod tests {
         assert!(overlong.parse::<Ticket>().is_err(), "{overlong}");
     }
 
-    #[cfg(feature = "rcan")]
-    #[test]
-    fn the_chain_bound_is_the_verifiers() {
-        use moq_ext_access::policy::{MAX_LINK_BYTES, MAX_LINKS};
-        assert_eq!(MAX_CHAIN_TOKEN, 1 + MAX_LINKS * (2 + MAX_LINK_BYTES));
-    }
-
     #[test]
     fn a_room_ticket_round_trips_and_is_no_broadcast_ticket() {
         let room = Ticket::Room {
@@ -663,7 +692,8 @@ mod tests {
         let peer = id();
         let with_chain = ticket(peer, &format!("live/{peer}/cam"))
             .with_relay(id())
-            .with_token(token(&chain_text));
+            .with_token(token(&chain_text))
+            .expect("a short chain");
         let parsed = round_trip(&with_chain);
         assert_eq!(parsed.token().map(Token::as_str), Some(chain_text.as_str()));
         let text = with_chain.to_string();
@@ -675,7 +705,9 @@ mod tests {
         );
         // A token that only looks like a chain keeps its exact text.
         let upper = format!("rcan2:{}", chain_text[6..].to_ascii_uppercase());
-        let kept = ticket(peer, "cam").with_token(token(&upper));
+        let kept = ticket(peer, "cam")
+            .with_token(token(&upper))
+            .expect("a short token");
         assert_eq!(round_trip(&kept), kept);
     }
 
@@ -718,7 +750,8 @@ mod tests {
         let secret = "eyJhbGciOiJIUzI1NiJ9.secret.signature";
         let ticket = ticket(id(), "cam")
             .with_relay(id())
-            .with_token(token(secret));
+            .with_token(token(secret))
+            .expect("a short token");
         let debug = format!("{ticket:?}");
         assert!(!debug.contains(secret), "{debug}");
         assert!(debug.contains("bytes"), "{debug}");

@@ -38,7 +38,9 @@ pub(crate) fn run(command: &RcanCommand) -> Result {
 /// it expires. A file is new, readable by this user only, and never
 /// overwritten.
 fn output(chain: &Chain, grant: &RcanGrantArgs) -> Result {
-    check_decodes(chain)?;
+    // Such as one with more prefixes than a link holds.
+    Chain::from_bytes(&chain.to_bytes())
+        .map_err(|err| anyerr!("the chain would not decode, so no relay accepts it: {err}"))?;
     eprint!("{}", describe(chain, grant.ttl, SystemTime::now()));
     match &grant.out {
         Some(path) => write_new(path, &chain.to_bytes()),
@@ -108,13 +110,6 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result {
         .map_err(|err| anyerr!("failed to write {}: {err}", path.display()))
 }
 
-/// Refuses a chain that no verifier decodes, such as one with more prefixes than a link holds.
-fn check_decodes(chain: &Chain) -> Result {
-    Chain::from_bytes(&chain.to_bytes())
-        .map(drop)
-        .map_err(|err| anyerr!("the chain would not decode, so no relay accepts it: {err}"))
-}
-
 /// Returns the time `ttl` from now.
 fn expiry_after(ttl: Duration) -> Result<SystemTime> {
     SystemTime::now()
@@ -163,16 +158,27 @@ fn delegate(key: &iroh::SecretKey, args: &RcanDelegateArgs) -> Result<Chain> {
     delegated.map_err(|err| anyerr!("cannot delegate the chain: {err}"))
 }
 
-/// Notes on stderr each right of `held` that a narrowed link from `grant` drops.
+/// Notes on stderr the rights of `held` that a narrowed link from `grant` drops.
 fn warn_dropped(held: &MoqCapability, grant: &RcanGrantArgs) {
-    if !held.subscribe.is_empty() && grant.subscribe.is_empty() && !grant.subscribe_all {
-        eprintln!("note: the new link grants no --subscribe, so its holder reads nothing");
-    }
-    if !held.publish.is_empty() && grant.publish.is_empty() {
-        eprintln!("note: the new link grants no --publish, so its holder publishes nothing");
-    }
-    if !held.pull.is_empty() && !grant.pull {
-        eprintln!("note: the new link grants no --pull, so its holder has no ticket pulled");
+    let dropped = [
+        (
+            !held.subscribe.is_empty() && grant.subscribe.is_empty() && !grant.subscribe_all,
+            "--subscribe",
+        ),
+        (
+            !held.publish.is_empty() && grant.publish.is_empty(),
+            "--publish",
+        ),
+        (!held.pull.is_empty() && !grant.pull, "--pull"),
+    ]
+    .into_iter()
+    .filter_map(|(dropped, flag)| dropped.then_some(flag))
+    .collect::<Vec<_>>();
+    if !dropped.is_empty() {
+        eprintln!(
+            "note: the new link grants no {}, which the chain held",
+            dropped.join(", ")
+        );
     }
 }
 
@@ -216,13 +222,10 @@ pub(crate) fn read_token_file(path: &Path) -> Result<String> {
 
 /// Reads a chain from `path`, or from standard input for `-`, in its token or binary form.
 fn read_chain(path: &Path) -> Result<Chain> {
-    let bytes = read_input(path)?;
-    let chain = if is_binary(&bytes) {
-        Chain::from_bytes(&bytes)
-    } else {
-        String::from_utf8_lossy(&bytes).trim().parse()
-    };
-    chain.map_err(|err: ChainError| anyerr!("{} holds no capability chain: {err}", path.display()))
+    read_token_file(path)?
+        .trim()
+        .parse()
+        .map_err(|err: ChainError| anyerr!("{} holds no capability chain: {err}", path.display()))
 }
 
 /// Reads the file at `path`, or standard input for `-`.

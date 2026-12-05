@@ -1,17 +1,15 @@
-//! Sessions from iroh clients, decided by a policy on their endpoint id.
+//! Sessions from identified clients: iroh nodes, decided by a policy on their endpoint id.
 //!
 //! moq-tokio's server has no iroh backend, and an iroh session's auth request
 //! would carry no peer identity anyway. So the media relay accepts iroh sessions
-//! itself with [`IrohSessions`], and asks a [`Policy`] about each. On an open
-//! relay, `PublishOwnPaths(relay_paths())` lets each client publish only at its
-//! own paths, the paths that name it: `live/<its id>/...` (see
-//! [`relay_paths`]).
-//! Browsers come in through moq-relay's server, and [`browser_grant`] keeps
-//! them to names under [`ANON`].
+//! itself with [`IrohSessions`], and asks a
+//! [`Policy`](iroh_live_node::policy::Policy) about each. The rules both kinds
+//! of client share live in [`admission`](crate::admission), and this
+//! handler only reads the credential from the handshake and controls the
+//! session.
 
 use std::{
     pin::Pin,
-    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -21,10 +19,10 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant, LivePaths, PathOwnership, SessionRequest,
-    policy::{self, Authorization, DynPolicy, Event, PeerRequest},
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, PathOwnership, SessionRequest,
+    policy::{self, Authorization, Event, PeerRequest},
 };
-use moq_net::{Prefix, Prefixes};
+use moq_net::Prefix;
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use tokio::sync::watch;
@@ -34,7 +32,9 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use crate::{
     Access, Error,
     access::session_end,
-    pull::{Client, PullGuard, Pulls},
+    admission::HeldPull,
+    paths,
+    pull::{Client, Pulls},
 };
 
 /// How long a closing session gets to tell its peer when the media relay shuts down.
@@ -51,8 +51,10 @@ const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 /// It decides each session with the relay's [`Access::set_iroh_policy`], by
 /// default [`Access::default_iroh_policy`]. A rejection closes
 /// the session with the rejection's code. An authorization's grant bounds
-/// what the client publishes into the cluster and what it reads from it,
-/// and the session closes when the authorization expires.
+/// what the client publishes into the cluster and what it reads from it.
+/// When the authorization expires the session gets a GOAWAY, so a client
+/// that renewed its token reconnects with it, and one that did not is
+/// refused as expired.
 #[derive(Clone, derive_more::Debug)]
 pub(crate) struct IrohSessions {
     #[debug(skip)]
@@ -68,7 +70,7 @@ impl IrohSessions {
     /// Creates the handler for `cluster`, which decides sessions with `access`.
     ///
     /// A session that names a ticket in its path pulls the ticket's
-    /// broadcast, as a browser's does, if `pulls` let it. A session that may
+    /// broadcast, as an unidentified client's does, if `pulls` let it. A session that may
     /// not pull, or would exceed the pulls' [`Limits`](crate::pull::Limits),
     /// is refused.
     pub(crate) fn new(cluster: Cluster, pulls: Pulls, access: Access) -> Self {
@@ -117,10 +119,16 @@ impl IrohSessions {
             recheck,
             access_changes,
             pull,
+            pull_expires,
         } = admitted;
         // Held while the session runs.
-        let _pull = pull.map(|(pull, name)| crate::hold_pull(pull, name));
-        self.run(session, driver, expires, bound, &recheck, access_changes)
+        let _pull = pull;
+        let end = SessionEnd {
+            expires,
+            bound,
+            pull_expires,
+        };
+        self.run(session, driver, end, &recheck, access_changes)
             .await;
         Ok(())
     }
@@ -141,7 +149,7 @@ impl IrohSessions {
         let session = SessionRequest::from_handshake(&handshake);
         let path = session.path().to_owned();
         // A ticket the relay pulls for the session, read under the name it asked for.
-        let requested = match requested_ticket(handshake.path()) {
+        let requested = match requested_ticket(handshake.path(), self.access.path_ownership()) {
             Ok(requested) => requested,
             Err(err) => {
                 info!(error = %err, "refusing an iroh client");
@@ -161,6 +169,18 @@ impl IrohSessions {
             }),
             Some((_, ticket)) => self.decide_ticket(peer, &dialed, ticket).await,
         };
+        // A decision that expired already is refused here, or the session
+        // would be asked to reconnect as soon as it ran, again and again.
+        let admitted = admitted.and_then(|(authorization, reads_ticket, decided)| {
+            if authorization
+                .expires
+                .is_some_and(|expires| expires <= SystemTime::now())
+            {
+                return Err(policy::Rejection::new("the authorization expired")
+                    .with_code(moq_net::Error::Expired));
+            }
+            Ok((authorization, reads_ticket, decided))
+        });
         let (authorization, reads_ticket, decided) = match admitted {
             Ok(admitted) => admitted,
             Err(rejection) => {
@@ -211,17 +231,17 @@ impl IrohSessions {
                 );
                 let pull = self
                     .access
-                    .start_pull(
+                    .pull_ticket(
                         &self.pulls,
                         Client::Peer(peer),
-                        name,
+                        name.clone(),
                         ticket,
                         reads_ticket,
                         Some(&at_ticket),
                     )
                     .await;
                 match pull {
-                    Ok(pull) => pull.map(|pull| (pull, name.clone())),
+                    Ok(pull) => pull,
                     Err(err) => {
                         info!(error = %err, "refusing the iroh client's pull");
                         let code = match err {
@@ -236,10 +256,14 @@ impl IrohSessions {
             None => None,
         };
         let grant = &authorization.grant;
+        // Whatever the policy granted, the client publishes under the owned
+        // roots only at its own paths, where viewers take it for itself.
+        let own_publish =
+            paths::own_publish(self.access.path_ownership(), &grant.publish, "", Some(peer));
         // An empty half of the grant scopes to nothing, which moq refuses, so
         // the session then gets no origin for it.
-        let publish = (!grant.publish.is_empty())
-            .then(|| self.cluster.origin.scope("", &grant.publish))
+        let publish = (!own_publish.is_empty())
+            .then(|| self.cluster.origin.scope("", &own_publish))
             .transpose()
             .map_err(AcceptError::from_err)?;
         // A session that names a ticket reads the pulled broadcast at that
@@ -274,15 +298,19 @@ impl IrohSessions {
                 .await
                 .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
                 .map_err(AcceptError::from_err)?;
-        info!(%path, grant = ?authorization.grant, reads_ticket, expires = ?authorization.expires, ?bound, "iroh client admitted");
+        // The session ends with the decision that allowed its pull, too.
+        let pull_expires = pull.as_ref().and_then(|pull| pull.expires);
+        let expires = earliest(authorization.expires, pull_expires);
+        info!(%path, grant = ?authorization.grant, publish = ?own_publish, reads_ticket, ?expires, ?bound, "iroh client admitted");
         Ok(Admitted {
             session,
             driver,
-            expires: authorization.expires,
+            expires,
             bound,
             recheck,
             access_changes,
             pull,
+            pull_expires,
         })
     }
 
@@ -337,20 +365,24 @@ impl IrohSessions {
         ))
     }
 
-    /// Runs an admitted session until it ends, its authorization `expires`, or the media relay shuts down.
+    /// Runs an admitted session until it ends, reaches its `end`, or the media relay shuts down.
     ///
     /// When the access changes, the decisions in `recheck` are made again,
-    /// and their earliest expiry replaces `expires`. A session that reaches
-    /// its `--max-session` `bound` first is asked to reconnect.
+    /// and their earliest expiry, capped by the pull's, replaces the
+    /// authorization's. A session that reaches its end is asked to reconnect.
     async fn run(
         &self,
         session: moq_net::Session,
         driver: moq_net::Driver,
-        mut expires: Option<SystemTime>,
-        bound: Option<SystemTime>,
+        end: SessionEnd,
         recheck: &[Decided],
         access_changes: watch::Receiver<u64>,
     ) {
+        let SessionEnd {
+            mut expires,
+            bound,
+            pull_expires,
+        } = end;
         let run = moq_net::time::run(driver);
         tokio::pin!(run);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
@@ -373,12 +405,15 @@ impl IrohSessions {
                 }
                 () = self.shutdown.cancelled() => break Ending::Close(moq_net::Error::Cancel),
                 () = until(deadline) => {
+                    // Asked to reconnect either way: a client that renewed its
+                    // token moves to a new session with it, and one that did
+                    // not is refused as expired when it dials again.
                     if bounded {
                         info!("the iroh client's session reached --max-session, asking it to reconnect");
-                        break Ending::Reconnect;
+                    } else {
+                        info!("the iroh client's authorization expired, asking it to reconnect");
                     }
-                    info!("the iroh client's authorization expired, closing its session");
-                    break Ending::Close(moq_net::Error::Expired);
+                    break Ending::Reconnect;
                 }
                 live = changed => {
                     if !live {
@@ -396,7 +431,8 @@ impl IrohSessions {
                     deciding = None;
                     match decided {
                         Err(ending) => break ending,
-                        Ok(now) if now != expires => {
+                        Ok(now) if earliest(now, pull_expires) != expires => {
+                            let now = earliest(now, pull_expires);
                             info!(expires = ?now, "the access changed the session's expiry");
                             expires = now;
                         }
@@ -518,6 +554,21 @@ struct Decided {
     grant: Grant,
 }
 
+/// When an admitted session ends.
+struct SessionEnd {
+    /// When the decisions that admitted the session expire, `None` for never.
+    expires: Option<SystemTime>,
+    /// When the session reaches the relay's `--max-session`, if it presented a credential.
+    bound: Option<SystemTime>,
+    /// When the decision that allowed the session's pull expires, which no later decision extends.
+    pull_expires: Option<SystemTime>,
+}
+
+/// Returns the earlier of two expiries, where `None` is never.
+fn earliest(a: Option<SystemTime>, b: Option<SystemTime>) -> Option<SystemTime> {
+    [a, b].into_iter().flatten().min()
+}
+
 /// An iroh client's session after its handshake, before it runs.
 struct Admitted {
     session: moq_net::Session,
@@ -530,8 +581,10 @@ struct Admitted {
     recheck: Vec<Decided>,
     /// Sees the access changes since the session was decided.
     access_changes: watch::Receiver<u64>,
-    /// The pull of the ticket the session named, with that name.
-    pull: Option<(PullGuard, String)>,
+    /// The pull of the ticket the session named.
+    pull: Option<HeldPull>,
+    /// When the decision that allowed the pull expires, `None` for never or no pull.
+    pull_expires: Option<SystemTime>,
 }
 
 /// Waits until `deadline`, or forever without one.
@@ -556,43 +609,6 @@ impl ProtocolHandler for IrohSessions {
     async fn shutdown(&self) {
         self.shutdown.cancel();
     }
-}
-
-/// The prefix a browser without a token publishes under, as moq-relay's
-/// anonymous rules name it.
-pub(crate) const ANON: &str = "anon";
-
-/// Returns the grant for a browser that dialed `path`: subscribe anywhere, publish under [`ANON`].
-///
-/// The rule is rooted at `/` and reduced to the dialed path, as moq-relay does
-/// with its public rules. The grant itself is rooted at the dialed path, so
-/// granting the unreduced rule would let a browser that dials `/live/<id>`
-/// publish beneath it. [`ANON`] keeps a browser out of `live/` and `rooms/`,
-/// whose paths name an iroh publisher.
-///
-/// # Errors
-///
-/// Returns an error if `path` is not a valid path.
-pub(crate) fn browser_grant(path: &str) -> Result<moq_auth::Grant, moq_auth::Error> {
-    let rules = browser_rules();
-    let rule = moq_auth::Claims::default()
-        .with_publish(rules.publish)
-        .with_subscribe(rules.subscribe);
-    let permissions = rule.authorize(path)?;
-    Ok(moq_auth::Grant::new(
-        permissions.publish,
-        permissions.subscribe,
-    ))
-}
-
-/// Returns what a browser may do without a token, rooted at `/`.
-///
-/// It may subscribe anywhere and publish under [`ANON`].
-pub(crate) fn browser_rules() -> moq_auth::Permissions {
-    moq_auth::Permissions::new(
-        ANON.parse::<Prefix>().expect("a valid prefix"),
-        Prefixes::all(),
-    )
 }
 
 /// Returns the broadcast name a session asked for in its path, if any.
@@ -628,7 +644,10 @@ fn raw_name(path: &str) -> &str {
 /// pulls or the publisher pushed there, and a viewer takes what it reads as
 /// the ticket peer's, so a ticket that names someone else's path would let
 /// one peer's broadcast pass for another's.
-pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTicket)>, Error> {
+pub(crate) fn requested_ticket(
+    path: &str,
+    ownership: &dyn PathOwnership<EndpointId>,
+) -> Result<Option<(String, BroadcastTicket)>, Error> {
     let raw = raw_name(path);
     let (name, ticket) = match raw.parse::<BroadcastTicket>() {
         Ok(ticket) => (raw.to_owned(), ticket),
@@ -645,7 +664,7 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
     if ticket.token().is_some() {
         return Err(e!(Error::TokenInPath));
     }
-    if !crate::pull::owns(&ticket) {
+    if !paths::owns(ownership, &ticket) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
             peer: ticket.peer(),
@@ -654,61 +673,28 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
     Ok(Some((name, ticket)))
 }
 
-/// Returns the paths the relay accepts as a peer's own: `live/<id>/...`.
-///
-/// Room broadcasts are not among them. They go to the members of a room's
-/// peer group only, and never to a media relay, so `rooms/` stays reserved
-/// on the relay: no own-path rule and no public prefix reaches it.
-///
-/// An open relay admits every iroh client with
-/// [`PublishOwnPaths(relay_paths())`](iroh_live_node::policy::PublishOwnPaths): it
-/// reads the whole cluster and publishes at its own paths. The own-path
-/// flags of a private relay add the publish half,
-/// `relay_paths().owned_paths(&peer)`. A pull claims a ticket's path for
-/// the peer this rule names. A node on another convention than `live/`
-/// publishes its named broadcasts here only where a token or a public
-/// prefix grants them.
-#[must_use]
-pub fn relay_paths() -> LivePaths {
-    LivePaths::default()
-}
-
-/// Returns the policy for iroh clients without a token on a private relay.
-///
-/// A client gets `anonymous`, the public prefixes rooted at `/`, and with
-/// `own_paths` also publishes at its own paths. With neither, every client
-/// is refused.
-pub(crate) fn anonymous_policy(
-    anonymous: &moq_auth::Permissions,
-    own_paths: bool,
-) -> Arc<dyn DynPolicy<EndpointId>> {
-    if anonymous.is_empty() && !own_paths {
-        return Arc::new(policy::from_fn(|_: &PeerRequest| {
-            Err(policy::Rejection::new(
-                "this relay admits only token holders, and the session presented no token",
-            ))
-        }));
-    }
-    let grant = Grant {
-        subscribe: anonymous.subscribe.clone(),
-        publish: anonymous.publish.clone(),
-    };
-    Arc::new(policy::from_fn(move |request: &PeerRequest| {
-        let mut grant = grant.clone();
-        if own_paths {
-            grant
-                .publish
-                .extend(relay_paths().owned_paths(request.peer()));
-        }
-        Ok(grant.into())
-    }))
-}
-
 #[cfg(test)]
 mod tests {
-    use iroh_live_node::{PathConvention, policy::Policy};
+    use iroh_live_node::{
+        LivePaths, PathConvention,
+        policy::{DynPolicy, Policy, PublishOwnPaths},
+    };
 
     use super::*;
+    use crate::{admission::Anonymous, default_path_ownership};
+
+    /// Returns the policy for identified clients without a credential, on a private relay with the public area `public`.
+    fn anonymous_policy(public: Grant, own_paths: bool) -> Box<dyn DynPolicy<EndpointId>> {
+        Box::new(Anonymous::new(false, public, own_paths, default_path_ownership()).policy())
+    }
+
+    /// Returns the grant on an open relay for an unidentified client that dialed `path`.
+    fn unidentified_open_grant(path: &str) -> Result<moq_auth::Grant, policy::Rejection> {
+        let mut config = crate::Config::default();
+        config.auth.open = true;
+        let access = Access::load(&config, iroh::SecretKey::generate().public()).expect("open");
+        access.decide_unidentified(&SessionRequest::new(path), path, Event::Connect)
+    }
 
     fn decide(policy: &dyn DynPolicy<EndpointId>, peer: EndpointId) -> Option<Grant> {
         let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
@@ -721,20 +707,20 @@ mod tests {
     fn the_anonymous_policy_follows_the_prefixes_and_own_paths() {
         let id = iroh::SecretKey::from_bytes(&[5; 32]).public();
         let own = format!("live/{id}/cam");
-        let none = moq_auth::Permissions::default();
-        assert!(decide(&*anonymous_policy(&none, false), id).is_none());
-        let grant = decide(&*anonymous_policy(&none, true), id).expect("admitted");
+        let none = Grant::nothing();
+        assert!(decide(&*anonymous_policy(none.clone(), false), id).is_none());
+        let grant = decide(&*anonymous_policy(none, true), id).expect("admitted");
         assert!(grant.allows_publish(&own));
-        assert!(!grant.allows_publish(&format!("rooms/room/{id}/cam")));
+        assert!(!grant.allows_publish(&format!("rooms/{id}/topic/cam")));
         assert!(!grant.allows_subscribe(&own));
-        let demo = moq_auth::Permissions::new(
-            "demo".parse::<Prefix>().unwrap(),
-            "demo".parse::<Prefix>().unwrap(),
-        );
-        let grant = decide(&*anonymous_policy(&demo, false), id).expect("admitted");
+        let demo = Grant {
+            subscribe: "demo".parse::<Prefix>().unwrap().into(),
+            publish: "demo".parse::<Prefix>().unwrap().into(),
+        };
+        let grant = decide(&*anonymous_policy(demo.clone(), false), id).expect("admitted");
         assert!(grant.allows_publish("demo/cam") && grant.allows_subscribe("demo/cam"));
         assert!(!grant.allows_publish(&own) && !grant.allows_subscribe(&own));
-        let grant = decide(&*anonymous_policy(&demo, true), id).expect("admitted");
+        let grant = decide(&*anonymous_policy(demo, true), id).expect("admitted");
         assert!(grant.allows_publish(&own) && grant.allows_publish("demo/cam"));
         let other = iroh::SecretKey::from_bytes(&[6; 32]).public();
         assert!(!grant.allows_publish(&format!("live/{other}/cam")));
@@ -795,23 +781,25 @@ mod tests {
         let other = iroh::SecretKey::from_bytes(&[6; 32]).public();
         let request = PeerRequest::new(id, SessionRequest::default(), Event::Connect);
         let scope = n0_future::future::block_on(Policy::decide(
-            &policy::PublishOwnPaths(relay_paths()),
+            &PublishOwnPaths(default_path_ownership()),
             &request,
         ))
         .expect("admitted")
         .grant
         .publish;
         assert!(scope.matches(&format!("live/{id}/cam")));
+        assert!(
+            !scope.matches(&format!("rooms/{id}/topic/cam")),
+            "rooms are reserved"
+        );
         assert!(!scope.matches(&format!("live/{other}/cam")));
-        // Room broadcasts never go to a relay, not even at a client's own room path.
-        assert!(!scope.matches(&format!("rooms/room/{id}/cam")));
-        assert!(!scope.matches(&format!("rooms/{id}/topic/cam")));
+        assert!(!scope.matches(&format!("rooms/{other}/topic/cam")));
         assert!(!scope.matches("cam"));
     }
 
-    /// Returns whether [`browser_grant`] lets a browser at the root publish at `path`.
+    /// Returns whether [`unidentified_open_grant`] lets a browser at the root publish at `path`.
     fn a_browser_may_publish(path: &str) -> bool {
-        browser_grant("/")
+        unidentified_open_grant("/")
             .expect("a grant")
             .publish
             .path
@@ -833,7 +821,7 @@ mod tests {
 
     /// The grant is rooted at the dialed path, so its publish half must not reach below it.
     #[test]
-    fn a_browser_grant_is_reduced_to_the_dialed_path() {
+    fn an_open_grant_for_an_unidentified_client_is_reduced_to_the_dialed_path() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         for dialed in [
             format!("/live/{peer}"),
@@ -841,7 +829,7 @@ mod tests {
             "/live".to_owned(),
             "/hello".to_owned(),
         ] {
-            let grant = browser_grant(&dialed).expect("a grant");
+            let grant = unidentified_open_grant(&dialed).expect("a grant");
             assert!(
                 !grant.publish.path.matches("cam"),
                 "a browser at {dialed} may publish cam beneath it"
@@ -849,10 +837,10 @@ mod tests {
             assert!(grant.subscribe.path.matches("cam"), "{dialed}");
         }
         // A path under the anonymous prefix may be published at and beneath.
-        let grant = browser_grant("/anon/hello").expect("a grant");
+        let grant = unidentified_open_grant("/anon/hello").expect("a grant");
         assert!(grant.publish.path.matches(""));
         assert!(grant.publish.path.matches("cam"));
-        let grant = browser_grant("/anon").expect("a grant");
+        let grant = unidentified_open_grant("/anon").expect("a grant");
         assert!(grant.publish.path.matches("cam"));
     }
 
@@ -862,7 +850,7 @@ mod tests {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         let path = LivePaths::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
-        let grant = browser_grant(&format!("/{ticket}")).expect("a grant");
+        let grant = unidentified_open_grant(&format!("/{ticket}")).expect("a grant");
         assert!(grant.publish.path.is_empty());
         assert!(grant.subscribe.path.matches(""));
     }
@@ -889,17 +877,19 @@ mod tests {
         let mallory = iroh::SecretKey::from_bytes(&[8; 32]).public();
         let own = LivePaths::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, own.clone());
-        let (_, found) = requested_ticket(&format!("/{ticket}"))
+        let (_, found) = requested_ticket(&format!("/{ticket}"), &*default_path_ownership())
             .expect("an owned ticket")
             .expect("a ticket");
         assert_eq!(found.peer(), peer);
 
         let forged = BroadcastTicket::at(mallory, own);
-        let err = requested_ticket(&format!("/{forged}")).expect_err("a forged owner");
+        let err = requested_ticket(&format!("/{forged}"), &*default_path_ownership())
+            .expect_err("a forged owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         let custom =
             BroadcastTicket::at(peer, moq_net::Path::new("fleet/kiosk/cam").expect("a path"));
-        let err = requested_ticket(&format!("/{custom}")).expect_err("no verifiable owner");
+        let err = requested_ticket(&format!("/{custom}"), &*default_path_ownership())
+            .expect_err("no verifiable owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
     }
 

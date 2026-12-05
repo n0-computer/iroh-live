@@ -727,6 +727,12 @@ pub(crate) struct RcanMintArgs {
     pub(crate) to: iroh::PublicKey,
 
     /// Grants subscribing and publishing under every path.
+    ///
+    /// iroh-live-relay keeps publishing under `live/` and `rooms/` to the
+    /// holder's own paths, those that name its key, whatever a chain grants.
+    /// A grant cannot leave those out of every path, so there this chain
+    /// publishes at the holder's own paths only. For more, pass
+    /// --subscribe-all and a --publish for each prefix.
     #[arg(long, conflicts_with_all = ["subscribe", "subscribe_all", "publish"])]
     pub(crate) all: bool,
 
