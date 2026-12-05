@@ -166,7 +166,8 @@ unidentified clients only. With `--auth-url` the server alone decides an unident
 media relay's own rules, `--max-token-lifetime`, `--max-session`, the refusal
 of a chain and of a ticket with a token in its path, and the limit on
 publishing under `live/` and `rooms/`, then hold for iroh clients only, so
-the server must keep unidentified clients out of those paths itself. An unidentified client cannot
+the server must keep unidentified clients out of those paths itself, and the
+media relay warns about it at every start. An unidentified client cannot
 present an rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first

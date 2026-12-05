@@ -411,6 +411,26 @@ fn an_auth_url_on_plain_http_warns() {
     assert!(!warns("127.0.0.1:4443"));
 }
 
+/// With `--auth-url` the relay cannot cut the server's grants to own paths, and warns that the server must.
+#[test]
+fn an_auth_url_warns_that_the_server_keeps_own_paths() {
+    let access = load(&[
+        "--auth-url",
+        "https://auth.example",
+        "--bind",
+        "127.0.0.1:0",
+    ])
+    .expect("private");
+    assert!(
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("--auth-url") && warning.contains("live/ or rooms/")),
+        "{:?}",
+        access.warnings
+    );
+}
+
 /// `--auth-url` with a principal: the server decides browsers, and the principal's chains decide iroh clients.
 #[test]
 fn an_auth_url_with_a_principal_decides_iroh_clients_by_chain() {

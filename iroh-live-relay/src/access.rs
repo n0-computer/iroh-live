@@ -454,6 +454,16 @@ impl Config {
                     owned_roots("or"),
                 ));
             }
+            if auth.url.is_some() {
+                // TODO(upstream): a grant filter on moq-relay's auth, so the
+                // relay can cut the server's grants to own paths itself.
+                warnings.push(format!(
+                    "--auth-url: the auth server's grants reach unidentified clients as they \
+                     are, so the relay cannot keep them out of iroh publishers' own paths \
+                     under {}; the server must never grant them publishing there",
+                    owned_roots("or"),
+                ));
+            }
             if auth.url.is_some() && !self.verifies_tokens() {
                 warnings.push(
                     "--auth-url decides unidentified clients only, so identified (iroh) clients \

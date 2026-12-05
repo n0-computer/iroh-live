@@ -199,7 +199,10 @@ pub struct AuthConfig {
     /// --max-token-lifetime, --max-session and the relay's refusals of chains
     /// and of tokens in a ticket's path then hold for identified (iroh)
     /// clients only. Those present tokens that --auth-key or --rcan-principal
-    /// verify, and are refused without them.
+    /// verify, and are refused without them. So does the rule that keeps
+    /// publishing under `live/` and `rooms/` to own paths: the server must
+    /// never grant an unidentified client publishing there, and the relay
+    /// warns at startup.
     #[arg(
         id = "auth_url",
         long = "auth-url",
