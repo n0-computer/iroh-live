@@ -8,9 +8,9 @@ nothing on macOS and Windows. The [features reference](features.md#iroh-live-cli
 them. `record` and `run` never open a window.
 
 Every command reads its key from `IROH_SECRET` when it is set, so its
-tickets survive a restart, and its log filter from `RUST_LOG`. Without
-`RUST_LOG`, only errors are logged. See
-[Environment variables](#environment-variables).
+tickets survive a restart, and its log filter from `RUST_LOG`. Logs go to
+stderr. Without `RUST_LOG`, `irl` logs its own warnings and every error, and
+`irl devices` logs nothing. See [Environment variables](#environment-variables).
 
 Every command stops on Ctrl+C, also with its window hidden. The first Ctrl+C
 leaves rooms, closes the broadcasts and then the endpoint, so peers learn at
@@ -19,12 +19,15 @@ exits anyway if the shutdown takes longer than five seconds.
 
 ## `irl devices`
 
-Lists the cameras, displays, and audio devices of this machine. Each line
-starts with the identifier that `--video`, `--audio`, and `--audio-output`
-take.
+Lists the cameras, screens, and audio devices of this machine, grouped by
+kind. Each heading names the flag that takes the identifiers below it,
+`--video`, `--audio`, or `--audio-output`, and each line starts with an
+identifier, followed by the device's name. An identifier too long for the
+column has the name on the line below it. Under each camera, its sizes and
+frame rates follow.
 
 Windows and applications are listed on macOS only. On Linux the desktop
-portal's picker comes first in the displays and windows sections, as
+portal's picker comes first in the screens and windows sections, as
 `screen:portal` and `window:portal`. The X11 displays follow it, or a note
 when they cannot be listed. The audio outputs section needs the `playback`
 feature. A build with the `rpicam` feature adds a Raspberry Pi camera section,
@@ -174,6 +177,7 @@ Subscribes to a broadcast and plays it. `irl play` is an alias.
 | `--no-video` | Play audio only. No window opens |
 | `--rendition <NAME>` | Play this rendition only, instead of adapting to the link |
 | `--fullscreen` | Start in fullscreen |
+| `--debug` | Show the stats overlay: link, decoding, audio and frame timing figures |
 | `--scan` | Read the ticket from a QR code held up to the camera |
 | `--scan-camera <SPEC>` | The camera `--scan` reads: `cam`, `cam:<id>`, or `rpicam` |
 | `--decoder <KIND>` | `auto` (default), `hardware` (`hw`), `software` (`sw`), or one backend: `videotoolbox`, `mediafoundation`, `mediacodec`, `nvdec`, `vaapi`, `v4l2`, `openh264` |
@@ -223,13 +227,14 @@ as the broadcast `call` and subscribe to the other's.
 | `<TICKET>` | The peer's call ticket. Omit to wait for a call |
 | `--decoder <KIND>` | As for `irl watch` |
 | `--latency <MODE>` | As for `irl watch` |
+| `--debug` | Show the stats overlay over the peer, as for `irl watch` |
 | `--scan-camera <SPEC>` | The camera the scan screen reads, as for `irl watch` |
 | `--no-qr` | Do not print the QR code |
 | `--fullscreen` | Start in fullscreen |
 
 Every capture and encoding flag of `irl publish` applies too, and describes
-what this node sends. `--decoder` and `--latency` describe how the peer's side
-plays.
+what this node sends. `--decoder`, `--latency` and `--debug` describe how the
+peer's side plays.
 
 The window starts on a waiting screen. It shows this node's ticket, a box to
 paste the peer's ticket into, and the local camera. Scanning the other side's
@@ -251,6 +256,7 @@ microphone into the room, shows the others in a grid, and has a chat panel.
 | `--display-name <NAME>` | The name the others see (default: this node's short endpoint id) |
 | `--decoder <KIND>` | As for `irl watch` |
 | `--latency <MODE>` | As for `irl watch` |
+| `--debug` | Show the stats overlay over each member's tile, as for `irl watch` |
 | `--no-qr` | Do not print the QR code |
 | `--fullscreen` | Start in fullscreen |
 
@@ -443,7 +449,9 @@ key in a file with `iroh_live::load_or_create_secret_key(path)`.
 `RUST_LOG` takes a
 [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html):
 a default level, and levels per crate or module, separated by commas. Without
-it, `irl` and the examples log only errors, and the media relay logs at `info`.
+it, `irl` logs its own warnings and every error, as `error,irl=warn` does,
+`irl devices` logs nothing, the examples log only errors, and the media relay
+logs at `info`.
 
 ```sh
 RUST_LOG=info irl publish
