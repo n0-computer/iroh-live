@@ -234,7 +234,12 @@ impl Access {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 interval.tick().await;
-                if keys.refresh() {
+                let refresh = keys.clone();
+                // Reading the file blocks, so it runs off the runtime's workers.
+                let changed = tokio::task::spawn_blocking(move || refresh.refresh())
+                    .await
+                    .unwrap_or(false);
+                if changed {
                     changes.send_modify(|count| *count += 1);
                 }
             }

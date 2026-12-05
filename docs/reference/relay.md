@@ -188,7 +188,10 @@ rotation from one to the other needs no restart. A file that is gone refuses
 every JWT and closes the sessions it admitted, browser and iroh alike. A file that is there but
 does not parse, as it may be for a moment while an editor rewrites it,
 refuses new tokens and keeps the live sessions, which are decided again with
-the keys last read. To revoke every token, remove the file or write a set
+the keys last read. While the file is gone or does not parse, a new session
+with a JWT is refused as the media relay being unavailable, not as its token
+being bad, so a client keeps dialing and gets in once the file is usable
+again. To revoke every token, remove the file or write a set
 without its keys; write a new file and rename it over the old one, so the
 media relay never reads it half-written.
 

@@ -656,7 +656,9 @@ async fn browser_session_grant(
                 .key_file()
                 .ok_or_else(|| forbidden("this relay verifies no JWTs".to_owned()))?
                 .for_new_tokens()
-                .map_err(|reason| forbidden(reason.to_owned()))?
+                // The relay cannot judge the token now, so the viewer may
+                // dial again once it can.
+                .map_err(|reason| moq_relay::auth::Error::Unavailable(reason.to_owned()))?
                 .verify_grant(token, &request.path)
                 .map_err(|err| forbidden(format!("invalid token: {err}")))?
         }

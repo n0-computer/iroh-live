@@ -2,7 +2,7 @@
 
 use std::{
     fmt,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
 };
@@ -78,11 +78,16 @@ impl<T> WatchedFile<T> {
     }
 
     /// Reads the file again, and reports whether its value changed.
+    ///
+    /// It reads the whole file each time, at most [`MAX_KEY_FILE_BYTES`]
+    /// and one, and compares the text: a file rewritten within the same
+    /// second may keep its size and modification time. A file past the
+    /// limit counts as one that does not parse. It blocks on the file
+    /// system, so run it off the async runtime.
     pub(crate) fn refresh(&self) -> bool {
         let path = self.path.display();
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => Some(text),
-            Err(err) if err.kind() == ErrorKind::NotFound => None,
+        let text = match read_bounded(&self.path) {
+            Ok(text) => text,
             Err(err) => {
                 warn!(%path, error = %err, "cannot read the file, keeping what it held");
                 return false;
@@ -92,7 +97,10 @@ impl<T> WatchedFile<T> {
         if current.text == text {
             return false;
         }
-        let parsed = (self.parse)(text.as_deref());
+        let parsed = match &text {
+            Some(text) if text.len() > MAX_KEY_FILE_BYTES => Err(too_large()),
+            text => (self.parse)(text.as_deref()),
+        };
         // Kept even when it does not parse, so the next check does not warn again.
         current.text = text;
         current.stale = parsed.is_err();
@@ -132,7 +140,16 @@ impl KeyFile {
                 source: Arc::new(source),
             })
         };
-        let text = std::fs::read_to_string(path).map_err(|err| keys_error(err.into()))?;
+        let text = read_bounded(path)
+            .and_then(|text| text.ok_or_else(|| ErrorKind::NotFound.into()))
+            .and_then(|text| {
+                if text.len() > MAX_KEY_FILE_BYTES {
+                    Err(std::io::Error::other(too_large()))
+                } else {
+                    Ok(text)
+                }
+            })
+            .map_err(|err| keys_error(err.into()))?;
         let keys = parse_keys(&text).map_err(keys_error)?;
         Ok(Self::new(
             path.to_owned(),
@@ -165,11 +182,16 @@ impl KeyFile {
 
     /// Verifies a JWT with the keys last read.
     ///
-    /// A new session is refused while the file does not parse, and a live
-    /// one is decided with the keys last read.
+    /// A new session is refused while the file is gone or does not parse,
+    /// with [`unavailable`]'s code: the relay cannot judge the token then,
+    /// so the client should dial again rather than give up on it. A live
+    /// session is decided with the keys last read, and closes as
+    /// unauthorized once the file is gone.
     pub(crate) fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
         let verifier = match request.event() {
-            Event::Connect => self.for_new_tokens().map_err(Rejection::new)?,
+            Event::Connect => self
+                .for_new_tokens()
+                .map_err(|reason| Rejection::new(reason).with_code(unavailable()))?,
             Event::Reauthorize => self
                 .get()
                 .as_ref()
@@ -178,6 +200,39 @@ impl KeyFile {
         };
         verifier.verify(token, request)
     }
+}
+
+/// Returns the code a session is refused with while the relay cannot verify tokens.
+///
+/// It is the code moq-relay closes a session with while its auth server is
+/// down, so a browser and an iroh client see the same one. A client takes
+/// it as a failed dial, not as a refusal of its token.
+pub(crate) fn unavailable() -> moq_net::Error {
+    let unavailable = moq_relay::auth::Error::Unavailable(String::new());
+    moq_net::Error::Session(moq_net::SessionError::from(&unavailable))
+}
+
+/// The most bytes the relay reads of its key file, far more than any key set takes.
+const MAX_KEY_FILE_BYTES: usize = 1024 * 1024;
+
+/// Returns why a key file past [`MAX_KEY_FILE_BYTES`] is refused.
+fn too_large() -> String {
+    format!("the file is larger than {MAX_KEY_FILE_BYTES} bytes, more than any key set takes")
+}
+
+/// Reads at most [`MAX_KEY_FILE_BYTES`] and one bytes of the file at `path`, or `None` once it is gone.
+///
+/// A device or a huge file thus never stalls the reader.
+fn read_bounded(path: &Path) -> std::io::Result<Option<String>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let mut text = String::new();
+    file.take(MAX_KEY_FILE_BYTES as u64 + 1)
+        .read_to_string(&mut text)?;
+    Ok(Some(text))
 }
 
 /// Why a JWT is refused once the key file is gone.
@@ -253,6 +308,27 @@ mod tests {
             .expect_err("a new session while the file does not parse");
         keys.verify(&token, &request(Event::Reauthorize))
             .expect("a live session keeps the keys last read");
+    }
+
+    /// A file larger than any key set is not read whole: it loads as an error, and later counts as one that does not parse.
+    #[test]
+    fn a_key_file_past_the_size_limit_is_not_read() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("keys.jwk");
+        let huge = " ".repeat(MAX_KEY_FILE_BYTES + 1);
+        std::fs::write(&path, &huge).expect("writes");
+        let err = KeyFile::load(&path).expect_err("too large");
+        assert!(format!("{err:#}").contains("larger"), "{err:#}");
+
+        std::fs::write(&path, jwk()).expect("writes");
+        let keys = KeyFile::load(&path).expect("a key");
+        std::fs::write(&path, format!("{}{huge}", jwk())).expect("writes");
+        assert!(!keys.refresh(), "a file past the limit");
+        assert!(keys.get().is_some(), "the keys last read stay");
+        assert!(
+            keys.for_new_tokens().is_err(),
+            "new tokens wait for a usable file"
+        );
     }
 
     #[test]

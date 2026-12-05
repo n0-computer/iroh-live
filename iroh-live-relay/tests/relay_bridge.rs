@@ -2152,6 +2152,10 @@ async fn both_transports_read_the_key_file_alike() {
 }
 
 /// A key file that stops parsing refuses new tokens on both transports and keeps live sessions; one that is gone refuses all.
+///
+/// An iroh client is refused as the relay being unavailable, not as its
+/// token being bad, so its link redials without reporting a refusal, and
+/// gets in once the file is back.
 #[tokio::test]
 async fn a_key_file_that_breaks_or_goes_refuses_new_tokens_alike() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2177,19 +2181,32 @@ async fn a_key_file_that_breaks_or_goes_refuses_new_tokens_alike() {
     let (_new_endpoint, new) = relay_node().await;
     let _new_cam = publish_at(&new, "studio/new");
     let new_link = attach_with_token(&new, &relay, Some(token()));
-    status_becomes(&new_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    let new_statuses = record_statuses(&new_link);
+    status_becomes(&new_link, RelayStatus::Reconnecting).await;
+    assert!(!routed_soon(&relay.cluster.origin, "studio/new").await);
     assert_eq!(live_link.status().get(), RelayStatus::Connected);
     // A decision made again meanwhile keeps the live session.
     relay.access().reauthorize_all();
     assert!(routed_soon(&relay.cluster.origin, "studio/live").await);
 
-    // Removed: the live session closes too.
+    // Removed: the live session closes too, and its link redials.
     let mut updates = relay.cluster.origin.consume().announced();
     std::fs::remove_file(&file).expect("removes the file");
     retracted(&mut updates, "studio/live").await;
-    status_becomes(&live_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    status_becomes(&live_link, RelayStatus::Reconnecting).await;
     let _gone = browser_publishing(&relay, "studio/gone", &token()).await;
     assert!(!routed_soon(&relay.cluster.origin, "studio/gone").await);
+
+    // Back: the waiting link gets in with its token, never having been refused.
+    relay.rotate_keys(&keys);
+    routed(&relay.cluster.origin.consume(), "studio/new").await;
+    let seen = new_statuses.seen();
+    assert!(
+        !seen
+            .iter()
+            .any(|status| matches!(status, RelayStatus::Refused(_))),
+        "a key file the relay could not use looked like a refusal: {seen:?}"
+    );
     live.shutdown().await;
     new.shutdown().await;
 }
