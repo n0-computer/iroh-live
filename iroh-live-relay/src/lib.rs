@@ -60,8 +60,8 @@
 //! use iroh_live_relay::{Config, Relay};
 //!
 //! let mut config = Config::default();
-//! config.auth.rcan.principals = vec![team];
-//! config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+//! config.auth.rcan_principals = vec![team];
+//! config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
 //! let endpoint = iroh_live_relay::bind_endpoint().await?;
 //! let relay = Relay::bind(config, endpoint.clone()).await?;
 //!
@@ -228,13 +228,36 @@ pub struct AuthConfig {
     )]
     pub own_paths: OwnPaths,
 
-    /// What sessions without a token may do.
-    #[command(flatten)]
-    pub public: PublicArea,
+    /// Lets sessions without a token publish under these prefixes, and makes the relay private.
+    ///
+    /// With `--auth-public-subscribe`, it sets the relay's public area. A
+    /// prefix covers its path and every path beneath it, and `""` covers
+    /// every path. Wildcards are refused. A publish prefix may not reach a
+    /// publisher's own paths, see the relay reference.
+    #[arg(
+        id = "auth_public_publish",
+        long = "auth-public-publish",
+        value_name = "PREFIX",
+        value_delimiter = ','
+    )]
+    pub public_publish: Vec<Prefix>,
 
-    /// The rcan capability chains the relay accepts.
-    #[command(flatten)]
-    pub rcan: RcanConfig,
+    /// Lets sessions without a token subscribe under these prefixes, and makes the relay private.
+    #[arg(
+        id = "auth_public_subscribe",
+        long = "auth-public-subscribe",
+        value_name = "PREFIX",
+        value_delimiter = ','
+    )]
+    pub public_subscribe: Vec<Prefix>,
+
+    /// Accepts rcan capability chains that this key issued, from iroh clients, and makes the relay private.
+    ///
+    /// `KEY` is the principal's key as `irl key` prints it. Repeatable. A
+    /// chain grants the moq path `P` as the resource `moq/P/`: `read`
+    /// subscribes, `write` publishes, and `read` with `use` pulls.
+    #[arg(id = "rcan_principal", long = "rcan-principal", value_name = "KEY")]
+    pub rcan_principals: Vec<iroh::PublicKey>,
 
     /// Refuses tokens that stay valid for longer than this, JWTs and rcan chains alike.
     ///
@@ -268,47 +291,6 @@ pub enum OwnPaths {
     Everyone,
 }
 
-/// What sessions without a token may do: the `--auth-public-*` flags.
-///
-/// Any of them makes the relay private. A prefix covers its path and every
-/// path beneath it, and `""` covers every path. Wildcards are refused. A
-/// publish prefix may not reach `live/<id>/...` or `rooms/<id>/...`, whose
-/// paths name an iroh publisher.
-#[derive(Args, Debug, Clone)]
-#[non_exhaustive]
-pub struct PublicArea {
-    /// Lets sessions without a token publish under these prefixes, and makes the relay private.
-    #[arg(
-        id = "auth_public_publish",
-        long = "auth-public-publish",
-        value_name = "PREFIX",
-        value_delimiter = ','
-    )]
-    pub publish: Vec<Prefix>,
-
-    /// Lets sessions without a token subscribe under these prefixes, and makes the relay private.
-    #[arg(
-        id = "auth_public_subscribe",
-        long = "auth-public-subscribe",
-        value_name = "PREFIX",
-        value_delimiter = ','
-    )]
-    pub subscribe: Vec<Prefix>,
-}
-
-/// The rcan capability chains the relay accepts: the `--rcan-*` flags.
-#[derive(Args, Debug, Clone)]
-#[non_exhaustive]
-pub struct RcanConfig {
-    /// Accepts rcan capability chains that this key issued, from iroh clients, and makes the relay private.
-    ///
-    /// `KEY` is the principal's key as `irl key` prints it. Repeatable. A
-    /// chain grants the moq path `P` as the resource `moq/P/`: `read`
-    /// subscribes, `write` publishes, and `read` with `use` pulls.
-    #[arg(id = "rcan_principal", long = "rcan-principal", value_name = "KEY")]
-    pub principals: Vec<iroh::PublicKey>,
-}
-
 /// Returns the settings of an empty command line.
 fn from_empty_command_line<T: Args + FromArgMatches>() -> T {
     let command = T::augment_args(clap::Command::new("relay"));
@@ -327,20 +309,6 @@ impl Default for Config {
 
 impl Default for AuthConfig {
     /// Returns the settings of an empty command line, which set no access.
-    fn default() -> Self {
-        from_empty_command_line()
-    }
-}
-
-impl Default for PublicArea {
-    /// Returns an empty public area.
-    fn default() -> Self {
-        from_empty_command_line()
-    }
-}
-
-impl Default for RcanConfig {
-    /// Returns a config that accepts no chains.
     fn default() -> Self {
         from_empty_command_line()
     }
@@ -824,7 +792,7 @@ mod tests {
     fn the_auth_flags_parse() {
         Cli::command().debug_assert();
         let config = parse(&[]).expect("no flags");
-        assert!(config.auth.key.is_none() && config.auth.public.publish.is_empty());
+        assert!(config.auth.key.is_none() && config.auth.public_publish.is_empty());
         assert!(!config.auth.open && parse(&["--auth-open"]).unwrap().auth.open);
         let config = parse(&["--auth-key", "keys.jwk"]).expect("a key");
         assert_eq!(
@@ -832,7 +800,7 @@ mod tests {
             Some(std::path::Path::new("keys.jwk"))
         );
         let config = parse(&["--auth-public-subscribe", "anon,demo"]).expect("prefixes");
-        assert_eq!(config.auth.public.subscribe.len(), 2);
+        assert_eq!(config.auth.public_subscribe.len(), 2);
         let config = parse(&["--auth-own-paths", "everyone"]).expect("a value");
         assert_eq!(config.auth.own_paths, OwnPaths::Everyone);
         let config = parse(&["--max-token-lifetime", "never"]).expect("never");

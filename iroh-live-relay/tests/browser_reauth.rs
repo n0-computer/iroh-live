@@ -35,7 +35,7 @@ async fn start(keys: &KeySet, public: &[&str]) -> Running {
     let mut config = Config::default();
     config.bind = "127.0.0.1:0".parse().expect("an address");
     config.auth.key = Some(keys_file.path().to_owned());
-    config.auth.public.subscribe = public.iter().map(|path| prefix(path)).collect();
+    config.auth.public_subscribe = public.iter().map(|path| prefix(path)).collect();
     let relay = Relay::bind(config, endpoint.clone())
         .await
         .expect("the relay binds")

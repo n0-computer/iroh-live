@@ -2545,15 +2545,15 @@ async fn an_iroh_client_pulls_nothing_from_a_relay_without_a_key() {
 /// Returns the config of a relay with a public area: sessions without a token read and publish under `demo/`.
 fn public_area() -> Config {
     let mut config = Config::default();
-    config.auth.public.publish = vec!["demo".parse().expect("a prefix")];
-    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public_publish = vec!["demo".parse().expect("a prefix")];
+    config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
     config
 }
 
 /// Returns the config of a private relay that verifies the chains `principal` issued.
 fn principal_config(principal: &iroh::SecretKey) -> Config {
     let mut config = Config::default();
-    config.auth.rcan.principals = vec![principal.public()];
+    config.auth.rcan_principals = vec![principal.public()];
     config
 }
 
@@ -2876,7 +2876,7 @@ async fn a_browser_with_a_chain_is_refused() {
     let _ = tracing_subscriber::fmt::try_init();
     let team = iroh::SecretKey::generate();
     let mut config = principal_config(&team);
-    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
     let relay = TestRelay::with_config(config).start().await;
     let browser = moq_tokio::origin::spawn();
     let _cam = browser
@@ -2900,7 +2900,7 @@ async fn a_browser_with_a_chain_is_refused() {
 fn for_a_custom_policy() -> Config {
     let mut config = Config::default();
     config.auth.own_paths = OwnPaths::Everyone;
-    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
     config
 }
 
@@ -3343,7 +3343,7 @@ async fn open_pulls_on_a_private_relay_need_admission() {
 
     // A public area outside `live/`: sessions without a token may not pull.
     let mut config = principal_config(&team);
-    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
     let relay = TestRelay::with_config(config).open_pulls().start().await;
     let (_endpoint, anonymous) = relay_node().await;
     let _link = attach_at_ticket(&anonymous, &relay, &name, None);
@@ -3356,7 +3356,7 @@ async fn open_pulls_on_a_private_relay_need_admission() {
 
     // A public area that reads everything: any session may pull.
     let mut config = principal_config(&team);
-    config.auth.public.subscribe = vec![moq_net::Prefix::all()];
+    config.auth.public_subscribe = vec![moq_net::Prefix::all()];
     let relay = TestRelay::with_config(config).open_pulls().start().await;
     let _browser = browser_at(&relay, &name, None).await;
     assert!(
@@ -3424,7 +3424,7 @@ async fn the_http_routes_follow_the_access_mode() {
     }
 
     let mut config = principal_config(&team);
-    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
     let relay = TestRelay::with_config(config).http().start().await;
     let _stage = relay
         .cluster
@@ -3776,8 +3776,8 @@ async fn a_bad_token_never_falls_back_to_the_public_area() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let mut config = Config::default();
-    config.auth.public.publish = vec!["demo".parse().expect("a prefix")];
-    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public_publish = vec!["demo".parse().expect("a prefix")];
+    config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
     let relay = TestRelay::with_config(config)
         .keys(&keys)
         .http()

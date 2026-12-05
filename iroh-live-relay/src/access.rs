@@ -162,7 +162,7 @@ impl Access {
         config.validate()?;
         // Its secret key sits in the relay's data directory, so whoever reads
         // that, from a backup or a shared volume, could mint any chain.
-        if config.auth.rcan.principals.contains(&relay_id) {
+        if config.auth.rcan_principals.contains(&relay_id) {
             return Err(config_error(
                 "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
                  relay's data directory; use a key kept apart from any node",
@@ -199,7 +199,7 @@ impl Access {
         };
         // No fallback: a pull needs a chain, since a JWT never pulls.
         let pull_tokens = tokens
-            .filter(|_| !config.auth.rcan.principals.is_empty())
+            .filter(|_| !config.auth.rcan_principals.is_empty())
             .map(|tokens| {
                 Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
             });
@@ -347,23 +347,23 @@ impl Config {
         auth.key.is_some()
             || auth.url.is_some()
             || auth.own_paths != OwnPaths::None
-            || !auth.public.publish.is_empty()
-            || !auth.public.subscribe.is_empty()
-            || !auth.rcan.principals.is_empty()
+            || !auth.public_publish.is_empty()
+            || !auth.public_subscribe.is_empty()
+            || !auth.rcan_principals.is_empty()
     }
 
     /// Returns what a session without a token gets in private mode, rooted at `/`.
     fn anonymous(&self) -> Permissions {
-        let public = &self.auth.public;
+        let auth = &self.auth;
         Permissions::new(
-            public.publish.iter().cloned().collect::<Prefixes>(),
-            public.subscribe.iter().cloned().collect::<Prefixes>(),
+            auth.public_publish.iter().cloned().collect::<Prefixes>(),
+            auth.public_subscribe.iter().cloned().collect::<Prefixes>(),
         )
     }
 
     /// Reports whether something verifies tokens locally: a key file or a principal.
     fn verifies_tokens(&self) -> bool {
-        self.auth.key.is_some() || !self.auth.rcan.principals.is_empty()
+        self.auth.key.is_some() || !self.auth.rcan_principals.is_empty()
     }
 
     /// Checks the access settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
@@ -392,8 +392,8 @@ impl Config {
             _ => {}
         }
         for (flag, prefixes) in [
-            ("--auth-public-publish", &auth.public.publish),
-            ("--auth-public-subscribe", &auth.public.subscribe),
+            ("--auth-public-publish", &auth.public_publish),
+            ("--auth-public-subscribe", &auth.public_subscribe),
         ] {
             // A trailing comma or an empty variable in a list adds `""`, which
             // covers every path: refused unless it stands alone.
@@ -405,8 +405,7 @@ impl Config {
             }
         }
         if let Some(prefix) = auth
-            .public
-            .publish
+            .public_publish
             .iter()
             .find(|prefix| reaches_owned(prefix))
         {
@@ -430,7 +429,7 @@ impl Config {
             ));
         }
         let admits_a_reader =
-            self.verifies_tokens() || auth.url.is_some() || !auth.public.subscribe.is_empty();
+            self.verifies_tokens() || auth.url.is_some() || !auth.public_subscribe.is_empty();
         if self.mode() == AccessMode::Private && !admits_a_reader {
             return Err(config_error(
                 "this relay would refuse every reader; add --auth-key <PATH>, \
@@ -458,12 +457,11 @@ impl Config {
         } else {
             summary = format!(
                 "access: private; without a token, subscribe: {}; publish: {}",
-                list(&auth.public.subscribe),
-                list(&auth.public.publish)
+                list(&auth.public_subscribe),
+                list(&auth.public_publish)
             );
             if let Some(prefix) = auth
-                .public
-                .subscribe
+                .public_subscribe
                 .iter()
                 .find(|prefix| prefix.is_empty())
             {
@@ -472,8 +470,7 @@ impl Config {
                      broadcast on this private relay; name the prefixes they may read instead"
                 ));
             } else if let Some(prefix) = auth
-                .public
-                .subscribe
+                .public_subscribe
                 .iter()
                 .find(|prefix| reaches_owned(prefix))
             {
@@ -494,7 +491,7 @@ impl Config {
             // An auth server admits browsers too: they still load the page
             // and the pin over this listener.
             let browsers_admitted =
-                auth.url.is_some() || auth.key.is_some() || !auth.public.subscribe.is_empty();
+                auth.url.is_some() || auth.key.is_some() || !auth.public_subscribe.is_empty();
             if browsers_admitted && !http.ip().is_loopback() {
                 warnings.push(format!(
                     "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
@@ -504,7 +501,7 @@ impl Config {
             }
         }
         let anonymous_pulls =
-            mode == AccessMode::Open || auth.public.subscribe.iter().any(reaches_owned);
+            mode == AccessMode::Open || auth.public_subscribe.iter().any(reaches_owned);
         if self.open_pulls && anonymous_pulls {
             warnings.push(
                 "--open-pulls: sessions without a token may make the relay dial any iroh endpoint"

@@ -34,8 +34,7 @@ impl IrohTokens {
     pub(crate) fn new(keys: Option<KeyFile>, config: &Config) -> Self {
         let principals = config
             .auth
-            .rcan
-            .principals
+            .rcan_principals
             .iter()
             .map(|principal| RcanVerifier::new(principal.as_verifying_key()))
             .collect();
@@ -188,7 +187,7 @@ mod tests {
     /// Returns a config with `principals`, and with `--auth-own-paths everyone` if `own_paths`.
     fn config(principals: &[PublicKey], own_paths: bool) -> Config {
         let mut config = Config::default();
-        config.auth.rcan.principals = principals.to_vec();
+        config.auth.rcan_principals = principals.to_vec();
         if own_paths {
             config.auth.own_paths = OwnPaths::Everyone;
         }
