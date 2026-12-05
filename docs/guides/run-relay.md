@@ -68,6 +68,12 @@ Then pick the flags for the media relay you want:
 # Private: only token holders.
 iroh-live-relay --auth-key public.jwk
 
+# Private, and an iroh client whose JWT may publish somewhere also publishes
+# at its own paths, so one shared member token, such as one signed with
+# --publish members --subscribe '', serves every member. A read-only JWT
+# adds no own paths, as anyone it reaches can present it.
+iroh-live-relay --auth-key public.jwk --auth-own-paths tokens
+
 # A public area: anyone watches demo/, and only token holders read the rest
 # and publish.
 iroh-live-relay --auth-key public.jwk --auth-public-subscribe demo
@@ -76,7 +82,7 @@ iroh-live-relay --auth-key public.jwk --auth-public-subscribe demo
 iroh-live-relay --auth-key public.jwk --auth-own-paths everyone
 
 # iroh members only, with rcan chains that the team key issues.
-iroh-live-relay --rcan-principal <TEAM_KEY>
+iroh-live-relay --rcan-principal <TEAM_KEY> --auth-own-paths tokens
 
 # Members with a JWT may also have the media relay pull tickets they read.
 iroh-live-relay --auth-key public.jwk --open-pulls
@@ -86,6 +92,40 @@ Give browsers JWTs and iroh clients rcan chains: a chain is bound to the
 client's key, and a JWT is not.
 [Use tokens](../advanced/tokens.md#on-the-media-relay) shows how clients
 present a token, and how to issue rcan chains with `irl rcan`.
+
+### From a config file
+
+`--config <PATH>` reads the same settings from a TOML file. The auth
+settings go in an `[auth]` table, and an unknown key is an error. A flag on
+the command line replaces the file's value, so `iroh-live-relay --config
+relay.toml --max-session 1h` keeps everything else from the file. This file
+runs a private media relay for a team. Browsers present JWTs, and members'
+iroh clients present rcan chains from the team key. A chain may have the
+media relay pull tickets, and anyone may watch `demo/`:
+
+```toml
+[auth]
+# The public key that `moq auth generate` wrote, for JWTs.
+key = "/etc/iroh-live-relay/public.jwk"
+# Chain holders, and JWT holders that publish, also publish at their own
+# paths.
+own_paths = "tokens"
+max_token_lifetime = "7d"
+max_session = "12h"
+
+[auth.rcan]
+# The team key that `irl key team` prints. A chain from it may grant
+# anything on the relay, and pulls where it grants read and use.
+principals = ["TEAM_KEY"]
+# Links that `irl rcan revoke` printed, one per line.
+revoked = "/etc/iroh-live-relay/revoked"
+
+[auth.public]
+# Without a token, a session may only watch demo/.
+subscribe = ["demo"]
+```
+
+The [relay reference](../reference/relay.md#config-file) lists the keys.
 
 ## Put it on the internet
 
@@ -109,7 +149,8 @@ Before you expose a media relay:
 
 - Make it private: pass `--auth-key`, `--rcan-principal` or both. An open
   media relay serves every broadcast to anyone who reaches it.
-- Check the startup line and its warnings.
+- Check the startup line. It lists what sessions with and without a token
+  get.
 - Do not use `--open-pulls` unless the public prefixes stay out of `live/`
   and `rooms/`.
 - Keep the private JWK, principal keys and the iroh secret key private, and

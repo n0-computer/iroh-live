@@ -100,6 +100,9 @@ pub enum Error {
     /// The access configuration contradicts itself, or would admit nobody.
     #[error("{message}")]
     AccessConfig { message: String },
+    /// The `--config` file could not be read, or holds an unknown key or an invalid value.
+    #[error("config file {}: {message}", path.display())]
+    ConfigFile { path: PathBuf, message: String },
     /// The moq relay failed to start or stopped with an error.
     #[error("the moq relay failed")]
     Relay {

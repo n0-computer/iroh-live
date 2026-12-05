@@ -220,6 +220,135 @@ pub enum Purpose {
     Pull,
 }
 
+/// An error returned when a principal's `KEY[@ROOT]` does not parse.
+#[stack_error(derive)]
+#[error("principal `{text}`: {reason}")]
+pub struct InvalidPrincipal {
+    /// The text that was given.
+    pub text: String,
+    /// Why it does not parse.
+    pub reason: String,
+}
+
+/// A key whose capability chains a node accepts, and the root that limits them, as `KEY[@ROOT]` names it.
+///
+/// The text form splits at the first `@`, which a key never holds. `KEY`
+/// parses as `K`, such as an iroh public key. `ROOT` is a literal path that
+/// limits what the principal's chains grant, and may start and end with
+/// `/`. Without it the principal's chains may grant every path. An `@` with
+/// an empty root, or `/` alone, is refused, so that an unset variable in
+/// `$KEY@$ROOT` does not grant every path.
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_access::policy::Principal;
+///
+/// let principal: Principal<String> = "team@/spaces/team/".parse()?;
+/// assert_eq!(principal.key(), "team");
+/// assert_eq!(principal.root().as_str(), "spaces/team");
+/// assert_eq!(principal.to_string(), "team@spaces/team");
+/// # Ok::<_, moq_ext_access::policy::InvalidPrincipal>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(
+    try_from = "String",
+    bound(deserialize = "K: FromStr, K::Err: fmt::Display")
+)]
+pub struct Principal<K> {
+    key: K,
+    root: Prefix,
+}
+
+impl<K> Principal<K> {
+    /// Creates a principal whose chains may grant every path.
+    #[must_use]
+    pub fn new(key: K) -> Self {
+        Self {
+            key,
+            root: Prefix::all(),
+        }
+    }
+
+    /// Returns this principal with its chains' grants limited to the paths at or below `root`.
+    #[must_use]
+    pub fn with_root(mut self, root: Prefix) -> Self {
+        self.root = root;
+        self
+    }
+
+    /// Returns the principal's key.
+    pub fn key(&self) -> &K {
+        &self.key
+    }
+
+    /// Returns the root that limits the principal's chains, empty for every path.
+    pub fn root(&self) -> &Prefix {
+        &self.root
+    }
+}
+
+impl<K: fmt::Display> fmt::Display for Principal<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.root.as_str() {
+            "" => write!(f, "{}", self.key),
+            root => write!(f, "{}@{root}", self.key),
+        }
+    }
+}
+
+impl<K> FromStr for Principal<K>
+where
+    K: FromStr,
+    K::Err: fmt::Display,
+{
+    type Err = InvalidPrincipal;
+
+    /// Parses `KEY[@ROOT]`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the key does not parse as `K`, or the root is no literal path.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = |reason: String| InvalidPrincipal {
+            text: text.to_owned(),
+            reason,
+        };
+        let (key, root) = match text.split_once('@') {
+            Some((key, root)) => (key, Some(root)),
+            None => (text, None),
+        };
+        let key = key
+            .parse::<K>()
+            .map_err(|err| invalid(format!("the key does not parse: {err}")))?;
+        let root = match root.map(|root| root.trim_matches('/')) {
+            None => Prefix::all(),
+            // Likely `$KEY@$ROOT` with an unset variable, which must not mean every path.
+            Some("") => {
+                return Err(invalid(
+                    "the root after `@` is empty; leave out the `@` for every path".to_owned(),
+                ));
+            }
+            Some(root) => root
+                .parse::<Prefix>()
+                .map_err(|err| invalid(format!("the root is not a literal path: {err}")))?,
+        };
+        Ok(Self { key, root })
+    }
+}
+
+impl<K> TryFrom<String> for Principal<K>
+where
+    K: FromStr,
+    K::Err: fmt::Display,
+{
+    type Error = InvalidPrincipal;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
 /// Returns `text` with its control and format characters escaped, as `\n` or `\u{202e}`.
 ///
 /// A chain comes from anyone, so text read from one, such as a path it

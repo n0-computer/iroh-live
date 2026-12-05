@@ -2498,7 +2498,7 @@ fn public_area() -> Config {
 /// Returns the config of a private relay that verifies the chains `principal` issued.
 fn principal_config(principal: &iroh::SecretKey) -> Config {
     let mut config = Config::default();
-    config.auth.rcan.principals = vec![principal.public()];
+    config.auth.rcan.principals = vec![iroh_live_relay::RcanPrincipal::new(principal.public())];
     config
 }
 
@@ -2660,6 +2660,42 @@ async fn public_own_paths_admit_publishing_and_no_reads() {
     holder.shutdown().await;
 }
 
+/// A JWT publishes at the client's own paths under `--auth-own-paths tokens` only if it already publishes, and under `everyone` always.
+///
+/// A JWT is a bearer token, so a read-only one, such as a viewer link,
+/// must not let whoever holds it publish.
+#[tokio::test]
+async fn a_jwt_publishes_at_own_paths_only_where_the_relay_allows_it() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let reader = jwt(&keys, claims(&[], &["live"]));
+    let publisher = jwt(&keys, claims(&["demo"], &["live"]));
+    for (own_paths, token, adds) in [
+        (OwnPaths::None, &reader, false),
+        (OwnPaths::None, &publisher, false),
+        (OwnPaths::Tokens, &reader, false),
+        (OwnPaths::Tokens, &publisher, true),
+        (OwnPaths::Everyone, &reader, true),
+    ] {
+        let mut config = Config::default();
+        config.auth.own_paths = own_paths;
+        let relay = TestRelay::with_config(config).keys(&keys).start().await;
+        let (_endpoint, client) = relay_node().await;
+        let (own, _own) = publish_own(&client, "cam");
+        let _other = publish_at(&client, "tokens/cam");
+        let link = attach_with_token(&client, &relay, Some(token.clone()));
+        status_becomes(&link, RelayStatus::Connected).await;
+        let publishes = token == &publisher;
+        assert_eq!(
+            routed_soon(&relay.cluster.origin, &own).await,
+            adds,
+            "own paths with --auth-own-paths {own_paths:?} and a JWT that publishes: {publishes}"
+        );
+        assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
+        client.shutdown().await;
+    }
+}
+
 /// A token that never expires is refused unless the relay allows it, for iroh clients and browsers.
 #[tokio::test]
 async fn a_token_that_never_expires_is_refused_unless_allowed() {
@@ -2705,14 +2741,13 @@ async fn a_token_that_never_expires_is_refused_unless_allowed() {
 async fn a_delegated_chain_admits_an_iroh_client_to_a_private_relay() {
     let _ = tracing_subscriber::fmt::try_init();
     let team = iroh::SecretKey::generate();
-    let relay = TestRelay::with_config(principal_config(&team))
-        .start()
-        .await;
+    let mut config = principal_config(&team);
+    config.auth.own_paths = OwnPaths::Tokens;
+    let relay = TestRelay::with_config(config).start().await;
 
     let (_camera_endpoint, camera) = relay_node().await;
     let (own, _own) = publish_own(&camera, "cam");
-    let capability = membership().with_publish(prefix(&format!("live/{}", camera.id())));
-    let chain = delegated_chain(&team, camera.id(), capability, Duration::from_secs(600));
+    let chain = delegated_chain(&team, camera.id(), membership(), Duration::from_secs(600));
     let _camera_link = attach_with_token(&camera, &relay, Some(chain));
     routed(&relay.cluster.origin.consume(), &own).await;
 
@@ -3076,6 +3111,51 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     first_frame(&subscription.broadcast(), "catalog.json").await;
 
     chain_holder.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// A principal's root bounds its chains' pulls: one rooted at `live` pulls a ticket there, and one rooted elsewhere does not.
+#[tokio::test]
+async fn a_rooted_principal_pulls_only_under_its_root() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let (live, spaces) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+    let mut config = Config::default();
+    config.auth.rcan.principals = vec![
+        iroh_live_relay::RcanPrincipal::new(live.public()).with_root(prefix("live")),
+        iroh_live_relay::RcanPrincipal::new(spaces.public()).with_root(prefix("spaces/team")),
+    ];
+    let relay = TestRelay::with_config(config).start().await;
+    let (publisher, broadcast, ticket) = start_publisher("guarded").await;
+    let name = ticket.to_string();
+    let path = ticket.path().to_string();
+    let capability = MoqCapability::new()
+        .with_subscribe(prefix(&path))
+        .with_pull(prefix(&path));
+
+    let (_outside_endpoint, outside) = relay_node().await;
+    let chain = delegated_chain(
+        &spaces,
+        outside.id(),
+        capability.clone(),
+        Duration::from_secs(600),
+    );
+    let _outside_link = attach_at_ticket(&outside, &relay, &name, Some(chain));
+    assert!(
+        !routed_soon(&relay.cluster.origin, &path).await,
+        "the relay pulled outside the principal's root"
+    );
+
+    let (_inside_endpoint, inside) = relay_node().await;
+    let chain = delegated_chain(&live, inside.id(), capability, Duration::from_secs(600));
+    let _inside_link = attach_at_ticket(&inside, &relay, &name, Some(chain));
+    assert!(
+        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
+        "the relay did not pull under the principal's root"
+    );
+
+    outside.shutdown().await;
+    inside.shutdown().await;
     drop(broadcast);
     publisher.shutdown().await;
 }

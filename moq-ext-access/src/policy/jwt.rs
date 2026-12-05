@@ -67,20 +67,62 @@ impl JwtVerifier {
         token: &str,
         path: &str,
     ) -> Result<moq_auth::Grant, moq_auth::Error> {
+        self.verify_claims(token, path).map(|(grant, _)| grant)
+    }
+
+    /// Verifies `token` as [`TokenVerifier::verify`] does, and reports whether it is unbounded.
+    ///
+    /// A token is unbounded when the key that signed it has no scope and its
+    /// claims are rooted at `/`, so that its signer may grant every path.
+    /// The root alone does not tell, since the signer chooses it: a key
+    /// scoped to `demo` signs a token rooted at `/` that grants `demo/room`.
+    /// A node that adds rights beyond a token's claims can keep them to
+    /// unbounded tokens.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`TokenVerifier::verify`] does.
+    pub fn verify_unbounded<P: PeerId>(
+        &self,
+        token: &str,
+        request: &PeerRequest<P>,
+    ) -> Result<(Authorization, bool), Rejection> {
+        let path = request.path();
+        let (grant, root) = self.verify_claims(token, path).map_err(rejection)?;
+        let authorization = authorization(grant, path)?;
+        let unbounded = root.trim_matches('/').is_empty() && self.unscoped_signer(token);
+        Ok((authorization, unbounded))
+    }
+
+    /// Reports whether the key that verifies `token` has no scope.
+    fn unscoped_signer(&self, token: &str) -> bool {
+        self.keys
+            .keys
+            .iter()
+            .find(|key| key.verify(token).is_ok())
+            .is_some_and(|key| key.scope.is_none())
+    }
+
+    /// Verifies `token`, and returns its grant at `path` with the root its claims name.
+    fn verify_claims(
+        &self,
+        token: &str,
+        path: &str,
+    ) -> Result<(moq_auth::Grant, String), moq_auth::Error> {
         let claims = self.keys.verify(token)?;
         let permissions = claims.authorize(path)?;
         let mut grant = moq_auth::Grant::new(permissions.publish, permissions.subscribe);
         grant.publish.rate = claims.publish.rate;
         grant.subscribe.rate = claims.subscribe.rate;
         grant.expires = claims.expires;
-        Ok(grant)
+        Ok((grant, claims.root))
     }
 }
 
 impl<P: PeerId> TokenVerifier<P> for JwtVerifier {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
-        let path = request.path();
-        authorization(self.verify_grant(token, path).map_err(rejection)?, path)
+        self.verify_unbounded(token, request)
+            .map(|(authorization, _)| authorization)
     }
 }
 

@@ -70,7 +70,8 @@ impl Relay {
     /// It logs the access summary and its warnings, such as that the relay
     /// is open.
     ///
-    /// The relay's id is `endpoint`'s. The relay pulls tickets over `endpoint` too. It runs moq-relay on
+    /// The relay's id is `endpoint`'s, and it pulls tickets over `endpoint`
+    /// too. It runs moq-relay on
     /// [`iroh_live_node::crypto_provider`], the backend the `crypto-*`
     /// features select, or on a provider the process installed before.
     ///
@@ -80,12 +81,13 @@ impl Relay {
     /// each other, and with [`Error::Relay`] if a listener does not bind.
     pub async fn bind(config: Config, endpoint: Endpoint) -> Result<Self, Error> {
         iroh_live_node::crypto_provider();
+        config.validate()?;
         let endpoint_id = endpoint.id();
         let mut access = Access::load(&config, endpoint_id)?;
         access.check_files();
         // Logged here, so an embedded relay states its access too, the
         // warning of an open relay included.
-        info!(access = ?access.mode(), "{}", access.summary());
+        info!(access = ?access.mode(), summary = %access.summary().join("\n"), "access");
         for warning in access.warnings() {
             warn!("{warning}");
         }

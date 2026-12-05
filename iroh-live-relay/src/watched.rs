@@ -11,7 +11,7 @@ use std::{
 use iroh::EndpointId;
 use moq_auth::KeySet;
 use moq_ext_access::policy::{
-    Chain, Decision, Event, JwtVerifier, PeerRequest, Rejection, Revocations, TokenVerifier,
+    Authorization, Chain, Event, JwtVerifier, PeerRequest, Rejection, Revocations,
 };
 use n0_error::e;
 use tracing::{info, warn};
@@ -193,11 +193,17 @@ impl KeyFile {
         }
     }
 
-    /// Verifies a JWT with the keys last read.
+    /// Verifies a JWT with the keys last read, and reports whether it is unbounded.
+    ///
+    /// See [`JwtVerifier::verify_unbounded`] for what an unbounded token is.
     ///
     /// A new session is refused while the file does not parse, and a live
     /// one is decided with the keys last read.
-    pub(crate) fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
+    pub(crate) fn verify_unbounded(
+        &self,
+        token: &str,
+        request: &PeerRequest<EndpointId>,
+    ) -> Result<(Authorization, bool), Rejection> {
         let verifier = match request.event() {
             Event::Connect => self.for_new_tokens().map_err(Rejection::new)?,
             Event::Reauthorize => self
@@ -206,7 +212,7 @@ impl KeyFile {
                 .clone()
                 .ok_or_else(|| Rejection::new(GONE))?,
         };
-        verifier.verify(token, request)
+        verifier.verify_unbounded(token, request)
     }
 }
 
@@ -344,13 +350,13 @@ mod tests {
         let peer = iroh::SecretKey::generate().public();
         let request =
             |event| PeerRequest::new(peer, moq_ext_access::SessionRequest::default(), event);
-        keys.verify(&token, &request(Event::Connect))
+        keys.verify_unbounded(&token, &request(Event::Connect))
             .expect("verifies");
         std::fs::write(&path, "{").expect("writes");
         keys.refresh();
-        keys.verify(&token, &request(Event::Connect))
+        keys.verify_unbounded(&token, &request(Event::Connect))
             .expect_err("a new session while the file does not parse");
-        keys.verify(&token, &request(Event::Reauthorize))
+        keys.verify_unbounded(&token, &request(Event::Reauthorize))
             .expect("a live session keeps the keys last read");
     }
 
