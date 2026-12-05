@@ -279,7 +279,7 @@ pub struct AuthConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum OwnPaths {
-    /// No client: a token grants exactly what it states.
+    /// No client: a token grants what it states, cut to own paths under `live/` and `rooms/`.
     #[default]
     None,
     /// Every client, with a token or without. Anyone can make a new endpoint id, so anyone may publish.

@@ -132,8 +132,9 @@ impl BroadcastTicket {
     /// # Errors
     ///
     /// Fails with [`Error::InvalidTicket`] for a token longer than parsing
-    /// accepts: a JWT over 8 KiB, or an rcan chain of more links or bytes
-    /// than a verifier takes. Every ticket that builds thus parses.
+    /// accepts: a JWT over 8 KiB, or an rcan chain larger than a verifier
+    /// takes. Every ticket that builds thus parses. A verifier refuses a
+    /// chain of too many links when it decodes it.
     pub fn with_token(mut self, token: Token) -> Result<Self, Error> {
         check_token(&WireToken::from(&token))?;
         self.token = Some(token);

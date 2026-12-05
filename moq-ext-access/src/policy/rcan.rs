@@ -512,8 +512,12 @@ impl Chain {
             return Err(ChainError::TooLarge);
         }
         // Each link must name the one before's audience as its issuer. Read
-        // from the unverified headers first, so a chain that anyone could
-        // extend with links of their own costs one signature, not one per link.
+        // from the unverified headers first, so links appended with keys
+        // that do not continue the chain cost no signature check. A chain
+        // whose headers do link up, under any principal and for any holder,
+        // is still verified link by link up to its first bad signature,
+        // before a verifier compares its principal and holder: at most
+        // `MAX_LINKS` checks. rcan reads a link's keys only while verifying it.
         let keys = raw
             .iter()
             .map(|link| link_keys(link))
