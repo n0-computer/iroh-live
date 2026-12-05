@@ -15,7 +15,7 @@ use moq_net::{Prefix, Prefixes};
 use n0_error::stack_error;
 use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
-use self::resource::{ResourceCap, Verbs, moq_resource};
+use self::resource::ResourceCap;
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
 use crate::{Grant, PeerId, token::RCAN_CHAIN_PREFIX as CHAIN_PREFIX};
 
@@ -161,30 +161,6 @@ impl MoqCapability {
         Grant {
             subscribe: self.subscribe.clone(),
             publish: self.publish.clone(),
-        }
-    }
-
-    /// Returns this capability in the resource form, under `mount`.
-    fn to_resource(&self, mount: &str) -> ResourceCap {
-        let mut cap = ResourceCap::default();
-        for (prefixes, verb) in [
-            (&self.subscribe, Verbs::READ),
-            (&self.publish, Verbs::WRITE),
-            (&self.pull, Verbs::USE),
-        ] {
-            for prefix in prefixes {
-                cap.grant_prefix(&moq_resource(mount, prefix), verb);
-            }
-        }
-        cap
-    }
-
-    /// Returns what `cap` grants on the moq paths under `mount`.
-    fn from_resource(cap: &ResourceCap, mount: &str) -> Self {
-        Self {
-            subscribe: cap.moq_prefixes(mount, Verbs::READ),
-            publish: cap.moq_prefixes(mount, Verbs::WRITE),
-            pull: cap.moq_prefixes(mount, Verbs::READ | Verbs::USE),
         }
     }
 
@@ -337,7 +313,7 @@ impl RcanVerifier {
                 err => Rejection::new(format!("invalid capability chain: {err:#}")),
             });
         }
-        Ok(MoqCapability::from_resource(&chain.meet, MOUNT).within(&self.root))
+        Ok(chain.meet.0.clone().within(&self.root))
     }
 }
 
@@ -402,7 +378,7 @@ impl Chain {
         capability: &MoqCapability,
         expires: SystemTime,
     ) -> Self {
-        let cap = capability.to_resource(MOUNT);
+        let cap = ResourceCap(capability.clone());
         let link = Delegation::issue(principal, to, &cap, link_expiry(expires));
         Self {
             links: vec![link],
@@ -429,7 +405,7 @@ impl Chain {
         expires: SystemTime,
     ) -> Result<Self, ChainError> {
         let cap = match capability {
-            Some(capability) => capability.to_resource(MOUNT),
+            Some(capability) => ResourceCap(capability.clone()),
             None => self.meet.clone(),
         };
         if !self.meet.permits(&cap) {
@@ -503,7 +479,7 @@ impl Chain {
     /// Returns what the chain grants on moq paths: the meet of all links.
     #[must_use]
     pub fn capability(&self) -> MoqCapability {
-        MoqCapability::from_resource(&self.meet, MOUNT)
+        self.meet.0.clone()
     }
 
     /// Returns the chain as a token: `rcan2:` and the lowercase, unpadded base32 of [`to_bytes`](Self::to_bytes).
