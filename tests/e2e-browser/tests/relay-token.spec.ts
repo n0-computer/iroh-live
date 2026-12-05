@@ -353,7 +353,7 @@ test.describe("over the WebSocket fallback", () => {
         expect(new URL(session.url).hostname).toBe("localhost");
         expect(new URL(session.url).searchParams.get("jwt")).toBe(token);
       }
-      expect(fallback.output.text.slice(from)).not.toContain("refusing a browser session");
+      expect(fallback.output.text.slice(from)).not.toMatch(REFUSED);
     } finally {
       publisher.kill();
     }
