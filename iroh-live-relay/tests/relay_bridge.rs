@@ -2759,6 +2759,61 @@ async fn a_relay_with_a_key_and_a_principal_takes_either() {
     chain_holder.shutdown().await;
 }
 
+/// On a private relay, a token's publish grant reaches `live/` and `rooms/` only at the holder's own paths.
+///
+/// A chain with `write` on every path and a JWT that publishes `''` publish
+/// at the holder's own paths, never at another publisher's, so a viewer of
+/// that publisher's ticket never reads a forgery. A browser has no own
+/// paths, so its JWT publishes nothing there.
+#[tokio::test]
+async fn a_token_publishes_under_live_and_rooms_only_at_its_own_paths() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let team = iroh::SecretKey::generate();
+    let relay = TestRelay::with_config(principal_config(&team))
+        .keys(&keys)
+        .start()
+        .await;
+    let victim = iroh::SecretKey::generate().public();
+    let (_chain_endpoint, chain_holder) = relay_node().await;
+    let chain = delegated_chain(
+        &team,
+        chain_holder.id(),
+        MoqCapability::all(),
+        Duration::from_secs(600),
+    );
+    let (_jwt_endpoint, jwt_holder) = relay_node().await;
+    for (name, holder, token) in [
+        ("chain", &chain_holder, chain),
+        ("jwt", &jwt_holder, jwt(&keys, claims(&[""], &[""]))),
+    ] {
+        let (own, _own) = publish_own(holder, name);
+        let own_room = format!("rooms/{}/topic/{name}", holder.id());
+        let _own_room = publish_at(holder, &own_room);
+        let forged = live_path(victim, name);
+        let forged_room = format!("rooms/{victim}/topic/{name}");
+        let _forged = publish_at(holder, &forged);
+        let _forged_room = publish_at(holder, &forged_room);
+        let _link = attach_with_token(holder, &relay, Some(token));
+        routed(&relay.cluster.origin.consume(), &own).await;
+        routed(&relay.cluster.origin.consume(), &own_room).await;
+        for path in [forged, forged_room] {
+            assert!(
+                !routed_soon(&relay.cluster.origin, &path).await,
+                "a {name} holder published at another publisher's path {path}"
+            );
+        }
+        holder.shutdown().await;
+    }
+
+    let forged = live_path(victim, "browser");
+    let _browser = browser_publishing(&relay, &forged, &jwt(&keys, claims(&[""], &[""]))).await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, &forged).await,
+        "a browser's JWT published at an iroh publisher's path"
+    );
+}
+
 /// A browser cannot present a chain: it has no key the relay could check it against.
 #[tokio::test]
 async fn a_browser_with_a_chain_is_refused() {

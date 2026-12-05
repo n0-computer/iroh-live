@@ -20,7 +20,8 @@ use tracing::{debug, info};
 
 use crate::{
     Config, Error, OwnPaths,
-    iroh_sessions::{ANON, anonymous_policy, relay_policy},
+    iroh_sessions::{ANON, anonymous_policy},
+    paths::{owned_roots, reaches_owned, relay_policy},
     pull::{Client, PullGuard, Pulls},
     tokens::IrohTokens,
     watched::KeyFile,
@@ -41,14 +42,6 @@ pub enum AccessMode {
 
 /// How often the relay checks its JWT key file for changes.
 const FILE_CHECK: Duration = Duration::from_secs(1);
-
-/// The roots of the paths that name an iroh publisher, `live/<id>/...` and `rooms/<id>/...`.
-const OWNED_ROOTS: [&str; 2] = ["live", "rooms"];
-
-/// Reports whether `prefix` covers a path beneath one of the [`OWNED_ROOTS`].
-fn reaches_owned(prefix: &Prefix) -> bool {
-    OWNED_ROOTS.iter().any(|root| prefix.overlaps(root))
-}
 
 /// The access state of a [`Relay`](crate::Relay): its mode, token checks and watched files.
 ///
@@ -407,9 +400,11 @@ impl Config {
             .find(|prefix| reaches_owned(prefix))
         {
             return Err(config_error(format!(
-                "--auth-public-publish {prefix:?} lets sessions without a token publish at \
-                 live/<id>/... or rooms/<id>/..., where viewers cannot tell them from the real \
-                 publisher; use a prefix outside live/ and rooms/, such as demo"
+                "--auth-public-publish {prefix:?} lets sessions without a token publish at iroh \
+                 publishers' own paths under {}, where viewers cannot tell them from the real \
+                 publisher; use a prefix outside {}, such as demo",
+                owned_roots("or"),
+                owned_roots("and"),
             )));
         }
         if auth.max_token_lifetime.is_zero() {
@@ -473,7 +468,8 @@ impl Config {
             {
                 warnings.push(format!(
                     "--auth-public-subscribe {prefix:?} lets sessions without a token read iroh \
-                     publishers' broadcasts under live/ or rooms/"
+                     publishers' broadcasts under {}",
+                    owned_roots("or"),
                 ));
             }
             if auth.url.is_some() && !self.verifies_tokens() {

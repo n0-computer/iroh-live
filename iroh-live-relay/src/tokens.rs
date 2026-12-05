@@ -11,7 +11,7 @@ use moq_ext_access::policy::{
     Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier,
 };
 
-use crate::{Config, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
+use crate::{Config, OwnPaths, paths::own_paths, watched::KeyFile};
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///

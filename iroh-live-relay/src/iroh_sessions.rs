@@ -21,10 +21,8 @@ use iroh::{
 };
 use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
-    layout::{self, LiveLayout},
-    policy::{self, Authorization, DynPolicy, Event, PeerRequest, Policy},
+    policy::{self, Authorization, DynPolicy, Event, PeerRequest},
 };
-use iroh_live_rooms::RoomsLayout;
 use moq_net::{Prefix, Prefixes};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
@@ -35,6 +33,7 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use crate::{
     Access, Error,
     access::session_end,
+    paths,
     pull::{Client, PullGuard, Pulls},
 };
 
@@ -237,10 +236,13 @@ impl IrohSessions {
             None => None,
         };
         let grant = &authorization.grant;
+        // Whatever the policy granted, the client publishes under the owned
+        // roots only at its own paths, where viewers take it for itself.
+        let own_publish = paths::own_publish(&grant.publish, "", Some(peer));
         // An empty half of the grant scopes to nothing, which moq refuses, so
         // the session then gets no origin for it.
-        let publish = (!grant.publish.is_empty())
-            .then(|| self.cluster.origin.scope("", &grant.publish))
+        let publish = (!own_publish.is_empty())
+            .then(|| self.cluster.origin.scope("", &own_publish))
             .transpose()
             .map_err(AcceptError::from_err)?;
         // A session that names a ticket reads the pulled broadcast at that
@@ -646,28 +648,13 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
     if ticket.token().is_some() {
         return Err(e!(Error::TokenInPath));
     }
-    if !crate::pull::owns(&ticket) {
+    if !paths::owns(&ticket) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
             peer: ticket.peer(),
         }));
     }
     Ok(Some((name, ticket)))
-}
-
-/// Returns the policy of an open relay for iroh clients.
-///
-/// It admits every client to read the whole cluster and to publish at its
-/// own paths: its own `live/` broadcasts and its room broadcasts, at the
-/// paths that name its endpoint id.
-#[must_use]
-pub fn relay_policy() -> impl Policy<EndpointId> + Clone {
-    layout::policy((LiveLayout::default(), RoomsLayout))
-}
-
-/// Returns the own paths of `peer`: `live/<peer>/...` and `rooms/<peer>/...`.
-pub(crate) fn own_paths(peer: EndpointId) -> Prefixes {
-    layout::grant(&(LiveLayout::default(), RoomsLayout), peer).publish
 }
 
 /// Returns the policy for iroh clients without a token on a private relay.
@@ -695,7 +682,7 @@ pub(crate) fn anonymous_policy(
         if own_paths {
             grant
                 .publish
-                .extend(self::own_paths(*request.peer()).iter().cloned());
+                .extend(paths::own_paths(*request.peer()).iter().cloned());
         }
         Ok(grant.into())
     }))
@@ -703,7 +690,10 @@ pub(crate) fn anonymous_policy(
 
 #[cfg(test)]
 mod tests {
+    use iroh_live_node::{layout::LiveLayout, policy::Policy};
+
     use super::*;
+    use crate::paths::relay_policy;
 
     fn decide(policy: &dyn DynPolicy<EndpointId>, peer: EndpointId) -> Option<Grant> {
         let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);

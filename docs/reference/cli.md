@@ -132,9 +132,11 @@ drops. Every broadcast of the node with the `Granted` audience goes to the
 media relay. The link only publishes: it does not add the media relay's routes to this
 node's route table. The command prints the path at which viewers find the
 broadcast on the media relay. Use a media relay that keeps each publisher to
-its own paths, as [`iroh-live-relay`](relay.md) does. On one where anyone may
-publish anywhere, a viewer can be served a forgery. When a private media
-relay refuses the token, or the lack of one, the command prints why and exits
+its own paths, as [`iroh-live-relay`](relay.md) does: of the paths that name
+a publisher, an iroh client publishes only at its
+[own paths](relay.md#access), whatever its token grants, and a browser at
+none. On a media relay where anyone may publish anywhere, a viewer can be
+served a forgery. When a private media relay refuses the token, or the lack of one, the command prints why and exits
 with status 1.
 
 `--preview` draws the frames that go to the encoders, so it decodes nothing.
@@ -199,7 +201,11 @@ irl rcan delegate <PATH> --key <NAME> --to <KEY> [--subscribe <PREFIX>]... [--su
 
 `mint` issues a new chain, signed with the principal's stored key
 `--key`, to the key `--to`. It needs `--subscribe`, `--subscribe-all`,
-`--publish` or `--all`, which grants both everywhere. Prefixes are absolute
+`--publish` or `--all`, which grants both everywhere. `iroh-live-relay` keeps
+any chain's publishing to the holder's [own paths](relay.md#access) where
+paths name their owner. A prefix set cannot leave those roots out of every
+path, so there an `--all` chain publishes at the holder's own paths only; for
+more, pass `--subscribe-all` and a `--publish` for each prefix. Prefixes are absolute
 paths. An empty prefix is refused, since it would cover every path: say
 `--subscribe-all` for that. `--pull` lets the holder have a media relay pull
 tickets under its `--subscribe` prefixes, and is refused without them. In the chain,

@@ -61,6 +61,13 @@ TLS certificates are self-signed and generated at startup. There is no ACME.
 
 *Own paths* are the paths that name a client's endpoint id:
 `live/<id>/...` and `rooms/<id>/...`. Only iroh clients have an endpoint id.
+A viewer takes a broadcast under `live/` or `rooms/` for the publisher its
+path names, so in either access mode, whatever a token grants, an iroh client
+publishes there only at its own paths, and a browser not at all. A grant is
+a set of prefixes, which cannot say "everything except `live/`", so a
+publish grant of `""` or `live` is narrowed to the client's own paths: a
+token that should also publish elsewhere names those prefixes, such as
+`studio`.
 
 ### Open
 
@@ -78,8 +85,9 @@ it is open.
 
 With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 
-- A session with a valid token gets what the token grants, and nothing more.
-  A token that does not verify is refused, and so is one the media relay
+- A session with a valid token gets what the token grants, and nothing more,
+  except that it publishes under `live/` and `rooms/` only at its
+  [own paths](#access). A token that does not verify is refused, and so is one the media relay
   has no key or principal for, a SETUP token of another kind, and one that
   is not UTF-8. A session that presents a credential never falls back to
   the public area, so a client that expects its token to be checked never
@@ -137,8 +145,9 @@ A browser's JWT is verified with the keys of `--auth-key`, the same keys an
 iroh client's JWT is, or goes to the server of `--auth-url`, which decides
 browsers only. With `--auth-url` the server alone decides a browser: the
 media relay's own rules, `--max-token-lifetime`, `--max-session`, the refusal
-of a chain and of a ticket with a token in its path, then hold for iroh
-clients only. A browser cannot
+of a chain and of a ticket with a token in its path, and the limit on
+publishing under `live/` and `rooms/`, then hold for iroh clients only, so
+the server must keep browsers out of those paths itself. A browser cannot
 present an rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first

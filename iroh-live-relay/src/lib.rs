@@ -119,6 +119,7 @@ use tracing::{debug, info, warn};
 mod access;
 mod error;
 mod iroh_sessions;
+mod paths;
 #[cfg(feature = "test-util")]
 pub mod pull;
 #[cfg(not(feature = "test-util"))]
@@ -134,7 +135,7 @@ use self::{
 pub use self::{
     access::{Access, AccessMode},
     error::Error,
-    iroh_sessions::relay_policy,
+    paths::relay_policy,
     pull::Limits as PullLimits,
     relay::{Relay, ShutdownTrigger, bind_endpoint},
 };
@@ -508,6 +509,14 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: pull::Pulls, access
                 continue;
             }
         };
+        // A browser has no own paths, so it publishes nothing under the
+        // owned roots, whatever its token grants. The grant is rooted where
+        // moq-relay roots it: its own root, or the dialed path.
+        let root = grant
+            .root
+            .clone()
+            .unwrap_or_else(|| admission.request.path.clone());
+        grant.publish.path = paths::own_publish(&grant.publish.path, &root, None);
         let mut pull = None;
         if let Some((name, ticket)) = requested {
             // Whether the session may read the ticket's broadcast, which is the
