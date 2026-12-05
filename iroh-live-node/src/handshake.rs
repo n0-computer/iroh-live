@@ -128,7 +128,7 @@ pub(crate) struct SessionParts {
 /// before the handshake, so the dialed peer sees only what its grant and the
 /// audiences let it see, as an accepted one does. The peer's announcements
 /// enter `ticket`, an origin of one ticket subscription's own, if given, and
-/// the route table otherwise.
+/// the route table otherwise. A ticket's session offers the peer nothing.
 pub(crate) async fn dial_session(
     shared: Arc<Shared>,
     peer: EndpointAddr,
@@ -153,12 +153,19 @@ pub(crate) async fn dial_session(
     let transport = transport::Transport::new(connection)?;
     let connection = transport.connection().clone();
     let auth = auth::Handle::new();
-    authorize_direct(&shared, &auth, peer_id, &authorization.grant);
+    // A ticket's session is receive-only: it offers the publisher none of
+    // this node's publications, from the handshake on.
+    let mut grant = authorization.grant.clone();
+    if ticket.is_some() {
+        grant.subscribe = Default::default();
+    }
+    authorize_direct(&shared, &auth, peer_id, &grant);
+    let served = served(&shared.table);
     let (moq, driver) = client_handshake(
         transport,
         &options,
         peer_id,
-        &served(&shared.table),
+        ticket.is_none().then_some(&served),
         Some(ticket.clone().unwrap_or_else(|| subscriber(&shared))),
         auth.clone(),
     )
@@ -192,14 +199,16 @@ pub(crate) async fn client_handshake(
     transport: transport::Transport,
     options: &ConnectOptions,
     peer: EndpointId,
-    publish: &origin::Consumer,
+    publish: Option<&origin::Consumer>,
     subscriber: Option<origin::Producer>,
     auth: auth::Handle,
 ) -> Result<(moq_net::Session, moq_net::Driver), moq_net::Error> {
     let mut client = moq_net::Client::new()
-        .with_publisher(publish.clone())
         .with_peer_node(Hop::of(&peer).id())
         .with_auth(auth);
+    if let Some(publish) = publish {
+        client = client.with_publisher(publish.clone());
+    }
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
     }

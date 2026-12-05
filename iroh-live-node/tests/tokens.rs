@@ -596,6 +596,54 @@ async fn a_new_token_replaces_the_session_of_the_old_one() {
     shut_down(&alice, &bob).await;
 }
 
+/// A ticket's session offers the publisher none of the viewer's publications, though both nodes' policies would let it.
+#[tokio::test]
+#[traced_test]
+async fn a_tickets_session_offers_the_publisher_nothing() {
+    // Bob's own policy lets alice read his screen, so only the ticket's
+    // session keeps it from her.
+    let (alice, bob) = pair(closed_config(), true).await;
+    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let screen = publish(&bob.node, bob.path("screen"), Audience::Granted).expect("publish");
+    // A chain that would also let bob publish to alice.
+    let capability = MoqCapability::new()
+        .with_subscribe(
+            alice
+                .path("cam")
+                .parse::<moq_net::Prefix>()
+                .expect("a prefix"),
+        )
+        .with_publish(
+            bob.path("screen")
+                .parse::<moq_net::Prefix>()
+                .expect("a prefix"),
+        );
+    let token: Token = Chain::issue(
+        &alice_account(),
+        bob.id().as_verifying_key(),
+        &capability,
+        std::time::SystemTime::now() + Duration::from_secs(3600),
+    )
+    .to_token()
+    .parse()
+    .expect("a token");
+    let ticket = cam.ticket().with_token(token).expect("a short token");
+    let viewing = step("bob opens the ticket", bob.node.subscribe_ticket(&ticket))
+        .await
+        .expect("the token admits bob");
+    read_counter(&viewing.broadcast()).await;
+    let offered = tokio::time::timeout(
+        Duration::from_secs(2),
+        alice.node.subscribe(screen.path(), Reach::Direct(bob.id())),
+    )
+    .await;
+    assert!(
+        !matches!(offered, Ok(Ok(_))),
+        "the ticket's session offered alice bob's screen"
+    );
+    shut_down(&alice, &bob).await;
+}
+
 /// Two tickets with other tokens for one publisher each read over a session of their own.
 #[tokio::test]
 #[traced_test]
