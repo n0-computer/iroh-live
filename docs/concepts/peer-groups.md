@@ -66,3 +66,13 @@ A peer group rests on these assumptions:
   endpoint id in the member list: a relay that dials a member as an
   ordinary peer would read the peer group's publications and serve them to
   everyone it admits.
+
+## How rooms use it
+
+A room is a place people join with a ticket. It finds its members, shows
+who is there, and carries chat and shared values. A peer group is the
+lower layer under it: each room runs on a peer group at `rooms/<room id>`,
+and the room sets the member list from its gossip announcements.
+`Room::publish` publishes into that peer group. Do not create a peer group
+of your own that covers `rooms`: joining a room then fails with
+`PeerGroupOverlap`. See [Run a room](../guides/rooms.md).

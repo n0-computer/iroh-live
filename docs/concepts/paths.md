@@ -40,15 +40,13 @@ let fleet = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse(
 A convention is also an ownership rule: `LivePaths` says each peer owns the
 paths under `live/<its id>`. The node checks ticket claims with that rule, and
 `NodeConfig::with_publish_own_paths()` lets each peer publish into the node at
-the paths it owns. Rooms add `RoomPaths::all()`, with paths
-`rooms/<endpoint id>/<topic>/<name>`, through `with_path_ownership`. A node
-that runs rooms takes
-`NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`,
-which `RoomsNode` sets up. Inside the *domain* of the convention or a rule,
-such as `live`, a path belongs to the peer the rule names or to no one, so a
-bare `live/<id>` is no one's. Only a path outside every domain falls back to
-the generic rule: it is a peer's when exactly one segment is its endpoint
-id.
+the paths it owns. Inside the convention's *domain*, `live` by default, a
+path belongs to the peer the convention names or to no one, so a bare
+`live/<id>` is no one's. A ticket for a path outside the domain is the
+peer's when exactly one segment is its endpoint id. Rooms need no rule here:
+each room runs on a [peer group](peer-groups.md) at `rooms/<room id>`, with
+paths `rooms/<room id>/<endpoint id>/<name>`, and the peer group lets each
+member publish at its own paths in the room.
 
 ## Placing a broadcast
 
@@ -56,10 +54,11 @@ The builder that `publish` returns places a broadcast in one of four ways:
 
 - `node.publish(name)` uses the node's convention.
 - `.paths(convention)` puts it where another convention says, such as
-  `LivePaths::with_root(root)` for `<root>/<endpoint id>/<name>`,
-  `RoomPaths::in_room(topic)`, or one of your own.
+  `LivePaths::with_root(root)` for `<root>/<endpoint id>/<name>`, or one of
+  your own.
 - `.to_peer_group(&group)` puts it at `<root>/<endpoint id>/<name>` under a
-  [peer group](peer-groups.md)'s root, for its members only.
+  [peer group](peer-groups.md)'s root, for its members only. `Room::publish`
+  does this with the room's peer group.
 - `node.publish_at(path)` publishes at exactly `path`, such as a space that
   a token grants.
 

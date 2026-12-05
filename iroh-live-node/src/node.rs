@@ -104,19 +104,11 @@ pub struct NodeConfig {
     /// [`LivePaths::default()`], which is `live/<id>/<name>`.
     #[debug("{paths:?}")]
     pub paths: Arc<dyn NodePaths>,
-    /// Ownership rules added to the convention's own.
-    ///
-    /// A ticket claim follows the first of [`paths`](Self::paths) and these
-    /// rules that names an owner for the path. A path in the domain of one
-    /// of them that none names an owner for belongs to no one. Only a path
-    /// outside every domain falls back to the generic rule: a path is a
-    /// peer's when exactly one of its segments is the peer's endpoint id.
-    pub path_ownership: Vec<Arc<dyn PathOwnership<EndpointId>>>,
     /// Whether peers may publish into this node at the paths they own.
     ///
     /// With it, and no [`policy`](Self::policy), the node admits every peer
     /// with [`PublishOwnPaths`](policy::PublishOwnPaths) over its
-    /// convention and every added rule. An explicit policy wins.
+    /// convention. An explicit policy wins.
     pub publish_own_paths: bool,
 }
 
@@ -127,7 +119,6 @@ impl Default for NodeConfig {
             decide_timeout: DECIDE_TIMEOUT,
             table: None,
             paths: Arc::new(LivePaths::default()),
-            path_ownership: Vec::new(),
             publish_own_paths: false,
         }
     }
@@ -138,7 +129,7 @@ impl NodeConfig {
     ///
     /// It replaces the policy that
     /// [`with_publish_own_paths`](Self::with_publish_own_paths) sets up, and
-    /// leaves the ticket claims to the convention and the ownership rules.
+    /// leaves the ticket claims to the convention.
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -184,59 +175,16 @@ impl NodeConfig {
         self
     }
 
-    /// Adds a rule for which peer owns which paths.
-    ///
-    /// The rule decides ticket claims in its
-    /// [`domain`](PathOwnership::domain), where a path it names no owner for
-    /// belongs to no one. See [`path_ownership`](Self::path_ownership).
-    #[must_use]
-    pub fn with_path_ownership(mut self, rule: impl PathOwnership<EndpointId>) -> Self {
-        self.path_ownership.push(Arc::new(rule));
-        self
-    }
-
     /// Lets every peer publish into this node at the paths it owns.
     ///
     /// Those are the paths of the node's convention, `live/<peer id>/...` by
-    /// default, and the paths of every rule added with
-    /// [`with_path_ownership`](Self::with_path_ownership). A one-to-one call
+    /// default. A one-to-one call
     /// needs it, since the other side publishes its half into this node.
     /// See [`publish_own_paths`](Self::publish_own_paths).
     #[must_use]
     pub fn with_publish_own_paths(mut self) -> Self {
         self.publish_own_paths = true;
         self
-    }
-}
-
-/// The node's ownership rule: its convention, and every rule added to it.
-#[derive(Debug, Clone)]
-pub(crate) struct NodeOwnership {
-    paths: Arc<dyn NodePaths>,
-    added: Vec<Arc<dyn PathOwnership<EndpointId>>>,
-}
-
-impl NodeOwnership {
-    /// Returns every rule, the convention first.
-    fn rules(&self) -> impl Iterator<Item = &dyn PathOwnership<EndpointId>> {
-        std::iter::once(&*self.paths as &dyn PathOwnership<EndpointId>)
-            .chain(self.added.iter().map(|rule| &**rule))
-    }
-}
-
-impl PathOwnership<EndpointId> for NodeOwnership {
-    fn domain(&self) -> moq_net::Prefixes {
-        self.rules().flat_map(|rule| rule.domain()).collect()
-    }
-
-    fn owned_paths(&self, peer: &EndpointId) -> moq_net::Prefixes {
-        self.rules()
-            .flat_map(|rule| rule.owned_paths(peer))
-            .collect()
-    }
-
-    fn owner_of(&self, path: &str) -> Option<EndpointId> {
-        self.rules().find_map(|rule| rule.owner_of(path))
     }
 }
 
@@ -286,10 +234,8 @@ pub(crate) struct Shared {
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
     pub(crate) reauth_notify: Notify,
-    /// The convention that names this node's broadcasts.
+    /// The convention that names this node's broadcasts, and decides ticket claims.
     pub(crate) paths: Arc<dyn NodePaths>,
-    /// The node's convention and every added rule, for ticket claims.
-    pub(crate) ownership: NodeOwnership,
     pub(crate) table: origin::Producer,
     /// The node's publications and links.
     ///
@@ -346,10 +292,6 @@ impl Node {
                 (table, Some(AbortOnDropHandle::new(task)))
             }
         };
-        let ownership = NodeOwnership {
-            paths: config.paths.clone(),
-            added: config.path_ownership,
-        };
         let policy: Arc<dyn DynPolicy<EndpointId>> = match (config.policy, config.publish_own_paths)
         {
             (Some(policy), publish_own_paths) => {
@@ -358,7 +300,7 @@ impl Node {
                 }
                 policy
             }
-            (None, true) => Arc::new(policy::PublishOwnPaths(ownership.clone())),
+            (None, true) => Arc::new(policy::PublishOwnPaths(config.paths.clone())),
             (None, false) => Arc::new(policy::Open(Grant::subscribe_only())),
         };
         let (actor_tx, actor_rx) = mpsc::channel(ACTOR_INBOX);
@@ -370,7 +312,6 @@ impl Node {
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
             paths: config.paths,
-            ownership,
             table,
             state: Mutex::new(State::default()),
             sessions: Watchable::new(Vec::new()),
@@ -999,27 +940,6 @@ mod tests {
         }
     }
 
-    /// A rule in which `0` owns every path under `shared/`, whatever ids those paths hold.
-    #[derive(Debug)]
-    struct SharedBy(EndpointId);
-
-    impl PathOwnership<EndpointId> for SharedBy {
-        fn domain(&self) -> Prefixes {
-            Prefixes::from("shared".parse::<Prefix>().expect("a prefix"))
-        }
-
-        fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
-            match *peer == self.0 {
-                true => Prefixes::from("shared".parse::<Prefix>().expect("a prefix")),
-                false => Prefixes::new(),
-            }
-        }
-
-        fn owner_of(&self, path: &str) -> Option<EndpointId> {
-            path.starts_with("shared/").then_some(self.0)
-        }
-    }
-
     fn id() -> EndpointId {
         SecretKey::generate().public()
     }
@@ -1061,9 +981,9 @@ mod tests {
             .claim_path(other, &own)
             .expect_err("another peer's stage path");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
-        assert_eq!(node.shared.ownership.owner_of(own.as_str()), Some(peer));
+        assert_eq!(node.shared.paths.owner_of(own.as_str()), Some(peer));
         assert_eq!(
-            node.shared.ownership.owner_of(&format!("live/{peer}/cam")),
+            node.shared.paths.owner_of(&format!("live/{peer}/cam")),
             None,
             "the live paths are not the convention"
         );
@@ -1071,32 +991,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_added_rule_joins_the_convention_in_any_order() {
-        let alice = id();
-        let configs = [
-            NodeConfig::default()
-                .with_paths(StagePaths)
-                .with_path_ownership(SharedBy(alice)),
-            NodeConfig::default()
-                .with_path_ownership(SharedBy(alice))
-                .with_paths(StagePaths),
-        ];
-        let peer = id();
-        for config in configs {
-            let node = spawn_node(config).await;
-            let ownership = &node.shared.ownership;
-            assert_eq!(ownership.owner_of(&format!("stage/{peer}/cam")), Some(peer));
-            assert_eq!(ownership.owner_of("shared/cam"), Some(alice));
-            node.shutdown().await;
-        }
-    }
-
-    #[tokio::test]
-    async fn publish_own_paths_opens_the_union_and_nothing_else() {
-        let alice = id();
+    async fn publish_own_paths_opens_the_convention_and_nothing_else() {
         let config = NodeConfig::default()
             .with_paths(StagePaths)
-            .with_path_ownership(SharedBy(alice))
             .with_publish_own_paths();
         let node = spawn_node(config).await;
         let (peer, other) = (id(), id());
@@ -1105,10 +1002,7 @@ mod tests {
         assert!(grant.allows_publish(&format!("stage/{peer}/cam")));
         assert!(!grant.allows_publish(&format!("stage/{other}/cam")));
         assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
-        assert!(!grant.allows_publish("shared/cam"));
         assert!(grant.allows_subscribe("anything"));
-        let grant = decided(&node, alice).expect("admitted");
-        assert!(grant.allows_publish("shared/cam"));
         node.shutdown().await;
 
         let closed = spawn_node(NodeConfig::default()).await;
@@ -1131,22 +1025,19 @@ mod tests {
         node.shutdown().await;
     }
 
-    /// Inside a rule's domain the rules decide, and outside every domain the generic rule.
+    /// A path the convention names follows it, and any other path the generic rule.
     #[tokio::test]
-    async fn a_rules_domain_decides_where_the_generic_rule_applies() {
+    async fn the_convention_decides_its_paths_and_the_generic_rule_the_rest() {
         let (alice, bob) = (id(), id());
-        let node = spawn_node(NodeConfig::default().with_path_ownership(SharedBy(alice))).await;
+        let node = spawn_node(NodeConfig::default()).await;
 
-        let shared = path(&format!("shared/{bob}/cam"));
-        let err = node
-            .claim_path(bob, &shared)
-            .expect_err("the rule names alice, though a segment is bob's id");
-        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
-        node.claim_path(alice, &shared).expect("alice owns it");
-
-        let live = path(&format!("live/{bob}/cam"));
+        let live = path(&format!("live/{bob}/{alice}/cam"));
         node.claim_path(bob, &live)
-            .expect("the live paths name bob");
+            .expect("the live paths name bob, though a segment is alice's id");
+        let err = node
+            .claim_path(alice, &live)
+            .expect_err("the live paths name bob");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
 
         for inside in [format!("live/{bob}"), format!("live/x/{bob}/cam")] {
             let err = node
@@ -1155,11 +1046,11 @@ mod tests {
             assert!(matches!(err, Error::NotOwner { .. }), "{inside}: {err:#}");
         }
 
-        let uncovered = path(&format!("other/{bob}/cam"));
-        node.claim_path(bob, &uncovered)
-            .expect("outside every domain, one segment is bob's id");
+        let other = path(&format!("other/{bob}/cam"));
+        node.claim_path(bob, &other)
+            .expect("one segment is bob's id");
         let err = node
-            .claim_path(alice, &uncovered)
+            .claim_path(alice, &other)
             .expect_err("the generic rule names bob");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         node.shutdown().await;

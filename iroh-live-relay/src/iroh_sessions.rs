@@ -711,7 +711,7 @@ mod tests {
         assert!(decide(&*anonymous_policy(none.clone(), false), id).is_none());
         let grant = decide(&*anonymous_policy(none, true), id).expect("admitted");
         assert!(grant.allows_publish(&own));
-        assert!(grant.allows_publish(&format!("rooms/{id}/topic/cam")));
+        assert!(!grant.allows_publish(&format!("rooms/{id}/topic/cam")));
         assert!(!grant.allows_subscribe(&own));
         let demo = Grant {
             subscribe: "demo".parse::<Prefix>().unwrap().into(),
@@ -788,7 +788,10 @@ mod tests {
         .grant
         .publish;
         assert!(scope.matches(&format!("live/{id}/cam")));
-        assert!(scope.matches(&format!("rooms/{id}/topic/cam")));
+        assert!(
+            !scope.matches(&format!("rooms/{id}/topic/cam")),
+            "rooms are reserved"
+        );
         assert!(!scope.matches(&format!("live/{other}/cam")));
         assert!(!scope.matches(&format!("rooms/{other}/topic/cam")));
         assert!(!scope.matches("cam"));

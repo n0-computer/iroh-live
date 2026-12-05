@@ -4,11 +4,11 @@
 
 pub(crate) use iroh_live_node::test_util::TIMEOUT;
 use iroh_live_node::{
-    Grant, NodeConfig, PathOwnership,
-    policy::{self, PeerRequest},
+    Grant, NodeConfig,
+    policy::Open,
     test_util::{TestNode, step},
 };
-use iroh_live_rooms::{Room, RoomPaths, RoomState, RoomTicket, Rooms};
+use iroh_live_rooms::{Room, RoomState, RoomTicket, Rooms};
 use n0_watcher::Watcher;
 
 /// A [`TestNode`] with rooms, whose router accepts both.
@@ -20,12 +20,20 @@ pub(crate) struct Peer {
 }
 
 impl Peer {
-    /// Spawns a peer whose peers may publish only under their room scope.
+    /// Spawns a peer whose peers may publish only at their own live paths.
+    ///
+    /// Each room's peer group grants its members their own room paths.
     pub(crate) async fn spawn() -> Self {
-        let config = NodeConfig::default().with_policy(policy::from_fn(|request: &PeerRequest| {
-            let scope = RoomPaths::all().owned_paths(request.peer());
-            Ok(Grant::publish_under(scope).into())
-        }));
+        Self::spawn_with(NodeConfig::default().with_publish_own_paths()).await
+    }
+
+    /// Spawns a peer that lets every peer publish anything.
+    pub(crate) async fn spawn_open() -> Self {
+        Self::spawn_with(NodeConfig::default().with_policy(Open(Grant::everything()))).await
+    }
+
+    /// Spawns a peer with `config`.
+    async fn spawn_with(config: NodeConfig) -> Self {
         let mut rooms = None;
         let test = TestNode::spawn_with(config, |node, router| {
             rooms.insert(Rooms::new(node)).mount(router)

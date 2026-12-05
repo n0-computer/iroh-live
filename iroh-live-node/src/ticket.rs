@@ -52,8 +52,8 @@ pub enum Ticket {
     Broadcast(BroadcastTicket),
     /// A room to join.
     Room {
-        /// The gossip topic that identifies the room.
-        topic: [u8; 32],
+        /// The room's secret, from which its gossip topic and its public id derive.
+        secret: [u8; 32],
         /// The peers a joiner contacts first.
         ///
         /// The string form holds the first [`MAX_BOOTSTRAP`](Self::MAX_BOOTSTRAP) of them.
@@ -220,10 +220,15 @@ enum Wire {
         token: Option<WireToken>,
     },
     RoomV1 {
-        topic: [u8; 32],
+        secret: [u8; 32],
+        /// The room's owner. This build joins no room with one, and writes `None`.
+        owner: Option<EndpointId>,
         bootstrap: Vec<EndpointId>,
     },
 }
+
+/// The index of [`Wire::RoomV1`], as postcard writes it.
+const ROOM_V1: u32 = 1;
 
 /// The number of [`Wire`] variants this build reads.
 const KINDS: u32 = 2;
@@ -314,7 +319,16 @@ impl TryFrom<Wire> for Ticket {
             Wire::RoomV1 { bootstrap, .. } if bootstrap.len() > Self::MAX_BOOTSTRAP => {
                 return Err(invalid("too many bootstrap peers"));
             }
-            Wire::RoomV1 { topic, bootstrap } => return Ok(Self::Room { topic, bootstrap }),
+            Wire::RoomV1 { owner: Some(_), .. } => {
+                // A room with an owner admits members its owner signs for,
+                // which a newer iroh-live checks.
+                return Err(e!(Error::NewerTicket { kind: ROOM_V1 }));
+            }
+            Wire::RoomV1 {
+                secret,
+                owner: None,
+                bootstrap,
+            } => return Ok(Self::Room { secret, bootstrap }),
             Wire::BroadcastV1 {
                 peer,
                 path,
@@ -373,9 +387,10 @@ impl fmt::Display for Ticket {
         match self {
             Self::Broadcast(ticket) => ticket.fmt(f),
             // Parsing refuses more, so the string leaves the rest out.
-            Self::Room { topic, bootstrap } => write_wire(
+            Self::Room { secret, bootstrap } => write_wire(
                 &Wire::RoomV1 {
-                    topic: *topic,
+                    secret: *secret,
+                    owner: None,
                     bootstrap: bootstrap
                         .iter()
                         .take(Self::MAX_BOOTSTRAP)
@@ -552,7 +567,8 @@ mod tests {
         assert!(refused(&encode(&long_path), "too many path segments"));
 
         let room = Wire::RoomV1 {
-            topic: [7; 32],
+            secret: [7; 32],
+            owner: None,
             bootstrap: (0..=Ticket::MAX_BOOTSTRAP).map(|_| peer).collect(),
         };
         assert!(refused(&encode(&room), "too many bootstrap peers"));
@@ -577,7 +593,7 @@ mod tests {
     #[test]
     fn a_ticket_that_builds_parses() {
         let room = Ticket::Room {
-            topic: [7; 32],
+            secret: [7; 32],
             bootstrap: (0..=Ticket::MAX_BOOTSTRAP).map(|_| id()).collect(),
         };
         match room.to_string().parse::<Ticket>().expect("a room") {
@@ -645,7 +661,7 @@ mod tests {
     #[test]
     fn a_room_ticket_round_trips_and_is_no_broadcast_ticket() {
         let room = Ticket::Room {
-            topic: [7; 32],
+            secret: [7; 32],
             bootstrap: vec![id(), id()],
         };
         let text = room.to_string();
@@ -661,6 +677,20 @@ mod tests {
                 .expect("a broadcast"),
             Ticket::Broadcast(broadcast)
         );
+    }
+
+    /// A room ticket with an owner is for a newer build, which checks the members the owner signs for.
+    #[test]
+    fn a_room_ticket_with_an_owner_asks_for_an_upgrade() {
+        let room = Wire::RoomV1 {
+            secret: [7; 32],
+            owner: Some(id()),
+            bootstrap: Vec::new(),
+        };
+        let err = encode(&room)
+            .parse::<Ticket>()
+            .expect_err("a room with an owner");
+        assert!(matches!(err, Error::NewerTicket { .. }), "{err:#}");
     }
 
     /// A chain rides in its binary form, so its ticket is shorter than its token's base32 alone.

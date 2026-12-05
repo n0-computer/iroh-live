@@ -17,13 +17,13 @@ the subscription lives.
 | publish, or watch tickets | nothing |
 | push to a media relay, or hand out relay tickets | nothing |
 | make or answer one-to-one calls | `with_publish_own_paths()`, since the other side publishes into this node |
-| run rooms | nothing: `RoomsNode` sets it up, as `with_path_ownership(RoomPaths::all()).with_publish_own_paths()` |
+| run rooms | nothing: each room's peer group grants its members their room paths |
 | name broadcasts with a convention of your own | `with_paths(convention)` |
 | admit only some peers, or ask a person | `with_policy(..)`, such as `PublishOwnPaths(rule).filter(..)` |
 
 `with_publish_own_paths()` lets each peer publish at the paths it owns: under
-`live/<its id>/` with the default convention, and under the paths of every
-rule added with `with_path_ownership`. An explicit `with_policy` replaces it.
+`live/<its id>/` with the default convention. An explicit `with_policy`
+replaces it.
 
 "Read everything" means every publication with the default audience. A
 broadcast that should reach only some peers uses an audience, below.
@@ -85,8 +85,8 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   authentic unless a token signs it.
 - A peer that may publish only under its own id cannot pose as another
   publisher. The ownership rules keep peers to their *own paths*, the paths
-  that name its endpoint id: `live/<id>/...` and `rooms/<id>/...`. A peer
-  group keeps each member to `<root>/<member id>/...`.
+  that name its endpoint id, such as `live/<id>/...`. A peer group keeps
+  each member to `<root>/<member id>/...`.
 - A relay link sees every `Granted` publication, and may forward it to anyone
   the media relay admits. Attach only media relays that keep each publisher
   to its own paths. `iroh-live-relay` admits anyone when it is open, and

@@ -75,20 +75,15 @@ pub(crate) fn owns_by_id(peer: &EndpointId, path: &Path) -> bool {
 impl Node {
     /// Reports whether `peer` owns `path` here.
     ///
-    /// The first rule that names an owner decides: the node's
-    /// [`paths`](crate::NodeConfig::paths), then each rule in
-    /// [`path_ownership`](crate::NodeConfig::path_ownership). A path in the
-    /// [`domain`](PathOwnership::domain) of a rule that no rule names an
-    /// owner for belongs to no one. A path outside every domain falls to the
-    /// generic rule of [`claim_path`](Self::claim_path), unless `generic` is
-    /// false.
+    /// The node's [`paths`](crate::NodeConfig::paths) decide a path in
+    /// their [`domain`](PathOwnership::domain): it belongs to the peer they
+    /// name or to no one. A path outside the domain falls to the generic rule
+    /// of [`claim_path`](Self::claim_path), unless `generic` is false.
     pub(crate) fn owns(&self, peer: EndpointId, path: &Path, generic: bool) -> bool {
-        let ownership = &self.shared.ownership;
-        match ownership.owner_of(path.as_str()) {
+        let paths = &self.shared.paths;
+        match paths.owner_of(path.as_str()) {
             Some(owner) => owner == peer,
-            None => {
-                generic && !ownership.domain().matches(path.as_str()) && owns_by_id(&peer, path)
-            }
+            None => generic && !paths.domain().matches(path.as_str()) && owns_by_id(&peer, path),
         }
     }
 
@@ -111,18 +106,15 @@ impl Node {
     /// re-decide narrows the authorization. A path the peer does not own but its authorization
     /// covers is a no-op claim.
     ///
-    /// Otherwise the peer has to own the path. The first rule that names an
-    /// owner for it decides: the node's
-    /// [`paths`](crate::NodeConfig::paths), then each rule in
-    /// [`path_ownership`](crate::NodeConfig::path_ownership). A path in the
-    /// [`domain`](PathOwnership::domain) of a rule that no rule names an
-    /// owner for belongs to no one, such as a bare `live/<id>`. A path
-    /// outside every domain is the peer's when exactly one of its segments
-    /// is the peer's endpoint id, and no other segment parses as one. The
-    /// paths
+    /// Otherwise the peer has to own the path. The node's
+    /// [`paths`](crate::NodeConfig::paths) decide a path in their
+    /// [`domain`](PathOwnership::domain): it belongs to the peer they name or
+    /// to no one, such as a bare `live/<id>`. A path outside the domain is
+    /// the peer's when exactly one of its segments is the peer's endpoint id,
+    /// and no other segment parses as one. The paths
     /// beneath a claimed path, which the claim also covers, belong to the
-    /// peer or to no one, provided each rule's ownership carries down to
-    /// sub-paths, as [`PathOwnership`] requires. Hop pinning and the route
+    /// peer or to no one, provided the convention's ownership carries down
+    /// to sub-paths, as [`PathOwnership`] requires. Hop pinning and the route
     /// table rely on that.
     ///
     /// # Errors

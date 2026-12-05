@@ -219,7 +219,7 @@ pub struct AuthConfig {
     )]
     pub url: Option<url::Url>,
 
-    /// Lets iroh clients also publish at their own paths, `live/<id>/...` and `rooms/<id>/...`.
+    /// Lets iroh clients also publish at their own paths, `live/<id>/...` by default.
     ///
     /// Any value but `none` makes the relay private.
     #[arg(
@@ -282,8 +282,8 @@ pub struct AuthConfig {
 
 /// Which iroh clients also publish at their own paths, as `--auth-own-paths` takes it.
 ///
-/// Their own paths are `live/<id>/...` and `rooms/<id>/...`, which name the
-/// client's endpoint id.
+/// Their own paths are the paths [`Config::path_ownership`] gives them,
+/// `live/<id>/...` by default, which name the client's endpoint id.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum OwnPaths {
