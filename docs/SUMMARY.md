@@ -19,6 +19,7 @@
 - [Watch in a browser](guides/browsers.md)
 - [Publish through a media relay](guides/publish-through-relay.md)
 - [Run a media relay](guides/run-relay.md)
+- [Run a studio](guides/studio.md)
 
 # Concepts
 

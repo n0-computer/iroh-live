@@ -194,6 +194,40 @@ mod tests {
         }
     }
 
+    /// `--path` replaces the `live/<id>/<name>` path, and conflicts with `--name`.
+    #[test]
+    fn a_publish_path_replaces_the_name() {
+        let cli = Cli::try_parse_from(["irl", "publish", "--path", "channel/main"])
+            .expect("a path without a name");
+        let Command::Publish(args) = cli.command else {
+            panic!("expected publish");
+        };
+        let id = iroh::SecretKey::generate().public();
+        assert_eq!(
+            args.transport.path(id).expect("a path").as_str(),
+            "channel/main"
+        );
+        assert!(
+            Cli::try_parse_from(["irl", "publish", "--path", "a", "--name", "b"]).is_err(),
+            "--path and --name both name the broadcast"
+        );
+        let relay = id.to_string();
+        assert!(
+            Cli::try_parse_from([
+                "irl",
+                "publish",
+                "--path",
+                "a",
+                "--relay",
+                &relay,
+                "--viewer-token",
+                "a.signed.jwt",
+            ])
+            .is_err(),
+            "--path prints no ticket to put a viewer token in"
+        );
+    }
+
     /// The viewers' token is kept apart from the publisher's own.
     #[test]
     fn the_viewer_token_stays_apart_from_the_relay_token() {

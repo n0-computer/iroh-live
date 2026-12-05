@@ -22,6 +22,21 @@ pub(crate) struct TransportArgs {
     #[arg(long, default_value = "hello")]
     pub(crate) name: String,
 
+    /// Publishes at this path instead of at `live/<endpoint id>/<name>`.
+    ///
+    /// For a path that several publishers share on a media relay, such as
+    /// `channel/main`, which the relay must let this node publish at.
+    /// Prints no ticket, since a ticket's viewer refuses a path its
+    /// publisher does not own: viewers watch the path with `irl watch
+    /// --relay <RELAY> --path <PATH>`.
+    #[arg(
+        long,
+        value_name = "PATH",
+        conflicts_with_all = ["name", "viewer_token", "viewer_token_file"],
+        value_parser = parse_path
+    )]
+    pub(crate) path: Option<moq_net::Path>,
+
     /// Also push the broadcast to this media relay endpoint, and name it in the ticket.
     ///
     /// Viewers of the ticket then watch through the media relay. Use one
@@ -38,25 +53,8 @@ pub(crate) struct TransportArgs {
     #[arg(long)]
     pub(crate) no_qr: bool,
 
-    /// Presents this token to --relay: a JWT, or an rcan capability chain.
-    ///
-    /// Other users of this machine can read a command line, so prefer
-    /// --relay-token-file or the IRL_RELAY_TOKEN environment variable. The
-    /// variable is read only with --relay and without either flag.
-    #[arg(
-        long,
-        value_name = "TOKEN",
-        requires = "relay",
-        conflicts_with = "relay_token_file"
-    )]
-    pub(crate) relay_token: Option<Token>,
-
-    /// Presents the token in this file to --relay: a JWT, or an rcan capability chain.
-    ///
-    /// A chain may be in its token form or its binary form, as `irl rcan
-    /// mint --out` writes it.
-    #[arg(long, value_name = "PATH", requires = "relay")]
-    pub(crate) relay_token_file: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) relay_token: RelayTokenArgs,
 
     /// Puts this token in the printed ticket, for viewers to present to --relay.
     ///
@@ -85,8 +83,63 @@ pub(crate) struct TransportArgs {
     pub(crate) key: Option<String>,
 }
 
+/// The token a node presents to the media relay of a command's `--relay`.
+///
+/// Flattened into a command that has a `--relay` flag.
+#[derive(Args, Debug)]
+pub(crate) struct RelayTokenArgs {
+    /// Presents this token to --relay: a JWT, or an rcan capability chain.
+    ///
+    /// Other users of this machine can read a command line, so prefer
+    /// --relay-token-file. irl publish also reads the IRL_RELAY_TOKEN
+    /// environment variable, only with --relay and without either flag.
+    /// irl watch never reads it, so it goes to no relay a viewer is
+    /// pointed at.
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        requires = "relay",
+        conflicts_with = "relay_token_file"
+    )]
+    pub(crate) relay_token: Option<Token>,
+
+    /// Presents the token in this file to --relay: a JWT, or an rcan capability chain.
+    ///
+    /// A chain may be in its token form or its binary form, as `irl rcan
+    /// mint --out` writes it.
+    #[arg(long, value_name = "PATH", requires = "relay")]
+    pub(crate) relay_token_file: Option<PathBuf>,
+}
+
+impl RelayTokenArgs {
+    /// Returns the token, from --relay-token, its file, or `var`, the variable's value if read.
+    ///
+    /// The flags win over the variable, which counts only with a `relay`.
+    pub(crate) fn token(
+        &self,
+        relay: Option<EndpointId>,
+        var: Option<String>,
+    ) -> Result<Option<Token>> {
+        let var = var.filter(|_| relay.is_some());
+        read_token(
+            self.relay_token.as_ref(),
+            self.relay_token_file.as_deref(),
+            var,
+            "relay",
+        )
+    }
+}
+
 /// The environment variable `irl publish` reads a relay token from.
+///
+/// `irl watch` does not, since its `--relay` may be any media relay a
+/// viewer was told to watch, which must not get the publisher's token.
 pub(crate) const RELAY_TOKEN_VAR: &str = "IRL_RELAY_TOKEN";
+
+/// Parses a broadcast path, such as `channel/main`.
+fn parse_path(path: &str) -> std::result::Result<moq_net::Path, moq_net::path::Error> {
+    moq_net::Path::new(path)
+}
 
 impl TransportArgs {
     /// Returns the token to present to the relay, from --relay-token, its file, or its variable.
@@ -98,13 +151,15 @@ impl TransportArgs {
 
     /// Returns the token to present to the relay, with `var` as the variable's value.
     pub(crate) fn relay_token_from(&self, var: Option<String>) -> Result<Option<Token>> {
-        let var = var.filter(|_| self.relay.is_some());
-        read_token(
-            self.relay_token.as_ref(),
-            self.relay_token_file.as_deref(),
-            var,
-            "relay",
-        )
+        self.relay_token.token(self.relay, var)
+    }
+
+    /// Returns the path to publish at: `--path`, or `live/<id>/<name>` for the node `id`.
+    pub(crate) fn path(&self, id: EndpointId) -> Result<moq_net::Path> {
+        match &self.path {
+            Some(path) => Ok(path.clone()),
+            None => Ok(LiveLayout::default().path(id, &self.name)?),
+        }
     }
 
     /// Returns the token for viewers to present to the relay, from --viewer-token or its file.
@@ -587,6 +642,33 @@ impl RemoteArgs {
 pub(crate) struct WatchArgs {
     #[command(flatten)]
     pub(crate) remote: RemoteArgs,
+
+    /// Watches the broadcast at this path on --relay, whoever publishes it.
+    ///
+    /// Keeps watching when the publisher stops, and plays whoever publishes
+    /// at the path next, such as sources that take turns at `channel/main`.
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "relay",
+        conflicts_with_all = ["ticket", "endpoint_id", "scan"],
+        value_parser = parse_path
+    )]
+    pub(crate) path: Option<moq_net::Path>,
+
+    /// The media relay that serves --path.
+    #[arg(long, requires = "path")]
+    pub(crate) relay: Option<EndpointId>,
+
+    #[command(flatten)]
+    pub(crate) relay_token: RelayTokenArgs,
+
+    /// Binds with the stored key of this name, in `<config dir>/iroh-live/secret_keys`.
+    ///
+    /// Create it first with `irl key <NAME>`. A viewer that presents an rcan
+    /// chain binds with the key the chain names.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) key: Option<String>,
 
     /// Video decoding. Unused under `--no-video`.
     #[command(flatten)]
