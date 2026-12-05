@@ -11,7 +11,6 @@ use moq_ext_access::policy::{
     Authorization, Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, Revocations,
     TokenVerifier,
 };
-use moq_net::Prefix;
 
 use crate::{Config, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
 
@@ -284,6 +283,7 @@ mod tests {
     use iroh::SecretKey;
     use iroh_live_node::SessionRequest;
     use moq_ext_access::policy::{Event, MoqCapability};
+    use moq_net::Prefix;
 
     use super::*;
 
@@ -412,8 +412,7 @@ mod tests {
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
         // A principal below the relay root never adds them.
         let space = tokens(
-            &[principal(&team)
-                .with_root("spaces/team".parse().expect("a prefix"))],
+            &[principal(&team).with_root("spaces/team".parse().expect("a prefix"))],
             true,
         );
         let chain = reader_chain(&team, &device, "spaces/team");
@@ -533,7 +532,11 @@ mod tests {
     }
 
     /// Writes `keys` as a key set to a file in `dir`, and returns a verifier of `config` that reads it.
-    fn verifier_of(dir: &std::path::Path, keys: &[&moq_auth::Key], mut config: Config) -> IrohTokens {
+    fn verifier_of(
+        dir: &std::path::Path,
+        keys: &[&moq_auth::Key],
+        mut config: Config,
+    ) -> IrohTokens {
         let path = dir.join("keys.json");
         let keys = keys.iter().map(|key| Arc::new((*key).clone())).collect();
         moq_auth::KeySet { keys }
