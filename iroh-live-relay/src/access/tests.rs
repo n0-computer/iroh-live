@@ -345,7 +345,10 @@ fn the_startup_lines_describe_the_access() {
     assert!(private.warnings.is_empty(), "{:?}", private.warnings);
 
     for (who, line) in [
-        ("tokens", "own paths: for chains from a principal without a root, and for JWTs"),
+        (
+            "tokens",
+            "own paths: for chains from a principal without a root, and for JWTs",
+        ),
         ("everyone", "own paths: for every token, and without one"),
     ] {
         let access = load(&["--auth-key", keys.arg(), "--auth-own-paths", who]).expect("private");
