@@ -319,8 +319,17 @@ fn the_websocket_fallback_stays_off_where_it_would_carry_tokens_in_clear() {
         "--http-bind",
         "127.0.0.1:8080"
     ]));
+    assert!(serves(&[
+        "--auth-key",
+        key,
+        "--http-bind",
+        "[::ffff:127.0.0.1]:8080"
+    ]));
     assert!(!serves(&["--auth-key", key]));
-    assert!(!serves(&["--auth-public-subscribe", "demo"]));
+    // Anonymous reads of the public area are in clear anyway, and the relay
+    // refuses a token on `ws://` from another machine.
+    assert!(serves(&["--auth-public-subscribe", "demo"]));
+    assert!(serves(&["--auth-key", key, "--auth-public-subscribe", "demo"]));
     assert!(!serves(&[
         "--auth-key",
         key,
@@ -341,6 +350,8 @@ fn the_websocket_fallback_stays_off_where_it_would_carry_tokens_in_clear() {
     assert!(in_clear(&exposed), "{:?}", exposed.warnings);
     let default = load(&["--auth-key", key]).expect("private");
     assert!(!in_clear(&default), "{:?}", default.warnings);
+    let public = load(&["--auth-key", key, "--auth-public-subscribe", "demo"]).expect("private");
+    assert!(!in_clear(&public), "{:?}", public.warnings);
     let local = load(&["--auth-key", key, "--bind", "127.0.0.1:0"]).expect("private");
     assert!(local.warnings.is_empty(), "{:?}", local.warnings);
 }

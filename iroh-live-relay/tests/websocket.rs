@@ -3,7 +3,7 @@
 use std::future::IntoFuture;
 
 use iroh_live_node::test_util::{endpoint, step};
-use iroh_live_relay::{Config, Relay, WebSocketFallback};
+use iroh_live_relay::{Config, OwnPaths, Relay, WebSocketFallback};
 use moq_net::origin;
 use n0_future::task::AbortOnDropHandle;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -125,10 +125,16 @@ async fn websocket(port: u16) -> moq_tokio::Result<moq_tokio::Connection> {
     .await
 }
 
-/// A private relay beyond loopback serves no WebSocket fallback, whose `ws://` would carry tokens in clear, unless asked to.
+/// A private relay beyond loopback serves the WebSocket fallback for its public area, or when asked to.
+///
+/// Without a public area a session from another machine would have nothing
+/// to read, since the relay refuses a token over `ws://` from there.
 #[tokio::test]
-async fn a_private_relay_beyond_loopback_serves_websocket_only_when_asked() {
-    let relay = start_with(private_beyond_loopback()).await;
+async fn a_private_relay_beyond_loopback_serves_websocket_for_a_public_area_or_when_asked() {
+    let mut config = private_beyond_loopback();
+    config.auth.public.subscribe.clear();
+    config.auth.own_paths = OwnPaths::Everyone;
+    let relay = start_with(config.clone()).await;
     assert!(websocket(relay.port).await.is_err());
 
     let mut config = private_beyond_loopback();
@@ -137,7 +143,11 @@ async fn a_private_relay_beyond_loopback_serves_websocket_only_when_asked() {
     let session = websocket(relay.port).await.expect("the fallback connects");
     assert_eq!(session.transport(), Some(moq_tokio::Transport::WebSocket));
 
-    let mut config = private_beyond_loopback();
+    let relay = start_with(private_beyond_loopback()).await;
+    let session = websocket(relay.port).await.expect("the public area's fallback");
+    assert_eq!(session.transport(), Some(moq_tokio::Transport::WebSocket));
+
+    let mut config = config;
     config.bind = "127.0.0.1:0".parse().expect("an address");
     let relay = start_with(config).await;
     let _session = websocket(relay.port)

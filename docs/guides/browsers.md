@@ -99,9 +99,11 @@ streams that the server opens
 ([bug 2046262](https://bugzilla.mozilla.org/show_bug.cgi?id=2046262)), so
 `@moq/net` uses WebSocket there too.
 
-The fallback is plain `ws://` unless a TLS proxy fronts the HTTP port, so a
-private media relay that listens beyond loopback serves it only with
-`--websocket on`. See
+The fallback is plain `ws://` unless a TLS proxy fronts the HTTP port. A
+private media relay refuses a token on it from another machine, so there a
+browser without WebTransport reads only the public area, and a private
+media relay without a public area that listens beyond loopback serves no
+fallback. See
 [The WebSocket fallback](../reference/relay.md#the-websocket-fallback).
 
 ## The web client

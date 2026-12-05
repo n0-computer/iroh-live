@@ -71,13 +71,26 @@ That port speaks plain HTTP, so the session is `ws://`, and a browser's
 token and media cross the network in clear, unless a TLS proxy in front of
 the port turns it into `wss://`.
 
+A private media relay refuses a token on a WebSocket session whose peer is
+not on loopback, so a token is never accepted in clear. A TLS proxy on the
+same machine reaches the media relay from loopback, so its `wss://`
+sessions keep their tokens. A session from another machine without a token
+reads the public area, which anyone may read anyway. The bundled viewer
+never sends a token over `ws://` to another machine.
+
 `--websocket auto`, the default, serves the fallback on an open media relay,
-and on a private one only if its HTTP listener is on loopback, such as
-`--http-bind 127.0.0.1:8080` behind a TLS proxy on the same machine. A
-private media relay that listens beyond loopback then serves no fallback,
-and browsers without WebTransport cannot connect. `--websocket on` serves it
-anyway, and warns at startup unless the listener is on loopback. `--websocket
-off` never serves it.
+and on a private one if its HTTP listener is on loopback, such as
+`--http-bind 127.0.0.1:8080` behind a TLS proxy on the same machine, or if
+it has a public area to read. A private media relay without a public area
+that listens beyond loopback serves no fallback, since no session from
+another machine could use it. `--websocket on` serves it anyway and accepts
+tokens on it from any peer, for a TLS proxy on another machine, and warns
+at startup unless the listener is on loopback, since without such a proxy
+tokens cross the network in clear. `--websocket off` never serves it.
+
+An `--auth-url` server decides WebSocket sessions itself. moq-relay sends
+it the transport and the peer's address, so it can refuse a token over
+`ws://` the same way.
 
 The relay checks no `Origin` on a WebSocket upgrade, as it checks none on a
 WebTransport session: any page a browser opens may connect to a media relay

@@ -177,9 +177,10 @@ pub struct Config {
     ///
     /// The fallback runs on the plain HTTP port, so a `ws://` session sends a
     /// browser's token, and its media, in clear. `auto` serves it on an open
-    /// relay, and on a private one only if its HTTP listener is on loopback,
-    /// as behind a TLS proxy on the same machine, which browsers reach over
-    /// `wss://`.
+    /// relay, and on a private one if its HTTP listener is on loopback, as
+    /// behind a TLS proxy on the same machine, which browsers reach over
+    /// `wss://`, or if it has a public area to read. Except with `on`, the
+    /// relay refuses a token on a WebSocket session from another machine.
     #[arg(long, value_enum, value_name = "WHEN", default_value_t)]
     pub websocket: WebSocketFallback,
 
@@ -282,14 +283,16 @@ pub enum OwnPaths {
 /// The fallback carries a session over TCP on the HTTP port, for browsers
 /// without WebTransport and networks that block UDP. That port speaks plain
 /// HTTP, so unless a TLS proxy fronts it the session is `ws://`, and a
-/// browser's token and media cross the network in clear.
+/// browser's token and media cross the network in clear. The relay refuses
+/// a token on a WebSocket session whose peer is not on loopback, unless
+/// [`On`](Self::On), so a token is never accepted in clear.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum WebSocketFallback {
-    /// On an open relay, and on a private one whose HTTP listener is on loopback.
+    /// On an open relay, and on a private one whose HTTP listener is on loopback or that has a public area.
     #[default]
     Auto,
-    /// Always, on a private relay too: put a TLS proxy in front, or tokens go in clear.
+    /// Always, and with tokens from any peer, for a TLS proxy on another machine: without one, tokens go in clear.
     On,
     /// Never: browsers without WebTransport cannot connect.
     Off,
@@ -664,6 +667,9 @@ async fn browser_session_grant(
     };
     let request = decided_request(request, admission.attached(), path).map_err(forbidden)?;
     let token = presented_token(&request).map_err(forbidden)?;
+    if token.is_some() {
+        check_cleartext_token(&request, access.cleartext_tokens).map_err(forbidden)?;
+    }
     let mut grant = match reference.decide(&request).await {
         Ok(grant) => grant,
         // The policy holds no keys, so it refuses a JWT it found well-formed
@@ -731,6 +737,30 @@ fn decided_request(
         request.query = None;
     }
     Ok(request)
+}
+
+/// Refuses a token that a WebSocket session from another machine presents, unless `anywhere`.
+///
+/// The HTTP port speaks plain HTTP, so such a session's `ws://` URL or SETUP
+/// carried the token across the network in clear. A TLS proxy on the same
+/// machine reaches the relay from loopback, so its `wss://` sessions pass.
+/// `--websocket on` sets `anywhere`, for a TLS proxy on another machine.
+///
+/// # Errors
+///
+/// Fails for a WebSocket session whose peer is not on loopback, or unknown.
+fn check_cleartext_token(request: &moq_auth::Request, anywhere: bool) -> Result<(), String> {
+    let local = request
+        .remote
+        .is_some_and(|remote| access::is_loopback(remote.ip()));
+    if request.transport != moq_auth::Transport::WebSocket || anywhere || local {
+        return Ok(());
+    }
+    Err(
+        "a token over ws:// from another machine crossed the network in clear; \
+         open the page over https"
+            .to_owned(),
+    )
 }
 
 /// Returns the token a browser session presents: in its SETUP, else as `?jwt=` in its URL.
@@ -935,6 +965,30 @@ mod tests {
             config.auth.max_session,
             parse(&[]).unwrap().auth.max_session
         );
+    /// A token on a WebSocket session from another machine crossed the network in clear, so it is refused unless `--websocket on` takes it.
+    #[test]
+    fn a_websocket_token_from_another_machine_is_refused() {
+        let session = |transport, remote: &str| {
+            let mut request = moq_auth::Request::new("relay", transport, "/demo");
+            request.remote = Some(remote.parse().expect("an address"));
+            request
+        };
+        let ws = moq_auth::Transport::WebSocket;
+        let quic = moq_auth::Transport::Quic;
+        for remote in ["127.0.0.1:5000", "[::1]:5000", "[::ffff:127.0.0.1]:5000"] {
+            check_cleartext_token(&session(ws, remote), false).expect(remote);
+        }
+        for remote in ["192.168.1.10:5000", "[fd00::1]:5000", "[::ffff:192.168.1.10]:5000"] {
+            let err = check_cleartext_token(&session(ws, remote), false).expect_err(remote);
+            assert!(err.contains("in clear"), "{err}");
+            check_cleartext_token(&session(ws, remote), true).expect("--websocket on");
+            check_cleartext_token(&session(quic, remote), false).expect("WebTransport");
+        }
+        let mut unknown = session(ws, "127.0.0.1:5000");
+        unknown.remote = None;
+        check_cleartext_token(&unknown, false).expect_err("no peer address");
+    }
+
     }
 
     #[test]

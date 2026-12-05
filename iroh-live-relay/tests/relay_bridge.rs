@@ -2018,6 +2018,45 @@ async fn a_browser_with_a_signed_token_publishes_where_it_allows() {
     }
 }
 
+/// Over the WebSocket fallback, a session reads a private path with a valid token, and not without one or with a bad one.
+#[tokio::test]
+async fn a_websocket_session_reads_a_private_path_only_with_a_valid_token() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).websocket().start().await;
+    let publisher = moq_tokio::origin::spawn();
+    let _cam = publisher
+        .route("studio/cam", origin::RouteOptions::default())
+        .expect("broadcast");
+    let mut url = relay.url();
+    url.query_pairs_mut()
+        .append_pair("jwt", &jwt(&keys, claims(&["studio"], &[])));
+    let _publisher = established(noq_client().with_publisher(publisher.consume()).connect(url)).await;
+    routed(&relay.cluster.origin.consume(), "studio/cam").await;
+
+    // Whether a WebSocket session with `token` sees the broadcast.
+    let reads = |token: Option<String>| {
+        let mut url = relay.ws_url();
+        if let Some(token) = token {
+            url.query_pairs_mut().append_pair("jwt", &token);
+        }
+        async move {
+            let reader = moq_tokio::origin::spawn();
+            let connecting = noq_client().with_subscriber(reader.clone()).connect(url);
+            // Held, since dropping the connection would close the session.
+            let _session = tokio::time::timeout(TIMEOUT, connecting.into_future()).await;
+            routed_soon(&reader, "studio/cam").await
+        }
+    };
+    assert!(!reads(None).await, "a session without a token read a private path");
+    let forged = jwt(&signing_keys(), claims(&[], &["studio"]));
+    assert!(!reads(Some(forged)).await, "a forged token read a private path");
+    let elsewhere = jwt(&keys, claims(&[], &["elsewhere"]));
+    assert!(!reads(Some(elsewhere)).await, "a token for another path read it");
+    let valid = jwt(&keys, claims(&[], &["studio"]));
+    assert!(reads(Some(valid)).await, "a valid token did not read its path");
+}
+
 /// With a key file, a browser's token verifies against the keys the file holds now.
 #[tokio::test]
 async fn a_rotated_key_file_takes_effect_for_browsers() {
