@@ -117,11 +117,11 @@ pub(crate) fn run(args: WatchArgs, rt: &tokio::runtime::Runtime) -> Result {
     };
 
     let (node, (sub, player)) = rt.block_on(transport::with_node(node, async |node| {
-        if let Target::Path { relay, .. } = &target {
+        if let Target::Path { relay, path } = &target {
             // Not `IRL_RELAY_TOKEN`: a viewer is pointed at relays by
             // others, and the variable would go to whichever relay that is.
             let token = args.relay_token.token(Some(*relay), None)?;
-            transport::attach_viewer(node, *relay, token)?;
+            transport::attach_relay(node, *relay, path, token, true)?;
         }
         connect(node, &target, &options, None).await
     }))?;

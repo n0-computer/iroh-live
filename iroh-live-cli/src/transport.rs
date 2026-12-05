@@ -237,20 +237,6 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
     Ok(sub)
 }
 
-/// Attaches to the media relay `relay` to watch paths on it, presenting `token` if set.
-///
-/// Exits the process once the relay refuses the token, as a publisher does.
-pub(crate) fn attach_viewer(node: &Node, relay: EndpointId, token: Option<Token>) -> Result {
-    let mut config = RelayConfig::iroh(relay);
-    if let Some(token) = token {
-        config = config.with_token(token);
-    }
-    let link = node.attach_relay(config)?;
-    info!(relay = %relay.fmt_short(), "watching through media relay");
-    exit_on_refusal(link, relay);
-    Ok(())
-}
-
 /// Subscribes to `path` on the attached media relays, and keeps the subscription open.
 ///
 /// Whoever publishes at the path is played. The subscription waits from
@@ -284,8 +270,7 @@ pub(crate) fn advertise(node: &Node, args: &TransportArgs, path: &Path) -> Resul
         None => advertise_ticket(node, args, path)?,
     };
     if let Some(relay) = args.relay {
-        let link = attach_relay(node, relay, path, args.relay_token()?)?;
-        exit_on_refusal(link, relay);
+        attach_relay(node, relay, path, args.relay_token()?, false)?;
     }
     Ok(shown)
 }
@@ -333,25 +318,32 @@ fn advertise_path(args: &TransportArgs, path: &Path) -> String {
     path.to_string()
 }
 
-/// Attaches to `relay`, presenting `token` if set, and redialing it if the session drops.
+/// Attaches to `relay` for `path`, presenting `token` if set, and redialing it if the session drops.
 ///
-/// The media relay receives every public broadcast of this node, `path`
-/// among them. The link does not consume, or it would mirror the media
-/// relay's whole namespace into the route table.
-fn attach_relay(
+/// The media relay receives every public broadcast of this node. A viewer
+/// `consume`s, to watch `path` there. A publisher does not, or it would
+/// mirror the media relay's whole namespace into the route table. Exits the
+/// process once the relay refuses the token.
+pub(crate) fn attach_relay(
     node: &Node,
     relay: EndpointId,
     path: &Path,
-    token: Option<moq_net::auth::Token>,
-) -> Result<RelayLink> {
-    let mut config = RelayConfig::iroh(relay).with_consume(false);
+    token: Option<Token>,
+    consume: bool,
+) -> Result {
+    let mut config = RelayConfig::iroh(relay).with_consume(consume);
     if let Some(token) = token {
         config = config.with_token(token);
     }
     let link = node.attach_relay(config)?;
-    info!(relay = %relay.fmt_short(), %path, "pushing to media relay");
-    println!("pushing to media relay {relay}: viewers find the broadcast there at {path}");
-    Ok(link)
+    if consume {
+        info!(relay = %relay.fmt_short(), %path, "watching through media relay");
+    } else {
+        info!(relay = %relay.fmt_short(), %path, "pushing to media relay");
+        println!("pushing to media relay {relay}: viewers find the broadcast there at {path}");
+    }
+    exit_on_refusal(link, relay);
+    Ok(())
 }
 
 /// Ends the process with an error once `relay` refuses the link's token.
