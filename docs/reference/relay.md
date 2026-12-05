@@ -305,7 +305,8 @@ to the network.
 The viewer reads its token from the URL fragment, `#jwt=`, which the browser
 does not send with the request for the page, and removes it from the address
 bar. It still reads `?jwt=` from older links, but the query reaches the
-server and its logs. It sends the token, as `?jwt=` on the session URL, only
+server and its logs. The viewer's pages carry `Referrer-Policy: no-referrer`,
+so such a token does not leave in a `Referer` header either. It sends the token, as `?jwt=` on the session URL, only
 to a media relay on its own origin, and from a plain `http://` page only to
 one on loopback, since a WebSocket fallback there would carry it in clear.
 
