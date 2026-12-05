@@ -425,6 +425,7 @@ impl LocalOrigin {
     }
 }
 
+// TODO(groups): move to the standby route when a forwarded route stalls.
 /// Reads the broadcast, requesting it again when a change of route ends it.
 ///
 /// With a `feed`, reads each consumer it yields instead, and ends with it.

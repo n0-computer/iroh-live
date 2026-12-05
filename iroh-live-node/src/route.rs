@@ -638,6 +638,8 @@ fn live_route(event: &RouteEvent) -> Option<&moq_net::announce::Announce> {
     }
 }
 
+// TODO(groups): wait briefly for the planned forwarder's route
+// (`ForwardingPlan::via`), so a site's first viewer does not pull its own copy.
 /// Resolves `path` in the route table, for [`Node::subscribe`](crate::Node::subscribe).
 pub(crate) async fn subscribe(
     node: &Node,

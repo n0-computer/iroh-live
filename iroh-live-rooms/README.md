@@ -10,6 +10,8 @@ member list the room sets. `Rooms::join` returns a `Room` with its
 membership as a watched `RoomState`. `Room::publish` places a broadcast at
 `rooms/<room id>/<member>/<name>` visible to the members only, and
 `Room::subscribe` reads a member's broadcast on demand.
+`JoinOptions::with_forwarding` lets members behind one network egress pull
+each remote broadcast across the uplink once.
 `room.publish(name).build_value(track)` publishes state the members share as
 one latest-value JSON track, with no media catalog, and `Room::read_values`
 reads it from every member. `Room::for_each_member` runs a task for each member

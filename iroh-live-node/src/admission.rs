@@ -43,10 +43,10 @@ pub struct ConnectOptions {
     /// Whether to dial as a forwarder, which carries what it reads on to others.
     ///
     /// The SETUP path then names [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE),
-    /// and the peer offers on the session only its `Granted` publications,
-    /// never a `Peers` or `PeerGroup` one. A forwarder session is separate
-    /// from the plain session with the same peer. A media relay that pulls
-    /// a broadcast dials this way.
+    /// and the peer offers on the session only what a forwarder may carry:
+    /// its `Granted` publications, and those of the peer groups that list
+    /// this node with forwarding on, never a `Peers` one. A forwarder session
+    /// is separate from the plain session with the same peer.
     pub forwarder: bool,
     /// iroh's options for the QUIC dial.
     ///
@@ -159,7 +159,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     let handshake = handshake
         .with_publisher(served(&shared.table))
         .with_peer_node(Hop::of(&peer).id())
-        .with_subscriber(subscriber(shared));
+        .with_subscriber(subscriber(shared, kind, &peer));
     let (moq, driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake.ok())
         .await
         .map_err(|_| {

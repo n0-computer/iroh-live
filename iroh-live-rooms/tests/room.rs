@@ -15,7 +15,9 @@ use std::{
 use common::{Peer, TIMEOUT, two_peers_in_room, wait_for_state};
 use iroh::EndpointId;
 use iroh_live_node::{Publication, Reach, test_util::step};
-use iroh_live_rooms::{Error, MemberConnection, Room, RoomState, RoomTicket, chat::Chat};
+use iroh_live_rooms::{
+    Error, JoinOptions, MemberConnection, Room, RoomState, RoomTicket, chat::Chat,
+};
 use moq_net::{Timestamp, announce, broadcast, track};
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
@@ -956,4 +958,85 @@ async fn read_values_skips_a_member_without_the_track() {
     room_a.leave().await;
     peer_b.shutdown().await;
     peer_a.shutdown().await;
+}
+
+/// Reads the first frame of `member`'s `name` in `room`, as a counter value.
+async fn first_value(room: &Room, member: EndpointId, name: &str) -> u32 {
+    let subscription = tokio::time::timeout(TIMEOUT, room.subscribe(member, name))
+        .await
+        .expect("timed out subscribing")
+        .expect("subscribe");
+    let mut track = subscription
+        .broadcast()
+        .track(DATA_TRACK)
+        .expect("data track")
+        .subscribe(None)
+        .await
+        .expect("subscribe to the track")
+        .ordered();
+    let mut group = tokio::time::timeout(TIMEOUT, track.next_group())
+        .await
+        .expect("timed out reading")
+        .expect("track failed")
+        .expect("track ended");
+    let frame = group.read_frame().await.expect("group").expect("a frame");
+    u32::from_be_bytes(frame.payload[..].try_into().expect("4 bytes"))
+}
+
+/// A member with forwarding on and one with it off read each other.
+#[tokio::test]
+#[traced_test]
+async fn members_with_and_without_forwarding_read_each_other() {
+    let peer_a = Peer::spawn().await;
+    let forwarding = JoinOptions::default()
+        .with_display_name("alice")
+        .with_forwarding(true);
+    let room_a = tokio::time::timeout(
+        TIMEOUT,
+        peer_a
+            .rooms
+            .join_with(&RoomTicket::generate(), forwarding.clone()),
+    )
+    .await
+    .expect("timed out joining")
+    .expect("join");
+    let peer_b = Peer::spawn().await;
+    let room_b = peer_b.join(&room_a.ticket(), "bob").await;
+    let (a, b) = (peer_a.id(), peer_b.id());
+
+    let _cam_a = publish_counter(&room_a, "cam").expect("publish");
+    let _cam_b = publish_counter(&room_b, "cam").expect("publish");
+    wait_for_state(&room_b, "b sees a's cam", lists_cam(a)).await;
+    wait_for_state(&room_a, "a sees b's cam", lists_cam(b)).await;
+    first_value(&room_b, a, "cam").await;
+    first_value(&room_a, b, "cam").await;
+
+    // The same node joins the room once, with one set of options.
+    let err = peer_a
+        .rooms
+        .join(&room_a.ticket(), None)
+        .await
+        .expect_err("other options");
+    assert!(
+        matches!(
+            err,
+            Error::Node(iroh_live_node::Error::PeerGroupExists { .. }, ..)
+        ),
+        "{err:#}"
+    );
+
+    peer_a.shutdown().await;
+    peer_b.shutdown().await;
+}
+
+/// A ticket with an owner is refused until rooms support owners.
+#[tokio::test]
+#[traced_test]
+async fn a_ticket_with_an_owner_is_refused() {
+    let peer = Peer::spawn().await;
+    let owner = iroh::SecretKey::generate().public();
+    let ticket = RoomTicket::generate().with_owner(owner);
+    let err = peer.rooms.join(&ticket, None).await.expect_err("an owner");
+    assert!(matches!(err, Error::OwnerModeUnsupported { .. }), "{err:#}");
+    peer.shutdown().await;
 }

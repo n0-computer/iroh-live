@@ -3,7 +3,10 @@
 use std::{num::NonZeroU64, sync::Arc};
 
 use iroh::{EndpointAddr, EndpointId, endpoint::Connection};
-use moq_net::{auth, origin};
+use moq_net::{
+    auth,
+    origin::{self, Priority},
+};
 use n0_error::e;
 use tracing::{info, warn};
 
@@ -38,6 +41,12 @@ impl Source {
         }
     }
 }
+
+/// The priority of the routes a forwarder session this node dialed lands.
+///
+/// Below a plain session's, so a site's ingress, which offers the path on a
+/// plain session, outranks this node's own forwarder route.
+const FORWARDER_PRIORITY: Priority = Priority::new(-10);
 
 /// The moq hop id the routes of one link carry.
 ///
@@ -95,13 +104,36 @@ pub(crate) fn authorize_direct(
     auth.authorize(&view);
 }
 
-/// Returns where a session writes what its peer announces.
+/// Returns where a session of `kind` with `peer` writes what the peer announces.
 ///
-/// That is the route table, tagged [`origin::Link::Peer`] and scoped to
-/// everything: the session's authorization is the only gate, so a grant that
-/// widens later, as a ticket claim does, takes effect on the live session.
-pub(crate) fn subscriber(shared: &Shared) -> origin::Producer {
-    shared.table.clone().with_link(origin::Link::Peer)
+/// That is the route table, scoped to everything: the session's
+/// authorization is the only gate, so a grant that widens later, as a ticket
+/// claim does, takes effect on the live session. Most sessions write tagged
+/// [`origin::Link::Peer`], which the node never serves on. A forwarder
+/// session this node dialed to a member of a peer group with forwarding on
+/// writes tagged [`origin::Link::Local`] at [`FORWARDER_PRIORITY`], so the
+/// node may serve its routes to its site. A forwarder session to anyone
+/// else, such as a media relay's pull, lands its routes as a plain one.
+// TODO(groups): a live priority setter once moq has one.
+pub(crate) fn subscriber(
+    shared: &Shared,
+    kind: SessionKind,
+    peer: &EndpointId,
+) -> origin::Producer {
+    let forwards_here = kind == SessionKind::ForwarderDialed
+        && shared
+            .state
+            .lock()
+            .expect("poisoned")
+            .forwards_for_a_peer_group(peer);
+    match forwards_here {
+        true => shared
+            .table
+            .clone()
+            .with_link(origin::Link::Local)
+            .with_priority(FORWARDER_PRIORITY),
+        false => shared.table.clone().with_link(origin::Link::Peer),
+    }
 }
 
 /// Everything a session needs to run, produced by a dial or an admission.
@@ -127,14 +159,16 @@ pub(crate) struct SessionParts {
     pub(crate) auth: auth::Handle,
 }
 
-/// Dials `peer` and completes the MoQ handshake as the client.
+/// Dials `peer` for a session of `kind` and completes the MoQ handshake as the client.
 ///
 /// Asks the node's policy first. The session's authorization is in place
 /// before the handshake, so the dialed peer sees only what its grant and the
 /// audiences let it see, as an accepted one does. The peer's announcements
 /// enter `ticket`, an origin of one ticket subscription's own, if given, and
-/// the route table otherwise. With [`ConnectOptions::forwarder`], the
-/// session is a forwarder session.
+/// the route table otherwise. A forwarder session sends
+/// [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE) in its SETUP path.
+// TODO(groups): short idle timeouts on forwarder sessions, to leave a dead
+// ingress quickly.
 pub(crate) async fn dial_session(
     shared: Arc<Shared>,
     peer: EndpointAddr,
@@ -166,7 +200,11 @@ pub(crate) async fn dial_session(
         &options,
         peer_id,
         &served(&shared.table),
-        Some(ticket.clone().unwrap_or_else(|| subscriber(&shared))),
+        Some(
+            ticket
+                .clone()
+                .unwrap_or_else(|| subscriber(&shared, kind, &peer_id)),
+        ),
         auth.clone(),
     )
     .await

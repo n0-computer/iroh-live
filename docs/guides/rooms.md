@@ -205,10 +205,36 @@ such as one of `build_value`, apart from one whose catalog is late.
   anyone who has it can join, announce itself, and read the members' room
   broadcasts. Share it only with the people you invite.
 - A member that shows everyone subscribes to every other member, and no
-  server mixes the media, so rooms suit small groups.
+  server mixes the media, so rooms suit small groups. Forwarding, below,
+  saves the uplink of members that share one.
 - Room broadcasts never go to a media relay.
 - If every member listed in a ticket is offline, joining succeeds, but the
   room stays empty until another member reaches this one.
+
+## Forwarding
+
+Members behind one network egress, such as one office NAT, each pull their
+own copy of every remote broadcast across the uplink. With forwarding on,
+they pull each one once:
+
+```rust,ignore
+let options = JoinOptions::default()
+    .with_display_name("ada")
+    .with_forwarding(true);
+let room = rooms.join_with(&ticket, options).await?;
+```
+
+The members of a site, the members behind one public IPv4 address, agree on
+one member that pulls each remote broadcast and serves it to the others.
+The room carries each member's signed site hint over its gossip, under the
+key `t`. `Room::subscribe` then reads through the node's route table, so
+another member of the site may serve the broadcast.
+
+Turn forwarding on only among members that trust each other. A member that
+forwards can pass on a forged broadcast of another member. Members may
+differ in this setting: a member with forwarding off reads every member
+directly, and every member reads it directly. A node joins one room with
+one set of options, and a second join with other options fails.
 
 ## Chat
 

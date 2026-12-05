@@ -16,7 +16,7 @@ use iroh::{
 use iroh_gossip::Gossip;
 use iroh_live_node::{Node, peer_group::PeerGroupOptions};
 use iroh_smol_kv::ExpiryConfig;
-use n0_error::stack_error;
+use n0_error::{e, stack_error};
 use n0_future::{join_all, task::AbortOnDropHandle};
 use n0_watcher::Watchable;
 use tokio::sync::{OnceCell, mpsc, oneshot};
@@ -46,6 +46,44 @@ pub enum Error {
     /// The room was left.
     #[error("the room was left")]
     Left,
+    /// The ticket names an owner, and rooms with an owner are not supported yet.
+    #[error("rooms with an owner are not supported yet")]
+    OwnerModeUnsupported,
+}
+
+/// How to join a room.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct JoinOptions {
+    /// The name this member announces, if any.
+    pub display_name: Option<String>,
+    /// Whether members behind one egress pull each remote broadcast once.
+    pub forwarding: bool,
+}
+
+impl JoinOptions {
+    /// Returns these options with `name` as the name this member announces.
+    #[must_use]
+    pub fn with_display_name(mut self, name: impl Into<String>) -> Self {
+        self.display_name = Some(name.into());
+        self
+    }
+
+    /// Lets members behind one egress pull each remote broadcast once. Off by default.
+    ///
+    /// With forwarding on, the members of a site, behind one NAT or public
+    /// address, agree on one member that pulls each remote broadcast across
+    /// the site's uplink and serves it to the others. [`Room::subscribe`]
+    /// then reads through the node's route table, so that member may serve
+    /// it. A member that forwards can pass on a forged broadcast of another
+    /// member, so turn it on only among members that trust each other.
+    /// Members may differ in this setting: a member with forwarding off reads
+    /// every member directly, and every member reads it directly.
+    #[must_use]
+    pub fn with_forwarding(mut self, forwarding: bool) -> Self {
+        self.forwarding = forwarding;
+        self
+    }
 }
 
 /// Rooms on one endpoint.
@@ -188,19 +226,43 @@ impl Rooms {
     ///
     /// Subscribes to the room's gossip topic and starts announcing this
     /// member. If the last handle of this room dropped and the room is still
-    /// leaving, the join waits for the leave first, within seconds. The room
-    /// runs on a peer group at `rooms/<room id>`.
+    /// leaving, the join waits for the leave first, within seconds.
+    /// [`join_with`](Self::join_with) takes more options.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::Node`] if the peer group cannot be created, such
-    /// as when a peer group of this node covers `rooms`, and with
-    /// [`Error::Gossip`] if the gossip topic cannot be joined.
+    /// As [`join_with`](Self::join_with).
     pub async fn join(
         &self,
         ticket: &RoomTicket,
         display_name: Option<String>,
     ) -> Result<Room, Error> {
+        let options = JoinOptions {
+            display_name,
+            ..JoinOptions::default()
+        };
+        self.join_with(ticket, options).await
+    }
+
+    /// Joins the room `ticket` names, with `options`.
+    ///
+    /// Creates the room's peer group at `rooms/<room id>`, subscribes to the
+    /// room's gossip topic and starts announcing this member.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::OwnerModeUnsupported`] for a ticket with an owner,
+    /// with [`Error::Node`] if the peer group cannot be created, such as when
+    /// this node joined the room already with other options, and with
+    /// [`Error::Gossip`] if the gossip topic cannot be joined.
+    pub async fn join_with(
+        &self,
+        ticket: &RoomTicket,
+        options: JoinOptions,
+    ) -> Result<Room, Error> {
+        if ticket.owner().is_some() {
+            return Err(e!(Error::OwnerModeUnsupported));
+        }
         if !self.mounted.load(Ordering::Relaxed)
             && !self.warned_unmounted.swap(true, Ordering::Relaxed)
         {
@@ -224,9 +286,14 @@ impl Rooms {
         }
         let room_id = ticket.room_id();
         let me = self.node.endpoint().id();
-        let peer_group = self
-            .node
-            .peer_group(room_id.root(), PeerGroupOptions::default())?;
+        // The room carries the hints over gossip, so the peer group publishes
+        // no hint track and dials no session only to read one.
+        let peer_group = self.node.peer_group(
+            room_id.root(),
+            PeerGroupOptions::default()
+                .with_forwarding(options.forwarding)
+                .with_app_hints(),
+        )?;
         let gossip_topic = self
             .gossip
             .subscribe(topic, ticket.bootstrap().to_vec())
@@ -256,8 +323,9 @@ impl Rooms {
             node: self.node.clone(),
             state: Watchable::new(RoomState::default()),
             peer_group,
+            forwarding: options.forwarding,
             leave,
-            display_name: Watchable::new(display_name),
+            display_name: Watchable::new(options.display_name),
             done: Watchable::new(false),
             #[cfg(feature = "test-util")]
             restart_map,
@@ -267,6 +335,7 @@ impl Rooms {
             kv,
             writer,
             members: BTreeMap::new(),
+            hints: BTreeMap::new(),
             sessions: BTreeSet::new(),
             resync: None,
             rooms_closing: self.closing.clone(),
@@ -278,7 +347,7 @@ impl Rooms {
         let actor = AbortOnDropHandle::new(tokio::spawn(
             actor.run(inbox, dropped, restarts).instrument(span),
         ));
-        info!(room = %room_id, "joined room");
+        info!(room = %room_id, forwarding = options.forwarding, "joined room");
         let room = Room {
             inner,
             _joined: Arc::new(Joined { _dropped: joined }),
