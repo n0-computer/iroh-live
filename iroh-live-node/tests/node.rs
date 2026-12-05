@@ -14,11 +14,11 @@ use common::{
 };
 use iroh::endpoint::PathId;
 use iroh_live_node::{
-    Audience, Congestion, ConnectOptions, Direction, Error, Grant, LinkKind, NodeConfig, Reach,
-    Session,
+    Audience, Congestion, ConnectOptions, Direction, Error, Grant, LinkKind, NodeConfig,
+    Publication, Reach, Session,
     policy::{self, Event, PeerRequest, Queue, Rejection},
 };
-use moq_net::{Prefix, Prefixes};
+use moq_net::{Prefix, Prefixes, broadcast};
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher};
@@ -202,32 +202,37 @@ async fn a_fill_runs_outside_the_nodes_lock() {
     let moq = alice.node.clone();
 
     // A fill that calls back into the node does not deadlock.
-    let (first, inner) = alice
+    let first = alice
         .node
-        .publish_with(alice.path("outer"), Audience::Granted, |_| {
-            moq.publish(alice.path("inner"), Audience::Granted)
+        .publish_at(alice.path("outer"))
+        .build_with(|_| {
+            moq.publish_at(alice.path("inner"))
+                .build::<broadcast::Producer>()
         })
         .expect("publish");
-    assert_eq!(inner.path().as_str(), alice.path("inner"));
+    assert_eq!(first.broadcast().path().as_str(), alice.path("inner"));
 
     // A failed fill closes its broadcast, and the path stays free.
     let mut filled = None;
     let err = alice
         .node
-        .publish_with(alice.path("failed"), Audience::Granted, |producer| {
+        .publish_at(alice.path("failed"))
+        .build_with(|producer| {
             filled = Some(producer.consume());
             Err::<(), _>(std::io::Error::other("no catalog"))
         })
         .expect_err("the fill failed");
     assert!(matches!(err, Error::Fill { .. }), "{err:#}");
     assert!(filled.expect("the fill ran").is_closed());
-    publish(&alice.node, alice.path("failed"), Audience::Granted).expect("the path is free");
+    let _free =
+        publish(&alice.node, alice.path("failed"), Audience::Granted).expect("the path is free");
 
     // A fill for a taken path is closed when the clash is found.
     let mut filled = None;
     let err = alice
         .node
-        .publish_with(first.path().as_str(), Audience::Granted, |producer| {
+        .publish_at(first.path().as_str())
+        .build_with(|producer| {
             filled = Some(producer.consume());
             Ok::<_, std::convert::Infallible>(())
         })
@@ -355,16 +360,18 @@ async fn offers_show_in_the_route_table() {
     carol.shutdown().await;
 }
 
-/// A value published with `publish_value` reaches a late reader of `value_track`, then each update.
+/// A value published with `build_value` reaches a late reader of `value_track`, then each update.
 #[tokio::test]
 #[traced_test]
 async fn a_value_track_gives_a_late_reader_the_newest_value() {
     let alice = Peer::spawn().await;
     let bob = Peer::spawn().await;
-    let (_publication, writer) = alice
+    let publication = alice
         .node
-        .publish_value::<String>(alice.path("status"), Audience::Granted, "status")
+        .publish_at(alice.path("status"))
+        .build_value::<String>("status")
         .expect("publish");
+    let writer = publication.broadcast();
     // The writer stamps each update, so two in one millisecond both land.
     for status in ["starting", "ready"] {
         writer.update(&status.to_owned()).expect("write");
@@ -408,10 +415,12 @@ async fn a_value_track_gives_a_late_reader_the_newest_value() {
 async fn a_value_reader_follows_a_restarted_publisher() {
     let alice = Peer::spawn().await;
     let bob = Peer::spawn().await;
-    let (first, writer) = alice
+    let first = alice
         .node
-        .publish_value::<String>(alice.path("status"), Audience::Granted, "status")
+        .publish_at(alice.path("status"))
+        .build_value::<String>("status")
         .expect("publish");
+    let writer = first.broadcast().clone();
     writer.update(&"first".to_owned()).expect("write");
     let subscription = step(
         "subscribe",
@@ -434,12 +443,13 @@ async fn a_value_reader_follows_a_restarted_publisher() {
 
     // The publisher stops, and starts again with a new broadcast at the path.
     writer.finish().expect("finish");
-    first.broadcast().close();
     drop(first);
-    let (_second, writer) = alice
+    let second = alice
         .node
-        .publish_value::<String>(alice.path("status"), Audience::Granted, "status")
+        .publish_at(alice.path("status"))
+        .build_value::<String>("status")
         .expect("publish again");
+    let writer = second.broadcast();
     writer.update(&"second".to_owned()).expect("write");
     assert_eq!(
         read().await,
@@ -1198,9 +1208,10 @@ async fn a_peer_reads_the_publishers_own_broadcast() {
     let alice = Peer::spawn().await;
     let bob = Peer::spawn().await;
 
-    let publication = alice
+    let publication: Publication = alice
         .node
-        .publish(alice.path("cam"), Audience::Granted)
+        .publish_at(alice.path("cam"))
+        .build()
         .expect("publish");
     let mut track = publication
         .broadcast()

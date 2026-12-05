@@ -7,7 +7,7 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, PathOwnership,
     policy::{DynPolicy, PeerRequest, Policy},
 };
 use moq_ext_access::policy::{Verify, decide_within};
@@ -20,7 +20,7 @@ use tracing::{debug, info};
 use crate::{
     Config, Error, OwnPaths,
     admission::{ANON, Anonymous, identified_policy},
-    paths::{owned_roots, reaches_owned},
+    paths::{self, owned_roots, reaches_owned},
     pull::{Client, PullGuard, Pulls},
     tokens::IrohTokens,
     watched::KeyFile,
@@ -51,6 +51,9 @@ const FILE_CHECK: Duration = Duration::from_secs(1);
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
+    /// Which iroh client owns which path, from [`Config::path_ownership`].
+    #[debug(skip)]
+    path_ownership: paths::Ownership,
     /// Whether the `--auth-url` server decides unidentified clients, inside moq-relay.
     pub(crate) auth_server: bool,
     /// What a session without a credential gets.
@@ -86,11 +89,16 @@ impl Access {
         self.mode
     }
 
+    /// Returns the relay's ownership rule, from [`Config::path_ownership`].
+    pub(crate) fn path_ownership(&self) -> &dyn PathOwnership<EndpointId> {
+        &*self.path_ownership
+    }
+
     /// Returns the relay's default policy for iroh clients.
     ///
     /// A client with a token gets what the token grants, and one without a
     /// token gets the public prefixes on a private relay. On an open relay
-    /// it is [`relay_policy`](crate::relay_policy).
+    /// it is `PublishOwnPaths` over [`Config::path_ownership`].
     #[must_use]
     pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
         self.default_iroh.clone()
@@ -168,6 +176,7 @@ impl Access {
             mode == AccessMode::Open,
             config.anonymous(),
             config.auth.own_paths == OwnPaths::Everyone,
+            config.path_ownership.clone(),
         );
         let default_iroh = identified_policy(anonymous.clone(), tokens.clone());
         // No fallback: a pull needs a chain, since a JWT never pulls.
@@ -179,6 +188,7 @@ impl Access {
         let (summary, warnings) = config.describe(mode);
         Ok(Self {
             mode,
+            path_ownership: config.path_ownership.clone(),
             auth_server: config.auth.url.is_some(),
             anonymous,
             iroh: Arc::new(RwLock::new(default_iroh.clone())),
@@ -381,14 +391,14 @@ impl Config {
         if let Some(prefix) = auth
             .public_publish
             .iter()
-            .find(|prefix| reaches_owned(prefix))
+            .find(|prefix| reaches_owned(&*self.path_ownership, prefix))
         {
             return Err(config_error(format!(
                 "--auth-public-publish {prefix:?} lets sessions without a token publish at iroh \
                  publishers' own paths under {}, where viewers cannot tell them from the real \
                  publisher; use a prefix outside {}, such as demo",
-                owned_roots("or"),
-                owned_roots("and"),
+                owned_roots(&*self.path_ownership, "or"),
+                owned_roots(&*self.path_ownership, "and"),
             )));
         }
         if auth.max_token_lifetime.is_zero() {
@@ -446,12 +456,12 @@ impl Config {
             } else if let Some(prefix) = auth
                 .public_subscribe
                 .iter()
-                .find(|prefix| reaches_owned(prefix))
+                .find(|prefix| reaches_owned(&*self.path_ownership, prefix))
             {
                 warnings.push(format!(
                     "--auth-public-subscribe {prefix:?} lets sessions without a token read iroh \
                      publishers' broadcasts under {}",
-                    owned_roots("or"),
+                    owned_roots(&*self.path_ownership, "or"),
                 ));
             }
             if auth.url.is_some() && !self.verifies_tokens() {
@@ -475,8 +485,11 @@ impl Config {
                 ));
             }
         }
-        let anonymous_pulls =
-            mode == AccessMode::Open || auth.public_subscribe.iter().any(reaches_owned);
+        let anonymous_pulls = mode == AccessMode::Open
+            || auth
+                .public_subscribe
+                .iter()
+                .any(|prefix| reaches_owned(&*self.path_ownership, prefix));
         if self.open_pulls && anonymous_pulls {
             warnings.push(
                 "--open-pulls: sessions without a token may make the relay dial any iroh endpoint"

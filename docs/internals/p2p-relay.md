@@ -30,8 +30,9 @@ and iroh clients through the media relay's own iroh session handler
 
 The handler accepts iroh sessions itself, so iroh has authenticated each
 client's endpoint id. It decides each client with a policy, as a node does,
-after the client's MoQ SETUP. On an open media relay, `relay_policy()` lets
-a client read the whole cluster and publish only at paths that name it. A
+after the client's MoQ SETUP. On an open media relay,
+`PublishOwnPaths(relay_paths())` lets a client read the whole cluster and
+publish only at paths that name it. A
 private media relay, with any `--auth-*` or `--rcan-*` flag, gives a client
 with a valid JWT or rcan chain what the token grants, and a client without
 one the public prefixes or nothing. The media relay closes a session when

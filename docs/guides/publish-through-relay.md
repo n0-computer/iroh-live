@@ -12,12 +12,12 @@ irl publish --relay <RELAY_ENDPOINT_ID>
 
 ```rust,no_run
 # use iroh::EndpointId;
-# use iroh_live::{Node, RelayConfig, layout::LiveLayout, media::LocalBroadcast};
-# fn run(node: &Node, layout: &LiveLayout, relay: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
+# use iroh_live::{Node, Publication, RelayConfig, media::LocalBroadcast};
+# fn run(node: &Node, relay: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 // Pushes the node's publications to the media relay, and redials when it drops.
 let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
-let broadcast: LocalBroadcast = layout.publish(node, "pattern")?;
-# drop((link, broadcast));
+let publication: Publication<LocalBroadcast> = node.publish("pattern").build()?;
+# drop((link, publication));
 # Ok(())
 # }
 ```
@@ -52,15 +52,19 @@ by its ticket, see [Watch in a browser](browsers.md).
 ## From Rust
 
 `Node::attach_relay` returns a `RelayLink`. Every publication with the
-`Granted` audience, which `LiveLayout::publish` uses, is then visible to the
-media relay, and a `Peers` one never is. A publisher that does not need the
-media relay's other routes sets `with_consume(false)`.
+`Granted` audience, the default of `Node::publish`, is then visible to the
+media relay. One limited with `.to_peers(..)` never is. A publisher that does
+not need the media relay's other routes sets `with_consume(false)`.
+
+A stock `iroh-live-relay` accepts a client's pushes at its own paths only,
+`live/<id>/...` and `rooms/<id>/...`. A node on another convention, set with
+`NodeConfig::with_paths`, pushes its named broadcasts there only where a
+token or a public prefix of the media relay grants their paths.
 
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, Node, RelayConfig,
-    layout::LiveLayout,
+    EndpointConfig, Node, NodeConfig, Publication, RelayConfig,
     media::{LocalBroadcast, MediaSpec},
 };
 
@@ -70,18 +74,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .ok_or("usage: relay <relay id>")?
         .parse()?;
-    let layout = LiveLayout::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), layout.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     // Direct viewers still dial in. A relay-only publisher can skip the router
     // and close the endpoint itself.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
 
-    let broadcast: LocalBroadcast = layout.publish(&node, "pattern")?;
-    broadcast.set_media(MediaSpec::test()).await?;
-    println!("{}", layout.ticket(node.id(), "pattern")?);
+    let publication: Publication<LocalBroadcast> = node.publish("pattern").build()?;
+    publication.broadcast().set_media(MediaSpec::test()).await?;
+    // Viewers of this ticket watch through the media relay.
+    println!("{}", publication.ticket().with_relay(relay));
 
     tokio::signal::ctrl_c().await?;
     link.detach().await;

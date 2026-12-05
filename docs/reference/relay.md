@@ -76,7 +76,11 @@ use one. A *bearer* credential, a JWT, works for whoever holds it, and
 either kind of client can present one.
 
 *Own paths* are the paths that name a client's endpoint id:
-`live/<id>/...` and `rooms/<id>/...`. Only iroh clients have an endpoint id.
+`live/<id>/...` and `rooms/<id>/...` by default, as
+`default_path_ownership()` gives them; an embedder sets another rule in
+`Config::path_ownership`. Only iroh clients have an endpoint id. A node
+whose convention is not `live/` publishes its named broadcasts here only
+where a token, a public prefix or the relay's rule grants their paths.
 A viewer takes a broadcast under `live/` or `rooms/` for the publisher its
 path names, so in either access mode, whatever a token grants, an iroh client
 publishes there only at its own paths, and an unidentified client not at

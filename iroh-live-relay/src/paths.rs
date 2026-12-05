@@ -1,78 +1,78 @@
 //! Which paths name an iroh publisher, and who may publish at them.
 //!
-//! A viewer takes a broadcast at `live/<id>/...` or `rooms/<id>/...` for
-//! the publisher `<id>` names, so the relay lets only that publisher put one
-//! there. These are the publisher's *own paths*. This module holds the rule
-//! once: the layouts that name an owner, the roots they live under, and the
-//! cut that keeps any grant to its holder's own paths there.
+//! A viewer takes a broadcast at a path the relay's ownership rule gives a
+//! publisher, `live/<id>/...` by default, for that publisher, so the relay
+//! lets only that publisher put one there. These are the publisher's *own
+//! paths*. The rule is a value, [`Config::path_ownership`](crate::Config::path_ownership).
+//! Its [`domain`](PathOwnership::domain) is where paths name their owner,
+//! and this module cuts any grant there to its holder's own paths.
+
+use std::sync::Arc;
 
 use iroh::EndpointId;
-use iroh_live_node::{
-    BroadcastTicket,
-    layout::{self, Layout, LiveLayout},
-    policy::Policy,
-};
-use iroh_live_rooms::RoomsLayout;
+use iroh_live_node::{BroadcastTicket, LivePaths, PathOwnership};
+use iroh_live_rooms::RoomPaths;
 use moq_net::{Prefix, Prefixes};
 
-/// The roots under which every path names its owner, as [`ownership`] reads them.
-pub(crate) const OWNED_ROOTS: [&str; 2] = ["live", "rooms"];
+/// The relay's ownership rule, which [`Config::path_ownership`](crate::Config::path_ownership) holds.
+pub type Ownership = Arc<dyn PathOwnership<EndpointId>>;
 
-/// Returns the layouts whose paths name their owner: `live/<id>/...` and the room paths.
-pub(crate) fn ownership() -> (LiveLayout, RoomsLayout) {
-    (LiveLayout::default(), RoomsLayout)
-}
-
-/// Returns the policy of an open relay for iroh clients.
+/// Returns the relay's default ownership rule: `live/<id>/...` and the room paths.
 ///
-/// It admits every client to read the whole cluster and to publish at its
-/// own paths: its own `live/` broadcasts and its room broadcasts, at the
-/// paths that name its endpoint id.
+/// An open relay admits every iroh client with
+/// [`PublishOwnPaths`](iroh_live_node::policy::PublishOwnPaths) over it: the
+/// client reads the whole cluster and publishes at its own paths. The
+/// own-path setting of a private relay adds the publish half, and every
+/// grant is cut to the holder's own paths inside the rule's domain. A pull
+/// claims a ticket's path only for the peer this rule names.
 #[must_use]
-pub fn relay_policy() -> impl Policy<EndpointId> + Clone {
-    layout::policy(ownership())
+pub fn default_path_ownership() -> Ownership {
+    Arc::new((LivePaths::default(), RoomPaths::all()))
 }
 
-/// Returns the own paths of `peer`, the prefixes under the [`OWNED_ROOTS`] that name it.
-pub(crate) fn own_paths(peer: EndpointId) -> Prefixes {
-    layout::grant(&ownership(), peer).publish
+/// Reports whether the peer `ticket` names owns the ticket's path by `rule`, so the media relay may serve it.
+pub(crate) fn owns(rule: &dyn PathOwnership<EndpointId>, ticket: &BroadcastTicket) -> bool {
+    rule.owner_of(ticket.path().as_str()) == Some(ticket.peer())
 }
 
-/// Reports whether the peer `ticket` names owns the ticket's path, so the media relay may serve it.
-pub(crate) fn owns(ticket: &BroadcastTicket) -> bool {
-    ownership().owner(ticket.path().as_str()) == Some(ticket.peer())
-}
-
-/// Reports whether `prefix` covers a path beneath one of the [`OWNED_ROOTS`].
-pub(crate) fn reaches_owned(prefix: &Prefix) -> bool {
-    OWNED_ROOTS.iter().any(|root| prefix.overlaps(root))
-}
-
-/// Returns the [`OWNED_ROOTS`] for a message, each with its slash, joined by `conjunction`: `live/ and rooms/`.
-pub(crate) fn owned_roots(conjunction: &str) -> String {
-    OWNED_ROOTS
+/// Reports whether `prefix` reaches into the domain of `rule`.
+pub(crate) fn reaches_owned(rule: &dyn PathOwnership<EndpointId>, prefix: &Prefix) -> bool {
+    rule.domain()
         .iter()
-        .map(|root| format!("{root}/"))
+        .any(|root| prefix.overlaps(root.as_str()))
+}
+
+/// Returns the roots of `rule`'s domain for a message, each with its slash, joined by `conjunction`: `live/ and rooms/`.
+pub(crate) fn owned_roots(rule: &dyn PathOwnership<EndpointId>, conjunction: &str) -> String {
+    rule.domain()
+        .iter()
+        .map(|root| format!("{}/", root.as_str()))
         .collect::<Vec<_>>()
         .join(&format!(" {conjunction} "))
 }
 
-/// Returns `publish`, rooted at `root`, with every prefix that reaches the [`OWNED_ROOTS`] cut to `peer`'s own paths.
+/// Returns `publish`, rooted at `root`, with every prefix that reaches `rule`'s domain cut to `peer`'s own paths.
 ///
-/// A prefix outside the roots stays. One that reaches them keeps only the
+/// A prefix outside the domain stays. One that reaches it keeps only the
 /// part of `peer`'s own paths it covers, and a session without a peer, a
-/// browser or another unidentified client, keeps nothing of it. A prefix set cannot hold "everything but
-/// these roots", so a prefix above them, such as `""`, is cut to the own
-/// paths alone. `root` is the path the prefixes are relative to, `""` for
-/// an absolute grant. A prefix that does not fit under `root` is dropped.
-pub(crate) fn own_publish(publish: &Prefixes, root: &str, peer: Option<EndpointId>) -> Prefixes {
-    let own = peer.map(own_paths).unwrap_or_default();
+/// browser or another unidentified client, keeps nothing of it. A prefix
+/// set cannot hold "everything but the domain", so a prefix above it, such
+/// as `""`, is cut to the own paths alone. `root` is the path the prefixes
+/// are relative to, `""` for an absolute grant. A prefix that does not fit
+/// under `root` is dropped.
+pub(crate) fn own_publish(
+    rule: &dyn PathOwnership<EndpointId>,
+    publish: &Prefixes,
+    root: &str,
+    peer: Option<EndpointId>,
+) -> Prefixes {
+    let own = peer.map(|peer| rule.owned_paths(&peer)).unwrap_or_default();
     let mut kept = Prefixes::new();
     for prefix in publish.iter() {
         let Ok(absolute) = prefix.rooted(root) else {
             continue;
         };
-        if !reaches_owned(&absolute) {
+        if !reaches_owned(rule, &absolute) {
             kept.insert(prefix.clone());
             continue;
         }
@@ -98,16 +98,19 @@ mod tests {
             .collect()
     }
 
-    /// The roots list is the one the layouts name owners under.
+    /// The roots in messages are the domain of the rule, and a rule of another root moves them.
     #[test]
-    fn the_owned_roots_are_the_layouts_roots() {
+    fn the_owned_roots_are_the_rules_domain() {
         let id = peer(1);
-        let own = own_paths(id);
-        assert_eq!(own.len(), OWNED_ROOTS.len());
-        for (prefix, root) in own.iter().zip(OWNED_ROOTS) {
+        let rule = default_path_ownership();
+        for (prefix, root) in rule.owned_paths(&id).iter().zip(["live", "rooms"]) {
             assert_eq!(prefix.as_str(), format!("{root}/{id}"));
         }
-        assert_eq!(owned_roots("and"), "live/ and rooms/");
+        assert_eq!(owned_roots(&*rule, "and"), "live/ and rooms/");
+        let studio = LivePaths::with_root("studio".parse().expect("a prefix"));
+        assert_eq!(owned_roots(&studio, "or"), "studio/");
+        let cut = own_publish(&studio, &prefixes(&["studio", "live"]), "", None);
+        assert_eq!(cut, prefixes(&["live"]));
     }
 
     /// An identified client's grant reaches the roots only at its own paths, and an unidentified one's not at all.
@@ -118,14 +121,14 @@ mod tests {
         let my_room = format!("rooms/{me}/topic/cam");
         let theirs = format!("live/{other}/cam");
         for grant in [&[""][..], &["live", "rooms"], &["live", "rooms", "studio"]] {
-            let cut = own_publish(&prefixes(grant), "", Some(me));
+            let cut = own_publish(&*default_path_ownership(), &prefixes(grant), "", Some(me));
             assert!(cut.matches(&mine) && cut.matches(&my_room), "{grant:?}");
             assert!(!cut.matches(&theirs), "{grant:?}");
             assert!(
                 !cut.matches(&format!("rooms/{other}/topic/cam")),
                 "{grant:?}"
             );
-            let unidentified = own_publish(&prefixes(grant), "", None);
+            let unidentified = own_publish(&*default_path_ownership(), &prefixes(grant), "", None);
             assert!(
                 !unidentified.matches(&mine) && !unidentified.matches(&my_room),
                 "{grant:?}"
@@ -133,14 +136,30 @@ mod tests {
         }
         // A prefix outside the roots stays, for an unidentified client too.
         let studio = prefixes(&["studio", "live"]);
-        assert_eq!(own_publish(&studio, "", None), prefixes(&["studio"]));
+        assert_eq!(
+            own_publish(&*default_path_ownership(), &studio, "", None),
+            prefixes(&["studio"])
+        );
         // `""` is cut to the own paths alone, since a set cannot leave the roots out.
-        let all = own_publish(&Prefixes::all(), "", Some(me));
+        let all = own_publish(&*default_path_ownership(), &Prefixes::all(), "", Some(me));
         assert!(!all.matches("studio/cam"));
         // A grant at another publisher's own path keeps nothing.
-        assert!(own_publish(&prefixes(&[&theirs]), "", Some(me)).is_empty());
+        assert!(
+            own_publish(
+                &*default_path_ownership(),
+                &prefixes(&[&theirs]),
+                "",
+                Some(me)
+            )
+            .is_empty()
+        );
         assert_eq!(
-            own_publish(&prefixes(&[&mine]), "", Some(me)),
+            own_publish(
+                &*default_path_ownership(),
+                &prefixes(&[&mine]),
+                "",
+                Some(me)
+            ),
             prefixes(&[&mine])
         );
     }
@@ -149,12 +168,32 @@ mod tests {
     #[test]
     fn a_rooted_grant_is_cut_where_it_lands() {
         let me = peer(1);
-        let at_live = own_publish(&Prefixes::all(), "/live", Some(me));
+        let at_live = own_publish(
+            &*default_path_ownership(),
+            &Prefixes::all(),
+            "/live",
+            Some(me),
+        );
         assert_eq!(at_live, prefixes(&[&me.to_string()]));
-        assert!(own_publish(&Prefixes::all(), "/live", None).is_empty());
-        assert!(own_publish(&Prefixes::all(), &format!("/live/{}", peer(2)), Some(me)).is_empty());
+        assert!(
+            own_publish(&*default_path_ownership(), &Prefixes::all(), "/live", None).is_empty()
+        );
+        assert!(
+            own_publish(
+                &*default_path_ownership(),
+                &Prefixes::all(),
+                &format!("/live/{}", peer(2)),
+                Some(me)
+            )
+            .is_empty()
+        );
         assert_eq!(
-            own_publish(&Prefixes::all(), "/studio", None),
+            own_publish(
+                &*default_path_ownership(),
+                &Prefixes::all(),
+                "/studio",
+                None
+            ),
             Prefixes::all()
         );
     }

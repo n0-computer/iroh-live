@@ -17,8 +17,7 @@ use std::{
 
 use iroh::{Endpoint, protocol::Router};
 use iroh_live::{
-    MinimalPreset, Node, Reach, Subscription,
-    layout::LiveLayout,
+    MinimalPreset, Node, Publication, Reach, Subscription,
     media::{
         Adaptation, LocalBroadcast, Player, PlayerConfig, Rate, RemoteBroadcast, RenditionMode,
         SubscriptionExt, VideoEncoding, VideoFrames, VideoRendition, VideoSource,
@@ -84,7 +83,7 @@ struct Fixture {
     router_node: NodeId,
     publisher: Node,
     /// Held because dropping it stops publishing.
-    _broadcast: LocalBroadcast,
+    _publication: Publication<LocalBroadcast>,
     subscriber: Node,
     subscription: Subscription,
     broadcast: RemoteBroadcast,
@@ -132,25 +131,31 @@ impl Fixture {
             .expect("the subscriber bind task failed")
             .expect("failed to bind the subscriber endpoint");
 
-        let publisher = Node::new(publisher_endpoint.clone(), LiveLayout::default().config());
+        let publisher = Node::new(
+            publisher_endpoint.clone(),
+            iroh_live::NodeConfig::default().with_publish_own_paths(),
+        );
         let _router = publisher.mount(Router::builder(publisher_endpoint)).spawn();
-        let broadcast: LocalBroadcast = LiveLayout::default()
-            .publish(&publisher, "patchbay")
+        let publication: Publication<LocalBroadcast> = publisher
+            .publish("patchbay")
+            .build()
             .expect("failed to publish");
-        broadcast
+        publication
+            .broadcast()
             .set_video(gradient(size), VideoEncoding::ladder(renditions))
             .expect("failed to set video");
 
         // No address lookup. The lab gives each device a fixed address.
         let publisher_addr = publisher.endpoint().addr();
-        let subscriber = Node::new(subscriber_endpoint, LiveLayout::default().config());
+        let subscriber = Node::new(
+            subscriber_endpoint,
+            iroh_live::NodeConfig::default().with_publish_own_paths(),
+        );
         subscriber
             .connect(publisher_addr)
             .await
             .expect("failed to connect");
-        let ticket = LiveLayout::default()
-            .ticket(publisher.id(), "patchbay")
-            .expect("a valid broadcast name");
+        let ticket = publication.ticket();
         let subscription = subscriber
             .subscribe(ticket.path(), Reach::Direct(ticket.peer()))
             .await
@@ -163,7 +168,7 @@ impl Fixture {
             subscriber_node,
             router_node,
             publisher,
-            _broadcast: broadcast,
+            _publication: publication,
             subscriber,
             subscription,
             broadcast: remote,

@@ -20,10 +20,10 @@ the rooms crate as `iroh_live::rooms` behind the `rooms` feature.
 | Crate | What it is | Depends on iroh |
 |---|---|---|
 | [`iroh-live`](../../iroh-live) | The facade: `Calls`, `SubscriptionExt`, `RoomExt`, `RoomsNode`, and the re-exports of the crates below | yes |
-| [`iroh-live-node`](../../iroh-live-node) | The node: route table, publications and audiences, sessions, relay links, policies, link statistics, `BroadcastTicket`, `LiveLayout`, `EndpointConfig`, `MoqPreset` | yes |
+| [`iroh-live-node`](../../iroh-live-node) | The node: route table, publications and audiences, sessions, relay links, policies, link statistics, `BroadcastTicket`, `LivePaths`, `EndpointConfig`, `MoqPreset` | yes |
 | [`moq-transport-iroh`](../../moq-transport-iroh) | MoQ sessions over iroh connections: dial, accept, ALPN negotiation | yes |
 | [`iroh-live-rooms`](../../iroh-live-rooms) | Rooms: gossip membership and members-only broadcasts. No media | yes |
-| [`moq-ext-access`](../../moq-ext-access) | Grants, policies, token verifiers, the `Layout` trait and audiences | no |
+| [`moq-ext-access`](../../moq-ext-access) | Grants, policies, token verifiers, the `PathOwnership` trait and audiences | no |
 | [`moq-ext-publisher`](../../moq-ext-publisher) | `LocalBroadcast`: encodes sources into a ladder of renditions | no |
 | [`moq-ext-player`](../../moq-ext-player) | `RemoteBroadcast` and `Player`: rendition choice, A/V sync, recording input | no |
 | [`moq-ext-adaptive`](../../moq-ext-adaptive) | Rendition choice and decoder handover as pure state machines | no |
@@ -93,7 +93,7 @@ turns on no side and applies to whichever side is on.
 | `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains. On by default | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |
 
-Without `player` or `publisher`, `iroh-live` is the node, tickets, layouts
+Without `player` or `publisher`, `iroh-live` is the node, tickets, paths
 and calls, with no codec dependency. A `player`-only build has no
 `moq-ext-publisher`; it still builds OpenH264's encoder, since moq-video
 vendors OpenH264 as one library.

@@ -280,7 +280,7 @@ impl Subscription {
 
     /// Returns a reader of the latest-value JSON track `name` of the broadcast.
     ///
-    /// The publisher writes it with [`Node::publish_value`] or a
+    /// The publisher writes it with [`PublishBuilder::build_value`](crate::PublishBuilder::build_value) or a
     /// [`ValueWriter`](crate::ValueWriter) of its own. Each value carries the
     /// time it was published in [`Timed::at`]. The reader skips to the newest
     /// value with [`latest`](ValueReader::latest), and a late reader gets the
@@ -540,7 +540,9 @@ async fn ticket_session(
 /// and token, as its path. The relay serves the broadcast there, pulled from
 /// the publisher or pushed to it, and the subscription reads it at that
 /// name, from the link alone. Fails if the ticket's peer does not own its
-/// path, since what the relay serves there is taken for that peer's, and
+/// path by the node's own rules, without the generic rule of
+/// [`Node::claim_path`], since what the relay serves there is taken for that
+/// peer's, and
 /// if the first dial of the relay fails. Once connected, waits until the
 /// relay serves the broadcast.
 async fn subscribe_through_relay(
@@ -548,7 +550,10 @@ async fn subscribe_through_relay(
     ticket: &BroadcastTicket,
     relay: iroh::EndpointId,
 ) -> Result<Subscription, Error> {
-    if !node.owns(ticket.peer(), ticket.path()) {
+    // Only the node's own rules, without the generic one: the media relay
+    // serves the path to anyone as the ticket peer's, so the viewer refuses
+    // what a relay with the same rules refuses.
+    if !node.owns(ticket.peer(), ticket.path(), false) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
             peer: ticket.peer(),

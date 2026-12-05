@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{Instrument, debug, info, trace, warn};
 
-use crate::room::{Inner, LocalPublication, MemberConnection, RoomMember, RoomState};
+use crate::room::{Inner, MemberConnection, RoomMember, RoomState};
 
 /// The key a member's announcement is stored under in the room's gossip map.
 pub(crate) const ANNOUNCEMENT_KEY: &[u8] = b"s";
@@ -125,7 +125,9 @@ impl Actor {
             )
             .in_current_span(),
         ));
-        let mut local_changed = self.inner.local_changed.watch();
+        // This member's room broadcasts are the node's publications under its
+        // room paths. Yields the current set first.
+        let mut publications = self.inner.node.publications().stream();
         // Yields the current list first.
         let mut sessions = self.inner.node.sessions().stream();
         let mut display_name = self.inner.display_name.watch();
@@ -146,10 +148,7 @@ impl Actor {
                         self.apply_item(item);
                     }
                 },
-                changed = local_changed.updated() => {
-                    if changed.is_err() {
-                        break Exit::Stop;
-                    }
+                Some(_) = publications.next() => {
                     desired.set(self.announcement(false)).ok();
                 }
                 changed = display_name.updated() => {
@@ -229,7 +228,7 @@ impl Actor {
         )
     }
 
-    /// Withdraws this member's publications, and tells the others if `leaving`.
+    /// Tells the others if `leaving`, and empties the audience of this member's broadcasts.
     async fn shut_down(&mut self, leaving: bool) {
         if leaving {
             info!("leaving the room");
@@ -243,13 +242,6 @@ impl Actor {
                     "could not tell the others in time. They drop this member when its lease ends"
                 );
             }
-        }
-        let local: Vec<LocalPublication> =
-            std::mem::take(&mut *self.inner.local.lock().expect("poisoned"))
-                .into_values()
-                .collect();
-        for entry in local {
-            entry.publication.unpublish();
         }
         self.members.clear();
         self.publish_state();

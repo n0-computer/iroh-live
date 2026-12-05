@@ -61,15 +61,23 @@ pub(crate) struct Anonymous {
     public: Grant,
     /// Whether an identified client also publishes at its own paths, as `--auth-own-paths everyone` makes it.
     own_paths: bool,
+    /// The rule that names each client's own paths.
+    ownership: paths::Ownership,
 }
 
 impl Anonymous {
     /// Returns the rule of an open relay, or of a private one with the `public` area.
-    pub(crate) fn new(open: bool, public: Grant, own_paths: bool) -> Self {
+    pub(crate) fn new(
+        open: bool,
+        public: Grant,
+        own_paths: bool,
+        ownership: paths::Ownership,
+    ) -> Self {
         Self {
             open,
             public,
             own_paths,
+            ownership,
         }
     }
 
@@ -81,7 +89,9 @@ impl Anonymous {
     /// client also its own paths with `--auth-own-paths everyone`. `None`
     /// refuses the session.
     pub(crate) fn grant(&self, peer: Option<EndpointId>) -> Option<Grant> {
-        let own = peer.map(paths::own_paths).unwrap_or_default();
+        let own = peer
+            .map(|peer| self.ownership.owned_paths(&peer))
+            .unwrap_or_default();
         if self.open {
             let publish = match peer {
                 Some(_) => own,
@@ -151,7 +161,8 @@ impl Access {
         // under the owned roots, whatever its token grants. The grant is
         // rooted where moq-relay roots it: its own root, or the dialed path.
         let root = grant.root.clone().unwrap_or_else(|| path.to_owned());
-        grant.publish.path = paths::own_publish(&grant.publish.path, &root, None);
+        grant.publish.path =
+            paths::own_publish(self.path_ownership(), &grant.publish.path, &root, None);
         Ok(grant)
     }
 
@@ -242,15 +253,23 @@ mod tests {
 
     use super::*;
 
-    /// The open rule for an identified client is what [`relay_policy`](crate::relay_policy) grants, and an unidentified client publishes under `anon/`.
+    /// The open rule for an identified client is what `PublishOwnPaths` over the default rule grants, and an unidentified client publishes under `anon/`.
     #[test]
     fn the_open_rule_is_one_for_both_kinds() {
-        let open = Anonymous::new(true, Grant::nothing(), false);
+        let open = Anonymous::new(
+            true,
+            Grant::nothing(),
+            false,
+            paths::default_path_ownership(),
+        );
         let peer = iroh::SecretKey::generate().public();
         let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-        let relay = n0_future::future::block_on(Policy::decide(&crate::relay_policy(), &request))
-            .expect("admitted")
-            .grant;
+        let relay = n0_future::future::block_on(Policy::decide(
+            &iroh_live_node::policy::PublishOwnPaths(paths::default_path_ownership()),
+            &request,
+        ))
+        .expect("admitted")
+        .grant;
         assert_eq!(open.grant(Some(peer)), Some(relay));
         let unidentified = open.grant(None).expect("admitted");
         assert!(unidentified.allows_publish("anon/cam"));
@@ -266,12 +285,17 @@ mod tests {
             subscribe: demo.clone().into(),
             publish: demo.into(),
         };
-        let area = Anonymous::new(false, public.clone(), true);
+        let area = Anonymous::new(false, public.clone(), true, paths::default_path_ownership());
         let peer = iroh::SecretKey::generate().public();
         assert_eq!(area.grant(None), Some(public));
         let identified = area.grant(Some(peer)).expect("admitted");
         assert!(identified.allows_publish(&format!("live/{peer}/cam")));
-        let own_only = Anonymous::new(false, Grant::nothing(), true);
+        let own_only = Anonymous::new(
+            false,
+            Grant::nothing(),
+            true,
+            paths::default_path_ownership(),
+        );
         assert_eq!(
             own_only.grant(None),
             None,

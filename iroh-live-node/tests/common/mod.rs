@@ -147,7 +147,7 @@ pub(crate) fn publish_from(
     audience: Audience,
     first: u64,
 ) -> Result<Published, iroh_live_node::Error> {
-    let publication = moq.publish(path.as_ref(), audience)?;
+    let publication: Publication = moq.publish_at(path.as_ref()).audience(audience).build()?;
     let broadcast = TestBroadcast::writing(publication.broadcast().clone(), first);
     Ok(Published {
         publication,

@@ -24,9 +24,8 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Node,
+    BroadcastTicket, EndpointConfig, Node, NodeConfig, Publication,
     calls::{Call, Calls},
-    layout::LiveLayout,
     media::{
         AudioEncoding, AudioMode, AudioSource, Catalog, FrameSender, LocalBroadcast, Player,
         PlayerConfig, RemoteBroadcast, RenditionMode, SubscriptionExt, VideoEncoding, VideoFormat,
@@ -120,7 +119,10 @@ const PEER_TIMEOUT: Duration = Duration::from_secs(20);
 /// no key, so without `IROH_SECRET` every screen gets a new endpoint id.
 async fn bind_node() -> Result<(Node, Router)> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), LiveLayout::default().config());
+    let node = Node::new(
+        endpoint.clone(),
+        NodeConfig::default().with_publish_own_paths(),
+    );
     let router = node.mount(Router::builder(endpoint)).spawn();
     Ok((node, router))
 }
@@ -144,6 +146,8 @@ struct SessionHandle {
     router: Option<Router>,
     /// The call, once it is up. Dropping it hangs up.
     call: Option<Call>,
+    /// The call service, which keeps this node's call side published.
+    calls: Option<Calls<LocalBroadcast>>,
     /// Playback of the watched broadcast. Dropping it stops decoding and audio.
     player: Option<Player>,
     /// The speaker, which is also the microphone's echo reference.
@@ -153,6 +157,8 @@ struct SessionHandle {
     _output: Option<Engine>,
     /// The broadcast this node publishes, for a subscriber or a call.
     broadcast: Option<LocalBroadcast>,
+    /// Keeps a broadcast published by name published while the session lives.
+    _publication: Option<Publication<LocalBroadcast>>,
     /// Where the camera frames Kotlin pushes go.
     camera: Option<FrameSender<Frame>>,
     /// What the render loop draws.
@@ -191,9 +197,11 @@ impl SessionHandle {
         Self {
             router: None,
             call: None,
+            calls: None,
             player: None,
             _output: None,
             broadcast: None,
+            _publication: None,
             camera: None,
             frames: None,
             ticket: None,
@@ -402,7 +410,8 @@ async fn dial_impl(ticket: String, size: Size) -> Result<jlong> {
 
     let output = speaker().await;
     // Published to nobody, then offered to the peer.
-    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &LiveLayout::default())?;
+    let calls: Calls<LocalBroadcast> = Calls::new(&node)?;
+    let broadcast = calls.side().clone();
     let (camera, _preview) = set_camera(&broadcast, size)?;
     set_microphone(&broadcast, output.as_ref()).await;
 
@@ -421,6 +430,7 @@ async fn dial_impl(ticket: String, size: Size) -> Result<jlong> {
     session.camera = Some(camera);
     session.broadcast = Some(broadcast);
     session.call = Some(call);
+    session.calls = Some(calls);
     session.router = Some(router);
     Ok(register(session.into_shared()))
 }
@@ -452,7 +462,8 @@ async fn answer_impl(size: Size) -> Result<jlong> {
     // Start the camera now, so the preview runs while the ticket is on screen
     // and the peer's first frame does not wait for the device to open.
     let output = speaker().await;
-    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &LiveLayout::default())?;
+    let calls: Calls<LocalBroadcast> = Calls::new(&node)?;
+    let broadcast = calls.side().clone();
     let (camera, preview) = set_camera(&broadcast, size)?;
     set_microphone(&broadcast, output.as_ref()).await;
 
@@ -484,7 +495,7 @@ async fn answer_impl(size: Size) -> Result<jlong> {
 /// A caller offers its side to this node only, which `calls` lists as
 /// ringing.
 async fn accept_one(
-    calls: Calls,
+    calls: Calls<LocalBroadcast>,
     output: Option<Engine>,
     session: Weak<Mutex<SessionHandle>>,
 ) -> Result<()> {
@@ -507,6 +518,7 @@ async fn accept_one(
     held.frames = Some(player.video_frames());
     held.player = Some(player);
     held.call = Some(call);
+    held.calls = Some(calls);
     Ok(())
 }
 
@@ -550,12 +562,13 @@ async fn publish_impl(name: String, size: Size) -> Result<jlong> {
     let (node, router) = bind_node().await?;
     info!(id = %node.endpoint().id().fmt_short(), "endpoint ready");
 
-    let broadcast: LocalBroadcast = LiveLayout::default().publish(&node, &name)?;
+    let publication: Publication<LocalBroadcast> = node.publish(&name).build()?;
+    let broadcast = publication.broadcast().clone();
     let (camera, preview) = set_camera(&broadcast, size)?;
     // A publish-only session plays no sound, so there is no echo to cancel.
     set_microphone(&broadcast, None).await;
 
-    let ticket = LiveLayout::default().ticket(node.id(), &name)?.to_string();
+    let ticket = publication.ticket().to_string();
     info!(%ticket, "broadcast published");
 
     let mut session = SessionHandle::new();

@@ -19,7 +19,7 @@ use std::{
 
 use iroh::protocol::AcceptError;
 use iroh_live::{
-    layout::LiveLayout,
+    LivePaths, PathConvention,
     media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
 };
 use iroh_live_node::{
@@ -359,7 +359,10 @@ pub(crate) const PULL_LINGER: Duration = Duration::from_millis(200);
 /// It only dials. Mount it with [`serve`] to accept sessions.
 pub(crate) async fn relay_node() -> (iroh::Endpoint, iroh_live::Node) {
     let endpoint = endpoint().await;
-    let node = iroh_live::Node::new(endpoint.clone(), LiveLayout::default().config());
+    let node = iroh_live::Node::new(
+        endpoint.clone(),
+        iroh_live::NodeConfig::default().with_publish_own_paths(),
+    );
     (endpoint, node)
 }
 
@@ -489,7 +492,10 @@ pub(crate) fn prefix(prefix: &str) -> moq_net::Prefix {
 
 /// Publishes a counter at `path` and returns what keeps it alive.
 pub(crate) fn publish_at(node: &iroh_live::Node, path: &str) -> Box<dyn std::any::Any> {
-    let publication = node.publish(path, Audience::Granted).expect("publish");
+    let publication = node
+        .publish_at(path)
+        .build::<moq_net::broadcast::Producer>()
+        .expect("publish");
     let counter = counter(publication.broadcast(), 0);
     Box::new((publication, counter))
 }

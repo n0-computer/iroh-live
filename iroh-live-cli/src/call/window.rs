@@ -91,7 +91,7 @@ pub(super) struct CallApp {
     /// The local side, published once and offered to one peer per call.
     pub(super) broadcast: LocalBroadcast,
     /// Who the local side is offered to.
-    pub(super) calls: Calls,
+    pub(super) calls: Calls<LocalBroadcast>,
     /// Where the peer's voice plays, and what the microphone cancels.
     pub(super) speaker: Option<Speaker>,
     pub(super) camera: Camera,
@@ -388,7 +388,7 @@ impl CallApp {
 /// Gives up after [`PEER_TIMEOUT`], for a peer that is busy or away.
 /// Dropping the future withdraws the offer.
 pub(super) async fn reach(
-    calls: Calls,
+    calls: Calls<LocalBroadcast>,
     direction: Direction,
     playback: PlaybackArgs,
     speaker: Option<Speaker>,

@@ -6,9 +6,9 @@
 //! watched [`RoomState`], and [`Room::subscribe`] reads a member's broadcast
 //! on demand. The rooms know nothing of what the broadcasts carry, apart
 //! from [`chat`], a text chat every member can publish next to its media,
-//! and [`Room::publish_value`], a broadcast of one latest-value JSON track
-//! for state the members share, which [`Room::read_values`] reads from every
-//! member. Both readers build on [`Room::for_each_member`], which runs a
+//! and a broadcast of one latest-value JSON track for state the members
+//! share, which `room.publish(name).build_value(track)` publishes and
+//! [`Room::read_values`] reads from every member. Both readers build on [`Room::for_each_member`], which runs a
 //! task for each member that publishes a given name, and on
 //! [`Room::subscriptions`], which subscribes to one member's broadcast again
 //! after each end.
@@ -34,15 +34,15 @@
 //! read every member's broadcasts and publish into the room. Share it only
 //! with the people you want in the room, over a channel you trust.
 //!
-//! The node's [policy](iroh_live_node::NodeConfig::with_policy) has to let
-//! each peer publish under its [`RoomsLayout`] scope, or [`Room::subscribe`]
-//! fails.
-//! [`policy((LiveLayout::default(), RoomsLayout))`](iroh_live_node::layout::policy)
+//! The node has to let each peer publish at its [`RoomPaths`], or
+//! [`Room::subscribe`] fails.
+//! `NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`
 //! does that.
 //!
 //! ```no_run
 //! # async fn example(node: iroh_live_node::Node)
 //! # -> Result<(), Box<dyn std::error::Error>> {
+//! use iroh_live_node::Publication;
 //! use iroh_live_rooms::{RoomTicket, Rooms};
 //!
 //! let rooms = Rooms::new(&node);
@@ -50,8 +50,9 @@
 //! let room = rooms
 //!     .join(&RoomTicket::generate(), Some("ada".into()))
 //!     .await?;
-//! // Fill it with tracks, or build a `LocalBroadcast` in it instead.
-//! let _cam: moq_net::broadcast::Producer = room.publish("cam")?;
+//! // Published while `_cam` lives. Fill it with tracks, or build a
+//! // `LocalBroadcast` in it instead.
+//! let _cam: Publication = room.publish("cam").build()?;
 //!
 //! let mut state = room.state();
 //! # use n0_watcher::Watcher;
@@ -89,7 +90,7 @@ mod ticket;
 
 pub use self::{
     members::{MemberSubscriptions, MemberValue, MemberValues},
-    room::{MemberConnection, Room, RoomMember, RoomState, RoomsLayout},
+    room::{MemberConnection, Room, RoomMember, RoomPaths, RoomState},
     rooms::{ALPN, Error, Rooms},
     ticket::RoomTicket,
 };

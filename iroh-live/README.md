@@ -3,9 +3,10 @@
 Live audio and video over [iroh](https://github.com/n0-computer/iroh).
 
 A `Node` publishes broadcasts at paths and subscribes to paths, over a direct
-session with a peer or an attached media relay. `LiveLayout` puts each peer's
-broadcasts at `live/<endpoint id>/<name>`, and a `BroadcastTicket` names one
-for a viewer. The crate re-exports the node as `iroh_live::node`, moq-net as
+session with a peer or an attached media relay. `Node::publish(name)` puts a
+broadcast at `live/<endpoint id>/<name>` and returns a `Publication`, which
+keeps it published while it lives, and a `BroadcastTicket` names it for a
+viewer. The crate re-exports the node as `iroh_live::node`, moq-net as
 `iroh_live::moq_net`, the media crates as `iroh_live::media`, and the rooms
 crate as `iroh_live::rooms`.
 
@@ -30,17 +31,17 @@ Publish the camera and the microphone, and share the ticket:
 
 ```rust,no_run
 # use iroh::protocol::Router;
-# use iroh_live::{EndpointConfig, Node, layout::LiveLayout};
+# use iroh_live::{EndpointConfig, Node, NodeConfig, Publication};
 # use iroh_live::media::{LocalBroadcast, MediaSpec};
 # async fn publish() -> Result<(), Box<dyn std::error::Error>> {
-let layout = LiveLayout::default();
 let endpoint = EndpointConfig::from_env()?.bind().await?;
-let node = Node::new(endpoint.clone(), layout.config());
+let node = Node::new(endpoint.clone(), NodeConfig::default());
 // Accepts the viewers. Keep it: dropping it stops accepting.
 let router = node.mount(Router::builder(endpoint)).spawn();
-let broadcast: LocalBroadcast = layout.publish(&node, "hello")?;
+let publication: Publication<LocalBroadcast> = node.publish("hello").build()?;
+let broadcast = publication.broadcast();
 broadcast.set_media(MediaSpec::camera()).await?;
-println!("{}", layout.ticket(node.id(), "hello")?);
+println!("{}", publication.ticket());
 # Ok(())
 # }
 ```
@@ -67,8 +68,8 @@ both sides as complete programs, with their imports.
 - `examples/publish.rs` publishes a camera and a microphone, with a simulcast
   ladder behind `--simulcast`. Needs `capture`.
 - `examples/publish-pi.rs` publishes a Raspberry Pi camera. Needs `rpicam`.
-- `examples/moq_only.rs` serves a broadcast with `Node` alone, without a
-  layout.
+- `examples/moq_only.rs` serves a broadcast at a path of its own with `Node`
+  alone.
 - `examples/contacts_only.rs` admits only a node's contacts, and drops one on
   `Node::reauthorize`.
 - `examples/subscribe_test.rs` is the helper the browser test suite runs.

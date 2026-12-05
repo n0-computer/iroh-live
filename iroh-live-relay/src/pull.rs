@@ -48,7 +48,10 @@ use n0_watcher::Watcher;
 use tokio::{sync::watch, task::JoinSet, time::Instant};
 use tracing::{debug, info, warn};
 
-use crate::Error;
+use crate::{
+    Error,
+    paths::{self, Ownership},
+};
 
 /// How long to wait for the publisher's broadcast to resolve.
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -252,6 +255,9 @@ pub struct Pulls {
 /// A task holds this, so it never keeps its own set alive.
 #[derive(Clone, derive_more::Debug)]
 struct Shared {
+    /// Which peer owns which path: a pull claims only a path its ticket's peer owns.
+    #[debug(skip)]
+    ownership: Ownership,
     /// The node that dials publishers.
     node: Node,
     /// Live or dialing pulls, by the publisher and path they pull.
@@ -374,12 +380,31 @@ impl Pulls {
     /// Panics when called outside a Tokio runtime.
     #[must_use]
     pub fn new(endpoint: iroh::Endpoint, cluster: Cluster) -> Self {
+        Self::new_with_ownership(endpoint, cluster, paths::default_path_ownership())
+    }
+
+    /// Creates the pulls of a media relay that pull only what `ownership` names its owner's.
+    ///
+    /// A pull claims a ticket's path only for the peer that `ownership`
+    /// names its owner, and the pull node's claims follow the same rule, as
+    /// [`Config::path_ownership`](crate::Config::path_ownership) sets it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside a Tokio runtime.
+    #[must_use]
+    pub fn new_with_ownership(
+        endpoint: iroh::Endpoint,
+        cluster: Cluster,
+        ownership: Ownership,
+    ) -> Self {
         let config = NodeConfig::default()
             .with_policy(policy::Open(Grant::nothing()))
             .with_table(cluster.origin.clone())
-            .with_layout(crate::paths::ownership());
+            .with_path_ownership(ownership.clone());
         Self {
             shared: Shared {
+                ownership,
                 node: Node::new(endpoint, config),
                 pulls: Arc::new(Mutex::new(HashMap::new())),
                 publishers: Arc::new(Mutex::new(HashMap::new())),
@@ -724,6 +749,15 @@ impl PublisherClaim {
     /// Claims the ticket's path for its peer, if the peer owns it.
     fn new(shared: &Shared, ticket: &BroadcastTicket) -> Result<Self, Error> {
         let publisher = ticket.peer();
+        // Only a path the relay's rule gives the publisher. A path elsewhere
+        // that names it, such as `demo/<peer>/x` under a public area, would
+        // let the publisher announce where no grant lets it publish.
+        if !paths::owns(&*shared.ownership, ticket) {
+            return Err(e!(Error::NotOwner {
+                path: ticket.path().clone(),
+                peer: publisher,
+            }));
+        }
         let path = shared
             .node
             .claim_path(publisher, ticket.path())
@@ -776,7 +810,6 @@ impl Drop for PublisherClaim {
 
 #[cfg(test)]
 mod tests {
-    use iroh_live_node::layout::Layout;
     use moq_net::Path;
 
     use super::*;
@@ -813,7 +846,8 @@ mod tests {
 
     #[test]
     fn owner_accepts_only_canonical_live_and_rooms_paths() {
-        let owner = |path: &Path| crate::paths::ownership().owner(path.as_str());
+        let ownership = paths::default_path_ownership();
+        let owner = |path: &Path| ownership.owner_of(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[4; 32]).public();
         assert_eq!(owner(&path(&format!("live/{peer}/cam"))), Some(peer));

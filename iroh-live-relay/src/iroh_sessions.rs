@@ -19,7 +19,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, PathOwnership, SessionRequest,
     policy::{self, Authorization, Event, PeerRequest},
 };
 use moq_net::Prefix;
@@ -149,7 +149,7 @@ impl IrohSessions {
         let session = SessionRequest::from_handshake(&handshake);
         let path = session.path().to_owned();
         // A ticket the relay pulls for the session, read under the name it asked for.
-        let requested = match requested_ticket(handshake.path()) {
+        let requested = match requested_ticket(handshake.path(), self.access.path_ownership()) {
             Ok(requested) => requested,
             Err(err) => {
                 info!(error = %err, "refusing an iroh client");
@@ -258,7 +258,8 @@ impl IrohSessions {
         let grant = &authorization.grant;
         // Whatever the policy granted, the client publishes under the owned
         // roots only at its own paths, where viewers take it for itself.
-        let own_publish = paths::own_publish(&grant.publish, "", Some(peer));
+        let own_publish =
+            paths::own_publish(self.access.path_ownership(), &grant.publish, "", Some(peer));
         // An empty half of the grant scopes to nothing, which moq refuses, so
         // the session then gets no origin for it.
         let publish = (!own_publish.is_empty())
@@ -643,7 +644,10 @@ fn raw_name(path: &str) -> &str {
 /// pulls or the publisher pushed there, and a viewer takes what it reads as
 /// the ticket peer's, so a ticket that names someone else's path would let
 /// one peer's broadcast pass for another's.
-pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTicket)>, Error> {
+pub(crate) fn requested_ticket(
+    path: &str,
+    ownership: &dyn PathOwnership<EndpointId>,
+) -> Result<Option<(String, BroadcastTicket)>, Error> {
     let raw = raw_name(path);
     let (name, ticket) = match raw.parse::<BroadcastTicket>() {
         Ok(ticket) => (raw.to_owned(), ticket),
@@ -660,7 +664,7 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
     if ticket.token().is_some() {
         return Err(e!(Error::TokenInPath));
     }
-    if !paths::owns(&ticket) {
+    if !paths::owns(ownership, &ticket) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
             peer: ticket.peer(),
@@ -672,16 +676,16 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
 #[cfg(test)]
 mod tests {
     use iroh_live_node::{
-        layout::LiveLayout,
-        policy::{DynPolicy, Policy},
+        LivePaths, PathConvention,
+        policy::{DynPolicy, Policy, PublishOwnPaths},
     };
 
     use super::*;
-    use crate::{admission::Anonymous, paths::relay_policy};
+    use crate::{admission::Anonymous, default_path_ownership};
 
     /// Returns the policy for identified clients without a credential, on a private relay with the public area `public`.
     fn anonymous_policy(public: Grant, own_paths: bool) -> Box<dyn DynPolicy<EndpointId>> {
-        Box::new(Anonymous::new(false, public, own_paths).policy())
+        Box::new(Anonymous::new(false, public, own_paths, default_path_ownership()).policy())
     }
 
     /// Returns the grant on an open relay for an unidentified client that dialed `path`.
@@ -776,10 +780,13 @@ mod tests {
         let id = iroh::SecretKey::from_bytes(&[5; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[6; 32]).public();
         let request = PeerRequest::new(id, SessionRequest::default(), Event::Connect);
-        let scope = n0_future::future::block_on(Policy::decide(&relay_policy(), &request))
-            .expect("admitted")
-            .grant
-            .publish;
+        let scope = n0_future::future::block_on(Policy::decide(
+            &PublishOwnPaths(default_path_ownership()),
+            &request,
+        ))
+        .expect("admitted")
+        .grant
+        .publish;
         assert!(scope.matches(&format!("live/{id}/cam")));
         assert!(scope.matches(&format!("rooms/{id}/topic/cam")));
         assert!(!scope.matches(&format!("live/{other}/cam")));
@@ -838,7 +845,7 @@ mod tests {
     #[test]
     fn a_browser_at_a_ticket_path_publishes_nothing() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
-        let path = LiveLayout::default().path(peer, "cam").expect("a path");
+        let path = LivePaths::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
         let grant = unidentified_open_grant(&format!("/{ticket}")).expect("a grant");
         assert!(grant.publish.path.is_empty());
@@ -851,7 +858,7 @@ mod tests {
     #[test]
     fn a_browser_cannot_publish_at_a_pulled_name() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
-        let path = LiveLayout::default().path(peer, "cam").expect("a path");
+        let path = LivePaths::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
         let full = ticket.to_string();
         let bare = full.strip_prefix("irl:").expect("a ticket prefix");
@@ -865,19 +872,21 @@ mod tests {
     fn a_requested_ticket_must_name_its_paths_owner() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         let mallory = iroh::SecretKey::from_bytes(&[8; 32]).public();
-        let own = LiveLayout::default().path(peer, "cam").expect("a path");
+        let own = LivePaths::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, own.clone());
-        let (_, found) = requested_ticket(&format!("/{ticket}"))
+        let (_, found) = requested_ticket(&format!("/{ticket}"), &*default_path_ownership())
             .expect("an owned ticket")
             .expect("a ticket");
         assert_eq!(found.peer(), peer);
 
         let forged = BroadcastTicket::at(mallory, own);
-        let err = requested_ticket(&format!("/{forged}")).expect_err("a forged owner");
+        let err = requested_ticket(&format!("/{forged}"), &*default_path_ownership())
+            .expect_err("a forged owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         let custom =
             BroadcastTicket::at(peer, moq_net::Path::new("fleet/kiosk/cam").expect("a path"));
-        let err = requested_ticket(&format!("/{custom}")).expect_err("no verifiable owner");
+        let err = requested_ticket(&format!("/{custom}"), &*default_path_ownership())
+            .expect_err("no verifiable owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
     }
 
