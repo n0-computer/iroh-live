@@ -635,7 +635,7 @@ impl Node {
     /// same token, is returned as it is, and the other options go unused. A
     /// session presents only the token it opened with, so a token no existing
     /// session presented dials a new session. Once the peer accepted that
-    /// token, the new session announces for the peer and replaces the
+    /// token, the new session announces for the peer and replaces the older
     /// sessions this node dialed without a token or with another one, so an
     /// application renews its token by connecting with the new one before
     /// the old one expires. Sessions the peer opened stay open. A peer that

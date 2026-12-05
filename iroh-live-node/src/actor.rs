@@ -324,8 +324,9 @@ impl Actor {
     /// Applies the peer's judgement of the token the session on `link` presented.
     ///
     /// An accepted token makes the session the one that announces for the
-    /// peer, and closes the sessions this node dialed without a token or
-    /// with another one. Their subscriptions move to the new session.
+    /// peer, and closes the older sessions this node dialed without a token
+    /// or with another one, so a late acceptance never undoes a newer
+    /// token. Their subscriptions move to the new session.
     /// Sessions the peer opened, and a ticket's sessions, stay.
     fn token_judged(&mut self, link: LinkId, accepted: bool) {
         let Some(session) = self.session(link).filter(|session| !session.is_closing()) else {
@@ -349,6 +350,9 @@ impl Actor {
                 && inner.direction == Direction::Dialed
                 && inner.ticket_origin.is_none()
                 && inner.presented != presented
+                // Only older sessions: a newer one carries a later token
+                // that its own acceptance decides about.
+                && inner.link < link
                 && !session.is_closing()
             {
                 debug!(peer = %peer.fmt_short(), link = %inner.link, "replacing the session with one that presents the token");

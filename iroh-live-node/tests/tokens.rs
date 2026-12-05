@@ -596,6 +596,52 @@ async fn a_new_token_replaces_the_session_of_the_old_one() {
     shut_down(&alice, &bob).await;
 }
 
+/// A policy that admits a session presenting a token that starts with `good`, after a delay the token names.
+///
+/// `good-<ms>` is decided after `<ms>` milliseconds. It admits every session
+/// this node dials.
+#[derive(Debug, Clone, Copy)]
+struct SlowTokens;
+
+impl Policy<EndpointId> for SlowTokens {
+    async fn decide(&self, request: &PeerRequest) -> Decision {
+        if request.direction() == Direction::Dialed {
+            return Ok(Grant::subscribe_only().into());
+        }
+        let delay = request
+            .token()
+            .and_then(|token| token.strip_prefix("good-"))
+            .and_then(|ms| ms.parse().ok())
+            .ok_or_else(|| Rejection::new("not a good token"))?;
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        Ok(Grant::subscribe_only().into())
+    }
+}
+
+/// A rotation stays rotated when the peer accepts the older token after the newer one's session registered.
+#[tokio::test]
+#[traced_test]
+async fn a_late_acceptance_of_an_older_token_keeps_the_newer_session() {
+    let (alice, bob) = pair(NodeConfig::default().with_policy(SlowTokens), true).await;
+    // The older token is accepted after the newer one's session registers,
+    // and before the newer one is accepted.
+    let older = connect_presenting(&bob, &alice, "good-500")
+        .await
+        .expect("a session");
+    let newer = connect_presenting(&bob, &alice, "good-1500")
+        .await
+        .expect("a session");
+    assert_ne!(older, newer);
+    step("the older token's session closes", older.closed()).await;
+    stays_pending(
+        "the older token's acceptance closed the newer session",
+        Duration::from_secs(1),
+        newer.closed(),
+    )
+    .await;
+    shut_down(&alice, &bob).await;
+}
+
 /// A ticket's session offers the publisher none of the viewer's publications, though both nodes' policies would let it.
 #[tokio::test]
 #[traced_test]
