@@ -513,3 +513,41 @@ fn the_relays_own_id_is_no_principal() {
     }
     Access::load(&config, iroh::SecretKey::generate().public()).expect("another relay");
 }
+
+/// A live session whose token expired keeps the public area at most, and a new one with that token is refused.
+#[test]
+fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
+    let team = iroh::SecretKey::generate();
+    let device = iroh::SecretKey::generate();
+    let principal = team.public().to_string();
+    let expired = moq_ext_access::policy::Chain::issue(
+        team.as_signing_key(),
+        device.public().as_verifying_key(),
+        &moq_ext_access::policy::MoqCapability::all(),
+        SystemTime::now() - Duration::from_secs(60),
+    )
+    .to_token();
+    let decide = |access: &Access, event| {
+        let session = SessionRequest::default().with_token(expired.clone());
+        let request = PeerRequest::new(device.public(), session, event);
+        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+    };
+    let with_area = load(&[
+        "--rcan-principal",
+        &principal,
+        "--auth-public-subscribe",
+        "demo",
+    ])
+    .expect("private");
+    let rejection = decide(&with_area, Event::Connect).expect_err("an expired token");
+    assert!(matches!(rejection.code(), moq_net::Error::Expired));
+    let live = decide(&with_area, Event::Reauthorize)
+        .expect("the public area")
+        .grant;
+    assert!(live.allows_subscribe("demo/stage"));
+    assert!(!live.allows_subscribe("private/stage"));
+    assert!(live.publish.is_empty());
+    // Without a public area the live session is refused too.
+    let closed = load(&["--rcan-principal", &principal]).expect("private");
+    decide(&closed, Event::Reauthorize).expect_err("no public area");
+}

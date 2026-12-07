@@ -375,7 +375,7 @@ impl Chain {
         capability: &MoqCapability,
         expires: SystemTime,
     ) -> Self {
-        let cap = ResourceCap(capability.clone());
+        let cap = ResourceCap::new(capability.clone());
         let link = Delegation::issue(principal, to, &cap, link_expiry(expires));
         Self {
             links: vec![link],
@@ -402,7 +402,7 @@ impl Chain {
         expires: SystemTime,
     ) -> Result<Self, ChainError> {
         let cap = match capability {
-            Some(capability) => ResourceCap(capability.clone()),
+            Some(capability) => ResourceCap::new(capability.clone()),
             None => self.meet.clone(),
         };
         if !self.meet.permits(&cap) {

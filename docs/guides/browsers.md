@@ -39,9 +39,11 @@ received a record that exceeded the maximum permissible length".
 
 Do not use `--auth-open` on a media relay that others can reach: anyone
 could read every broadcast on it, and with `--open-pulls` make the media
-relay dial any endpoint. Use `--auth-key` instead, which makes it private, so only a session that may read
-the ticket's path makes it pull. Give each viewer a JWT that grants reading
-the ticket's path. A browser presents the token as `?jwt=<token>` on its
+relay dial any endpoint. Use `--auth-key` with `--open-pulls` instead. The
+key makes the media relay private, so only a session that may read the
+ticket's path makes it pull. Give each viewer a JWT that grants reading
+the ticket's path. Without `--open-pulls` a JWT never pulls, and its viewer
+reads only what the publisher pushed. A browser presents the token as `?jwt=<token>` on its
 WebTransport URL. The bundled viewer and publish page do not add a token to
 that URL, so a private media relay needs your own page that does. Browsers
 present JWTs only: rcan chains are for iroh clients. See

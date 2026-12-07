@@ -67,8 +67,8 @@ impl IrohSessions {
     /// Creates the handler for `cluster`, which decides sessions with `access`.
     ///
     /// A session that names a ticket in its path pulls the ticket's
-    /// broadcast, as an unidentified client's does, if `pulls` let it. A session that may
-    /// not pull, or would exceed the pulls' [`Limits`](crate::pull::Limits),
+    /// broadcast, as an unidentified client's does, if `access` lets it. A session that may
+    /// not read the ticket's path, or would exceed the pulls' [`Limits`](crate::pull::Limits),
     /// is refused.
     pub(crate) fn new(cluster: Cluster, pulls: Pulls, access: Access) -> Self {
         Self {
