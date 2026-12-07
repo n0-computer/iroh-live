@@ -932,11 +932,9 @@ mod tests {
         for micros in 1..=3 {
             push(micros);
         }
+        let now = || tokio::time::Instant::now().into_std();
         let micros = |frame: &video::Frame| frame.timestamp.as_micros().expect("timed");
-        let (frame, _) = frames
-            .newest_at(std::time::Instant::now())
-            .await
-            .expect("a frame");
+        let (frame, _) = frames.newest_at(now()).await.expect("a frame");
         assert_eq!(
             micros(&frame),
             3,
@@ -944,13 +942,10 @@ mod tests {
         );
         push(4);
         drop(sender);
-        let (frame, _) = frames
-            .newest_at(std::time::Instant::now())
-            .await
-            .expect("the last frame");
+        let (frame, _) = frames.newest_at(now()).await.expect("the last frame");
         assert_eq!(micros(&frame), 4);
         assert!(
-            frames.newest_at(std::time::Instant::now()).await.is_none(),
+            frames.newest_at(now()).await.is_none(),
             "the source ends with its sender"
         );
     }

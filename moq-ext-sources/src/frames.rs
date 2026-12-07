@@ -247,12 +247,13 @@ impl VideoFrames {
     /// For a reader that samples the stream on a schedule of its own, such as
     /// a sender with fixed slots. The frame comes with its own instant, the
     /// one [`sent_at`](Self::sent_at) reports, so the two cannot belong to
-    /// different frames. A frame this handle already returned comes again if
-    /// nothing newer was sent, so a slow source repeats its picture. If no
-    /// frame has been sent by `at`, it waits for the first one. A frame newer
-    /// than the last this handle returned moves the cursor, as
-    /// [`next`](Self::next) does. A task that wakes after `at` gets the newest
-    /// frame as of its waking.
+    /// different frames. A frame newer than the last this handle returned
+    /// moves the cursor, as [`next`](Self::next) does. If nothing newer was
+    /// sent, the last frame comes again, so a slow source repeats its
+    /// picture. A repeat keeps its media timestamp and its instant, so a
+    /// caller that encodes it restamps it, and can tell a repeat by its
+    /// unchanged instant. If no frame has been sent by `at`, or the source
+    /// was cleared, as on a device switch, it waits for the next frame.
     ///
     /// Returns `None` once the producer is gone and this handle has seen its
     /// last frame.
@@ -266,12 +267,12 @@ impl VideoFrames {
                 let new = sent.has_changed();
                 let keyframes = sent.keyframes;
                 drop(sent);
-                if new {
-                    self.returned(sent_at, keyframes);
-                } else if self.rx.has_changed().is_err() {
+                if !new && self.rx.has_changed().is_err() {
                     // The producer is gone and this handle returned its last frame.
                     return None;
                 }
+                // A repeat has the same requests, so this clears the flag.
+                self.returned(sent_at, keyframes);
                 return Some((frame, sent_at));
             }
         }
@@ -281,12 +282,11 @@ impl VideoFrames {
 
     /// Returns when the last frame this handle returned entered the stream.
     ///
-    /// That frame is the one [`next`](Self::next),
-    /// [`try_next`](Self::try_next) or [`newest_at`](Self::newest_at)
-    /// returned last. For a source, that is when
-    /// the application pushed the frame or the capture thread handed it over,
-    /// before any encoder saw it. For a player, it is when the picture was
-    /// presented. Returns `None` before the first frame.
+    /// That frame is the one [`next`](Self::next), [`try_next`](Self::try_next)
+    /// or [`newest_at`](Self::newest_at) returned last. For a source, that is
+    /// when the application pushed the frame or the capture thread handed it
+    /// over, before any encoder saw it. For a player, it is when the picture
+    /// was presented. Returns `None` before the first frame.
     #[must_use]
     pub fn sent_at(&self) -> Option<Instant> {
         self.sent_at
@@ -527,6 +527,24 @@ mod tests {
         let (first, _) = frames.newest_at(start.into_std()).await.expect("a frame");
         assert_eq!(micros(&first), 7);
         assert_eq!(start.elapsed(), Duration::from_millis(40));
+    }
+
+    /// A repeated frame does not report the keyframe request of its first sample again.
+    #[tokio::test(start_paused = true)]
+    async fn newest_at_reports_a_keyframe_request_once() {
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        let now = || tokio::time::Instant::now().into_std();
+        slot.request_keyframe();
+        send_now(&slot, 1);
+        assert!(frames.newest_at(now()).await.is_some());
+        assert!(frames.keyframe_requested(), "the frame after the request");
+        let (again, _) = frames.newest_at(now()).await.expect("a repeat");
+        assert_eq!(micros(&again), 1);
+        assert!(
+            !frames.keyframe_requested(),
+            "a repeat does not carry the request again"
+        );
     }
 
     /// A sample returns the last frame of a closed stream once, then `None`.
