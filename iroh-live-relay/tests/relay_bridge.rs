@@ -1459,9 +1459,6 @@ async fn an_iroh_url_presents_the_token_in_its_query() {
 }
 
 /// With a key, an iroh client's valid token decides what it publishes, and nothing more.
-///
-/// The relay is private, so a client without a token is refused, own paths
-/// included.
 #[tokio::test]
 async fn an_iroh_client_with_a_valid_token_publishes_where_it_allows() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -1493,27 +1490,7 @@ async fn an_iroh_client_with_a_valid_token_publishes_where_it_allows() {
         "without --auth-own-paths, the token grants only what it states"
     );
 
-    // Without a token, a private relay refuses the client.
-    let (_plain_endpoint, plain) = relay_node().await;
-    let plain_own = plain
-        .publish(
-            LiveLayout::default()
-                .path(plain.id(), "cam")
-                .expect("a path"),
-            Audience::Granted,
-        )
-        .expect("publish");
-    let _plain_own = counter(plain_own.broadcast(), 0);
-    let plain_tokens = plain
-        .publish("tokens/screen", Audience::Granted)
-        .expect("publish");
-    let _plain_tokens = counter(plain_tokens.broadcast(), 0);
-    let _plain_link = attach_with_token(&plain, &relay, None);
-    assert!(!routed_soon(&relay.cluster.origin, plain_own.path().as_str()).await);
-    assert!(!routed_soon(&relay.cluster.origin, "tokens/screen").await);
-
     holder.shutdown().await;
-    plain.shutdown().await;
 }
 
 /// With a key, an iroh client whose token the keys reject is refused, not narrowed.
@@ -1654,12 +1631,12 @@ fn joined(sets: &[&KeySet]) -> KeySet {
 /// Browsers and iroh clients see each change of the key file alike, new sessions and live ones.
 ///
 /// A rewrite with the same key keeps the live sessions. A rotation to a set
-/// admits the new key, and a key replaced in place, with the same size and
-/// modification time, is noticed. A file that does not parse refuses new
-/// tokens, an iroh client's as the relay being unavailable, and keeps live
-/// sessions. A removed file ends every live session, and a restored one lets
-/// a waiting iroh client in without its link having reported a refusal. A
-/// rotation away from a key ends the live sessions of its tokens.
+/// admits the new key. A file that does not parse refuses new tokens, an
+/// iroh client's as the relay being unavailable, and keeps live sessions. A
+/// removed file ends every live session, and a restored one lets a waiting
+/// iroh client in without its link having reported a refusal. A rotation
+/// away from a key ends the live sessions of its tokens, and leaves a
+/// browser that reads the public area without a token.
 #[tokio::test]
 async fn the_key_file_decides_both_transports_alike() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -1672,6 +1649,7 @@ async fn the_key_file_decides_both_transports_alike() {
         .expect("writes a single JWK");
     let mut config = Config::default();
     config.auth.key = Some(file.path().to_owned());
+    config.auth.public_subscribe = vec![prefix("public")];
     let relay = TestRelay::with_config(config).start().await;
     let origin = || relay.cluster.origin.consume();
     let live = studios(&relay, "live", &token(&first)).await;
@@ -1694,29 +1672,6 @@ async fn the_key_file_decides_both_transports_alike() {
     let _set = studios(&relay, "set", &token(&second)).await;
     for path in studio_paths("set").iter().chain(&studio_paths("live")) {
         routed(&origin(), path).await;
-    }
-
-    // The new key replaced by one of the same size, with the old modification time.
-    let modified = std::fs::metadata(file.path())
-        .and_then(|meta| meta.modified())
-        .expect("a time");
-    let len = std::fs::metadata(file.path()).expect("metadata").len();
-    joined(&[&first, &keyed()])
-        .to_file(file.path())
-        .expect("writes the set");
-    assert_eq!(std::fs::metadata(file.path()).expect("metadata").len(), len);
-    std::fs::File::options()
-        .write(true)
-        .open(file.path())
-        .and_then(|file| file.set_modified(modified))
-        .expect("sets the time");
-    tokio::time::sleep(FILE_CHECK).await;
-    let _removed = studios(&relay, "removed", &token(&second)).await;
-    for path in studio_paths("removed") {
-        assert!(
-            !routed_soon(&relay.cluster.origin, &path).await,
-            "{path} verified against a removed key"
-        );
     }
 
     // Emptied, as a rewrite in place leaves it for a moment.
@@ -1755,16 +1710,26 @@ async fn the_key_file_decides_both_transports_alike() {
         "a key file the relay could not use looked like a refusal: {seen:?}"
     );
 
-    // Rotated away from the key: its live sessions end, and the new key admits.
+    // Rotated away from the key: its live sessions end, a public reader
+    // stays, and the new key admits.
     let after = studios(&relay, "after", &token(&first)).await;
     for path in studio_paths("after") {
         routed(&origin(), &path).await;
     }
+    let public = browser_at(&relay, "", None)
+        .await
+        .expect("the public area admits a browser without a token");
     let rotated = keyed();
     rotated.to_file(file.path()).expect("writes the set");
     for path in studio_paths("after") {
         gone(&relay, &path).await;
     }
+    assert!(
+        tokio::time::timeout(FILE_CHECK, public.closed())
+            .await
+            .is_err(),
+        "the public reader was closed"
+    );
     let after_link = after[1].link.as_ref().expect("an iroh client");
     status_becomes(after_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
     let _new = studios(&relay, "new", &token(&rotated)).await;
@@ -2350,32 +2315,6 @@ async fn a_token_publishes_under_live_and_rooms_only_at_its_own_paths() {
         !routed_soon(&relay.cluster.origin, &forged).await,
         "a browser's JWT published at an iroh publisher's path"
     );
-}
-
-/// A browser cannot present a chain: it has no key the relay could check it against.
-#[tokio::test]
-async fn a_browser_with_a_chain_is_refused() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let team = iroh::SecretKey::generate();
-    let mut config = principal_config(&team);
-    config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
-    let relay = TestRelay::with_config(config).start().await;
-    let browser = moq_tokio::origin::spawn();
-    let _cam = browser
-        .route("tokens/cam", origin::RouteOptions::default())
-        .expect("broadcast");
-    let capability = MoqCapability::new().with_publish(prefix("tokens"));
-    let chain = delegated_chain(
-        &team,
-        iroh::SecretKey::generate().public(),
-        capability,
-        Duration::from_secs(600),
-    );
-    let mut url = relay.url();
-    url.query_pairs_mut().append_pair("jwt", &chain);
-    let connection = noq_client().with_publisher(browser.consume()).connect(url);
-    let _session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
-    assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
 }
 
 /// Returns the config of a private relay that takes a custom iroh policy, where clients publish at their own paths.

@@ -674,7 +674,7 @@ pub(crate) struct RcanGrantArgs {
     ///
     /// `M` is refused, since it reads as months. A relay refuses a chain
     /// valid for longer than its --max-token-lifetime, 30 days by default.
-    #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = ttl_arg)]
+    #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = humantime::parse_duration)]
     pub(crate) ttl: std::time::Duration,
 
     /// Writes the chain to this file in its binary form, instead of printing its token.
@@ -693,23 +693,6 @@ fn prefix_arg(text: &str) -> std::result::Result<moq_net::Prefix, String> {
             .to_owned());
     }
     text.parse().map_err(|err| format!("{err}"))
-}
-
-/// Parses a duration for `--ttl`, refusing the unit `M`.
-///
-/// humantime reads `M` as months and `m` as minutes, and `15M` meant as
-/// minutes would make a link valid for over a year.
-fn ttl_arg(text: &str) -> std::result::Result<std::time::Duration, String> {
-    let months = text
-        .split(|c: char| c.is_ascii_digit() || c.is_whitespace())
-        .any(|unit| unit == "M");
-    if months {
-        return Err(
-            "`M` reads as months; write `m` for minutes, `d` for days or `months` in full"
-                .to_owned(),
-        );
-    }
-    humantime::parse_duration(text).map_err(|err| err.to_string())
 }
 
 /// Arguments for `irl rcan mint`.

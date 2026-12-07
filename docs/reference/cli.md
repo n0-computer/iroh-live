@@ -216,15 +216,12 @@ each prefix `P` is the resource `moq/P/`, with `read` for subscribing,
 input, signed with the stored key its last link names. Without `--subscribe`
 or `--publish` the new link passes on the chain's whole grant, and `--pull`
 alone is refused. With them it grants exactly what they name, and the command
-refuses a grant wider than the chain's and notes on stderr each right of the
-chain that the link drops.
+refuses a grant wider than the chain's.
 
 Both print the chain as an `rcan2:` token, or write its binary form to
 `--out`, a new file readable by this user only, which they never overwrite.
-On stderr they first describe the chain: its holder, what it grants, and
-when it expires, with a note when the chain expires before the new link
-would. `--ttl` is how long the new link is valid (default: `1h`), such as
-`15m`, `8h` or `7d`. `M` is refused, since it reads as months. A media
+`--ttl` is how long the new link is valid (default: `1h`), such as `15m`,
+`8h` or `7d`. A media
 relay refuses a chain valid for longer than its `--max-token-lifetime`, 30
 days by default. Every command that reads a chain, `irl publish
 --relay-token-file` too, takes either form.

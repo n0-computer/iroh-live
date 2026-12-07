@@ -37,6 +37,7 @@ use iroh_live_node::{
 };
 use moq_ext_access::policy::Chain;
 use moq_net::{Prefix, Prefixes};
+use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tracing::warn;
 
@@ -246,11 +247,78 @@ pub(crate) fn identified_policy(
     }
 }
 
+/// Returns the broadcast name a session asked for in its path, if any.
+///
+/// A URL carries the name percent-encoded, so `/my%20cam` asks for `my cam`.
+/// A name that does not decode to UTF-8 is none.
+pub(crate) fn requested_name(path: &str) -> Option<String> {
+    let name = percent_encoding::percent_decode_str(raw_name(path))
+        .decode_utf8()
+        .ok()?;
+    (!name.is_empty()).then(|| name.into_owned())
+}
+
+/// Returns the name in `path` as it was sent: without the leading slash and the query.
+fn raw_name(path: &str) -> &str {
+    path.split('?')
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('/')
+}
+
+/// Returns the ticket a session asked for in its `path`, with the name it asked for it under.
+///
+/// A ticket is read from the raw path first: its own escapes are part of it,
+/// and decoding them first would change what it names. Each spelling is
+/// parsed once.
+///
+/// # Errors
+///
+/// Fails with [`Error::TokenInPath`] for a ticket that holds a token, since
+/// a path shows up in logs, and with [`Error::NotOwner`] for a ticket whose
+/// peer does not own its path. The relay serves a ticket's path whether it
+/// pulls or the publisher pushed there, and a viewer takes what it reads as
+/// the ticket peer's, so a ticket that names someone else's path would let
+/// one peer's broadcast pass for another's.
+pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTicket)>, Error> {
+    let raw = raw_name(path);
+    let (name, ticket) = match raw.parse::<BroadcastTicket>() {
+        Ok(ticket) => (raw.to_owned(), ticket),
+        Err(_) => {
+            let Some(name) = requested_name(path) else {
+                return Ok(None);
+            };
+            let Ok(ticket) = name.parse::<BroadcastTicket>() else {
+                return Ok(None);
+            };
+            (name, ticket)
+        }
+    };
+    if ticket.token().is_some() {
+        return Err(e!(Error::TokenInPath));
+    }
+    if !paths::owns(&ticket) {
+        return Err(e!(Error::NotOwner {
+            path: ticket.path().clone(),
+            peer: ticket.peer(),
+        }));
+    }
+    Ok(Some((name, ticket)))
+}
+
 #[cfg(test)]
 mod tests {
-    use iroh_live_node::policy::Policy;
+    use iroh_live_node::{layout::LiveLayout, policy::Policy};
 
     use super::*;
+
+    /// Returns the grant on an open relay for an unidentified client that dialed `path`.
+    fn unidentified_open_grant(path: &str) -> Result<moq_auth::Grant, policy::Rejection> {
+        let mut config = crate::Config::default();
+        config.auth.open = true;
+        let access = Access::load(&config, iroh::SecretKey::generate().public()).expect("open");
+        access.decide_unidentified(&SessionRequest::new(path), path, Event::Connect)
+    }
 
     /// The open rule for an identified client is what [`relay_policy`](crate::relay_policy) grants, and an unidentified client publishes under `anon/`.
     #[test]
@@ -288,5 +356,117 @@ mod tests {
             "no rule for an unidentified client"
         );
         assert!(own_only.grant(Some(peer)).is_some());
+    }
+
+    /// Returns whether [`unidentified_open_grant`] lets a browser at the root publish at `path`.
+    fn a_browser_may_publish(path: &str) -> bool {
+        unidentified_open_grant("/")
+            .expect("a grant")
+            .publish
+            .path
+            .matches(path)
+    }
+
+    #[test]
+    fn a_browser_publishes_under_anon() {
+        assert!(a_browser_may_publish("anon/hello"));
+        assert!(a_browser_may_publish("anon/hello/cam"));
+        assert!(!a_browser_may_publish("hello"));
+        assert!(
+            !a_browser_may_publish("anonx/cam"),
+            "a prefix ends at a segment"
+        );
+        assert!(!a_browser_may_publish("live/someone/cam"));
+        assert!(!a_browser_may_publish("rooms/someone/topic/cam"));
+    }
+
+    /// The grant is rooted at the dialed path, so its publish half must not reach below it.
+    #[test]
+    fn an_open_grant_for_an_unidentified_client_is_reduced_to_the_dialed_path() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        for dialed in [
+            format!("/live/{peer}"),
+            format!("/rooms/{peer}/topic"),
+            "/live".to_owned(),
+            "/hello".to_owned(),
+        ] {
+            let grant = unidentified_open_grant(&dialed).expect("a grant");
+            assert!(
+                !grant.publish.path.matches("cam"),
+                "a browser at {dialed} may publish cam beneath it"
+            );
+            assert!(grant.subscribe.path.matches("cam"), "{dialed}");
+        }
+        // A path under the anonymous prefix may be published at and beneath.
+        let grant = unidentified_open_grant("/anon/hello").expect("a grant");
+        assert!(grant.publish.path.matches(""));
+        assert!(grant.publish.path.matches("cam"));
+        let grant = unidentified_open_grant("/anon").expect("a grant");
+        assert!(grant.publish.path.matches("cam"));
+    }
+
+    /// A browser that dials a ticket reads it, and publishes nothing beneath it.
+    #[test]
+    fn a_browser_at_a_ticket_path_publishes_nothing() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let path = LiveLayout::default().path(peer, "cam").expect("a path");
+        let ticket = BroadcastTicket::at(peer, path);
+        let grant = unidentified_open_grant(&format!("/{ticket}")).expect("a grant");
+        assert!(grant.publish.path.is_empty());
+        assert!(grant.subscribe.path.matches(""));
+    }
+
+    /// A browser cannot publish at the name a pull is read under.
+    ///
+    /// Pulls are read at the ticket's spelling, which is outside `anon/`.
+    #[test]
+    fn a_browser_cannot_publish_at_a_pulled_name() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let path = LiveLayout::default().path(peer, "cam").expect("a path");
+        let ticket = BroadcastTicket::at(peer, path);
+        let full = ticket.to_string();
+        let bare = full.strip_prefix("irl:").expect("a ticket prefix");
+        assert!(!a_browser_may_publish(&full));
+        assert!(!a_browser_may_publish(&full.to_ascii_uppercase()));
+        assert!(!a_browser_may_publish(bare));
+    }
+
+    /// A ticket whose peer does not own its path is refused, whatever it is pushed or pulled.
+    #[test]
+    fn a_requested_ticket_must_name_its_paths_owner() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let mallory = iroh::SecretKey::from_bytes(&[8; 32]).public();
+        let own = LiveLayout::default().path(peer, "cam").expect("a path");
+        let ticket = BroadcastTicket::at(peer, own.clone());
+        let (_, found) = requested_ticket(&format!("/{ticket}"))
+            .expect("an owned ticket")
+            .expect("a ticket");
+        assert_eq!(found.peer(), peer);
+
+        let forged = BroadcastTicket::at(mallory, own);
+        let err = requested_ticket(&format!("/{forged}")).expect_err("a forged owner");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        let custom =
+            BroadcastTicket::at(peer, moq_net::Path::new("fleet/kiosk/cam").expect("a path"));
+        let err = requested_ticket(&format!("/{custom}")).expect_err("no verifiable owner");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+    }
+
+    #[test]
+    fn a_requested_name_drops_the_slash_and_the_query() {
+        assert_eq!(requested_name("/abc?jwt=x").as_deref(), Some("abc"));
+        assert_eq!(requested_name(""), None);
+        assert_eq!(requested_name("/"), None);
+    }
+
+    #[test]
+    fn a_requested_name_is_percent_decoded() {
+        assert_eq!(requested_name("/my%20cam").as_deref(), Some("my cam"));
+        assert_eq!(
+            requested_name("/caf%C3%A9?jwt=x").as_deref(),
+            Some("caf\u{e9}")
+        );
+        assert_eq!(requested_name("/100%25").as_deref(), Some("100%"));
+        assert_eq!(requested_name("/%FF"), None);
     }
 }
