@@ -187,7 +187,8 @@ pub struct AuthConfig {
 
     /// Verifies JWTs with the keys in this file, and makes the relay private.
     ///
-    /// The file holds a JWK or a JWK set, as `moq auth` writes them. A JWT is
+    /// The file holds a JWK or a JWK set, as `moq auth` writes them, and is a
+    /// regular file, since the relay reads it again: not a pipe. A JWT is
     /// a bearer token, so prefer --rcan-principal chains for iroh clients.
     /// The relay reads the file again when it changes, and decides every live
     /// session again within a second: a session whose token no longer
