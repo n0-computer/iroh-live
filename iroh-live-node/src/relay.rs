@@ -63,8 +63,8 @@ pub struct RelayConfig {
     /// The tokens the node presents to the media relay, the first as the connection credential.
     ///
     /// Every dial presents them, in the MoQ SETUP and as `?jwt=` in the URL,
-    /// since the SETUP of moq-lite-06, which media relays built before
-    /// moq-lite-07 speak, has no token field. Replace them on a
+    /// since the SETUP of moq-lite-06, the newest version a node dials with,
+    /// has no token field. Replace them on a
     /// live link through [`RelayLink::tokens`], before the old ones expire.
     pub tokens: Vec<Token>,
     /// Whether the media relay's routes enter the node's route table.
@@ -457,7 +457,10 @@ fn uplink(
     // rind there if nothing is installed. Install the selected backend first,
     // for a node whose endpoint was not bound through `MoqPreset`.
     crate::crypto_provider();
-    let mut client = moq_tokio::client::Config::default()
+    // The same versions as an iroh dial, see `moq_transport_iroh::ALPN`.
+    let mut tokio_config = moq_tokio::client::Config::default();
+    tokio_config.connect.version = moq_transport_iroh::dial_versions();
+    let mut client = tokio_config
         .init()
         .map_err(|err| {
             e!(Error::Relay {

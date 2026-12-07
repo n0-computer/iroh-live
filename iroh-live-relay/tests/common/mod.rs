@@ -319,6 +319,10 @@ impl iroh::protocol::ProtocolHandler for OpenSessions {
 pub(crate) fn noq_client() -> moq_tokio::Client {
     let mut connect = moq_tokio::connect::Config::default();
     connect.tls.insecure = Some(true);
+    // On moq-lite-07 a client closes its own session over a broadcast outside
+    // its grant. The tests publish some on purpose to see the relay refuse
+    // them, so they dial the versions a node dials, moq-lite-06 and older.
+    connect.version = moq_transport_iroh::dial_versions();
     connect
         .init(moq_tokio::quic::Config::default())
         .expect("init client")

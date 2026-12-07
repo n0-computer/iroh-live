@@ -111,14 +111,9 @@ pub(crate) async fn dial_session(
             info!(reason = source.reason(), code = %source.code(), "the policy rejected the dial");
             e!(Error::Rejected { source })
         })?;
-    let connection = shared
-        .endpoint
-        .connect_with_opts(peer, crate::ALPN, options.quic.clone())
-        .await
-        .map_err(transport::Error::connect)?
-        .await
-        .map_err(transport::Error::connect)?;
-    let transport = transport::Transport::new(connection)?;
+    let transport =
+        transport::Transport::connect_with_opts(&shared.endpoint, peer, options.quic.clone())
+            .await?;
     let connection = transport.connection().clone();
     let auth = auth::Handle::new();
     authorize_direct(&shared, &auth, peer_id, &authorization.grant);
@@ -183,9 +178,8 @@ pub(crate) async fn client_handshake(
     {
         client = client.with_token(token);
     }
-    // moq-lite-06, the newest version a peer built before moq-lite-07
-    // negotiates, has no token field in its SETUP, so the token also rides
-    // the setup path.
+    // The SETUP of moq-lite-06, the newest version a node dials with, has no
+    // token field, so the token also rides the setup path.
     if options.path.is_some() || options.token.is_some() {
         let target = moq_ext_access::token::setup_url(
             options.path.as_deref().unwrap_or_default(),
