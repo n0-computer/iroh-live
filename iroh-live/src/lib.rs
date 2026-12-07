@@ -160,7 +160,7 @@ pub mod media {
     pub use moq_ext_publisher::{
         AudioEncodeStats, AudioEncoding, AudioFrameTiming, AudioTimings, EncodeStats,
         LocalBroadcast, MediaSpec, PublishStats, PublishStatus, PublishTiming, RenditionState,
-        VideoEncoding, VideoRendition,
+        Timings, VideoEncoding, VideoFrameTiming, VideoRendition, VideoTimings,
     };
     #[cfg(all(target_os = "linux", feature = "pipewire", feature = "publisher"))]
     pub use moq_ext_sources::PortalGrant;

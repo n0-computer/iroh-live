@@ -22,15 +22,17 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, Span, debug, info, info_span, warn};
 
-use self::{
-    audio_timing::AudioTimingSender,
-    status::{Medium, StatusCell},
-};
 pub use self::{
     audio_timing::{AudioFrameTiming, AudioTimings},
     encoding::{AudioEncoding, VideoEncoding, VideoRendition},
     spec::MediaSpec,
     status::{PublishStatus, RenditionState},
+    timings::Timings,
+    video_timing::{VideoFrameTiming, VideoTimings},
+};
+use self::{
+    status::{Medium, StatusCell},
+    timings::TimingSender,
 };
 use crate::stats::{PublishRecorder, PublishStats};
 
@@ -48,7 +50,9 @@ mod cuts;
 mod encoding;
 mod spec;
 pub(crate) mod status;
+mod timings;
 mod video;
+mod video_timing;
 
 /// A running slot task.
 ///
@@ -139,7 +143,9 @@ struct Job {
     /// Whether the broadcast's audio is muted, which an audio task reads per frame.
     audio_muted: Arc<AtomicBool>,
     /// Where an audio task sends the timing of each PCM frame it encodes.
-    audio_timings: AudioTimingSender,
+    audio_timings: TimingSender<AudioFrameTiming>,
+    /// Where a video task sends the timing of each frame a rendition encodes.
+    video_timings: TimingSender<VideoFrameTiming>,
     /// The task this one replaces. It stops before the track names are taken.
     predecessor: Option<SlotTask>,
 }
@@ -584,7 +590,9 @@ struct Shared {
     /// Whether the audio is muted, for every audio task now and later.
     audio_muted: Arc<AtomicBool>,
     /// The timings of the PCM every audio task encodes, for [`LocalBroadcast::audio_timings`].
-    audio_timings: AudioTimingSender,
+    audio_timings: TimingSender<AudioFrameTiming>,
+    /// The timings of the frames every video task encodes, for [`LocalBroadcast::video_timings`].
+    video_timings: TimingSender<VideoFrameTiming>,
     status: StatusCell,
     stats: PublishRecorder,
     /// Cancelled by `close`. Every publish task watches it.
@@ -679,7 +687,8 @@ impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
                 audio_tracks: Default::default(),
                 video_handovers: Default::default(),
                 audio_muted: Arc::default(),
-                audio_timings: AudioTimingSender::default(),
+                audio_timings: TimingSender::default(),
+                video_timings: TimingSender::default(),
                 status: StatusCell::default(),
                 stats: PublishRecorder::default(),
                 closed: CancellationToken::new(),
@@ -987,6 +996,11 @@ impl LocalBroadcast {
     /// The record keeps only timestamps, 32 KiB at most, and no pixels or
     /// encoded data.
     ///
+    /// This is a lookup after the fact, for a timestamp a subscriber echoes.
+    /// [`video_timings`](Self::video_timings) streams the timing of every
+    /// encoded frame instead, per rendition, with its size and whether it is
+    /// a keyframe, and needs no setting on the encoding.
+    ///
     /// # Examples
     ///
     /// ```no_run
@@ -1028,6 +1042,32 @@ impl LocalBroadcast {
     pub fn audio_timings(&self) -> AudioTimings {
         self.shared
             .audio_timings
+            .subscribe(self.shared.finished.clone())
+    }
+
+    /// Returns a stream of the timing of each frame a video rendition encodes.
+    ///
+    /// See [`VideoTimings`] for what it covers and how it keeps up.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(broadcast: moq_ext_publisher::LocalBroadcast) {
+    /// let mut timings = broadcast.video_timings();
+    /// while let Some(timing) = timings.next().await {
+    ///     println!(
+    ///         "{}: {} bytes, {:?} in the encoder",
+    ///         timing.rendition,
+    ///         timing.encoded_bytes,
+    ///         timing.encoded_at - timing.written_at
+    ///     );
+    /// }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn video_timings(&self) -> VideoTimings {
+        self.shared
+            .video_timings
             .subscribe(self.shared.finished.clone())
     }
 
@@ -1146,6 +1186,7 @@ impl LocalBroadcast {
             reporter: shared.status.begin(medium, generation, &names),
             audio_muted: shared.audio_muted.clone(),
             audio_timings: shared.audio_timings.clone(),
+            video_timings: shared.video_timings.clone(),
             predecessor: cell.slot.take().map(|previous| previous.task),
         };
         let task = SlotTask::spawn(span, &shared.closed, handing_over, |stop| run(job, stop));
