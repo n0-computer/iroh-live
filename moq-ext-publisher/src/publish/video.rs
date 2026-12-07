@@ -197,8 +197,7 @@ pub(super) async fn run_raw(
         };
         info!(rendition = %rendition.name, size = %config.size(), %rate, "publishing video rendition");
         let encoder = Encoder {
-            name: rendition.name.clone(),
-            label: rendition.name.as_str().into(),
+            name: rendition.name.as_str().into(),
             producer,
             config,
             frames: source.observe(),
@@ -446,16 +445,16 @@ struct Pending {
     source: moq_net::Timestamp,
     /// The broadcast timestamp the packets are published with.
     mapped: moq_net::Timestamp,
-    /// What a [`VideoFrameTiming`] needs to know of the frame, if it is timed.
+    /// What the rendition saw between the frame before and this one.
+    carried: Carried,
+    /// The instants a [`VideoFrameTiming`] needs, if the frame is timed.
     note: Option<FrameNote>,
 }
 
-/// The fields of a [`VideoFrameTiming`] known before the frame is encoded.
+/// The instants of a [`VideoFrameTiming`] known before the frame is encoded.
 struct FrameNote {
-    source_timestamp: moq_net::Timestamp,
     captured_at: Option<Instant>,
     written_at: Instant,
-    carried: Carried,
 }
 
 /// What a rendition saw since the frame it encoded last, which the next frame reports.
@@ -466,11 +465,44 @@ struct Carried {
     skipped: u64,
 }
 
+impl Carried {
+    /// Adds a frame that was lost, and what it carried, to what this carries.
+    fn lose(&mut self, lost: Self) {
+        self.discontinuity |= lost.discontinuity;
+        self.dropped += lost.dropped + 1;
+        self.skipped += lost.skipped;
+    }
+}
+
+/// Queues `frame` behind the frames in an encoder, losing the oldest if the queue is full.
+///
+/// The frame after a lost one carries the loss.
+fn admit(pending: &mut VecDeque<Pending>, frame: Pending) {
+    if pending.len() == MAX_PENDING
+        && let Some(lost) = pending.pop_front()
+        && let Some(next) = pending.front_mut()
+    {
+        next.carried.lose(lost.carried);
+    }
+    pending.push_back(frame);
+}
+
+/// Takes the pending frame the encoder stamped `source` on, if any.
+///
+/// A realtime encoder returns frames in order, so the frames before it were
+/// discarded by the encoder, and the frame carries them as lost.
+fn take_frame(pending: &mut VecDeque<Pending>, source: moq_net::Timestamp) -> Option<Pending> {
+    let index = pending.iter().position(|frame| frame.source == source)?;
+    let mut frame = pending.remove(index)?;
+    for lost in pending.drain(..index) {
+        frame.carried.lose(lost.carried);
+    }
+    Some(frame)
+}
+
 /// One rendition's encoder.
 struct Encoder {
-    name: String,
-    /// The rendition's name as the timings carry it.
-    label: Arc<str>,
+    name: Arc<str>,
     producer: encode::Publisher,
     config: encode::Config,
     /// The source's frames, observed: the encoder wants them only while it encodes.
@@ -550,7 +582,7 @@ impl Encoder {
                 self.handovers
                     .lock()
                     .expect("poisoned")
-                    .insert(self.name, handed);
+                    .insert(self.name.to_string(), handed);
                 return None;
             }
             Err(err) => err,
@@ -619,7 +651,7 @@ impl Encoder {
             // The frames sent while nobody watched are not lost, and the
             // first one encoded follows nothing this rendition published.
             let mut resumed = true;
-            self.carried.discontinuity = true;
+            self.lose_pending();
 
             let mut due: Option<moq_net::Timestamp> = None;
             let mut meter = RateMeter::default();
@@ -651,8 +683,7 @@ impl Encoder {
                         self.stats.update(RenditionEntry::stopped);
                         encoder.flush().await.map_err(Error::encoder)?;
                         let mut tail = received(&mut encoder).map_err(Error::encoder)?;
-                        let notes = self.restamp(&mut tail);
-                        self.publish(&tail, notes)?;
+                        self.publish(&mut tail)?;
                         return Ok(self.stopped());
                     }
                 };
@@ -706,7 +737,7 @@ impl Encoder {
                     self.report_encoder(encoder.name());
                     cuts = Cuts::opening();
                     can_cut = encoder.applied().cut;
-                    self.carried.discontinuity = true;
+                    self.lose_pending();
                 }
 
                 // A subscriber that joined over the track's refresh ratio asks
@@ -728,25 +759,23 @@ impl Encoder {
                     debug!(error = %err, "no keyframe at the producer's request");
                 }
 
-                if self.pending.len() == MAX_PENDING {
-                    self.pending.pop_front();
-                }
                 let started = Instant::now();
                 // Taken for every frame, so a timing reports what happened
                 // since the frame before it, timed or not. The note is made
                 // only while a stream exists.
-                let carried = std::mem::take(&mut self.carried);
                 let note = self.timings.is_observed().then(|| FrameNote {
-                    source_timestamp: frame.timestamp,
                     captured_at: self.frames.sent_at(),
                     written_at: started,
-                    carried,
                 });
-                self.pending.push_back(Pending {
-                    source: frame.timestamp,
-                    mapped,
-                    note,
-                });
+                admit(
+                    &mut self.pending,
+                    Pending {
+                        source: frame.timestamp,
+                        mapped,
+                        carried: std::mem::take(&mut self.carried),
+                        note,
+                    },
+                );
                 let submitted = match encoder.encode(frame).await {
                     Ok(()) => received(&mut encoder),
                     Err(err) => Err(err),
@@ -761,14 +790,13 @@ impl Encoder {
                         cuts = Cuts::opening();
                         can_cut = encoder.applied().cut;
                         // The frame is lost with the failed encoder.
-                        self.carried.discontinuity = true;
-                        self.carried.dropped += 1;
+                        self.lose_pending();
                         continue;
                     }
                     Err(err) => return Err(encode_error(err)),
                 };
                 let took = started.elapsed();
-                let notes = self.restamp(&mut encoded);
+                self.publish(&mut encoded)?;
                 let bytes: usize = encoded.iter().map(|packet| packet.payload.len()).sum();
                 let rates = meter.tick(bytes as u64);
                 let smoothed = timing.record(took);
@@ -784,7 +812,6 @@ impl Encoder {
                         );
                     }
                 });
-                self.publish(&encoded, notes)?;
                 // A keyframe with another decoder identity, such as a new
                 // level after a switch to a larger source, moves the rendition
                 // to a newly named track and finishes the old one. Follow the
@@ -816,67 +843,50 @@ impl Encoder {
         );
     }
 
-    /// Moves encoded timestamps onto the broadcast clock.
+    /// Counts every frame in the encoder as lost, for an encoder that is dropped or reopened.
+    fn lose_pending(&mut self) {
+        for lost in self.pending.drain(..) {
+            self.carried.lose(lost.carried);
+        }
+        self.carried.discontinuity = true;
+    }
+
+    /// Publishes `encoded` on the broadcast clock, and sends the timing of each timed frame.
     ///
     /// An encoder stamps a packet with the source timestamp of its frame, so
     /// each packet takes what its frame was mapped to. A packet of a frame
     /// that is no longer pending, which a realtime encoder never returns, is
-    /// mapped on its own.
-    ///
-    /// Returns the note of each packet whose frame is timed, with the
-    /// packet's index. It stays empty, and allocates nothing, while no stream
-    /// exists.
-    fn restamp(&mut self, encoded: &mut [encode::Encoded]) -> Vec<(usize, FrameNote)> {
-        let mut notes = Vec::new();
-        for (index, packet) in encoded.iter_mut().enumerate() {
-            let pending = self
-                .pending
-                .iter()
-                .position(|pending| pending.source == packet.timestamp);
-            let (mapped, note) = match pending.and_then(|index| self.pending.remove(index)) {
-                Some(pending) => (pending.mapped, pending.note),
-                None => (self.clock.map(packet.timestamp, None), None),
+    /// mapped on its own. A realtime encoder returns frames in order, so the
+    /// frames pending before a packet's own were discarded by the encoder,
+    /// and count as dropped in the packet's timing.
+    fn publish(&mut self, encoded: &mut [encode::Encoded]) -> Result<(), Error> {
+        for packet in encoded {
+            let frame = take_frame(&mut self.pending, packet.timestamp);
+            packet.timestamp = match &frame {
+                Some(frame) => frame.mapped,
+                None => self.clock.map(packet.timestamp, None),
             };
-            packet.timestamp = mapped;
-            if let Some(note) = note {
-                notes.push((index, note));
-            }
-        }
-        notes
-    }
-
-    /// Publishes `encoded` to the track, and sends the timing of each packet with a note.
-    fn publish(
-        &mut self,
-        encoded: &[encode::Encoded],
-        notes: Vec<(usize, FrameNote)>,
-    ) -> Result<(), Error> {
-        let mut notes = notes.into_iter().peekable();
-        for (index, unit) in encoded.iter().enumerate() {
-            self.producer.publish(unit).map_err(Error::broadcast)?;
-            self.clock.encoded(unit.timestamp);
-            let Some((
-                _,
-                FrameNote {
-                    source_timestamp,
-                    captured_at,
-                    written_at,
-                    carried,
-                },
-            )) = notes.next_if(|(noted, _)| *noted == index)
+            self.producer.publish(packet).map_err(Error::broadcast)?;
+            self.clock.encoded(packet.timestamp);
+            let Some(Pending {
+                source,
+                carried,
+                note: Some(note),
+                ..
+            }) = frame
             else {
                 continue;
             };
             self.timings.send(VideoFrameTiming {
-                rendition: self.label.clone(),
-                source_timestamp,
-                timestamp: unit.timestamp,
+                rendition: self.name.clone(),
+                source_timestamp: source,
+                timestamp: packet.timestamp,
                 size: self.config.size(),
-                captured_at,
-                written_at,
+                captured_at: note.captured_at,
+                written_at: note.written_at,
                 encoded_at: Instant::now(),
-                encoded_bytes: unit.payload.len() as u64,
-                keyframe: unit.keyframe,
+                encoded_bytes: packet.payload.len() as u64,
+                keyframe: packet.keyframe,
                 discontinuity: carried.discontinuity,
                 dropped: carried.dropped,
                 skipped: carried.skipped,
@@ -1017,6 +1027,55 @@ mod tests {
         moq_net::Timestamp::from_micros(micros).expect("in range")
     }
 
+    /// A pending frame at `micros` that carries `dropped` lost frames and `skipped` left out.
+    fn pending(micros: u64, dropped: u64, skipped: u64) -> Pending {
+        Pending {
+            source: at(micros),
+            mapped: at(micros),
+            carried: Carried {
+                discontinuity: false,
+                dropped,
+                skipped,
+            },
+            note: None,
+        }
+    }
+
+    /// A frame the encoder returns after frames it discarded counts them, and what they carried, as lost.
+    #[test]
+    fn a_frame_carries_the_frames_the_encoder_discarded() {
+        let mut queue = VecDeque::new();
+        let mut first = pending(1, 2, 0);
+        first.carried.discontinuity = true;
+        admit(&mut queue, first);
+        admit(&mut queue, pending(2, 0, 1));
+        admit(&mut queue, pending(3, 1, 0));
+        admit(&mut queue, pending(4, 0, 0));
+
+        let carried = take_frame(&mut queue, at(3)).expect("pending").carried;
+        assert_eq!(
+            (carried.dropped, carried.skipped),
+            (1 + (1 + 2) + 1, 1),
+            "its own, and frames 1 and 2 with what they carried"
+        );
+        assert!(carried.discontinuity, "frame 1 started over");
+        assert_eq!(queue.len(), 1, "only the later frame is left");
+        assert!(take_frame(&mut queue, at(9)).is_none());
+        assert_eq!(queue.len(), 1, "a packet of no pending frame takes nothing");
+    }
+
+    /// A frame lost to a full queue counts towards the frame after it.
+    #[test]
+    fn a_full_queue_hands_its_oldest_frame_on_as_lost() {
+        let mut queue = VecDeque::new();
+        for index in 0..=MAX_PENDING as u64 {
+            admit(&mut queue, pending(index + 1, index % 2, 0));
+        }
+        assert_eq!(queue.len(), MAX_PENDING);
+        let second = take_frame(&mut queue, at(2)).expect("pending");
+        assert_eq!(second.carried.dropped, 1 + 1, "its own, and frame 1");
+    }
+
     #[test]
     fn a_source_clock_keeps_the_source_cadence() {
         let mut source_clock = SourceClock::new(moq_mux::Clock::new());
@@ -1055,6 +1114,26 @@ mod tests {
             first.map(at(90_000_000), None),
             second.map(at(90_000_000), None)
         );
+    }
+
+    /// Each clone reports a break once, at its first mapping after it.
+    #[test]
+    fn every_rendition_learns_of_a_break_once() {
+        let mut first = SourceClock::new(moq_mux::Clock::new());
+        let mut second = first.clone();
+        first.map(at(80_000_000), None);
+        second.map(at(80_000_000), None);
+        assert!(
+            !first.broke() && !second.broke(),
+            "the first anchor is no break"
+        );
+        first.map(at(20_000), None);
+        assert!(first.broke());
+        assert!(!first.broke(), "a break is reported once");
+        assert!(!second.broke(), "the second has not mapped since");
+        second.map(at(20_000), None);
+        assert!(second.broke());
+        assert!(!second.broke());
     }
 
     /// A successor's first frame lands after what its predecessor published on the track.

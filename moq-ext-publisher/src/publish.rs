@@ -314,6 +314,8 @@ struct SourceClock {
     last: Option<moq_net::Timestamp>,
     /// The breaks this clone has seen, to tell it about a new one once.
     breaks: u64,
+    /// Whether a mapping saw a break that [`broke`](Self::broke) has not reported yet.
+    broke: bool,
     /// Where each mapping is recorded, for a clock that records them.
     log: Option<TimestampLog>,
 }
@@ -335,6 +337,7 @@ impl SourceClock {
             anchor: Default::default(),
             last: None,
             breaks: 0,
+            broke: false,
             log: None,
         }
     }
@@ -345,13 +348,14 @@ impl SourceClock {
         self
     }
 
-    /// Reports whether the source's timeline broke since this clone last asked.
+    /// Reports whether the source's timeline broke before the last mapping since this clone last asked.
     ///
     /// An encoder starts a new group there, so the new source starts with a
-    /// keyframe instead of a delta on a picture of another source.
+    /// keyframe instead of a delta on a picture of another source. Each
+    /// [`map`](Self::map) notes breaks while it holds the anchor, so this
+    /// takes no lock.
     fn broke(&mut self) -> bool {
-        let breaks = self.anchor.lock().expect("poisoned").breaks;
-        std::mem::replace(&mut self.breaks, breaks) != breaks
+        std::mem::take(&mut self.broke)
     }
 
     /// Continues after `last`, the last timestamp a predecessor published on the same track.
@@ -389,7 +393,7 @@ impl SourceClock {
         };
         let offset = {
             let mut anchor = self.anchor.lock().expect("poisoned");
-            match anchor.offset {
+            let offset = match anchor.offset {
                 Some(offset) if fits(offset) => offset,
                 previous => {
                     let at = last.map_or(now, |last| now.max(last + 1));
@@ -404,7 +408,12 @@ impl SourceClock {
                     anchor.offset = Some(at - source);
                     at - source
                 }
+            };
+            if anchor.breaks != self.breaks {
+                self.breaks = anchor.breaks;
+                self.broke = true;
             }
+            offset
         };
         let micros = u64::try_from(source + offset).unwrap_or(0);
         let mapped = moq_net::Timestamp::from_micros(micros).unwrap_or(timestamp);

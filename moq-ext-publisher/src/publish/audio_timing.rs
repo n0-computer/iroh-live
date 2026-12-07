@@ -48,17 +48,18 @@ pub struct AudioFrameTiming {
     pub packets: u64,
     /// The payload bytes of those packets.
     pub encoded_bytes: u64,
-    /// Whether the frame does not follow on from the frame timed before it.
+    /// Whether the timeline starts over at the frame instead of following the frame before it.
     ///
     /// True for the first frame of each publication, as after a
-    /// [`set_audio`](crate::LocalBroadcast::set_audio), after frames were
-    /// lost, after a microphone reported missing samples, and where the
-    /// source's timeline jumped.
+    /// [`set_audio`](crate::LocalBroadcast::set_audio), after a microphone
+    /// reported missing samples, and where the source's timeline jumped.
+    /// Frames lost in between show in [`dropped`](Self::dropped) instead.
     pub discontinuity: bool,
-    /// How many of the source's frames the publication lost since the frame timed before it.
+    /// How many of the source's frames the publication lost since the frame encoded before it.
     ///
-    /// A microphone's lost samples show only in
-    /// [`discontinuity`](Self::discontinuity).
+    /// Counted for every frame, timed or not, so a stream taken late
+    /// reports nothing from before it. A microphone's lost samples show only
+    /// in [`discontinuity`](Self::discontinuity).
     pub dropped: u64,
     /// Whether the broadcast's audio was muted, so the frame was encoded as silence.
     pub muted: bool,

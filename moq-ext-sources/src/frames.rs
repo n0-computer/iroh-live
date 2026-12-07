@@ -74,11 +74,15 @@ impl FrameSlot {
     /// Replaces the current frame with one sent at `at`, for a stream that forwards another.
     pub(crate) fn send_at(&self, frame: Arc<video::Frame>, at: Instant) {
         let keyframes = self.keyframes.load(Ordering::Relaxed);
+        let mut replaced = None;
         self.tx.send_modify(|sent| {
-            sent.frame = Some((frame, at));
+            replaced = sent.frame.replace((frame, at));
             sent.keyframes = keyframes;
             sent.count += 1;
         });
+        // Dropped after the write lock is released: freeing the last
+        // reference to a frame nobody read can return its buffer to a pool.
+        drop(replaced);
     }
 
     /// Asks for a keyframe at the next frame sent, which every reader reports once.
@@ -166,7 +170,10 @@ pub struct VideoFrames {
     keyframes: u64,
     /// Whether that frame is the first this handle returned after a new request.
     keyframe_requested: bool,
-    /// The number of that frame in the stream, counted from 1, or 0 before the first.
+    /// The number of that frame in the stream, counted from 1.
+    ///
+    /// Before the first frame, the number of the frame before the one the
+    /// handle starts at.
     count: u64,
     /// How many frames were replaced before this handle read them, just before that frame.
     coalesced: u64,
@@ -180,13 +187,18 @@ impl VideoFrames {
     /// Requests made before the current frame was sent are not reported.
     fn new(mut rx: watch::Receiver<Sent>) -> Self {
         rx.mark_changed();
-        let keyframes = rx.borrow().keyframes;
+        let (keyframes, count) = {
+            let sent = rx.borrow();
+            // The handle starts at the current frame, if there is one.
+            let current = u64::from(sent.frame.is_some());
+            (sent.keyframes, sent.count - current)
+        };
         Self {
             rx,
             sent_at: None,
             keyframes,
             keyframe_requested: false,
-            count: 0,
+            count,
             coalesced: 0,
             demand: None,
         }
@@ -194,11 +206,7 @@ impl VideoFrames {
 
     /// Records the instant, the keyframe requests and the number of the frame this handle returns.
     fn returned(&mut self, at: Instant, keyframes: u64, count: u64) {
-        // A fresh handle starts at the current frame, so nothing before it counts.
-        self.coalesced = match self.count {
-            0 => 0,
-            last => count.saturating_sub(last + 1),
-        };
+        self.coalesced = count.saturating_sub(self.count + 1);
         self.count = count;
         self.sent_at = Some(at);
         self.keyframe_requested = keyframes > self.keyframes;
@@ -269,11 +277,13 @@ impl VideoFrames {
         self.sent_at
     }
 
-    /// Returns how many frames came and were replaced before the last frame this handle returned.
+    /// Returns how many frames were replaced unread before the last frame this handle returned.
     ///
     /// Frames sent faster than this handle reads them coalesce, and only the
     /// newest is returned. This counts the ones in between, since the frame
-    /// returned before. It is 0 for the first frame a handle returns.
+    /// returned before. For the first frame a handle returns, it counts the
+    /// frames replaced since the frame the handle started at, or since the
+    /// handle was made if there was none.
     #[must_use]
     pub fn coalesced(&self) -> u64 {
         self.coalesced
@@ -349,6 +359,7 @@ mod tests {
         let slot = FrameSlot::new();
         slot.send(frame(1));
         let mut frames = slot.frames();
+        let mut late = slot.frames();
         assert_eq!(frames.next().await.as_deref().map(micros), Some(1));
         assert_eq!(
             frames.coalesced(),
@@ -363,6 +374,14 @@ mod tests {
         slot.send(frame(5));
         assert_eq!(frames.try_next().as_deref().map(micros), Some(5));
         assert_eq!(frames.coalesced(), 2, "frames 3 and 4 were replaced");
+        assert_eq!(late.try_next().as_deref().map(micros), Some(5));
+        assert_eq!(late.coalesced(), 4, "frames 1 to 4 were replaced unread");
+        let empty = FrameSlot::new();
+        let mut early = empty.frames();
+        empty.send(frame(1));
+        empty.send(frame(2));
+        assert_eq!(early.next().await.as_deref().map(micros), Some(2));
+        assert_eq!(early.coalesced(), 1, "frame 1 came after the handle");
         slot.clear();
         slot.send(frame(6));
         assert_eq!(frames.next().await.as_deref().map(micros), Some(6));

@@ -136,8 +136,8 @@ async fn pcm(
     info!(track = %encoder.track_name(), rate = format.sample_rate, "publishing audio");
 
     let mut source_clock = SourceClock::new(job.clock.clone());
-    // The first frame of a publication follows nothing it published. Both
-    // carry over to the next timed frame.
+    // The first frame of a publication follows nothing it published. The
+    // lost frames count towards the next frame, timed or not.
     let mut discontinuity = true;
     let mut dropped = 0;
     loop {
@@ -151,19 +151,22 @@ async fn pcm(
                 debug!(missed, "the audio publish fell behind its source");
                 stats.update(|stats| stats.dropped += missed);
                 dropped += missed;
-                discontinuity = true;
                 continue;
             }
             Err(broadcast::error::RecvError::Closed) => break,
         };
         let source_timestamp = frame.timestamp;
         frame.timestamp = source_clock.map(source_timestamp, None);
+        // Taken for every frame, so a timing reports what happened since the
+        // frame before it, timed or not.
+        let starts_over = std::mem::take(&mut discontinuity) | source_clock.broke();
+        let lost = std::mem::take(&mut dropped);
         write(job, stats, &mut encoder, frame, || FrameNote {
             source_timestamp,
             captured_at: Some(sent_at),
             format,
-            discontinuity: std::mem::take(&mut discontinuity) | source_clock.broke(),
-            dropped: std::mem::take(&mut dropped),
+            discontinuity: starts_over,
+            dropped: lost,
         })?;
     }
     // Every packet is out. Dropping the finished track releases it.
@@ -331,8 +334,7 @@ async fn capture_loop(
     };
     let mut encoder = start_encoder(job, input, encoding)?;
     info!(track = %encoder.track_name(), rate, "publishing microphone");
-    // The first buffer of a publication follows nothing it published. It
-    // carries over to the next timed frame.
+    // The first buffer of a publication follows nothing it published.
     let mut discontinuity = true;
     loop {
         let buffer = tokio::select! {
@@ -356,12 +358,13 @@ async fn capture_loop(
         }
         let timestamp = captured_at(&job.clock, buffer.captured);
         let frame = moq_audio::Frame::new(timestamp, data.into());
+        let starts_over = std::mem::take(&mut discontinuity);
         write(job, stats, &mut encoder, frame, || FrameNote {
             source_timestamp: timestamp,
             // A capture instant is at most a device buffer before now, so std's clock holds it.
             captured_at: Some(buffer.captured.into_std()),
             format,
-            discontinuity: std::mem::take(&mut discontinuity),
+            discontinuity: starts_over,
             dropped: 0,
         })?;
     }

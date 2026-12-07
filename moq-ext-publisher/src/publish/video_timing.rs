@@ -9,11 +9,16 @@ use super::timings::Timings;
 /// Each rendition of a ladder encodes a picture on its own, so a picture that
 /// several renditions encode yields one timing for each, with the same
 /// [`timestamp`](Self::timestamp). The fields it shares with
-/// [`AudioFrameTiming`](crate::AudioFrameTiming) mean the same there.
+/// [`AudioFrameTiming`](crate::AudioFrameTiming) mean the same there:
+/// [`dropped`](Self::dropped) counts the frames lost since the frame encoded
+/// before, and [`discontinuity`](Self::discontinuity) marks where the
+/// timeline starts over, which a loss alone does not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VideoFrameTiming {
-    /// The name of the rendition that encoded the frame, as in [`VideoRendition::name`](crate::VideoRendition::name).
+    /// The name of the rendition that encoded the frame, as in [`VideoRendition::name`].
+    ///
+    /// [`VideoRendition::name`]: crate::VideoRendition::name
     pub rendition: Arc<str>,
     /// The timestamp the source gave the frame, on the source's own clock.
     pub source_timestamp: moq_net::Timestamp,
@@ -53,14 +58,15 @@ pub struct VideoFrameTiming {
     /// rendition encodes after nobody watched it, after its encoder reopened,
     /// and where the source's timeline jumped.
     pub discontinuity: bool,
-    /// How many of the source's frames the rendition never saw since the frame it encoded before.
+    /// How many of the source's frames the rendition lost since its previous encoded frame.
     ///
     /// A rendition reads its source latest-wins, so frames that come while
     /// its encoder is busy replace each other, and only the newest is
-    /// encoded. Frames sent while nobody watched the rendition do not count,
-    /// and neither do frames an encoder discards on its own.
+    /// encoded. Frames the encoder discards on its own, and frames lost with
+    /// a failed or reopened encoder, count too. Frames sent while nobody
+    /// watched the rendition do not.
     pub dropped: u64,
-    /// How many frames the rendition left out since the frame it encoded before, to keep its frame rate.
+    /// How many frames the rendition left out since its previous encoded frame, to keep its frame rate.
     ///
     /// Only a rendition with a [`rate`](crate::VideoRendition::rate) below
     /// its source's leaves frames out.

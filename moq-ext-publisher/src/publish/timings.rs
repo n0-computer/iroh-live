@@ -1,7 +1,7 @@
 //! The stream of per-frame timings a broadcast hands out, shared by audio and video.
 
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -86,9 +86,19 @@ impl<T> Drop for Timings<T> {
 }
 
 /// The sending end of every [`Timings`] of one kind of a broadcast.
+///
+/// The channel is made by the first [`subscribe`](Self::subscribe), so a
+/// broadcast nobody observes holds no buffer for its timings.
 #[derive(Debug)]
 pub(super) struct TimingSender<T> {
-    sender: broadcast::Sender<T>,
+    inner: Arc<SenderInner<T>>,
+}
+
+/// What every clone of a [`TimingSender`] shares.
+#[derive(Debug)]
+struct SenderInner<T> {
+    /// The channel, made when the first stream is taken.
+    sender: OnceLock<broadcast::Sender<T>>,
     /// The live [`Timings`], counted apart because the channel's own count takes a lock.
     observers: Arc<AtomicUsize>,
 }
@@ -96,17 +106,18 @@ pub(super) struct TimingSender<T> {
 impl<T> Clone for TimingSender<T> {
     fn clone(&self) -> Self {
         Self {
-            sender: self.sender.clone(),
-            observers: self.observers.clone(),
+            inner: self.inner.clone(),
         }
     }
 }
 
-impl<T: Clone> Default for TimingSender<T> {
+impl<T> Default for TimingSender<T> {
     fn default() -> Self {
         Self {
-            sender: broadcast::Sender::new(TIMING_BUFFER),
-            observers: Arc::default(),
+            inner: Arc::new(SenderInner {
+                sender: OnceLock::new(),
+                observers: Arc::default(),
+            }),
         }
     }
 }
@@ -114,23 +125,57 @@ impl<T: Clone> Default for TimingSender<T> {
 impl<T: Clone> TimingSender<T> {
     /// Returns a stream of the timings sent from now on, which ends once `finished` is cancelled.
     pub(super) fn subscribe(&self, finished: CancellationToken) -> Timings<T> {
-        self.observers.fetch_add(1, Ordering::Relaxed);
+        let timings = self
+            .inner
+            .sender
+            .get_or_init(|| broadcast::Sender::new(TIMING_BUFFER))
+            .subscribe();
+        self.inner.observers.fetch_add(1, Ordering::Relaxed);
         Timings {
-            timings: self.sender.subscribe(),
+            timings,
             finished,
-            observers: self.observers.clone(),
+            observers: self.inner.observers.clone(),
             missed: 0,
         }
     }
 
     /// Reports whether any [`Timings`] exists, so a frame is worth timing.
     pub(super) fn is_observed(&self) -> bool {
-        self.observers.load(Ordering::Relaxed) > 0
+        self.inner.observers.load(Ordering::Relaxed) > 0
     }
 
     /// Hands `timing` to every stream, without waiting for any.
     pub(super) fn send(&self, timing: T) {
-        // An error only means no stream is attached.
-        let _ = self.sender.send(timing);
+        if let Some(sender) = self.inner.sender.get() {
+            // An error only means no stream is attached.
+            let _ = sender.send(timing);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_channel_is_made_by_the_first_stream() {
+        let sender = TimingSender::<u32>::default();
+        sender.send(1);
+        assert!(sender.inner.sender.get().is_none(), "nobody observed yet");
+        assert!(!sender.is_observed());
+
+        let mut timings = sender.clone().subscribe(CancellationToken::new());
+        assert!(sender.inner.sender.get().is_some());
+        assert!(sender.is_observed());
+        sender.send(2);
+        assert_eq!(
+            timings.try_next(),
+            Some(2),
+            "timings sent before it are not kept"
+        );
+        assert_eq!(timings.try_next(), None);
+
+        drop(timings);
+        assert!(!sender.is_observed());
     }
 }

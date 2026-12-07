@@ -1133,7 +1133,10 @@ async fn stalled_video_timings_do_not_hold_up_the_video() {
     let mut live = None;
     for index in 0..TOTAL {
         if index == TOTAL - 50 {
-            // A stream taken late gets what is encoded from then on.
+            // A stream taken late gets what is encoded from then on. The
+            // previous frame's timing went out right after it was published,
+            // which holds on the current-thread runtime `tokio::test` uses.
+            // On several threads the late stream could catch it too.
             live = Some(broadcast.video_timings());
         }
         let before = frames();
