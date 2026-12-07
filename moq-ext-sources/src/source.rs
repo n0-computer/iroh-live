@@ -363,6 +363,12 @@ impl VideoSource {
     /// the sender will push, and a broadcast advertises its size. A frame of
     /// another size is scaled to the rendition's.
     ///
+    /// The source keeps only the newest frame: a push replaces a frame that no
+    /// reader has taken yet, and never blocks or queues. A producer can push at
+    /// its own rate, such as from a render loop, and a reader that samples on
+    /// its own schedule gets the newest picture with
+    /// [`VideoFrames::newest_at`].
+    ///
     /// An application may switch devices while it pushes. Timestamps only have
     /// to rise within one device's run: a broadcast re-anchors a timeline that
     /// goes back or jumps far ahead, and starts a new group there.
@@ -905,6 +911,48 @@ mod tests {
         assert!(frames.next().await.is_some());
         drop(sender);
         assert!(frames.next().await.is_none());
+    }
+
+    /// A push replaces a frame no reader took, and a reader sampling at its own instants gets the newest.
+    #[tokio::test(start_paused = true)]
+    async fn a_pushed_source_keeps_only_the_newest_frame() {
+        let format = VideoFormat {
+            size: video::Size::new(2, 2),
+            rate: rate(30),
+        };
+        let (sender, source) = VideoSource::push(format);
+        let mut frames = source.observe();
+        let push = |micros| {
+            let surface = video::Surface::rgba(&[0; 16], format.size).expect("2x2");
+            let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
+            sender
+                .push(video::Frame::new(timestamp, surface))
+                .expect("open");
+        };
+        for micros in 1..=3 {
+            push(micros);
+        }
+        let micros = |frame: &video::Frame| frame.timestamp.as_micros().expect("timed");
+        let (frame, _) = frames
+            .newest_at(std::time::Instant::now())
+            .await
+            .expect("a frame");
+        assert_eq!(
+            micros(&frame),
+            3,
+            "three pushes before one read are one frame"
+        );
+        push(4);
+        drop(sender);
+        let (frame, _) = frames
+            .newest_at(std::time::Instant::now())
+            .await
+            .expect("the last frame");
+        assert_eq!(micros(&frame), 4);
+        assert!(
+            frames.newest_at(std::time::Instant::now()).await.is_none(),
+            "the source ends with its sender"
+        );
     }
 
     #[tokio::test]
