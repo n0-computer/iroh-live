@@ -103,7 +103,7 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
         .expect("a path");
     let ticket = BroadcastTicket::at(publisher.node.id(), path.clone());
     let raw = ticket.to_string();
-    assert!(raw.starts_with("irl:") && !raw.contains('%'), "{raw}");
+    assert!(raw.ends_with("/100%25"), "{raw}");
 
     let pulls = Pulls::new(endpoint().await, cluster.clone());
     let guard = step("no timeout", pulls.pull(Client::Unknown, &raw, &ticket))

@@ -49,8 +49,7 @@ pub(super) fn run(local: Local, args: CallArgs) -> Result {
             cc.wgpu_render_state.as_ref(),
         );
         let mut app = CallApp {
-            // A QR code holds the uppercase form in fewer modules.
-            qr: TicketQr::new(ctx, "call-ticket", &ticket.to_ascii_uppercase()),
+            qr: TicketQr::new(ctx, "call-ticket", &ticket),
             ticket,
             camera: Camera::of(&args.capture, args.scan_camera.as_ref()),
             capture: args.capture,
