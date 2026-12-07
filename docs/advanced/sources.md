@@ -91,6 +91,33 @@ the application makes. A video producer can call
 `FrameSender::request_keyframe()` before a push to make that frame a
 keyframe on every rendition.
 
+An application with its own audio device, such as a game engine, pushes
+from the device's callback through `AudioSource::ring(format)`. The
+`AudioRing` it returns takes interleaved `f32` samples and never allocates,
+locks or blocks. A packet that does not fit is refused whole, and shows
+downstream as a gap in the timestamps:
+
+```rust
+# use iroh_live::media::{AudioFormat, AudioSource, PushError, audio};
+# fn example() -> Result<(), iroh_live::media::Error> {
+let format = AudioFormat {
+    sample_rate: 48_000,
+    layout: audio::Layout::Stereo,
+};
+let (mut ring, source) = AudioSource::ring(format)?;
+// On the audio callback: `samples` is interleaved, stamped with when its
+// first sample was made, on a timeline that only moves forward.
+let samples = [0.0f32; 2 * 480];
+let at = moq_net::Timestamp::from_micros(0).expect("in range");
+match ring.push(&samples, at, false) {
+    Ok(()) | Err(PushError::Full) => {}
+    Err(PushError::Closed) => { /* the source is gone, stop pushing */ }
+}
+# drop(source);
+# Ok(())
+# }
+```
+
 ## Publish a file without a decoder
 
 By default, a `file:` source publishes the file's H.264 and AAC as they are

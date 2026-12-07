@@ -4898,6 +4898,7 @@ dependencies = [
  "mp4-atom",
  "n0-error",
  "n0-future",
+ "ringbuf",
  "serde",
  "symphonia",
  "tokio",

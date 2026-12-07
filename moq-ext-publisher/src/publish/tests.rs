@@ -210,6 +210,128 @@ async fn a_pushed_audio_source_ends_when_its_senders_go() {
     audio_becomes(&broadcast, SlotState::Ended).await;
 }
 
+/// Publishes a mono 48 kHz ring source as PCM, and reads every packet of its track.
+async fn ring_pcm() -> (
+    moq_ext_sources::AudioRing,
+    LocalBroadcast,
+    moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
+) {
+    let format = moq_ext_sources::AudioFormat {
+        sample_rate: 48_000,
+        layout: moq_audio::Layout::Mono,
+    };
+    let (ring, source) = AudioSource::ring(format).expect("the drain thread starts");
+    let encoding = AudioEncoding::pcm(format);
+    let name = encoding.track_name();
+    let broadcast = LocalBroadcast::new();
+    broadcast.set_audio(source, encoding).expect("valid");
+    audio_becomes(&broadcast, SlotState::Running).await;
+    let track = broadcast
+        .consume()
+        .track(&name)
+        .expect("the track exists")
+        // Every packet, rather than skipping to the newest group.
+        .subscribe(moq_net::track::Subscription::default().with_ranges([
+            moq_net::track::Range::from(moq_net::track::Start::Live {
+                min: Some(Duration::from_secs(60)),
+                max: Some(Duration::from_secs(60)),
+            }),
+        ]))
+        .await
+        .expect("subscribed");
+    let reader = moq_mux::container::Consumer::new(
+        track,
+        moq_mux::container::legacy::Wire(moq_mux::container::Kind::Audio),
+    );
+    (ring, broadcast, reader)
+}
+
+/// Returns the PTS of every packet `reader` reads until the track ends, in microseconds.
+async fn every_pts(
+    mut reader: moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
+) -> Vec<u128> {
+    tokio::time::timeout(TIMEOUT, async {
+        let mut all = Vec::new();
+        while let Some(read) = reader.read().await.expect("readable") {
+            if let moq_mux::container::Read::Frame { frame, .. } = read {
+                all.push(frame.timestamp.as_micros().expect("scaled"));
+            }
+        }
+        all
+    })
+    .await
+    .expect("the track ends")
+}
+
+/// Pushes 20 ms packets of silence stamped 20 ms apart from a plain thread
+/// until `stop`, given each packet's index and outcome, says to.
+fn push_from_thread(
+    mut ring: moq_ext_sources::AudioRing,
+    mut stop: impl FnMut(u64, Result<(), moq_ext_sources::PushError>) -> bool + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let packet = [0.0f32; 960];
+        for index in 0.. {
+            let timestamp = moq_net::Timestamp::from_micros(index * 20_000).expect("in range");
+            let pushed = ring.push(&packet, timestamp, false);
+            if stop(index, pushed) {
+                break;
+            }
+        }
+    })
+}
+
+/// Packets pushed from a plain thread go out in order, 20 ms apart, and the
+/// source ends with the ring.
+#[tokio::test]
+async fn a_ring_source_publishes_its_packets_in_order() {
+    let (ring, broadcast, reader) = ring_pcm().await;
+    let pusher = push_from_thread(ring, |index, pushed| {
+        pushed.expect("room");
+        index == 24
+    });
+    let pts = every_pts(reader).await;
+    pusher.join().expect("the pusher");
+    audio_becomes(&broadcast, SlotState::Ended).await;
+    assert_eq!(pts.len(), 25, "every 20 ms packet went out");
+    for pair in pts.windows(2) {
+        assert_eq!(pair[1] - pair[0], 20_000, "packets stay 20 ms apart");
+    }
+}
+
+/// A packet the full ring refuses leaves its time as a gap in the PTS, so
+/// the audio after it keeps its place on the timeline.
+#[tokio::test]
+async fn a_full_ring_leaves_a_gap() {
+    let (ring, _broadcast, reader) = ring_pcm().await;
+    let mut refused = None;
+    let pusher = push_from_thread(ring, move |index, pushed| match refused {
+        None => {
+            if pushed == Err(moq_ext_sources::PushError::Full) {
+                refused = Some(index);
+                // Lets the drain empty the ring.
+                std::thread::sleep(Duration::from_millis(50));
+            } else {
+                pushed.expect("room");
+            }
+            false
+        }
+        Some(_) => {
+            pushed.expect("room after the drain");
+            true
+        }
+    });
+    let pts = every_pts(reader).await;
+    pusher.join().expect("the pusher");
+    let steps: Vec<u128> = pts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let gaps: Vec<usize> = (0..steps.len()).filter(|&i| steps[i] != 20_000).collect();
+    assert_eq!(gaps.len(), 1, "one gap in {steps:?}");
+    assert_eq!(
+        steps[gaps[0]], 40_000,
+        "the refused packet's 20 ms are kept"
+    );
+}
+
 /// Publishes `source` as the one rendition `rendition`, watches it, and waits until it sent frames.
 ///
 /// Returns the broadcast, the rendition's track name, and the subscription that watches it.

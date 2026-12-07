@@ -7,7 +7,8 @@ use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
 use moq_ext_sources::{
-    AudioFormat, AudioKind, AudioSource, ByPtr, EncodedAudio, Error, SlotState, stats::SharedCell,
+    AudioFormat, AudioKind, AudioSource, ByPtr, EncodedAudio, Error, PcmFrame, SlotState,
+    stats::SharedCell,
 };
 use n0_future::StreamExt;
 use tokio::sync::broadcast;
@@ -126,7 +127,7 @@ async fn pcm(
     job: &Job,
     stats: &SharedCell<AudioEncodeStats>,
     format: AudioFormat,
-    mut frames: broadcast::Receiver<moq_audio::Frame>,
+    mut frames: broadcast::Receiver<PcmFrame>,
     encoding: &AudioEncoding,
     stop: &CancellationToken,
 ) -> Result<(), Error> {
@@ -140,7 +141,7 @@ async fn pcm(
             frame = frames.recv() => frame,
             () = stop.cancelled() => break,
         };
-        let mut frame = match frame {
+        let PcmFrame { mut frame, gap } = match frame {
             Ok(frame) => frame,
             Err(broadcast::error::RecvError::Lagged(missed)) => {
                 debug!(missed, "the audio publish fell behind its source");
@@ -149,6 +150,11 @@ async fn pcm(
             }
             Err(broadcast::error::RecvError::Closed) => break,
         };
+        if gap {
+            // The source lost audio. The timeline starts again at this frame,
+            // so the lost time stays in the timestamps.
+            encoder.reanchor();
+        }
         frame.timestamp = source_clock.map(frame.timestamp, None);
         write(job, stats, &mut encoder, frame)?;
     }

@@ -75,19 +75,31 @@ impl Sink<video::Frame> for FrameSlot {
     }
 }
 
+/// One frame of a PCM source, and whether audio went missing before it.
+#[derive(Debug, Clone)]
+pub struct PcmFrame {
+    /// The samples and the timestamp of the first one.
+    pub frame: audio::Frame,
+    /// Whether the source lost audio between the previous frame and this one.
+    ///
+    /// An encoder starts its timeline again at this frame's timestamp, so the
+    /// lost time stays in the timestamps.
+    pub gap: bool,
+}
+
 /// The fan-out a PCM source writes into.
 ///
 /// Every attached broadcast reads it through its own receiver.
-pub type PcmFanout = tokio::sync::broadcast::Sender<audio::Frame>;
+pub type PcmFanout = tokio::sync::broadcast::Sender<PcmFrame>;
 
 /// A [`PcmFanout`] that does not keep the source alive.
-pub type WeakPcmFanout = tokio::sync::broadcast::WeakSender<audio::Frame>;
+pub type WeakPcmFanout = tokio::sync::broadcast::WeakSender<PcmFrame>;
 
 impl Sink<audio::Frame> for PcmFanout {
     fn deliver(&self, frame: audio::Frame) {
         // An error only means no broadcast is attached, and the frame is
         // dropped.
-        let _ = self.send(frame);
+        let _ = self.send(PcmFrame { frame, gap: false });
     }
 }
 
