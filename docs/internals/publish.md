@@ -153,7 +153,10 @@ from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once.
 The broadcast keeps those options, so a later microphone switch shares the
 canceller without options of its own. A PCM source fans out to
 every broadcast through a buffer of 100 frames. A broadcast that falls
-further behind loses the oldest frames and counts them in its stats.
+further behind loses the oldest frames and counts them in its stats, and
+starts its audio timeline again at the next frame's timestamp, so the lost
+time stays in the timestamps. A source whose timeline breaks starts it again
+too.
 
 `set_audio_muted(true)` belongs to the broadcast, not to a source. Every
 audio task reads the flag per frame. A raw source's samples, a microphone's

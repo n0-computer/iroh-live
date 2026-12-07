@@ -148,11 +148,18 @@ async fn pcm(
             Err(broadcast::error::RecvError::Lagged(missed)) => {
                 debug!(missed, "the audio publish fell behind its source");
                 stats.update(|stats| stats.dropped += missed);
+                // The sample count no longer follows the source's timestamps.
+                encoder.reanchor();
                 continue;
             }
             Err(broadcast::error::RecvError::Closed) => break,
         };
         frame.timestamp = source_clock.map(frame.timestamp, None);
+        if source_clock.broke() {
+            // A new timeline starts at this frame's timestamp, not where the
+            // sample count of the old one ends.
+            encoder.reanchor();
+        }
         write(job, stats, &mut encoder, frame)?;
     }
     // Every packet is out. Dropping the finished track releases it.
