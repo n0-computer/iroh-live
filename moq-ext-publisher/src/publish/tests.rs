@@ -445,18 +445,14 @@ async fn stalled_audio_timings_do_not_hold_up_the_audio() {
     assert_eq!(kept + stalled.missed(), TOTAL);
 }
 
-/// Publishes a mono 48 kHz ring source as PCM, and reads every packet of its track.
+/// Publishes a ring source in [`TONE_FORMAT`] as PCM, and reads every packet of its track.
 async fn ring_pcm() -> (
     moq_ext_sources::AudioRing,
     LocalBroadcast,
     moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
 ) {
-    let format = moq_ext_sources::AudioFormat {
-        sample_rate: 48_000,
-        layout: moq_audio::Layout::Mono,
-    };
-    let (ring, source) = AudioSource::ring(format).expect("the drain thread starts");
-    let encoding = AudioEncoding::pcm(format);
+    let (ring, source) = AudioSource::ring(TONE_FORMAT).expect("the drain thread starts");
+    let encoding = AudioEncoding::pcm(TONE_FORMAT);
     let name = encoding.track_name();
     let broadcast = LocalBroadcast::new();
     broadcast.set_audio(source, encoding).expect("valid");
@@ -498,33 +494,28 @@ async fn every_pts(
     .expect("the track ends")
 }
 
-/// Pushes 20 ms packets of silence stamped 20 ms apart from a plain thread
-/// until `stop`, given each packet's index and outcome, says to.
+/// Pushes a 20 ms packet of silence at each of `stamps` from a plain thread, then drops the ring.
+///
+/// The packets fit in the ring together, so none is refused however late
+/// the drain runs.
 fn push_from_thread(
     mut ring: moq_ext_sources::AudioRing,
-    mut stop: impl FnMut(u64, Result<(), moq_ext_sources::PushError>) -> bool + Send + 'static,
+    stamps: impl IntoIterator<Item = u64> + Send + 'static,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let packet = [0.0f32; 960];
-        for index in 0.. {
-            let timestamp = moq_net::Timestamp::from_micros(index * 20_000).expect("in range");
-            let pushed = ring.push(&packet, timestamp, false);
-            if stop(index, pushed) {
-                break;
-            }
+        for micros in stamps {
+            let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
+            ring.push(&packet, timestamp).expect("room");
         }
     })
 }
 
-/// Packets pushed from a plain thread go out in order, 20 ms apart, and the
-/// source ends with the ring.
+/// Packets pushed from a plain thread go out in order, and the source ends with the ring.
 #[tokio::test]
 async fn a_ring_source_publishes_its_packets_in_order() {
     let (ring, broadcast, reader) = ring_pcm().await;
-    let pusher = push_from_thread(ring, |index, pushed| {
-        pushed.expect("room");
-        index == 24
-    });
+    let pusher = push_from_thread(ring, (0..25).map(|index| index * 20_000));
     let pts = every_pts(reader).await;
     pusher.join().expect("the pusher");
     audio_becomes(&broadcast, SlotState::Ended).await;
@@ -534,37 +525,18 @@ async fn a_ring_source_publishes_its_packets_in_order() {
     }
 }
 
-/// A packet the full ring refuses leaves its time as a gap in the PTS, so
-/// the audio after it keeps its place on the timeline.
+/// A jump in the pushed timestamps stays in the PTS, so later audio keeps its place.
 #[tokio::test]
-async fn a_full_ring_leaves_a_gap() {
+async fn a_timestamp_jump_leaves_a_gap() {
     let (ring, _broadcast, reader) = ring_pcm().await;
-    let mut refused = None;
-    let pusher = push_from_thread(ring, move |index, pushed| match refused {
-        None => {
-            if pushed == Err(moq_ext_sources::PushError::Full) {
-                refused = Some(index);
-                // Lets the drain empty the ring.
-                std::thread::sleep(Duration::from_millis(50));
-            } else {
-                pushed.expect("room");
-            }
-            false
-        }
-        Some(_) => {
-            pushed.expect("room after the drain");
-            true
-        }
-    });
+    let stamps = (0..5).chain(10..15).map(|index| index * 20_000);
+    let pusher = push_from_thread(ring, stamps);
     let pts = every_pts(reader).await;
     pusher.join().expect("the pusher");
     let steps: Vec<u128> = pts.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    let gaps: Vec<usize> = (0..steps.len()).filter(|&i| steps[i] != 20_000).collect();
-    assert_eq!(gaps.len(), 1, "one gap in {steps:?}");
-    assert_eq!(
-        steps[gaps[0]], 40_000,
-        "the refused packet's 20 ms are kept"
-    );
+    let mut expected = vec![20_000; 9];
+    expected[4] = 120_000;
+    assert_eq!(steps, expected, "the 100 ms pause is kept");
 }
 
 /// Publishes `source` as the one rendition `rendition`, watches it, and waits until it sent frames.

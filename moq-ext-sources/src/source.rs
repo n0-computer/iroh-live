@@ -789,8 +789,8 @@ impl AudioSource {
     /// [`push`](Self::push) cannot. It hands samples and their timestamps
     /// instead of [`audio::Frame`]s. A thread of the source drains the ring
     /// every 5 ms and feeds every broadcast as [`push`](Self::push) does. A
-    /// packet the full ring refuses shows downstream as a gap in the
-    /// timestamps.
+    /// packet the full ring refuses, or a jump in the pushed timestamps,
+    /// shows downstream as a gap in the timestamps.
     ///
     /// The source ends when the ring is dropped. Once every handle to the
     /// source is dropped, the ring's pushes return

@@ -95,7 +95,8 @@ An application with its own audio device, such as a game engine, pushes
 from the device's callback through `AudioSource::ring(format)`. The
 `AudioRing` it returns takes interleaved `f32` samples and never allocates,
 locks or blocks. A packet that does not fit is refused whole, and shows
-downstream as a gap in the timestamps:
+downstream as a gap in the timestamps, as does a jump in the timestamps
+the application pushes, such as a stream paused and resumed:
 
 ```rust
 # use iroh_live::media::{AudioFormat, AudioSource, PushError, audio};
@@ -109,7 +110,7 @@ let (mut ring, source) = AudioSource::ring(format)?;
 // first sample was made, on a timeline that only moves forward.
 let samples = [0.0f32; 2 * 480];
 let at = moq_net::Timestamp::from_micros(0).expect("in range");
-match ring.push(&samples, at, false) {
+match ring.push(&samples, at) {
     Ok(()) | Err(PushError::Full) => {}
     Err(PushError::Closed) => { /* the source is gone, stop pushing */ }
 }
