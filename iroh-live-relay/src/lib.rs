@@ -196,8 +196,9 @@ pub struct AuthConfig {
     /// Asks this auth server about every unidentified client's session, as moq-relay does, and makes the relay private.
     ///
     /// The server decides unidentified clients only, and alone:
-    /// --max-token-lifetime, --max-session and the relay's refusal of chains
-    /// then hold for identified (iroh) clients only. Those present tokens that --auth-key or --rcan-principal
+    /// --max-token-lifetime, --max-session and the relay's refusals of chains
+    /// and of tokens in a ticket's path then hold for identified (iroh)
+    /// clients only. Those present tokens that --auth-key or --rcan-principal
     /// verify, and are refused without them. So does the rule that keeps
     /// publishing under `live/` and `rooms/` to own paths: the server must
     /// never grant an unidentified client publishing there, and the relay

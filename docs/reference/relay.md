@@ -164,7 +164,7 @@ An unidentified client's JWT is verified with the keys of `--auth-key`, the same
 iroh client's JWT is, or goes to the server of `--auth-url`, which decides
 unidentified clients only. With `--auth-url` the server alone decides an unidentified client: the
 media relay's own rules, `--max-token-lifetime`, `--max-session`, the refusal
-of a chain, and the limit on
+of a chain and of a ticket with a token in its path, and the limit on
 publishing under `live/` and `rooms/`, then hold for iroh clients only, so
 the server must keep unidentified clients out of those paths itself, and the
 media relay warns about it at every start. An unidentified client cannot
@@ -287,7 +287,8 @@ A media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
 With `--auth-url`, unidentified clients pull nothing. A session that names a ticket but
 may not pull it still reads the ticket's path, if it may read there. It then
 gets what the publisher pushed, and waits for a publisher that has not pushed
-yet.
+yet. The media relay refuses a session that names a ticket with a token, since
+the token belongs in the session's credentials and a path shows up in logs.
 
 An iroh client that names a ticket gets two decisions. Its own rights, what
 it may publish, are decided at the path it dialed, the ticket's string.

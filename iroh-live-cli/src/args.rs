@@ -22,10 +22,11 @@ pub(crate) struct TransportArgs {
     #[arg(long, default_value = "hello")]
     pub(crate) name: String,
 
-    /// Also push the broadcast to this media relay endpoint.
+    /// Also push the broadcast to this media relay endpoint, and name it in the ticket.
     ///
-    /// Use a media relay that keeps each publisher to its own paths, as
-    /// iroh-live-relay does. Elsewhere a viewer can be served a forgery.
+    /// Viewers of the ticket then watch through the media relay. Use one
+    /// that keeps each publisher to its own paths, as iroh-live-relay does.
+    /// Elsewhere a viewer can be served a forgery.
     #[arg(long)]
     pub(crate) relay: Option<EndpointId>,
 
@@ -57,6 +58,25 @@ pub(crate) struct TransportArgs {
     #[arg(long, value_name = "PATH", requires = "relay")]
     pub(crate) relay_token_file: Option<PathBuf>,
 
+    /// Puts this token in the printed ticket, for viewers to present to --relay.
+    ///
+    /// It is the viewers' token, not this node's: a JWT, or an rcan chain
+    /// for one viewer's key. Anyone who has the ticket can use it, so give
+    /// it a short lifetime and only the right to read this broadcast.
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        requires = "relay",
+        conflicts_with = "viewer_token_file"
+    )]
+    pub(crate) viewer_token: Option<Token>,
+
+    /// Puts the token in this file in the printed ticket, for viewers to present to --relay.
+    ///
+    /// As --viewer-token. A chain may be in its token or its binary form.
+    #[arg(long, value_name = "PATH", requires = "relay")]
+    pub(crate) viewer_token_file: Option<PathBuf>,
+
     /// Binds with the stored key of this name, in `<config dir>/iroh-live/secret_keys`.
     ///
     /// Create it first with `irl key <NAME>`. A node that presents an rcan
@@ -85,6 +105,26 @@ impl TransportArgs {
             var,
             "relay",
         )
+    }
+
+    /// Returns the token for viewers to present to the relay, from --viewer-token or its file.
+    ///
+    /// Refuses the token this node presents to the relay, which the ticket
+    /// would hand to every viewer.
+    pub(crate) fn viewer_token(&self) -> Result<Option<Token>> {
+        let viewer = read_token(
+            self.viewer_token.as_ref(),
+            self.viewer_token_file.as_deref(),
+            None,
+            "viewer",
+        )?;
+        if viewer.is_some() && viewer == self.relay_token()? {
+            return Err(anyerr!(
+                "the viewer token is this node's own relay token, which the ticket would \
+                 hand to every viewer; give viewers a token of their own"
+            ));
+        }
+        Ok(viewer)
     }
 
     /// Returns whether the node accepts subscribers, which `--no-serve` turns off.

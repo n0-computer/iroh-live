@@ -110,6 +110,12 @@ pub(crate) struct SessionParts {
     /// The count of `Node::reauthorize` calls before that decision started.
     pub(crate) reauthorized: u64,
     pub(crate) request: SessionRequest,
+    /// The token this node presented, on a session it dialed.
+    pub(crate) presented: Option<String>,
+    /// The origin the peer's announcements enter, on a session a ticket opened.
+    ///
+    /// `None` for a session that announces into the route table.
+    pub(crate) ticket_origin: Option<origin::Consumer>,
     pub(crate) moq: moq_net::Session,
     pub(crate) driver: moq_net::Driver,
     /// The session's authorization, which the node keeps up to date.
@@ -120,11 +126,14 @@ pub(crate) struct SessionParts {
 ///
 /// Asks the node's policy first. The session's authorization is in place
 /// before the handshake, so the dialed peer sees only what its grant and the
-/// audiences let it see, as an accepted one does.
+/// audiences let it see, as an accepted one does. The peer's announcements
+/// enter `ticket`, an origin of one ticket subscription's own, if given, and
+/// the route table otherwise. A ticket's session offers the peer nothing.
 pub(crate) async fn dial_session(
     shared: Arc<Shared>,
     peer: EndpointAddr,
     options: ConnectOptions,
+    ticket: Option<origin::Producer>,
 ) -> Result<SessionParts, Error> {
     let peer_id = peer.id;
     let request = SessionRequest::new(options.path.as_deref().unwrap_or_default());
@@ -144,13 +153,20 @@ pub(crate) async fn dial_session(
     let transport = transport::Transport::new(connection)?;
     let connection = transport.connection().clone();
     let auth = auth::Handle::new();
-    authorize_direct(&shared, &auth, peer_id, &authorization.grant);
+    // A ticket's session is receive-only: it offers the publisher none of
+    // this node's publications, from the handshake on.
+    let mut grant = authorization.grant.clone();
+    if ticket.is_some() {
+        grant.subscribe = Default::default();
+    }
+    authorize_direct(&shared, &auth, peer_id, &grant);
+    let served = served(&shared.table);
     let (moq, driver) = client_handshake(
         transport,
         &options,
         peer_id,
-        &served(&shared.table),
-        Some(subscriber(&shared)),
+        ticket.is_none().then_some(&served),
+        Some(ticket.clone().unwrap_or_else(|| subscriber(&shared))),
         auth.clone(),
     )
     .await
@@ -165,6 +181,8 @@ pub(crate) async fn dial_session(
         authorization,
         reauthorized,
         request,
+        presented: options.token.map(|token| token.as_str().to_owned()),
+        ticket_origin: ticket.map(|ticket| ticket.consume()),
         moq,
         driver,
         auth,
@@ -181,14 +199,16 @@ pub(crate) async fn client_handshake(
     transport: transport::Transport,
     options: &ConnectOptions,
     peer: EndpointId,
-    publish: &origin::Consumer,
+    publish: Option<&origin::Consumer>,
     subscriber: Option<origin::Producer>,
     auth: auth::Handle,
 ) -> Result<(moq_net::Session, moq_net::Driver), moq_net::Error> {
     let mut client = moq_net::Client::new()
-        .with_publisher(publish.clone())
         .with_peer_node(Hop::of(&peer).id())
         .with_auth(auth);
+    if let Some(publish) = publish {
+        client = client.with_publisher(publish.clone());
+    }
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
     }

@@ -17,7 +17,9 @@
 //!
 //! A [`BroadcastTicket`] names a peer and the path it publishes at, whatever
 //! the layout. [`Node::subscribe_ticket`] grants the ticket's publisher that
-//! one path while the subscription lives, so a viewer needs no layout.
+//! one path while the subscription lives, so a viewer needs no layout. A
+//! ticket may also name a media relay to watch through, with a [`Token`] for
+//! the viewer to present there.
 #![cfg_attr(
     all(feature = "player", feature = "publisher"),
     doc = r#"

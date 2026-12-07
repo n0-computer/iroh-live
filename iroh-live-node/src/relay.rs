@@ -5,6 +5,9 @@
 //! link. moq-tokio has no iroh transport, so `iroh://` media relays are dialed
 //! through the node's own endpoint by [`iroh_uplink`], which drives moq's
 //! connect policy, [`Reconnect`], as moq-tokio does for the other schemes.
+//!
+//! The media relay a ticket names gets a [`TicketLink`] instead, which only
+//! receives the ticket's broadcast, into an origin of its own.
 
 use std::{
     pin::Pin,
@@ -15,7 +18,7 @@ use std::{
 
 use iroh::EndpointId;
 use moq_net::{
-    Reconnect, auth,
+    Path, Prefix, Reconnect, auth,
     auth::Token,
     origin::{self, Link},
     reconnect::{self, Action, Attempt, Verdict},
@@ -36,6 +39,7 @@ use crate::{
     handshake::Hop,
     link::{self, LatestSample},
     node::{Shared, Tasks},
+    route::TicketOrigin,
     state::{LinkEntry, LinkRole, served},
     transport,
 };
@@ -158,6 +162,15 @@ pub enum Refusal {
     Expired,
 }
 
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unauthorized => "it does not admit the token, or a link without one",
+            Self::Expired => "the token expired",
+        })
+    }
+}
+
 impl Refusal {
     /// Returns the refusal a MoQ error from the relay stands for, if it is one.
     fn of(err: &moq_net::Error) -> Option<Self> {
@@ -274,6 +287,42 @@ impl RelayLink {
     }
 }
 
+/// A receive-only link to the media relay a ticket names, for the subscription that reads the ticket.
+///
+/// The link offers the media relay none of the node's publications, and
+/// brings in only the ticket's broadcast, into an origin of its own rather
+/// than the node's route table. Dropping it stops the link, whose task then
+/// closes the session and removes the link.
+pub(crate) struct TicketLink {
+    link: RelayLink,
+    origin: TicketOrigin,
+}
+
+impl TicketLink {
+    /// Returns the link's id.
+    pub(crate) fn id(&self) -> LinkId {
+        self.link.id()
+    }
+
+    /// Returns the link's status, as it changes.
+    pub(crate) fn status(&self) -> n0_watcher::Direct<RelayStatus> {
+        self.link.status()
+    }
+
+    /// Returns the origin the media relay's broadcast of the ticket enters.
+    pub(crate) fn origin(&self) -> origin::Consumer {
+        self.origin.consume()
+    }
+}
+
+impl Drop for TicketLink {
+    fn drop(&mut self) {
+        if let Uplink::Iroh { stop, .. } = &self.link.inner.uplink {
+            stop.cancel();
+        }
+    }
+}
+
 /// A relay link's task, and the status it reports.
 pub(crate) struct RelayTask {
     task: AbortOnDropHandle<()>,
@@ -331,6 +380,61 @@ impl RelayTask {
 
 /// Attaches `node` to a media relay, for [`Node::attach_relay`].
 pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Error> {
+    let table = &node.shared.table;
+    let carries = Carries {
+        role: LinkRole::Relay {
+            consume: config.consume,
+        },
+        publisher: Some(served(table)),
+        subscriber: config
+            .consume
+            .then(|| table.clone().with_link(Link::Upstream)),
+    };
+    attach_with(node, config, carries)
+}
+
+/// Attaches `node` to the media relay `relay` a ticket names, to read the broadcast at `name`.
+///
+/// The link requests `name` as its path and presents `token`. See [`TicketLink`].
+pub(crate) fn attach_ticket(
+    node: &Node,
+    relay: EndpointId,
+    name: &Path,
+    token: Option<Token>,
+) -> Result<TicketLink, Error> {
+    let invalid = || {
+        e!(Error::InvalidPath {
+            path: name.to_string()
+        })
+    };
+    let url = format!("iroh://{relay}/{name}")
+        .parse()
+        .map_err(|_| invalid())?;
+    let prefix = name.as_str().parse::<Prefix>().map_err(|_| invalid())?;
+    let mut config = RelayConfig::new(url);
+    config.tokens = token.into_iter().collect();
+    let origin = TicketOrigin::new(&node.shared, name)?;
+    let carries = Carries {
+        role: LinkRole::Ticket { prefix },
+        publisher: None,
+        subscriber: Some(origin.scoped()),
+    };
+    let link = attach_with(node, config, carries)?;
+    Ok(TicketLink { link, origin })
+}
+
+/// What a relay link carries between the node and its media relay.
+struct Carries {
+    /// What the link is, which sets the grant moq enforces on its sessions.
+    role: LinkRole,
+    /// What the link offers the media relay, if anything.
+    publisher: Option<origin::Consumer>,
+    /// Where the media relay's announcements go, if anywhere.
+    subscriber: Option<origin::Producer>,
+}
+
+/// Attaches `node` to the media relay `config` names, carrying what `carries` says.
+fn attach_with(node: &Node, config: RelayConfig, carries: Carries) -> Result<RelayLink, Error> {
     let shared = &node.shared;
     if shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
@@ -338,25 +442,31 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     let iroh_relay = iroh_relay(&config.url)?;
     // A relay that declares a hop of its own is matched by kind instead.
     let hop = Hop::of(&iroh_relay.unwrap_or_else(|| iroh::SecretKey::generate().public()));
-    let subscriber = config
-        .consume
-        .then(|| shared.table.clone().with_link(Link::Upstream));
-    let (uplink, tokens) = uplink(shared, &config, iroh_relay, &hop, subscriber.clone())?;
+    let Carries {
+        role,
+        publisher,
+        subscriber,
+    } = carries;
+    let url = redacted(&config.url);
+    info!(%url, ?role, "attaching relay");
+    let (uplink, tokens) = uplink(
+        &config,
+        iroh_relay,
+        &hop,
+        publisher.clone(),
+        subscriber.clone(),
+    )?;
     let latest_sample = LatestSample::default();
     let link = register(
         shared,
         &uplink,
         LinkEntry {
-            role: LinkRole::Relay {
-                consume: config.consume,
-            },
+            role,
             hop,
             auth: tokens.handle(),
             latest_sample: latest_sample.clone(),
         },
     )?;
-    let url = redacted(&config.url);
-    info!(%url, consume = config.consume, "attaching relay");
     let status = Watchable::new(RelayStatus::Connecting);
     let task = spawn_uplink(
         &uplink,
@@ -364,6 +474,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
             shared: shared.clone(),
             config,
             tokens: tokens.clone(),
+            publisher,
             subscriber,
             link,
             latest_sample,
@@ -439,10 +550,10 @@ fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
 /// across redials. The tokens' handle is the authorization every session of
 /// the link shares.
 fn uplink(
-    shared: &Arc<Shared>,
     config: &RelayConfig,
     iroh_relay: Option<EndpointId>,
     hop: &Hop,
+    publisher: Option<origin::Consumer>,
     subscriber: Option<origin::Producer>,
 ) -> Result<(Uplink, auth::Tokens), Error> {
     if let Some(relay) = iroh_relay {
@@ -465,9 +576,11 @@ fn uplink(
                 source: Arc::new(AnyError::from_std(err))
             })
         })?
-        .with_publisher(served(&shared.table))
         .with_peer_node(hop.id())
         .with_cost(RELAY_COST);
+    if let Some(publisher) = publisher {
+        client = client.with_publisher(publisher);
+    }
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
     }
@@ -498,6 +611,8 @@ struct LinkParts {
     config: RelayConfig,
     /// The tokens the link's sessions present, and the authorization they share.
     tokens: auth::Tokens,
+    /// What the link offers the media relay, if anything.
+    publisher: Option<origin::Consumer>,
     /// Where the media relay's announcements go, if the link consumes them.
     subscriber: Option<origin::Producer>,
     link: LinkId,
@@ -637,15 +752,18 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
         shared,
         config,
         tokens,
+        publisher,
         subscriber,
         link,
         latest_sample,
         status,
     } = parts;
     let mut client = moq_net::Client::new()
-        .with_publisher(served(&shared.table))
         .with_peer_node(Hop::of(&relay).id())
         .with_cost(RELAY_COST);
+    if let Some(publisher) = publisher {
+        client = client.with_publisher(publisher);
+    }
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
     }

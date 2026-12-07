@@ -2894,6 +2894,329 @@ async fn the_http_routes_follow_the_access_mode() {
     assert_eq!(body.lines().collect::<Vec<_>>(), ["demo/stage"], "{body}");
 }
 
+/// Returns the ticket of `node`'s own broadcast `name`, read through `relay`.
+fn relay_ticket(
+    node: &iroh_live::Node,
+    name: &str,
+    relay: &TestRelay,
+) -> iroh_live::BroadcastTicket {
+    LiveLayout::default()
+        .ticket(node.id(), name)
+        .expect("a valid broadcast name")
+        .with_relay(relay.iroh_id)
+}
+
+/// A viewer reads a broadcast the publisher pushed, through the relay its ticket names, without a pull.
+#[tokio::test]
+async fn a_ticket_viewer_reads_a_pushed_broadcast_without_a_pull() {
+    let _ = tracing_subscriber::fmt::try_init();
+    // The shipped open relay without --open-pulls, which pulls nothing.
+    let relay = TestRelay::shipped().start().await;
+    let (_publisher_endpoint, publisher) = relay_node().await;
+    let (path, _published) = publish_own(&publisher, "pushed");
+    let _push = connected(
+        &publisher,
+        RelayConfig::iroh(relay.iroh_id).with_consume(false),
+    )
+    .await;
+    routed(&relay.cluster.origin.consume(), &path).await;
+
+    let (_viewer_endpoint, viewer) = relay_node().await;
+    let ticket = relay_ticket(&publisher, "pushed", &relay);
+    let subscription = step("subscribe by ticket", viewer.subscribe_ticket(&ticket))
+        .await
+        .expect("the relay serves the pushed broadcast");
+    subscribed(&subscription.broadcast()).await;
+    assert!(
+        !publisher
+            .sessions()
+            .get()
+            .iter()
+            .any(|session| session.peer() == viewer.id()),
+        "the viewer dialed the publisher"
+    );
+
+    viewer.shutdown().await;
+    publisher.shutdown().await;
+}
+
+/// A viewer presents the ticket's token to the ticket's relay, which pulls the broadcast for it.
+#[tokio::test]
+async fn a_ticket_viewer_presents_the_tickets_token() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).open_pulls().start().await;
+    let (publisher, broadcast, ticket) = start_publisher("ticketed").await;
+    let token = jwt(&keys, claims(&[], &[ticket.path().as_str()]));
+    let ticket = ticket
+        .with_relay(relay.iroh_id)
+        .with_token(token.parse().expect("not empty"))
+        .expect("a short token");
+    // The ticket survives its string form, as a viewer gets it.
+    let ticket: iroh_live::BroadcastTicket = ticket.to_string().parse().expect("a ticket");
+
+    let (_endpoint, viewer) = relay_node().await;
+    let subscription = step("subscribe by ticket", viewer.subscribe_ticket(&ticket))
+        .await
+        .expect("the relay admits the ticket's token");
+    first_frame(&subscription.broadcast(), "catalog.json").await;
+
+    // Dropping the subscription detaches its relay link, so the relay's pull ends.
+    let name = subscription.path().to_string();
+    drop(subscription);
+    assert!(
+        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, false).await,
+        "the ticket's relay link stayed"
+    );
+
+    viewer.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// A ticket whose token the relay refuses, or that expired, ends the subscribe with an error that says so.
+#[tokio::test]
+async fn a_refused_ticket_token_fails_the_subscribe() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).open_pulls().start().await;
+    let (publisher, broadcast, ticket) = start_publisher("refused").await;
+    let path = ticket.path().to_string();
+    let ticket = ticket.with_relay(relay.iroh_id);
+
+    let (_endpoint, viewer) = relay_node().await;
+    let forged = ticket
+        .clone()
+        .with_token(
+            jwt(&signing_keys(), claims(&[], &[&path]))
+                .parse()
+                .expect("a token"),
+        )
+        .expect("a short token");
+    let err = step("refused", viewer.subscribe_ticket(&forged))
+        .await
+        .expect_err("a token from other keys");
+    assert!(
+        matches!(
+            err,
+            Error::RelayRefused {
+                refusal: Refusal::Unauthorized,
+                ..
+            }
+        ),
+        "{err}"
+    );
+
+    let past = SystemTime::now() - Duration::from_secs(60);
+    let token = jwt(&keys, expiring_at(claims(&[], &[&path]), past));
+    let expired = ticket
+        .with_token(token.parse().expect("a token"))
+        .expect("a short token");
+    let err = step("expired", viewer.subscribe_ticket(&expired))
+        .await
+        .expect_err("an expired token");
+    assert!(
+        matches!(
+            err,
+            Error::RelayRefused {
+                refusal: Refusal::Expired,
+                ..
+            }
+        ),
+        "{err}"
+    );
+
+    viewer.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// A ticket's relay is offered none of the viewer's publications, and brings in only the ticket.
+#[tokio::test]
+async fn a_ticket_viewer_only_receives_the_ticket_from_its_relay() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::shipped().start().await;
+    let (_publisher_endpoint, publisher) = relay_node().await;
+    let (path, _published) = publish_own(&publisher, "pushed");
+    let _push = connected(
+        &publisher,
+        RelayConfig::iroh(relay.iroh_id).with_consume(false),
+    )
+    .await;
+    routed(&relay.cluster.origin.consume(), &path).await;
+    let _unrelated = relay
+        .cluster
+        .origin
+        .route("demo/unrelated", origin::RouteOptions::default())
+        .expect("a route");
+    let friend = iroh::SecretKey::generate().public();
+    let forged = live_path(friend, "cam");
+    let _forged = relay
+        .cluster
+        .origin
+        .route(forged.as_str(), origin::RouteOptions::default())
+        .expect("a route");
+
+    // The viewer publishes to every peer its grants admit, a relay included.
+    let (_viewer_endpoint, viewer) = relay_node().await;
+    let (own, _own) = publish_own(&viewer, "private");
+    let ticket = relay_ticket(&publisher, "pushed", &relay);
+    let subscription = step("subscribe by ticket", viewer.subscribe_ticket(&ticket))
+        .await
+        .expect("the relay serves the pushed broadcast");
+    subscribed(&subscription.broadcast()).await;
+
+    assert!(
+        !routed_soon(&relay.cluster.origin, &own).await,
+        "the viewer offered the ticket's relay its own publication"
+    );
+    let unrelated = tokio::time::timeout(
+        Duration::from_secs(1),
+        routed_broadcast(&viewer.origin(), "demo/unrelated"),
+    )
+    .await;
+    assert!(
+        !unrelated.is_ok_and(|routed| routed.is_ok()),
+        "the ticket's relay fed the viewer's route table"
+    );
+    let direct = tokio::time::timeout(
+        Duration::from_secs(2),
+        viewer.subscribe(forged.as_str(), Reach::Direct(friend)),
+    )
+    .await;
+    assert!(
+        !direct.is_ok_and(|subscribed| subscribed.is_ok()),
+        "the ticket's relay answered a direct subscribe to another peer's path"
+    );
+    let relayed = tokio::time::timeout(
+        Duration::from_secs(2),
+        viewer.subscribe("demo/nowhere", Reach::Relays),
+    )
+    .await;
+    assert!(
+        matches!(relayed, Ok(Err(Error::NoRoute { .. }))),
+        "the ticket's relay counts as a relay of the node: {relayed:?}"
+    );
+
+    viewer.shutdown().await;
+    publisher.shutdown().await;
+}
+
+/// A relay ticket resolves only through the relay it names, though another relay serves the same broadcast.
+#[tokio::test]
+async fn a_relay_ticket_resolves_only_through_its_relay() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let named = TestRelay::shipped().keys(&keys).open_pulls().start().await;
+    let other = TestRelay::shipped().open_pulls().start().await;
+    let (publisher, broadcast, ticket) = start_publisher("aliased").await;
+    let path = ticket.path().to_string();
+    let (_endpoint, viewer) = relay_node().await;
+    let through_other = step(
+        "subscribe through the other relay",
+        viewer.subscribe_ticket(&ticket.clone().with_relay(other.iroh_id)),
+    )
+    .await
+    .expect("the other relay pulls the ticket");
+    first_frame(&through_other.broadcast(), "catalog.json").await;
+
+    let forged = ticket
+        .clone()
+        .with_relay(named.iroh_id)
+        .with_token(
+            jwt(&signing_keys(), claims(&[], &[&path]))
+                .parse()
+                .expect("a token"),
+        )
+        .expect("a short token");
+    let err = step("refused", viewer.subscribe_ticket(&forged))
+        .await
+        .expect_err("the other relay served a ticket that names the refusing one");
+    assert!(matches!(err, Error::RelayRefused { .. }), "{err}");
+
+    let valid = ticket
+        .with_relay(named.iroh_id)
+        .with_token(jwt(&keys, claims(&[], &[&path])).parse().expect("a token"))
+        .expect("a short token");
+    let through_named = step(
+        "subscribe through the named relay",
+        viewer.subscribe_ticket(&valid),
+    )
+    .await
+    .expect("the named relay admits the ticket's token");
+    first_frame(&through_named.broadcast(), "catalog.json").await;
+
+    // Once the named relay is gone, the subscription ends rather than move to the other.
+    named
+        ._iroh_router
+        .shutdown()
+        .await
+        .expect("router shutdown");
+    step(
+        "the subscription stayed on through another relay",
+        through_named.closed(),
+    )
+    .await;
+    first_frame(&through_other.broadcast(), "catalog.json").await;
+
+    viewer.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// The relay refuses a session whose path is a ticket that holds a token.
+#[tokio::test]
+async fn a_ticket_with_a_token_in_the_path_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::shipped().open_pulls().start().await;
+    let (publisher, broadcast, ticket) = start_publisher("leaky").await;
+    let leaky = ticket
+        .with_token("a.signed.jwt".parse().expect("a token"))
+        .expect("a short token");
+
+    let (_endpoint, viewer) = relay_node().await;
+    let url = format!("iroh://{}/{leaky}", relay.iroh_id)
+        .parse()
+        .expect("a valid URL");
+    let link = viewer.attach_relay(RelayConfig::new(url)).expect("attach");
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    assert!(!routed_soon(&relay.cluster.origin, leaky.path().as_str()).await);
+
+    viewer.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// Over WebTransport and HTTP too, the relay refuses a session whose path is a ticket that holds a token.
+#[tokio::test]
+async fn a_ticket_with_a_token_in_the_path_is_refused_on_every_transport() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::shipped().open_pulls().http().start().await;
+    let (publisher, broadcast, ticket) = start_publisher("leaky").await;
+    let leaky = ticket
+        .with_token("a.signed.jwt".parse().expect("a token"))
+        .expect("a short token");
+    let name = leaky.to_string();
+
+    let _browser = browser_at(&relay, &name, None).await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, leaky.path().as_str()).await,
+        "a browser pulled a ticket with a token in its path"
+    );
+    for path in [
+        format!("/announced/{name}"),
+        format!("/fetch/{name}/catalog.json"),
+    ] {
+        let (status, body) = http_get(&relay, &path).await;
+        assert!(
+            (400..500).contains(&status),
+            "{path} answered {status}: {body}"
+        );
+    }
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
 /// On a relay with a public area, a token that does not verify is refused, never given the public area.
 ///
 /// Without a public area a refusal and a fallback to it look the same, so
