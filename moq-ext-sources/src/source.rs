@@ -20,7 +20,7 @@ pub use self::media_file::{AudioInfo, MediaFile, MediaInfo, VideoFileConfig, Vid
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 pub use self::rpicam::RpicamConfig;
 pub use self::{
-    sender::{Demand, DemandGuard, FrameSender, PcmFanout, WeakPcmFanout},
+    sender::{Demand, DemandGuard, FrameSender, PcmFanout, PcmFrame, WeakPcmFanout},
     switch::VideoSwitch,
 };
 use crate::{
@@ -826,7 +826,7 @@ impl AudioSource {
 #[cfg(all(test, any(feature = "pattern", feature = "file")))]
 impl AudioSource {
     /// Returns a receiver of the PCM the source produces, while its producer runs.
-    pub(crate) fn subscribe_pcm(&self) -> Option<tokio::sync::broadcast::Receiver<audio::Frame>> {
+    pub(crate) fn subscribe_pcm(&self) -> Option<tokio::sync::broadcast::Receiver<PcmFrame>> {
         match &self.inner.kind {
             AudioKind::Pcm { fanout, .. } => fanout.upgrade().map(|fanout| fanout.subscribe()),
             #[cfg(feature = "capture")]

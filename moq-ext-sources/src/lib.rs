@@ -120,6 +120,6 @@ pub use self::{
 // Shared with moq-ext-publisher and moq-ext-player, not public API.
 #[doc(hidden)]
 pub use self::{
-    source::{AudioKind, Demand, DemandGuard, PcmFanout, WeakPcmFanout},
+    source::{AudioKind, Demand, DemandGuard, PcmFanout, PcmFrame, WeakPcmFanout},
     status::send_if_changed,
 };

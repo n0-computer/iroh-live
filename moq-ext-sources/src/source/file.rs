@@ -238,7 +238,7 @@ mod tests {
         format: AudioFormat,
     ) -> (
         FrameSender<moq_audio::Frame>,
-        tokio::sync::broadcast::Receiver<moq_audio::Frame>,
+        tokio::sync::broadcast::Receiver<crate::PcmFrame>,
         crate::AudioSource,
     ) {
         let (sender, source) = crate::AudioSource::push(format);
