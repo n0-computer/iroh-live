@@ -29,7 +29,6 @@ use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
     Access,
-    access::session_end,
     admission::{HeldPull, requested_ticket},
     paths,
     pull::{Client, Pulls},
@@ -191,10 +190,8 @@ impl IrohSessions {
                 return Err(AcceptError::from_err(rejection));
             }
         };
-        let bound = session
-            .presents_credential()
-            .then(|| self.access.session_bound())
-            .flatten();
+        // A session that presents a credential ends at `--max-session` from now.
+        let start = session.presents_credential().then(SystemTime::now);
         // The ticket's broadcast, mounted at the name the session asked for.
         // A session that cannot have it there is refused rather than served
         // the cluster at that name, where others may publish.
@@ -282,13 +279,13 @@ impl IrohSessions {
         // The session ends with the decision that allowed its pull, too.
         let pull_expires = pull.as_ref().and_then(|pull| pull.expires);
         let expires = earliest(authorization.expires, pull_expires);
-        info!(%path, grant = ?authorization.grant, publish = ?own_publish, reads_ticket, ?expires, ?bound, "iroh client admitted");
+        info!(%path, grant = ?authorization.grant, publish = ?own_publish, reads_ticket, ?expires, bounded = start.is_some(), "iroh client admitted");
         Ok(Admitted {
             session,
             driver,
             end: SessionEnd {
                 expires,
-                bound,
+                start,
                 pull_expires,
             },
             recheck,
@@ -357,7 +354,7 @@ impl IrohSessions {
     ) {
         let SessionEnd {
             mut expires,
-            bound,
+            start,
             pull_expires,
         } = end;
         let run = moq_net::time::run(driver);
@@ -368,7 +365,10 @@ impl IrohSessions {
         // change replaces it.
         let mut deciding: Option<Pin<Box<dyn Future<Output = Redecided> + Send + '_>>> = None;
         let ending = loop {
-            let (deadline, bounded) = session_end(expires, bound);
+            let (deadline, bounded) = match start {
+                Some(start) => self.access.session_end(expires, start),
+                None => (expires, false),
+            };
             let changed = async {
                 match access_changes.as_mut() {
                     Some(changes) => changes.changed().await.is_ok(),
@@ -545,8 +545,8 @@ impl Decided {
 struct SessionEnd {
     /// When the decisions that admitted the session expire, `None` for never.
     expires: Option<SystemTime>,
-    /// When the session reaches the relay's `--max-session`, if it presented a credential.
-    bound: Option<SystemTime>,
+    /// When the session was admitted, which `--max-session` runs from, if it presented a credential.
+    start: Option<SystemTime>,
     /// When the decision that allowed the session's pull expires, which no later decision extends.
     pull_expires: Option<SystemTime>,
 }
@@ -639,10 +639,5 @@ mod tests {
             expires: Some(soon),
         });
         assert_eq!(reauthorized(&decision, &grant).ok(), Some(Some(soon)));
-        // The bound still ends the session first when it is earlier.
-        let bound = SystemTime::now() + Duration::from_secs(30);
-        assert_eq!(session_end(Some(soon), Some(bound)), (Some(bound), true));
-        assert_eq!(session_end(Some(soon), None), (Some(soon), false));
-        assert_eq!(session_end(None, Some(bound)), (Some(bound), true));
     }
 }

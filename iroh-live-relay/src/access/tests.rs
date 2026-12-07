@@ -494,6 +494,7 @@ fn the_session_bound_runs_from_the_first_admission() {
     assert_eq!(end, Some(start + Duration::from_secs(3600)));
     let soon = SystemTime::now() + Duration::from_secs(60);
     assert_eq!(access.session_end(Some(soon), start), (Some(soon), false));
+    assert_eq!(access.session_end(None, start), (end, true));
 }
 
 /// The relay's own endpoint id is no principal: its secret key sits in the relay's data directory.
