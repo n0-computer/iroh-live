@@ -41,7 +41,7 @@ struct Current {
 /// What one check of the key file saw.
 #[derive(PartialEq, Eq)]
 enum Seen {
-    /// The file's text, at most [`MAX_KEY_FILE_BYTES`] and one bytes of it.
+    /// The file's text, at most [`MAX_KEY_FILE_BYTES`] of it.
     Text(String),
     /// No file.
     Missing,
@@ -64,13 +64,6 @@ impl KeyFile {
         };
         let text = read_bounded(path)
             .and_then(|text| text.ok_or_else(|| ErrorKind::NotFound.into()))
-            .and_then(|text| {
-                if text.len() > MAX_KEY_FILE_BYTES {
-                    Err(std::io::Error::other(too_large()))
-                } else {
-                    Ok(text)
-                }
-            })
             .map_err(|err| keys_error(err.into()))?;
         let keys = parse_keys(&text).map_err(keys_error)?;
         Ok(Self {
@@ -83,17 +76,12 @@ impl KeyFile {
         })
     }
 
-    /// Returns the keys last parsed, `None` once the file is gone.
-    pub(crate) fn get(&self) -> Arc<Option<JwtVerifier>> {
-        self.current.read().expect("poisoned").keys.clone()
-    }
-
     /// Reads the file again, and reports whether its keys changed.
     ///
-    /// It reads the whole file each time, at most [`MAX_KEY_FILE_BYTES`]
-    /// and one, and compares the text: a file rewritten within the same
-    /// second may keep its size and modification time. A file past the
-    /// limit counts as one that does not parse. A file missing for the
+    /// It reads the whole file each time, at most [`MAX_KEY_FILE_BYTES`],
+    /// and compares the text: a file rewritten within the same second may
+    /// keep its size and modification time. A file past the limit counts as
+    /// one that cannot be read. A file missing for the
     /// first time only refuses new tokens, since an editor or a copy may
     /// replace it by deleting it first, and is gone at the next check. Each
     /// change of state is logged once. It blocks on the file system, so run
@@ -107,7 +95,6 @@ impl KeyFile {
         };
         // Parsed before the lock, which verifiers wait on.
         let parsed = match &seen {
-            Seen::Text(text) if text.len() > MAX_KEY_FILE_BYTES => Some(Err(too_large())),
             Seen::Text(text) => Some(
                 parse_keys(text)
                     .map(JwtVerifier::new)
@@ -150,23 +137,6 @@ impl KeyFile {
         false
     }
 
-    /// Returns the keys a new token is verified with.
-    ///
-    /// # Errors
-    ///
-    /// Fails with the reason when the file is gone, or missing, unreadable or not parsing at the last check.
-    pub(crate) fn for_new_tokens(&self) -> Result<JwtVerifier, &'static str> {
-        let current = self.current.read().expect("poisoned");
-        match (current.keys.as_ref(), current.stale) {
-            (None, _) => Err(GONE),
-            (Some(_), true) => Err(
-                "the relay's JWT key file is missing, unreadable or does not parse, so it refuses \
-                 new JWTs until it is usable",
-            ),
-            (Some(verifier), false) => Ok(verifier.clone()),
-        }
-    }
-
     /// Verifies a JWT with the keys last read.
     ///
     /// A new session is refused while the file is gone or unusable,
@@ -185,16 +155,22 @@ impl KeyFile {
     /// Returns the rejection of a new session while the file is gone or does
     /// not parse, and of a live one once the file is gone.
     pub(crate) fn verifier(&self, event: Event) -> Result<JwtVerifier, Rejection> {
-        match event {
-            Event::Connect => self
-                .for_new_tokens()
-                .map_err(|reason| Rejection::new(reason).with_code(unavailable())),
-            Event::Reauthorize => self
-                .get()
-                .as_ref()
-                .clone()
-                .ok_or_else(|| Rejection::new(GONE)),
-        }
+        let current = self.current.read().expect("poisoned");
+        let new = event == Event::Connect;
+        let reason = match current.keys.as_ref() {
+            Some(keys) if !(new && current.stale) => return Ok(keys.clone()),
+            Some(_) => {
+                "the relay's JWT key file is missing, unreadable or does not parse, so it refuses \
+                 new JWTs until it is usable"
+            }
+            None => "the relay's JWT key file is gone, so it refuses every JWT",
+        };
+        let rejection = Rejection::new(reason);
+        Err(if new {
+            rejection.with_code(unavailable())
+        } else {
+            rejection
+        })
     }
 }
 
@@ -211,14 +187,10 @@ pub(crate) fn unavailable() -> moq_net::Error {
 /// The most bytes the relay reads of its key file, far more than any key set takes.
 const MAX_KEY_FILE_BYTES: usize = 1024 * 1024;
 
-/// Returns why a key file past [`MAX_KEY_FILE_BYTES`] is refused.
-fn too_large() -> String {
-    format!("the file is larger than {MAX_KEY_FILE_BYTES} bytes, more than any key set takes")
-}
-
-/// Reads at most [`MAX_KEY_FILE_BYTES`] and one bytes of the file at `path`, or `None` once it is gone.
+/// Reads the file at `path`, or `None` once it is gone.
 ///
-/// A device or a huge file thus never stalls the reader.
+/// It reads at most [`MAX_KEY_FILE_BYTES`] and one bytes, so a device or a
+/// huge file never stalls the reader, and fails on a file past the limit.
 fn read_bounded(path: &Path) -> std::io::Result<Option<String>> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -228,11 +200,13 @@ fn read_bounded(path: &Path) -> std::io::Result<Option<String>> {
     let mut text = String::new();
     file.take(MAX_KEY_FILE_BYTES as u64 + 1)
         .read_to_string(&mut text)?;
+    if text.len() > MAX_KEY_FILE_BYTES {
+        return Err(std::io::Error::other(format!(
+            "the file is larger than {MAX_KEY_FILE_BYTES} bytes, more than any key set takes"
+        )));
+    }
     Ok(Some(text))
 }
-
-/// Why a JWT is refused once the key file is gone.
-const GONE: &str = "the relay's JWT key file is gone, so it refuses every JWT";
 
 /// Parses a JWK set, or a single JWK.
 fn parse_keys(text: &str) -> Result<KeySet, moq_auth::Error> {
@@ -255,32 +229,51 @@ mod tests {
         key.to_base64().expect("encodes")
     }
 
+    /// A file that turns unusable refuses new tokens, and live sessions keep its last keys until it is usable again.
     #[test]
-    fn a_key_file_keeps_its_keys_until_it_parses_or_is_gone() {
+    fn an_unusable_key_file_keeps_its_keys_for_live_sessions() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("keys.jwk");
-        std::fs::write(&path, jwk()).expect("writes");
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        key.to_file(&path).expect("writes");
         let keys = KeyFile::load(&path).expect("a key");
         assert!(!keys.refresh(), "unchanged");
-        assert!(keys.for_new_tokens().is_ok());
-
-        // Truncated mid-rewrite: the keys last read stay for live sessions,
-        // and new tokens are refused.
-        std::fs::write(&path, "").expect("writes");
-        assert!(!keys.refresh());
-        assert!(keys.get().is_some());
-        assert!(keys.for_new_tokens().is_err());
-
-        std::fs::write(&path, jwk()).expect("writes");
-        assert!(keys.refresh(), "another key");
-        assert!(keys.for_new_tokens().is_ok());
-
-        // Removed, every token is refused.
-        std::fs::remove_file(&path).expect("removes");
-        keys.refresh();
-        assert!(keys.refresh());
-        assert!(keys.get().is_none());
-        assert!(keys.for_new_tokens().is_err());
+        let claims = moq_auth::Claims::default()
+            .with_subscribe(["".parse::<moq_auth::Prefix>().expect("a prefix")]);
+        let token = key.sign(&claims).expect("signed");
+        let peer = iroh::SecretKey::generate().public();
+        let request =
+            |event| PeerRequest::new(peer, moq_ext_access::SessionRequest::default(), event);
+        let huge = format!("{}{}", jwk(), " ".repeat(MAX_KEY_FILE_BYTES));
+        // `None` puts a directory where the file was.
+        let unusable: [(&str, Option<Vec<u8>>); 5] = [
+            ("truncated mid-rewrite", Some(Vec::new())),
+            ("not parsing", Some(b"{".to_vec())),
+            ("not UTF-8", Some(vec![0xff, 0xfe, 0xfd])),
+            ("past the size limit", Some(huge.into_bytes())),
+            ("a directory", None),
+        ];
+        for (case, contents) in unusable {
+            match &contents {
+                Some(bytes) => std::fs::write(&path, bytes).expect("writes"),
+                None => {
+                    std::fs::remove_file(&path).expect("removes");
+                    std::fs::create_dir(&path).expect("a directory");
+                }
+            }
+            assert!(!keys.refresh(), "{case}");
+            assert!(!keys.refresh(), "{case}: unchanged");
+            keys.verify(&token, &request(Event::Connect))
+                .expect_err(case);
+            keys.verify(&token, &request(Event::Reauthorize))
+                .expect(case);
+            if contents.is_none() {
+                std::fs::remove_dir(&path).expect("removes");
+            }
+            key.to_file(&path).expect("writes");
+            assert!(keys.refresh(), "{case}: usable again");
+            keys.verify(&token, &request(Event::Connect)).expect(case);
+        }
     }
 
     /// A file missing at one check refuses new tokens and keeps live sessions; missing at two, it is gone.
@@ -292,87 +285,21 @@ mod tests {
         let keys = KeyFile::load(&path).expect("a key");
         std::fs::remove_file(&path).expect("removes");
         assert!(!keys.refresh(), "a file missing for a moment");
-        assert!(keys.get().is_some(), "live sessions keep the keys");
-        assert!(keys.for_new_tokens().is_err(), "new tokens wait");
+        assert!(
+            keys.verifier(Event::Reauthorize).is_ok(),
+            "live sessions keep the keys"
+        );
+        assert!(keys.verifier(Event::Connect).is_err(), "new tokens wait");
         // Back before the next check: nothing ended.
         std::fs::write(&path, jwk()).expect("writes");
         assert!(keys.refresh(), "another key");
-        assert!(keys.for_new_tokens().is_ok());
+        assert!(keys.verifier(Event::Connect).is_ok());
         std::fs::remove_file(&path).expect("removes");
         assert!(!keys.refresh());
         assert!(keys.refresh(), "still missing: gone");
-        assert!(keys.get().is_none());
+        assert!(keys.verifier(Event::Reauthorize).is_err());
+        assert!(keys.verifier(Event::Connect).is_err());
         assert!(!keys.refresh(), "gone stays gone");
-    }
-
-    /// A file that cannot be read refuses new tokens and keeps live sessions, as one that does not parse.
-    #[test]
-    fn an_unreadable_key_file_refuses_new_tokens_and_keeps_live_ones() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("keys.jwk");
-        std::fs::write(&path, jwk()).expect("writes");
-        let keys = KeyFile::load(&path).expect("a key");
-        // Not UTF-8.
-        std::fs::write(&path, [0xff, 0xfe, 0xfd]).expect("writes");
-        assert!(!keys.refresh());
-        assert!(keys.get().is_some());
-        assert!(keys.for_new_tokens().is_err());
-        assert!(!keys.refresh(), "unchanged");
-        // A directory where the file was.
-        std::fs::remove_file(&path).expect("removes");
-        std::fs::create_dir(&path).expect("a directory");
-        assert!(!keys.refresh());
-        assert!(keys.get().is_some());
-        assert!(keys.for_new_tokens().is_err());
-        std::fs::remove_dir(&path).expect("removes");
-        std::fs::write(&path, jwk()).expect("writes");
-        assert!(keys.refresh());
-        assert!(keys.for_new_tokens().is_ok());
-    }
-
-    /// While the file does not parse, a new session's JWT is refused and a live one's still verifies.
-    #[test]
-    fn a_file_that_does_not_parse_refuses_new_tokens_and_keeps_live_ones() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("keys.jwk");
-        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
-        key.to_file(&path).expect("writes");
-        let keys = KeyFile::load(&path).expect("a key");
-        let claims = moq_auth::Claims::default()
-            .with_subscribe(["".parse::<moq_auth::Prefix>().expect("a prefix")]);
-        let token = key.sign(&claims).expect("signed");
-        let peer = iroh::SecretKey::generate().public();
-        let request =
-            |event| PeerRequest::new(peer, moq_ext_access::SessionRequest::default(), event);
-        keys.verify(&token, &request(Event::Connect))
-            .expect("verifies");
-        std::fs::write(&path, "{").expect("writes");
-        keys.refresh();
-        keys.verify(&token, &request(Event::Connect))
-            .expect_err("a new session while the file does not parse");
-        keys.verify(&token, &request(Event::Reauthorize))
-            .expect("a live session keeps the keys last read");
-    }
-
-    /// A file larger than any key set is not read whole: it loads as an error, and later counts as one that does not parse.
-    #[test]
-    fn a_key_file_past_the_size_limit_is_not_read() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("keys.jwk");
-        let huge = " ".repeat(MAX_KEY_FILE_BYTES + 1);
-        std::fs::write(&path, &huge).expect("writes");
-        let err = KeyFile::load(&path).expect_err("too large");
-        assert!(format!("{err:#}").contains("larger"), "{err:#}");
-
-        std::fs::write(&path, jwk()).expect("writes");
-        let keys = KeyFile::load(&path).expect("a key");
-        std::fs::write(&path, format!("{}{huge}", jwk())).expect("writes");
-        assert!(!keys.refresh(), "a file past the limit");
-        assert!(keys.get().is_some(), "the keys last read stay");
-        assert!(
-            keys.for_new_tokens().is_err(),
-            "new tokens wait for a usable file"
-        );
     }
 
     #[test]
@@ -393,5 +320,8 @@ mod tests {
         assert!(matches!(err, Error::Keys { .. }), "{err:#}");
         let err = KeyFile::load(&dir.path().join("missing")).expect_err("no file");
         assert!(matches!(err, Error::Keys { .. }), "{err:#}");
+        std::fs::write(&path, " ".repeat(MAX_KEY_FILE_BYTES + 1)).expect("writes");
+        let err = KeyFile::load(&path).expect_err("too large");
+        assert!(format!("{err:#}").contains("larger"), "{err:#}");
     }
 }

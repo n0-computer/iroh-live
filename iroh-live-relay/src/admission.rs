@@ -32,14 +32,14 @@ use std::time::SystemTime;
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, Grant, SessionRequest,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
     policy::{self, DynPolicy, Event, PeerRequest, Rejection},
 };
-use moq_ext_access::policy::Chain;
+use moq_ext_access::policy::{Chain, decide_within};
 use moq_net::{Prefix, Prefixes};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{
     Access, AccessMode, Error, paths,
@@ -199,13 +199,24 @@ impl Access {
 
     /// Starts and holds the pull of `ticket` for a session that named it as `name`, if the session may pull.
     ///
-    /// As [`start_pull`](Self::start_pull), and the pull is then held
-    /// alongside the session, so a session that names an unreachable ticket
-    /// still starts. Dropping the returned pull releases the session's hold.
+    /// A session pulls only if it reads the ticket's path. With
+    /// `--open-pulls` that is enough. Without, the relay's pull policy must
+    /// also accept `request` at the ticket's path, which takes an rcan chain.
+    /// So a session policy that narrows what a chain reads also keeps it
+    /// from pulling. A browser has no request to pass, since a JWT never
+    /// pulls. Returns `None` for a session that reads the path but may not
+    /// pull: it reads what the publisher pushed there. A pull comes with when
+    /// the decision that allowed it expires, `None` for never, which the
+    /// session must not outlive.
+    ///
+    /// The pull is held alongside the session, so a session that names an
+    /// unreachable ticket still starts. Dropping the returned pull releases
+    /// the session's hold.
     ///
     /// # Errors
     ///
-    /// As [`start_pull`](Self::start_pull).
+    /// Fails with [`Error::PullDenied`] for a session that may not read the
+    /// path, and as [`Pulls::start`] does.
     pub(crate) async fn pull_ticket(
         &self,
         pulls: &Pulls,
@@ -215,10 +226,28 @@ impl Access {
         reads_ticket: bool,
         request: Option<&PeerRequest>,
     ) -> Result<Option<HeldPull>, Error> {
-        let started = self
-            .start_pull(pulls, client, &name, ticket, reads_ticket, request)
-            .await?;
-        Ok(started.map(|(pull, expires)| HeldPull {
+        if !reads_ticket {
+            return Err(e!(Error::PullDenied {
+                path: ticket.path().clone()
+            }));
+        }
+        let may_pull = if self.open_pulls {
+            Some(None)
+        } else if let (Some(policy), Some(request)) = (&self.pull_tokens, request) {
+            decide_within(&**policy, request, DECIDE_TIMEOUT)
+                .await
+                .ok()
+                .filter(|auth| auth.grant.allows_subscribe(ticket.path().as_str()))
+                .map(|auth| auth.expires)
+        } else {
+            None
+        };
+        let Some(expires) = may_pull else {
+            debug!(path = %ticket.path(), "serving the ticket's path without a pull");
+            return Ok(None);
+        };
+        let pull = pulls.start(client, &name, ticket)?;
+        Ok(Some(HeldPull {
             _task: AbortOnDropHandle::new(tokio::spawn(async move {
                 match pull.connected().await {
                     Ok(()) => Some(pull),

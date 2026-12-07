@@ -290,35 +290,24 @@ fn attach_relay(
     Ok(link)
 }
 
-/// Ends the process with an error once `relay` refuses the link's token for good.
+/// Ends the process with an error once `relay` refuses the link's token.
 ///
 /// A refused link would otherwise redial in silence, which looks like a
-/// relay that is down. An expired token ends it at once. Any other refusal
-/// ends it only once it lasted [`LASTING_REFUSAL`], since a relay may refuse
-/// for a moment while its keys change, and the link redials meanwhile.
+/// relay that is down. A relay that cannot read its keys answers with a
+/// failed dial, not a refusal, so a refusal is final.
 fn exit_on_refusal(link: RelayLink, relay: EndpointId) {
     tokio::spawn(async move {
         let mut status = link.status();
-        let mut refusals = Refusals::default();
         loop {
             let current = status.get();
-            let Some(exit_at) = refusals.exit_at(current, tokio::time::Instant::now()) else {
+            let RelayStatus::Refused(refusal) = current else {
                 if status.updated().await.is_err() {
                     return;
                 }
                 continue;
             };
-            tokio::select! {
-                () = tokio::time::sleep_until(exit_at) => {}
-                updated = status.updated() => {
-                    if updated.is_err() {
-                        return;
-                    }
-                    continue;
-                }
-            }
-            let why = match current {
-                RelayStatus::Refused(Refusal::Expired) => "the token expired; sign a fresh one",
+            let why = match refusal {
+                Refusal::Expired => "the token expired; sign a fresh one",
                 _ => {
                     "it admits only token holders, and does not accept this token, or there \
                      is none; pass one with --relay-token-file"
@@ -329,39 +318,6 @@ fn exit_on_refusal(link: RelayLink, relay: EndpointId) {
             crate::shutdown::exit_at_once(1);
         }
     });
-}
-
-/// How long a relay's refusal of the token, other than as expired, must last before `irl publish` exits.
-///
-/// Longer than a few redials with the link's backoff.
-const LASTING_REFUSAL: Duration = Duration::from_secs(10);
-
-/// Tracks a relay link's refusals, to tell a lasting one from a passing one.
-#[derive(Debug, Default)]
-struct Refusals {
-    /// When the link started reporting a refusal without a status in between.
-    since: Option<tokio::time::Instant>,
-}
-
-impl Refusals {
-    /// Records that the link reports `status` at `now`, and returns when to exit if it stays.
-    ///
-    /// An expired token exits at once, any other refusal once it lasted
-    /// [`LASTING_REFUSAL`], and any other status not at all.
-    fn exit_at(
-        &mut self,
-        status: RelayStatus,
-        now: tokio::time::Instant,
-    ) -> Option<tokio::time::Instant> {
-        match status {
-            RelayStatus::Refused(Refusal::Expired) => Some(now),
-            RelayStatus::Refused(_) => Some(*self.since.get_or_insert(now) + LASTING_REFUSAL),
-            _ => {
-                self.since = None;
-                None
-            }
-        }
-    }
 }
 
 /// Prints a QR code of `ticket`, unless `no_qr` suppresses it.
@@ -378,37 +334,6 @@ pub(crate) fn print_qr(ticket: &str, no_qr: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A refusal that passes, as while a relay's key file is rewritten, does not exit; a lasting one or an expired token does.
-    #[test]
-    fn only_a_lasting_refusal_exits() {
-        let start = tokio::time::Instant::now();
-        let at = |secs: u64| start + Duration::from_secs(secs);
-        let refused = RelayStatus::Refused(Refusal::Unauthorized);
-        let mut refusals = Refusals::default();
-        assert_eq!(refusals.exit_at(RelayStatus::Connected, at(0)), None);
-        assert_eq!(
-            refusals.exit_at(refused, at(1)),
-            Some(at(1) + LASTING_REFUSAL)
-        );
-        // Still refused on a redial: the deadline stays where it was.
-        assert_eq!(
-            refusals.exit_at(refused, at(3)),
-            Some(at(1) + LASTING_REFUSAL)
-        );
-        // A redial that is not refused, such as while the relay cannot read
-        // its keys, starts over.
-        assert_eq!(refusals.exit_at(RelayStatus::Reconnecting, at(4)), None);
-        assert_eq!(
-            refusals.exit_at(refused, at(5)),
-            Some(at(5) + LASTING_REFUSAL)
-        );
-        assert_eq!(refusals.exit_at(RelayStatus::Connected, at(6)), None);
-        assert_eq!(
-            refusals.exit_at(RelayStatus::Refused(Refusal::Expired), at(7)),
-            Some(at(7))
-        );
-    }
 
     #[test]
     fn the_progress_line_leaves_out_the_tickets_token() {
