@@ -4754,7 +4754,6 @@ name = "moq-auth"
 version = "0.2.1"
 source = "git+https://github.com/moq-dev/moq?rev=f0aaaac39#f0aaaac395b63dd17805616daa893f439b85a75e"
 dependencies = [
- "axum",
  "base64 0.23.1",
  "jsonwebtoken",
  "kio",

@@ -14,7 +14,6 @@ use std::{
 };
 
 use iroh::{
-    EndpointId,
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
@@ -30,7 +29,6 @@ use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
     Access,
-    access::session_end,
     admission::{HeldPull, requested_ticket},
     paths,
     pull::{Client, Pulls},
@@ -113,20 +111,11 @@ impl IrohSessions {
         let Admitted {
             session,
             driver,
-            expires,
-            bound,
+            end,
             recheck,
             access_changes,
-            pull,
-            pull_expires,
+            pull: _pull,
         } = admitted;
-        // Held while the session runs.
-        let _pull = pull;
-        let end = SessionEnd {
-            expires,
-            bound,
-            pull_expires,
-        };
         self.run(session, driver, end, &recheck, access_changes)
             .await;
         Ok(())
@@ -148,8 +137,17 @@ impl IrohSessions {
         let session = SessionRequest::from_handshake(&handshake);
         let path = session.path().to_owned();
         // A ticket the relay pulls for the session, read under the name it asked for.
+        // It comes with the request at the ticket's path, which decides
+        // whether the session reads and pulls the ticket.
         let requested = match requested_ticket(handshake.path()) {
-            Ok(requested) => requested,
+            Ok(requested) => requested.map(|(name, ticket)| {
+                let at_ticket = PeerRequest::new(
+                    peer,
+                    session.clone().with_path(ticket.path().as_str()),
+                    Event::Connect,
+                );
+                (name, ticket, at_ticket)
+            }),
             Err(err) => {
                 info!(error = %err, "refusing an iroh client");
                 handshake.close(moq_net::Error::Unauthorized);
@@ -163,10 +161,10 @@ impl IrohSessions {
         access_changes.mark_unchanged();
         let admitted = match &requested {
             None => self.decide(&dialed).await.map(|authorization| {
-                let recheck = (authorization.grant.clone(), dialed.clone());
-                (authorization, false, vec![recheck])
+                let recheck = vec![Decided::new(authorization.grant.clone(), &dialed)];
+                (authorization, false, recheck)
             }),
-            Some((_, ticket)) => self.decide_ticket(peer, &dialed, ticket).await,
+            Some((_, ticket, at_ticket)) => self.decide_ticket(&dialed, ticket, at_ticket).await,
         };
         // A decision that expired already is refused here, or the session
         // would be asked to reconnect as soon as it ran, again and again.
@@ -180,7 +178,7 @@ impl IrohSessions {
             }
             Ok((authorization, reads_ticket, decided))
         });
-        let (authorization, reads_ticket, decided) = match admitted {
+        let (authorization, reads_ticket, recheck) = match admitted {
             Ok(admitted) => admitted,
             Err(rejection) => {
                 info!(
@@ -192,26 +190,13 @@ impl IrohSessions {
                 return Err(AcceptError::from_err(rejection));
             }
         };
-        let bound = session
-            .presents_credential()
-            .then(|| self.access.session_bound())
-            .flatten();
-        let recheck = decided
-            .into_iter()
-            .map(|(grant, request)| Decided {
-                request: PeerRequest::new(
-                    *request.peer(),
-                    request.request().clone(),
-                    Event::Reauthorize,
-                ),
-                grant,
-            })
-            .collect();
+        // A session that presents a credential ends at `--max-session` from now.
+        let start = session.presents_credential().then(SystemTime::now);
         // The ticket's broadcast, mounted at the name the session asked for.
         // A session that cannot have it there is refused rather than served
         // the cluster at that name, where others may publish.
         let mounted = match &requested {
-            Some((name, ticket)) => match crate::pull::mounted(&self.cluster, name, ticket) {
+            Some((name, ticket, _)) => match crate::pull::mounted(&self.cluster, name, ticket) {
                 Some(mounted) => Some(mounted),
                 None => {
                     info!("refusing an iroh client whose ticket cannot be mounted");
@@ -222,12 +207,7 @@ impl IrohSessions {
             None => None,
         };
         let pull = match &requested {
-            Some((name, ticket)) => {
-                let at_ticket = PeerRequest::new(
-                    peer,
-                    session.clone().with_path(ticket.path().as_str()),
-                    Event::Connect,
-                );
+            Some((name, ticket, at_ticket)) => {
                 let pull = self
                     .access
                     .pull_ticket(
@@ -236,7 +216,7 @@ impl IrohSessions {
                         name.clone(),
                         ticket,
                         reads_ticket,
-                        Some(&at_ticket),
+                        Some(at_ticket),
                     )
                     .await;
                 match pull {
@@ -267,7 +247,7 @@ impl IrohSessions {
         // A session that names a ticket reads the pulled broadcast at that
         // name, if the decision at the ticket's path lets it read there.
         let mut reads = grant.subscribe.clone();
-        if let Some((name, _)) = &requested
+        if let Some((name, _, _)) = &requested
             && reads_ticket
             && let Ok(alias) = name.parse::<Prefix>()
         {
@@ -299,16 +279,18 @@ impl IrohSessions {
         // The session ends with the decision that allowed its pull, too.
         let pull_expires = pull.as_ref().and_then(|pull| pull.expires);
         let expires = earliest(authorization.expires, pull_expires);
-        info!(%path, grant = ?authorization.grant, publish = ?own_publish, reads_ticket, ?expires, ?bound, "iroh client admitted");
+        info!(%path, grant = ?authorization.grant, publish = ?own_publish, reads_ticket, ?expires, bounded = start.is_some(), "iroh client admitted");
         Ok(Admitted {
             session,
             driver,
-            expires,
-            bound,
+            end: SessionEnd {
+                expires,
+                start,
+                pull_expires,
+            },
             recheck,
             access_changes,
             pull,
-            pull_expires,
         })
     }
 
@@ -322,26 +304,21 @@ impl IrohSessions {
     ///
     /// The session's own rights are decided at the path it dialed, where a
     /// rejection only leaves it without them. Whether it reads the ticket is
-    /// decided at the ticket's path, which must admit the session. Returns
-    /// the authorization, whether it reads the ticket, and each decision that
-    /// admitted it.
+    /// decided `at_ticket`, the request at the ticket's path, which must
+    /// admit the session. Returns the authorization, whether it reads the
+    /// ticket, and each decision that admitted it.
     async fn decide_ticket(
         &self,
-        peer: EndpointId,
         dialed: &PeerRequest,
         ticket: &BroadcastTicket,
-    ) -> Result<(Authorization, bool, Vec<(Grant, PeerRequest)>), policy::Rejection> {
-        let at_ticket = PeerRequest::new(
-            peer,
-            dialed.request().clone().with_path(ticket.path().as_str()),
-            Event::Connect,
-        );
-        let mount = self.decide(&at_ticket).await?;
+        at_ticket: &PeerRequest,
+    ) -> Result<(Authorization, bool, Vec<Decided>), policy::Rejection> {
+        let mount = self.decide(at_ticket).await?;
         let reads_ticket = mount.grant.allows_subscribe(ticket.path().as_str());
-        let mut decided = vec![(mount.grant.clone(), at_ticket)];
+        let mut decided = vec![Decided::new(mount.grant.clone(), at_ticket)];
         let own = match self.decide(dialed).await {
             Ok(own) => {
-                decided.push((own.grant.clone(), dialed.clone()));
+                decided.push(Decided::new(own.grant.clone(), dialed));
                 own
             }
             Err(rejection) => {
@@ -352,11 +329,10 @@ impl IrohSessions {
                 Authorization::default()
             }
         };
-        let expires = [mount.expires, own.expires].into_iter().flatten().min();
         Ok((
             Authorization {
                 grant: own.grant,
-                expires,
+                expires: earliest(mount.expires, own.expires),
             },
             reads_ticket,
             decided,
@@ -378,7 +354,7 @@ impl IrohSessions {
     ) {
         let SessionEnd {
             mut expires,
-            bound,
+            start,
             pull_expires,
         } = end;
         let run = moq_net::time::run(driver);
@@ -389,7 +365,10 @@ impl IrohSessions {
         // change replaces it.
         let mut deciding: Option<Pin<Box<dyn Future<Output = Redecided> + Send + '_>>> = None;
         let ending = loop {
-            let (deadline, bounded) = session_end(expires, bound);
+            let (deadline, bounded) = match start {
+                Some(start) => self.access.session_end(expires, start),
+                None => (expires, false),
+            };
             let changed = async {
                 match access_changes.as_mut() {
                     Some(changes) => changes.changed().await.is_ok(),
@@ -487,24 +466,7 @@ impl IrohSessions {
                 );
                 return Ok(current);
             }
-            match (&decision, reauthorized(&decision, &decided.grant)) {
-                (_, Ok(now)) => expires = [expires, now].into_iter().flatten().min(),
-                (Err(rejection), Err(ending)) => {
-                    info!(
-                        reason = rejection.reason(),
-                        code = %rejection.code(),
-                        "the access changed and the policy now rejects the session, closing it",
-                    );
-                    return Err(ending);
-                }
-                (Ok(authorization), Err(ending)) => {
-                    info!(
-                        grant = ?authorization.grant,
-                        "the access changed the session's grant, asking the client to reconnect",
-                    );
-                    return Err(ending);
-                }
-            }
+            expires = earliest(expires, reauthorized(&decision, &decided.grant)?);
         }
         debug!("the access changed, and the session's grant did not");
         Ok(expires)
@@ -539,8 +501,21 @@ fn reauthorized(
     admitted: &Grant,
 ) -> Result<Option<SystemTime>, Ending> {
     match decision {
-        Err(rejection) => Err(Ending::Close(rejection.code().clone())),
-        Ok(authorization) if authorization.grant != *admitted => Err(Ending::Reconnect),
+        Err(rejection) => {
+            info!(
+                reason = rejection.reason(),
+                code = %rejection.code(),
+                "the access changed and the policy now rejects the session, closing it",
+            );
+            Err(Ending::Close(rejection.code().clone()))
+        }
+        Ok(authorization) if authorization.grant != *admitted => {
+            info!(
+                grant = ?authorization.grant,
+                "the access changed the session's grant, asking the client to reconnect",
+            );
+            Err(Ending::Reconnect)
+        }
         Ok(authorization) => Ok(authorization.expires),
     }
 }
@@ -552,12 +527,26 @@ struct Decided {
     grant: Grant,
 }
 
+impl Decided {
+    /// Creates the decision that `request` made with `grant`, to make again as a reauthorization.
+    fn new(grant: Grant, request: &PeerRequest) -> Self {
+        Self {
+            request: PeerRequest::new(
+                *request.peer(),
+                request.request().clone(),
+                Event::Reauthorize,
+            ),
+            grant,
+        }
+    }
+}
+
 /// When an admitted session ends.
 struct SessionEnd {
     /// When the decisions that admitted the session expire, `None` for never.
     expires: Option<SystemTime>,
-    /// When the session reaches the relay's `--max-session`, if it presented a credential.
-    bound: Option<SystemTime>,
+    /// When the session was admitted, which `--max-session` runs from, if it presented a credential.
+    start: Option<SystemTime>,
     /// When the decision that allowed the session's pull expires, which no later decision extends.
     pull_expires: Option<SystemTime>,
 }
@@ -571,18 +560,13 @@ fn earliest(a: Option<SystemTime>, b: Option<SystemTime>) -> Option<SystemTime> 
 struct Admitted {
     session: moq_net::Session,
     driver: moq_net::Driver,
-    /// When the decisions that admitted the session expire, `None` for never.
-    expires: Option<SystemTime>,
-    /// When the session reaches the relay's `--max-session`, if it presented a credential.
-    bound: Option<SystemTime>,
+    end: SessionEnd,
     /// The decisions to make again when the access changes.
     recheck: Vec<Decided>,
     /// Sees the access changes since the session was decided.
     access_changes: watch::Receiver<u64>,
-    /// The pull of the ticket the session named.
+    /// The pull of the ticket the session named, held while the session runs.
     pull: Option<HeldPull>,
-    /// When the decision that allowed the pull expires, `None` for never or no pull.
-    pull_expires: Option<SystemTime>,
 }
 
 /// Waits until `deadline`, or forever without one.
@@ -655,10 +639,5 @@ mod tests {
             expires: Some(soon),
         });
         assert_eq!(reauthorized(&decision, &grant).ok(), Some(Some(soon)));
-        // The bound still ends the session first when it is earlier.
-        let bound = SystemTime::now() + Duration::from_secs(30);
-        assert_eq!(session_end(Some(soon), Some(bound)), (Some(bound), true));
-        assert_eq!(session_end(Some(soon), None), (Some(soon), false));
-        assert_eq!(session_end(None, Some(bound)), (Some(bound), true));
     }
 }
