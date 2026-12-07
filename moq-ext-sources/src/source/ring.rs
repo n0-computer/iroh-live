@@ -241,7 +241,11 @@ fn flush(
     }
     let frame = audio::Frame::new(timestamp, data.into());
     // An error only means no broadcast is attached, and the frame is dropped.
-    let _ = fanout.send(PcmFrame { frame, gap });
+    let _ = fanout.send(PcmFrame {
+        frame,
+        sent_at: std::time::Instant::now(),
+        gap,
+    });
 }
 
 #[cfg(test)]
