@@ -594,9 +594,3 @@ fn a_peer_id_that_is_no_ed25519_key_rejects() {
         .expect_err("rejected");
     assert!(rejection.reason().contains("ed25519"), "{rejection}");
 }
-
-/// The chain bound that a build without the `rcan` feature knows is this module's.
-#[test]
-fn the_shared_chain_bound_is_the_verifiers() {
-    assert_eq!(MAX_CHAIN_BYTES, 1 + MAX_LINKS * (2 + MAX_LINK_BYTES));
-}

@@ -431,10 +431,10 @@ mod tests {
     fn an_unidentified_client_presenting_a_chain_is_refused() {
         let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
         let (access, _dir) = keyed(&key);
-        let chain = format!("{}abc", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+        let chain = "rcan2:abc";
         for request in [
             request(Some(&format!("jwt={chain}")), None),
-            request(None, Some(&chain)),
+            request(None, Some(chain)),
         ] {
             let session = session_of(&request, false).expect("a session");
             let rejection = access

@@ -236,7 +236,7 @@ fn a_private_relay_never_takes_a_credential_for_none() {
         }
     }
     // A chain on a relay that verifies only JWTs, and the other way round.
-    let chain = format!("{}x", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+    let chain = "rcan2:x";
     let rejection =
         iroh_client(&keyed, SessionRequest::default().with_token(chain)).expect_err("no principal");
     assert!(rejection.reason().contains("no rcan chains"), "{rejection}");
