@@ -119,9 +119,12 @@ pub enum Error {
         #[error(source, std_err)]
         source: Arc<AnyError>,
     },
-    /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
-    #[error("invalid broadcast ticket: {reason}")]
+    /// A string is not a [`Ticket`](crate::Ticket), or not of the kind asked for.
+    #[error("invalid ticket: {reason}")]
     InvalidTicket { reason: &'static str },
+    /// A ticket is of a kind or version this build does not know, from a newer iroh-live.
+    #[error("this ticket needs a newer iroh-live (ticket kind {kind}), please upgrade")]
+    NewerTicket { kind: u32 },
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,

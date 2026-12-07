@@ -147,6 +147,6 @@ pub use self::{
     relay::{RelayConfig, RelayLink, RelayStatus},
     route::Subscription,
     session::Session,
-    ticket::BroadcastTicket,
+    ticket::{BroadcastTicket, Ticket},
     value::ValueReader,
 };

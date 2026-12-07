@@ -449,16 +449,16 @@ mod tests {
 
     /// A browser cannot publish at the name a pull is read under.
     ///
-    /// Pulls are read at the ticket's spelling, which always has a `/` between
-    /// the endpoint id and the name.
+    /// Pulls are read at the ticket's spelling, which is outside `anon/`.
     #[test]
     fn a_browser_cannot_publish_at_a_pulled_name() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         let path = LiveLayout::default().path(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
         let full = ticket.to_string();
-        let bare = full.strip_prefix("ilv1:").expect("a ticket prefix");
+        let bare = full.strip_prefix("irl:").expect("a ticket prefix");
         assert!(!a_browser_may_publish(&full));
+        assert!(!a_browser_may_publish(&full.to_ascii_uppercase()));
         assert!(!a_browser_may_publish(bare));
     }
 
