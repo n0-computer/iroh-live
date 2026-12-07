@@ -287,6 +287,11 @@ impl IrohSessions {
             })
             .transpose()
             .map_err(AcceptError::from_err)?;
+        // No `requests()` here: on moq-lite-07 the session answers a token a
+        // client presents in band with AUTH_ERROR (unsupported), and grants its
+        // connection credential only what these scoped handles allow. A client
+        // with renewed tokens keeps the session and presents them on the redial
+        // that the expiry's GOAWAY asks for.
         let mut handshake = handshake;
         if let Some(serving) = serving {
             handshake = handshake.with_publisher(serving);

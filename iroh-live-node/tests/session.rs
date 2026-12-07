@@ -4,7 +4,10 @@ mod common;
 
 use std::{num::NonZeroU64, time::Duration};
 
-use common::{Peer, TIMEOUT, TestBroadcast, eventually, publish, read_counter, step, subscription};
+use common::{
+    Peer, TIMEOUT, TestBroadcast, announced, eventually, publish, read_counter, stays_pending,
+    step, subscription,
+};
 use iroh_live_node::{Audience, ConnectOptions, Direction, Error, Reach};
 use moq_net::{
     broadcast,
@@ -465,6 +468,74 @@ fn sessions_with(node: &Peer, peer: &Peer) -> usize {
         .into_iter()
         .filter(|session| session.peer() == peer.id())
         .count()
+}
+
+/// How long a test waits to see that something does not happen.
+const QUIET: Duration = Duration::from_secs(2);
+
+/// A moq-lite-07 client that dials a node sees the node's own publications, never a peer's.
+///
+/// moq-lite-07 carries routes learned from other peers only from an origin that
+/// proxies. The node's route table does not, and every session is served the
+/// table's local view, which hides learned routes either way. So a broadcast
+/// bob reads from alice reaches bob's table but not the client.
+#[tokio::test]
+#[traced_test]
+async fn a_moq_lite_07_client_sees_only_the_nodes_own_publications() {
+    let alice = Peer::spawn().await;
+    let bob = Peer::spawn().await;
+    let carol = Peer::spawn().await;
+    let alice_cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let bob_cam = publish(&bob.node, bob.path("cam"), Audience::Granted).expect("publish");
+    step("alice connects", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("alice's dial failed");
+    // Bob reads alice's broadcast, so his table holds a live route to it.
+    let subscribed = step(
+        "bob subscribes to alice",
+        bob.node
+            .subscribe(alice_cam.path(), Reach::Direct(alice.id())),
+    )
+    .await
+    .expect("bob's subscribe failed");
+    read_counter(&subscribed.broadcast()).await;
+
+    let newest = moq_net::ALPNS[0];
+    assert_eq!(newest, "moq-lite-07");
+    let connection = step(
+        "carol dials bob",
+        carol
+            .endpoint
+            .connect(bob.endpoint.addr(), newest.as_bytes()),
+    )
+    .await
+    .expect("carol's dial failed");
+    let transport = moq_transport_iroh::Transport::new(connection).expect("a MoQ ALPN");
+    let seen = origin(9);
+    let mut announcements = seen.consume().announced();
+    let (_session, driver) = step(
+        "carol's handshake",
+        moq_net::Client::new()
+            .with_subscriber(seen.clone())
+            .connect(moq_net::clock::Instant::now(), transport),
+    )
+    .await
+    .expect("carol's handshake failed");
+    let _driver = n0_future::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        moq_net::clock::run(driver).await;
+    }));
+
+    announced(&mut announcements, bob_cam.path().as_str()).await;
+    stays_pending(
+        "bob forwarded alice's route to carol",
+        QUIET,
+        announced(&mut announcements, alice_cam.path().as_str()),
+    )
+    .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
 }
 
 /// Returns an origin that runs on its own, with routes attributed to `hop`.
