@@ -189,9 +189,18 @@ const MAX_KEY_FILE_BYTES: usize = 1024 * 1024;
 
 /// Reads the file at `path`, or `None` once it is gone.
 ///
-/// It reads at most [`MAX_KEY_FILE_BYTES`] and one bytes, so a device or a
-/// huge file never stalls the reader, and fails on a file past the limit.
+/// It reads at most [`MAX_KEY_FILE_BYTES`] and one bytes, so a huge file
+/// never stalls the reader, and fails on a file past the limit. It fails on
+/// anything but a regular file too: opening a pipe blocks until it has a
+/// writer, and one that a shell's process substitution made reads empty at
+/// the second check.
 fn read_bounded(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(std::io::Error::other("not a regular file")),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
@@ -323,5 +332,37 @@ mod tests {
         std::fs::write(&path, " ".repeat(MAX_KEY_FILE_BYTES + 1)).expect("writes");
         let err = KeyFile::load(&path).expect_err("too large");
         assert!(format!("{err:#}").contains("larger"), "{err:#}");
+    }
+
+    /// A pipe is no key file: opening one would block the reader, and it reads empty the second time.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_refused_rather_than_read() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let fifo = dir.path().join("keys.fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("runs mkfifo");
+        assert!(made.success());
+        // On a thread, since a reader that opens the pipe never returns.
+        let within = |check: Box<dyn FnOnce() -> bool + Send>| {
+            let (done, result) = std::sync::mpsc::channel();
+            std::thread::spawn(move || done.send(check()).ok());
+            result.recv_timeout(std::time::Duration::from_secs(5))
+        };
+        let path = fifo.clone();
+        let refused = within(Box::new(move || KeyFile::load(&path).is_err()));
+        assert_eq!(refused, Ok(true), "loading a pipe");
+
+        let path = dir.path().join("keys.jwk");
+        std::fs::write(&path, jwk()).expect("writes");
+        let keys = KeyFile::load(&path).expect("a key");
+        std::fs::rename(&fifo, &path).expect("replaces the file");
+        let live = keys.clone();
+        let unchanged = within(Box::new(move || !live.refresh()));
+        assert_eq!(unchanged, Ok(true), "checking a pipe");
+        assert!(keys.verifier(Event::Connect).is_err(), "new tokens wait");
+        assert!(keys.verifier(Event::Reauthorize).is_ok());
     }
 }

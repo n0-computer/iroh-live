@@ -106,8 +106,8 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   except that it publishes under `live/` and `rooms/` only at its
   [own paths](#access). A token that does not verify is refused, and so is one the media relay
   has no key or principal for, a SETUP token of another kind, and one that
-  is not UTF-8. A session that presents a credential never falls back to
-  the public area, so a client that expects its token to be checked never
+  is not UTF-8. A new session that presents a credential never falls back
+  to the public area, so a client that expects its token to be checked never
   ends up anonymous.
 - A session without any credential gets exactly the `--auth-public-*`
   prefixes, rooted at `/`, for both kinds of client alike. Without
@@ -186,8 +186,8 @@ whatever its client.
 ### Key changes
 
 The media relay reads the key file again when it changes, and checks it once
-a second. A new session sees the change at once, and every live iroh session
-is decided again:
+a second. A new session sees the change from that check on, and every live
+iroh session is decided again:
 
 - A session whose token no longer verifies closes as unauthorized.
 - A session whose token still verifies but now grants something else, more
@@ -284,7 +284,9 @@ JWT claims cannot tell reading from pulling, so a JWT never pulls without
 lets a JWT that reads the ticket's path pull it.
 
 A media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
-With `--auth-url`, unidentified clients pull nothing. A session that names a ticket but
+With `--auth-url`, unidentified clients pull nothing, and the media relay
+neither mounts a ticket for them nor checks who owns its path: the server
+decides the path they dialed as it is. A session that names a ticket but
 may not pull it still reads the ticket's path, if it may read there. It then
 gets what the publisher pushed, and waits for a publisher that has not pushed
 yet. The media relay refuses a session that names a ticket with a token, since
@@ -299,7 +301,8 @@ The media relay serves only a ticket whose path is its peer's own, such as
 `live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`. It refuses a session
 that names any other ticket with `NotOwner`, whether it would pull the ticket
 or read what was pushed there, since a viewer takes what it reads for the
-ticket peer's broadcast. A viewer's node refuses such a ticket too, before it
+ticket peer's broadcast. The media relay logs that reason. An iroh client
+sees its session close as unauthorized, and an unidentified one as forbidden. A viewer's node refuses such a ticket too, before it
 dials the media relay. A pull ends ten seconds after the last session that
 named it.
 
@@ -316,7 +319,7 @@ new endpoint id chooses those, so a client allowed to pull can make the
 media relay send QUIC packets to any address, internal ones included, and
 connect to any relay URL over HTTPS. What it sends there is a QUIC handshake
 or an iroh relay request it does not choose, and it reads no answer. The
-pull right and the limits below bound this. Grant pulls only to clients you
+pull right and the limits above bound this. Grant pulls only to clients you
 trust that far, or run the media relay where its network reaches nothing it
 must not.
 

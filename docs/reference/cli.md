@@ -8,8 +8,9 @@ Every feature but `qlog` is on by default, and the Linux-only ones compile to
 nothing on macOS and Windows. The [features reference](features.md#iroh-live-cli) lists
 them. `record` and `run` never open a window.
 
-Every command reads its key from `IROH_SECRET` when it is set, so its
-tickets survive a restart, and its log filter from `RUST_LOG`. Without
+Every command that binds an endpoint reads its key from `IROH_SECRET` when
+it is set, unless `--key` names a stored key, so its tickets survive a
+restart, and its log filter from `RUST_LOG`. Without
 `RUST_LOG`, only errors are logged. See
 [Environment variables](#environment-variables).
 
