@@ -203,10 +203,11 @@ impl QrLayout {
 
 /// Encodes a ticket as a QR code at the lowest error correction level.
 ///
-/// A ticket is about 72 bytes, which fits version 4 (33 modules) only at level
-/// L. At the default level it grows to version 5 (37 modules), which leaves
-/// the code too little quiet zone on this panel for a phone to read it. The
-/// panel is clean and close, so it needs little error correction.
+/// A ticket in its uppercase QR form is about 85 characters, which QR's
+/// alphanumeric mode fits in version 4 (33 modules) at level L. A larger
+/// version, such as version 5 (37 modules), leaves the code too little quiet
+/// zone on this panel for a phone to read it. The panel is clean and close,
+/// so it needs little error correction.
 fn ticket_qr(data: &str) -> Result<QrCode, QrError> {
     QrCode::with_error_correction_level(data.as_bytes(), EcLevel::L)
 }
@@ -347,8 +348,9 @@ pub(crate) fn clear_display() -> n0_error::Result<()> {
 mod tests {
     use super::*;
 
-    /// A ticket as `irl publish` and this demo print it.
-    const TICKET: &str = "ilv1:xq2zp5bk3o4rbi5kx7ncymbkjrmdlbm3lqkv3wuiixu3vo5mbfqq/live/~/pi-zero";
+    /// A ticket as this demo shows it, in the uppercase form of `BroadcastTicket::to_qr_string`.
+    const TICKET: &str =
+        "IRL:ADVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCYAYBARWGS5TFAAAQO4DJFV5GK4TP";
 
     /// A ticket QR is 33 modules wide and gets three pixels per module.
     ///

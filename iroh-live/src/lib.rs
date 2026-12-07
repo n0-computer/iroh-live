@@ -78,6 +78,7 @@ router.shutdown().await?;
 //!   [`Node::mount`].
 //! - [`layout::LiveLayout`]: the `<root>/<peer>/<name>` path convention.
 //! - [`BroadcastTicket`]: a publisher's endpoint id and the path of a broadcast.
+//! - [`Ticket`]: any ticket string, a broadcast or a room to join.
 //! - [`calls::Calls`]: one-to-one calls.
 #![cfg_attr(
     feature = "rooms",
@@ -200,8 +201,8 @@ pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
     NodeConfig, Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session,
-    Subscription, UnpublishOnDrop, ValueError, ValueReader, ValueWriter, crypto_provider, layout,
-    load_or_create_secret_key,
+    Subscription, Ticket, UnpublishOnDrop, ValueError, ValueReader, ValueWriter, crypto_provider,
+    layout, load_or_create_secret_key,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;
