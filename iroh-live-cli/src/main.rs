@@ -189,7 +189,7 @@ mod tests {
         }
     }
 
-    /// An empty prefix is refused, and `--subscribe-all` reads every path.
+    /// An empty prefix and a TTL in `M` are refused, and `--subscribe-all` reads every path.
     #[test]
     fn rcan_grants_are_spelled_without_surprises() {
         let to = iroh::SecretKey::generate().public().to_string();
@@ -203,6 +203,8 @@ mod tests {
         assert!(parses(&["--subscribe-all"]));
         assert!(!parses(&["--subscribe-all", "--subscribe", "live"]));
         assert!(parses(&["--all", "--ttl", "15m"]));
+        assert!(!parses(&["--all", "--ttl", "15M"]), "months");
+        assert!(parses(&["--all", "--ttl", "2months"]));
     }
 
     /// `IRL_RELAY_TOKEN` yields to either flag, and counts only with `--relay`.
