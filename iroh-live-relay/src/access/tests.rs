@@ -540,7 +540,7 @@ fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
     ])
     .expect("private");
     let rejection = decide(&with_area, Event::Connect).expect_err("an expired token");
-    assert!(matches!(rejection.code(), moq_net::Error::Expired));
+    assert!(matches!(rejection.code(), SessionError::Expired));
     let live = decide(&with_area, Event::Reauthorize)
         .expect("the public area")
         .grant;
