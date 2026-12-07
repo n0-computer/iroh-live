@@ -11,7 +11,11 @@
 //! sessions could come through these admissions too, and moq-relay's
 //! session supervision could replace the iroh handler's own session control.
 
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+    time::SystemTime,
+};
 
 use iroh_live_node::{
     SessionRequest,
@@ -46,10 +50,9 @@ use crate::{
 /// from the session's first admission, so renewing it never extends the
 /// session.
 pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Access) {
-    // The tasks that hold the leases, with the session each holds one for,
-    // so a task that panicked still releases its session's start.
+    // The tasks that hold the leases, each with its session's start, which
+    // it releases when it ends or panics.
     let mut held = JoinSet::new();
-    let mut holders: HashMap<tokio::task::Id, String> = HashMap::new();
     let mut starts = Starts::default();
     loop {
         let admission = tokio::select! {
@@ -57,16 +60,7 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Acce
                 Some(admission) => admission,
                 None => break,
             },
-            Some(ended) = held.join_next_with_id(), if !held.is_empty() => {
-                let task = match ended {
-                    Ok((task, ())) => task,
-                    Err(err) => err.id(),
-                };
-                if let Some(id) = holders.remove(&task) {
-                    starts.release(&id);
-                }
-                continue;
-            }
+            Some(_) = held.join_next(), if !held.is_empty() => continue,
         };
         let attached = admission.attached();
         let id = admission.request.id.clone();
@@ -83,7 +77,7 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Acce
         // missed.
         let mut changes = access.changes();
         changes.mark_unchanged();
-        let admitted = admit_one(&admission, &pulls, &access, start)
+        let admitted = admit_one(&admission, &pulls, &access, *start)
             .instrument(span.clone())
             .await;
         let Admitted {
@@ -101,58 +95,49 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Acce
         // The lease ends with the session, and the pull's claim with it.
         let (lease, consumer) = lease::Producer::new(grant);
         admission.grant(consumer);
-        starts.hold(&id, start);
+        starts.hold(id, &start);
         let access = access.clone();
-        let task = held.spawn(
+        held.spawn(
             async move {
+                let _start = start;
                 hold_lease(lease, recheck, pull, &access, changes).await;
             }
             .instrument(span),
         );
-        holders.insert(task.id(), id);
     }
 }
 
-/// When each live session was first admitted, and how many of its credentials hold a lease.
+/// When each live session was first admitted, held by the tasks of its credentials' leases.
 ///
 /// A session's start stays while any of its credentials holds a lease, its
 /// first one or one it presented in band, so renewing a token never
 /// extends the session, not even once the first credential is revoked.
 #[derive(Debug, Default)]
-struct Starts(HashMap<String, (SystemTime, usize)>);
+struct Starts(HashMap<String, Weak<SystemTime>>);
 
 impl Starts {
     /// Returns when the session `id` started, for an admission at `now`.
     ///
     /// An `attached` admission belongs to a session admitted before, and
     /// takes its start. One for a session not held here starts now.
-    fn start(&self, id: &str, attached: bool, now: SystemTime) -> SystemTime {
-        match self.0.get(id) {
-            Some((start, _)) if attached => *start,
+    fn start(&self, id: &str, attached: bool, now: SystemTime) -> Arc<SystemTime> {
+        match self.0.get(id).and_then(Weak::upgrade) {
+            Some(start) if attached => start,
             _ => {
                 if attached {
                     debug!(
                         "an attached admission for a session not admitted here, bounding it from now"
                     );
                 }
-                now
+                Arc::new(now)
             }
         }
     }
 
-    /// Records that a credential of the session `id`, which started at `start`, holds a lease.
-    fn hold(&mut self, id: &str, start: SystemTime) {
-        self.0.entry(id.to_owned()).or_insert((start, 0)).1 += 1;
-    }
-
-    /// Records that a credential of the session `id` no longer holds a lease, and forgets the session with its last.
-    fn release(&mut self, id: &str) {
-        if let Some((_, held)) = self.0.get_mut(id) {
-            *held -= 1;
-            if *held == 0 {
-                self.0.remove(id);
-            }
-        }
+    /// Records the `start` of the session `id`, which lasts while a lease's task holds it.
+    fn hold(&mut self, id: String, start: &Arc<SystemTime>) {
+        self.0.retain(|_, start| start.strong_count() > 0);
+        self.0.entry(id).or_insert_with(|| Arc::downgrade(start));
     }
 }
 
@@ -401,20 +386,17 @@ mod tests {
         let mut starts = Starts::default();
         let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
         let later = first + Duration::from_secs(3600);
-        let start = starts.start("s", false, first);
-        starts.hold("s", start);
-        assert_eq!(
-            starts.start("s", true, later),
-            first,
-            "a renewal takes the start"
-        );
-        starts.hold("s", first);
+        let first_lease = starts.start("s", false, first);
+        starts.hold("s".to_owned(), &first_lease);
+        let renewal = starts.start("s", true, later);
+        assert_eq!(*renewal, first, "a renewal takes the start");
+        starts.hold("s".to_owned(), &renewal);
         // The first credential is revoked; the renewal holds on.
-        starts.release("s");
-        assert_eq!(starts.start("s", true, later), first);
-        starts.release("s");
+        drop(first_lease);
+        assert_eq!(*starts.start("s", true, later), first);
+        drop(renewal);
         assert_eq!(
-            starts.start("s", true, later),
+            *starts.start("s", true, later),
             later,
             "a session no longer held starts again"
         );
