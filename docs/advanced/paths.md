@@ -86,9 +86,9 @@ The string is `irl:` and the base32 of a binary payload whose first
 field names the kind of ticket, broadcast or room, and the version of
 its fields. A newer iroh-live may write a kind or version an older one
 cannot read, which then fails with "this ticket needs a newer iroh-live,
-please upgrade". `Ticket` parses either kind. Parsing
-accepts either case, and `to_qr_string()` returns the uppercase form,
-which a QR code holds in fewer modules.
+please upgrade". `Ticket` parses either kind. Parsing accepts either
+case, and `to_qr_string()` returns the uppercase form, which a QR code
+holds in fewer modules.
 
 A *call ticket* is a broadcast ticket for the `call` path. `irl call` prints
 one.

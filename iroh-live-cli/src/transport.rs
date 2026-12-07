@@ -345,9 +345,11 @@ impl Refusals {
 
 /// Prints a QR code of `ticket`, unless `no_qr` suppresses it.
 ///
-/// A failure is only logged.
+/// The code holds the uppercase form, which QR's alphanumeric mode packs
+/// into fewer modules, and which parses as the lowercase form does. A
+/// failure is only logged.
 pub(crate) fn print_qr(ticket: &str, no_qr: bool) {
-    if !no_qr && let Err(err) = qr2term::print_qr(ticket) {
+    if !no_qr && let Err(err) = qr2term::print_qr(ticket.to_ascii_uppercase()) {
         warn!(error = %err, "could not print the QR code");
     }
 }

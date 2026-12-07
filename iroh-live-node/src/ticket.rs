@@ -4,11 +4,10 @@
 //! endpoint id over pkarr and mDNS, which keeps the ticket short enough for a
 //! QR code on a small screen.
 
-use std::{fmt, hash::Hash, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use iroh::EndpointId;
-use moq_ext_access::token::{MAX_CHAIN_BYTES, chain_bytes, chain_token};
-use moq_net::{Path, auth::Token};
+use moq_net::Path;
 use n0_error::e;
 use serde::{Deserialize, Serialize};
 
@@ -63,17 +62,11 @@ pub enum Ticket {
 
 /// A publisher's endpoint id and the path of one of its broadcasts.
 ///
-/// A ticket may also name a media relay to watch through, and a token the
-/// viewer presents there. [`Node::subscribe_ticket`](crate::Node::subscribe_ticket)
-/// then reads the broadcast from that relay instead of dialing the publisher.
-///
 /// The string form is a [`Ticket`] of the broadcast kind, and parsing
 /// refuses any other kind. Serde uses the string form.
 ///
-/// The string holds the token, in its binary form for an rcan chain, since
-/// that is what a viewer needs. `Debug` shows only the token's length, and
-/// [`without_token`](Self::without_token) returns a ticket to log or to show
-/// in a browser link.
+/// A ticket says nothing about layouts: the path is whatever the publisher
+/// published at.
 ///
 /// # Examples
 ///
@@ -82,72 +75,26 @@ pub enum Ticket {
 /// use moq_net::Path;
 ///
 /// let peer = iroh::SecretKey::generate().public();
-/// let relay = iroh::SecretKey::generate().public();
-/// let path = Path::new(&format!("live/{peer}/studio"))?;
-/// let ticket = BroadcastTicket::at(peer, path)
-///     .with_relay(relay)
-///     .with_token("a.signed.jwt".parse()?)?;
+/// let ticket = BroadcastTicket::at(peer, Path::new(&format!("live/{peer}/studio"))?);
 /// assert!(ticket.to_string().starts_with("irl:"));
 /// let parsed: BroadcastTicket = ticket.to_string().parse()?;
 /// assert_eq!(parsed, ticket);
-/// assert!(!format!("{ticket:?}").contains("a.signed.jwt"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BroadcastTicket {
     peer: EndpointId,
     path: Path,
-    relay: Option<EndpointId>,
-    token: Option<Token>,
 }
 
 impl BroadcastTicket {
     /// Creates a ticket for the broadcast at `path` of `peer`.
+    ///
+    /// A path whose string form is longer than [`Ticket::MAX_LEN`] still
+    /// displays, but does not parse back.
     #[must_use]
     pub fn at(peer: EndpointId, path: Path) -> Self {
-        Self {
-            peer,
-            path,
-            relay: None,
-            token: None,
-        }
-    }
-
-    /// Returns this ticket naming the media relay `relay` to watch through.
-    ///
-    /// A viewer then asks the relay for the broadcast, and does not dial the
-    /// publisher.
-    #[must_use]
-    pub fn with_relay(mut self, relay: EndpointId) -> Self {
-        self.relay = Some(relay);
-        self
-    }
-
-    /// Returns this ticket with `token` for the viewer to present.
-    ///
-    /// The token is a JWT or an rcan chain. The viewer presents it to the
-    /// ticket's relay, or, for a ticket without a relay, to the publisher
-    /// when it dials it, as [`ConnectOptions::with_token`](crate::ConnectOptions::with_token) does.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`Error::InvalidTicket`] for a token longer than parsing
-    /// accepts: a JWT over 8 KiB, or an rcan chain larger than a verifier
-    /// takes. Every ticket that builds thus parses. A verifier refuses a
-    /// chain of too many links when it decodes it.
-    pub fn with_token(mut self, token: Token) -> Result<Self, Error> {
-        check_token(&WireToken::from(&token))?;
-        self.token = Some(token);
-        Ok(self)
-    }
-
-    /// Returns a copy of this ticket without its token, to log or to share in a browser link.
-    #[must_use]
-    pub fn without_token(&self) -> Self {
-        Self {
-            token: None,
-            ..self.clone()
-        }
+        Self { peer, path }
     }
 
     /// Returns the publisher's endpoint id.
@@ -162,18 +109,6 @@ impl BroadcastTicket {
         &self.path
     }
 
-    /// Returns the media relay to watch through, if the ticket names one.
-    #[must_use]
-    pub fn relay(&self) -> Option<EndpointId> {
-        self.relay
-    }
-
-    /// Returns the token the viewer presents to the ticket's relay, if any.
-    #[must_use]
-    pub fn token(&self) -> Option<&Token> {
-        self.token.as_ref()
-    }
-
     /// Returns the string form in uppercase, for a QR code.
     ///
     /// QR's alphanumeric mode holds uppercase letters, digits and `:` in
@@ -185,27 +120,17 @@ impl BroadcastTicket {
     }
 }
 
-impl Hash for BroadcastTicket {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.peer.hash(state);
-        self.path.hash(state);
-        self.relay.hash(state);
-        self.token.as_ref().map(Token::as_str).hash(state);
-    }
-}
-
 impl Ticket {
     /// The most bytes a ticket string may have.
     ///
-    /// A broadcast ticket with an rcan chain of the most links a relay accepts fits.
-    pub const MAX_LEN: usize = 64 * 1024;
+    /// A media relay mounts a broadcast ticket's string as one path, and moq
+    /// allows 4096 bytes in one. A room ticket with
+    /// [`MAX_BOOTSTRAP`](Self::MAX_BOOTSTRAP) peers fits.
+    pub const MAX_LEN: usize = 4000;
 
     /// The most bootstrap peers a room ticket may name.
     pub const MAX_BOOTSTRAP: usize = 64;
 }
-
-/// The most bytes of a token in a broadcast ticket that is no rcan chain, such as a JWT.
-const MAX_TEXT_TOKEN: usize = 8 * 1024;
 
 /// The binary payload of a ticket string, one variant per kind and version.
 ///
@@ -217,8 +142,6 @@ enum Wire {
     BroadcastV1 {
         peer: EndpointId,
         path: Vec<Segment>,
-        relay: Option<EndpointId>,
-        token: Option<WireToken>,
     },
     RoomV1 {
         topic: [u8; 32],
@@ -235,52 +158,6 @@ enum Segment {
     /// The publisher's own endpoint id, which paths such as `live/<id>/cam` hold.
     Publisher,
     Name(String),
-}
-
-/// A ticket's token, in its shortest form.
-#[derive(Serialize, Deserialize)]
-enum WireToken {
-    /// A JWT, or any token that is not an rcan chain, as its text.
-    Text(String),
-    /// An rcan chain in its binary form, which its token spells in base32 after `rcan2:`.
-    RcanChain(Vec<u8>),
-}
-
-impl From<&Token> for WireToken {
-    fn from(token: &Token) -> Self {
-        let text = token.as_str();
-        // Only a token that spells its bytes as a chain token does, so it reads back the same.
-        let chain = chain_bytes(text).filter(|bytes| chain_token(bytes) == text);
-        match chain {
-            Some(bytes) => Self::RcanChain(bytes),
-            None => Self::Text(text.to_owned()),
-        }
-    }
-}
-
-impl TryFrom<WireToken> for Token {
-    type Error = Error;
-
-    fn try_from(token: WireToken) -> Result<Self, Self::Error> {
-        check_token(&token)?;
-        let text = match token {
-            WireToken::Text(text) => text,
-            WireToken::RcanChain(bytes) => chain_token(&bytes),
-        };
-        text.parse().map_err(|_| invalid("empty token"))
-    }
-}
-
-/// Refuses a token longer than a ticket may hold.
-fn check_token(token: &WireToken) -> Result<(), Error> {
-    let long = match token {
-        WireToken::Text(text) => text.len() > MAX_TEXT_TOKEN,
-        WireToken::RcanChain(bytes) => bytes.len() > MAX_CHAIN_BYTES,
-    };
-    if long {
-        return Err(invalid("the token is too long"));
-    }
-    Ok(())
 }
 
 impl From<&BroadcastTicket> for Wire {
@@ -301,8 +178,6 @@ impl From<&BroadcastTicket> for Wire {
         Self::BroadcastV1 {
             peer: ticket.peer,
             path,
-            relay: ticket.relay,
-            token: ticket.token.as_ref().map(WireToken::from),
         }
     }
 }
@@ -311,17 +186,12 @@ impl TryFrom<Wire> for Ticket {
     type Error = Error;
 
     fn try_from(wire: Wire) -> Result<Self, Self::Error> {
-        let (peer, path, relay, token) = match wire {
+        let (peer, path) = match wire {
             Wire::RoomV1 { bootstrap, .. } if bootstrap.len() > Self::MAX_BOOTSTRAP => {
                 return Err(invalid("too many bootstrap peers"));
             }
             Wire::RoomV1 { topic, bootstrap } => return Ok(Self::Room { topic, bootstrap }),
-            Wire::BroadcastV1 {
-                peer,
-                path,
-                relay,
-                token,
-            } => (peer, path, relay, token),
+            Wire::BroadcastV1 { peer, path } => (peer, path),
         };
         if path.len() > Path::MAX_PARTS {
             return Err(invalid("too many path segments"));
@@ -346,12 +216,7 @@ impl TryFrom<Wire> for Ticket {
         }
         let path = Path::new(&segments.join("/")).map_err(|_| invalid("invalid path"))?;
         check_path(&path).map_err(|_| invalid("invalid path"))?;
-        Ok(Self::Broadcast(BroadcastTicket {
-            peer,
-            path,
-            relay,
-            token: token.map(Token::try_from).transpose()?,
-        }))
+        Ok(Self::Broadcast(BroadcastTicket { peer, path }))
     }
 }
 
@@ -404,9 +269,8 @@ impl FromStr for Ticket {
     /// this build does not know, and with [`Error::InvalidTicket`] if the
     /// string is no ticket, comes from an earlier iroh-live, is longer than
     /// [`MAX_LEN`](Self::MAX_LEN), names an invalid path, has more
-    /// bootstrap peers than [`MAX_BOOTSTRAP`](Self::MAX_BOOTSTRAP) or a token
-    /// longer than a verifier accepts, or spells its payload other than this
-    /// build writes it.
+    /// bootstrap peers than [`MAX_BOOTSTRAP`](Self::MAX_BOOTSTRAP), or spells
+    /// its payload other than this build writes it.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
         if s.len() > Self::MAX_LEN {
@@ -495,10 +359,6 @@ mod tests {
         SecretKey::generate().public()
     }
 
-    fn token(text: &str) -> Token {
-        text.parse().expect("not empty")
-    }
-
     fn round_trip(ticket: &BroadcastTicket) -> BroadcastTicket {
         let text = ticket.to_string();
         assert!(text.starts_with("irl:"), "{text}");
@@ -512,30 +372,21 @@ mod tests {
         format!("irl:{}", data_encoding::BASE32_NOPAD.encode(&bytes))
     }
 
-    #[test]
-    fn a_ticket_round_trips() {
-        let peer = id();
-        let plain = ticket(peer, &format!("live/{peer}/studio"));
-        assert_eq!(round_trip(&plain), plain);
-        let relayed = plain.clone().with_relay(id());
-        assert_eq!(round_trip(&relayed), relayed);
-        let with_token = relayed
-            .clone()
-            .with_token(token("a.signed.jwt"))
-            .expect("a short token");
-        let parsed = round_trip(&with_token);
-        assert_eq!(parsed, with_token);
-        assert_eq!(parsed.token().map(Token::as_str), Some("a.signed.jwt"));
-        assert_eq!(parsed.relay(), relayed.relay());
-        assert_eq!(with_token.without_token(), relayed);
-    }
-
     /// Reports whether `text` fails to parse as a ticket with `reason`.
     fn refused(text: &str, reason: &str) -> bool {
         matches!(
             text.parse::<Ticket>(),
             Err(Error::InvalidTicket { reason: got, .. }) if got.contains(reason)
         )
+    }
+
+    #[test]
+    fn a_ticket_round_trips() {
+        let peer = id();
+        let plain = ticket(peer, &format!("live/{peer}/studio"));
+        assert_eq!(round_trip(&plain), plain);
+        let parsed: Ticket = plain.to_string().parse().expect("a ticket");
+        assert_eq!(parsed, Ticket::Broadcast(plain));
     }
 
     #[test]
@@ -547,8 +398,6 @@ mod tests {
         let long_path = Wire::BroadcastV1 {
             peer,
             path: segments,
-            relay: None,
-            token: None,
         };
         assert!(refused(&encode(&long_path), "too many path segments"));
 
@@ -558,49 +407,23 @@ mod tests {
         };
         assert!(refused(&encode(&room), "too many bootstrap peers"));
 
-        let jwt = Wire::BroadcastV1 {
-            peer,
-            path: vec![Segment::Name("cam".into())],
-            relay: None,
-            token: Some(WireToken::Text("j".repeat(MAX_TEXT_TOKEN + 1))),
-        };
-        assert!(refused(&encode(&jwt), "too long"));
-        let chain = Wire::BroadcastV1 {
-            peer,
-            path: vec![Segment::Name("cam".into())],
-            relay: None,
-            token: Some(WireToken::RcanChain(vec![0; MAX_CHAIN_BYTES + 1])),
-        };
-        assert!(refused(&encode(&chain), "too long"));
+        let long = format!("irl:{}", "a".repeat(Ticket::MAX_LEN));
+        assert!(refused(&long, "too long"));
     }
 
-    /// Building keeps to the bounds parsing holds, so every ticket that prints parses.
+    /// A room ticket prints at most as many peers as parsing accepts, so it parses back.
     #[test]
-    fn a_ticket_that_builds_parses() {
+    fn a_room_ticket_that_builds_parses() {
         let room = Ticket::Room {
             topic: [7; 32],
             bootstrap: (0..=Ticket::MAX_BOOTSTRAP).map(|_| id()).collect(),
         };
-        match room.to_string().parse::<Ticket>().expect("a room") {
+        let text = room.to_string();
+        assert!(text.len() <= Ticket::MAX_LEN, "{} bytes", text.len());
+        match text.parse::<Ticket>().expect("a room") {
             Ticket::Room { bootstrap, .. } => assert_eq!(bootstrap.len(), Ticket::MAX_BOOTSTRAP),
             other => panic!("not a room: {other:?}"),
         }
-
-        let peer = id();
-        let at = || ticket(peer, &format!("live/{peer}/cam"));
-        let jwt = at()
-            .with_token(token(&"j".repeat(MAX_TEXT_TOKEN)))
-            .expect("at the bound");
-        assert_eq!(round_trip(&jwt), jwt);
-        let err = at()
-            .with_token(token(&"j".repeat(MAX_TEXT_TOKEN + 1)))
-            .expect_err("a JWT past the bound");
-        assert!(matches!(err, Error::InvalidTicket { .. }), "{err}");
-        let chain = chain_token(&vec![0; MAX_CHAIN_BYTES + 1]);
-        let err = at()
-            .with_token(token(&chain))
-            .expect_err("a chain past the bound");
-        assert!(matches!(err, Error::InvalidTicket { .. }), "{err}");
     }
 
     #[test]
@@ -629,8 +452,6 @@ mod tests {
                 Segment::Name(peer.to_string()),
                 Segment::Name("cam".into()),
             ],
-            relay: None,
-            token: None,
         };
         assert!(refused(&encode(&respelled), "canonical"));
 
@@ -654,41 +475,6 @@ mod tests {
         assert_eq!(text.parse::<Ticket>().expect("a room"), room);
         let err = text.parse::<BroadcastTicket>().expect_err("a room");
         assert!(err.to_string().contains("room ticket"), "{err}");
-        let broadcast = ticket(id(), "cam");
-        assert_eq!(
-            broadcast
-                .to_string()
-                .parse::<Ticket>()
-                .expect("a broadcast"),
-            Ticket::Broadcast(broadcast)
-        );
-    }
-
-    /// A chain rides in its binary form, so its ticket is shorter than its token's base32 alone.
-    #[test]
-    fn a_chain_token_is_stored_in_its_binary_form() {
-        let chain: Vec<u8> = (0..=255).cycle().take(600).collect();
-        let chain_text = chain_token(&chain);
-        let peer = id();
-        let with_chain = ticket(peer, &format!("live/{peer}/cam"))
-            .with_relay(id())
-            .with_token(token(&chain_text))
-            .expect("a short chain");
-        let parsed = round_trip(&with_chain);
-        assert_eq!(parsed.token().map(Token::as_str), Some(chain_text.as_str()));
-        let text = with_chain.to_string();
-        let token_in_base32 = data_encoding::BASE32_NOPAD.encode_len(chain_text.len());
-        assert!(
-            text.len() < token_in_base32,
-            "{} bytes, the token alone in base32 takes {token_in_base32}",
-            text.len()
-        );
-        // A token that only looks like a chain keeps its exact text.
-        let upper = format!("rcan2:{}", chain_text[6..].to_ascii_uppercase());
-        let kept = ticket(peer, "cam")
-            .with_token(token(&upper))
-            .expect("a short token");
-        assert_eq!(round_trip(&kept), kept);
     }
 
     #[test]
@@ -709,7 +495,7 @@ mod tests {
             "uni/caf\u{e9}/\u{1f600}".to_string(),
             format!("rooms/{other}/{peer}/cam"),
             "q/a?b=c#d/e+f".to_string(),
-            vec!["s"; 31].join("/"),
+            vec!["s"; Path::MAX_PARTS].join("/"),
         ] {
             let original = ticket(peer, &path);
             assert_eq!(round_trip(&original), original, "{path}");
@@ -718,26 +504,11 @@ mod tests {
 
     #[test]
     fn the_string_reads_in_either_case() {
-        let original = ticket(id(), "a/b").with_relay(id());
+        let original = ticket(id(), "a/b");
         let upper = original.to_string().to_ascii_uppercase();
         assert!(upper.starts_with("IRL:"));
         assert_eq!(upper.parse::<BroadcastTicket>().expect(&upper), original);
         assert_eq!(original.to_qr_string(), upper);
-    }
-
-    #[test]
-    fn the_token_stays_out_of_debug() {
-        let secret = "eyJhbGciOiJIUzI1NiJ9.secret.signature";
-        let ticket = ticket(id(), "cam")
-            .with_relay(id())
-            .with_token(token(secret))
-            .expect("a short token");
-        let debug = format!("{ticket:?}");
-        assert!(!debug.contains(secret), "{debug}");
-        assert!(debug.contains("bytes"), "{debug}");
-        let shared = ticket.without_token().to_string();
-        let parsed: BroadcastTicket = shared.parse().expect("parse");
-        assert!(parsed.token().is_none());
     }
 
     /// A later kind, as a newer build would write it.
@@ -780,29 +551,19 @@ mod tests {
     fn garbage_is_rejected() {
         let peer = id();
         let good = ticket(peer, "a/b").to_string();
-        let broadcast = |path: Vec<Segment>, token: Option<WireToken>| Wire::BroadcastV1 {
-            peer,
-            path,
-            relay: Some(peer),
-            token,
-        };
+        let broadcast = |path: Vec<Segment>| Wire::BroadcastV1 { peer, path };
         for bad in [
             "not-a-ticket".to_string(),
             "irl:".to_string(),
             "irl:!!!".to_string(),
             format!("{good}aa"),
             good[..good.len() - 4].to_string(),
-            encode(&broadcast(
-                vec![Segment::Name("a".into()), Segment::Name(String::new())],
-                None,
-            )),
-            encode(&broadcast(vec![Segment::Name("a/b".into())], None)),
-            encode(&broadcast(vec![Segment::Name("*".into())], None)),
-            encode(&broadcast(
-                vec![Segment::Name("a".into())],
-                Some(WireToken::Text(String::new())),
-            )),
-            format!("irl:{}", "a".repeat(Ticket::MAX_LEN)),
+            encode(&broadcast(vec![
+                Segment::Name("a".into()),
+                Segment::Name(String::new()),
+            ])),
+            encode(&broadcast(vec![Segment::Name("a/b".into())])),
+            encode(&broadcast(vec![Segment::Name("*".into())])),
         ] {
             let err = bad.parse::<BroadcastTicket>().expect_err(&bad);
             assert!(matches!(err, Error::InvalidTicket { .. }), "{bad}: {err}");
@@ -811,7 +572,7 @@ mod tests {
 
     #[test]
     fn serde_reads_the_string_form() {
-        let original = ticket(id(), "cam").with_relay(id());
+        let original = ticket(id(), "cam");
         let text = original.to_string();
         let back = BroadcastTicket::deserialize(IntoDeserializer::<ValueError>::into_deserializer(
             text.as_str(),
