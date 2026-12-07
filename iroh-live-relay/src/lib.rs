@@ -161,8 +161,10 @@ pub struct Config {
     /// Lets every session the relay admits to read a ticket's path pull it.
     ///
     /// A pull makes the relay dial an endpoint the client chose. Without this
-    /// flag only an rcan chain that grants pulling may do that. With it, on an
-    /// relay opened with --auth-open anyone may. Meant for local and development use.
+    /// flag only an rcan chain that grants pulling may do that. With it, on a
+    /// relay opened with --auth-open anyone may, and on a private one so may a
+    /// session without a token whose public prefixes reach the path. Meant
+    /// for local and development use.
     #[arg(long)]
     pub open_pulls: bool,
 
@@ -198,10 +200,10 @@ pub struct AuthConfig {
     /// The server decides unidentified clients only, and alone:
     /// --max-token-lifetime, --max-session and the relay's refusal of chains
     /// then hold for identified (iroh) clients only. Those present tokens that --auth-key or --rcan-principal
-    /// verify, and are refused without them. So does the rule that keeps
-    /// publishing under `live/` and `rooms/` to own paths: the server must
-    /// never grant an unidentified client publishing there, and the relay
-    /// warns at startup.
+    /// verify, and are refused without them. The rule that keeps publishing
+    /// under `live/` and `rooms/` to own paths holds for identified clients
+    /// only too: the server must never grant an unidentified client
+    /// publishing there, and the relay warns at startup.
     #[arg(
         id = "auth_url",
         long = "auth-url",
