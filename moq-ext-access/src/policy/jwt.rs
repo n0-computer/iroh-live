@@ -3,6 +3,7 @@
 use std::{fmt, sync::Arc, time::SystemTime};
 
 use moq_auth::KeySet;
+use moq_net::SessionError;
 
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
 use crate::{Grant, PeerId};
@@ -110,8 +111,8 @@ fn authorization(grant: moq_auth::Grant, path: &str) -> Decision {
 /// Returns the rejection for a token moq-auth refuses.
 fn rejection(err: moq_auth::Error) -> Rejection {
     let code = match err {
-        moq_auth::Error::TokenExpired => moq_net::SessionError::Expired,
-        _ => moq_net::SessionError::Unauthorized,
+        moq_auth::Error::TokenExpired => SessionError::Expired,
+        _ => SessionError::Unauthorized,
     };
     Rejection::new(format!("invalid token: {err}")).with_code(code)
 }
@@ -170,10 +171,7 @@ mod tests {
         let verifier = JwtVerifier::new(keys.clone());
         let token = sign(&keys, &claims());
         let rejection = verify(&verifier, &token, "/spaces/eve").expect_err("rejected");
-        assert!(matches!(
-            rejection.code(),
-            moq_net::SessionError::Unauthorized
-        ));
+        assert_eq!(rejection.code(), &SessionError::Unauthorized);
     }
 
     #[test]
@@ -187,10 +185,7 @@ mod tests {
                 .expect("after 1970"),
         );
         let rejection = verify(&verifier, &sign(&keys, &claims), "/").expect_err("rejected");
-        assert!(
-            matches!(rejection.code(), moq_net::SessionError::Expired),
-            "{rejection}"
-        );
+        assert_eq!(rejection.code(), &SessionError::Expired, "{rejection}");
     }
 
     #[test]
@@ -198,10 +193,7 @@ mod tests {
         let verifier = JwtVerifier::new(keys());
         let token = sign(&keys(), &claims());
         let rejection = verify(&verifier, &token, "/").expect_err("rejected");
-        assert!(matches!(
-            rejection.code(),
-            moq_net::SessionError::Unauthorized
-        ));
+        assert_eq!(rejection.code(), &SessionError::Unauthorized);
     }
 
     #[test]
@@ -227,8 +219,9 @@ mod tests {
         let verifier = JwtVerifier::new(keys());
         for token in ["", "not-a-jwt", "a.b.c", "rcan1:aaaa"] {
             let rejection = verify(&verifier, token, "/").expect_err(token);
-            assert!(
-                matches!(rejection.code(), moq_net::SessionError::Unauthorized),
+            assert_eq!(
+                rejection.code(),
+                &SessionError::Unauthorized,
                 "{token}: {rejection}"
             );
             assert!(
@@ -250,10 +243,7 @@ mod tests {
         ] {
             let token = sign(&keys, &claims);
             let rejection = verify(&verifier, &token, "/").expect_err("rejected");
-            assert!(matches!(
-                rejection.code(),
-                moq_net::SessionError::Unauthorized
-            ));
+            assert_eq!(rejection.code(), &SessionError::Unauthorized);
             assert!(rejection.reason().contains("rate"), "{rejection}");
             let grant = verifier.verify_grant(&token, "/").expect("verified");
             assert_eq!(
@@ -325,9 +315,6 @@ mod tests {
         let (keys, token) = sign_raw(r#"{"root":"spaces/alice","publish":["*/cam"]}"#);
         let rejection =
             verify(&JwtVerifier::new(keys), &token, "/spaces/alice").expect_err("rejected");
-        assert!(
-            matches!(rejection.code(), moq_net::SessionError::Unauthorized),
-            "{rejection}"
-        );
+        assert_eq!(rejection.code(), &SessionError::Unauthorized, "{rejection}");
     }
 }

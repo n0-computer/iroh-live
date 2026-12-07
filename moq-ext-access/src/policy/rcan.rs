@@ -11,7 +11,7 @@ use std::{
 };
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use moq_net::{Prefix, Prefixes};
+use moq_net::{Prefix, Prefixes, SessionError};
 use n0_error::stack_error;
 use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
@@ -311,7 +311,7 @@ impl RcanVerifier {
                 // genuine chain gets this code.
                 InvocationError::Expired { .. } => {
                     Rejection::new("a link of the capability chain expired")
-                        .with_code(moq_net::SessionError::Expired)
+                        .with_code(SessionError::Expired)
                 }
                 err => Rejection::new(format!("invalid capability chain: {err:#}")),
             });

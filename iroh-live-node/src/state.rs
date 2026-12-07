@@ -12,7 +12,6 @@
 //! Of several sessions with one peer, only the oldest may announce into the
 //! table (see [`State::is_standby`]).
 
-use moq_net::NodeId;
 use std::{
     collections::{BTreeMap, HashMap},
     time::SystemTime,
@@ -20,7 +19,7 @@ use std::{
 
 use iroh::EndpointId;
 use moq_ext_access::Viewer;
-use moq_net::{Path, Prefix, Prefixes, auth, origin};
+use moq_net::{NodeId, Path, Prefix, Prefixes, auth, origin};
 use n0_future::task::AbortOnDropHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};

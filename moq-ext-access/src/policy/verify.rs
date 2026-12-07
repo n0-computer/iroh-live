@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use moq_net::SessionError;
+
 use super::{Closed, Decision, Event, PeerRequest, Policy, Rejection};
 use crate::PeerId;
 
@@ -110,7 +112,7 @@ where
         match self.verifier.verify(token, request) {
             Err(rejection)
                 if request.event() != Event::Connect
-                    && matches!(rejection.code(), moq_net::SessionError::Expired) =>
+                    && matches!(rejection.code(), SessionError::Expired) =>
             {
                 self.fallback.decide(request).await
             }

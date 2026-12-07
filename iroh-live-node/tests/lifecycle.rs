@@ -7,6 +7,7 @@ use iroh_live_node::{
     Grant, NodeConfig,
     policy::{self, Authorization},
 };
+use moq_net::SessionError;
 use n0_tracing_test::traced_test;
 
 #[tokio::test]
@@ -71,7 +72,7 @@ async fn authorization_for_reports_the_policy_authorization_of_a_live_peer() {
     .await;
     assert_eq!(at_bob, Authorization::from(Grant::subscribe_only()));
 
-    session.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
+    session.close(SessionError::Cancel.into());
     step("the authorization goes with the session", async {
         while alice.node.authorization_for(bob.id()).is_some() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;

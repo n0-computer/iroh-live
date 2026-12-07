@@ -6,7 +6,6 @@
 //! through the node's own endpoint by [`iroh_uplink`], which drives moq's
 //! connect policy, [`Reconnect`], as moq-tokio does for the other schemes.
 
-use moq_net::NodeId;
 use std::{
     pin::Pin,
     sync::{Arc, Weak},
@@ -16,7 +15,7 @@ use std::{
 
 use iroh::EndpointId;
 use moq_net::{
-    Reconnect, auth,
+    NodeId, Reconnect, SessionError, auth,
     auth::Token,
     origin::{self, Link},
     reconnect::{self, Action, Attempt, Verdict},
@@ -165,10 +164,8 @@ impl Refusal {
     fn of(err: &moq_net::Error) -> Option<Self> {
         match err {
             moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
-            | moq_net::Error::Session(moq_net::SessionError::Unauthorized) => {
-                Some(Self::Unauthorized)
-            }
-            moq_net::Error::Expired | moq_net::Error::Session(moq_net::SessionError::Expired) => {
+            | moq_net::Error::Session(SessionError::Unauthorized) => Some(Self::Unauthorized),
+            moq_net::Error::Expired | moq_net::Error::Session(SessionError::Expired) => {
                 Some(Self::Expired)
             }
             _ => None,
@@ -253,7 +250,7 @@ impl RelayLink {
         info!(url = %self.inner.url, "detaching relay");
         match &self.inner.uplink {
             Uplink::Tokio(connection) => {
-                connection.abort(moq_net::Error::Session(moq_net::SessionError::Cancel));
+                connection.abort(SessionError::Cancel.into());
                 closed(&connection.monitor()).await;
             }
             Uplink::Iroh { stop, .. } => stop.cancel(),
@@ -487,7 +484,7 @@ fn register(shared: &Shared, uplink: &Uplink, entry: LinkEntry) -> Result<LinkId
     let mut state = shared.state.lock().expect("poisoned");
     if state.closed {
         if let Uplink::Tokio(connection) = uplink {
-            connection.abort(moq_net::Error::Session(moq_net::SessionError::Cancel));
+            connection.abort(SessionError::Cancel.into());
         }
         return Err(e!(Error::ShutDown));
     }
@@ -981,8 +978,7 @@ struct StopOnDrop(moq_tokio::Connecting);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        self.0
-            .abort(moq_net::Error::Session(moq_net::SessionError::Cancel));
+        self.0.abort(SessionError::Cancel.into());
     }
 }
 
@@ -1065,8 +1061,8 @@ mod tests {
         for err in [
             moq_net::Error::Stream(moq_net::StreamError::Unauthorized),
             moq_net::Error::Expired,
-            moq_net::Error::Session(moq_net::SessionError::Unauthorized),
-            moq_net::Error::Session(moq_net::SessionError::Expired),
+            moq_net::Error::Session(SessionError::Unauthorized),
+            moq_net::Error::Session(SessionError::Expired),
         ] {
             assert_eq!(handshake_verdict(&err), Verdict::Settled, "{err}");
         }

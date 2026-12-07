@@ -18,7 +18,7 @@ use iroh_live_node::{
     Session,
     policy::{self, Event, PeerRequest, Queue, Rejection},
 };
-use moq_net::{Prefix, Prefixes};
+use moq_net::{Prefix, Prefixes, SessionError};
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher};
@@ -498,7 +498,7 @@ async fn closing_a_session_cuts_the_peer_off() {
     let mut bob_reading = reading(&subscription.broadcast()).await;
 
     let session = step("alice sees bob", session_with(&alice.node, bob.id())).await;
-    session.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
+    session.close(SessionError::Cancel.into());
     ends("bob after alice closed the session", &mut bob_reading).await;
 
     alice.shutdown().await;
@@ -598,7 +598,7 @@ async fn a_queue_refuses_a_peer_without_a_token() {
             let reason = step("the refused session closes", session.closed()).await;
             assert!(
                 matches!(&reason, Error::SessionClosed { source, .. }
-                    if !matches!(source, moq_net::Error::Session(moq_net::SessionError::Cancel))),
+                    if !matches!(source, moq_net::Error::Session(SessionError::Cancel))),
                 "a session without a token was admitted: {reason:#}"
             );
         }
@@ -832,7 +832,7 @@ async fn a_slow_decision_times_out() {
             let reason = step("the session closes", session.closed()).await;
             assert!(
                 matches!(&reason, Error::SessionClosed { source, .. }
-                    if matches!(source, moq_net::Error::Session(moq_net::SessionError::Timeout)
+                    if matches!(source, moq_net::Error::Session(SessionError::Timeout)
                         | moq_net::Error::Timeout)),
                 "not closed for the timeout: {reason:#}"
             );

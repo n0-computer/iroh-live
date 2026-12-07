@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use moq_net::SessionError;
+
 use super::{Authorization, Decision, PeerRequest, Policy, Rejection};
 use crate::PeerId;
 
@@ -100,7 +102,7 @@ impl<P: PeerId> Policy<P> for Queue<P> {
             return Err(match err {
                 async_channel::TrySendError::Full(_) => {
                     Rejection::new("the admission queue is full")
-                        .with_code(moq_net::SessionError::TooManyRequests)
+                        .with_code(SessionError::TooManyRequests)
                 }
                 // A closed queue admits nobody any more.
                 async_channel::TrySendError::Closed(_) => {

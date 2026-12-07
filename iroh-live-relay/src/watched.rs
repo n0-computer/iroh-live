@@ -9,6 +9,7 @@ use std::{
 use iroh::EndpointId;
 use moq_auth::KeySet;
 use moq_ext_access::policy::{Decision, Event, JwtVerifier, PeerRequest, Rejection, TokenVerifier};
+use moq_net::SessionError;
 use n0_error::e;
 use tracing::{info, warn};
 
@@ -181,7 +182,7 @@ impl KeyFile {
 /// it as a failed dial, not as a refusal of its token.
 pub(crate) fn unavailable() -> moq_net::SessionError {
     let unavailable = moq_relay::auth::Error::Unavailable(String::new());
-    moq_net::SessionError::from(&unavailable)
+    SessionError::from(&unavailable)
 }
 
 /// The most bytes the relay reads of its key file, far more than any key set takes.

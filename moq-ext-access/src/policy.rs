@@ -34,6 +34,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use moq_net::SessionError;
 use n0_future::future;
 
 #[cfg(feature = "jwt")]
@@ -178,7 +179,7 @@ impl Rejection {
     #[must_use]
     pub fn new(reason: impl Into<String>) -> Self {
         Self {
-            code: moq_net::SessionError::Unauthorized,
+            code: SessionError::Unauthorized,
             reason: reason.into(),
         }
     }
@@ -379,7 +380,7 @@ pub async fn decide_within<P: PeerId>(
 
 /// Returns the rejection of a policy that did not decide in time.
 fn too_slow() -> Rejection {
-    Rejection::new("the policy did not decide in time").with_code(moq_net::SessionError::Timeout)
+    Rejection::new("the policy did not decide in time").with_code(SessionError::Timeout)
 }
 
 #[cfg(test)]

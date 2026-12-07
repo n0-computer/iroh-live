@@ -1,13 +1,12 @@
 //! Direct sessions with peers: the handle an application holds.
 
-use moq_net::NodeId;
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use moq_net::Path;
+use moq_net::{NodeId, Path};
 use n0_error::e;
 use tracing::info;
 
@@ -30,7 +29,7 @@ use crate::{
 /// // Resolves through this session only, never through a media relay.
 /// let subscription = session.subscribe("live/camera").await?;
 /// # drop(subscription);
-/// session.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
+/// session.close(moq_net::SessionError::Cancel.into());
 /// let reason = session.closed().await;
 /// # drop(reason);
 /// # Ok(())

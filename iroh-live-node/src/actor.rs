@@ -7,6 +7,7 @@ use std::{
 };
 
 use iroh::{EndpointAddr, EndpointId};
+use moq_net::SessionError;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::{
@@ -526,7 +527,7 @@ impl Actor {
                 let err = match ended {
                     Some(err) => err,
                     None => {
-                        moq.abort(moq_net::Error::Session(moq_net::SessionError::Cancel));
+                        moq.abort(SessionError::Cancel.into());
                         run.await
                     }
                 };
@@ -548,7 +549,7 @@ impl Actor {
             return;
         };
         match result {
-            Ok(moq_net::Error::Closed | moq_net::Error::Session(moq_net::SessionError::Cancel)) => {
+            Ok(moq_net::Error::Closed | moq_net::Error::Session(SessionError::Cancel)) => {
                 info!(peer = %peer.fmt_short(), %link, "session closed");
             }
             Ok(err) => info!(peer = %peer.fmt_short(), %link, error = %err, "session ended"),
@@ -586,7 +587,7 @@ impl Actor {
 fn undecided(rejection: &Rejection) -> bool {
     matches!(
         rejection.code(),
-        moq_net::SessionError::Timeout | moq_net::SessionError::TooManyRequests
+        SessionError::Timeout | SessionError::TooManyRequests
     )
 }
 

@@ -3,6 +3,7 @@ use iroh_live_node::{
     SessionRequest,
     policy::{Event, PeerRequest},
 };
+use moq_net::SessionError;
 
 use super::*;
 use crate::relay_policy;
@@ -229,8 +230,9 @@ fn a_private_relay_never_takes_a_credential_for_none() {
         ] {
             let rejection = iroh_client(access, session.clone())
                 .expect_err(&format!("{name}: {session:?} took for anonymous"));
-            assert!(
-                matches!(rejection.code(), moq_net::SessionError::Unauthorized),
+            assert_eq!(
+                rejection.code(),
+                &SessionError::Unauthorized,
                 "{name}: {rejection}"
             );
         }

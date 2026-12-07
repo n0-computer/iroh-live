@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use iroh::{EndpointAddr, EndpointId, endpoint::Connection};
 use moq_ext_access::Viewer;
-use moq_net::{NodeId, auth, origin};
+use moq_net::{NodeId, SessionError, auth, origin};
 use n0_error::e;
 use tracing::{info, warn};
 
@@ -106,9 +106,7 @@ pub(crate) async fn dial_session(
     )
     .await
     .map_err(|source| match source {
-        moq_net::Error::Session(
-            moq_net::SessionError::Unauthorized | moq_net::SessionError::App(_),
-        ) => {
+        moq_net::Error::Session(SessionError::Unauthorized | SessionError::App(_)) => {
             e!(Error::Refused { source })
         }
         source => e!(Error::Moq { source }),

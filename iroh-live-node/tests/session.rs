@@ -10,7 +10,7 @@ use common::{
 };
 use iroh_live_node::{Audience, ConnectOptions, Direction, Error, Reach};
 use moq_net::{
-    broadcast,
+    SessionError, broadcast,
     origin::{self, RouteOptions},
 };
 use n0_future::StreamExt;
@@ -51,7 +51,7 @@ async fn a_connect_after_a_close_dials_anew() {
     let first = step("dial", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("failed to dial");
-    first.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
+    first.close(SessionError::Cancel.into());
     let second = step("dial again", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("the second dial failed");
@@ -149,7 +149,7 @@ async fn an_accepted_session_appears_in_sessions() {
     assert_eq!(accepted.direction(), Direction::Accepted);
 
     // Closing it removes it again.
-    accepted.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
+    accepted.close(SessionError::Cancel.into());
     step("the session leaves the list", async {
         while !sessions.get().is_empty() {
             sessions.updated().await.expect("node gone");
@@ -259,16 +259,13 @@ async fn the_peer_sees_the_close_code() {
     })
     .await;
 
-    dialed.close(moq_net::Error::Session(moq_net::SessionError::App(7)));
+    dialed.close(SessionError::App(7).into());
     let err = step("the peer sees the close", accepted.closed()).await;
     let Error::SessionClosed { source, .. } = &err else {
         panic!("expected SessionClosed, got {err:#}");
     };
     assert!(
-        matches!(
-            source,
-            moq_net::Error::Session(moq_net::SessionError::App(7))
-        ),
+        matches!(source, moq_net::Error::Session(SessionError::App(7))),
         "{source:?}"
     );
 
@@ -443,7 +440,7 @@ async fn a_second_session_with_a_peer_takes_over_its_routes_only_once_the_first_
         "the subscription read {counter} from the second session"
     );
 
-    first.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
+    first.close(SessionError::Cancel.into());
     step("the second session takes over", async {
         loop {
             if let Some(counter) = try_read_counter(&subscribed.broadcast()).await

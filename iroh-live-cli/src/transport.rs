@@ -9,6 +9,7 @@ use iroh_live::{
     media::{RemoteBroadcast, SubscriptionExt},
     node::Refusal,
 };
+use moq_net::SessionError;
 use n0_error::Result;
 use n0_watcher::Watcher;
 use tracing::{info, warn};
@@ -173,7 +174,7 @@ impl Subscribed {
     /// same session.
     pub(crate) fn close(&self) {
         if let Some(session) = self.subscription.session() {
-            session.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
+            session.close(SessionError::Cancel.into());
         }
     }
 }

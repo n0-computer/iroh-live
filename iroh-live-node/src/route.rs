@@ -8,14 +8,13 @@
 //! the node id its route reports,
 //! [`RouteInfo::peer_node`](origin::RouteInfo::peer_node).
 
-use moq_net::NodeId;
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
 use moq_net::{
-    Identity, Path, Prefix, Prefixes, broadcast,
+    Identity, NodeId, Path, Prefix, Prefixes, broadcast,
     origin::{self, Link, RouteEvent, RouteKind},
 };
 use n0_error::e;

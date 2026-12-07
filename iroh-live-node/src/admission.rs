@@ -9,7 +9,7 @@ use iroh::{EndpointId, endpoint::Connection};
 pub use moq_ext_access::Grant;
 /// What a peer asked for when it opened a session.
 pub use moq_ext_access::SessionRequest;
-use moq_net::auth::Token;
+use moq_net::{SessionError, auth::Token};
 use n0_error::e;
 use tracing::{debug, info};
 
@@ -111,7 +111,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     let decided = tokio::select! {
         decided = authorize(shared, peer, &request, Direction::Accepted) => decided,
         _ = shared.shutdown.cancelled() => {
-            handshake.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
+            handshake.close(SessionError::Cancel.into());
             return Err(e!(Error::ShutDown));
         }
     };
@@ -129,7 +129,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         }
     };
     if shared.shutdown.is_cancelled() {
-        handshake.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
+        handshake.close(SessionError::Cancel.into());
         return Err(e!(Error::ShutDown));
     }
     info!(peer = %peer.fmt_short(), grant = ?authorization.grant, "admitting session");
