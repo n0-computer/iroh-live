@@ -22,15 +22,15 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, Span, debug, info, info_span, warn};
 
+use self::{
+    audio_timing::AudioTimingSender,
+    status::{Medium, StatusCell},
+};
 pub use self::{
+    audio_timing::{AudioFrameTiming, AudioTimings},
     encoding::{AudioEncoding, VideoEncoding, VideoRendition},
-    observe::{AudioObserver, AudioPacketRecord},
     spec::MediaSpec,
     status::{PublishStatus, RenditionState},
-};
-use self::{
-    observe::AudioRecorder,
-    status::{Medium, StatusCell},
 };
 use crate::stats::{PublishRecorder, PublishStats};
 
@@ -43,9 +43,9 @@ pub(crate) fn micros(timestamp: moq_net::Timestamp) -> u128 {
 }
 
 mod audio;
+mod audio_timing;
 mod cuts;
 mod encoding;
-mod observe;
 mod spec;
 pub(crate) mod status;
 mod video;
@@ -138,8 +138,8 @@ struct Job {
     reporter: status::Reporter,
     /// Whether the broadcast's audio is muted, which an audio task reads per frame.
     audio_muted: Arc<AtomicBool>,
-    /// Where an audio task records each PCM frame it encodes, while anything observes.
-    audio_records: AudioRecorder,
+    /// Where an audio task sends the timing of each PCM frame it encodes.
+    audio_timings: AudioTimingSender,
     /// The task this one replaces. It stops before the track names are taken.
     predecessor: Option<SlotTask>,
 }
@@ -583,10 +583,8 @@ struct Shared {
     video_handovers: video::Handovers,
     /// Whether the audio is muted, for every audio task now and later.
     audio_muted: Arc<AtomicBool>,
-    /// The records of the PCM every audio task encodes.
-    ///
-    /// [`LocalBroadcast::observe_audio`] reads them.
-    audio_records: AudioRecorder,
+    /// The timings of the PCM every audio task encodes, for [`LocalBroadcast::audio_timings`].
+    audio_timings: AudioTimingSender,
     status: StatusCell,
     stats: PublishRecorder,
     /// Cancelled by `close`. Every publish task watches it.
@@ -681,7 +679,7 @@ impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
                 audio_tracks: Default::default(),
                 video_handovers: Default::default(),
                 audio_muted: Arc::default(),
-                audio_records: AudioRecorder::default(),
+                audio_timings: AudioTimingSender::default(),
                 status: StatusCell::default(),
                 stats: PublishRecorder::default(),
                 closed: CancellationToken::new(),
@@ -1007,42 +1005,30 @@ impl LocalBroadcast {
         self.shared.video_timestamps.get(published)
     }
 
-    /// Returns a stream of records of the PCM the audio publication hands to its encoder.
+    /// Returns a stream of the timing of each PCM frame the audio publication encodes.
     ///
-    /// Each PCM frame the broadcast encodes from now on yields one
-    /// [`AudioPacketRecord`]: its timestamps, sample count and format, when it
-    /// entered its source, when it reached the encoder, and the packets and
-    /// bytes its encoding published. For an application that measures
-    /// per-packet audio latency or jitter. It covers every raw
-    /// [`AudioSource`]: a microphone, whose buffers exist only inside the
-    /// publication, a file, a tone, and a push or spawned source. Pre-encoded
-    /// audio from [`set_encoded_audio`](Self::set_encoded_audio) yields
-    /// nothing.
-    ///
-    /// The stream goes on across [`set_audio`](Self::set_audio) calls. The
-    /// broadcast measures nothing while no observer exists, and an observer
-    /// that falls behind loses the oldest records instead of slowing the
-    /// audio. Dropping it detaches it.
+    /// See [`AudioTimings`] for what it covers and how it keeps up.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # async fn example(broadcast: moq_ext_publisher::LocalBroadcast) {
-    /// let mut packets = broadcast.observe_audio();
-    /// while let Some(packet) = packets.next().await {
-    ///     if let Some(captured) = packet.captured_at {
+    /// let mut timings = broadcast.audio_timings();
+    /// while let Some(timing) = timings.next().await {
+    ///     if let Some(captured) = timing.captured_at {
     ///         println!(
-    ///             "{} samples, {:?} from the source to the track",
-    ///             packet.samples,
-    ///             packet.encoded_at - captured
+    ///             "{:?} from the source to the track",
+    ///             timing.encoded_at - captured
     ///         );
     ///     }
     /// }
     /// # }
     /// ```
     #[must_use]
-    pub fn observe_audio(&self) -> AudioObserver {
-        self.shared.audio_records.observe()
+    pub fn audio_timings(&self) -> AudioTimings {
+        self.shared
+            .audio_timings
+            .subscribe(self.shared.finished.clone())
     }
 
     /// Returns what the broadcast is sending, per rendition.
@@ -1159,7 +1145,7 @@ impl LocalBroadcast {
             stats: shared.stats.clone(),
             reporter: shared.status.begin(medium, generation, &names),
             audio_muted: shared.audio_muted.clone(),
-            audio_records: shared.audio_records.clone(),
+            audio_timings: shared.audio_timings.clone(),
             predecessor: cell.slot.take().map(|previous| previous.task),
         };
         let task = SlotTask::spawn(span, &shared.closed, handing_over, |stop| run(job, stop));

@@ -242,14 +242,14 @@ less audio on a loss and join a little closer to live. Longer groups mean
 fewer streams, which matters most to a media relay with many subscribers.
 20 ms puts each Opus frame in a group of its own, as moq-audio did before.
 
-`LocalBroadcast::observe_audio()` returns a stream with one
-`AudioPacketRecord` for each PCM frame the audio task hands to its encoder:
+`LocalBroadcast::audio_timings()` returns an `AudioTimings` stream with one
+`AudioFrameTiming` for each PCM frame the audio task hands to its encoder:
 the source and broadcast timestamps, the sample count and format, when the
 frame entered its source and when it reached the encoder, and the packets
 and bytes its encoding published. It covers every raw source, the microphone
-included, whose buffers exist only inside the publication. The task measures
-only while an observer exists, and an observer that falls behind loses the
-oldest records instead of holding up the audio.
+included, whose buffers exist only inside the publication. The audio task
+times a frame only while a stream exists, and a stream that falls behind
+loses the oldest timings instead of holding up the audio.
 
 ## Demand
 
@@ -386,5 +386,5 @@ clean finish.
   release tokens.
 - `VideoEncoding::with_record_timing` and `LocalBroadcast::video_timing`:
   the timing record, 64 bytes for each of the last 512 pictures.
-- `moq-ext-publisher/src/publish/observe.rs`: `LocalBroadcast::observe_audio`
-  and the per-frame audio records.
+- `moq-ext-publisher/src/publish/audio_timing.rs`: `LocalBroadcast::audio_timings`
+  and the per-frame audio timing.

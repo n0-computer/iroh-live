@@ -158,7 +158,7 @@ pub mod media {
     };
     #[cfg(feature = "publisher")]
     pub use moq_ext_publisher::{
-        AudioEncodeStats, AudioEncoding, AudioObserver, AudioPacketRecord, EncodeStats,
+        AudioEncodeStats, AudioEncoding, AudioFrameTiming, AudioTimings, EncodeStats,
         LocalBroadcast, MediaSpec, PublishStats, PublishStatus, PublishTiming, RenditionState,
         VideoEncoding, VideoRendition,
     };

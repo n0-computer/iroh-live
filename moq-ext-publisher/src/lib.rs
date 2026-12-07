@@ -50,7 +50,7 @@ pub use moq_ext_sources::{Error, SlotState, SourceClosed};
 
 pub use self::{
     publish::{
-        AudioEncoding, AudioObserver, AudioPacketRecord, LocalBroadcast, MediaSpec, PublishStatus,
+        AudioEncoding, AudioFrameTiming, AudioTimings, LocalBroadcast, MediaSpec, PublishStatus,
         PublishTiming, RenditionState, VideoEncoding, VideoRendition,
     },
     stats::{AudioEncodeStats, EncodeStats, PublishStats},

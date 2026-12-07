@@ -21,7 +21,7 @@ use super::{
     Job, SourceClock, encoding::AudioEncoding, pump_frames, report_encoded_end,
     status::RenditionState,
 };
-use crate::{AudioPacketRecord, stats::AudioEncodeStats};
+use crate::{AudioFrameTiming, stats::AudioEncodeStats};
 
 /// Publishes `source` encoded as `encoding` until it ends or the slot stops.
 pub(super) async fn run(
@@ -136,7 +136,8 @@ async fn pcm(
     info!(track = %encoder.track_name(), rate = format.sample_rate, "publishing audio");
 
     let mut source_clock = SourceClock::new(job.clock.clone());
-    // The first frame of a publication follows nothing it published.
+    // The first frame of a publication follows nothing it published. Both
+    // carry over to the next timed frame.
     let mut discontinuity = true;
     let mut dropped = 0;
     loop {
@@ -157,14 +158,13 @@ async fn pcm(
         };
         let source_timestamp = frame.timestamp;
         frame.timestamp = source_clock.map(source_timestamp, None);
-        let note = FrameNote {
+        write(job, stats, &mut encoder, frame, || FrameNote {
             source_timestamp,
             captured_at: Some(sent_at),
             format,
             discontinuity: std::mem::take(&mut discontinuity) | source_clock.broke(),
             dropped: std::mem::take(&mut dropped),
-        };
-        write(job, stats, &mut encoder, frame, note)?;
+        })?;
     }
     // Every packet is out. Dropping the finished track releases it.
     encoder.finish().map(drop).map_err(Error::encoder)
@@ -192,58 +192,50 @@ fn start_encoder(
     Ok(encoder)
 }
 
-/// What an audio task knows of a PCM frame besides its samples, for an [`AudioPacketRecord`].
-#[derive(Debug, Clone, Copy)]
+/// The fields of an [`AudioFrameTiming`] known before the frame is encoded.
 struct FrameNote {
-    /// The timestamp the source gave the frame.
     source_timestamp: moq_net::Timestamp,
-    /// When the frame entered its source.
     captured_at: Option<Instant>,
-    /// The rate and layout of the frame's interleaved `f32` samples.
     format: AudioFormat,
-    /// Whether the frame does not follow on from the one before it.
     discontinuity: bool,
-    /// The source's frames lost right before this one.
     dropped: u64,
 }
 
 /// Encodes `frame`, or silence of its length while the broadcast is muted.
 ///
 /// Silence keeps the track and its timeline going, and a voice encoding
-/// sends next to nothing for it. While anything observes the audio, records
-/// the frame with `note` and what its encoding published.
+/// sends next to nothing for it. Sends the frame's timing while an
+/// [`AudioTimings`](crate::AudioTimings) exists, and calls `note` only then.
 fn write(
     job: &Job,
     stats: &SharedCell<AudioEncodeStats>,
     encoder: &mut moq_audio::encode::Producer,
     mut frame: moq_audio::Frame,
-    note: FrameNote,
+    note: impl FnOnce() -> FrameNote,
 ) -> Result<(), Error> {
     let muted = job.audio_muted.load(Ordering::Relaxed);
     if muted {
         frame.data = Bytes::from(vec![0; frame.data.len()]);
     }
-    // Only an observed frame pays for the counters and the clock reads.
-    let observed = job
-        .audio_records
+    let timed = job
+        .audio_timings
         .is_observed()
-        .then(|| (sent(job, encoder.track_name()), Instant::now()));
+        .then(|| (note(), sent(job, encoder.track_name()), Instant::now()));
     encoder.write(&frame).map_err(Error::encoder)?;
     stats.update(|stats| stats.frames += 1);
-    if let Some(((packets_before, bytes_before), written_at)) = observed {
+    if let Some((note, (packets_before, bytes_before), written_at)) = timed {
         let encoded_at = Instant::now();
         let (packets, bytes) = sent(job, encoder.track_name());
         let channels = note.format.layout.channels() as usize;
-        let samples = frame.data.len() / (size_of::<f32>() * channels).max(1);
-        job.audio_records.record(AudioPacketRecord {
+        job.audio_timings.send(AudioFrameTiming {
             source_timestamp: note.source_timestamp,
             timestamp: frame.timestamp,
-            samples: u32::try_from(samples).unwrap_or(u32::MAX),
+            samples: frame.data.len() / (size_of::<f32>() * channels).max(1),
             format: note.format,
             captured_at: note.captured_at,
             written_at,
             encoded_at,
-            packets: u32::try_from(packets.saturating_sub(packets_before)).unwrap_or(u32::MAX),
+            packets: packets.saturating_sub(packets_before),
             encoded_bytes: bytes.saturating_sub(bytes_before),
             discontinuity: note.discontinuity,
             dropped: note.dropped,
@@ -254,11 +246,15 @@ fn write(
 }
 
 /// Returns the packets and payload bytes the catalog counted on `track` so far.
+// TODO(upstream): `stats()` builds a map of every rendition for the one entry
+// read here. A per-track accessor, or counts from `encode::Producer::write`,
+// would avoid that.
 fn sent(job: &Job, track: &str) -> (u64, u64) {
-    job.catalog
-        .stats()
-        .get(track)
-        .map_or((0, 0), |sent| (sent.frames, sent.bytes))
+    let stats = job.catalog.stats();
+    let sent = stats.get(track);
+    // The catalog keys its stats by rendition ID, which is the track name for audio.
+    debug_assert!(sent.is_some(), "no catalog stats for audio track {track}");
+    sent.map_or((0, 0), |sent| (sent.frames, sent.bytes))
 }
 
 /// Captures a microphone and encodes it as [`pcm`] does.
@@ -335,7 +331,8 @@ async fn capture_loop(
     };
     let mut encoder = start_encoder(job, input, encoding)?;
     info!(track = %encoder.track_name(), rate, "publishing microphone");
-    // The first buffer of a publication follows nothing it published.
+    // The first buffer of a publication follows nothing it published. It
+    // carries over to the next timed frame.
     let mut discontinuity = true;
     loop {
         let buffer = tokio::select! {
@@ -358,20 +355,15 @@ async fn capture_loop(
             data.extend_from_slice(&sample.to_le_bytes());
         }
         let timestamp = captured_at(&job.clock, buffer.captured);
-        let note = FrameNote {
+        let frame = moq_audio::Frame::new(timestamp, data.into());
+        write(job, stats, &mut encoder, frame, || FrameNote {
             source_timestamp: timestamp,
-            captured_at: std_instant(buffer.captured),
+            // A capture instant is at most a device buffer before now, so std's clock holds it.
+            captured_at: Some(buffer.captured.into_std()),
             format,
             discontinuity: std::mem::take(&mut discontinuity),
             dropped: 0,
-        };
-        write(
-            job,
-            stats,
-            &mut encoder,
-            moq_audio::Frame::new(timestamp, data.into()),
-            note,
-        )?;
+        })?;
     }
     encoder.finish().map(drop).map_err(Error::encoder)
 }
@@ -383,17 +375,4 @@ async fn capture_loop(
 #[cfg(feature = "capture")]
 fn captured_at(clock: &moq_mux::Clock, captured: moq_net::time::Instant) -> moq_net::Timestamp {
     clock.capture(captured).unwrap_or_else(|_| clock.now())
-}
-
-/// Returns `at` on std's clock, or `None` for an instant std's clock cannot hold.
-///
-/// Goes through the distance from now, which unlike `Instant::into_std`
-/// cannot panic.
-#[cfg(feature = "capture")]
-fn std_instant(at: moq_net::time::Instant) -> Option<Instant> {
-    let (now, std_now) = (moq_net::time::Instant::now(), Instant::now());
-    match now.checked_duration_since(at) {
-        Some(ago) => std_now.checked_sub(ago),
-        None => std_now.checked_add(at.saturating_duration_since(now)),
-    }
 }

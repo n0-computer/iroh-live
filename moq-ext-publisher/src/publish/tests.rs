@@ -210,7 +210,13 @@ async fn a_pushed_audio_source_ends_when_its_senders_go() {
     audio_becomes(&broadcast, SlotState::Ended).await;
 }
 
-/// Returns 20 ms of a 440 Hz tone at 48 kHz mono, as little-endian `f32` bytes.
+/// The 48 kHz mono format of [`tone_frame`].
+const TONE_FORMAT: moq_ext_sources::AudioFormat = moq_ext_sources::AudioFormat {
+    sample_rate: 48_000,
+    layout: moq_audio::Layout::Mono,
+};
+
+/// Returns 20 ms of a 440 Hz tone in [`TONE_FORMAT`], as little-endian `f32` bytes.
 fn tone_frame() -> bytes::Bytes {
     (0..960)
         .flat_map(|index| {
@@ -221,100 +227,158 @@ fn tone_frame() -> bytes::Bytes {
         .into()
 }
 
-/// Returns the next record of `observer`, failing the test after [`TIMEOUT`].
-async fn next_record(observer: &mut AudioObserver) -> AudioPacketRecord {
-    tokio::time::timeout(TIMEOUT, observer.next())
+/// Pushes a [`tone_frame`] stamped `micros` into `sender`.
+fn push_tone(sender: &moq_ext_sources::FrameSender<moq_audio::Frame>, micros: u64) {
+    let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
+    sender
+        .push(moq_audio::Frame::new(timestamp, tone_frame()))
+        .expect("the source is open");
+}
+
+/// Publishes a pushed PCM source in [`TONE_FORMAT`] and waits until it runs.
+///
+/// Returns its sender, and the timings of the broadcast, taken before it starts.
+async fn publish_pushed(
+    broadcast: &LocalBroadcast,
+) -> (moq_ext_sources::FrameSender<moq_audio::Frame>, AudioTimings) {
+    let (sender, source) = AudioSource::push(TONE_FORMAT);
+    let timings = broadcast.audio_timings();
+    broadcast
+        .set_audio(source, AudioEncoding::pcm(TONE_FORMAT))
+        .expect("valid");
+    audio_becomes(broadcast, SlotState::Running).await;
+    (sender, timings)
+}
+
+/// Returns the next timing of `timings`, failing the test after [`TIMEOUT`].
+async fn next_timing(timings: &mut AudioTimings) -> AudioFrameTiming {
+    tokio::time::timeout(TIMEOUT, timings.next())
         .await
-        .expect("a record within the timeout")
+        .expect("a timing within the timeout")
         .expect("the broadcast is alive")
 }
 
-/// Each pushed frame yields one record with its timestamps, samples, format and packets.
+/// Each pushed frame yields one timing with its timestamps, samples, format and packets.
 #[tokio::test]
-async fn an_observer_records_every_pushed_frame() {
-    let format = moq_ext_sources::AudioFormat {
-        sample_rate: 48_000,
-        layout: moq_audio::Layout::Mono,
-    };
-    let (sender, source) = AudioSource::push(format);
+async fn audio_timings_cover_every_pushed_frame() {
     let broadcast = LocalBroadcast::new();
-    let mut observer = broadcast.observe_audio();
-    broadcast
-        .set_audio(source, AudioEncoding::pcm(format))
-        .expect("valid");
-    audio_becomes(&broadcast, SlotState::Running).await;
+    let (sender, mut timings) = publish_pushed(&broadcast).await;
 
     const FRAMES: u64 = 10;
     let pushed_from = std::time::Instant::now();
     for index in 0..FRAMES {
-        let timestamp =
-            moq_net::Timestamp::from_micros(1_000_000 + index * 20_000).expect("in range");
-        sender
-            .push(moq_audio::Frame::new(timestamp, tone_frame()))
-            .expect("the source is open");
+        push_tone(&sender, 1_000_000 + index * 20_000);
     }
-    let mut records = Vec::new();
+    let mut frames = Vec::new();
     for _ in 0..FRAMES {
-        records.push(next_record(&mut observer).await);
+        frames.push(next_timing(&mut timings).await);
     }
 
-    for (index, record) in records.iter().enumerate() {
+    for (index, timing) in frames.iter().enumerate() {
         assert_eq!(
-            record.source_timestamp.as_micros(),
+            timing.source_timestamp.as_micros(),
             Ok(1_000_000 + index as u128 * 20_000)
         );
-        assert_eq!(record.samples, 960);
-        assert_eq!(record.format, format);
-        assert_eq!(record.discontinuity, index == 0, "record {index}");
-        assert_eq!(record.dropped, 0);
-        assert!(!record.muted);
-        let captured = record
+        assert_eq!(timing.samples, 960);
+        assert_eq!(timing.format, TONE_FORMAT);
+        assert_eq!(timing.discontinuity, index == 0, "frame {index}");
+        assert_eq!(timing.dropped, 0);
+        assert!(!timing.muted);
+        let captured = timing
             .captured_at
             .expect("a pushed frame knows when it was pushed");
         assert!(captured >= pushed_from);
-        assert!(captured <= record.written_at);
-        assert!(record.written_at <= record.encoded_at);
-        // PCM in 20 ms packets: every 20 ms frame completes exactly one.
-        assert_eq!(record.packets, 1, "record {index}");
-        assert!(
-            record.encoded_bytes >= 960 * 2,
-            "record {index}: {record:?}"
-        );
+        assert!(captured <= timing.written_at);
+        assert!(timing.written_at <= timing.encoded_at);
+        // PCM in 20 ms packets: every 20 ms frame completes exactly one,
+        // which also shows the catalog stats are found by the track name.
+        assert_eq!(timing.packets, 1, "frame {index}");
+        assert!(timing.encoded_bytes >= 960 * 2, "frame {index}: {timing:?}");
     }
-    for pair in records.windows(2) {
+    for pair in frames.windows(2) {
         assert!(pair[1].timestamp > pair[0].timestamp, "{pair:?}");
         assert!(pair[1].written_at >= pair[0].written_at);
     }
-    assert!(observer.try_next().is_none());
-    assert_eq!(observer.missed(), 0);
+    assert!(timings.try_next().is_none());
+    assert_eq!(timings.missed(), 0);
 }
 
-/// A generated tone is observed with rising timestamps, and a new source starts with a break.
+/// A muted frame is timed as muted, with the samples the source pushed.
 #[tokio::test]
-async fn an_observer_follows_a_tone_across_sources() {
+async fn audio_timings_mark_a_muted_frame() {
     let broadcast = LocalBroadcast::new();
-    let mut observer = broadcast.observe_audio();
+    let (sender, mut timings) = publish_pushed(&broadcast).await;
+
+    push_tone(&sender, 1_000_000);
+    assert!(!next_timing(&mut timings).await.muted);
+    broadcast.set_audio_muted(true);
+    push_tone(&sender, 1_020_000);
+    let muted = next_timing(&mut timings).await;
+    assert!(muted.muted, "{muted:?}");
+    assert_eq!(muted.samples, 960);
+}
+
+/// Closing the broadcast ends its timings after the ones already sent.
+#[tokio::test]
+async fn audio_timings_end_when_the_broadcast_closes() {
+    let broadcast = LocalBroadcast::new();
+    let (sender, mut timings) = publish_pushed(&broadcast).await;
+
+    push_tone(&sender, 1_000_000);
+    let frames = || broadcast.stats().audio.map_or(0, |audio| audio.frames);
+    tokio::time::timeout(TIMEOUT, async {
+        while frames() < 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the frame is encoded");
+    broadcast.close();
+    tokio::time::timeout(TIMEOUT, broadcast.closed())
+        .await
+        .expect("the broadcast finishes");
+
+    // The handles are still alive, so only the close can end the stream.
+    let timing = tokio::time::timeout(TIMEOUT, timings.next())
+        .await
+        .expect("a timing within the timeout");
+    assert!(
+        timing.is_some(),
+        "the timing sent before the close comes first"
+    );
+    let end = tokio::time::timeout(TIMEOUT, timings.next())
+        .await
+        .expect("the stream ends after the close");
+    assert_eq!(end, None);
+    assert!(broadcast.audio_timings().try_next().is_none());
+}
+
+/// A generated tone is timed with rising timestamps, and a new source starts with a break.
+#[tokio::test]
+async fn audio_timings_follow_a_tone_across_sources() {
+    let broadcast = LocalBroadcast::new();
+    let mut timings = broadcast.audio_timings();
     let tone =
         || AudioSource::tone(440.0, moq_audio::Layout::Stereo).expect("the tone thread starts");
     broadcast
         .set_audio(tone(), AudioEncoding::voice())
         .expect("valid");
-    let first = next_record(&mut observer).await;
+    let first = next_timing(&mut timings).await;
     assert!(first.discontinuity, "a publication starts with a break");
     let mut last = first;
-    let mut packets = u64::from(first.packets);
+    let mut packets = first.packets;
     for _ in 0..10 {
-        let record = next_record(&mut observer).await;
+        let timing = next_timing(&mut timings).await;
         assert!(
-            record.timestamp > last.timestamp,
-            "{last:?} then {record:?}"
+            timing.timestamp > last.timestamp,
+            "{last:?} then {timing:?}"
         );
-        assert!(!record.discontinuity, "{record:?}");
-        assert_eq!(record.samples, 960, "the tone makes 20 ms frames");
-        assert_eq!(record.format.layout, moq_audio::Layout::Stereo);
-        assert!(record.captured_at.is_some());
-        packets += u64::from(record.packets);
-        last = record;
+        assert!(!timing.discontinuity, "{timing:?}");
+        assert_eq!(timing.samples, 960, "the tone makes 20 ms frames");
+        assert_eq!(timing.format.layout, moq_audio::Layout::Stereo);
+        assert!(timing.captured_at.is_some());
+        packets += timing.packets;
+        last = timing;
     }
     assert!(
         packets >= 5,
@@ -325,28 +389,18 @@ async fn an_observer_follows_a_tone_across_sources() {
         .set_audio(tone(), AudioEncoding::voice())
         .expect("valid");
     tokio::time::timeout(TIMEOUT, async {
-        while !observer.next().await.expect("alive").discontinuity {}
+        while !timings.next().await.expect("alive").discontinuity {}
     })
     .await
     .expect("the new source starts with a break");
 }
 
-/// An observer that never reads loses old records, and holds up neither the audio nor other observers.
+/// A stream that is never read loses old timings, and holds up neither the audio nor other streams.
 #[tokio::test]
-async fn a_stalled_observer_does_not_hold_up_the_audio() {
-    let format = moq_ext_sources::AudioFormat {
-        sample_rate: 48_000,
-        layout: moq_audio::Layout::Mono,
-    };
-    let (sender, source) = AudioSource::push(format);
+async fn stalled_audio_timings_do_not_hold_up_the_audio() {
     let broadcast = LocalBroadcast::new();
-    let mut stalled = broadcast.observe_audio();
-    let dropped = broadcast.observe_audio();
-    drop(dropped);
-    broadcast
-        .set_audio(source, AudioEncoding::pcm(format))
-        .expect("valid");
-    audio_becomes(&broadcast, SlotState::Running).await;
+    drop(broadcast.audio_timings());
+    let (sender, mut stalled) = publish_pushed(&broadcast).await;
     let frames = || broadcast.stats().audio.map_or(0, |audio| audio.frames);
 
     // Pushed in batches the publication keeps up with, so it loses nothing itself.
@@ -354,14 +408,11 @@ async fn a_stalled_observer_does_not_hold_up_the_audio() {
     let mut live = None;
     for batch in 0..TOTAL / 50 {
         if batch == TOTAL / 50 - 1 {
-            // An observer that attaches late gets what is encoded from then on.
-            live = Some(broadcast.observe_audio());
+            // A stream taken late gets what is encoded from then on.
+            live = Some(broadcast.audio_timings());
         }
         for index in batch * 50..(batch + 1) * 50 {
-            let timestamp = moq_net::Timestamp::from_micros(index * 20_000).expect("in range");
-            sender
-                .push(moq_audio::Frame::new(timestamp, tone_frame()))
-                .expect("the source is open");
+            push_tone(&sender, index * 20_000);
         }
         tokio::time::timeout(TIMEOUT, async {
             while frames() < (batch + 1) * 50 {
@@ -369,20 +420,20 @@ async fn a_stalled_observer_does_not_hold_up_the_audio() {
             }
         })
         .await
-        .expect("the audio keeps encoding while an observer stalls");
+        .expect("the audio keeps encoding while a stream stalls");
     }
     assert_eq!(broadcast.stats().audio.expect("audio").dropped, 0);
 
-    // The last frame's record is the last one sent, so every observer has all of its own then.
-    let mut live = live.expect("attached");
+    // The last frame's timing is the last one sent, so every stream has all of its own then.
+    let mut live = live.expect("taken");
     let last = u128::from((TOTAL - 1) * 20_000);
     let mut seen = 0;
-    while next_record(&mut live).await.source_timestamp.as_micros() != Ok(last) {
+    while next_timing(&mut live).await.source_timestamp.as_micros() != Ok(last) {
         seen += 1;
     }
     assert!(
         seen >= 49,
-        "the late observer saw {seen} records before the last"
+        "the late stream saw {seen} timings before the last"
     );
     assert_eq!(live.missed(), 0);
 
@@ -390,10 +441,7 @@ async fn a_stalled_observer_does_not_hold_up_the_audio() {
     while stalled.try_next().is_some() {
         kept += 1;
     }
-    assert!(
-        stalled.missed() > 0,
-        "the stalled observer kept every record"
-    );
+    assert!(stalled.missed() > 0, "the stalled stream kept every timing");
     assert_eq!(kept + stalled.missed(), TOTAL);
 }
 
@@ -1052,7 +1100,9 @@ async fn a_spec_publishes_its_sources() {
     // Stops the decoder before the process exits, where a hardware
     // decoder still running at exit crashes the test binary.
     broadcast.close();
-    broadcast.closed().await;
+    tokio::time::timeout(TIMEOUT, broadcast.closed())
+        .await
+        .expect("the broadcast finishes");
 }
 
 /// Returns the video specifier `spec`.
