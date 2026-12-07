@@ -13,7 +13,6 @@ use n0_error::{AnyError, stack_error};
 /// dial each get the same failure.
 #[stack_error(derive, add_meta)]
 #[derive(Clone)]
-#[non_exhaustive]
 pub enum Error {
     /// The QUIC connection could not be set up.
     ///
