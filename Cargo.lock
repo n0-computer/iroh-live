@@ -4806,7 +4806,6 @@ version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "30c7e8b58195716a56301c0a80f25a76ed2035c5892b27f9768ac940ed36d628"
 dependencies = [
- "axum",
  "base64 0.23.1",
  "jsonwebtoken",
  "kio",

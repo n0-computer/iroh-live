@@ -236,7 +236,7 @@ fn a_private_relay_never_takes_a_credential_for_none() {
         }
     }
     // A chain on a relay that verifies only JWTs, and the other way round.
-    let chain = format!("{}x", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+    let chain = "rcan2:x";
     let rejection =
         iroh_client(&keyed, SessionRequest::default().with_token(chain)).expect_err("no principal");
     assert!(rejection.reason().contains("no rcan chains"), "{rejection}");
@@ -494,6 +494,7 @@ fn the_session_bound_runs_from_the_first_admission() {
     assert_eq!(end, Some(start + Duration::from_secs(3600)));
     let soon = SystemTime::now() + Duration::from_secs(60);
     assert_eq!(access.session_end(Some(soon), start), (Some(soon), false));
+    assert_eq!(access.session_end(None, start), (end, true));
 }
 
 /// The relay's own endpoint id is no principal: its secret key sits in the relay's data directory.

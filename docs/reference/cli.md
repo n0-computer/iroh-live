@@ -134,8 +134,8 @@ its own paths, as [`iroh-live-relay`](relay.md) does: of the paths that name
 a publisher, an iroh client publishes only at its
 [own paths](relay.md#access), whatever its token grants, and a browser at
 none. On a media relay where anyone may publish anywhere, a viewer can be
-served a forgery. When a private media relay refuses the token, or the lack of one, for ten seconds in a row, the
-command prints why and exits with status 1. An expired token exits at once.
+served a forgery. When a private media relay refuses the token, or the lack of one, the
+command prints why and exits with status 1.
 
 `--preview` draws the frames that go to the encoders, so it decodes nothing.
 `--video rpicam` cannot be previewed, because its frames arrive encoded. A
