@@ -7,21 +7,20 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant,
-    policy::{DynPolicy, PeerRequest, Policy},
+    Grant,
+    policy::{DynPolicy, Policy},
 };
-use moq_ext_access::policy::{Verify, decide_within};
+use moq_ext_access::policy::Verify;
 use moq_net::Prefix;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::sync::watch;
-use tracing::{debug, info};
+use tracing::info;
 
 use crate::{
     Config, Error, OwnPaths,
     admission::{ANON, Anonymous, identified_policy},
     paths::{owned_roots, reaches_owned},
-    pull::{Client, PullGuard, Pulls},
     tokens::IrohTokens,
     watched::KeyFile,
 };
@@ -60,9 +59,9 @@ pub struct Access {
     /// Decides iroh clients now: the default, or the one [`set_iroh_policy`](Self::set_iroh_policy) set.
     iroh: Arc<RwLock<Arc<dyn DynPolicy<EndpointId>>>>,
     /// Decides which iroh clients may pull without `--open-pulls`: those with an rcan chain that grants it.
-    pull_tokens: Option<Arc<dyn DynPolicy<EndpointId>>>,
+    pub(crate) pull_tokens: Option<Arc<dyn DynPolicy<EndpointId>>>,
     /// Whether any session that may read a ticket's path may pull it.
-    open_pulls: bool,
+    pub(crate) open_pulls: bool,
     /// The longest a session admitted with a token lasts.
     max_session: Duration,
     /// The longest a token may stay valid from the time it is presented, [`Duration::MAX`] for no bound.
@@ -248,56 +247,6 @@ impl Access {
             Some(bound) if expires.is_none_or(|expires| bound < expires) => (Some(bound), true),
             _ => (expires, false),
         }
-    }
-
-    /// Starts the pull of `ticket` for a session that named it as `name`, if the session may pull.
-    ///
-    /// A session pulls only if it reads the ticket's path. With
-    /// `--open-pulls` that is enough. Without, the relay's pull policy must
-    /// also accept `request` at the ticket's path, which takes an rcan chain.
-    /// So a session policy that narrows what a chain reads also keeps it
-    /// from pulling. A browser has no request to pass, since a JWT never
-    /// pulls. Returns `None` for a session that reads the path but may not
-    /// pull: it reads what the publisher pushed there. A pull comes with when
-    /// the decision that allowed it expires, `None` for never, which the
-    /// session must not outlive.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`Error::PullDenied`] for a session that may not read the
-    /// path, and as [`Pulls::start`] does.
-    pub(crate) async fn start_pull(
-        &self,
-        pulls: &Pulls,
-        client: Client,
-        name: &str,
-        ticket: &BroadcastTicket,
-        reads_ticket: bool,
-        request: Option<&PeerRequest>,
-    ) -> Result<Option<(PullGuard, Option<SystemTime>)>, Error> {
-        if !reads_ticket {
-            return Err(e!(Error::PullDenied {
-                path: ticket.path().clone()
-            }));
-        }
-        let may_pull = if self.open_pulls {
-            Some(None)
-        } else if let (Some(policy), Some(request)) = (&self.pull_tokens, request) {
-            decide_within(&**policy, request, DECIDE_TIMEOUT)
-                .await
-                .ok()
-                .filter(|auth| auth.grant.allows_subscribe(ticket.path().as_str()))
-                .map(|auth| auth.expires)
-        } else {
-            None
-        };
-        let Some(expires) = may_pull else {
-            debug!(path = %ticket.path(), "serving the ticket's path without a pull");
-            return Ok(None);
-        };
-        pulls
-            .start(client, name, ticket)
-            .map(|pull| Some((pull, expires)))
     }
 }
 

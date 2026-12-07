@@ -43,7 +43,7 @@ use crate::{
 /// A session whose path names a ticket reads the ticket's broadcast at that
 /// name, and is decided at the broadcast's path, so its token must reach that
 /// path. It holds a pull of the broadcast while it runs, if
-/// [`Access::start_pull`] lets it. A session that reads the ticket's path but
+/// [`Access::pull_ticket`] lets it. A session that reads the ticket's path but
 /// may not pull reads what the publisher pushed there.
 ///
 /// A token a session presents in band later is bounded by `--max-session`
