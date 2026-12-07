@@ -25,8 +25,7 @@ use tracing::{Instrument, debug, info, info_span};
 
 use crate::{
     Access,
-    admission::HeldPull,
-    iroh_sessions::requested_ticket,
+    admission::{HeldPull, requested_ticket},
     pull::{self, Pulls},
     watched::unavailable,
 };

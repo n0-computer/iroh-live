@@ -539,3 +539,14 @@ pub(crate) fn record_statuses(link: &iroh_live_node::RelayLink) -> Statuses {
         _task: AbortOnDropHandle::new(task),
     }
 }
+
+/// Returns a cluster with a running driver, and nothing else.
+pub(crate) fn cluster() -> (moq_relay::cluster::Cluster, AbortOnDropHandle<()>) {
+    let (cluster, driver) =
+        moq_relay::cluster::Cluster::new(moq_relay::cluster::Options::new(Default::default()))
+            .expect("init cluster");
+    let task = tokio::spawn(async move {
+        driver.run().await.ok();
+    });
+    (cluster, AbortOnDropHandle::new(task))
+}
