@@ -3103,30 +3103,7 @@ async fn a_relay_ticket_resolves_only_through_its_relay() {
     publisher.shutdown().await;
 }
 
-/// The relay refuses a session whose path is a ticket that holds a token.
-#[tokio::test]
-async fn a_ticket_with_a_token_in_the_path_is_refused() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::shipped().open_pulls().start().await;
-    let (publisher, broadcast, ticket) = start_publisher("leaky").await;
-    let leaky = ticket
-        .with_token("a.signed.jwt".parse().expect("a token"))
-        .expect("a short token");
-
-    let (_endpoint, viewer) = relay_node().await;
-    let url = format!("iroh://{}/{leaky}", relay.iroh_id)
-        .parse()
-        .expect("a valid URL");
-    let link = viewer.attach_relay(RelayConfig::new(url)).expect("attach");
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
-    assert!(!routed_soon(&relay.cluster.origin, leaky.path().as_str()).await);
-
-    viewer.shutdown().await;
-    drop(broadcast);
-    publisher.shutdown().await;
-}
-
-/// Over WebTransport and HTTP too, the relay refuses a session whose path is a ticket that holds a token.
+/// On every transport, the relay refuses a session whose path is a ticket that holds a token.
 #[tokio::test]
 async fn a_ticket_with_a_token_in_the_path_is_refused_on_every_transport() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -3136,6 +3113,13 @@ async fn a_ticket_with_a_token_in_the_path_is_refused_on_every_transport() {
         .with_token("a.signed.jwt".parse().expect("a token"))
         .expect("a short token");
     let name = leaky.to_string();
+
+    let (_endpoint, viewer) = relay_node().await;
+    let url = format!("iroh://{}/{name}", relay.iroh_id)
+        .parse()
+        .expect("a valid URL");
+    let link = viewer.attach_relay(RelayConfig::new(url)).expect("attach");
+    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
 
     let _browser = browser_at(&relay, &name, None).await;
     assert!(
@@ -3152,6 +3136,7 @@ async fn a_ticket_with_a_token_in_the_path_is_refused_on_every_transport() {
             "{path} answered {status}: {body}"
         );
     }
+    viewer.shutdown().await;
     drop(broadcast);
     publisher.shutdown().await;
 }
