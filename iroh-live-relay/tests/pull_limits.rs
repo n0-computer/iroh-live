@@ -4,8 +4,11 @@
 //! the dial, and each test starts its pulls without yielding, so no dial
 //! fails and retires a pull while a test counts them.
 
+mod common;
+
 use std::time::Duration;
 
+use common::cluster;
 use iroh::SecretKey;
 use iroh_live::{BroadcastTicket, layout::LiveLayout};
 use iroh_live_node::test_util::endpoint;
@@ -13,18 +16,6 @@ use iroh_live_relay::{
     Error,
     pull::{Client, Limits, PullGuard, Pulls},
 };
-use moq_relay::cluster::Cluster;
-use n0_future::task::AbortOnDropHandle;
-
-/// Returns a cluster with a running driver, and nothing else.
-fn cluster() -> (Cluster, AbortOnDropHandle<()>) {
-    let (cluster, driver) =
-        Cluster::new(moq_relay::cluster::Options::new(Default::default())).expect("init cluster");
-    let task = tokio::spawn(async move {
-        driver.run().await.ok();
-    });
-    (cluster, AbortOnDropHandle::new(task))
-}
 
 /// Returns a ticket to the `cam` broadcast of an endpoint nobody runs.
 fn ticket() -> BroadcastTicket {
