@@ -277,7 +277,7 @@ async fn setup_recv(
     let ticket: BroadcastTicket = config.ticket.parse().map_err(|err| {
         anyerr!(
             "invalid ticket: {err}; it should be the string `irl publish` \
-             printed, starting with `irl:`"
+             printed, starting with `ilv1:`"
         )
     })?;
     let sub = transport::subscribe(node, &ticket).await?;
@@ -389,7 +389,7 @@ mod tests {
             r#"
             [[recv]]
             name = "friend"
-            ticket = "irl:abc"
+            ticket = "ilv1:abc/hello"
             "#,
         )
         .expect("only `name` and `ticket` are required");

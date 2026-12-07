@@ -1555,7 +1555,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3660,7 +3660,7 @@ dependencies = [
  "n0-tracing-test",
  "n0-watcher",
  "noq-proto",
- "postcard",
+ "percent-encoding",
  "rind-rustls",
  "rustls",
  "serde",
@@ -3718,6 +3718,7 @@ dependencies = [
  "iroh-live-node",
  "iroh-live-rooms",
  "iroh-smol-kv",
+ "iroh-tickets",
  "moq-json",
  "moq-net",
  "n0-error",
@@ -3863,6 +3864,20 @@ dependencies = [
  "sync_wrapper",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "iroh-tickets"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da53233419ca36bf521ed45683b7748366f9b233032891eefc2d70567a84ac54"
+dependencies = [
+ "data-encoding",
+ "derive_more",
+ "iroh-base",
+ "n0-error",
+ "postcard",
+ "serde",
 ]
 
 [[package]]
