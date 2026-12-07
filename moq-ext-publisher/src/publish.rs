@@ -22,8 +22,12 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, Span, debug, info, info_span, warn};
 
-use self::status::{Medium, StatusCell};
+use self::{
+    audio_timing::AudioTimingSender,
+    status::{Medium, StatusCell},
+};
 pub use self::{
+    audio_timing::{AudioFrameTiming, AudioTimings},
     encoding::{AudioEncoding, VideoEncoding, VideoRendition},
     spec::MediaSpec,
     status::{PublishStatus, RenditionState},
@@ -39,6 +43,7 @@ pub(crate) fn micros(timestamp: moq_net::Timestamp) -> u128 {
 }
 
 mod audio;
+mod audio_timing;
 mod cuts;
 mod encoding;
 mod spec;
@@ -133,6 +138,8 @@ struct Job {
     reporter: status::Reporter,
     /// Whether the broadcast's audio is muted, which an audio task reads per frame.
     audio_muted: Arc<AtomicBool>,
+    /// Where an audio task sends the timing of each PCM frame it encodes.
+    audio_timings: AudioTimingSender,
     /// The task this one replaces. It stops before the track names are taken.
     predecessor: Option<SlotTask>,
 }
@@ -576,6 +583,8 @@ struct Shared {
     video_handovers: video::Handovers,
     /// Whether the audio is muted, for every audio task now and later.
     audio_muted: Arc<AtomicBool>,
+    /// The timings of the PCM every audio task encodes, for [`LocalBroadcast::audio_timings`].
+    audio_timings: AudioTimingSender,
     status: StatusCell,
     stats: PublishRecorder,
     /// Cancelled by `close`. Every publish task watches it.
@@ -670,6 +679,7 @@ impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
                 audio_tracks: Default::default(),
                 video_handovers: Default::default(),
                 audio_muted: Arc::default(),
+                audio_timings: AudioTimingSender::default(),
                 status: StatusCell::default(),
                 stats: PublishRecorder::default(),
                 closed: CancellationToken::new(),
@@ -995,6 +1005,32 @@ impl LocalBroadcast {
         self.shared.video_timestamps.get(published)
     }
 
+    /// Returns a stream of the timing of each PCM frame the audio publication encodes.
+    ///
+    /// See [`AudioTimings`] for what it covers and how it keeps up.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example(broadcast: moq_ext_publisher::LocalBroadcast) {
+    /// let mut timings = broadcast.audio_timings();
+    /// while let Some(timing) = timings.next().await {
+    ///     if let Some(captured) = timing.captured_at {
+    ///         println!(
+    ///             "{:?} from the source to the track",
+    ///             timing.encoded_at - captured
+    ///         );
+    ///     }
+    /// }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn audio_timings(&self) -> AudioTimings {
+        self.shared
+            .audio_timings
+            .subscribe(self.shared.finished.clone())
+    }
+
     /// Returns what the broadcast is sending, per rendition.
     #[must_use]
     pub fn stats(&self) -> PublishStats {
@@ -1109,6 +1145,7 @@ impl LocalBroadcast {
             stats: shared.stats.clone(),
             reporter: shared.status.begin(medium, generation, &names),
             audio_muted: shared.audio_muted.clone(),
+            audio_timings: shared.audio_timings.clone(),
             predecessor: cell.slot.take().map(|previous| previous.task),
         };
         let task = SlotTask::spawn(span, &shared.closed, handing_over, |stop| run(job, stop));
