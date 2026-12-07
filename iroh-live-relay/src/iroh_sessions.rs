@@ -106,7 +106,7 @@ impl IrohSessions {
             biased;
             () = self.shutdown.cancelled() => {
                 debug!("the relay stopped, refusing an iroh client");
-                return Err(AcceptError::from_err(moq_net::Error::Cancel));
+                return Err(AcceptError::from_err(moq_net::Error::Session(moq_net::SessionError::Cancel)));
             }
             admitted = self.admit(connection) => admitted?,
         };
@@ -139,7 +139,7 @@ impl IrohSessions {
             moq_transport_iroh::Transport::new(connection).map_err(AcceptError::from_err)?;
         let handshake = tokio::time::timeout(
             moq_transport_iroh::HANDSHAKE_TIMEOUT,
-            moq_net::Server::new().handshake(moq_net::time::Instant::now(), transport),
+            moq_net::Server::new().handshake(moq_net::clock::Instant::now(), transport),
         )
         .await
         .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
@@ -152,7 +152,7 @@ impl IrohSessions {
             Ok(requested) => requested,
             Err(err) => {
                 info!(error = %err, "refusing an iroh client");
-                handshake.close(moq_net::Error::Unauthorized);
+                handshake.close(moq_net::SessionError::Unauthorized.into());
                 return Err(AcceptError::from_err(err));
             }
         };
@@ -176,7 +176,7 @@ impl IrohSessions {
                 .is_some_and(|expires| expires <= SystemTime::now())
             {
                 return Err(policy::Rejection::new("the authorization expired")
-                    .with_code(moq_net::Error::Expired));
+                    .with_code(moq_net::SessionError::Expired));
             }
             Ok((authorization, reads_ticket, decided))
         });
@@ -188,7 +188,7 @@ impl IrohSessions {
                     code = %rejection.code(),
                     "the policy rejected the iroh client",
                 );
-                handshake.close(rejection.code().clone());
+                handshake.close(rejection.code().clone().into());
                 return Err(AcceptError::from_err(rejection));
             }
         };
@@ -215,8 +215,9 @@ impl IrohSessions {
                 Some(mounted) => Some(mounted),
                 None => {
                     info!("refusing an iroh client whose ticket cannot be mounted");
-                    handshake.close(moq_net::Error::InvalidPath);
-                    return Err(AcceptError::from_err(moq_net::Error::InvalidPath));
+                    let refused = moq_net::Error::from(moq_net::SessionError::ProtocolViolation);
+                    handshake.close(refused.clone());
+                    return Err(AcceptError::from_err(refused));
                 }
             },
             None => None,
@@ -244,7 +245,9 @@ impl IrohSessions {
                     Err(err) => {
                         info!(error = %err, "refusing the iroh client's pull");
                         let code = match err {
-                            crate::Error::PullDenied { .. } => moq_net::Error::Unauthorized,
+                            crate::Error::PullDenied { .. } => {
+                                moq_net::SessionError::Unauthorized.into()
+                            }
                             _ => moq_net::Error::TooManyRequests,
                         };
                         handshake.close(code);
@@ -381,7 +384,7 @@ impl IrohSessions {
             bound,
             pull_expires,
         } = end;
-        let run = moq_net::time::run(driver);
+        let run = moq_net::clock::run(driver);
         tokio::pin!(run);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
         // The decision made again on an access change. It runs beside the
@@ -401,7 +404,7 @@ impl IrohSessions {
                     debug!(error = %err, "iroh session ended");
                     return;
                 }
-                () = self.shutdown.cancelled() => break Ending::Close(moq_net::Error::Cancel),
+                () = self.shutdown.cancelled() => break Ending::Close(moq_net::Error::Session(moq_net::SessionError::Cancel)),
                 () = until(deadline) => {
                     // Asked to reconnect either way: a client that renewed its
                     // token moves to a new session with it, and one that did
@@ -455,7 +458,7 @@ impl IrohSessions {
         }
         let code = match ending {
             Ending::Close(code) => code,
-            Ending::Reconnect => moq_net::Error::Cancel,
+            Ending::Reconnect => moq_net::Error::Session(moq_net::SessionError::Cancel),
         };
         // The driver keeps running, so the session can tell its peer.
         session.abort(code);
@@ -479,7 +482,7 @@ impl IrohSessions {
         for decided in recheck {
             let decision = self.decide(&decided.request).await;
             if let Err(rejection) = &decision
-                && matches!(rejection.code(), moq_net::Error::Timeout)
+                && matches!(rejection.code(), moq_net::SessionError::Timeout)
             {
                 warn!(
                     timeout = ?DECIDE_TIMEOUT,
@@ -539,7 +542,7 @@ fn reauthorized(
     admitted: &Grant,
 ) -> Result<Option<SystemTime>, Ending> {
     match decision {
-        Err(rejection) => Err(Ending::Close(rejection.code().clone())),
+        Err(rejection) => Err(Ending::Close(rejection.code().clone().into())),
         Ok(authorization) if authorization.grant != *admitted => Err(Ending::Reconnect),
         Ok(authorization) => Ok(authorization.expires),
     }
@@ -634,14 +637,18 @@ mod tests {
             reauthorized(&decided(&admitted), &admitted),
             Ok(None)
         ));
-        let expired = policy::Rejection::new("expired").with_code(moq_net::Error::Expired);
+        let expired = policy::Rejection::new("expired").with_code(moq_net::SessionError::Expired);
         assert!(matches!(
             reauthorized(&Err(expired), &admitted),
-            Err(Ending::Close(moq_net::Error::Expired))
+            Err(Ending::Close(moq_net::Error::Session(
+                moq_net::SessionError::Expired
+            )))
         ));
         assert!(matches!(
             reauthorized(&Err(policy::Rejection::new("gone")), &admitted),
-            Err(Ending::Close(moq_net::Error::Unauthorized))
+            Err(Ending::Close(moq_net::Error::Session(
+                moq_net::SessionError::Unauthorized
+            )))
         ));
     }
 

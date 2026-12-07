@@ -63,7 +63,8 @@ pub struct RelayConfig {
     /// The tokens the node presents to the media relay, the first as the connection credential.
     ///
     /// Every dial presents them, in the MoQ SETUP and as `?jwt=` in the URL,
-    /// since the SETUP of moq-lite-06 has no token field. Replace them on a
+    /// since the SETUP of moq-lite-06, which media relays built before
+    /// moq-lite-07 speak, has no token field. Replace them on a
     /// live link through [`RelayLink::tokens`], before the old ones expire.
     pub tokens: Vec<Token>,
     /// Whether the media relay's routes enter the node's route table.
@@ -162,7 +163,7 @@ impl Refusal {
     /// Returns the refusal a MoQ error from the relay stands for, if it is one.
     fn of(err: &moq_net::Error) -> Option<Self> {
         match err {
-            moq_net::Error::Unauthorized
+            moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
             | moq_net::Error::Session(moq_net::SessionError::Unauthorized) => {
                 Some(Self::Unauthorized)
             }
@@ -251,7 +252,7 @@ impl RelayLink {
         info!(url = %self.inner.url, "detaching relay");
         match &self.inner.uplink {
             Uplink::Tokio(connection) => {
-                connection.abort(moq_net::Error::Cancel);
+                connection.abort(moq_net::Error::Session(moq_net::SessionError::Cancel));
                 closed(&connection.monitor()).await;
             }
             Uplink::Iroh { stop, .. } => stop.cancel(),
@@ -456,9 +457,7 @@ fn uplink(
     // rind there if nothing is installed. Install the selected backend first,
     // for a node whose endpoint was not bound through `MoqPreset`.
     crate::crypto_provider();
-    let mut tokio_config = moq_tokio::client::Config::default();
-    tokio_config.connect.tokens = config.tokens.clone();
-    let mut client = tokio_config
+    let mut client = moq_tokio::client::Config::default()
         .init()
         .map_err(|err| {
             e!(Error::Relay {
@@ -467,7 +466,8 @@ fn uplink(
         })?
         .with_publisher(served(&shared.table))
         .with_peer_node(hop.id())
-        .with_cost(RELAY_COST);
+        .with_cost(RELAY_COST)
+        .with_credentials(config.tokens.clone());
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
     }
@@ -483,7 +483,7 @@ fn register(shared: &Shared, uplink: &Uplink, entry: LinkEntry) -> Result<LinkId
     let mut state = shared.state.lock().expect("poisoned");
     if state.closed {
         if let Uplink::Tokio(connection) = uplink {
-            connection.abort(moq_net::Error::Cancel);
+            connection.abort(moq_net::Error::Session(moq_net::SessionError::Cancel));
         }
         return Err(e!(Error::ShutDown));
     }
@@ -568,24 +568,26 @@ async fn tokio_uplink(
                     info!("relay connected");
                 }
             }
-            Phase::Disconnected { failure } => {
+            Phase::Disconnected { failure, .. } => {
                 if status.set(RelayStatus::Reconnecting).is_ok() {
                     warn!(error = ?failure, "relay session dropped, redialing");
                 }
             }
-            Phase::Connecting { failure } => debug!(error = ?failure, "relay connecting"),
+            Phase::Connecting { failure, .. } => debug!(error = ?failure, "relay connecting"),
             // A link that gave up, such as on a refused token, is worth a
             // warning. One stopped locally is not.
             Phase::Closed {
                 failure: Some(failure),
+                ..
             } => {
                 warn!(error = ?failure, "relay link closed for good");
                 break;
             }
-            Phase::Closed { failure: None } => {
+            Phase::Closed { failure: None, .. } => {
                 debug!("relay link closed");
                 break;
             }
+            phase => debug!(?phase, "relay link phase"),
         }
         let update = tokio::select! {
             // The connection aborts as the task ends.
@@ -852,7 +854,7 @@ impl IrohUplink {
         info!("relay connected");
         while self.drivers.try_join_next().is_some() {}
         self.drivers.spawn(async move {
-            moq_net::time::run(driver).await;
+            moq_net::clock::run(driver).await;
         });
         // A new session is a new path, even if QUIC numbers it alike.
         self.sampler.lock().expect("poisoned").new_session();
@@ -975,7 +977,8 @@ struct StopOnDrop(moq_tokio::Connecting);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        self.0.abort(moq_net::Error::Cancel);
+        self.0
+            .abort(moq_net::Error::Session(moq_net::SessionError::Cancel));
     }
 }
 
@@ -1056,7 +1059,7 @@ mod tests {
     #[test]
     fn a_refused_or_expired_token_settles_the_walk() {
         for err in [
-            moq_net::Error::Unauthorized,
+            moq_net::Error::Stream(moq_net::StreamError::Unauthorized),
             moq_net::Error::Expired,
             moq_net::Error::Session(moq_net::SessionError::Unauthorized),
             moq_net::Error::Session(moq_net::SessionError::Expired),
@@ -1072,7 +1075,7 @@ mod tests {
             Some(Refusal::Expired)
         );
         assert_eq!(
-            LinkFailure::Moq(moq_net::Error::Unauthorized).refusal(),
+            LinkFailure::Moq(moq_net::Error::Stream(moq_net::StreamError::Unauthorized)).refusal(),
             Some(Refusal::Unauthorized)
         );
         assert_eq!(LinkFailure::Moq(moq_net::Error::Timeout).refusal(), None);

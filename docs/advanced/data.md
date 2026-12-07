@@ -31,7 +31,7 @@ use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     Audience, EndpointConfig, Node, Reach,
     layout::LiveLayout,
-    moq_net::{Timescale, Timestamp, frame::Frame, time::Instant, track},
+    moq_net::{Timescale, Timestamp, frame::Frame, clock::Instant, track},
 };
 
 #[tokio::main]

@@ -25,7 +25,7 @@
 //! # async fn run(endpoint: iroh::Endpoint, peer: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 //! let transport = Transport::connect(&endpoint, peer).await?;
 //! let (session, driver) = moq_net::Client::new()
-//!     .connect(moq_net::time::Instant::now(), transport)
+//!     .connect(moq_net::clock::Instant::now(), transport)
 //!     .await?;
 //! # drop((session, driver));
 //! # Ok(())

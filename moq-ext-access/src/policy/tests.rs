@@ -45,15 +45,15 @@ fn open_admits_with_its_grant() {
 fn closed_rejects_as_unauthorized() {
     let rejection = decide(&Closed, &request("bob")).expect_err("rejected");
     assert!(
-        matches!(rejection.code(), moq_net::Error::Unauthorized),
+        matches!(rejection.code(), moq_net::SessionError::Unauthorized),
         "{rejection}"
     );
 }
 
 #[test]
 fn a_rejection_carries_its_code_and_reason() {
-    let rejection = Rejection::new("banned").with_code(moq_net::Error::App(7));
-    assert!(matches!(rejection.code(), moq_net::Error::App(7)));
+    let rejection = Rejection::new("banned").with_code(moq_net::SessionError::App(7));
+    assert!(matches!(rejection.code(), moq_net::SessionError::App(7)));
     assert_eq!(rejection.reason(), "banned");
     assert!(rejection.to_string().contains("banned"), "{rejection}");
 }
@@ -82,7 +82,10 @@ fn a_filter_rejects_what_its_predicate_refuses() {
     assert!(decide(&policy, &request("bob")).is_ok());
     let rejection = decide(&policy, &request("mallory")).expect_err("filtered");
     assert_eq!(rejection.reason(), "filtered");
-    assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+    assert!(matches!(
+        rejection.code(),
+        moq_net::SessionError::Unauthorized
+    ));
 }
 
 #[test]
@@ -129,11 +132,11 @@ fn a_queue_admits_what_the_application_admits() {
 fn a_queue_rejects_what_the_application_rejects() {
     let queue = Queue::new(4);
     let decision = decide_queued(&queue, &request("bob"), |pending| {
-        pending.reject(Rejection::new("no").with_code(moq_net::Error::App(7)));
+        pending.reject(Rejection::new("no").with_code(moq_net::SessionError::App(7)));
     });
     let rejection = decision.expect_err("rejected");
     assert_eq!(rejection.reason(), "no");
-    assert!(matches!(rejection.code(), moq_net::Error::App(7)));
+    assert!(matches!(rejection.code(), moq_net::SessionError::App(7)));
 }
 
 #[test]
@@ -151,7 +154,10 @@ fn a_full_queue_rejects_at_once() {
     let mut waiting = Box::pin(Policy::decide(&queue, &bob));
     assert!(block_on(future::poll_once(&mut waiting)).is_none());
     let rejection = decide(&queue, &request("carol")).expect_err("rejected");
-    assert!(matches!(rejection.code(), moq_net::Error::TooManyRequests));
+    assert!(matches!(
+        rejection.code(),
+        moq_net::SessionError::TooManyRequests
+    ));
     // The first one is still answered.
     block_on(queue.next())
         .expect("bob's request")
@@ -164,7 +170,10 @@ fn a_closed_queue_rejects_and_ends() {
     let queue = Queue::<Peer>::new(4);
     queue.close();
     let rejection = decide(&queue, &request("bob")).expect_err("rejected");
-    assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+    assert!(matches!(
+        rejection.code(),
+        moq_net::SessionError::Unauthorized
+    ));
     assert!(block_on(queue.next()).is_none());
 }
 
@@ -191,7 +200,7 @@ impl TokenVerifier<Peer> for Stub {
     fn verify(&self, token: &str, request: &PeerRequest<Peer>) -> Decision {
         match token {
             "good" => Ok(under(request.peer()).into()),
-            _ => Err(Rejection::new("bad token").with_code(moq_net::Error::App(3))),
+            _ => Err(Rejection::new("bad token").with_code(moq_net::SessionError::App(3))),
         }
     }
 }
@@ -213,7 +222,7 @@ fn a_bad_token_never_falls_through() {
     let policy = Verify::new(Stub).with_fallback(Open(Grant::everything()));
     let rejection = decide(&policy, &request_for("bob", "/?jwt=forged")).expect_err("rejected");
     assert_eq!(rejection.reason(), "bad token");
-    assert!(matches!(rejection.code(), moq_net::Error::App(3)));
+    assert!(matches!(rejection.code(), moq_net::SessionError::App(3)));
 }
 
 /// An unusable SETUP token is refused, and never taken for no token at all.
@@ -249,7 +258,10 @@ fn no_token_asks_the_fallback() {
 fn the_default_fallback_requires_a_token() {
     let policy = Verify::new(Stub);
     let rejection = decide(&policy, &request_for("bob", "/")).expect_err("rejected");
-    assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+    assert!(matches!(
+        rejection.code(),
+        moq_net::SessionError::Unauthorized
+    ));
 }
 
 #[test]
@@ -275,7 +287,7 @@ struct Lapsed;
 
 impl TokenVerifier<Peer> for Lapsed {
     fn verify(&self, _token: &str, _request: &PeerRequest<Peer>) -> Decision {
-        Err(Rejection::new("expired").with_code(moq_net::Error::Expired))
+        Err(Rejection::new("expired").with_code(moq_net::SessionError::Expired))
     }
 }
 
@@ -285,7 +297,7 @@ fn an_expired_token_falls_through_only_when_deciding_again() {
     let session = SessionRequest::new("/?jwt=old");
     let connect = PeerRequest::new("bob".to_owned(), session.clone(), Event::Connect);
     let rejection = decide(&policy, &connect).expect_err("a new session is rejected");
-    assert!(matches!(rejection.code(), moq_net::Error::Expired));
+    assert!(matches!(rejection.code(), moq_net::SessionError::Expired));
     let again = PeerRequest::new("bob".to_owned(), session, Event::Reauthorize);
     assert_eq!(
         decide(&policy, &again).expect("narrowed").grant,
@@ -352,7 +364,7 @@ async fn decide_within_rejects_a_policy_that_takes_too_long() {
         .await
         .expect_err("timed out");
     assert!(
-        matches!(rejection.code(), moq_net::Error::Timeout),
+        matches!(rejection.code(), moq_net::SessionError::Timeout),
         "{rejection}"
     );
 }
@@ -360,13 +372,13 @@ async fn decide_within_rejects_a_policy_that_takes_too_long() {
 #[tokio::test(start_paused = true)]
 async fn decide_within_keeps_the_policys_own_rejection() {
     let policy = from_fn(|_: &PeerRequest<Peer>| {
-        Err(Rejection::new("banned").with_code(moq_net::Error::App(9)))
+        Err(Rejection::new("banned").with_code(moq_net::SessionError::App(9)))
     });
     let rejection = decide_within(&policy, &request("bob"), Duration::from_secs(5))
         .await
         .expect_err("rejected");
     assert_eq!(rejection.reason(), "banned");
-    assert!(matches!(rejection.code(), moq_net::Error::App(9)));
+    assert!(matches!(rejection.code(), moq_net::SessionError::App(9)));
 }
 
 #[test]
@@ -415,12 +427,12 @@ fn an_answer_after_the_decision_was_dropped_is_ignored() {
 #[test]
 fn a_fallback_rejection_keeps_its_code() {
     let fallback = from_fn(|_: &PeerRequest<Peer>| {
-        Err(Rejection::new("strangers").with_code(moq_net::Error::App(4)))
+        Err(Rejection::new("strangers").with_code(moq_net::SessionError::App(4)))
     });
     let policy = Verify::new(Stub).with_fallback(fallback);
     let rejection = decide(&policy, &request_for("bob", "/")).expect_err("rejected");
     assert_eq!(rejection.reason(), "strangers");
-    assert!(matches!(rejection.code(), moq_net::Error::App(4)));
+    assert!(matches!(rejection.code(), moq_net::SessionError::App(4)));
 }
 
 #[test]

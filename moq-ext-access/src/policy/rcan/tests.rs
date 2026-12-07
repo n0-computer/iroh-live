@@ -152,7 +152,7 @@ fn an_expired_link_rejects_as_expired() {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1),
     );
     let rejection = verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("rejected");
-    assert!(matches!(rejection.code(), moq_net::Error::Expired));
+    assert!(matches!(rejection.code(), moq_net::SessionError::Expired));
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn an_expired_chain_from_someone_else_is_unauthorized_not_expired() {
     );
     let rejection = verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("rejected");
     assert!(
-        matches!(rejection.code(), moq_net::Error::Unauthorized),
+        matches!(rejection.code(), moq_net::SessionError::Unauthorized),
         "{:?}",
         rejection.code()
     );
@@ -246,7 +246,7 @@ fn links_that_do_not_follow_are_refused_before_their_signatures() {
     );
     let rejection = verify(&alice_verifier(), &bob, &token).expect_err("broken");
     assert!(
-        matches!(rejection.code(), moq_net::Error::Unauthorized),
+        matches!(rejection.code(), moq_net::SessionError::Unauthorized),
         "{rejection}"
     );
 }

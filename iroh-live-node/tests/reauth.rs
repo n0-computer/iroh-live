@@ -101,7 +101,9 @@ async fn a_rejection_at_expiry_closes_the_sessions_with_its_code() {
                 grant: Grant::subscribe_only(),
                 expires: Some(SystemTime::now() + SHORT),
             }),
-            Event::Reauthorize => Err(Rejection::new("revoked").with_code(moq_net::Error::App(42))),
+            Event::Reauthorize => {
+                Err(Rejection::new("revoked").with_code(moq_net::SessionError::App(42)))
+            }
         },
     )))
     .await;

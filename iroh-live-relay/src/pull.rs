@@ -768,7 +768,7 @@ impl Drop for PublisherClaim {
                     peer = %self.publisher.fmt_short(),
                     "last pull of the publisher retired, closing its session"
                 );
-                session.close(moq_net::Error::Cancel);
+                session.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
             }
         }
     }

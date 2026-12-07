@@ -910,7 +910,7 @@ async fn losing_the_direct_session_moves_a_subscription_to_the_relay() {
     subscription
         .session()
         .expect("served directly")
-        .close(moq_net::Error::Cancel);
+        .close(moq_net::Error::Session(moq_net::SessionError::Cancel));
     step("the subscription outlived its direct session", async {
         while let Ok(Some(_)) = reader.recv_group().await {}
     })
@@ -986,7 +986,7 @@ async fn a_relay_cannot_splice_a_forgery_into_a_direct_subscription() {
     let (mallory, mallory_driver) =
         origin::Producer::new(origin::Config::new(hop_of(alice_endpoint.id())));
     let _mallory_driver = AbortOnDropHandle::new(tokio::spawn(async move {
-        moq_net::time::run(mallory_driver).await;
+        moq_net::clock::run(mallory_driver).await;
     }));
     let forged = mallory
         .route(publication.path().as_str(), origin::RouteOptions::default())
@@ -1013,7 +1013,7 @@ async fn a_relay_cannot_splice_a_forgery_into_a_direct_subscription() {
     subscription
         .session()
         .expect("served directly")
-        .close(moq_net::Error::Cancel);
+        .close(moq_net::Error::Session(moq_net::SessionError::Cancel));
     let read = tokio::time::timeout(TIMEOUT, async {
         loop {
             let Ok(Some(mut group)) = reader.recv_group().await else {
@@ -1613,19 +1613,12 @@ async fn gone(relay: &TestRelay, path: &str) {
 /// Returns a key set of one fresh key with a key id, which a set selects keys by.
 fn keyed() -> KeySet {
     let key = Key::generate(Algorithm::HS256, Some(moq_auth::KeyId::random())).expect("a key");
-    KeySet {
-        keys: vec![Arc::new(key)],
-    }
+    KeySet::new([Arc::new(key)]).expect("distinct key ids")
 }
 
 /// Returns a set of the keys of `sets`.
 fn joined(sets: &[&KeySet]) -> KeySet {
-    KeySet {
-        keys: sets
-            .iter()
-            .flat_map(|set| set.keys.iter().cloned())
-            .collect(),
-    }
+    KeySet::new(sets.iter().flat_map(|set| set.keys().iter().cloned())).expect("distinct key ids")
 }
 
 /// Browsers and iroh clients see each change of the key file alike, new sessions and live ones.
@@ -1644,7 +1637,7 @@ async fn the_key_file_decides_both_transports_alike() {
     let token = |keys: &KeySet| jwt(keys, claims(&["studio"], &[""]));
     let first = keyed();
     let file = NamedTempFile::new().expect("a temp file");
-    first.keys[0]
+    first.keys()[0]
         .to_file(file.path())
         .expect("writes a single JWK");
     let mut config = Config::default();
@@ -3040,13 +3033,13 @@ async fn admits_query(relay: &TestRelay, query: &str) -> bool {
     let url = format!("moqt://iroh/?{query}").parse().expect("a URL");
     let connected = moq_net::Client::new()
         .with_url(url)
-        .connect(moq_net::time::Instant::now(), transport)
+        .connect(moq_net::clock::Instant::now(), transport)
         .await;
     let Ok((session, driver)) = connected else {
         return false;
     };
     let _driver = AbortOnDropHandle::new(tokio::spawn(async move {
-        moq_net::time::run(driver).await;
+        moq_net::clock::run(driver).await;
     }));
     let served = tokio::time::timeout(Duration::from_secs(1), session.closed())
         .await

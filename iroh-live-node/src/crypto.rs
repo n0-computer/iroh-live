@@ -115,7 +115,8 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 ///
 /// iroh's multipath QUIC seals and opens every packet with
 /// `encrypt_in_place_for_path` and `decrypt_in_place_for_path`, which rustls
-/// leaves failing by default. rind-rustls up to 0.23.4 keeps that default.
+/// leaves failing by default. rind-rustls up to 0.23.4 keeps that default,
+/// as may a provider an application installs first.
 fn seals_per_path(provider: &CryptoProvider) -> bool {
     provider
         .cipher_suites
@@ -139,9 +140,7 @@ fn seals_per_path(provider: &CryptoProvider) -> bool {
 /// on in a build. The first of ring, aws-lc-rs and rind that is on wins, in
 /// that order, which is the order iroh's own presets prefer, so `crypto-rind`
 /// takes effect only with default features off. rind is also what a build
-/// gets with none of them on, since moq compiles it in either way. The
-/// default moves to `crypto-rind` once rind-rustls releases per-path QUIC
-/// keys (kixel-ai/rind#1278).
+/// gets with none of them on, since moq compiles it in either way.
 ///
 /// The first call installs the backend as rustls's process default. If the
 /// process installed a provider before, that one stays and is returned
@@ -171,9 +170,9 @@ fn seals_per_path(provider: &CryptoProvider) -> bool {
 /// # Panics
 ///
 /// Panics if a QUIC suite of the provider cannot seal packets per path,
-/// which iroh's multipath QUIC needs on every packet. rind-rustls 0.23.4 from
-/// crates.io cannot; the message names the `[patch.crates-io]` block that
-/// fixes it.
+/// which iroh's multipath QUIC needs on every packet. This happens only with
+/// a provider the application installed first, such as rind-rustls 0.23.4 or
+/// older.
 ///
 /// # Examples
 ///
@@ -216,10 +215,8 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
             assert!(
                 seals_per_path(&provider),
                 "the rustls crypto provider ({}) cannot seal QUIC packets per \
-                 path, which iroh needs. rind-rustls gains this in \
-                 kixel-ai/rind#1278: copy the [patch.crates-io] block for rind \
-                 and rind-rustls from iroh-live's root Cargo.toml into your \
-                 workspace, or turn on crypto-ring or crypto-aws-lc-rs",
+                 path, which iroh needs. rind-rustls gains this in 0.23.5: \
+                 update it, or install another provider",
                 backend.map_or("unknown", Backend::name),
             );
             // A provider installed first, such as rind's default that moq

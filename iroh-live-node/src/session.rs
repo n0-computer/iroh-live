@@ -29,7 +29,7 @@ use crate::{
 /// // Resolves through this session only, never through a media relay.
 /// let subscription = session.subscribe("live/camera").await?;
 /// # drop(subscription);
-/// session.close(moq_net::Error::Cancel);
+/// session.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
 /// let reason = session.closed().await;
 /// # drop(reason);
 /// # Ok(())
@@ -137,18 +137,9 @@ impl Session {
             return Err(e!(Error::ShutDown));
         };
         let view = route::direct_view(&shared.table);
-        // A hop no other link carries is taken to be the peer's own declaration.
+        // Routes the session announced carry the hop it was pinned to.
         let own = self.inner.hop;
-        let link = self.inner.link;
-        let ours = |hop: Hop| {
-            hop == own
-                || shared
-                    .state
-                    .lock()
-                    .expect("poisoned")
-                    .link_with_hop(hop)
-                    .is_none_or(|other| other == link)
-        };
+        let ours = |hop: Hop| hop == own;
         let instance = tokio::select! {
             found = route::announced_by(&view, &path, ours) => match found {
                 Ok(instance) => instance,
@@ -278,7 +269,7 @@ impl Session {
     /// Waits until the session ends, and returns why.
     ///
     /// A close either side asked for is [`Error::SessionClosed`] with
-    /// [`moq_net::Error::Cancel`] as its source. Cancellation safe.
+    /// [`moq_net::SessionError::Cancel`] as its source. Cancellation safe.
     pub async fn closed(&self) -> Error {
         let source = self.inner.moq.closed().await;
         e!(Error::SessionClosed { source })

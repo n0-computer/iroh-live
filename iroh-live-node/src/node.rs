@@ -30,7 +30,7 @@ use crate::{
     RelayConfig, RelayLink, Session, Subscription,
     actor::{Actor, ActorMessage},
     admission,
-    handshake::{Hop, SessionParts},
+    handshake::SessionParts,
     json,
     layout::Layout,
     policy::{self, Authorization, DynPolicy, Policy},
@@ -85,11 +85,11 @@ pub struct NodeConfig {
     /// How long the node waits for each decision of its policy.
     ///
     /// A decision that takes longer is a rejection with
-    /// [`moq_net::Error::Timeout`]. The default is [`DECIDE_TIMEOUT`]. Raise it
+    /// [`moq_net::SessionError::Timeout`]. The default is [`DECIDE_TIMEOUT`]. Raise it
     /// when a person answers, as with a [`policy::Queue`].
     ///
     /// When the node asks again about a live session, a timeout or a full
-    /// queue ([`moq_net::Error::TooManyRequests`]) is no rejection: the
+    /// queue ([`moq_net::SessionError::TooManyRequests`]) is no rejection: the
     /// session keeps its authorization, and the node asks again later.
     pub decide_timeout: Duration,
     /// A route table to use instead of a new one, such as a media relay's cluster origin.
@@ -246,10 +246,12 @@ impl Node {
         let (table, table_task) = match config.table {
             Some(table) => (table, None),
             None => {
-                let (table, driver) = origin::Producer::new(origin::Config::new(Hop::of(&id).id()));
+                // A fresh node id per run: moq-lite-07 takes a stable node id
+                // across restarts for one node and would merge their routes.
+                let (table, driver) = origin::Producer::new(origin::Config::default());
                 let task = tokio::spawn(
                     async move {
-                        let err = moq_net::time::run(driver).await;
+                        let err = moq_net::clock::run(driver).await;
                         debug!(error = %err, "route table finished");
                     }
                     .instrument(info_span!("route_table")),

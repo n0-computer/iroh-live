@@ -498,7 +498,7 @@ async fn closing_a_session_cuts_the_peer_off() {
     let mut bob_reading = reading(&subscription.broadcast()).await;
 
     let session = step("alice sees bob", session_with(&alice.node, bob.id())).await;
-    session.close(moq_net::Error::Cancel);
+    session.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
     ends("bob after alice closed the session", &mut bob_reading).await;
 
     alice.shutdown().await;
@@ -598,7 +598,7 @@ async fn a_queue_refuses_a_peer_without_a_token() {
             let reason = step("the refused session closes", session.closed()).await;
             assert!(
                 matches!(&reason, Error::SessionClosed { source, .. }
-                    if !matches!(source, moq_net::Error::Cancel)),
+                    if !matches!(source, moq_net::Error::Session(moq_net::SessionError::Cancel))),
                 "a session without a token was admitted: {reason:#}"
             );
         }
@@ -1007,7 +1007,7 @@ async fn reset(subscriber: &mut moq_net::track::Subscriber) -> moq_net::Error {
 fn unauthorized(err: &moq_net::Error) -> bool {
     matches!(
         err,
-        moq_net::Error::Unauthorized | moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
+        moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
     )
 }
 

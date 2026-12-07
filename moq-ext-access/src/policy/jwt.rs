@@ -39,7 +39,7 @@ pub struct JwtVerifier {
 impl fmt::Debug for JwtVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JwtVerifier")
-            .field("keys", &self.keys.keys.len())
+            .field("keys", &self.keys.keys().len())
             .finish()
     }
 }
@@ -110,8 +110,8 @@ fn authorization(grant: moq_auth::Grant, path: &str) -> Decision {
 /// Returns the rejection for a token moq-auth refuses.
 fn rejection(err: moq_auth::Error) -> Rejection {
     let code = match err {
-        moq_auth::Error::TokenExpired => moq_net::Error::Expired,
-        _ => moq_net::Error::Unauthorized,
+        moq_auth::Error::TokenExpired => moq_net::SessionError::Expired,
+        _ => moq_net::SessionError::Unauthorized,
     };
     Rejection::new(format!("invalid token: {err}")).with_code(code)
 }
@@ -127,9 +127,7 @@ mod tests {
 
     fn keys() -> KeySet {
         let key = Key::generate(Algorithm::HS256, None).expect("a key");
-        KeySet {
-            keys: vec![Arc::new(key)],
-        }
+        KeySet::new([key]).expect("one key")
     }
 
     /// Returns claims under `spaces/alice` that let the holder publish under `bob/`.
@@ -172,7 +170,10 @@ mod tests {
         let verifier = JwtVerifier::new(keys.clone());
         let token = sign(&keys, &claims());
         let rejection = verify(&verifier, &token, "/spaces/eve").expect_err("rejected");
-        assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+        assert!(matches!(
+            rejection.code(),
+            moq_net::SessionError::Unauthorized
+        ));
     }
 
     #[test]
@@ -187,7 +188,7 @@ mod tests {
         );
         let rejection = verify(&verifier, &sign(&keys, &claims), "/").expect_err("rejected");
         assert!(
-            matches!(rejection.code(), moq_net::Error::Expired),
+            matches!(rejection.code(), moq_net::SessionError::Expired),
             "{rejection}"
         );
     }
@@ -197,7 +198,10 @@ mod tests {
         let verifier = JwtVerifier::new(keys());
         let token = sign(&keys(), &claims());
         let rejection = verify(&verifier, &token, "/").expect_err("rejected");
-        assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+        assert!(matches!(
+            rejection.code(),
+            moq_net::SessionError::Unauthorized
+        ));
     }
 
     #[test]
@@ -224,7 +228,7 @@ mod tests {
         for token in ["", "not-a-jwt", "a.b.c", "rcan1:aaaa"] {
             let rejection = verify(&verifier, token, "/").expect_err(token);
             assert!(
-                matches!(rejection.code(), moq_net::Error::Unauthorized),
+                matches!(rejection.code(), moq_net::SessionError::Unauthorized),
                 "{token}: {rejection}"
             );
             assert!(
@@ -246,7 +250,10 @@ mod tests {
         ] {
             let token = sign(&keys, &claims);
             let rejection = verify(&verifier, &token, "/").expect_err("rejected");
-            assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+            assert!(matches!(
+                rejection.code(),
+                moq_net::SessionError::Unauthorized
+            ));
             assert!(rejection.reason().contains("rate"), "{rejection}");
             let grant = verifier.verify_grant(&token, "/").expect("verified");
             assert_eq!(
@@ -300,9 +307,7 @@ mod tests {
         let body = BASE64URL_NOPAD.encode(payload.as_bytes());
         let signed = format!("{header}.{body}");
         let signature = BASE64URL_NOPAD.encode(&signer.sign(signed.as_bytes()).to_bytes());
-        let keys = KeySet {
-            keys: vec![Arc::new(key)],
-        };
+        let keys = KeySet::new([key]).expect("one key");
         (keys, format!("{signed}.{signature}"))
     }
 
@@ -321,7 +326,7 @@ mod tests {
         let rejection =
             verify(&JwtVerifier::new(keys), &token, "/spaces/alice").expect_err("rejected");
         assert!(
-            matches!(rejection.code(), moq_net::Error::Unauthorized),
+            matches!(rejection.code(), moq_net::SessionError::Unauthorized),
             "{rejection}"
         );
     }

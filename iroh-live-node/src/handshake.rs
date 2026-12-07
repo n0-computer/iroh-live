@@ -13,41 +13,20 @@ use crate::{
     policy::Authorization, state::served, transport,
 };
 
-/// Where a route entered the node's route table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Source {
-    /// Published on this node.
-    Local,
-    /// Announced by a session that carries this hop id, 0 if it named none.
-    Peer(u64),
-}
-
-impl Source {
-    /// Returns where `route` entered the table.
-    ///
-    /// moq made its own `Source` crate-private, and keeps
-    /// [`entered_from`](origin::RouteInfo::entered_from) behind its
-    /// `test-support` feature as the one read of it.
-    pub(crate) fn of(route: &origin::RouteInfo) -> Self {
-        match route.entered_from() {
-            Some(hop) => Self::Peer(hop),
-            None => Self::Local,
-        }
-    }
-}
-
-/// The moq hop id the routes of one link carry.
+/// The moq node id a link's session is pinned to, which attributes its routes to the link.
 ///
-/// Never zero: moq reserves zero for a route whose announcer named no hop.
+/// The node hands it to `with_peer_node`, and moq reports it back as
+/// [`RouteInfo::peer_node`](origin::RouteInfo::peer_node) on every route the
+/// session announced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display)]
 pub(crate) struct Hop(NonZeroU64);
 
 impl Hop {
     /// Returns the hop of the node with endpoint id `id`.
     ///
-    /// Derived from the id, so a media relay recognizes this node's routes after a
-    /// restart. The first eight bytes of an ed25519 key are already uniform.
-    /// Masked below 2^53, since JavaScript clients read hop ids as numbers.
+    /// Derived from the id, so every session with one peer carries the same
+    /// hop. The first eight bytes of an ed25519 key are already uniform.
+    /// Masked below 2^53, since JavaScript clients read node ids as numbers.
     pub(crate) fn of(id: &EndpointId) -> Self {
         let bytes: [u8; 8] = id.as_bytes()[..8]
             .try_into()
@@ -56,20 +35,18 @@ impl Hop {
         Self(NonZeroU64::new(value.max(1)).expect("at least one"))
     }
 
-    /// Returns the hop a route entered through.
+    /// Returns the hop of the link `route` entered through.
     ///
-    /// Returns `None` for a route this node published, or one announced with
-    /// no hop.
-    pub(crate) fn of_route(source: Source) -> Option<Self> {
-        match source {
-            Source::Peer(id) => NonZeroU64::new(id).map(Self),
-            Source::Local => None,
-        }
+    /// This is the hop the node pinned the link's session to with
+    /// `with_peer_node`, never one the peer declares. Returns `None` for a
+    /// route this node published.
+    pub(crate) fn of_route(route: &origin::RouteInfo) -> Option<Self> {
+        route.peer_node().map(|node| Self(node.into()))
     }
 
-    /// Returns the id moq takes.
-    pub(crate) fn id(self) -> NonZeroU64 {
-        self.0
+    /// Returns the node id moq takes.
+    pub(crate) fn id(self) -> moq_net::NodeId {
+        self.0.into()
     }
 }
 
@@ -155,7 +132,11 @@ pub(crate) async fn dial_session(
     )
     .await
     .map_err(|source| match source {
-        moq_net::Error::Unauthorized | moq_net::Error::App(_) => e!(Error::Refused { source }),
+        moq_net::Error::Session(
+            moq_net::SessionError::Unauthorized | moq_net::SessionError::App(_),
+        ) => {
+            e!(Error::Refused { source })
+        }
         source => e!(Error::Moq { source }),
     })?;
     Ok(SessionParts {
@@ -202,8 +183,9 @@ pub(crate) async fn client_handshake(
     {
         client = client.with_token(token);
     }
-    // The SETUP of moq-lite-06, the newest version iroh peers negotiate, has no
-    // token field, so the token also rides the setup path.
+    // moq-lite-06, the newest version a peer built before moq-lite-07
+    // negotiates, has no token field in its SETUP, so the token also rides
+    // the setup path.
     if options.path.is_some() || options.token.is_some() {
         let target = moq_ext_access::token::setup_url(
             options.path.as_deref().unwrap_or_default(),
@@ -220,13 +202,13 @@ pub(crate) async fn client_handshake(
             }
         }
     }
-    // moq-lite-06 starts without a round trip, but a version that exchanges
-    // SETUP on a stream waits for the peer's reply. A peer that never sends it
+    // moq-lite-06 starts without a round trip, but moq-lite-07 waits for the
+    // peer's SETUP and its answer to the connection credential. A peer that never sends it
     // would hold the dial, and every connect queued behind it, until the
     // connection closes.
     tokio::time::timeout(
         transport::HANDSHAKE_TIMEOUT,
-        client.connect(moq_net::time::Instant::now(), transport),
+        client.connect(moq_net::clock::Instant::now(), transport),
     )
     .await
     .map_err(|_| moq_net::Error::Timeout)?

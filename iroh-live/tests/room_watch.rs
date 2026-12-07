@@ -96,7 +96,9 @@ async fn a_watched_broadcast_follows_the_member() {
         .await
         .expect("subscribe");
     let session = probe.session().expect("a direct session");
-    session.close(iroh_live::moq_net::Error::Cancel);
+    session.close(iroh_live::moq_net::Error::Session(
+        moq_net::SessionError::Cancel,
+    ));
     step("the subscription ends", probe.closed()).await;
     // Skip what arrived before the close.
     tokio::time::sleep(Duration::from_millis(500)).await;

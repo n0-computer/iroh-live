@@ -5,7 +5,7 @@
 //! authorization. A media relay's subscriber is the table tagged [`Link::Upstream`].
 //! Every link serves the table's local view, which hides both, so no route
 //! learned on one link is offered on another. Which link a route came from is
-//! the route's [`Source`].
+//! the route's [`Hop`].
 
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -25,7 +25,7 @@ use tracing::{debug, info};
 
 use crate::{
     BroadcastTicket, Error, LinkId, Node, PathClaim, Reach, ServingLink, Session, ValueReader,
-    handshake::{Hop, Source},
+    handshake::Hop,
     node::Shared,
     publish::check_path,
     state::{LinkEntry, State},
@@ -42,8 +42,8 @@ const REASK_PAUSE: Duration = Duration::from_millis(100);
 /// moq moves the broadcast between routes of one identity without ending it.
 /// When another identity takes the path over, [`broadcast`](Self::broadcast)
 /// switches to what serves it now. moq-lite-06 names no identity on the wire,
-/// so each session mints its own: a move between a direct link and a media relay is
-/// such a switch, and readers of the old broadcast start over on the new. Cheap
+/// so each of its sessions mints its own: there a move between a direct link and a
+/// media relay is such a switch, and readers of the old broadcast start over on the new. Cheap
 /// to clone. For media, `iroh_live::media::SubscriptionExt::remote_broadcast` reads it
 /// as a `RemoteBroadcast` that adapts to the serving link.
 ///
@@ -91,7 +91,7 @@ struct SubscriptionInner {
 struct Routes {
     path: Path,
     announced: Option<origin::Routes>,
-    source: Option<Source>,
+    hop: Option<Hop>,
 }
 
 impl Routes {
@@ -101,19 +101,19 @@ impl Routes {
         Self {
             path: path.clone(),
             announced,
-            source: None,
+            hop: None,
         }
     }
 
-    /// Returns where the route serving the path entered the node.
-    fn source(&mut self) -> Option<Source> {
+    /// Returns the hop of the link the route serving the path entered through.
+    fn hop(&mut self) -> Option<Hop> {
         let announced = self.announced.as_mut()?;
         while let Some(event) = announced.try_next() {
             if event.announce.prefix == self.path {
-                self.source = live_route(&event).map(|announce| Source::of(&announce.route));
+                self.hop = live_route(&event).and_then(|announce| Hop::of_route(&announce.route));
             }
         }
-        self.source
+        self.hop
     }
 }
 
@@ -125,7 +125,7 @@ fn routes_under(table: &origin::Consumer, path: &Path) -> Result<origin::Routes,
     let prefix = path
         .as_str()
         .parse::<Prefix>()
-        .map_err(|_| moq_net::Error::Unauthorized)?;
+        .map_err(|_| moq_net::StreamError::Unauthorized)?;
     Ok(table.scope("", &Prefixes::from(prefix))?.routes())
 }
 
@@ -278,8 +278,8 @@ impl Subscription {
         let link = match self.inner.pin {
             Some(link) => link,
             None => {
-                let source = self.inner.routes.lock().expect("poisoned").source()?;
-                state.link_for(source)?
+                let hop = self.inner.routes.lock().expect("poisoned").hop()?;
+                state.link_with_hop(hop)?
             }
         };
         Some((link, state.links.get(&link)?))
@@ -371,7 +371,7 @@ pub(crate) async fn announced_by(
     while let Some(event) = announced.next().await {
         if event.announce.prefix == *path
             && let Some(announce) = live_route(&event)
-            && Hop::of_route(Source::of(&announce.route)).is_some_and(&from)
+            && Hop::of_route(&announce.route).is_some_and(&from)
         {
             return Ok(announce.route.identity().clone());
         }

@@ -173,7 +173,7 @@ impl Subscribed {
     /// same session.
     pub(crate) fn close(&self) {
         if let Some(session) = self.subscription.session() {
-            session.close(moq_net::Error::Cancel);
+            session.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
         }
     }
 }

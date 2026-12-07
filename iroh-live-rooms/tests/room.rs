@@ -63,7 +63,7 @@ fn counting_into(broadcast: &broadcast::Producer, first: u32) -> AbortOnDropHand
         for counter in first.. {
             if track
                 .write_frame(moq_net::frame::Frame::new(
-                    Timestamp::from(moq_net::time::Instant::now()),
+                    Timestamp::from(moq_net::clock::Instant::now()),
                     counter.to_be_bytes().to_vec(),
                 ))
                 .is_err()
@@ -265,7 +265,7 @@ async fn a_member_that_reconnects_is_connected_again() {
 
     drop(subscription);
     let session = peer_b.node.connect(a).await.expect("the open session");
-    session.close(moq_net::Error::Cancel);
+    session.close(moq_net::Error::Session(moq_net::SessionError::Cancel));
     for (room, peer, what) in [(&room_b, a, "b sees a"), (&room_a, b, "a sees b")] {
         tokio::time::timeout(
             DISCONNECT_NOTICE,

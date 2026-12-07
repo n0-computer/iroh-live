@@ -28,7 +28,7 @@ pub trait TokenVerifier<P: PeerId>: fmt::Debug + Send + Sync + 'static {
 /// decision. The default fallback, [`Closed`], makes the token required.
 ///
 /// One case falls through: when a node decides again about a live session
-/// and the verifier rejects its token with [`moq_net::Error::Expired`], the
+/// and the verifier rejects its token with [`moq_net::SessionError::Expired`], the
 /// fallback decides. A session whose token expires thus narrows to the
 /// fallback's rights, or closes under [`Closed`]. A new session with an
 /// expired token is rejected.
@@ -110,7 +110,7 @@ where
         match self.verifier.verify(token, request) {
             Err(rejection)
                 if request.event() != Event::Connect
-                    && matches!(rejection.code(), moq_net::Error::Expired) =>
+                    && matches!(rejection.code(), moq_net::SessionError::Expired) =>
             {
                 self.fallback.decide(request).await
             }

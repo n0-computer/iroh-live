@@ -203,9 +203,9 @@ impl KeyFile {
 /// It is the code moq-relay closes a session with while its auth server is
 /// down, so both kinds of client see the same one. A client takes
 /// it as a failed dial, not as a refusal of its token.
-pub(crate) fn unavailable() -> moq_net::Error {
+pub(crate) fn unavailable() -> moq_net::SessionError {
     let unavailable = moq_relay::auth::Error::Unavailable(String::new());
-    moq_net::Error::Session(moq_net::SessionError::from(&unavailable))
+    moq_net::SessionError::from(&unavailable)
 }
 
 /// The most bytes the relay reads of its key file, far more than any key set takes.
@@ -240,9 +240,7 @@ fn parse_keys(text: &str) -> Result<KeySet, moq_auth::Error> {
         return Ok(keys);
     }
     let key = text.parse::<moq_auth::Key>()?;
-    Ok(KeySet {
-        keys: vec![Arc::new(key)],
-    })
+    Ok(KeySet::new([key])?)
 }
 
 #[cfg(test)]
@@ -379,12 +377,11 @@ mod tests {
     fn a_key_set_and_a_file_without_a_key_load_as_they_should() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("keys.json");
-        let set = KeySet {
-            keys: vec![
-                Arc::new(moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).unwrap()),
-                Arc::new(moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).unwrap()),
-            ],
-        };
+        let set = KeySet::new([
+            Arc::new(moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).unwrap()),
+            Arc::new(moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).unwrap()),
+        ])
+        .expect("distinct key ids");
         set.to_file(&path).expect("writes the set");
         KeyFile::load(&path).expect("a set");
 

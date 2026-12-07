@@ -1,7 +1,7 @@
 use std::task::Poll;
 
 use moq_json::{Timed, snapshot};
-use moq_net::{Timescale, Timestamp, time::Instant, track};
+use moq_net::{Timescale, Timestamp, clock::Instant, track};
 
 use crate::{ValueError, ValueWriter};
 
@@ -117,7 +117,9 @@ fn update_at_before_the_previous_group_fails() {
     assert!(
         matches!(
             refused.as_ref().map_err(ValueError::json),
-            Err(moq_json::Error::Net(moq_net::Error::TimestampMismatch))
+            Err(moq_json::Error::Net(moq_net::Error::Stream(
+                moq_net::StreamError::TimestampMismatch
+            )))
         ),
         "an earlier start was taken: {refused:?}"
     );

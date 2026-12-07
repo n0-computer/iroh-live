@@ -152,13 +152,13 @@ A library build without `capture`, `pipewire` and `render` needs none of them.
 
 ### Types from moq do not match
 
-Your crate builds a moq crate from another rev than iroh-live does. Use the
-same git rev, see [Install](../getting-started/install.md#use-the-library).
+Your crate builds a moq crate at another minor version than iroh-live does.
+Use the same version, see [Install](../getting-started/install.md#use-the-library).
 
 ### Why is iroh-live not on crates.io?
 
-It depends on moq's unreleased `main` branch, and a crate with git
-dependencies cannot be published. See
+It depends on `rcan` from git, and a crate with git dependencies cannot be
+published. See
 [Install](../getting-started/install.md#use-the-library).
 
 ## Known gaps

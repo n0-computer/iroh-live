@@ -308,7 +308,7 @@ impl RcanVerifier {
                 // genuine chain gets this code.
                 InvocationError::Expired { .. } => {
                     Rejection::new("a link of the capability chain expired")
-                        .with_code(moq_net::Error::Expired)
+                        .with_code(moq_net::SessionError::Expired)
                 }
                 err => Rejection::new(format!("invalid capability chain: {err:#}")),
             });

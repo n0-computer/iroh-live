@@ -306,10 +306,11 @@ impl moq_net::transport::Metrics for Metrics {
     }
 
     /// Returns the congestion window over the round trip of the selected path.
-    fn estimated_send_rate(&self) -> Option<u64> {
+    fn estimated_send_rate(&self) -> Option<moq_net::bandwidth::Rate> {
         let path = self.path?;
         let rtt = path.rtt.as_secs_f64();
-        (path.cwnd > 0 && rtt > 0.0).then(|| (path.cwnd as f64 * 8.0 / rtt) as u64)
+        (path.cwnd > 0 && rtt > 0.0)
+            .then(|| moq_net::bandwidth::Rate::from_bps((path.cwnd as f64 * 8.0 / rtt) as u64))
     }
 }
 
@@ -628,12 +629,12 @@ pub(crate) mod tests {
         server: Transport,
         builder: moq_net::Client,
     ) -> (moq_net::Session, moq_net::server::Handshake) {
-        let now = moq_net::time::Instant::now();
+        let now = moq_net::clock::Instant::now();
         // The client's driver writes the SETUP the server waits for, so it runs
         // alongside the accept.
         let connect = async {
             let (session, driver) = builder.connect(now, client).await.expect("connect");
-            tokio::spawn(moq_net::time::run(driver));
+            tokio::spawn(moq_net::clock::run(driver));
             session
         };
         let accept = async {
