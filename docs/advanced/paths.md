@@ -74,10 +74,8 @@ let parsed: BroadcastTicket = ticket.to_string().parse()?;
 # }
 ```
 
-A broadcast ticket without a token is not a secret. It names a publisher and
-a path, and the publisher's policy and the publication's audience decide who
-may read it. A ticket with a token is a secret, since anyone who has it can
-present the token.
+A broadcast ticket is not a secret. It names a publisher and a path, and the
+publisher's policy and the publication's audience decide who may read it.
 
 The ticket holds no network addresses. iroh finds them from the endpoint id:
 through DNS and [pkarr](https://pkarr.org) (signed records published to a
@@ -88,15 +86,9 @@ The string is `irl:` and the base32 of a binary payload whose first
 field names the kind of ticket, broadcast or room, and the version of
 its fields. A newer iroh-live may write a kind or version an older one
 cannot read, which then fails with "this ticket needs a newer iroh-live,
-please upgrade". A token rides in its shortest form: an rcan chain in its
-binary form, and a JWT as its text. `Ticket` parses either kind. Parsing
+please upgrade". `Ticket` parses either kind. Parsing
 accepts either case, and `to_qr_string()` returns the uppercase form,
 which a QR code holds in fewer modules.
-
-A ticket may also name a media relay, with `with_relay`, and a token for the
-viewer to present there, with `with_token`. A viewer then reads the broadcast
-from that media relay and does not dial the publisher. See
-[Tokens in a ticket](tokens.md#tokens-in-a-ticket).
 
 A *call ticket* is a broadcast ticket for the `call` path. `irl call` prints
 one.

@@ -637,9 +637,8 @@ fn raw_name(path: &str) -> &str {
 ///
 /// # Errors
 ///
-/// Fails with [`Error::TokenInPath`] for a ticket that holds a token, since
-/// a path shows up in logs, and with [`Error::NotOwner`] for a ticket whose
-/// peer does not own its path. The relay serves a ticket's path whether it
+/// Fails with [`Error::NotOwner`] for a ticket whose peer does not own its
+/// path. The relay serves a ticket's path whether it
 /// pulls or the publisher pushed there, and a viewer takes what it reads as
 /// the ticket peer's, so a ticket that names someone else's path would let
 /// one peer's broadcast pass for another's.
@@ -657,9 +656,6 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
             (name, ticket)
         }
     };
-    if ticket.token().is_some() {
-        return Err(e!(Error::TokenInPath));
-    }
     if !paths::owns(&ticket) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
