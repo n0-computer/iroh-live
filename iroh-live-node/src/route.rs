@@ -5,8 +5,10 @@
 //! authorization. A media relay's subscriber is the table tagged [`Link::Upstream`].
 //! Every link serves the table's local view, which hides both, so no route
 //! learned on one link is offered on another. Which link a route came from is
-//! the route's [`Hop`].
+//! the node id its route reports,
+//! [`RouteInfo::peer_node`](origin::RouteInfo::peer_node).
 
+use moq_net::NodeId;
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
@@ -25,7 +27,6 @@ use tracing::{debug, info};
 
 use crate::{
     BroadcastTicket, Error, LinkId, Node, PathClaim, Reach, ServingLink, Session, ValueReader,
-    handshake::Hop,
     node::Shared,
     publish::check_path,
     state::{LinkEntry, State},
@@ -91,7 +92,7 @@ struct SubscriptionInner {
 struct Routes {
     path: Path,
     announced: Option<origin::Routes>,
-    hop: Option<Hop>,
+    hop: Option<NodeId>,
 }
 
 impl Routes {
@@ -106,11 +107,11 @@ impl Routes {
     }
 
     /// Returns the hop of the link the route serving the path entered through.
-    fn hop(&mut self) -> Option<Hop> {
+    fn hop(&mut self) -> Option<NodeId> {
         let announced = self.announced.as_mut()?;
         while let Some(event) = announced.try_next() {
             if event.announce.prefix == self.path {
-                self.hop = live_route(&event).and_then(|announce| Hop::of_route(&announce.route));
+                self.hop = live_route(&event).and_then(|announce| announce.route.peer_node());
             }
         }
         self.hop
@@ -365,13 +366,13 @@ pub(crate) fn direct_view(table: &origin::Producer) -> origin::Consumer {
 pub(crate) async fn announced_by(
     view: &origin::Consumer,
     path: &Path,
-    from: impl Fn(Hop) -> bool,
+    from: impl Fn(NodeId) -> bool,
 ) -> Result<Identity, moq_net::Error> {
     let mut announced = routes_under(view, path)?;
     while let Some(event) = announced.next().await {
         if event.announce.prefix == *path
             && let Some(announce) = live_route(&event)
-            && Hop::of_route(&announce.route).is_some_and(&from)
+            && announce.route.peer_node().is_some_and(&from)
         {
             return Ok(announce.route.identity().clone());
         }

@@ -12,6 +12,7 @@
 //! Of several sessions with one peer, only the oldest may announce into the
 //! table (see [`State::is_standby`]).
 
+use moq_net::NodeId;
 use std::{
     collections::{BTreeMap, HashMap},
     time::SystemTime,
@@ -25,8 +26,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::{
-    Grant, LinkId, LinkKind, handshake::Hop, link::LatestSample, policy::Authorization,
-    publish::AudienceKind,
+    Grant, LinkId, LinkKind, link::LatestSample, policy::Authorization, publish::AudienceKind,
 };
 
 /// The node's publications and links.
@@ -138,7 +138,7 @@ pub(crate) struct LinkEntry {
     /// What the link is, with what only that kind of link has.
     pub(crate) role: LinkRole,
     /// The identity the link's routes are attributed to in the route table.
-    pub(crate) hop: Hop,
+    pub(crate) hop: NodeId,
     /// The link's sessions' authorization, which moq enforces on them.
     #[debug(skip)]
     pub(crate) auth: auth::Handle,
@@ -536,7 +536,7 @@ impl State {
     }
 
     /// Returns the link whose peer carries `hop`, if any.
-    pub(crate) fn link_with_hop(&self, hop: Hop) -> Option<LinkId> {
+    pub(crate) fn link_with_hop(&self, hop: NodeId) -> Option<LinkId> {
         self.links
             .iter()
             .find(|(_, link)| link.hop == hop)
@@ -587,6 +587,7 @@ mod tests {
     use moq_net::origin::RouteOptions;
 
     use super::*;
+    use crate::handshake::node_id;
 
     /// A route table, with the task that drives it.
     struct Table {
@@ -646,7 +647,7 @@ mod tests {
     fn link(role: LinkRole) -> LinkEntry {
         LinkEntry {
             role,
-            hop: Hop::of(&SecretKey::generate().public()),
+            hop: node_id(&SecretKey::generate().public()),
             auth: auth::Handle::new(),
             latest_sample: LatestSample::default(),
         }
@@ -660,7 +661,7 @@ mod tests {
     /// Returns a direct link with `peer`, whose session holds `grant`.
     fn direct_with(peer: EndpointId, grant: Grant) -> LinkEntry {
         LinkEntry {
-            hop: Hop::of(&peer),
+            hop: node_id(&peer),
             ..link(LinkRole::Direct {
                 peer,
                 authorized: Some(Authorized::new(grant.into())),
@@ -681,7 +682,7 @@ mod tests {
         add(&mut state, LinkId(1), direct);
         add(&mut state, LinkId(2), relay());
         assert_eq!(state.link_with_hop(hop), Some(LinkId(1)));
-        let unknown = Hop::of(&SecretKey::generate().public());
+        let unknown = node_id(&SecretKey::generate().public());
         assert_eq!(state.link_with_hop(unknown), None);
     }
 
@@ -801,7 +802,7 @@ mod tests {
             &mut state,
             LinkId(1),
             LinkEntry {
-                hop: Hop::of(&relay_id),
+                hop: node_id(&relay_id),
                 ..relay()
             },
         );

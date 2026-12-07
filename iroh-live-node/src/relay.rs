@@ -6,6 +6,7 @@
 //! through the node's own endpoint by [`iroh_uplink`], which drives moq's
 //! connect policy, [`Reconnect`], as moq-tokio does for the other schemes.
 
+use moq_net::NodeId;
 use std::{
     pin::Pin,
     sync::{Arc, Weak},
@@ -33,7 +34,7 @@ use url::Url;
 
 use crate::{
     Error, LinkId, Node,
-    handshake::Hop,
+    handshake::node_id,
     link::{self, LatestSample},
     node::{Shared, Tasks},
     state::{LinkEntry, LinkRole, served},
@@ -338,11 +339,11 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     }
     let iroh_relay = iroh_relay(&config.url)?;
     // A relay that declares a hop of its own is matched by kind instead.
-    let hop = Hop::of(&iroh_relay.unwrap_or_else(|| iroh::SecretKey::generate().public()));
+    let hop = node_id(&iroh_relay.unwrap_or_else(|| iroh::SecretKey::generate().public()));
     let subscriber = config
         .consume
         .then(|| shared.table.clone().with_link(Link::Upstream));
-    let (uplink, tokens) = uplink(shared, &config, iroh_relay, &hop, subscriber.clone())?;
+    let (uplink, tokens) = uplink(shared, &config, iroh_relay, hop, subscriber.clone())?;
     let latest_sample = LatestSample::default();
     let link = register(
         shared,
@@ -443,7 +444,7 @@ fn uplink(
     shared: &Arc<Shared>,
     config: &RelayConfig,
     iroh_relay: Option<EndpointId>,
-    hop: &Hop,
+    hop: NodeId,
     subscriber: Option<origin::Producer>,
 ) -> Result<(Uplink, auth::Tokens), Error> {
     if let Some(relay) = iroh_relay {
@@ -468,7 +469,7 @@ fn uplink(
             })
         })?
         .with_publisher(served(&shared.table))
-        .with_peer_node(hop.id())
+        .with_peer_node(hop)
         .with_cost(RELAY_COST)
         .with_credentials(config.tokens.clone());
     if let Some(subscriber) = subscriber {
@@ -649,7 +650,7 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
     } = parts;
     let mut client = moq_net::Client::new()
         .with_publisher(served(&shared.table))
-        .with_peer_node(Hop::of(&relay).id())
+        .with_peer_node(node_id(&relay))
         .with_cost(RELAY_COST);
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);

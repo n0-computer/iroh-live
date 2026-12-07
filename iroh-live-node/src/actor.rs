@@ -18,7 +18,7 @@ use tracing::{Instrument, debug, error, info, info_span, warn};
 use crate::{
     ConnectOptions, Error, LinkId, Session,
     admission::decide,
-    handshake::{Hop, SessionParts, dial_session},
+    handshake::{SessionParts, dial_session, node_id},
     link::{self, LatestSample},
     node::Shared,
     policy::{Authorization, Event, PeerRequest, Rejection},
@@ -425,7 +425,7 @@ impl Actor {
             auth,
         } = parts;
         let latest_sample = LatestSample::default();
-        let hop = Hop::of(&peer);
+        let hop = node_id(&peer);
         let mut state = self.shared.state.lock().expect("poisoned");
         let link = LinkId(state.next_id());
         let session = Session {

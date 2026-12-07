@@ -1,5 +1,6 @@
 //! Direct sessions with peers: the handle an application holds.
 
+use moq_net::NodeId;
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering},
@@ -12,7 +13,7 @@ use tracing::info;
 
 use crate::{
     Direction, Error, Grant, LinkId, NetworkPath, NetworkSample, SessionRequest, Subscription,
-    handshake::Hop, link::LatestSample, node::Shared, route,
+    link::LatestSample, node::Shared, route,
 };
 
 /// A direct session with a peer.
@@ -50,7 +51,7 @@ pub(crate) struct SessionInner {
     pub(crate) connection: Connection,
     pub(crate) moq: moq_net::Session,
     /// The identity the peer's routes are attributed to in the route table.
-    pub(crate) hop: Hop,
+    pub(crate) hop: NodeId,
     pub(crate) latest_sample: LatestSample,
     pub(crate) shared: Weak<Shared>,
     /// Set by [`Session::close`], so a connect right after it dials anew.
@@ -139,7 +140,7 @@ impl Session {
         let view = route::direct_view(&shared.table);
         // Routes the session announced carry the hop it was pinned to.
         let own = self.inner.hop;
-        let ours = |hop: Hop| hop == own;
+        let ours = |hop: NodeId| hop == own;
         let instance = tokio::select! {
             found = route::announced_by(&view, &path, ours) => match found {
                 Ok(instance) => instance,

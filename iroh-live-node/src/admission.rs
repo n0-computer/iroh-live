@@ -15,7 +15,7 @@ use tracing::{debug, info};
 
 use crate::{
     Direction, Error,
-    handshake::{Hop, SessionParts, authorize_direct, subscriber},
+    handshake::{SessionParts, authorize_direct, node_id, subscriber},
     node::Shared,
     policy::{Authorization, Event, PeerRequest, Rejection},
     state::served,
@@ -137,7 +137,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     authorize_direct(shared, &auth, peer, &authorization.grant);
     let handshake = handshake
         .with_publisher(served(&shared.table))
-        .with_peer_node(Hop::of(&peer).id())
+        .with_peer_node(node_id(&peer))
         .with_subscriber(subscriber(shared));
     let (moq, driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake.ok())
         .await
