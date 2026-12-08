@@ -37,7 +37,7 @@ ndk = { version = "0.9", default-features = false }
 # rather than a rename: every entry point in this bridge has to be rewritten
 # around it. Worth doing deliberately, on a machine that can build and run for
 # a device, rather than blind.
-jni = "0.21"
+jni = "0.22"
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 ndk-context = "0.1"

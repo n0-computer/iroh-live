@@ -45,7 +45,7 @@ libc = "0.2"
 # Held at 0.14 while `gbm` is: gbm 0.18, the latest, implements `PlanarBuffer`
 # from drm 0.14, and `add_planar_framebuffer` on drm 0.15 wants its own. The two
 # traits share a name and nothing else, so the pair has to move together.
-drm = "0.14"
+drm = "0.15"
 drm-fourcc = "2.2"
 gbm = { version = "0.18", features = ["drm-support"] }
 
