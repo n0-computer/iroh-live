@@ -741,10 +741,9 @@ async fn connected(node: &iroh_live::Node, config: RelayConfig) -> iroh_live_nod
 
 /// Gives a relay's route to a path that a direct route already serves time to arrive.
 ///
-/// Waits until the relay routes `path`, so only the hop from the relay to the
-/// node is left. The node's route table announces only the best route of a
-/// path, so the relay's second route there cannot be waited for. The relay
-/// link is connected, and a moment is plenty on loopback.
+/// Waits until the relay routes `path`, then a moment for the last hop: the
+/// node announces only its best route, so the relay's second one cannot be
+/// awaited.
 async fn relay_route_arrives(relay: &TestRelay, path: &str) {
     routed(&relay.cluster.origin.consume(), path).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1650,13 +1649,9 @@ fn joined(sets: &[&KeySet]) -> KeySet {
 
 /// Browsers and iroh clients see each change of the key file alike, new sessions and live ones.
 ///
-/// A rewrite with the same key keeps the live sessions. A rotation to a set
-/// admits the new key. A file that does not parse refuses new tokens, an
-/// iroh client's as the relay being unavailable, and keeps live sessions. A
-/// removed file ends every live session, and a restored one lets a waiting
-/// iroh client in without its link having reported a refusal. A rotation
-/// away from a key ends the live sessions of its tokens, and leaves a
-/// browser that reads the public area without a token.
+/// Covers a rewrite with the same key, rotation to a set, an unparsable file
+/// (new tokens refused as unavailable, live sessions kept), removal (every
+/// session ends), restore, and rotation away from a key.
 #[tokio::test]
 async fn the_key_file_decides_both_transports_alike() {
     let _ = tracing_subscriber::fmt::try_init();
