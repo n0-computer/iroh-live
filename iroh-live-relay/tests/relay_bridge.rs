@@ -3391,4 +3391,3 @@ async fn a_viewer_kept_open_closes_when_its_node_shuts_down() {
     step("the remote broadcast stayed open", remote.closed()).await;
     a.node.shutdown().await;
 }
-

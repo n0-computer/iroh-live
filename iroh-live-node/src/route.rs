@@ -726,8 +726,7 @@ mod tests {
             .await
             .expect("resolved in time")
             .expect("a route serves the path");
-        let subscription =
-            Subscription::new(path, consumer, broadcast, None, false, Weak::new());
+        let subscription = Subscription::new(path, consumer, broadcast, None, false, Weak::new());
         let mut broadcasts = subscription.broadcasts();
         let next = async |broadcasts: &mut (dyn Stream<Item = broadcast::Consumer> + Unpin)| {
             tokio::time::timeout(TIMEOUT, n0_future::StreamExt::next(broadcasts))
