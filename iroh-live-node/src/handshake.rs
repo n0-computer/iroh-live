@@ -110,12 +110,6 @@ pub(crate) struct SessionParts {
     /// The count of `Node::reauthorize` calls before that decision started.
     pub(crate) reauthorized: u64,
     pub(crate) request: SessionRequest,
-    /// The token this node presented, on a session it dialed.
-    pub(crate) presented: Option<String>,
-    /// The origin the peer's announcements enter, on a session a ticket opened.
-    ///
-    /// `None` for a session that announces into the route table.
-    pub(crate) ticket_origin: Option<origin::Consumer>,
     pub(crate) moq: moq_net::Session,
     pub(crate) driver: moq_net::Driver,
     /// The session's authorization, which the node keeps up to date.
@@ -126,14 +120,11 @@ pub(crate) struct SessionParts {
 ///
 /// Asks the node's policy first. The session's authorization is in place
 /// before the handshake, so the dialed peer sees only what its grant and the
-/// audiences let it see, as an accepted one does. The peer's announcements
-/// enter `ticket`, an origin of one ticket subscription's own, if given, and
-/// the route table otherwise.
+/// audiences let it see, as an accepted one does.
 pub(crate) async fn dial_session(
     shared: Arc<Shared>,
     peer: EndpointAddr,
     options: ConnectOptions,
-    ticket: Option<origin::Producer>,
 ) -> Result<SessionParts, Error> {
     let peer_id = peer.id;
     let request = SessionRequest::new(options.path.as_deref().unwrap_or_default());
@@ -159,7 +150,7 @@ pub(crate) async fn dial_session(
         &options,
         peer_id,
         &served(&shared.table),
-        Some(ticket.clone().unwrap_or_else(|| subscriber(&shared))),
+        Some(subscriber(&shared)),
         auth.clone(),
     )
     .await
@@ -174,8 +165,6 @@ pub(crate) async fn dial_session(
         authorization,
         reauthorized,
         request,
-        presented: options.token.map(|token| token.as_str().to_owned()),
-        ticket_origin: ticket.map(|ticket| ticket.consume()),
         moq,
         driver,
         auth,

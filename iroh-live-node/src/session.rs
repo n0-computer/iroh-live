@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use moq_net::{Path, origin};
+use moq_net::Path;
 use n0_error::e;
 use tracing::info;
 
@@ -47,13 +47,6 @@ pub(crate) struct SessionInner {
     pub(crate) peer: EndpointId,
     pub(crate) direction: Direction,
     pub(crate) request: SessionRequest,
-    /// The token this node presented, on a session it dialed.
-    pub(crate) presented: Option<String>,
-    /// The origin the peer's announcements enter, on a session a ticket opened.
-    ///
-    /// Such a session serves only the ticket's subscription: it never
-    /// announces into the route table, and no connect returns it.
-    pub(crate) ticket_origin: Option<origin::Consumer>,
     pub(crate) connection: Connection,
     pub(crate) moq: moq_net::Session,
     /// The identity the peer's routes are attributed to in the route table.
@@ -125,9 +118,6 @@ impl Session {
     /// is only as strong as the grants: a peer whose grant lets it publish
     /// the path could declare this peer's hop and be resolved here.
     ///
-    /// The session that [`Node::subscribe_ticket`](crate::Node::subscribe_ticket)
-    /// opens for a ticket's token sees only the ticket's path.
-    ///
     /// # Errors
     ///
     /// Fails with [`Error::NotGranted`] if the session's grant does not let
@@ -146,17 +136,12 @@ impl Session {
         let Some(shared) = self.inner.shared.upgrade() else {
             return Err(e!(Error::ShutDown));
         };
-        // A ticket's session announces into its own origin, where every
-        // route is the peer's.
-        let ticket = self.inner.ticket_origin.clone();
-        let only_ours = ticket.is_some();
-        let view = ticket.unwrap_or_else(|| route::direct_view(&shared.table));
+        let view = route::direct_view(&shared.table);
         // A hop no other link carries is taken to be the peer's own declaration.
         let own = self.inner.hop;
         let link = self.inner.link;
         let ours = |hop: Hop| {
-            only_ours
-                || hop == own
+            hop == own
                 || shared
                     .state
                     .lock()
@@ -181,8 +166,7 @@ impl Session {
             path,
             view,
             broadcast,
-            Some(self.inner.link),
-            Some(instance),
+            Some((self.inner.link, instance)),
             false,
             self.inner.shared.clone(),
         ))

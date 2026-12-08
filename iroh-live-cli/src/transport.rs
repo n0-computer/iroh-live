@@ -185,26 +185,12 @@ impl Subscribed {
     }
 }
 
-/// Returns the progress line for watching `ticket`, without the ticket's token.
-///
-/// The token is the viewer's credential, and output is often captured.
-fn connecting(ticket: &BroadcastTicket) -> String {
-    let shown = ticket.without_token();
-    match ticket.relay() {
-        Some(relay) => format!(
-            "connecting to {shown} through media relay {} ...",
-            relay.fmt_short()
-        ),
-        None => format!("connecting to {shown} ..."),
-    }
-}
-
 /// Subscribes to `ticket`, printing progress.
 ///
 /// Prints a notice if the broadcast takes long to appear. Returns once a route
 /// is found, before the catalog arrives.
 pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<Subscribed> {
-    println!("{}", connecting(ticket));
+    println!("connecting to {ticket} ...");
     let mut subscribing = std::pin::pin!(async {
         let subscription = node.subscribe_ticket(ticket).await?;
         n0_error::Ok(Subscribed::open(subscription))
@@ -259,51 +245,38 @@ pub(crate) async fn subscribe_path(
 
 /// Advertises this node's broadcast at `path` and returns what the preview shows for it.
 ///
-/// Prints the ticket, and attaches the media relay if one was named. The
-/// ticket then names the media relay, and the viewer token if one was
-/// given. A `--path` broadcast gets no ticket, since a viewer refuses a
-/// ticket whose publisher does not own the path, and the path and the
-/// command that watches it are shown instead.
+/// Prints the ticket, and attaches the media relay if one was named. A
+/// `--path` broadcast gets no ticket, since a viewer refuses a ticket whose
+/// publisher does not own the path, and the path and the command that
+/// watches it are shown instead.
 pub(crate) fn advertise(node: &Node, args: &TransportArgs, path: &Path) -> Result<String> {
-    if args.no_serve && args.relay.is_none() {
-        warn!(
+    let shown = match args.path {
+        Some(_) => path.to_string(),
+        None => BroadcastTicket::at(node.id(), path.clone()).to_string(),
+    };
+    match (args.no_serve, args.relay) {
+        (true, Some(_)) => {
+            println!("not serving: subscribers reach this broadcast through the media relay")
+        }
+        (true, None) => warn!(
             "--no-serve without --relay: nothing can reach this broadcast, since \
              this node neither accepts subscribers nor pushes to a media relay"
-        );
-    }
-    let shown = match args.path {
-        Some(_) => {
-            let watch = args.relay.map(|relay| {
+        ),
+        (false, relay) if args.path.is_some() => {
+            let watch = relay.map(|relay| {
                 format!(", which viewers watch with:\n  irl watch --relay {relay} --path {path}")
             });
             println!("publishing at {path}{}", watch.unwrap_or_default());
-            path.to_string()
         }
-        None => advertise_ticket(node, args, path)?,
-    };
+        (false, _) => {
+            println!("publishing at {shown}");
+            print_qr(&shown, args.no_qr);
+        }
+    }
     if let Some(relay) = args.relay {
         attach_relay(node, relay, path, args.relay_token()?, false)?;
     }
     Ok(shown)
-}
-
-/// Prints the ticket of this node's broadcast at `path`, and returns it.
-fn advertise_ticket(node: &Node, args: &TransportArgs, path: &Path) -> Result<String> {
-    let mut ticket = BroadcastTicket::at(node.id(), path.clone());
-    if let Some(relay) = args.relay {
-        ticket = ticket.with_relay(relay);
-    }
-    if let Some(token) = args.viewer_token()? {
-        ticket = ticket.with_token(token);
-    }
-    if args.no_serve && args.relay.is_some() {
-        println!("not serving: viewers reach this broadcast through the media relay");
-    } else if args.relay.is_some() {
-        println!("viewers of this ticket watch through the media relay");
-    }
-    println!("publishing at {ticket}");
-    print_qr(&ticket.to_qr_string(), args.no_qr);
-    Ok(ticket.to_string())
 }
 
 /// Attaches to `relay` for `path`, presenting `token` if set, and redialing it if the session drops.
@@ -337,26 +310,29 @@ pub(crate) fn attach_relay(
 /// Ends the process with an error once `relay` refuses the link's token.
 ///
 /// A refused link would otherwise redial in silence, which looks like a
-/// relay that is down.
+/// relay that is down. A relay that cannot read its keys answers with a
+/// failed dial, not a refusal, so a refusal is final.
 fn exit_on_refusal(link: RelayLink, relay: EndpointId) {
     tokio::spawn(async move {
         let mut status = link.status();
         loop {
-            if let RelayStatus::Refused(refusal) = status.get() {
-                let why = match refusal {
-                    Refusal::Expired => "the token expired; sign a fresh one",
-                    _ => {
-                        "it admits only token holders, and does not accept this token, or \
-                         there is none; pass one with --relay-token-file"
-                    }
-                };
-                warn!(relay = %relay.fmt_short(), ?refusal, "the relay refused the token");
-                eprintln!("error: relay {relay} refused this node: {why}");
-                crate::shutdown::exit_at_once(1);
-            }
-            if status.updated().await.is_err() {
-                return;
-            }
+            let current = status.get();
+            let RelayStatus::Refused(refusal) = current else {
+                if status.updated().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            let why = match refusal {
+                Refusal::Expired => "the token expired; sign a fresh one",
+                _ => {
+                    "it admits only token holders, and does not accept this token, or there \
+                     is none; pass one with --relay-token-file"
+                }
+            };
+            warn!(relay = %relay.fmt_short(), status = ?current, "the relay refused the token");
+            eprintln!("error: relay {relay} refused this node: {why}");
+            crate::shutdown::exit_at_once(1);
         }
     });
 }
@@ -367,27 +343,5 @@ fn exit_on_refusal(link: RelayLink, relay: EndpointId) {
 pub(crate) fn print_qr(ticket: &str, no_qr: bool) {
     if !no_qr && let Err(err) = qr2term::print_qr(ticket) {
         warn!(error = %err, "could not print the QR code");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_progress_line_leaves_out_the_tickets_token() {
-        let peer = iroh::SecretKey::generate().public();
-        let direct = LiveLayout::default()
-            .ticket(peer, "cam")
-            .expect("a ticket")
-            .with_token("a.signed.jwt".parse().expect("a token"));
-        let relayed = direct
-            .clone()
-            .with_relay(iroh::SecretKey::generate().public());
-        for ticket in [direct, relayed] {
-            let line = connecting(&ticket);
-            assert!(!line.contains(&ticket.to_string()), "{line}");
-            assert!(line.contains(&ticket.without_token().to_string()), "{line}");
-        }
     }
 }

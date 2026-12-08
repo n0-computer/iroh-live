@@ -1,4 +1,4 @@
-//! The resource capability form: verbs over byte ranges of resource names.
+//! The resource capability form, read as what a moq node acts on.
 //!
 //! A capability in this form names resources by key, such as `moq/live/alice/`,
 //! and grants a set of verbs over each range of keys. It is stored as the
@@ -7,7 +7,7 @@
 //! ```text
 //! capability = version:u8 (= 1) || admin:u8 || varint(n) || n * boundary
 //! boundary   = varint(len) || at[len] || verbs:u8
-//! verbs      = read 1, list 2, write 4, destroy 8, use 16, configure 32, see Verbs
+//! verbs      = read 1, list 2, write 4, destroy 8, use 16, configure 32
 //! ```
 //!
 //! Varints are postcard's. A boundary says that from the key `at` up to the
@@ -22,12 +22,17 @@
 //! order, two neighbours with the same verbs, and a leading boundary that
 //! grants nothing, so every capability has one boundary list.
 //!
-//! A moq path `P` is the resource `<mount>/P/`.
-
-use std::cmp::Ordering;
+//! A moq node acts on `read`, `write` and `use` over whole subtrees
+//! `moq/P/`, the moq path `P` under [`MOUNT`]. It reads a capability as
+//! those three sets of moq prefixes, and ignores the rest: the admin verbs,
+//! the other verbs, other resources, and ranges that are no whole subtree. A
+//! link keeps the bytes it was signed with, so a chain that carries the rest
+//! still round-trips.
 
 use moq_net::{Prefix, Prefixes};
 use serde::{Deserialize, Serialize};
+
+use super::{MOUNT, MoqCapability};
 
 /// The version of the byte layout this module reads and writes.
 pub(crate) const VERSION: u8 = 1;
@@ -41,57 +46,61 @@ pub(crate) const MAX_KEY_LEN: usize = 512;
 /// Every admin bit the layout defines.
 const ALL_ADMIN: u8 = (1 << 6) - 1;
 
-bitflags::bitflags! {
-    /// A set of the resource form's verbs, with the bit each sets in a boundary.
-    ///
-    /// A moq node acts on `read`, `write` and `use`. It still decodes the
-    /// others, so a chain that carries them round-trips.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-    pub(crate) struct Verbs: u8 {
-        /// Reads a resource, which lets a moq holder subscribe.
-        const READ = 1;
-        /// Lists resources, which a moq node ignores.
-        const LIST = 1 << 1;
-        /// Writes a resource, which lets a moq holder publish.
-        const WRITE = 1 << 2;
-        /// Destroys a resource, which a moq node ignores.
-        const DESTROY = 1 << 3;
-        /// Has a service act with a resource, which with `read` lets a moq holder have a node pull.
-        const USE = 1 << 4;
-        /// Configures a resource, which a moq node ignores.
-        const CONFIGURE = 1 << 5;
-    }
-}
+/// Every verb bit the layout defines.
+const ALL_VERBS: u8 = (1 << 6) - 1;
 
-/// A capability in the resource form, always canonical.
+/// The verb that lets a moq holder subscribe.
+const READ: u8 = 1;
+
+/// The verb that lets a moq holder publish.
+const WRITE: u8 = 1 << 2;
+
+/// The verb that, with [`READ`], lets a moq holder have a node pull.
+const USE: u8 = 1 << 4;
+
+/// A capability in the resource form, as the moq prefixes it grants.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "Wire", try_from = "Wire")]
-pub(crate) struct ResourceCap {
-    /// The admin verbs, which a moq node ignores.
-    admin: u8,
-    /// Where the verbs change, strictly increasing, with no two neighbours alike.
-    boundaries: Vec<Boundary>,
-}
-
-/// A key and the verbs that hold from it up to the next boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Boundary {
-    at: Vec<u8>,
-    verbs: Verbs,
-}
+pub(crate) struct ResourceCap(pub(crate) MoqCapability);
 
 /// The byte layout of a [`ResourceCap`], as postcard writes a tuple struct.
 #[derive(Serialize, Deserialize)]
 struct Wire(u8, u8, Vec<(Vec<u8>, u8)>);
 
 impl From<ResourceCap> for Wire {
-    fn from(cap: ResourceCap) -> Self {
-        let boundaries = cap
-            .boundaries
-            .into_iter()
-            .map(|boundary| (boundary.at, boundary.verbs.bits()))
+    /// Writes the canonical boundaries of the capability's three verbs, without admin verbs.
+    fn from(ResourceCap(cap): ResourceCap) -> Self {
+        let grants = [
+            (&cap.subscribe, READ),
+            (&cap.publish, WRITE),
+            (&cap.pull, USE),
+        ];
+        // The verbs change only where a granted subtree starts or ends.
+        let mut keys: Vec<Vec<u8>> = grants
+            .iter()
+            .flat_map(|(prefixes, _)| prefixes.iter())
+            .map(moq_resource)
+            .flat_map(|start| successor(&start).into_iter().chain([start]))
             .collect();
-        Self(VERSION, cap.admin, boundaries)
+        keys.sort();
+        keys.dedup();
+        let mut boundaries: Vec<(Vec<u8>, u8)> = Vec::new();
+        for at in keys {
+            let verbs = grants
+                .iter()
+                .filter(|(prefixes, _)| {
+                    prefixes
+                        .iter()
+                        .any(|prefix| at.starts_with(&moq_resource(prefix)))
+                })
+                .fold(0, |verbs, (_, verb)| verbs | verb);
+            match boundaries.last() {
+                None if verbs == 0 => {}
+                Some((_, previous)) if *previous == verbs => {}
+                _ => boundaries.push((at, verbs)),
+            }
+        }
+        Self(VERSION, 0, boundaries)
     }
 }
 
@@ -108,28 +117,32 @@ impl TryFrom<Wire> for ResourceCap {
         if boundaries.len() > MAX_BOUNDARIES {
             return Err("too many boundaries");
         }
-        let mut checked: Vec<Boundary> = Vec::with_capacity(boundaries.len());
-        for (at, verbs) in boundaries {
+        let mut before: Option<&(Vec<u8>, u8)> = None;
+        for boundary in &boundaries {
+            let (at, verbs) = boundary;
             if at.len() > MAX_KEY_LEN {
                 return Err("boundary key too long");
             }
-            let verbs = Verbs::from_bits(verbs).ok_or("unknown verb bit")?;
-            match checked.last() {
-                None if verbs.is_empty() => return Err("leading boundary grants nothing"),
-                Some(before) if at <= before.at => {
+            if verbs & !ALL_VERBS != 0 {
+                return Err("unknown verb bit");
+            }
+            match before {
+                None if *verbs == 0 => return Err("leading boundary grants nothing"),
+                Some((previous, _)) if at <= previous => {
                     return Err("boundaries are not strictly increasing");
                 }
-                Some(before) if before.verbs == verbs => {
+                Some((_, previous)) if previous == verbs => {
                     return Err("adjacent boundaries share their verbs");
                 }
                 _ => {}
             }
-            checked.push(Boundary { at, verbs });
+            before = Some(boundary);
         }
-        Ok(Self {
-            admin,
-            boundaries: checked,
-        })
+        Ok(Self(MoqCapability {
+            subscribe: moq_prefixes(&boundaries, READ),
+            publish: moq_prefixes(&boundaries, WRITE),
+            pull: moq_prefixes(&boundaries, READ | USE),
+        }))
     }
 }
 
@@ -140,146 +153,58 @@ impl rcan::Capability for ResourceCap {
 }
 
 impl ResourceCap {
-    /// Returns a capability that grants `verbs` over every key starting with `prefix`.
+    /// Returns `capability` as a link carries it: with pulls only where it also subscribes.
     ///
-    /// The empty prefix is every key.
-    #[cfg(test)]
-    pub(crate) fn prefix(prefix: &[u8], verbs: Verbs) -> Self {
-        let mut cap = Self::default();
-        cap.grant_prefix(prefix, verbs);
-        cap
+    /// A link stores `use` next to `read`, and reads back a pull only where
+    /// both hold, so a chain in memory grants what its token decodes to.
+    pub(crate) fn new(mut capability: MoqCapability) -> Self {
+        capability.pull = capability.pull.intersect(&capability.subscribe);
+        Self(capability)
     }
 
-    /// Adds `verbs` over every key starting with `prefix`, on top of what the capability grants.
-    pub(crate) fn grant_prefix(&mut self, prefix: &[u8], verbs: Verbs) {
-        if verbs.is_empty() {
-            return;
-        }
-        let mut mask = vec![Boundary {
-            at: prefix.to_vec(),
-            verbs,
-        }];
-        if let Some(end) = successor(prefix) {
-            mask.push(Boundary {
-                at: end,
-                verbs: Verbs::empty(),
-            });
-        }
-        *self = self.join(&Self {
-            admin: 0,
-            boundaries: mask,
-        });
-    }
-
-    /// Reports whether this capability grants everything `other` does.
+    /// Reports whether this capability grants every moq prefix `other` does.
     pub(crate) fn permits(&self, other: &Self) -> bool {
-        self.admin & other.admin == other.admin
-            && self.zip(other).all(|(_, have, need)| have.contains(need))
+        let (ours, theirs) = (&self.0, &other.0);
+        ours.subscribe.covers(&theirs.subscribe)
+            && ours.publish.covers(&theirs.publish)
+            && ours.pull.covers(&theirs.pull)
     }
 
     /// Returns what both this capability and `other` grant.
     pub(crate) fn meet(&self, other: &Self) -> Self {
-        Self {
-            admin: self.admin & other.admin,
-            boundaries: canonical(self.zip(other).map(|(at, a, b)| (at, a & b))),
-        }
-    }
-
-    /// Returns what either this capability or `other` grants.
-    fn join(&self, other: &Self) -> Self {
-        Self {
-            admin: self.admin | other.admin,
-            boundaries: canonical(self.zip(other).map(|(at, a, b)| (at, a | b))),
-        }
-    }
-
-    /// Walks the boundaries of both sides in key order, with the verbs each side has from there.
-    fn zip<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = (Vec<u8>, Verbs, Verbs)> + 'a {
-        let (a, b) = (&self.boundaries, &other.boundaries);
-        let (mut i, mut j) = (0, 0);
-        let (mut left, mut right) = (Verbs::empty(), Verbs::empty());
-        std::iter::from_fn(move || {
-            let at = match (a.get(i), b.get(j)) {
-                (None, None) => return None,
-                (Some(x), None) => {
-                    left = x.verbs;
-                    i += 1;
-                    x.at.clone()
-                }
-                (None, Some(y)) => {
-                    right = y.verbs;
-                    j += 1;
-                    y.at.clone()
-                }
-                (Some(x), Some(y)) => match x.at.cmp(&y.at) {
-                    Ordering::Less => {
-                        left = x.verbs;
-                        i += 1;
-                        x.at.clone()
-                    }
-                    Ordering::Greater => {
-                        right = y.verbs;
-                        j += 1;
-                        y.at.clone()
-                    }
-                    Ordering::Equal => {
-                        left = x.verbs;
-                        right = y.verbs;
-                        i += 1;
-                        j += 1;
-                        x.at.clone()
-                    }
-                },
-            };
-            Some((at, left, right))
+        let (ours, theirs) = (&self.0, &other.0);
+        Self(MoqCapability {
+            subscribe: ours.subscribe.intersect(&theirs.subscribe),
+            publish: ours.publish.intersect(&theirs.publish),
+            pull: ours.pull.intersect(&theirs.pull),
         })
-    }
-
-    /// Returns the maximal key intervals where every verb of `mask` holds, with exclusive ends.
-    fn intervals(&self, mask: Verbs) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
-        let mut out = Vec::new();
-        let mut start: Option<&[u8]> = None;
-        for boundary in &self.boundaries {
-            let holds = boundary.verbs.contains(mask);
-            match (start, holds) {
-                (None, true) => start = Some(&boundary.at),
-                (Some(from), false) => {
-                    out.push((from.to_vec(), Some(boundary.at.clone())));
-                    start = None;
-                }
-                _ => {}
-            }
-        }
-        if let Some(from) = start {
-            out.push((from.to_vec(), None));
-        }
-        out
-    }
-
-    /// Returns the moq prefixes under `mount` where every verb of `mask` holds.
-    ///
-    /// An interval maps to `P` only if it starts at `<mount>/P/` and covers
-    /// that whole subtree, or to every path if it covers `<mount>/`. Any other
-    /// range maps to less than it covers, never to more.
-    pub(crate) fn moq_prefixes(&self, mount: &str, mask: Verbs) -> Prefixes {
-        self.intervals(mask)
-            .iter()
-            .filter_map(|(start, end)| moq_prefix(mount, start, end.as_deref()))
-            .collect()
     }
 }
 
-/// Returns the canonical boundaries for `values`, whose keys strictly increase.
-fn canonical(values: impl Iterator<Item = (Vec<u8>, Verbs)>) -> Vec<Boundary> {
-    let mut out: Vec<Boundary> = Vec::new();
-    for (at, verbs) in values {
-        match out.last() {
-            None if verbs.is_empty() => continue,
-            Some(previous) if previous.verbs == verbs => continue,
-            _ => out.push(Boundary { at, verbs }),
+/// Returns the moq prefixes where every verb of `mask` holds, among `boundaries`.
+///
+/// A key interval maps to `P` only if it starts at `moq/P/` and covers that
+/// whole subtree, or to every path if it covers `moq/`. Any other range maps
+/// to less than it covers, never to more.
+fn moq_prefixes(boundaries: &[(Vec<u8>, u8)], mask: u8) -> Prefixes {
+    let mut prefixes = Prefixes::new();
+    let mut start: Option<&[u8]> = None;
+    for (at, verbs) in boundaries {
+        match (start, verbs & mask == mask) {
+            (None, true) => start = Some(at),
+            (Some(from), false) => {
+                if let Some(prefix) = moq_prefix(from, Some(at)) {
+                    prefixes.insert(prefix);
+                }
+                start = None;
+            }
+            _ => {}
         }
     }
-    out
+    if let Some(prefix) = start.and_then(|from| moq_prefix(from, None)) {
+        prefixes.insert(prefix);
+    }
+    prefixes
 }
 
 /// Returns the first key after every key that starts with `prefix`, or `None` if none does.
@@ -296,16 +221,16 @@ fn successor(prefix: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// Returns the resource key of the moq prefix `prefix` under `mount`: `<mount>/P/`, or `<mount>/`.
-pub(crate) fn moq_resource(mount: &str, prefix: &Prefix) -> Vec<u8> {
+/// Returns the resource key of the moq prefix `prefix`: `moq/P/`, or `moq/`.
+pub(crate) fn moq_resource(prefix: &Prefix) -> Vec<u8> {
     match prefix.as_str() {
-        "" => format!("{mount}/").into_bytes(),
-        path => format!("{mount}/{path}/").into_bytes(),
+        "" => format!("{MOUNT}/").into_bytes(),
+        path => format!("{MOUNT}/{path}/").into_bytes(),
     }
 }
 
-/// Returns the moq prefix the keys from `start` up to `end` grant under `mount`, if any.
-fn moq_prefix(mount: &str, start: &[u8], end: Option<&[u8]>) -> Option<Prefix> {
+/// Returns the moq prefix the keys from `start` up to `end` grant, if any.
+fn moq_prefix(start: &[u8], end: Option<&[u8]>) -> Option<Prefix> {
     // The interval holds the whole subtree of `key` if it starts at or
     // before `key` and ends at or after the key that follows the subtree.
     let holds_subtree = |key: &[u8]| {
@@ -316,7 +241,7 @@ fn moq_prefix(mount: &str, start: &[u8], end: Option<&[u8]>) -> Option<Prefix> {
                 (Some(end), Some(after)) => end >= after.as_slice(),
             }
     };
-    let root = format!("{mount}/");
+    let root = format!("{MOUNT}/");
     if holds_subtree(root.as_bytes()) {
         return Some(Prefix::all());
     }
@@ -325,28 +250,27 @@ fn moq_prefix(mount: &str, start: &[u8], end: Option<&[u8]>) -> Option<Prefix> {
     (!prefix.is_empty() && holds_subtree(start)).then_some(prefix)
 }
 
+/// Returns the encoding of a capability with these fields, canonical or not.
+#[cfg(test)]
+pub(crate) fn wire(version: u8, admin: u8, boundaries: &[(&[u8], u8)]) -> Vec<u8> {
+    let varint = |n: usize, out: &mut Vec<u8>| {
+        out.extend_from_slice(&postcard::to_stdvec(&(n as u64)).expect("a varint"));
+    };
+    let mut out = vec![version, admin];
+    varint(boundaries.len(), &mut out);
+    for (at, verbs) in boundaries {
+        varint(at.len(), &mut out);
+        out.extend_from_slice(at);
+        out.push(*verbs);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use rcan::CapabilityEncoding;
 
     use super::*;
-
-    /// Writes `n` as a postcard varint.
-    fn varint(n: u64, out: &mut Vec<u8>) {
-        out.extend_from_slice(&postcard::to_stdvec(&n).expect("a varint"));
-    }
-
-    /// Returns the encoding of a capability with these fields, canonical or not.
-    fn wire(version: u8, admin: u8, boundaries: &[(&[u8], u8)]) -> Vec<u8> {
-        let mut out = vec![version, admin];
-        varint(boundaries.len() as u64, &mut out);
-        for (at, verbs) in boundaries {
-            varint(at.len() as u64, &mut out);
-            out.extend_from_slice(at);
-            out.push(*verbs);
-        }
-        out
-    }
 
     /// Decodes `bytes` as rcan does, refusing trailing bytes.
     fn decode(bytes: &[u8]) -> Option<ResourceCap> {
@@ -365,18 +289,57 @@ mod tests {
         out
     }
 
-    /// A moq grant of `read,write:moq/live/alice/` with an admin bit has the bytes another tool writes for it.
+    /// Returns the capability that grants `subscribe`, `publish` and `pull`.
+    fn cap(subscribe: &[&str], publish: &[&str], pull: &[&str]) -> ResourceCap {
+        let set = |list: &[&str]| list.iter().map(|text| prefix(text)).collect::<Prefixes>();
+        ResourceCap(
+            MoqCapability::new()
+                .with_subscribe(set(subscribe))
+                .with_publish(set(publish))
+                .with_pull(set(pull)),
+        )
+    }
+
+    /// A moq grant of `read,write:moq/live/alice/` has the bytes another tool writes for it, which read back with an admin bit too.
     #[test]
     fn golden_moq_grant() {
-        let mut cap = ResourceCap::prefix(b"moq/live/alice/", Verbs::READ | Verbs::WRITE);
-        cap.admin = 0x01;
-        let mut expected = vec![1, 0x01, 2, 15];
+        let alice = cap(&["live/alice"], &["live/alice"], &[]);
+        let mut expected = vec![1, 0, 2, 15];
         expected.extend_from_slice(b"moq/live/alice/");
         expected.extend_from_slice(&[0x05, 15]);
         expected.extend_from_slice(b"moq/live/alice0");
         expected.push(0);
-        assert_eq!(encode(&cap), expected);
-        assert_eq!(decode(&expected), Some(cap));
+        assert_eq!(encode(&alice), expected);
+        assert_eq!(decode(&expected), Some(alice.clone()));
+        expected[1] = 0x01;
+        assert_eq!(decode(&expected), Some(alice));
+    }
+
+    /// Nested grants of different verbs encode as the boundaries where the verbs change.
+    #[test]
+    fn nested_grants_encode_canonically() {
+        let team = cap(&["live"], &["live/alice"], &["live/alice"]);
+        let encoded = encode(&team);
+        assert_eq!(
+            encoded,
+            wire(
+                VERSION,
+                0,
+                &[
+                    (b"moq/live/", READ),
+                    (b"moq/live/alice/", READ | WRITE | USE),
+                    (b"moq/live/alice0", READ),
+                    (b"moq/live0", 0),
+                ]
+            )
+        );
+        assert_eq!(decode(&encoded), Some(team));
+        let all = cap(&[""], &[""], &[]);
+        assert_eq!(
+            encode(&all),
+            wire(VERSION, 0, &[(b"moq/", READ | WRITE), (b"moq0", 0)])
+        );
+        assert_eq!(encode(&ResourceCap::default()), wire(VERSION, 0, &[]));
     }
 
     #[test]
@@ -441,14 +404,10 @@ mod tests {
 
     #[test]
     fn a_meet_grants_what_both_grant() {
-        let mut team = ResourceCap::prefix(b"moq/live/", Verbs::READ);
-        team.grant_prefix(b"moq/live/alice/", Verbs::READ | Verbs::WRITE);
-        let camera = ResourceCap::prefix(b"moq/live/alice/cam/", Verbs::WRITE);
+        let team = cap(&["live"], &["live/alice"], &[]);
+        let camera = cap(&[], &["live/alice/cam"], &[]);
         let meet = team.meet(&camera);
-        assert_eq!(
-            meet,
-            ResourceCap::prefix(b"moq/live/alice/cam/", Verbs::WRITE)
-        );
+        assert_eq!(meet, camera);
         assert!(team.permits(&meet) && camera.permits(&meet));
         assert!(!camera.permits(&team));
         // A meet decodes as itself, so a link can carry it.
@@ -456,67 +415,57 @@ mod tests {
         assert_eq!(team.meet(&ResourceCap::default()), ResourceCap::default());
     }
 
-    /// Each verb keeps its bit of the shared layout.
-    #[test]
-    fn verbs_keep_their_bits() {
-        assert_eq!(Verbs::all().bits(), (1 << 6) - 1);
-        assert_eq!(
-            Verbs::all()
-                .iter()
-                .map(|verb| verb.bits())
-                .collect::<Vec<_>>(),
-            [1, 2, 4, 8, 16, 32]
-        );
-    }
-
     #[test]
     fn a_subtree_under_the_mount_maps_to_its_prefix() {
-        let prefixes = |cap: &ResourceCap, mask| cap.moq_prefixes("moq", mask);
-        let mut cap = ResourceCap::prefix(b"moq/live/", Verbs::READ);
-        cap.grant_prefix(b"moq/live/alice/", Verbs::READ | Verbs::WRITE);
-        assert_eq!(prefixes(&cap, Verbs::READ), Prefixes::from(prefix("live")));
+        let read = |boundaries: &[(&[u8], u8)]| {
+            decode_boundaries(boundaries)
+                .expect("canonical")
+                .0
+                .subscribe
+        };
         assert_eq!(
-            prefixes(&cap, Verbs::WRITE),
-            Prefixes::from(prefix("live/alice"))
-        );
-        // The mount itself, and every key, are every path.
-        assert_eq!(
-            prefixes(&ResourceCap::prefix(b"moq/", Verbs::READ), Verbs::READ),
-            Prefixes::all()
-        );
-        assert_eq!(
-            prefixes(&ResourceCap::prefix(b"", Verbs::READ), Verbs::READ),
-            Prefixes::all()
-        );
-        // Another mount grants nothing here.
-        assert!(
-            prefixes(
-                &ResourceCap::prefix(b"moq-eu/live/", Verbs::READ),
-                Verbs::READ
-            )
-            .is_empty()
-        );
-        assert_eq!(
-            ResourceCap::prefix(b"moq-eu/live/", Verbs::READ).moq_prefixes("moq-eu", Verbs::READ),
+            read(&[(b"moq/live/", READ), (b"moq/live0", 0)]),
             Prefixes::from(prefix("live"))
         );
+        // The mount itself, and every key, are every path.
+        assert_eq!(read(&[(b"moq/", READ), (b"moq0", 0)]), Prefixes::all());
+        assert_eq!(read(&[(b"", READ)]), Prefixes::all());
+        // Another mount grants nothing here.
+        assert!(read(&[(b"moq-eu/live/", READ), (b"moq-eu/live0", 0)]).is_empty());
+    }
+
+    /// Other verbs, admin verbs and other resources ride along, and grant nothing.
+    #[test]
+    fn grants_a_moq_node_does_not_act_on_are_ignored() {
+        let ignored = decode(&wire(
+            VERSION,
+            ALL_ADMIN,
+            &[
+                (b"app/", ALL_VERBS),
+                (b"app0", 0),
+                (b"moq/live/", 2 | 8 | 32),
+                (b"moq/live0", 0),
+            ],
+        ))
+        .expect("canonical");
+        assert_eq!(ignored, ResourceCap::default());
     }
 
     /// A grant without the trailing slash names one key, which is no moq path.
     #[test]
     fn a_grant_without_the_trailing_slash_grants_nothing() {
-        let cap = ResourceCap::prefix(b"moq/live/alice", Verbs::READ | Verbs::WRITE);
-        assert!(cap.moq_prefixes("moq", Verbs::READ).is_empty());
-        let single = decode_boundaries(&[
-            (b"moq/live/alice", Verbs::READ.bits()),
-            (b"moq/live/alice\0", 0),
-        ])
-        .expect("canonical");
-        assert!(single.moq_prefixes("moq", Verbs::READ).is_empty());
+        let single =
+            decode_boundaries(&[(b"moq/live/alice", READ | WRITE), (b"moq/live/alicf", 0)])
+                .expect("canonical");
+        assert_eq!(single, ResourceCap::default());
+        let key = decode_boundaries(&[(b"moq/live/alice", READ), (b"moq/live/alice\0", 0)])
+            .expect("canonical");
+        assert_eq!(key, ResourceCap::default());
         // Nor does a prefix `moq/live/alice` reach `moq/live/alicea/`.
         assert!(
-            !ResourceCap::prefix(b"moq/live/alice/", Verbs::READ)
-                .moq_prefixes("moq", Verbs::READ)
+            !cap(&["live/alice"], &[], &[])
+                .0
+                .subscribe
                 .matches("live/alicea")
         );
     }
@@ -524,37 +473,39 @@ mod tests {
     /// A range that is no clean subtree maps to less than it covers, never to more.
     #[test]
     fn an_odd_range_maps_to_less() {
-        let range = decode_boundaries(&[(b"moq/a/", Verbs::READ.bits()), (b"moq/c/", 0)])
-            .expect("canonical");
+        let read = |boundaries: &[(&[u8], u8)]| {
+            decode_boundaries(boundaries)
+                .expect("canonical")
+                .0
+                .subscribe
+        };
         assert_eq!(
-            range.moq_prefixes("moq", Verbs::READ),
+            read(&[(b"moq/a/", READ), (b"moq/c/", 0)]),
             Prefixes::from(prefix("a"))
         );
-        let partial = decode_boundaries(&[(b"moq/a/", Verbs::READ.bits()), (b"moq/a/m", 0)])
-            .expect("canonical");
-        assert!(partial.moq_prefixes("moq", Verbs::READ).is_empty());
-        let before =
-            decode_boundaries(&[(b"", Verbs::READ.bits()), (b"moq/b", 0)]).expect("canonical");
-        assert!(before.moq_prefixes("moq", Verbs::READ).is_empty());
-        let invalid = ResourceCap::prefix(b"moq/a//b/", Verbs::READ);
-        assert!(invalid.moq_prefixes("moq", Verbs::READ).is_empty());
+        assert!(read(&[(b"moq/a/", READ), (b"moq/a/m", 0)]).is_empty());
+        assert!(read(&[(b"", READ), (b"moq/b", 0)]).is_empty());
+        assert!(read(&[(b"moq/a//b/", READ), (b"moq/a//b0", 0)]).is_empty());
     }
 
     #[test]
     fn the_pull_verb_needs_read_too() {
-        let mut cap = ResourceCap::prefix(b"moq/live/", Verbs::READ);
-        cap.grant_prefix(b"moq/live/alice/", Verbs::READ | Verbs::USE);
-        cap.grant_prefix(b"moq/other/", Verbs::USE);
-        assert_eq!(
-            cap.moq_prefixes("moq", Verbs::READ | Verbs::USE),
-            Prefixes::from(prefix("live/alice"))
-        );
+        let cap = decode_boundaries(&[
+            (b"moq/live/", READ),
+            (b"moq/live/alice/", READ | USE),
+            (b"moq/live/alice0", READ),
+            (b"moq/live0", 0),
+            (b"moq/other/", USE),
+            (b"moq/other0", 0),
+        ])
+        .expect("canonical");
+        assert_eq!(cap.0.pull, Prefixes::from(prefix("live/alice")));
     }
 
     #[test]
     fn a_resource_is_the_mount_and_the_path_with_a_slash() {
-        assert_eq!(moq_resource("moq", &Prefix::all()), b"moq/");
-        assert_eq!(moq_resource("moq", &prefix("live/a")), b"moq/live/a/");
+        assert_eq!(moq_resource(&Prefix::all()), b"moq/");
+        assert_eq!(moq_resource(&prefix("live/a")), b"moq/live/a/");
     }
 
     /// Parses `text`, which must be a valid prefix.

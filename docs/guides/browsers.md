@@ -39,9 +39,11 @@ received a record that exceeded the maximum permissible length".
 
 Do not use `--auth-open` on a media relay that others can reach: anyone
 could read every broadcast on it, and with `--open-pulls` make the media
-relay dial any endpoint. Use `--auth-key` instead, which makes it private, so only a session that may read
-the ticket's path makes it pull. Give each viewer a JWT that grants reading
-the ticket's path. A browser presents the token as `?jwt=<token>` on its
+relay dial any endpoint. Use `--auth-key` with `--open-pulls` instead. The
+key makes the media relay private, so only a session that may read the
+ticket's path makes it pull. Give each viewer a JWT that grants reading
+the ticket's path. Without `--open-pulls` a JWT never pulls, and its viewer
+reads only what the publisher pushed. A browser presents the token as `?jwt=<token>` on its
 WebTransport URL. The bundled viewer and publish page do not add a token to
 that URL, so a private media relay needs your own page that does. Browsers
 present JWTs only: rcan chains are for iroh clients. See
@@ -61,11 +63,6 @@ irl publish --relay <RELAY_ENDPOINT_ID>
 `http://localhost:4443/?name=live/<publisher id>/hello`. The ticket works as
 the name too: a session that may read the ticket's path, but not pull it,
 reads what the publisher pushed there.
-
-A ticket can hold a token for `irl watch`, see
-[Tokens in a ticket](../advanced/tokens.md#tokens-in-a-ticket). Put the
-ticket without its token in `?name=`: the media relay refuses a ticket with
-a token as the name, since a path shows up in logs.
 [Publish through a media relay](publish-through-relay.md) covers the Rust side.
 
 ## Publish from a browser
