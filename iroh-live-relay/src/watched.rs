@@ -16,13 +16,10 @@ use crate::Error;
 
 /// The JWT keys of `--auth-key`, read again when the file changes.
 ///
-/// The relay's one reader of the file: identified and unidentified clients verify
-/// with the same keys, read at the same moment. A file that is missing,
-/// cannot be read, or does not parse, as it may for a moment while an
-/// editor rewrites it, keeps the keys last read: it refuses new tokens and
-/// keeps the live sessions it admitted, which are decided again with those
-/// keys. A file missing at two checks in a row is gone, and every JWT is
-/// refused. Clones share the keys.
+/// Both kinds of client verify with the same keys. While the file is
+/// unusable, as during an editor's rewrite, new tokens are refused and live
+/// sessions keep the keys last read. A file missing at two checks in a row is
+/// gone, and every JWT is refused. Clones share the keys.
 #[derive(Clone, derive_more::Debug)]
 pub(crate) struct KeyFile {
     path: PathBuf,
@@ -34,7 +31,7 @@ pub(crate) struct KeyFile {
 struct Current {
     seen: Seen,
     keys: Arc<Option<JwtVerifier>>,
-    /// Whether the last check found the file unusable: missing, unreadable, or not parsing.
+    /// Whether the last check found the file missing, unreadable, or not parsing.
     stale: bool,
 }
 
@@ -78,14 +75,10 @@ impl KeyFile {
 
     /// Reads the file again, and reports whether its keys changed.
     ///
-    /// It reads the whole file each time, at most [`MAX_KEY_FILE_BYTES`],
-    /// and compares the text: a file rewritten within the same second may
-    /// keep its size and modification time. A file past the limit counts as
-    /// one that cannot be read. A file missing for the
-    /// first time only refuses new tokens, since an editor or a copy may
-    /// replace it by deleting it first, and is gone at the next check. Each
-    /// change of state is logged once. It blocks on the file system, so run
-    /// it off the async runtime.
+    /// Compares the whole text, since a rewrite within one second may keep
+    /// size and mtime. A file missing once only refuses new tokens, since
+    /// editors may delete before replacing; missing twice, it is gone. Blocks
+    /// on the file system.
     pub(crate) fn refresh(&self) -> bool {
         let path = self.path.display();
         let seen = match read_bounded(&self.path) {
@@ -112,7 +105,7 @@ impl KeyFile {
             }
             return false;
         }
-        // The state is kept even when it is not usable, so the next check does not warn again.
+        // Kept even when unusable, so the next check does not warn again.
         current.stale = true;
         match (&seen, parsed) {
             (Seen::Missing, _) => {
@@ -139,21 +132,19 @@ impl KeyFile {
 
     /// Verifies a JWT with the keys last read.
     ///
-    /// A new session is refused while the file is gone or unusable,
-    /// with [`unavailable`]'s code: the relay cannot judge the token then,
-    /// so the client should dial again rather than give up on it. A live
-    /// session is decided with the keys last read, and closes as
-    /// unauthorized once the file is gone.
+    /// While the file is unusable a new session is refused with the
+    /// retryable [`unavailable`] code. A live session uses the keys last read
+    /// and closes once the file is gone.
     pub(crate) fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
         self.verifier(request.event())?.verify(token, request)
     }
 
-    /// Returns the keys a token is verified with for `event`, as [`verify`](Self::verify) picks them.
+    /// Returns the keys to verify a token with for `event`.
     ///
     /// # Errors
     ///
-    /// Returns the rejection of a new session while the file is gone or does
-    /// not parse, and of a live one once the file is gone.
+    /// Rejects a new session while the file is unusable, and a live one once
+    /// the file is gone.
     pub(crate) fn verifier(&self, event: Event) -> Result<JwtVerifier, Rejection> {
         let current = self.current.read().expect("poisoned");
         let new = event == Event::Connect;
@@ -176,9 +167,8 @@ impl KeyFile {
 
 /// Returns the code a session is refused with while the relay cannot verify tokens.
 ///
-/// It is the code moq-relay closes a session with while its auth server is
-/// down, so both kinds of client see the same one. A client takes
-/// it as a failed dial, not as a refusal of its token.
+/// The same code moq-relay uses while its auth server is down; clients
+/// treat it as a failed dial, not a refused token.
 pub(crate) fn unavailable() -> moq_net::Error {
     let unavailable = moq_relay::auth::Error::Unavailable(String::new());
     moq_net::Error::Session(moq_net::SessionError::from(&unavailable))
@@ -189,11 +179,8 @@ const MAX_KEY_FILE_BYTES: usize = 1024 * 1024;
 
 /// Reads the file at `path`, or `None` once it is gone.
 ///
-/// It reads at most [`MAX_KEY_FILE_BYTES`] and one bytes, so a huge file
-/// never stalls the reader, and fails on a file past the limit. It fails on
-/// anything but a regular file too: opening a pipe blocks until it has a
-/// writer, and one that a shell's process substitution made reads empty at
-/// the second check.
+/// Fails on a file past [`MAX_KEY_FILE_BYTES`] and on anything but a regular
+/// file, since opening a pipe blocks until it has a writer.
 fn read_bounded(path: &Path) -> std::io::Result<Option<String>> {
     match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => {}
@@ -238,7 +225,7 @@ mod tests {
         key.to_base64().expect("encodes")
     }
 
-    /// A file that turns unusable refuses new tokens, and live sessions keep its last keys until it is usable again.
+    /// An unusable file refuses new tokens, and live sessions keep the last keys.
     #[test]
     fn an_unusable_key_file_keeps_its_keys_for_live_sessions() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -285,7 +272,7 @@ mod tests {
         }
     }
 
-    /// A file missing at one check refuses new tokens and keeps live sessions; missing at two, it is gone.
+    /// A file missing once refuses new tokens; missing twice, it is gone.
     #[test]
     fn a_key_file_is_gone_only_when_missing_at_two_checks() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -334,7 +321,7 @@ mod tests {
         assert!(format!("{err:#}").contains("larger"), "{err:#}");
     }
 
-    /// A pipe is no key file: opening one would block the reader, and it reads empty the second time.
+    /// A pipe is refused, since opening one would block the reader.
     #[cfg(unix)]
     #[test]
     fn a_pipe_is_refused_rather_than_read() {

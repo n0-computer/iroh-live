@@ -114,7 +114,7 @@ fn a_two_link_chain_admits_the_device_with_the_narrower_grant() {
     assert!(!grant.allows_publish("bob/laptop/cam"));
 }
 
-/// A later link that names more than the links before it grants no more: the chain grants their meet.
+/// A later link that names more than the links before it grants no more.
 #[test]
 fn a_wider_later_link_is_narrowed_to_the_meet() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
@@ -215,7 +215,7 @@ fn a_broken_or_forged_chain_is_refused() {
     assert!(matches!(err, ChainError::BadSignature), "{err}");
 }
 
-/// A principal's first link followed by links that do not follow it is refused as broken, before their signatures are checked.
+/// Links that do not continue the chain are refused before their signatures are checked.
 ///
 /// Anyone who holds a principal's first link, as a ticket carries it, can
 /// add links signed with keys of their own. Each such signature verifies,
@@ -552,7 +552,7 @@ fn a_chain_refuses_a_link_past_the_limit() {
     );
 }
 
-/// The link count and sizes are checked before any link decodes, so no signature is verified past them.
+/// The link count and sizes are checked before any link decodes.
 #[test]
 fn the_limits_hold_before_any_signature() {
     // Links whose signatures are broken: decoding one would fail as a bad signature.

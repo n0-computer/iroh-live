@@ -5,12 +5,9 @@
 //! ticket's broadcast, and the publisher's session announces it straight into
 //! the cluster at its own path. The node's base grant is nothing, and each
 //! pull holds a [`PathClaim`] that lets the publisher announce the pulled path
-//! and the paths beneath it, so its other broadcasts stay out. The media relay pulls only a path
-//! the ticket's peer owns: its canonical `live/<peer>/<name>` path, or a room
-//! path with the peer as member. A session that names any other ticket is
-//! refused with [`Error::NotOwner`] before it is decided, and the pull's
-//! claim checks again with [`NotOwner`](iroh_live_node::Error::NotOwner). A session that named the
-//! ticket reads it under the name it asked for through [`mounted`].
+//! and the paths beneath it, so its other broadcasts stay out. Only a path the
+//! ticket's peer owns is pulled (see [`Error::NotOwner`]). The session reads
+//! the broadcast under the name it asked for through [`mounted`].
 //!
 //! A pull retires once no local session that named the ticket has held its
 //! [`PullGuard`] for the linger window. Its path then leaves the publisher's
@@ -19,15 +16,12 @@
 //! An idle timer on the connection cannot stand in for the guards, since
 //! iroh's keep-alives move its counters too.
 //!
-//! Every pull dials an iroh endpoint the session chose, so admission into
-//! pulls is bounded. The relay's access state says which sessions may pull at
-//! all, and [`Limits`] caps the pulls the media relay holds at once, the pulls one [`Client`] holds, and
-//! how fast one client starts new dials. A session names one broadcast in its
-//! path, so it holds at most one pull.
+//! Every pull dials an iroh endpoint the session chose, so pulls are bounded:
+//! the access state says which sessions may pull, and [`Limits`] caps the
+//! total, the pulls per [`Client`], and the dial rate. A session holds at most
+//! one pull.
 //!
-//! A [`Relay`](crate::Relay) sets this up, with the limits of
-//! [`Config::pull_limits`](crate::Config::pull_limits). The module is public
-//! with the `test-util` feature, for the tests.
+//! Public with the `test-util` feature.
 #![cfg_attr(
     not(feature = "test-util"),
     allow(unreachable_pub, reason = "public with the test-util feature")
@@ -195,7 +189,7 @@ type Clients = Arc<Mutex<HashMap<Client, Budget>>>;
 /// How many budgets the media relay keeps before it forgets the idle ones.
 const CLIENTS_KEPT: usize = 1024;
 
-/// Returns `cluster` with `requested` reading the broadcast of `ticket`, which a session named as `requested`.
+/// Returns `cluster` with the broadcast of `ticket` mounted at `requested`.
 ///
 /// Hand it to the session that named the ticket, which then finds the pulled
 /// broadcast at `requested`. `None` if the origin refuses the mount.
@@ -402,7 +396,7 @@ impl Pulls {
     /// The pull is for a session of `client` that asked for `requested`.
     /// Hold the returned [`PullGuard`] while that session runs, and serve it
     /// the cluster [`mounted`] at `requested`. Concurrent pulls of one ticket
-    /// share a dial. It does not check who may pull: the caller does.
+    /// share a dial. The caller checks who may pull.
     ///
     /// Cancellation safe: dropping this future only drops the caller's hold.
     /// The dial runs on, and the pull retires as usual.
@@ -431,7 +425,7 @@ impl Pulls {
     /// Returns at once with the hold, before the dial connects: await
     /// [`PullGuard::connected`] for its outcome. The [`Limits`] are checked
     /// here, so a session that exceeds them can be refused before it starts.
-    /// It does not check who may pull: the caller does.
+    /// The caller checks who may pull.
     ///
     /// # Errors
     ///
@@ -445,9 +439,8 @@ impl Pulls {
         requested: &str,
         ticket: &BroadcastTicket,
     ) -> Result<PullGuard, Error> {
-        // Keyed by what it pulls: spellings of one ticket share a pull, and
-        // count once toward the limits. Each session mounts the pull under
-        // the name it asked for.
+        // Keyed by what it pulls, so spellings of one ticket share a pull and
+        // count once toward the limits.
         let key = pull_key(ticket);
         let local_name = requested.to_owned();
         let limits = self.shared.limits;

@@ -31,8 +31,8 @@ use crate::{
 pub enum AccessMode {
     /// Every session reads every broadcast, and the relay verifies no tokens.
     ///
-    /// Unidentified clients publish under `anon/`, and identified (iroh)
-    /// clients at their own paths. Only `--auth-open` selects it.
+    /// Unidentified clients publish under `anon/`, identified clients at their
+    /// own paths. Selected by `--auth-open`.
     Open,
     /// Token holders get what their token grants, others the `--auth-public-*` prefixes.
     Private,
@@ -43,35 +43,33 @@ const FILE_CHECK: Duration = Duration::from_secs(1);
 
 /// The access state of a [`Relay`](crate::Relay): its mode, token checks and watched files.
 ///
-/// Each relay builds one from its [`Config`] and its endpoint id, and
-/// [`Relay::access`](crate::Relay::access) returns it. It reads the JWT key
-/// file once a second, and has the live iroh sessions decided again when it
-/// changes. Clones are cheap and share all of it.
+/// Returned by [`Relay::access`](crate::Relay::access). A change of the JWT
+/// key file rechecks the live iroh sessions. Clones share the state.
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
-    /// Whether the `--auth-url` server decides unidentified clients, inside moq-relay.
+    /// Whether the `--auth-url` server decides unidentified clients.
     pub(crate) auth_server: bool,
     /// What a session without a credential gets.
     pub(crate) anonymous: Anonymous,
     /// Decides iroh clients unless the relay got another policy.
     default_iroh: Arc<dyn DynPolicy<EndpointId>>,
-    /// Decides iroh clients now: the default, or the one [`set_iroh_policy`](Self::set_iroh_policy) set.
+    /// Decides iroh clients now, as set by [`set_iroh_policy`](Self::set_iroh_policy).
     iroh: Arc<RwLock<Arc<dyn DynPolicy<EndpointId>>>>,
-    /// Decides which iroh clients may pull without `--open-pulls`: those with an rcan chain that grants it.
+    /// Decides which iroh clients may pull without `--open-pulls`.
     pub(crate) pull_tokens: Option<Arc<dyn DynPolicy<EndpointId>>>,
     /// Whether any session that may read a ticket's path may pull it.
     pub(crate) open_pulls: bool,
     /// The longest a session admitted with a token lasts.
     max_session: Duration,
-    /// The longest a token may stay valid from the time it is presented, [`Duration::MAX`] for no bound.
+    /// The longest a token may stay valid once presented, [`Duration::MAX`] for no bound.
     pub(crate) max_token_lifetime: Duration,
     key_file: Option<KeyFile>,
     /// The startup line that names the access mode.
     summary: String,
     /// What the operator should know about the access at startup.
     warnings: Vec<String>,
-    /// Counts the changes that decide the live sessions again.
+    /// Counts the changes that recheck the live sessions.
     changes: Arc<watch::Sender<u64>>,
     /// Reads the files once a second while any clone lives.
     #[debug(skip)]
@@ -87,24 +85,22 @@ impl Access {
 
     /// Returns the relay's default policy for iroh clients.
     ///
-    /// A client with a token gets what the token grants, and one without a
-    /// token gets the public prefixes on a private relay. On an open relay
-    /// it is [`relay_policy`](crate::relay_policy).
+    /// A token gets what it grants, no token the public prefixes. On an open
+    /// relay it is [`relay_policy`](crate::relay_policy).
     #[must_use]
     pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
         self.default_iroh.clone()
     }
 
-    /// Replaces the policy that decides iroh client sessions, and decides the live sessions again.
+    /// Replaces the iroh client policy and rechecks the live sessions.
     ///
-    /// The relay starts with the [`default_iroh_policy`](Self::default_iroh_policy).
-    /// Compose the new policy from it to keep the relay's token checks. The
-    /// relay's tokens still decide pulls.
+    /// Build on [`default_iroh_policy`](Self::default_iroh_policy) to keep the
+    /// token checks. Pulls are still decided by the relay's tokens.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] on an open relay, which serves
-    /// unidentified clients every broadcast whatever the policy.
+    /// Fails with [`Error::AccessConfig`] on an open relay, where a policy
+    /// would not restrict unidentified clients.
     pub fn set_iroh_policy(&self, policy: impl Policy<EndpointId>) -> Result<(), Error> {
         if self.mode == AccessMode::Open {
             return Err(config_error(
@@ -118,11 +114,10 @@ impl Access {
         Ok(())
     }
 
-    /// Decides every live iroh session again, with the relay's current policy.
+    /// Rechecks every live iroh session with the current policy.
     ///
-    /// Call it when the state a policy reads changes, such as a set of
-    /// contacts. A session the policy now refuses closes, and one whose grant
-    /// changed is asked to reconnect.
+    /// Call it when state the policy reads changes. Refused sessions close,
+    /// and sessions whose grant changed are asked to reconnect.
     pub fn reauthorize_all(&self) {
         self.changes.send_modify(|count| *count += 1);
     }
@@ -133,7 +128,7 @@ impl Access {
         &self.summary
     }
 
-    /// Returns what the operator should know about the access, such as that it is open.
+    /// Returns the access warnings for the operator.
     #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
@@ -141,7 +136,7 @@ impl Access {
 
     /// Checks `config`, reads its files, and builds the access state of the relay at `relay_id`.
     ///
-    /// It does not check the files for changes, see [`check_files`](Self::check_files).
+    /// Call [`check_files`](Self::check_files) to watch the files for changes.
     ///
     /// # Errors
     ///
@@ -149,8 +144,8 @@ impl Access {
     /// admit no reader, or a file cannot be read.
     pub(crate) fn load(config: &Config, relay_id: EndpointId) -> Result<Self, Error> {
         config.validate()?;
-        // Its secret key sits in the relay's data directory, so whoever reads
-        // that, from a backup or a shared volume, could mint any chain.
+        // Its secret key sits in the data directory, so a backup could mint
+        // any chain.
         if config.auth.rcan_principals.contains(&relay_id) {
             return Err(config_error(
                 "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
@@ -159,8 +154,8 @@ impl Access {
         }
         let mode = config.mode();
         let key_file = config.auth.key.as_deref().map(KeyFile::load).transpose()?;
-        // A private relay verifies every token, so one it has no key or
-        // principal for is refused, never taken for no token at all.
+        // A token without a matching key or principal is refused, never
+        // taken for no token.
         let tokens =
             (mode == AccessMode::Private).then(|| IrohTokens::new(key_file.clone(), config));
         let anonymous = Anonymous::new(
@@ -225,7 +220,7 @@ impl Access {
         self.key_file.as_ref()
     }
 
-    /// Returns a receiver that sees a new value whenever the live sessions should be decided again.
+    /// Returns a receiver that changes whenever the live sessions should be rechecked.
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -235,9 +230,10 @@ impl Access {
         self.iroh.read().expect("poisoned").clone()
     }
 
-    /// Returns when a session first admitted at `start` ends on a token that `expires`, and whether `--max-session` ends it first.
+    /// Returns when a session admitted at `start` with a token expiring at `expires` ends.
     ///
-    /// `None` is no expiry. A bound past the clock's range is no bound.
+    /// The flag is whether `--max-session` ends it first. `None` is no
+    /// expiry, as is a bound past the clock's range.
     pub(crate) fn session_end(
         &self,
         expires: Option<SystemTime>,
@@ -252,8 +248,6 @@ impl Access {
 
 impl Config {
     /// Returns the access mode the settings select: open with `--auth-open`, private without.
-    ///
-    /// [`validate`](Self::validate) refuses settings that select neither.
     fn mode(&self) -> AccessMode {
         if self.auth.open {
             AccessMode::Open
@@ -287,7 +281,7 @@ impl Config {
         self.auth.key.is_some() || !self.auth.rcan_principals.is_empty()
     }
 
-    /// Checks the access settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
+    /// Checks the access settings without reading any file.
     ///
     /// # Errors
     ///
@@ -316,8 +310,8 @@ impl Config {
             ("--auth-public-publish", &auth.public_publish),
             ("--auth-public-subscribe", &auth.public_subscribe),
         ] {
-            // A trailing comma or an empty variable in a list adds `""`, which
-            // covers every path: refused unless it stands alone.
+            // A stray comma adds `""`, which covers every path: refused
+            // unless it stands alone.
             if prefixes.len() > 1 && prefixes.iter().any(Prefix::is_empty) {
                 return Err(config_error(format!(
                     "{flag} has an empty prefix next to others; an empty prefix covers every \
@@ -344,7 +338,7 @@ impl Config {
             ));
         }
         if auth.max_session < Duration::from_secs(1) {
-            // Every token session would get a GOAWAY on admission and redial at once.
+            // Otherwise every token session would get a GOAWAY on admission.
             return Err(config_error(
                 "--max-session must be at least a second; it bounds how long a token session lasts",
             ));
@@ -402,8 +396,8 @@ impl Config {
                 ));
             }
             if auth.url.is_some() {
-                // TODO(upstream): a grant filter on moq-relay's auth, so the
-                // relay can cut the server's grants to own paths itself.
+                // TODO(upstream): a grant filter on moq-relay's auth, to limit
+                // the server's grants to own paths.
                 warnings.push(format!(
                     "--auth-url: the auth server's grants reach unidentified clients as they \
                      are, so the relay cannot keep them out of iroh publishers' own paths \
@@ -420,8 +414,7 @@ impl Config {
                 );
             }
             let http = self.http_bind.unwrap_or(self.bind);
-            // An auth server admits unidentified clients too: browsers still
-            // load the page and the pin over this listener.
+            // Browsers still load the page and the pin over this listener.
             let unidentified_admitted =
                 auth.url.is_some() || auth.key.is_some() || !auth.public_subscribe.is_empty();
             if unidentified_admitted && !http.ip().is_loopback() {

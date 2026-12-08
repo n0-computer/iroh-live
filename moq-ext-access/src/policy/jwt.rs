@@ -9,18 +9,13 @@ use crate::{Grant, PeerId};
 
 /// A [`TokenVerifier`] of JWTs, which checks them with a moq-auth [`KeySet`] as moq-relay does.
 ///
-/// A valid token admits the peer with the publish and subscribe prefixes its
-/// claims grant at the requested path, and its `exp` claim becomes the
-/// authorization's expiry. A token whose root does not overlap the requested
-/// path is a rejection.
+/// A valid token grants the prefixes its claims give at the requested path
+/// and expires with its `exp` claim. A token whose root does not overlap the
+/// requested path is rejected, and so is one with a rate cap, which a node
+/// cannot enforce.
 ///
-/// A token that caps a rate, publishing or receiving, is a rejection too. A
-/// node does not enforce such caps, and dropping one would grant more than
-/// the token states. moq-auth refuses an unknown claim for the same reason.
-///
-/// A JWT is a bearer token: whoever holds it may use it. When the peer has
-/// an iroh key, prefer a capability chain bound to that key, which a thief
-/// cannot use.
+/// A JWT is a bearer credential. When the peer has an iroh key, prefer a
+/// key-bound capability chain.
 ///
 /// # Examples
 ///
@@ -234,7 +229,7 @@ mod tests {
         }
     }
 
-    /// A cap the node cannot enforce is refused rather than dropped, as moq-auth refuses an unknown claim.
+    /// A rate cap the node cannot enforce is refused rather than dropped.
     #[test]
     fn a_token_with_a_rate_cap_rejects() {
         let keys = keys();
