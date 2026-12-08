@@ -234,6 +234,21 @@ reports back, needs to map an echoed timestamp to its own frame.
 and `LocalBroadcast::video_timing` reads it back: the source timestamp, and
 when the frame was captured and encoded.
 
+`LocalBroadcast::video_timings()` returns a `VideoTimings` stream with one
+`VideoFrameTiming` for each frame a rendition encodes and publishes: the
+rendition, the source and broadcast timestamps, the encoded size, when the
+frame entered its source, when it reached the encoder and when its encoded
+data reached the track, its payload bytes, and whether it is a keyframe. It
+also counts the source frames lost since the frame encoded before
+(`dropped`), to the latest-wins reader, to the encoder, or with a failed
+encoder, and the frames left out for a lower frame rate (`skipped`), and
+marks a break: a new source, a rendition that resumed after nobody watched
+it, a reopened encoder, or a jump in the source's timeline. It needs no
+setting on the encoding. A rendition notes a frame only while a stream
+exists, but counts lost frames for every frame, so a stream taken late
+reports nothing from before it. The stream works as the audio one below
+does.
+
 Before a rendition is advertised, `encode::Config::probe()` runs once for it,
 so the catalog entry describes exactly what the track will carry. The whole
 ladder is probed before any of it reaches the catalog. With the encoder `Auto`
@@ -268,6 +283,17 @@ and bytes its encoding published. It covers every raw source, the microphone
 included, whose buffers exist only inside the publication. The audio task
 times a frame only while a stream exists, and a stream that falls behind
 loses the oldest timings instead of holding up the audio.
+
+Both streams are a `Timings<T>`, the audio one of `AudioFrameTiming` and the
+video one of `VideoFrameTiming`, and the fields they share mean the same:
+`dropped` counts the frames lost since the frame encoded before, and
+`discontinuity` marks a frame whose timeline starts over, which a loss alone
+does not. The channel behind a stream is made when the first one is taken,
+so a broadcast nobody observes holds no buffer for its timings. A stream
+yields what is encoded after it was taken, goes on across source
+changes, and ends once the broadcast closes, after the timings already sent.
+It holds 512 timings, and one that falls further behind loses the oldest and
+counts them in `missed()`.
 
 ## Demand
 
@@ -404,5 +430,9 @@ clean finish.
   release tokens.
 - `VideoEncoding::with_record_timing` and `LocalBroadcast::video_timing`:
   the timing record, 64 bytes for each of the last 512 pictures.
+- `moq-ext-publisher/src/publish/timings.rs`: the `Timings` stream that the
+  audio and video timings share.
 - `moq-ext-publisher/src/publish/audio_timing.rs`: `LocalBroadcast::audio_timings`
   and the per-frame audio timing.
+- `moq-ext-publisher/src/publish/video_timing.rs`: `LocalBroadcast::video_timings`
+  and the per-frame video timing.

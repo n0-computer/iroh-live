@@ -1,6 +1,6 @@
 //! The publish side's own transitions.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use moq_ext_sources::SlotState;
 
@@ -982,6 +982,292 @@ async fn a_keyframe_request_survives_a_frame_the_rate_cap_drops() {
         Some(Duration::from_micros(STEP)),
         "the full rendition keyed the requested frame"
     );
+}
+
+/// Returns the next timing of `timings`, failing the test after [`TIMEOUT`].
+async fn next_video_timing(timings: &mut VideoTimings) -> VideoFrameTiming {
+    tokio::time::timeout(TIMEOUT, timings.next())
+        .await
+        .expect("a video timing within the timeout")
+        .expect("the broadcast is alive")
+}
+
+/// Publishes the 320x180 source behind `sender` as `renditions`, watches every one, and waits for a timing of each.
+///
+/// Returns the broadcast, its timings, taken before the video starts, the
+/// first timing of each rendition, the timestamp of the last frame pushed in
+/// microseconds, and the subscriptions.
+async fn timed_ladder(
+    sender: &moq_ext_sources::FrameSender<moq_video::Frame>,
+    source: VideoSource,
+    renditions: Vec<crate::VideoRendition>,
+) -> (
+    LocalBroadcast,
+    VideoTimings,
+    HashMap<String, VideoFrameTiming>,
+    u64,
+    Vec<impl Sized>,
+) {
+    let names: Vec<String> = renditions
+        .iter()
+        .map(|rendition| rendition.name.clone())
+        .collect();
+    let broadcast = LocalBroadcast::new();
+    let mut timings = broadcast.video_timings();
+    broadcast
+        .set_video(source, crate::VideoEncoding::ladder(renditions))
+        .expect("a valid encoding");
+    let clock = moq_mux::Clock::new();
+    let mut last = 0;
+    let mut push_now = || {
+        last = super::micros(clock.now()) as u64;
+        sender.push(grey(last)).expect("the source is open");
+    };
+    tokio::time::timeout(TIMEOUT, async {
+        while broadcast.stats().renditions.len() < names.len() {
+            push_now();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the renditions start");
+    let mut subscriptions = Vec::new();
+    for name in &names {
+        let track = &broadcast.stats().renditions[name].track;
+        let track = broadcast.consume().track(track).expect("the track exists");
+        subscriptions.push(track.subscribe(None));
+    }
+    let mut first = HashMap::new();
+    tokio::time::timeout(TIMEOUT, async {
+        while first.len() < names.len() {
+            push_now();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            while let Some(timing) = timings.try_next() {
+                first.entry(timing.rendition.to_string()).or_insert(timing);
+            }
+        }
+    })
+    .await
+    .expect("every rendition is timed");
+    // The frames pushed so far are encoded, and their timings read, once
+    // none came for a while.
+    while let Ok(timing) = tokio::time::timeout(Duration::from_millis(300), timings.next()).await {
+        timing.expect("the broadcast is alive");
+    }
+    (broadcast, timings, first, last, subscriptions)
+}
+
+/// Every frame a watched rendition encodes is timed once, with its timestamps, size, bytes and keyframe flag.
+///
+/// Each frame is pushed once the previous one was timed, so none is dropped,
+/// and the frames the producer asked to key are the only keyframes.
+#[tokio::test]
+async fn video_timings_cover_every_encoded_frame() {
+    let size = moq_video::Size::new(320, 180);
+    let rate = moq_video::FrameRate::new(30, 1).expect("a valid rate");
+    let (sender, source) = VideoSource::push(moq_ext_sources::VideoFormat { size, rate });
+    let (_broadcast, mut timings, first, mut last, _subscriptions) =
+        timed_ladder(&sender, source, vec![rarely_keyed("full")]).await;
+    let first = &first["full"];
+    assert!(first.discontinuity, "a publication starts with a break");
+    assert!(first.keyframe, "a fresh encoder opens with a keyframe");
+
+    let requested = [3, 9];
+    let mut frames = Vec::new();
+    let pushed_from = std::time::Instant::now();
+    for index in 0..12 {
+        if requested.contains(&index) {
+            sender.request_keyframe();
+        }
+        last += STEP;
+        sender.push(grey(last)).expect("the source is open");
+        let timing = next_video_timing(&mut timings).await;
+        assert_eq!(
+            timing.source_timestamp.as_micros(),
+            Ok(u128::from(last)),
+            "frame {index} is timed before the next is pushed"
+        );
+        frames.push(timing);
+    }
+
+    for (index, timing) in frames.iter().enumerate() {
+        assert_eq!(&*timing.rendition, "full");
+        assert_eq!(timing.size, size);
+        assert_eq!(
+            timing.keyframe,
+            requested.contains(&index),
+            "frame {index}: {timing:?}"
+        );
+        assert!(!timing.discontinuity, "frame {index}: {timing:?}");
+        assert_eq!((timing.dropped, timing.skipped), (0, 0), "frame {index}");
+        assert!(timing.encoded_bytes > 0, "frame {index}: {timing:?}");
+        // A grey picture codes to little, and nothing at 320x180 comes near a raw frame.
+        assert!(
+            timing.encoded_bytes < 320 * 180,
+            "frame {index}: {timing:?}"
+        );
+        let captured = timing
+            .captured_at
+            .expect("a pushed frame knows when it was pushed");
+        assert!(captured >= pushed_from);
+        assert!(captured <= timing.written_at);
+        assert!(timing.written_at <= timing.encoded_at);
+    }
+    for pair in frames.windows(2) {
+        assert!(pair[1].timestamp > pair[0].timestamp, "{pair:?}");
+        assert_eq!(
+            super::micros(pair[1].timestamp) - super::micros(pair[0].timestamp),
+            u128::from(STEP),
+            "the broadcast keeps the source's spacing"
+        );
+    }
+    let keyframes: Vec<_> = frames.iter().filter(|timing| timing.keyframe).collect();
+    assert!(
+        keyframes
+            .iter()
+            .all(|timing| timing.encoded_bytes > frames[1].encoded_bytes),
+        "a keyframe codes to more than a delta of the same picture"
+    );
+    assert!(timings.try_next().is_none());
+    assert_eq!(timings.missed(), 0);
+}
+
+/// Each rendition of a ladder times a picture on its own, and a capped one counts the frames it leaves out.
+#[tokio::test]
+async fn video_timings_tell_the_renditions_apart() {
+    let size = moq_video::Size::new(320, 180);
+    let rate = moq_video::FrameRate::new(30, 1).expect("a valid rate");
+    let (sender, source) = VideoSource::push(moq_ext_sources::VideoFormat { size, rate });
+    let small = moq_video::Size::new(160, 90);
+    let capped = moq_video::FrameRate::new(15, 1).expect("a valid rate");
+    let renditions = vec![
+        rarely_keyed("full"),
+        rarely_keyed("half").with_size(small).with_rate(capped),
+    ];
+    let (_broadcast, mut timings, _first, mut last, _subscriptions) =
+        timed_ladder(&sender, source, renditions).await;
+
+    // Frames STEP apart, a little over 30 fps: the half rendition keeps
+    // every other one. Each is pushed STEP after the last, and once the full
+    // rendition timed the last, so the half rendition keeps up too.
+    const FRAMES: usize = 12;
+    let mut full = Vec::new();
+    let mut half = Vec::new();
+    while full.len() < FRAMES {
+        tokio::time::sleep(Duration::from_micros(STEP)).await;
+        last += STEP;
+        sender.push(grey(last)).expect("the source is open");
+        loop {
+            let timing = next_video_timing(&mut timings).await;
+            let done = timing.source_timestamp.as_micros() == Ok(u128::from(last))
+                && &*timing.rendition == "full";
+            match &*timing.rendition {
+                "full" => full.push(timing),
+                "half" => half.push(timing),
+                other => panic!("a timing of an unknown rendition {other}"),
+            }
+            if done {
+                break;
+            }
+        }
+    }
+    // The half rendition may still be on the last frame.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Some(timing) = timings.try_next() {
+        assert_eq!(&*timing.rendition, "half");
+        half.push(timing);
+    }
+
+    assert!(full.iter().all(|timing| timing.size == size));
+    assert!(full.iter().all(|timing| timing.skipped == 0));
+    assert!(half.iter().all(|timing| timing.size == small));
+    assert!(
+        (FRAMES / 2 - 1..=FRAMES / 2 + 1).contains(&half.len()),
+        "the half rendition encoded {} of {FRAMES} frames: {half:?}",
+        half.len()
+    );
+    let accounted: u64 = half
+        .iter()
+        .map(|timing| 1 + timing.skipped + timing.dropped)
+        .sum();
+    assert!(
+        accounted.abs_diff(FRAMES as u64) <= 1,
+        "the half rendition accounts for {accounted} of {FRAMES} frames: {half:?}"
+    );
+    // Every picture the half rendition encoded, the full one did too, at the same timestamp.
+    for timing in &half {
+        assert!(
+            full.iter().any(|full| full.timestamp == timing.timestamp
+                && full.source_timestamp == timing.source_timestamp),
+            "{timing:?}"
+        );
+    }
+}
+
+/// A stream that is never read loses old timings, and holds up neither the video nor other streams.
+#[tokio::test]
+async fn stalled_video_timings_do_not_hold_up_the_video() {
+    let size = moq_video::Size::new(320, 180);
+    let rate = moq_video::FrameRate::new(30, 1).expect("a valid rate");
+    let (sender, source) = VideoSource::push(moq_ext_sources::VideoFormat { size, rate });
+    let (broadcast, mut stalled, _first, mut last, _subscriptions) =
+        timed_ladder(&sender, source, vec![rarely_keyed("full")]).await;
+    let track = broadcast.stats().renditions["full"].track.clone();
+    let frames = || {
+        broadcast
+            .stats()
+            .sent
+            .get(&track)
+            .map_or(0, |sent| sent.frames)
+    };
+
+    // More frames than the stream holds, each pushed once the last was published.
+    let clock = moq_mux::Clock::new();
+    const TOTAL: u64 = 600;
+    let mut live = None;
+    for index in 0..TOTAL {
+        if index == TOTAL - 50 {
+            // A stream taken late gets what is encoded from then on. The
+            // previous frame's timing went out right after it was published,
+            // which holds on the current-thread runtime `tokio::test` uses.
+            // On several threads the late stream could catch it too.
+            live = Some(broadcast.video_timings());
+        }
+        let before = frames();
+        // On the clock, so the source's timeline never runs ahead of the broadcast's.
+        last = (super::micros(clock.now()) as u64).max(last + 1_000);
+        sender.push(grey(last)).expect("the source is open");
+        tokio::time::timeout(TIMEOUT, async {
+            while frames() <= before {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the video keeps encoding while a stream stalls");
+    }
+
+    let mut live = live.expect("taken");
+    let mut seen = 0;
+    loop {
+        let timing = next_video_timing(&mut live).await;
+        seen += 1;
+        assert_eq!(timing.dropped, 0, "{timing:?}");
+        if timing.source_timestamp.as_micros() == Ok(u128::from(last)) {
+            break;
+        }
+    }
+    assert_eq!(
+        seen, 50,
+        "the late stream saw every frame since it was taken"
+    );
+    assert_eq!(live.missed(), 0);
+
+    let mut kept = 0;
+    while stalled.try_next().is_some() {
+        kept += 1;
+    }
+    assert!(stalled.missed() > 0, "the stalled stream kept every timing");
+    assert_eq!(kept + stalled.missed(), TOTAL);
 }
 
 /// Returns the MP4 file `data` with its video track turned into a `free` box.
