@@ -38,10 +38,16 @@ the media relay at once.
 |---|---|---|
 | `--config <PATH>` | none | Reads these settings from a TOML file, below the flags on the command line, see [Config file](#config-file) |
 | `--bind <ADDR>` | `[::]:4443` | WebTransport bind address, over UDP. With port 0, the media relay picks a port that is free over both UDP and TCP, so the web viewer can share it |
-| `--http-bind <ADDR>` | the address `--bind` bound, over TCP, without `--tls-cert` | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
+| `--http-bind <ADDR>` | the address `--bind` bound, over TCP, without `--tls-cert` or `--tls-acme` | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
 | `--tls-cert <PATH>` | none | Serves WebTransport and HTTPS with this PEM certificate chain instead of a self-signed one. Needs `--tls-key` |
 | `--tls-key <PATH>` | none | The PEM private key of `--tls-cert` |
-| `--https-bind <ADDR>` | the address `--bind` bound, over TCP, with `--tls-cert` | HTTPS bind address for the web viewer |
+| `--tls-acme <DOMAIN>` | none | Gets the certificate for this domain from Let's Encrypt over ACME, see [ACME](#acme). Repeatable, once per domain. Contradicts `--tls-cert` |
+| `--tls-acme-contact <EMAIL>` | none | The email address of the ACME account |
+| `--tls-acme-cache <DIR>` | `acme/` in the data directory | Keeps the ACME account key and certificate across restarts |
+| `--tls-acme-staging` | off | Orders from Let's Encrypt's staging CA, whose certificates browsers do not trust, for trying out `--tls-acme` |
+| `--tls-acme-directory <URL>` | Let's Encrypt | The directory URL of another ACME CA |
+| `--tls-acme-ca <PATH>` | the public roots | Trusts only the CA certificates in this PEM file for the HTTPS of `--tls-acme-directory` |
+| `--https-bind <ADDR>` | the address `--bind` bound, over TCP, with `--tls-cert` or `--tls-acme` | HTTPS bind address for the web viewer, which also answers the ACME challenge |
 | `--auth-open` | off | Opens the media relay: anyone who reaches it reads every broadcast, see [Open](#open) |
 | `--auth-key <PATH>` | none | Verifies JWTs from both kinds of client with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
 | `--rcan-principal <KEY[@ROOT]>` | none | Accepts rcan capability chains that this key issued, from iroh clients. `ROOT` limits what they grant. Repeatable, once per key |
@@ -69,14 +75,48 @@ over HTTPS present that certificate, and plain HTTP is served only with
 `--http-bind`. The viewer on that plain HTTP port cannot connect, since
 browsers pin only certificates valid for two weeks at most, so send
 browsers to the HTTPS one. The media relay reads both files again when they change, so
-a renewed certificate needs no restart. There is no ACME: renew the files
-with a tool such as certbot.
+a renewed certificate needs no restart, as when a tool such as certbot
+renews them. `--tls-acme` gets and renews the certificate itself instead.
+
+### ACME
+
+With `--tls-acme <DOMAIN>`, the media relay gets its certificate from Let's
+Encrypt, or the CA of `--tls-acme-directory`, and serves it over
+WebTransport and HTTPS as it would a `--tls-cert`. Repeat the flag for more
+domains, which share one certificate. It renews the certificate before it
+expires, with no restart, and keeps it with the account key in
+`--tls-acme-cache`, by default `acme/` in the data directory, see
+[Files](#files). Without that directory each start orders a new
+certificate, and Let's Encrypt allows only a few of those per week for the
+same domains.
+
+The CA checks that the media relay holds each domain with the TLS-ALPN-01
+challenge: it opens a TLS connection to TCP port 443 of the domain, which
+the HTTPS listener answers. The challenge runs over TCP only, never over
+QUIC, so the HTTPS listener has to be reachable on TCP port 443 of every
+domain, either bound there, with `--bind [::]:443` or `--https-bind`, or
+forwarded there. The media relay warns at startup when its HTTPS listener
+is on another port. Until the first certificate arrives, handshakes other
+than the CA's fail, and the log says `serving a new certificate` once it is
+there. A wildcard domain needs a DNS-01 challenge, which the media relay
+does not answer, so it refuses one, and an IP address too.
+
+`--tls-acme-staging` orders from Let's Encrypt's staging CA, whose rate
+limits are far higher and whose certificates browsers do not trust, to try
+out a setup before production. Keep a separate `--tls-acme-cache` for it,
+or clear the cache when switching to production, since the cached
+certificate is served until it is due for renewal.
+
+ACME needs the `acme` feature, which is on by default. It signs its
+requests with ring or aws-lc-rs, so a build with `crypto-rind` alone leaves
+it off and refuses `--tls-acme`.
 
 ### Config file
 
 `--config <PATH>` takes every flag above from a TOML file. `--bind`,
-`--http-bind`, `--tls-cert`, `--tls-key`, `--https-bind` and `--open-pulls`
-are top-level keys, named as the flags with `_` for `-`. The auth settings go in
+`--http-bind`, `--tls-cert`, `--tls-key`, the `--tls-acme*` flags,
+`--https-bind` and `--open-pulls` are top-level keys, named as the flags
+with `_` for `-`, such as `tls_acme = ["relay.example.com"]`. The auth settings go in
 an `[auth]` table, with these keys:
 
 - `key`, `url` and `own_paths` for `--auth-key`, `--auth-url` and
@@ -500,7 +540,8 @@ unidentified client like a browser, and dials the QUIC port directly:
 | Port | Protocol | Carries |
 |---|---|---|
 | 4443 | UDP | QUIC with TLS: WebTransport over HTTP/3 for browsers, and moq over raw QUIC for native clients |
-| 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP, or over HTTPS with `--tls-cert`. With `--tls-cert` it also takes MoQ sessions from clients that dial `tls://`, admitted like any other |
+| 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP, or over HTTPS with `--tls-cert` or `--tls-acme`. Over HTTPS it also takes MoQ sessions from clients that dial `tls://`, admitted like any other |
+| 443 | TCP | With `--tls-acme`, the CA's TLS-ALPN-01 challenge, which has to reach the HTTPS listener here, bound or forwarded |
 | chosen by iroh | UDP | The media relay's iroh endpoint, for nodes |
 
 The iroh endpoint also announces itself over mDNS, so a node on the same LAN
@@ -527,7 +568,7 @@ relay they reach only the public area.
 
 | Variable | Effect |
 |---|---|
-| `IROH_LIVE_RELAY_DATA` | The directory of the media relay's secret key file |
+| `IROH_LIVE_RELAY_DATA` | The directory of the media relay's secret key file, and of the ACME cache |
 | `RUST_LOG` | The log filter. Without it, the media relay logs at `info` |
 
 The media relay does not read `IROH_SECRET`. Its key lives in a file, see
@@ -541,6 +582,7 @@ The media relay does not read `IROH_SECRET`. Its key lives in a file, see
 | `$IROH_LIVE_RELAY_DATA/iroh_secret_key`, or `<data dir>/iroh-live-relay/iroh_secret_key` | The media relay's secret key, which fixes its endpoint id |
 | `--auth-key` | The JWT verification keys, read every second |
 | `--rcan-revoked` | Revoked chain links, read every second |
+| `--tls-acme-cache`, or `$IROH_LIVE_RELAY_DATA/acme`, or `<data dir>/iroh-live-relay/acme` | The ACME account key and the certificate with its key |
 
 `<data dir>` is the platform's data directory, such as `~/.local/share` on
 Linux. The media relay makes the directory and the key on its first start. A

@@ -124,6 +124,8 @@ use serde::Deserialize;
 use tracing::warn;
 
 mod access;
+#[cfg(feature = "acme")]
+mod acme;
 mod admission;
 mod error;
 mod iroh_sessions;
@@ -167,8 +169,9 @@ pub struct Config {
     ///
     /// Defaults to the --bind address, over TCP, unless the relay has a
     /// certificate of its own, which serves the viewer over HTTPS instead.
-    /// Next to --tls-cert, the viewer on this port cannot connect, since
-    /// browsers pin only certificates valid for two weeks at most.
+    /// Next to --tls-cert or --tls-acme, the viewer on this port cannot
+    /// connect, since browsers pin only certificates valid for two weeks at
+    /// most.
     #[arg(long)]
     pub http_bind: Option<SocketAddr>,
 
@@ -183,9 +186,50 @@ pub struct Config {
     #[arg(long, value_name = "PATH")]
     pub tls_key: Option<PathBuf>,
 
-    /// Bind address for the web viewer over HTTPS, with the --tls-cert certificate.
+    /// Gets the certificate for this domain from Let's Encrypt over ACME, instead of a self-signed one.
     ///
-    /// Defaults to the --bind address, over TCP, when --tls-cert is set.
+    /// Repeat it for more domains, which share one certificate. The CA
+    /// checks that the relay holds each domain with a TLS-ALPN-01 challenge
+    /// on TCP port 443 of the domain, which the relay answers on its HTTPS
+    /// listener: --https-bind, else the --bind address over TCP. The relay
+    /// keeps the certificate in --tls-acme-cache and renews it before it
+    /// expires. It contradicts --tls-cert.
+    #[arg(long, value_name = "DOMAIN")]
+    pub tls_acme: Vec<String>,
+
+    /// The email address of the ACME account, for the CA to reach the operator.
+    #[arg(long, value_name = "EMAIL")]
+    pub tls_acme_contact: Option<String>,
+
+    /// The directory that keeps the ACME account key and certificate across restarts.
+    ///
+    /// Defaults to `acme/` in the relay's data directory, next to its iroh
+    /// key. Without it, each start orders a new certificate, and Let's
+    /// Encrypt's rate limits allow only a few of those a week.
+    #[arg(long, value_name = "DIR")]
+    pub tls_acme_cache: Option<PathBuf>,
+
+    /// Gets an untrusted test certificate from Let's Encrypt's staging CA, for trying out --tls-acme.
+    ///
+    /// Staging has far higher rate limits than production. Browsers do not
+    /// trust its certificates.
+    #[arg(long)]
+    pub tls_acme_staging: bool,
+
+    /// The directory URL of an ACME CA other than Let's Encrypt.
+    #[arg(long, value_name = "URL", conflicts_with = "tls_acme_staging")]
+    pub tls_acme_directory: Option<url::Url>,
+
+    /// Trusts the CA certificates in this PEM file, and only them, for the HTTPS of --tls-acme-directory.
+    ///
+    /// For a private ACME CA whose server certificate the public roots do not sign.
+    #[arg(long, value_name = "PATH")]
+    pub tls_acme_ca: Option<PathBuf>,
+
+    /// Bind address for the web viewer over HTTPS, with the --tls-cert or --tls-acme certificate.
+    ///
+    /// Defaults to the --bind address, over TCP, when --tls-cert or
+    /// --tls-acme is set.
     #[arg(long)]
     pub https_bind: Option<SocketAddr>,
 
@@ -420,6 +464,12 @@ file_settings!(
     "http_bind" => http_bind,
     "tls_cert" => tls_cert,
     "tls_key" => tls_key,
+    "tls_acme" => tls_acme,
+    "tls_acme_contact" => tls_acme_contact,
+    "tls_acme_cache" => tls_acme_cache,
+    "tls_acme_staging" => tls_acme_staging,
+    "tls_acme_directory" => tls_acme_directory,
+    "tls_acme_ca" => tls_acme_ca,
     "https_bind" => https_bind,
     "auth_open" => auth.open,
     "auth_key" => auth.key,
@@ -494,7 +544,7 @@ const REFUSED_MOQ_SETTINGS: &[(&[&str], &str)] = &[
     (&["listen", "tls", "key"], "is set by --tls-key"),
     (
         &["listen", "tls", "generate"],
-        "is set by the relay, which generates a certificate without --tls-cert",
+        "is set by the relay, which generates a certificate without --tls-cert or --tls-acme",
     ),
     (&["web", "http", "listen"], "is set by --http-bind"),
     (&["web", "https", "listen"], "is set by --https-bind"),
@@ -586,6 +636,138 @@ fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
     }
 }
 
+impl Config {
+    /// Refuses ACME settings without --tls-acme, or a domain the CA cannot validate.
+    fn check_acme(&self) -> Result<(), Error> {
+        let listen_error = |message: String| Err(access::config_error(message));
+        if self.tls_acme.is_empty() {
+            for (flag, set) in [
+                ("--tls-acme-contact", self.tls_acme_contact.is_some()),
+                ("--tls-acme-cache", self.tls_acme_cache.is_some()),
+                ("--tls-acme-staging", self.tls_acme_staging),
+                ("--tls-acme-directory", self.tls_acme_directory.is_some()),
+                ("--tls-acme-ca", self.tls_acme_ca.is_some()),
+            ] {
+                if set {
+                    return listen_error(format!("{flag} needs --tls-acme"));
+                }
+            }
+            return Ok(());
+        }
+        if !cfg!(feature = "acme") {
+            return listen_error(
+                "--tls-acme needs a relay built with the `acme` feature, which a crypto-rind \
+                 build leaves off"
+                    .to_owned(),
+            );
+        }
+        if self.tls_acme_staging && self.tls_acme_directory.is_some() {
+            return listen_error(
+                "--tls-acme-staging picks Let's Encrypt's staging CA, --tls-acme-directory \
+                 another CA: choose one of them"
+                    .to_owned(),
+            );
+        }
+        if self.tls_acme_ca.is_some() && self.tls_acme_directory.is_none() {
+            return listen_error(
+                "--tls-acme-ca needs --tls-acme-directory, since Let's Encrypt has a public \
+                 certificate"
+                    .to_owned(),
+            );
+        }
+        for domain in &self.tls_acme {
+            if let Some(why) = acme_domain_error(domain) {
+                return listen_error(format!("--tls-acme {domain:?}: {why}"));
+            }
+        }
+        if let Some(contact) = &self.tls_acme_contact {
+            let address = contact.strip_prefix("mailto:").unwrap_or(contact);
+            if !address.contains('@') || address.contains(char::is_whitespace) {
+                return listen_error(format!(
+                    "--tls-acme-contact {contact:?} is not an email address"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the ACME settings, with the cache defaulting into the data directory, if --tls-acme is set.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::NoDataDir`] if the cache has no directory.
+    #[cfg(feature = "acme")]
+    fn acme_settings(&self) -> Result<Option<AcmeSettings>, Error> {
+        if self.tls_acme.is_empty() {
+            return Ok(None);
+        }
+        let cache = match &self.tls_acme_cache {
+            Some(cache) => cache.clone(),
+            None => relay::data_dir()?.join("acme"),
+        };
+        let directory = match (&self.tls_acme_directory, self.tls_acme_staging) {
+            (Some(url), _) => AcmeDirectory::Url(url.clone()),
+            (None, true) => AcmeDirectory::LetsEncryptStaging,
+            (None, false) => AcmeDirectory::LetsEncrypt,
+        };
+        Ok(Some(AcmeSettings {
+            domains: self.tls_acme.clone(),
+            contact: self.tls_acme_contact.as_ref().map(|contact| {
+                contact
+                    .strip_prefix("mailto:")
+                    .unwrap_or(contact)
+                    .to_owned()
+            }),
+            cache,
+            directory,
+            ca: self.tls_acme_ca.clone(),
+        }))
+    }
+}
+
+/// Says why the CA cannot validate `domain` over TLS-ALPN-01, if it cannot.
+fn acme_domain_error(domain: &str) -> Option<&'static str> {
+    if domain.is_empty() {
+        Some("is empty")
+    } else if domain.starts_with("*.") {
+        Some("a wildcard needs a DNS-01 challenge, which the relay does not answer")
+    } else if domain.parse::<std::net::IpAddr>().is_ok() {
+        Some("the relay gets certificates for domain names, not IP addresses")
+    } else if domain.contains(['/', ':', '@']) || domain.contains(char::is_whitespace) {
+        Some("is not a domain name; give it without a scheme, port or path")
+    } else {
+        None
+    }
+}
+
+/// The resolved ACME settings of a [`Config`].
+#[cfg(feature = "acme")]
+#[derive(Debug, Clone)]
+pub(crate) struct AcmeSettings {
+    /// The domains the certificate names.
+    pub(crate) domains: Vec<String>,
+    /// The account's email address, without `mailto:`.
+    pub(crate) contact: Option<String>,
+    /// Keeps the account key and the certificate.
+    pub(crate) cache: PathBuf,
+    /// The CA's directory.
+    pub(crate) directory: AcmeDirectory,
+    /// The only roots trusted for the directory's HTTPS, if set.
+    pub(crate) ca: Option<PathBuf>,
+}
+
+/// The ACME directory the relay orders from.
+#[cfg(feature = "acme")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AcmeDirectory {
+    /// Let's Encrypt's production CA.
+    LetsEncrypt,
+    /// Let's Encrypt's staging CA, whose certificates no browser trusts.
+    LetsEncryptStaging,
+    /// Another CA.
+    Url(url::Url),
+}
+
 /// Runs a relay with `config` on the [default endpoint](bind_endpoint), as the CLI does.
 ///
 /// It is [`Relay::bind`], [`Relay::mount`] on a router of its own, and
@@ -631,11 +813,29 @@ fn print_startup(relay: &Relay) {
     let page = match (relay.https_addr(), relay.http_addr()) {
         (Some(https), _) => {
             println!("https port: {}", https.port());
-            // The certificate names the host, which the relay does not know.
-            println!(
-                "iroh-live relay listening at https://<host>:{}, the host its certificate names",
-                https.port()
-            );
+            let port = match https.port() {
+                443 => String::new(),
+                port => format!(":{port}"),
+            };
+            match relay.acme_domains() {
+                // The certificate names the host, which the relay does not know.
+                [] => println!(
+                    "iroh-live relay listening at https://<host>{port}, the host its certificate names"
+                ),
+                [domain, ..] => {
+                    println!("iroh-live relay listening at https://{domain}{port}");
+                    println!(
+                        "  certificate over ACME for {}, once the CA validated TCP port 443",
+                        relay.acme_domains().join(", ")
+                    );
+                    if https.port() != 443 {
+                        println!(
+                            "warning: the ACME CA validates on TCP port 443; forward it to TCP {}",
+                            https.port()
+                        );
+                    }
+                }
+            }
             Some(https.port())
         }
         (None, Some(http)) => {
@@ -990,6 +1190,180 @@ mod tests {
         flags.sort_unstable();
         settings.sort_unstable();
         assert_eq!(flags, settings);
+    }
+
+    /// Checks `args` with an access setting, as `run` does once the file is merged.
+    fn check_args(args: &[&str]) -> Result<Config, Error> {
+        let mut config = parse(args).expect("valid flags");
+        config.auth.open = true;
+        config.validate().map(|()| config)
+    }
+
+    /// `--tls-acme` takes domains, alone or with `--https-bind`, and its other flags need it.
+    #[test]
+    fn the_acme_flags_need_tls_acme() {
+        for args in [
+            &["--tls-acme", "relay.example.com"][..],
+            &["--tls-acme", "a.example.com", "--tls-acme", "b.example.com"],
+            &[
+                "--tls-acme",
+                "relay.example.com",
+                "--https-bind",
+                "[::]:443",
+            ],
+            &[
+                "--tls-acme",
+                "relay.example.com",
+                "--tls-acme-contact",
+                "ops@example.com",
+                "--tls-acme-cache",
+                "acme",
+                "--tls-acme-staging",
+            ],
+            &[
+                "--tls-acme",
+                "relay.example.com",
+                "--tls-acme-directory",
+                "https://ca.internal/acme/directory",
+                "--tls-acme-ca",
+                "ca.pem",
+            ],
+        ] {
+            let checked = check_args(args);
+            match cfg!(feature = "acme") {
+                true => {
+                    checked.unwrap_or_else(|err| panic!("{args:?}: {err:#}"));
+                }
+                false => assert!(
+                    matches!(checked, Err(Error::InvalidConfig { .. })),
+                    "{args:?} without the acme feature"
+                ),
+            }
+        }
+        for args in [
+            &["--tls-acme-contact", "ops@example.com"][..],
+            &["--tls-acme-cache", "acme"],
+            &["--tls-acme-staging"],
+            &["--tls-acme-directory", "https://ca.internal/acme/directory"],
+            &["--tls-acme-ca", "ca.pem"],
+        ] {
+            assert!(
+                matches!(check_args(args), Err(Error::InvalidConfig { .. })),
+                "{args:?}"
+            );
+        }
+    }
+
+    /// `--tls-acme` contradicts `--tls-cert`, and refuses what the CA cannot validate.
+    #[test]
+    fn tls_acme_refuses_contradictions_and_bad_domains() {
+        let acme = |rest: &[&str]| {
+            let mut args = vec!["--tls-acme"];
+            args.extend_from_slice(rest);
+            check_args(&args)
+        };
+        for rest in [
+            &[
+                "relay.example.com",
+                "--tls-cert",
+                "c.pem",
+                "--tls-key",
+                "k.pem",
+            ][..],
+            &["*.example.com"],
+            &["192.0.2.1"],
+            &["https://relay.example.com"],
+            &["relay.example.com:443"],
+            &[""],
+            &["relay.example.com", "--tls-acme-contact", "not-an-email"],
+            &["relay.example.com", "--tls-acme-ca", "ca.pem"],
+        ] {
+            assert!(
+                matches!(acme(rest), Err(Error::InvalidConfig { .. })),
+                "{rest:?}"
+            );
+        }
+        // clap refuses both on the command line, and `validate` both from a file.
+        assert!(
+            parse(&[
+                "--tls-acme",
+                "relay.example.com",
+                "--tls-acme-staging",
+                "--tls-acme-directory",
+                "https://ca.internal/dir",
+            ])
+            .is_err()
+        );
+        let mut config: Config = toml::from_str(
+            "tls_acme = [\"relay.example.com\"]\ntls_acme_staging = true\n\
+             tls_acme_directory = \"https://ca.internal/dir\"\n[auth]\nopen = true\n",
+        )
+        .expect("the file's keys");
+        assert!(matches!(
+            config.validate(),
+            Err(Error::InvalidConfig { .. })
+        ));
+        config.tls_acme_staging = false;
+        assert_eq!(config.validate().is_ok(), cfg!(feature = "acme"));
+    }
+
+    /// The ACME settings default to Let's Encrypt with the cache in the data directory.
+    #[cfg(feature = "acme")]
+    #[test]
+    fn acme_settings_default_to_lets_encrypt_and_the_data_dir() {
+        let config = check_args(&["--tls-acme", "relay.example.com"]).expect("checked");
+        let settings = config.acme_settings().expect("settings").expect("ACME");
+        assert_eq!(settings.domains, ["relay.example.com"]);
+        assert_eq!(settings.directory, AcmeDirectory::LetsEncrypt);
+        assert_eq!(
+            settings.cache,
+            relay::data_dir().expect("a data dir").join("acme")
+        );
+        assert_eq!(settings.contact, None);
+
+        let config = check_args(&[
+            "--tls-acme",
+            "relay.example.com",
+            "--tls-acme-staging",
+            "--tls-acme-contact",
+            "mailto:ops@example.com",
+            "--tls-acme-cache",
+            "/var/lib/relay/acme",
+        ])
+        .expect("checked");
+        let settings = config.acme_settings().expect("settings").expect("ACME");
+        assert_eq!(settings.directory, AcmeDirectory::LetsEncryptStaging);
+        assert_eq!(settings.contact.as_deref(), Some("ops@example.com"));
+        assert_eq!(settings.cache, PathBuf::from("/var/lib/relay/acme"));
+
+        let none = check_args(&[]).expect("checked");
+        assert!(none.acme_settings().expect("settings").is_none());
+    }
+
+    /// A resolver serves QUIC and HTTPS in place of files, and the HTTPS listener answers the ACME challenge.
+    #[test]
+    fn a_resolver_serves_quic_and_https() {
+        #[derive(Debug)]
+        struct NoCert;
+        impl rustls::server::ResolvesServerCert for NoCert {
+            fn resolve(
+                &self,
+                _: rustls::server::ClientHello<'_>,
+            ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+                None
+            }
+        }
+        let mut config = check_args(&["--bind", "127.0.0.1:4443"]).expect("checked");
+        config.tls_acme = vec!["relay.example.com".to_owned()];
+        let moq = relay::moq_config(&config, Some(Arc::new(NoCert))).expect("moq config");
+        assert!(moq.listen.tls.resolver.is_some());
+        assert!(moq.listen.tls.generate.is_empty() && moq.listen.tls.cert.is_empty());
+        assert!(moq.web.https.resolver.is_some());
+        assert!(moq.web.https.cert.is_empty());
+        assert_eq!(moq.web.https.listen, Some(config.bind));
+        assert_eq!(moq.web.http.listen, None);
+        #[cfg(feature = "acme")]
+        assert_eq!(moq.web.https.handshake_alpn, [b"acme-tls/1".to_vec()]);
     }
 
     /// A flag on the command line replaces the file's value, a list included.

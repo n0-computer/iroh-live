@@ -324,9 +324,17 @@ impl Config {
         if self.tls_cert.is_some() != self.tls_key.is_some() {
             return Err(config_error("--tls-cert and --tls-key go together"));
         }
-        if self.https_bind.is_some() && self.tls_cert.is_none() {
-            return Err(config_error("--https-bind needs --tls-cert and --tls-key"));
+        if !self.tls_acme.is_empty() && self.tls_cert.is_some() {
+            return Err(config_error(
+                "--tls-acme gets a certificate, --tls-cert names one: choose one of them",
+            ));
         }
+        if self.https_bind.is_some() && self.tls_cert.is_none() && self.tls_acme.is_empty() {
+            return Err(config_error(
+                "--https-bind needs --tls-cert and --tls-key, or --tls-acme",
+            ));
+        }
+        self.check_acme()?;
         // moq-relay reports a verified client certificate to whoever decides,
         // and only an auth server reads it: `admit` would let a client in
         // without one, as though the CA were not there.
@@ -688,7 +696,7 @@ fn list(prefixes: &[Prefix]) -> String {
 }
 
 /// Returns an [`Error::InvalidConfig`] with `message`.
-fn config_error(message: impl Into<String>) -> Error {
+pub(crate) fn config_error(message: impl Into<String>) -> Error {
     e!(Error::InvalidConfig {
         message: message.into(),
     })
