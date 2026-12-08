@@ -10,8 +10,10 @@ mod devices;
 // The docs assume Linux-only sources such as `rpicam`, so their commands are checked on Linux.
 #[cfg(all(test, target_os = "linux"))]
 mod doc_commands;
+mod keys;
 mod playback;
 mod publish;
+mod rcan;
 mod record;
 mod rendition;
 mod room;
@@ -39,8 +41,13 @@ enum Command {
     Call(Box<args::CallArgs>),
     /// List cameras, screens, and audio devices.
     Devices,
+    /// Print the public key of a stored key, creating the key on first use.
+    Key(args::KeyArgs),
     /// Publish a capture device or a media file.
     Publish(Box<args::PublishArgs>),
+    /// Mint or delegate rcan capability chains.
+    #[command(subcommand)]
+    Rcan(args::RcanCommand),
     /// Record a remote broadcast to a file, without a window.
     Record(Box<args::RecordArgs>),
     /// Join a room: publish, and watch everyone else.
@@ -66,7 +73,9 @@ fn main() -> n0_error::Result {
     let result = match cli.command {
         Command::Call(args) => call::run(*args, &rt),
         Command::Devices => devices::run(&rt),
+        Command::Key(args) => keys::run(&args),
         Command::Publish(args) => publish::run(*args, &rt),
+        Command::Rcan(command) => rcan::run(&command),
         Command::Record(args) => record::run(*args, &rt),
         Command::Room(args) => room::run(*args, &rt),
         Command::Run(args) => run::run(args, &rt),
@@ -189,6 +198,80 @@ mod tests {
             err.to_string().contains("--endpoint-id"),
             "unexpected: {err}"
         );
+    }
+
+    /// The token flags need `--relay`, and the token takes one source.
+    #[test]
+    fn the_token_flags_need_a_relay_and_one_source() {
+        let relay = iroh::SecretKey::generate().public().to_string();
+        for (flags, valid) in [
+            ("--relay-token a", false),
+            ("--relay-token-file a", false),
+            ("--relay RELAY --relay-token a --relay-token-file b", false),
+            ("--relay RELAY --relay-token-file a --key camera", true),
+        ] {
+            let flags = flags.replace("RELAY", &relay);
+            let args = ["irl", "publish"].into_iter().chain(flags.split(' '));
+            assert_eq!(Cli::try_parse_from(args).is_ok(), valid, "{flags}");
+        }
+    }
+
+    /// An empty prefix is refused, and `--subscribe-all` reads every path.
+    #[test]
+    fn rcan_grants_are_spelled_without_surprises() {
+        let to = iroh::SecretKey::generate().public().to_string();
+        let parses = |extra: &[&str]| {
+            let args = ["irl", "rcan", "mint", "--key", "team", "--to", &to];
+            Cli::try_parse_from(args.iter().chain(extra)).is_ok()
+        };
+        assert!(parses(&["--subscribe", "live"]));
+        assert!(!parses(&["--subscribe", ""]), "an empty prefix");
+        assert!(!parses(&["--publish", " "]), "a blank prefix");
+        assert!(parses(&["--subscribe-all"]));
+        assert!(!parses(&["--subscribe-all", "--subscribe", "live"]));
+        assert!(parses(&["--all", "--ttl", "15m"]));
+    }
+
+    /// `IRL_RELAY_TOKEN` yields to either flag, and counts only with `--relay`.
+    #[test]
+    fn the_relay_token_variable_yields_to_the_flags() {
+        let token = |args: &[&str], var: &str| {
+            let cli = Cli::try_parse_from(args).expect("clap accepts the flags");
+            let Command::Publish(args) = cli.command else {
+                panic!("expected publish");
+            };
+            args.transport
+                .relay_token_from(Some(var.to_owned()))
+                .expect("a valid token")
+                .map(|token| token.as_str().to_owned())
+        };
+        let relay = iroh::SecretKey::generate().public().to_string();
+        let file = std::env::temp_dir().join(format!("irl-token-{relay}.jwt"));
+        std::fs::write(&file, "from-file\n").expect("writes the token");
+        let file_arg = file.to_str().expect("a UTF-8 temp path");
+
+        let with_file = [
+            "irl",
+            "publish",
+            "--relay",
+            &relay,
+            "--relay-token-file",
+            file_arg,
+        ];
+        assert_eq!(token(&with_file, "from-var").as_deref(), Some("from-file"));
+        let inline = [
+            "irl",
+            "publish",
+            "--relay",
+            &relay,
+            "--relay-token",
+            "inline",
+        ];
+        assert_eq!(token(&inline, "from-var").as_deref(), Some("inline"));
+        let var_only = ["irl", "publish", "--relay", &relay];
+        assert_eq!(token(&var_only, "from-var").as_deref(), Some("from-var"));
+        assert_eq!(token(&["irl", "publish"], "from-var"), None);
+        std::fs::remove_file(&file).ok();
     }
 
     #[test]

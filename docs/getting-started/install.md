@@ -102,9 +102,9 @@ Without any of them, the crate is the node, tickets and layouts, which is
 what a media relay needs. The [features reference](../reference/features.md)
 lists every feature of every crate.
 
-`iroh-live`'s only default feature is `crypto-aws-lc-rs`, the crypto
-backend. `crypto-ring` picks ring instead. `crypto-rind` picks rind, which is
-pure Rust, and needs `default-features = false`, see the
+`iroh-live`'s default features are `crypto-aws-lc-rs`, the crypto backend,
+and `rcan`. `crypto-ring` picks ring instead. `crypto-rind` picks rind, which
+is pure Rust, and needs `default-features = false`, see the
 [features reference](../reference/features.md#crypto-backend). The default
 moves to `crypto-rind` once rind releases the per-path QUIC keys that iroh's
 multipath QUIC needs (kixel-ai/rind#1278).

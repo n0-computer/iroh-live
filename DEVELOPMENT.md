@@ -46,9 +46,8 @@ other, `step` and `eventually` waits, and the source-switch helpers. Each
 crate's tests turn it on through a dev-dependency on the crate itself. It is
 hidden from the docs and is not a public API.
 
-Some examples need a feature: `cargo run -p iroh-live-node --features rcan
---example delegated_publisher` runs the rcan example, and `cargo make
-check-all` builds every example with all features.
+Some examples need a feature, such as `capture` for iroh-live's `publish`.
+`cargo make check-all` builds every example with all features.
 
 Cross-compiling for aarch64 is `cargo make cross-sysroot-aarch64` once, then
 `cargo make cross-build-aarch64 -- <cargo args>`. See

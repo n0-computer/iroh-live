@@ -47,7 +47,10 @@ use crate::{
 const RELAY_COST: u64 = 10;
 
 /// How to attach to a media relay.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` output and the link's logs show [`url`](Self::url) without its
+/// query and fragment, which may hold a token.
+#[derive(derive_more::Debug, Clone)]
 #[non_exhaustive]
 pub struct RelayConfig {
     /// The media relay to dial: `iroh://<endpoint-id>/<path>` or `https://host/<path>`.
@@ -55,6 +58,7 @@ pub struct RelayConfig {
     /// The path and query are the ones the session requests, such as a
     /// ticket the media relay pulls. A `jwt` in the query is the connection
     /// credential, ahead of [`tokens`](Self::tokens).
+    #[debug("{}", redacted(url))]
     pub url: Url,
     /// The tokens the node presents to the media relay, the first as the connection credential.
     ///
@@ -122,6 +126,7 @@ impl RelayConfig {
 
 /// The state of a relay link.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RelayStatus {
     /// Dialing for the first time.
     #[default]
@@ -130,8 +135,41 @@ pub enum RelayStatus {
     Connected,
     /// The session dropped, and the link redials with backoff.
     Reconnecting,
+    /// The relay refused the link's tokens, or closed its session over them.
+    ///
+    /// Only `iroh://` links report it; they keep redialing with backoff and
+    /// the tokens set through [`RelayLink::tokens`]. A refused `https://`
+    /// link stops redialing and ends [`Detached`](Self::Detached), as
+    /// moq-tokio does not retry refused credentials.
+    Refused(Refusal),
     /// The link was detached, or the node shut down.
     Detached,
+}
+
+/// Why a relay refused a link, as [`RelayStatus::Refused`] reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// The relay does not admit the tokens, or a link without tokens.
+    Unauthorized,
+    /// A token expired. Set a fresh one through [`RelayLink::tokens`].
+    Expired,
+}
+
+impl Refusal {
+    /// Returns the refusal a MoQ error from the relay stands for, if it is one.
+    fn of(err: &moq_net::Error) -> Option<Self> {
+        match err {
+            moq_net::Error::Unauthorized
+            | moq_net::Error::Session(moq_net::SessionError::Unauthorized) => {
+                Some(Self::Unauthorized)
+            }
+            moq_net::Error::Expired | moq_net::Error::Session(moq_net::SessionError::Expired) => {
+                Some(Self::Expired)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A media relay this node stays attached to.
@@ -165,6 +203,7 @@ pub struct RelayLink {
 #[derive(derive_more::Debug)]
 struct RelayInner {
     link: LinkId,
+    /// The relay's URL without its query and fragment, for logs.
     url: Url,
     status: Watchable<RelayStatus>,
     #[debug(skip)]
@@ -192,9 +231,10 @@ impl RelayLink {
 
     /// Returns the tokens the link presents, seeded from [`RelayConfig::tokens`].
     ///
-    /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial,
-    /// and a media relay that refused the old ones is dialed again at once. Set new
-    /// ones before the old ones expire.
+    /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial
+    /// and redials at once after a refusal. Set new ones before the old ones
+    /// expire, so the reconnect iroh-live-relay asks for at expiry presents
+    /// them without a refusal.
     #[must_use]
     pub fn tokens(&self) -> auth::Tokens {
         self.inner.tokens.clone()
@@ -312,7 +352,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
             latest_sample: latest_sample.clone(),
         },
     )?;
-    let url = config.url.clone();
+    let url = redacted(&config.url);
     info!(%url, consume = config.consume, "attaching relay");
     let status = Watchable::new(RelayStatus::Connecting);
     let task = spawn_uplink(
@@ -353,6 +393,27 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     })
 }
 
+/// Returns `url` without its user info, query and fragment, which may hold a credential, for logs.
+fn redacted(url: &Url) -> Url {
+    let mut url = url.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    // Fails only for a URL that cannot have user info, which then has none.
+    url.set_username("").ok();
+    url.set_password(None).ok();
+    url
+}
+
+/// Returns the error for `url`, which names no media relay this node can attach to.
+///
+/// The error holds the URL [`redacted`], since its text reaches logs.
+fn invalid_url(url: &Url, reason: &'static str) -> Error {
+    e!(Error::InvalidRelayUrl {
+        url: Box::new(redacted(url)),
+        reason,
+    })
+}
+
 /// Returns the endpoint id an `iroh://` media relay URL names, or `None` for another scheme.
 fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
     match url.scheme() {
@@ -360,17 +421,12 @@ fn iroh_relay(url: &Url) -> Result<Option<EndpointId>, Error> {
             .host_str()
             .and_then(|host| host.parse::<EndpointId>().ok())
             .map(Some)
-            .ok_or_else(|| {
-                e!(Error::InvalidRelayUrl {
-                    url: Box::new(url.clone()),
-                    reason: "the host is not an endpoint id",
-                })
-            }),
+            .ok_or_else(|| invalid_url(url, "the host is not an endpoint id")),
         "https" | "http" | "moqt" | "moql" => Ok(None),
-        _ => Err(e!(Error::InvalidRelayUrl {
-            url: Box::new(url.clone()),
-            reason: "unsupported scheme, use iroh:// or https://",
-        })),
+        _ => Err(invalid_url(
+            url,
+            "unsupported scheme, use iroh:// or https://",
+        )),
     }
 }
 
@@ -448,7 +504,7 @@ struct LinkParts {
 
 /// Spawns the task that runs a relay link's uplink.
 fn spawn_uplink(uplink: &Uplink, parts: LinkParts) -> tokio::task::JoinHandle<()> {
-    let span = info_span!("relay", url = %parts.config.url, link = %parts.link);
+    let span = info_span!("relay", url = %redacted(&parts.config.url), link = %parts.link);
     match uplink {
         Uplink::Iroh { relay, stop } => {
             tokio::spawn(iroh_uplink(parts, *relay, stop.clone()).instrument(span))
@@ -553,10 +609,10 @@ async fn tokio_uplink(
 /// Returns moq's connect policy for an iroh relay link.
 ///
 /// The link redials forever with backoff from [`REDIAL_MIN`] to
-/// [`REDIAL_MAX`]. An endpoint id names one node, so a GOAWAY that names no
-/// new address redials it once, which reaches a replacement started beside
-/// the draining process, and otherwise keeps the drained session until the
-/// media relay closes it.
+/// [`REDIAL_MAX`]. A GOAWAY that names no new address redials the relay at
+/// once while the drained session serves. A session drained before
+/// [`STABLE_SESSION`] serves until the relay closes it, so a relay that
+/// drains every session is not dialed in a loop.
 fn policy_config() -> reconnect::Config {
     let mut config = reconnect::Config::default();
     config.backoff.initial = REDIAL_MIN;
@@ -572,7 +628,7 @@ fn policy_config() -> reconnect::Config {
 /// the media relay refuses tokens that did not change since. This starts it again
 /// after a pause instead, so the link stays attached to a media relay that is down
 /// at attach time. The pause doubles up to [`REDIAL_MAX`], and resets when a
-/// run established a session.
+/// run ends a session that lasted [`STABLE_SESSION`] (see [`next_pause`]).
 async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToken) {
     let LinkParts {
         shared,
@@ -598,7 +654,7 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
         status: status.clone(),
         monitor: None,
         drivers: JoinSet::new(),
-        established: false,
+        established: None,
     };
     let mut pause = REDIAL_MIN;
     loop {
@@ -615,17 +671,29 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
             uplink.close(&policy).await;
             break;
         };
-        if std::mem::take(&mut uplink.established) {
-            pause = REDIAL_MIN;
-        }
+        // The run's session is gone, so its last reading is too.
+        uplink.offline();
+        pause = next_pause(
+            pause,
+            uplink.established.take(),
+            tokio::time::Instant::now(),
+        );
         // Equal jitter, half the pause plus a random half, so relays that
         // dropped together do not redial together.
         let jittered = pause.mul_f64(jitter_factor());
-        match ended {
-            Ok(()) => info!(pause = ?jittered, "relay link ended, starting over"),
-            Err(err) => warn!(error = %err, pause = ?jittered, "relay link gave up, starting over"),
-        }
-        status.set(RelayStatus::Reconnecting).ok();
+        let refusal = match &ended {
+            Ok(()) => {
+                info!(pause = ?jittered, "relay link ended, starting over");
+                None
+            }
+            Err(err) => {
+                warn!(error = %err, pause = ?jittered, "relay link gave up, starting over");
+                err.refusal()
+            }
+        };
+        status
+            .set(refusal.map_or(RelayStatus::Reconnecting, RelayStatus::Refused))
+            .ok();
         tokio::select! {
             _ = stop.cancelled() => break,
             _ = shared.shutdown.cancelled() => break,
@@ -647,6 +715,16 @@ enum LinkFailure {
     Policy(reconnect::Failure),
     /// The media relay could not be reached, or a redirect named no iroh relay.
     Dial(Error),
+}
+
+impl LinkFailure {
+    /// Returns the refusal this failure stands for, if the relay refused the handshake.
+    fn refusal(&self) -> Option<Refusal> {
+        match self {
+            Self::Moq(err) => Refusal::of(err),
+            Self::Policy(_) | Self::Dial(_) => None,
+        }
+    }
 }
 
 /// A session with the media relay, as a dial hands it over.
@@ -671,8 +749,8 @@ struct IrohUplink {
     monitor: Option<AbortOnDropHandle<()>>,
     /// The drivers of the live session and of one draining after a GOAWAY.
     drivers: JoinSet<()>,
-    /// Whether the current run of the policy established a session.
-    established: bool,
+    /// When the current run of the policy last established a session.
+    established: Option<tokio::time::Instant>,
 }
 
 impl IrohUplink {
@@ -721,22 +799,38 @@ impl IrohUplink {
                 // The relay accepted the session's credential, so a refusal is ruled out.
                 Action::Established(_) => {
                     debug!("the relay accepted the session");
-                    self.established = true;
+                    self.established = Some(tokio::time::Instant::now());
                     self.status.set(RelayStatus::Connected).ok();
                 }
                 Action::Migrating => info!("the relay sent a GOAWAY, migrating"),
                 Action::Retired => debug!("the drained relay session ended"),
                 Action::Offline(err) => {
-                    match err {
-                        Some(err) => warn!(error = %err, "relay session dropped, redialing"),
-                        None => warn!("relay session dropped, redialing"),
+                    let refusal = err.as_ref().and_then(LinkFailure::refusal);
+                    match (&err, refusal) {
+                        (Some(err), Some(_)) => {
+                            warn!(error = %err, "the relay closed the session for its tokens, redialing");
+                        }
+                        (Some(err), None) => {
+                            warn!(error = %err, "relay session dropped, redialing")
+                        }
+                        (None, _) => warn!("relay session dropped, redialing"),
                     }
                     self.offline();
-                    self.status.set(RelayStatus::Reconnecting).ok();
+                    let status = refusal.map_or(RelayStatus::Reconnecting, RelayStatus::Refused);
+                    self.status.set(status).ok();
                 }
                 Action::Retrying(err) => {
-                    warn!(error = %err, "relay dial failed, redialing");
-                    self.status.set(RelayStatus::Reconnecting).ok();
+                    let status = match err.refusal() {
+                        Some(refusal) => {
+                            warn!(error = %err, "the relay refused the link's tokens, redialing");
+                            RelayStatus::Refused(refusal)
+                        }
+                        None => {
+                            warn!(error = %err, "relay dial failed, redialing");
+                            RelayStatus::Reconnecting
+                        }
+                    };
+                    self.status.set(status).ok();
                 }
                 // Only a link that reports a fallback transport is asked to probe.
                 Action::Probe(_) | Action::Wait(_) => {}
@@ -798,10 +892,10 @@ async fn dial_relay(
     let relay = iroh_relay(attempt.target())
         .map_err(unusable)?
         .ok_or_else(|| {
-            unusable(e!(Error::InvalidRelayUrl {
-                url: Box::new(attempt.target().clone()),
-                reason: "a GOAWAY moved an iroh link to another scheme",
-            }))
+            unusable(invalid_url(
+                attempt.target(),
+                "a GOAWAY moved an iroh link to another scheme",
+            ))
         })?;
     let transport = transport::Transport::connect(&endpoint, relay)
         .await
@@ -824,14 +918,29 @@ async fn dial_relay(
 
 /// Judges a failed MoQ handshake the way moq-tokio judges its own dials.
 ///
-/// An auth rejection is the media relay's answer for every address, so it settles
-/// the walk. Every other failure, a protocol violation included, is a failed
-/// dial that the walk retries.
+/// An auth rejection, refused or expired, is the relay's answer for every
+/// address, so it settles the walk. Every other failure is a failed dial
+/// that the walk retries.
 fn handshake_verdict(err: &moq_net::Error) -> Verdict {
-    match err {
-        moq_net::Error::Unauthorized
-        | moq_net::Error::Session(moq_net::SessionError::Unauthorized) => Verdict::Settled,
-        _ => Verdict::Retry,
+    match Refusal::of(err) {
+        Some(_) => Verdict::Settled,
+        None => Verdict::Retry,
+    }
+}
+
+/// Returns the pause before the next run, after a run that waited `pause` before it.
+///
+/// Resets to [`REDIAL_MIN`] only when the run's last session, established at
+/// `established`, lasted [`STABLE_SESSION`] by `now`, so a relay that drops
+/// every session at once still meets a growing pause.
+fn next_pause(
+    pause: Duration,
+    established: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+) -> Duration {
+    match established {
+        Some(at) if now.saturating_duration_since(at) >= STABLE_SESSION => REDIAL_MIN,
+        _ => pause,
     }
 }
 
@@ -896,6 +1005,31 @@ mod tests {
     }
 
     #[test]
+    fn a_relay_url_is_logged_without_its_credentials() {
+        let id = SecretKey::generate().public();
+        let url: Url = format!("iroh://{id}/live?jwt=secret.token#jwt=other.secret")
+            .parse()
+            .expect("url");
+        assert_eq!(redacted(&url).as_str(), format!("iroh://{id}/live"));
+        let url: Url = "https://user:secret@relay.example/live?jwt=secret"
+            .parse()
+            .expect("url");
+        assert_eq!(redacted(&url).as_str(), "https://relay.example/live");
+        for url in [
+            "ftp://user:secret@relay.example/?jwt=secret",
+            "iroh://relay.example/?jwt=secret",
+        ] {
+            let url: Url = url.parse().expect("url");
+            let err = iroh_relay(&url).expect_err("an invalid relay URL");
+            assert!(!err.to_string().contains("secret"), "{err}");
+        }
+        let config = RelayConfig::new(url);
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("secret"), "{debug}");
+        assert!(debug.contains("/live"), "{debug}");
+    }
+
+    #[test]
     fn an_iroh_url_without_an_endpoint_id_is_invalid() {
         let url: Url = "iroh://relay.example/".parse().expect("url");
         let err = iroh_relay(&url).expect_err("no endpoint id");
@@ -916,7 +1050,48 @@ mod tests {
     }
 
     #[test]
-    fn the_iroh_policy_redials_forever_and_hands_off_a_restart() {
+    fn a_refused_or_expired_token_settles_the_walk() {
+        for err in [
+            moq_net::Error::Unauthorized,
+            moq_net::Error::Expired,
+            moq_net::Error::Session(moq_net::SessionError::Unauthorized),
+            moq_net::Error::Session(moq_net::SessionError::Expired),
+        ] {
+            assert_eq!(handshake_verdict(&err), Verdict::Settled, "{err}");
+        }
+        assert_eq!(
+            handshake_verdict(&moq_net::Error::ProtocolViolation),
+            Verdict::Retry
+        );
+        assert_eq!(
+            LinkFailure::Moq(moq_net::Error::Expired).refusal(),
+            Some(Refusal::Expired)
+        );
+        assert_eq!(
+            LinkFailure::Moq(moq_net::Error::Unauthorized).refusal(),
+            Some(Refusal::Unauthorized)
+        );
+        assert_eq!(LinkFailure::Moq(moq_net::Error::Timeout).refusal(), None);
+    }
+
+    #[test]
+    fn only_a_session_that_lasted_resets_the_redial_pause() {
+        let now = tokio::time::Instant::now() + STABLE_SESSION * 2;
+        let grown = REDIAL_MIN * 8;
+        assert_eq!(next_pause(grown, None, now), grown);
+        assert_eq!(
+            next_pause(grown, Some(now - Duration::from_millis(50)), now),
+            grown,
+            "a session dropped at once reset the pause"
+        );
+        assert_eq!(
+            next_pause(grown, Some(now - STABLE_SESSION), now),
+            REDIAL_MIN
+        );
+    }
+
+    #[test]
+    fn the_iroh_policy_redials_forever_and_hands_off_after_a_goaway() {
         let config = policy_config();
         assert_eq!(config.backoff.timeout, None, "gives up after a while");
         assert_eq!(config.backoff.initial, REDIAL_MIN);

@@ -9,6 +9,7 @@ use iroh::{EndpointId, endpoint::Connection};
 pub use moq_ext_access::Grant;
 /// What a peer asked for when it opened a session.
 pub use moq_ext_access::SessionRequest;
+use moq_net::auth::Token;
 use n0_error::e;
 use tracing::{debug, info};
 
@@ -27,8 +28,9 @@ use crate::{
 pub struct ConnectOptions {
     /// A token to present, sent in the MoQ SETUP and as `?jwt=` in the setup path.
     ///
-    /// The accepting node reads it as [`SessionRequest::token`].
-    pub token: Option<String>,
+    /// The accepting node reads it as [`SessionRequest::token`]. Its `Debug`
+    /// shows only its length.
+    pub token: Option<Token>,
     /// The path the SETUP requests, without a query.
     ///
     /// The accepting node reads it as [`SessionRequest::path`]. `None` requests
@@ -51,9 +53,13 @@ pub struct ConnectOptions {
 
 impl ConnectOptions {
     /// Returns these options with `token` presented to the peer.
+    ///
+    /// The token reaches the peer only on a new session: a connect that joins
+    /// a live session or a dial in flight keeps that session's token (see
+    /// [`Node::connect_with`](crate::Node::connect_with)).
     #[must_use]
-    pub fn with_token(mut self, token: impl Into<String>) -> Self {
-        self.token = Some(token.into());
+    pub fn with_token(mut self, token: Token) -> Self {
+        self.token = Some(token);
         self
     }
 
@@ -183,4 +189,16 @@ pub(crate) async fn decide(
     request: &PeerRequest,
 ) -> Result<Authorization, Rejection> {
     moq_ext_access::policy::decide_within(&*shared.policy, request, shared.decide_timeout).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_options_debug_hides_the_token() {
+        let options = ConnectOptions::default().with_token("secret.jwt".parse().expect("a token"));
+        let debug = format!("{options:?}");
+        assert!(!debug.contains("secret"), "{debug}");
+    }
 }

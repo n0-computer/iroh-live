@@ -197,8 +197,8 @@ pub(crate) async fn client_handshake(
     }
     if let Some(token) = options
         .token
-        .as_deref()
-        .map(moq_ext_access::token::setup_token)
+        .as_ref()
+        .map(|token| moq_ext_access::token::setup_token(token.as_str()))
     {
         client = client.with_token(token);
     }
@@ -207,12 +207,16 @@ pub(crate) async fn client_handshake(
     if options.path.is_some() || options.token.is_some() {
         let target = moq_ext_access::token::setup_url(
             options.path.as_deref().unwrap_or_default(),
-            options.token.as_deref(),
+            options.token.as_ref().map(auth::Token::as_str),
         );
         match url::Url::parse(&format!("moqt://iroh{target}")) {
             Ok(url) => client = client.with_url(url),
             Err(err) => {
-                warn!(error = %err, %target, "setup target is no valid URL, requesting the root")
+                // Logged without the query, which holds the token.
+                let path = target
+                    .split_once('?')
+                    .map_or(target.as_str(), |(path, _)| path);
+                warn!(error = %err, %path, "setup target is no valid URL, requesting the root")
             }
         }
     }

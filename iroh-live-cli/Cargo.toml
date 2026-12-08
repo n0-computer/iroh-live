@@ -24,7 +24,10 @@ dirs = "7"
 # buttons do nothing another program can see.
 eframe = { workspace = true, features = ["clipboard", "default_fonts", "wgpu"] }
 iroh = { workspace = true }
-iroh-live = { workspace = true, features = ["capture", "file", "playback", "render", "rooms", "record"] }
+# `rcan` for `irl rcan`: capability chains and their verifier.
+iroh-live = { workspace = true, features = ["capture", "file", "playback", "render", "rooms", "record", "rcan"] }
+# Parses `--ttl` and prints expiries.
+humantime = "2.3"
 moq-net = { workspace = true }
 moq-ext-egui = { workspace = true }
 # The source specifiers in the config file.
@@ -51,6 +54,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = "0.7.20"
 toml = "1"
 tracing = "0.1.44"
+# `env-filter` for `RUST_LOG`.
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]

@@ -1,7 +1,10 @@
 //! Pull ownership: the relay pulls a ticket only for the peer that owns its path.
 
+mod common;
+
 use std::time::Duration;
 
+use common::cluster;
 use iroh::SecretKey;
 use iroh_live::{BroadcastTicket, layout::LiveLayout};
 use iroh_live_node::{
@@ -11,18 +14,7 @@ use iroh_live_node::{
 use iroh_live_relay::pull::{self, Client, Pulls};
 use moq_net::Path;
 use moq_relay::cluster::Cluster;
-use n0_future::task::AbortOnDropHandle;
 use serial_test::serial;
-
-/// Returns a cluster with a running driver, and nothing else.
-fn cluster() -> (Cluster, AbortOnDropHandle<()>) {
-    let (cluster, driver) =
-        Cluster::new(moq_relay::cluster::Options::new(Default::default())).expect("init cluster");
-    let task = tokio::spawn(async move {
-        driver.run().await.ok();
-    });
-    (cluster, AbortOnDropHandle::new(task))
-}
 
 /// Starts a node that serves `live/<its id>/<name>`.
 async fn publisher(name: &str) -> TestNode {
@@ -100,7 +92,7 @@ async fn a_path_in_a_custom_scheme_is_refused() {
     publisher.shutdown().await;
 }
 
-/// A ticket with reserved characters mounts under its raw string, and routes at its own path.
+/// A ticket of a path with reserved characters mounts under its string, and routes at its own path.
 #[tokio::test]
 #[serial]
 async fn a_ticket_with_reserved_characters_mounts_once() {
@@ -118,7 +110,7 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
         .await
         .expect("pull");
     // A session that dialed the ticket's URL reads it under the raw string.
-    let serving = pull::mounted(&cluster, &raw).expect("a ticket the cluster mounts");
+    let serving = pull::mounted(&cluster, &raw, &ticket).expect("a ticket the cluster mounts");
     assert!(routed(&serving, &raw).await, "mounted under {raw}");
     assert!(routed(&cluster, path.as_str()).await, "at its own path");
 

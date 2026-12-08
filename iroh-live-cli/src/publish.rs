@@ -16,7 +16,7 @@ use crate::{
     shutdown::Teardown,
     source,
     source_spec::VideoSourceSpec,
-    transport::{self, SharedNode, bind_node},
+    transport::{self, SharedNode},
 };
 
 /// Runs the `publish` command.
@@ -51,7 +51,7 @@ pub(crate) fn run(mut args: PublishArgs, rt: &tokio::runtime::Runtime) -> Result
 
 /// Opens the devices, publishes them, and prints the ticket.
 async fn setup_capture(args: &PublishArgs) -> Result<(SharedNode, LocalBroadcast, String)> {
-    let node = bind_node(args.transport.inbound()).await?;
+    let node = transport::bind_transport(&args.transport).await?;
     let (node, (broadcast, ticket)) = transport::with_node(node, async |node| {
         let broadcast: LocalBroadcast =
             LiveLayout::default().publish(node, &args.transport.name)?;

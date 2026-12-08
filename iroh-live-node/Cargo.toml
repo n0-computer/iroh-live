@@ -60,7 +60,9 @@ url = "2.5.9"
 # aws-lc-rs is the default until kixel-ai/rind#1278 is released, since a git
 # dependent that does not copy the root `[patch.crates-io]` gets a rind that
 # cannot run iroh's multipath QUIC. The default then moves to `crypto-rind`.
-default = ["crypto-aws-lc-rs"]
+# `rcan` is on by default, so a node verifies capability chains out of the
+# box. A build that turns default features off to pick a backend adds it back.
+default = ["crypto-aws-lc-rs", "rcan"]
 # The rustls crypto backend for iroh's QUIC and TLS and for moq's transports
 # (see `crypto_provider`). Features are additive: with more than one on,
 # ring wins over aws-lc-rs, as in iroh, and both over rind, so `crypto-rind`
@@ -74,7 +76,8 @@ crypto-ring = ["iroh/tls-ring", "rustls/ring"]
 crypto-aws-lc-rs = ["iroh/tls-aws-lc-rs", "rustls/aws-lc-rs"]
 # Re-exports the JWT verifier as `policy::JwtVerifier`.
 jwt = ["moq-ext-access/jwt"]
-# Re-exports the rcan verifier and its capability as `policy::RcanVerifier`.
+# Re-exports the rcan verifier, `policy::Chain` and the capability types.
+# On by default.
 rcan = ["moq-ext-access/rcan"]
 # Helpers for tests that run nodes in one process, in `test_util`.
 test-util = []
@@ -94,7 +97,6 @@ iroh-live-node = { path = ".", default-features = false, features = ["test-util"
 # The rcan verifier, for the delegated-publisher tests.
 moq-ext-access = { workspace = true, features = ["rcan"] }
 n0-tracing-test = "0.3.0"
-rcan = "0.4.1"
 tokio = { version = "1.54.1", features = ["full"] }
 
 [[test]]

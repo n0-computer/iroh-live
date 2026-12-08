@@ -39,7 +39,9 @@ use n0_future::future;
 #[cfg(feature = "jwt")]
 pub use self::jwt::JwtVerifier;
 #[cfg(feature = "rcan")]
-pub use self::rcan::{MAX_LINK_BYTES, MAX_LINKS, MoqCapability, RcanVerifier, encode_chain};
+pub use self::rcan::{
+    Chain, ChainError, MAX_LINK_BYTES, MAX_LINKS, MOUNT, MoqCapability, Purpose, RcanVerifier,
+};
 pub use self::{
     queue::{Pending, Queue},
     verify::{TokenVerifier, Verify},
@@ -117,6 +119,18 @@ impl<P: PeerId> PeerRequest<P> {
     #[must_use]
     pub fn token(&self) -> Option<&str> {
         self.request.token()
+    }
+
+    /// Reports whether the peer presented a credential, as [`SessionRequest::presents_credential`] does.
+    #[must_use]
+    pub fn presents_credential(&self) -> bool {
+        self.request.presents_credential()
+    }
+
+    /// Returns the session's request.
+    #[must_use]
+    pub fn request(&self) -> &SessionRequest {
+        &self.request
     }
 }
 

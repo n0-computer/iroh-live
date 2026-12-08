@@ -131,6 +131,8 @@ pub use moq_ext_json::{ValueError, ValueOpts, ValueWriter};
 pub use moq_json as json;
 /// The moq-net this crate builds against.
 pub use moq_net;
+/// A token to present to a peer or a media relay: a JWT or an rcan chain.
+pub use moq_net::auth::Token;
 use moq_transport_iroh as transport;
 pub use moq_transport_iroh::{ALPN, HANDSHAKE_TIMEOUT, alpns};
 
@@ -144,7 +146,7 @@ pub use self::{
     node::{DECIDE_TIMEOUT, Node, NodeConfig, Reach},
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, UnpublishOnDrop},
-    relay::{RelayConfig, RelayLink, RelayStatus},
+    relay::{Refusal, RelayConfig, RelayLink, RelayStatus},
     route::Subscription,
     session::Session,
     ticket::BroadcastTicket,
