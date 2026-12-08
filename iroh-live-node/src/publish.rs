@@ -131,7 +131,7 @@ impl Publication {
     ///
     /// Takes effect on every live session at once: a peer that may no longer
     /// see it loses the path, and what it reads there ends with
-    /// [`moq_net::Error::Unauthorized`]. Does nothing once withdrawn.
+    /// [`moq_net::StreamError::Unauthorized`]. Does nothing once withdrawn.
     ///
     /// # Panics
     ///
@@ -159,7 +159,7 @@ impl Publication {
     /// Withdraws the publication from every link and from the route table.
     ///
     /// Peers lose the path, and what they read there ends with
-    /// [`moq_net::Error::Unauthorized`]. The broadcast stays open for whoever
+    /// [`moq_net::StreamError::Unauthorized`]. The broadcast stays open for whoever
     /// holds it, unannounced.
     pub fn unpublish(&self) {
         let Some(shared) = self.inner.shared.upgrade() else {

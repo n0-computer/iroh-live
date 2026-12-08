@@ -35,13 +35,10 @@ pub type RcanPrincipal = moq_ext_access::policy::Principal<PublicKey>;
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
-/// A token that starts with `rcan2:` is a capability chain, which the
-/// principal that issued its first link decides. Any other token is a JWT. A
-/// token the relay has no verifier for is a rejection, so a client cannot get
-/// the anonymous rules by sending one.
-///
-/// Every token, and every link of a chain, must expire within
-/// `--max-token-lifetime`, unless that is `never`.
+/// A token starting with `rcan2:` is a chain, any other a JWT. A token the
+/// relay has no verifier for is rejected, never taken for no token. Every
+/// token, and every link of a chain, must expire within
+/// `--max-token-lifetime`.
 #[derive(Debug, Clone)]
 pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
@@ -62,7 +59,7 @@ struct Principal {
 }
 
 impl IrohTokens {
-    /// Creates a verifier of JWTs with `keys`, and of chains that the config's principals issued.
+    /// Creates a verifier of JWTs with `keys`, and of chains from the config's principals.
     pub(crate) fn new(
         keys: Option<KeyFile>,
         revoked: Option<Arc<dyn Revocations>>,
@@ -104,8 +101,8 @@ impl IrohTokens {
 
     /// Returns this verifier deciding pulls instead of sessions.
     ///
-    /// Its grant's subscribe half holds where a chain grants `read` and
-    /// `use`. A JWT never pulls.
+    /// A chain grants pulling where it grants `read` and `use`; a JWT never
+    /// pulls.
     pub(crate) fn for_pulls(&self) -> Self {
         Self {
             pulls: true,
@@ -175,16 +172,16 @@ impl IrohTokens {
     }
 }
 
-/// Refuses a token that never expires, or stays valid for longer than `max` from now, as `--max-token-lifetime` does.
+/// Refuses a token that never expires or outlives `max` from now (`--max-token-lifetime`).
 pub(crate) fn check_token_expiry(expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
     check_lifetime("the token", expires, max)
 }
 
 /// Refuses `what` if it never expires, or stays valid for longer than `max` from now.
 ///
-/// A `max` of [`Duration::MAX`] accepts any expiry. One second of slack keeps
-/// a chain signed for exactly `max` valid, since its expiry is one second
-/// after the last second its link names.
+/// A `max` of [`Duration::MAX`] accepts any expiry. One second of slack
+/// keeps a chain signed for exactly `max` valid, since its expiry falls one
+/// second after the last second its link names.
 fn check_lifetime(what: &str, expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
     if max == Duration::MAX {
         return Ok(());
@@ -404,7 +401,7 @@ mod tests {
             .expect_err("longer than thirty days");
     }
 
-    /// Every link must expire within the limit, so a long-lived parent cannot hide behind a short-lived child.
+    /// A long-lived parent link cannot hide behind a short-lived child.
     #[test]
     fn every_link_must_expire_within_the_lifetime_limit() {
         let (team, holder, device) = (key(1), key(2), key(3));
@@ -486,8 +483,8 @@ mod tests {
         mut config: Config,
     ) -> IrohTokens {
         let path = dir.join("keys.json");
-        let keys = keys.iter().map(|key| Arc::new((*key).clone())).collect();
-        moq_auth::KeySet { keys }
+        moq_auth::KeySet::new(keys.iter().map(|key| (*key).clone()))
+            .expect("a key set")
             .to_file(&path)
             .expect("writes the keys");
         config.auth.key = Some(path.clone());
@@ -588,11 +585,11 @@ mod tests {
             moq_auth::Key::generate(moq_auth::Algorithm::HS256, kid("unscoped")).expect("a key");
         let scoped = moq_auth::Key::generate(moq_auth::Algorithm::HS256, kid("scoped"))
             .expect("a key")
-            .with_scope(moq_auth::Scope {
-                root: String::new(),
-                publish: [prefix("demo")].into_iter().collect(),
-                subscribe: moq_net::Prefixes::all(),
-            })
+            .with_scope(moq_auth::Scope::new(
+                "",
+                [prefix("demo")].into_iter().collect::<moq_net::Prefixes>(),
+                moq_net::Prefixes::all(),
+            ))
             .expect("a scope");
         let verifier = verifier_of(dir.path(), &[&scoped, &unscoped], config(&[], true));
         let request = at_root(&device);
@@ -614,11 +611,11 @@ mod tests {
         let device = key(2);
         let own = format!("live/{}/cam", device.public());
         let dir = tempfile::tempdir().expect("a temp dir");
-        let scope = moq_auth::Scope {
-            root: "spaces/team".to_owned(),
-            publish: moq_net::Prefixes::all(),
-            subscribe: moq_net::Prefixes::all(),
-        };
+        let scope = moq_auth::Scope::new(
+            "spaces/team",
+            moq_net::Prefixes::all(),
+            moq_net::Prefixes::all(),
+        );
         let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
             .expect("a key")
             .with_scope(scope)

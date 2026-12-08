@@ -1,28 +1,26 @@
 //! A media relay that serves iroh-live broadcasts to browsers, native moq clients and iroh nodes.
 //!
-//! An *identified* client proved its endpoint key in the handshake: an iroh
-//! node, over iroh. An *unidentified* client is known only by the bearer
-//! token it presents, if any: a browser over WebTransport, or a native moq
-//! client such as OBS or the `moq` CLI over QUIC. What each session may
-//! read and publish depends on the relay's access mode.
+//! An *identified* client is an iroh node that proved its endpoint key in the
+//! handshake. An *unidentified* client, a browser over WebTransport or a
+//! native moq client over QUIC, is known only by the bearer token it
+//! presents, if any.
 //!
 //! A relay needs an access setting to start. Any `--auth-*` or `--rcan-*`
 //! flag makes it *private*: a session gets what its token grants, or the
 //! `--auth-public-*` prefixes without one. Unidentified clients present
-//! bearer tokens (JWTs), and identified clients bearer tokens or key-bound
-//! rcan chains. `--auth-open` makes it *open* instead: it verifies no
-//! tokens, every session reads every broadcast, an identified client
-//! publishes only at its own paths ([`relay_policy`]), and an unidentified
-//! one only under `anon/`.
+//! bearer tokens (JWTs); identified clients present bearer tokens or
+//! key-bound rcan chains. `--auth-open` makes it *open*: no tokens are
+//! verified, every session reads everything, identified clients publish only
+//! at their own paths ([`relay_policy`]) and unidentified ones only under
+//! `anon/`.
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
-//! its publisher, within the [`PullLimits`]. The media relay reference in the
-//! iroh-live docs lists the access and pull rules.
+//! its publisher, within the [`PullLimits`].
 //!
 //! # Examples
 //!
-//! The relay binary is [`run`] behind a command line, which another CLI gets
-//! by flattening [`Config`] into its arguments:
+//! The relay binary is [`run`] behind a command line; another CLI can flatten
+//! [`Config`] into its arguments:
 //!
 //! ```no_run
 //! use clap::{CommandFactory, FromArgMatches, Parser};
@@ -46,10 +44,8 @@
 //! ```
 //!
 //! An application that embeds the relay owns the endpoint and its router.
-//! [`Relay::bind`] binds the listeners of unidentified clients, [`Relay::mount`] adds the
-//! relay to the router next to the application's own protocols, and
-//! [`Relay::run`] serves. This relay admits only the iroh clients in a
-//! contact list, under its own rules, and serves one more HTTP route:
+//! This one admits only the iroh clients in a contact list and serves one
+//! more HTTP route:
 //!
 //! ```no_run
 //! # use iroh::{endpoint::Connection, protocol::{AcceptError, ProtocolHandler}};
@@ -151,10 +147,8 @@ static WEB_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/web/dist");
 
 /// Configuration for the media relay server, as clap arguments.
 ///
-/// A relay needs an access setting: `--auth-open`, or any other `--auth-*`
-/// or `--rcan-*` flag, which makes it private, see the crate docs. Start
-/// from [`Config::default`], which holds the command line's defaults, to
-/// build one in code, and set an access setting on it.
+/// A relay needs an access setting (see the crate docs). In code, start from
+/// [`Config::default`], the empty command line, and set one.
 #[derive(Args, Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
@@ -207,13 +201,11 @@ pub struct Config {
     #[command(flatten)]
     pub auth: AuthConfig,
 
-    /// Lets every session the relay admits to read a ticket's path pull it.
+    /// Lets any session that may read a ticket's path pull it.
     ///
-    /// A pull makes the relay dial an endpoint the client chose. Without this
-    /// flag only an rcan chain that grants pulling may do that. With it, on a
-    /// relay opened with --auth-open anyone may, and on a private one so may a
-    /// session without a token whose public prefixes reach the path. Meant
-    /// for local and development use.
+    /// A pull makes the relay dial an endpoint the client chose, so without
+    /// this flag only an rcan chain that grants pulling may. Meant for local
+    /// and development use.
     #[arg(long)]
     pub open_pulls: bool,
 
@@ -234,32 +226,27 @@ pub struct Config {
 pub struct AuthConfig {
     /// Opens the relay: every session reads every broadcast, and no token is verified.
     ///
-    /// Unidentified clients publish under `anon/`, and identified (iroh)
-    /// clients at their own paths. Anyone who reaches the relay reads everything on it, so it suits local
-    /// and development use. It contradicts every other access setting.
+    /// Unidentified clients publish under `anon/`, iroh clients at their own
+    /// paths. Meant for local and development use; conflicts with every other
+    /// access setting.
     #[arg(id = "auth_open", long = "auth-open")]
     pub open: bool,
 
     /// Verifies JWTs with the keys in this file, and makes the relay private.
     ///
-    /// The file holds a JWK or a JWK set, as `moq auth` writes them, and is a
-    /// regular file, since the relay reads it again: not a pipe. A JWT is
-    /// a bearer token, so prefer --rcan-principal chains for iroh clients.
-    /// The relay reads the file again when it changes, and decides every live
-    /// session again within a second: a session whose token no longer
-    /// verifies ends, whatever its client.
+    /// The file holds a JWK or JWK set, as `moq auth` writes them, and must be
+    /// a regular file. On change the relay reloads it and ends, within a
+    /// second, every session whose token no longer verifies.
     #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
     pub key: Option<PathBuf>,
 
-    /// Asks this auth server about every unidentified client's session, as moq-relay does, and makes the relay private.
+    /// Lets this auth server admit unidentified clients, and makes the relay private.
     ///
-    /// The server decides unidentified clients only, and alone:
-    /// --max-token-lifetime, --max-session and the relay's refusal of chains
-    /// then hold for identified (iroh) clients only. Those present tokens that --auth-key or --rcan-principal
-    /// verify, and are refused without them. The rule that keeps publishing
-    /// under `live/` and `rooms/` to own paths holds for identified clients
-    /// only too: the server must never grant an unidentified client
-    /// publishing there, and the relay warns at startup.
+    /// The server alone decides unidentified clients, so --max-token-lifetime,
+    /// --max-session and the own-path rule for `live/` and `rooms/` then hold
+    /// for iroh clients only; the server must never grant publishing there.
+    /// iroh clients still need a token that --auth-key or --rcan-principal
+    /// verifies.
     #[arg(
         id = "auth_url",
         long = "auth-url",
@@ -283,10 +270,9 @@ pub struct AuthConfig {
 
     /// Lets sessions without a token publish under these prefixes, and makes the relay private.
     ///
-    /// With `--auth-public-subscribe`, it sets the relay's public area. A
-    /// prefix covers its path and every path beneath it, and `""` covers
-    /// every path. Wildcards are refused. A publish prefix may not reach a
-    /// publisher's own paths, see the relay reference.
+    /// A prefix covers its path and every path beneath it; `""` covers every
+    /// path. Wildcards are refused, and a publish prefix may not reach
+    /// `live/` or `rooms/` own paths.
     #[arg(
         id = "auth_public_publish",
         long = "auth-public-publish",
@@ -304,13 +290,13 @@ pub struct AuthConfig {
     )]
     pub public_subscribe: Vec<Prefix>,
 
-    /// Accepts rcan capability chains that this key issued, from iroh clients, and makes the relay private.
+    /// Accepts rcan chains issued by this key from iroh clients, and makes the relay private.
     ///
-    /// `KEY` is the principal's key as `irl key` prints it, and `ROOT` an
-    /// optional literal path that limits what its chains grant. An `@` with
-    /// nothing after it is refused. Repeatable, once per key.
-    /// A chain grants the moq path `P` as the resource `moq/P/`: `read`
-    /// subscribes, `write` publishes, and `read` with `use` pulls.
+    /// `KEY` is printed by `irl key`, and `ROOT` is an optional literal path
+    /// that limits what its chains grant. An `@` with nothing after it is
+    /// refused. Repeatable, once per key. A chain grants path `P` as the
+    /// resource `moq/P/`: `read` subscribes, `write` publishes, and `read`
+    /// with `use` pulls.
     #[arg(
         id = "rcan_principal",
         long = "rcan-principal",
@@ -331,33 +317,27 @@ pub struct AuthConfig {
 
     /// Refuses tokens that stay valid for longer than this, JWTs and rcan chains alike.
     ///
-    /// Measured from when the token is presented. It bounds a leaked token,
-    /// since the relay can revoke a JWT only by its key. `never` also accepts
-    /// tokens that never expire, which leaves --max-session as the only bound.
-    /// In code, `never` is [`Duration::MAX`].
+    /// Measured from when the token is presented; bounds the use of a leaked
+    /// token. `never` ([`Duration::MAX`]) also accepts tokens without expiry.
     #[arg(long, value_name = "DURATION", default_value = "30d", value_parser = parse_lifetime)]
     #[serde(deserialize_with = "lifetime")]
     pub max_token_lifetime: Duration,
 
     /// Bounds how long a session admitted with a token lasts.
     ///
-    /// At this bound the relay sends an identified (iroh) client a GOAWAY, and
-    /// the client dials a new session with the same token. An unidentified
-    /// client's session closes as expired, and the client dials again.
+    /// At this bound an iroh client gets a GOAWAY and reconnects with the same
+    /// token; an unidentified client's session closes as expired.
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = humantime::parse_duration)]
     #[serde(with = "humantime_serde")]
     pub max_session: Duration,
 }
 
-/// Which iroh clients also publish at their own paths, as `--auth-own-paths` takes it.
-///
-/// Their own paths are `live/<id>/...` and `rooms/<id>/...`, which name the
-/// client's endpoint id.
+/// Which iroh clients also publish at their own paths, `live/<id>/...` and `rooms/<id>/...`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum OwnPaths {
-    /// No client: a token grants what it states, cut to own paths under `live/` and `rooms/`.
+    /// No client: a token grants what it states, limited to own paths under `live/` and `rooms/`.
     #[default]
     None,
     /// Clients with a chain from a principal without a root, or a JWT that publishes somewhere and may grant every path.
@@ -366,9 +346,7 @@ pub enum OwnPaths {
     /// read-only one, such as a viewer link, never adds them. The JWT must
     /// be rooted at `/` and signed by a key without a scope.
     Tokens,
-    /// Every client, with a token or without, and whatever its token grants.
-    ///
-    /// Anyone can make a new endpoint id, so anyone may publish.
+    /// Every client, with or without a token, which lets anyone publish.
     Everyone,
 }
 
@@ -382,7 +360,7 @@ fn from_empty_command_line<T: Args + FromArgMatches>() -> T {
 }
 
 impl Default for Config {
-    /// Returns the config of an empty command line, on port 4443 and without an access setting.
+    /// Returns the config of an empty command line, which sets no access.
     fn default() -> Self {
         from_empty_command_line()
     }
@@ -588,16 +566,13 @@ fn parse_lifetime(text: &str) -> Result<Duration, humantime::DurationError> {
 
 /// Runs a relay with `config` on the [default endpoint](bind_endpoint), as the CLI does.
 ///
-/// It is [`Relay::bind`], [`Relay::mount`] on a router of its own, and
-/// [`Relay::run`], with signals. It prints the relay's endpoint id, its
-/// access and the addresses it listens at to stdout, for an operator and for
-/// the browser tests.
+/// Prints the endpoint id, access and listen addresses to stdout.
 ///
 /// # Errors
 ///
-/// Fails with [`Error::InvalidConfig`] if the access settings are missing,
-/// or the access, listener or TLS settings contradict each other, before it
-/// binds anything, and as [`bind_endpoint`] and [`Relay::bind`] do.
+/// Fails with [`Error::InvalidConfig`] before binding if the access settings
+/// are missing, or the access, listener or TLS settings contradict each
+/// other, and as [`bind_endpoint`] and [`Relay::bind`] do.
 pub async fn run(config: Config) -> Result<(), Error> {
     config.validate()?;
     let endpoint = bind_endpoint().await?;
@@ -666,9 +641,8 @@ fn print_startup(relay: &Relay) {
 
 /// Returns `bind` with a port that is free over both UDP and TCP, when `bind` asks for any port.
 ///
-/// The probe sockets close before moq-relay binds the port, so another
-/// process can take it in between, and the media relay then fails to start rather
-/// than serve QUIC and HTTP on different ports.
+/// The probe sockets close before moq-relay binds, so another process can
+/// take the port in between, and the relay then fails to start.
 pub(crate) fn shared_port(bind: SocketAddr) -> std::io::Result<SocketAddr> {
     if bind.port() != 0 {
         return Ok(bind);
