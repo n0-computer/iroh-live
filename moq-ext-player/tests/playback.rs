@@ -472,7 +472,7 @@ fn pattern_with(
 #[tokio::test]
 async fn a_player_keeps_playing_when_its_route_goes() {
     let (origin, driver) = moq_net::origin::Producer::new(Default::default());
-    let driver = tokio::spawn(moq_net::time::run(driver));
+    let driver = tokio::spawn(moq_net::clock::run(driver));
     // The same path twice, as a direct peer and a relay would carry it. The
     // cheaper direct route serves first.
     let direct_route = serve(&origin, 1, moq_video::Size::new(320, 180));
@@ -600,7 +600,7 @@ fn widest(subscription: &moq_net::track::Subscription) -> Option<Duration> {
         .iter()
         .try_fold(Duration::ZERO, |widest, range| match range.start {
             Start::Live { max, .. } => max.map(|max| widest.max(max)),
-            Start::Oldest | Start::Time(_) => None,
+            _ => None,
         })
 }
 

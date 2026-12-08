@@ -34,6 +34,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use moq_net::SessionError;
 use n0_future::future;
 
 #[cfg(feature = "jwt")]
@@ -170,30 +171,30 @@ impl From<Grant> for Authorization {
 /// The peer sees [`code`](Self::code), and [`reason`](Self::reason) stays local.
 #[derive(Debug, Clone)]
 pub struct Rejection {
-    code: moq_net::Error,
+    code: moq_net::SessionError,
     reason: String,
 }
 
 impl Rejection {
-    /// Creates a rejection that closes the session with [`moq_net::Error::Unauthorized`].
+    /// Creates a rejection that closes the session with [`moq_net::SessionError::Unauthorized`].
     #[must_use]
     pub fn new(reason: impl Into<String>) -> Self {
         Self {
-            code: moq_net::Error::Unauthorized,
+            code: SessionError::Unauthorized,
             reason: reason.into(),
         }
     }
 
-    /// Returns this rejection with another close code, such as [`moq_net::Error::App`].
+    /// Returns this rejection with another close code, such as [`moq_net::SessionError::App`].
     #[must_use]
-    pub fn with_code(mut self, code: moq_net::Error) -> Self {
+    pub fn with_code(mut self, code: moq_net::SessionError) -> Self {
         self.code = code;
         self
     }
 
     /// Returns the code the session closes with.
     #[must_use]
-    pub fn code(&self) -> &moq_net::Error {
+    pub fn code(&self) -> &moq_net::SessionError {
         &self.code
     }
 
@@ -364,7 +365,7 @@ where
 /// Asks `policy` about `request` within `timeout`, as a node does before it admits a session.
 ///
 /// A policy that takes longer is a rejection with
-/// [`moq_net::Error::Timeout`].
+/// [`moq_net::SessionError::Timeout`].
 ///
 /// Needs a tokio runtime with time enabled. Dropping the future drops the
 /// policy's.
@@ -380,7 +381,7 @@ pub async fn decide_within<P: PeerId>(
 
 /// Returns the rejection of a policy that did not decide in time.
 fn too_slow() -> Rejection {
-    Rejection::new("the policy did not decide in time").with_code(moq_net::Error::Timeout)
+    Rejection::new("the policy did not decide in time").with_code(SessionError::Timeout)
 }
 
 #[cfg(test)]

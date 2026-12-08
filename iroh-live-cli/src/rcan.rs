@@ -124,9 +124,9 @@ fn delegate(key: &iroh::SecretKey, args: &RcanDelegateArgs) -> Result<Chain> {
     delegated.map_err(|err| anyerr!("cannot delegate the chain: {err}"))
 }
 
-/// Returns the capability with the prefixes `grant` names, and pulls under its subscribe prefixes with `--pull`.
+/// Returns the capability `grant` names, with `--pull` granting pulls under its subscribe prefixes.
 ///
-/// Refuses `--pull` without a subscribe prefix, which would grant no pull.
+/// Refuses `--pull` without a subscribe prefix.
 fn capability(grant: &RcanGrantArgs) -> Result<MoqCapability> {
     let subscribe: Prefixes = match grant.subscribe_all {
         true => Prefixes::all(),
@@ -208,8 +208,8 @@ fn public_key(key: &[u8; 32]) -> Result<PublicKey> {
 
 /// Returns the token in the file at `path`, or `-` for standard input.
 ///
-/// A file in a chain's binary form, as `irl rcan mint --out` writes it,
-/// yields the chain's token. Any other file holds the token as text.
+/// A binary chain file, as `irl rcan mint --out` writes it, yields the
+/// chain's token; any other file holds the token as text.
 pub(crate) fn read_token_file(path: &Path) -> Result<String> {
     let bytes = read_input(path)?;
     if is_binary(&bytes) {
