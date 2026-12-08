@@ -304,9 +304,9 @@ mod tests {
         });
 
         let mut samples: Vec<f32> = Vec::new();
-        while let Ok(frame) = rx.blocking_recv() {
+        while let Ok(pcm) = rx.blocking_recv() {
             samples.extend(
-                frame
+                pcm.frame
                     .data
                     .as_chunks::<4>()
                     .0

@@ -85,6 +85,11 @@ pub struct PcmFrame {
     pub frame: audio::Frame,
     /// When the producer pushed the frame into its sender.
     pub sent_at: Instant,
+    /// Whether the source lost audio between the previous frame and this one.
+    ///
+    /// An encoder starts its timeline again at this frame's timestamp, so the
+    /// lost time stays in the timestamps.
+    pub gap: bool,
 }
 
 impl std::ops::Deref for PcmFrame {
@@ -110,6 +115,7 @@ impl Sink<audio::Frame> for PcmFanout {
         let _ = self.send(PcmFrame {
             frame,
             sent_at: Instant::now(),
+            gap: false,
         });
     }
 }

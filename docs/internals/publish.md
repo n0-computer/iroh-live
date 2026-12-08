@@ -144,6 +144,24 @@ source that fails to open leaves the broadcast as it was. Then it calls
 - `tone(hz, layout)` and `test_pattern(layout)` generate sound.
 - `push(format)` returns a `FrameSender` for PCM the application produces,
   and `spawn(name, format, run)` runs a producer on a thread of its own.
+- `ring(format)` returns an `AudioRing` for PCM from an audio device's
+  callback. Its `push` copies the samples into a lock-free ring of 640 ms
+  and their length, timestamp and sequence number into a ring of headers
+  beside it. Both rings are written once when created, so the callback
+  never takes their first page faults. A push never allocates, locks or
+  blocks. A thread drains both every 5 ms into the fan-out, joining packets
+  that follow each other into frames of at least 20 ms, so the fan-out's
+  100 frames still hold two seconds. While no broadcast reads the source,
+  it drains every 100 ms and discards. The drain polls because waking a
+  thread or a task from the callback would leave it for the kernel or a
+  scheduler. A push that does not fit is refused whole with
+  `PushError::Full`, and the drain sees the hole in the sequence numbers.
+  It also compares each packet's timestamp with where the previous packet
+  ended, and takes a difference over 20 ms as a jump. Either way it marks
+  the next frame as a gap, and the encode loop starts its timeline again at
+  the frame's own timestamp, so the lost time stays in the PTS. Dropping
+  the ring ends the source, and once the source is gone the drain stops
+  and pushes return `PushError::Closed`.
 
 For echo cancellation, the config's `aec` holds the canceller of the speaker's
 `playback::Engine`, from `Engine::canceller` (needs the `aec` feature). The
