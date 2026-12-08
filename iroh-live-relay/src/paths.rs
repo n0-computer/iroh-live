@@ -1,10 +1,8 @@
 //! Which paths name an iroh publisher, and who may publish at them.
 //!
-//! A viewer takes a broadcast at `live/<id>/...` or `rooms/<id>/...` for
-//! the publisher `<id>` names, so the relay lets only that publisher put one
-//! there. These are the publisher's *own paths*. This module holds the rule
-//! once: the layouts that name an owner, the roots they live under, and the
-//! cut that keeps any grant to its holder's own paths there.
+//! A viewer takes a broadcast at `live/<id>/...` or `rooms/<id>/...` as
+//! published by `<id>`, so only that publisher may publish there: these are
+//! its *own paths*.
 
 use iroh::EndpointId;
 use iroh_live_node::{
@@ -25,9 +23,7 @@ pub(crate) fn ownership() -> (LiveLayout, RoomsLayout) {
 
 /// Returns the policy of an open relay for iroh clients.
 ///
-/// It admits every client to read the whole cluster and to publish at its
-/// own paths: its own `live/` broadcasts and its room broadcasts, at the
-/// paths that name its endpoint id.
+/// Every client reads everything and publishes at its own paths.
 #[must_use]
 pub fn relay_policy() -> impl Policy<EndpointId> + Clone {
     layout::policy(ownership())
@@ -48,7 +44,7 @@ pub(crate) fn reaches_owned(prefix: &Prefix) -> bool {
     OWNED_ROOTS.iter().any(|root| prefix.overlaps(root))
 }
 
-/// Returns the [`OWNED_ROOTS`] for a message, each with its slash, joined by `conjunction`: `live/ and rooms/`.
+/// Returns the [`OWNED_ROOTS`] for a message, joined by `conjunction`, as in `live/ and rooms/`.
 pub(crate) fn owned_roots(conjunction: &str) -> String {
     OWNED_ROOTS
         .iter()
@@ -57,14 +53,12 @@ pub(crate) fn owned_roots(conjunction: &str) -> String {
         .join(&format!(" {conjunction} "))
 }
 
-/// Returns `publish`, rooted at `root`, with every prefix that reaches the [`OWNED_ROOTS`] cut to `peer`'s own paths.
+/// Returns `publish`, relative to `root`, with every prefix that reaches the [`OWNED_ROOTS`] limited to `peer`'s own paths.
 ///
-/// A prefix outside the roots stays. One that reaches them keeps only the
-/// part of `peer`'s own paths it covers, and a session without a peer, a
-/// browser or another unidentified client, keeps nothing of it. A prefix set cannot hold "everything but
-/// these roots", so a prefix above them, such as `""`, is cut to the own
-/// paths alone. `root` is the path the prefixes are relative to, `""` for
-/// an absolute grant. A prefix that does not fit under `root` is dropped.
+/// Prefixes outside the roots stay; without a `peer` nothing under the roots
+/// stays. A prefix above the roots, such as `""`, keeps only the own paths,
+/// since a prefix set cannot express "everything but these roots". `root` is
+/// `""` for an absolute grant.
 pub(crate) fn own_publish(publish: &Prefixes, root: &str, peer: Option<EndpointId>) -> Prefixes {
     let own = peer.map(own_paths).unwrap_or_default();
     let mut kept = Prefixes::new();
@@ -110,7 +104,7 @@ mod tests {
         assert_eq!(owned_roots("and"), "live/ and rooms/");
     }
 
-    /// An identified client's grant reaches the roots only at its own paths, and an unidentified one's not at all.
+    /// Under the roots an identified client keeps only its own paths, an unidentified one nothing.
     #[test]
     fn a_publish_grant_reaches_the_roots_only_at_own_paths() {
         let (me, other) = (peer(1), peer(2));
@@ -145,7 +139,7 @@ mod tests {
         );
     }
 
-    /// A grant rooted at the dialed path is cut where it lands, and stays relative to that path.
+    /// A grant rooted at the dialed path is limited where it lands and stays relative.
     #[test]
     fn a_rooted_grant_is_cut_where_it_lands() {
         let me = peer(1);

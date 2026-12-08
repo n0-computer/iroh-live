@@ -263,7 +263,7 @@ mod window {
         ui::{BUTTON, CursorIdle, Pending, RemoteView},
     };
 
-    /// The top bar title while nothing is playing.
+    /// The control bar title while nothing is playing.
     const IDLE_TITLE: &str = "irl watch";
 
     /// How many characters of a broadcast name a button label shows.
@@ -434,7 +434,7 @@ mod window {
 
     /// A broadcast on screen.
     struct Watching {
-        /// The broadcast name, shown in the top bar.
+        /// The broadcast name, shown in the control bar.
         title: String,
         /// The dialed broadcast, to come back to after a trip to the scanner.
         target: Target,
@@ -740,7 +740,7 @@ mod window {
                 }
                 rescan = ui.add_sized(BUTTON, egui::Button::new("Scan")).clicked();
             });
-            crate::ui::top_bar(ui, ctx, IDLE_TITLE);
+            crate::ui::bottom_bar(ctx, "idle-controls", IDLE_TITLE, |_| {});
 
             match (back, rescan, previous) {
                 (true, _, Some(previous)) => {
@@ -758,18 +758,12 @@ mod window {
                 screen.view.draw(ui);
                 previous = screen.previous.clone();
             }
-            crate::ui::top_bar(ui, ctx, IDLE_TITLE);
 
             let message = self.message.clone();
-            if message.is_none() && previous.is_none() {
-                return;
-            }
             let mut back = false;
-            crate::ui::control_panel(ctx, "scan-controls", |ui| {
+            crate::ui::bottom_bar(ctx, "scan-controls", IDLE_TITLE, |ui| {
                 if let Some(previous) = &previous {
-                    back = ui
-                        .add_sized(BUTTON, egui::Button::new(back_label(&previous.name)))
-                        .clicked();
+                    back = ui.button(back_label(&previous.name)).clicked();
                 }
                 if let Some(message) = &message {
                     ui.colored_label(egui::Color32::LIGHT_RED, message);
@@ -798,15 +792,21 @@ mod window {
                 ui.add_space(16.0);
                 cancel = ui.add_sized(BUTTON, egui::Button::new("Cancel")).clicked();
             });
-            crate::ui::top_bar(ui, ctx, IDLE_TITLE);
+            crate::ui::bottom_bar(ctx, "connecting-controls", IDLE_TITLE, |_| {});
             if cancel {
                 self.cancel_dial(&name, previous);
             }
         }
 
-        /// Draws the picture, and the overlay while the pointer moves.
+        /// Draws the picture, and the control bar while the pointer moves.
+        ///
+        /// The bar runs along the bottom of the window, with the stats
+        /// overlay of `--debug` stacked on top of it. Both stay up while
+        /// the pointer is on the bar, a picker is open, or a stats panel
+        /// is expanded.
         fn watch_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-            let show_overlay = self.cursor.update(ctx, self.overlay_expanded());
+            let pinned = crate::ui::controls_pinned(ctx) || self.overlay_expanded();
+            let show_controls = self.cursor.update(ctx, pinned);
             let available = ui.available_size();
             let video_rect = egui::Rect::from_min_size(ui.cursor().min, available);
 
@@ -814,22 +814,22 @@ mod window {
                 return;
             };
             watching.remote.draw(ui, available);
-            if !show_overlay {
+            if !show_controls {
                 return;
             }
 
-            let title = watching.title.clone();
-            crate::ui::top_bar(ui, ctx, &title);
-            watching.remote.draw_overlay(ui, video_rect);
-
             let mut rescan = false;
-            crate::ui::control_panel(ctx, "watch-controls", |ui| {
+            let bar = crate::ui::bottom_bar(ctx, "watch-controls", &watching.title, |ui| {
                 watching.remote.controls(ui, "watch");
                 rescan = ui
                     .button("Scan")
                     .on_hover_text("Read a new ticket off a QR code")
                     .clicked();
             });
+            if self.options.playback.debug {
+                let above_bar = video_rect.with_max_y(bar.min.y);
+                watching.remote.draw_overlay(ui, above_bar);
+            }
             let previous = rescan.then(|| watching.previous());
             if let Some(previous) = previous {
                 self.enter_scan(ctx, Some(previous));

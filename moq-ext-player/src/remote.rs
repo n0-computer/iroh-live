@@ -412,7 +412,7 @@ impl LocalOrigin {
     fn new() -> Self {
         let (origin, driver) = moq_net::origin::Producer::new(moq_net::origin::Config::default());
         let driver = n0_future::task::spawn(async move {
-            let err = moq_net::time::run(driver).await;
+            let err = moq_net::clock::run(driver).await;
             debug!(error = %err, "the moq-mux source's route table stopped");
         });
         Self {
@@ -560,11 +560,8 @@ async fn read_catalog(consumer: &moq_net::broadcast::Consumer, catalogs: &Catalo
                 missing.send_if_modified(|missing| std::mem::replace(missing, false));
                 break reader;
             }
-            // A local origin answers `NotFound`. A peer's answer arrives as a
-            // stream error.
-            Err(moq_mux::Error::Moq(
-                moq_net::Error::NotFound | moq_net::Error::Stream(moq_net::StreamError::NotFound),
-            )) => {
+            // A local origin and a peer both answer with a stream error.
+            Err(moq_mux::Error::Moq(moq_net::Error::Stream(moq_net::StreamError::NotFound))) => {
                 debug!(?retry, "no catalog track yet, asking again");
                 missing.send_if_modified(|missing| !std::mem::replace(missing, true));
                 tokio::select! {
@@ -741,7 +738,7 @@ mod tests {
     #[tokio::test]
     async fn a_resolved_broadcast_closes_once_its_route_is_gone() {
         let (origin, driver) = moq_net::origin::Producer::new(Default::default());
-        let _driver = AbortOnDropHandle::new(n0_future::task::spawn(moq_net::time::run(driver)));
+        let _driver = AbortOnDropHandle::new(n0_future::task::spawn(moq_net::clock::run(driver)));
         let published = origin
             .route("live/cam", RouteOptions::default())
             .expect("published");
@@ -768,7 +765,7 @@ mod tests {
     #[tokio::test]
     async fn a_takeover_switches_while_the_old_instance_lives() {
         let (origin, driver) = moq_net::origin::Producer::new(Default::default());
-        let _driver = AbortOnDropHandle::new(n0_future::task::spawn(moq_net::time::run(driver)));
+        let _driver = AbortOnDropHandle::new(n0_future::task::spawn(moq_net::clock::run(driver)));
         let _first = origin
             .route(
                 "live/cam",
@@ -810,7 +807,7 @@ mod tests {
     #[tokio::test]
     async fn a_routed_broadcast_survives_a_change_of_route() {
         let (origin, driver) = moq_net::origin::Producer::new(Default::default());
-        let _driver = AbortOnDropHandle::new(n0_future::task::spawn(moq_net::time::run(driver)));
+        let _driver = AbortOnDropHandle::new(n0_future::task::spawn(moq_net::clock::run(driver)));
         let first = origin
             .route("live/cam", RouteOptions::default())
             .expect("published");

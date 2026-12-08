@@ -45,13 +45,14 @@
 mod publish;
 mod stats;
 
-pub use moq_ext_json::{ValueError, ValueWriter};
+pub use moq_ext_json::{ValueError, ValueOpts, ValueWriter};
 pub use moq_ext_sources::{Error, SlotState, SourceClosed};
 
 pub use self::{
     publish::{
-        AudioEncoding, LocalBroadcast, MediaSpec, PublishStatus, PublishTiming, RenditionState,
-        VideoEncoding, VideoRendition,
+        AudioEncoding, AudioFrameTiming, AudioTimings, LocalBroadcast, MediaSpec, PublishStatus,
+        PublishTiming, RenditionState, Timings, VideoEncoding, VideoFrameTiming, VideoRendition,
+        VideoTimings,
     },
     stats::{AudioEncodeStats, EncodeStats, PublishStats},
 };

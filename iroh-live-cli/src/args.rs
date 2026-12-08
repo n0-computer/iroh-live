@@ -65,7 +65,7 @@ pub(crate) struct TransportArgs {
 pub(crate) struct RelayTokenArgs {
     /// Presents this token to --relay: a JWT, or an rcan capability chain.
     ///
-    /// Other users of this machine can read a command line, so prefer
+    /// Other local users can read a command line, so prefer
     /// --relay-token-file. irl publish also reads the IRL_RELAY_TOKEN
     /// environment variable, only with --relay and without either flag.
     /// irl watch never reads it, so it goes to no relay a viewer is
@@ -80,8 +80,7 @@ pub(crate) struct RelayTokenArgs {
 
     /// Presents the token in this file to --relay: a JWT, or an rcan capability chain.
     ///
-    /// A chain may be in its token form or its binary form, as `irl rcan
-    /// mint --out` writes it.
+    /// A chain may be a token or the binary file `irl rcan mint --out` writes.
     #[arg(long, value_name = "PATH", requires = "relay")]
     pub(crate) relay_token_file: Option<PathBuf>,
 }
@@ -117,14 +116,12 @@ fn parse_path(path: &str) -> std::result::Result<moq_net::Path, moq_net::path::E
 }
 
 impl TransportArgs {
-    /// Returns the token to present to the relay, from --relay-token, its file, or its variable.
-    ///
-    /// The flags win over the variable, which counts only with --relay.
+    /// Returns the relay token from --relay-token, its file, or IRL_RELAY_TOKEN, in that order.
     pub(crate) fn relay_token(&self) -> Result<Option<Token>> {
         self.relay_token_from(std::env::var(RELAY_TOKEN_VAR).ok())
     }
 
-    /// Returns the token to present to the relay, with `var` as the variable's value.
+    /// Returns the relay token, with `var` as the variable's value.
     pub(crate) fn relay_token_from(&self, var: Option<String>) -> Result<Option<Token>> {
         self.relay_token.token(self.relay, var)
     }
@@ -147,7 +144,7 @@ impl TransportArgs {
     }
 }
 
-/// Returns the `which` token of a flag, of its file, or of an environment variable, in that order.
+/// Returns the `which` token from a flag, a file, or an environment variable, in that order.
 fn read_token(
     flag: Option<&Token>,
     file: Option<&std::path::Path>,
@@ -471,6 +468,13 @@ pub(crate) struct PlaybackArgs {
     /// Trade between delay and smooth playback.
     #[arg(long, value_enum, default_value_t = LatencyArg::default())]
     pub(crate) latency: LatencyArg,
+
+    /// Show the stats overlay over the video.
+    ///
+    /// It shows the link, decoding, audio and frame timing figures, each a
+    /// section that opens a panel with sparklines.
+    #[arg(long)]
+    pub(crate) debug: bool,
 }
 
 /// How long the player holds frames back to absorb late arrivals.
@@ -679,9 +683,7 @@ pub(crate) enum RcanCommand {
 pub(crate) struct RcanGrantArgs {
     /// A path prefix the holder may subscribe under. Repeatable.
     ///
-    /// In the chain it is the resource `moq/<prefix>/` with the `read` verb.
-    /// An empty prefix is refused, since it covers every path: use
-    /// --subscribe-all for that.
+    /// An empty prefix is refused; use --subscribe-all for every path.
     #[arg(long, value_name = "PREFIX", value_parser = prefix_arg)]
     pub(crate) subscribe: Vec<moq_net::Prefix>,
 
@@ -691,22 +693,20 @@ pub(crate) struct RcanGrantArgs {
 
     /// A path prefix the holder may publish under. Repeatable.
     ///
-    /// In the chain it is the resource `moq/<prefix>/` with the `write` verb.
-    /// An empty prefix is refused, since it covers every path.
+    /// An empty prefix is refused.
     #[arg(long, value_name = "PREFIX", value_parser = prefix_arg)]
     pub(crate) publish: Vec<moq_net::Prefix>,
 
     /// Lets the holder have a relay pull tickets under its --subscribe prefixes.
     ///
-    /// In the chain it is the `use` verb next to `read` on the same resources.
-    /// It needs --subscribe or --subscribe-all.
+    /// Needs --subscribe or --subscribe-all.
     #[arg(long)]
     pub(crate) pull: bool,
 
     /// How long the new link is valid, such as 15m, 8h or 7d.
     ///
-    /// `M` is refused, since it reads as months. A relay refuses a chain
-    /// valid for longer than its --max-token-lifetime, 30 days by default.
+    /// A relay refuses chains valid longer than its --max-token-lifetime,
+    /// 30 days by default.
     #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = humantime::parse_duration)]
     pub(crate) ttl: std::time::Duration,
 
@@ -717,8 +717,7 @@ pub(crate) struct RcanGrantArgs {
 
 /// Parses a non-empty path prefix, for `--subscribe` and `--publish`.
 ///
-/// The empty prefix covers every path, and an empty shell variable spells
-/// it by accident.
+/// An empty prefix covers every path and is easy to pass by accident.
 fn prefix_arg(text: &str) -> std::result::Result<moq_net::Prefix, String> {
     if text.trim().is_empty() {
         return Err("an empty prefix covers every path; name a prefix, or use \
@@ -733,8 +732,7 @@ fn prefix_arg(text: &str) -> std::result::Result<moq_net::Prefix, String> {
 pub(crate) struct RcanMintArgs {
     /// Name of the stored principal key that signs.
     ///
-    /// Keep principal keys on the operator's machine, and do not publish
-    /// with them.
+    /// Keep principal keys on the operator's machine; do not publish with them.
     #[arg(long, value_name = "NAME")]
     pub(crate) key: String,
 
@@ -744,11 +742,10 @@ pub(crate) struct RcanMintArgs {
 
     /// Grants subscribing and publishing under every path.
     ///
-    /// iroh-live-relay keeps publishing under `live/` and `rooms/` to the
-    /// holder's own paths, those that name its key, whatever a chain grants.
-    /// A grant cannot leave those out of every path, so there this chain
-    /// publishes at the holder's own paths only. For more, pass
-    /// --subscribe-all and a --publish for each prefix.
+    /// iroh-live-relay limits an every-path publish grant to the holder's own
+    /// paths (`live/<key>/...`, `rooms/<key>/...`), so this chain publishes
+    /// nowhere else. For more, pass --subscribe-all and a --publish for each
+    /// prefix.
     #[arg(long, conflicts_with_all = ["subscribe", "subscribe_all", "publish"])]
     pub(crate) all: bool,
 
@@ -772,9 +769,8 @@ pub(crate) struct RcanDelegateArgs {
 
     /// Narrows the new link to the --subscribe, --publish and --pull it names.
     ///
-    /// Without --subscribe, --subscribe-all and --publish the new link
-    /// passes on the chain's whole grant. With them, a grant wider than the
-    /// chain's is refused.
+    /// Without --subscribe, --subscribe-all or --publish the new link passes
+    /// on the chain's whole grant; a grant wider than the chain's is refused.
     #[command(flatten)]
     pub(crate) grant: RcanGrantArgs,
 }

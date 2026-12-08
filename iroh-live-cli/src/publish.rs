@@ -194,19 +194,17 @@ mod preview {
             }
 
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            crate::ui::top_bar(ui, &ctx, &self.ticket);
-
             let available = ui.available_size();
             let video_rect = egui::Rect::from_min_size(ui.cursor().min, available);
             let size = fit_to_aspect(available, 16.0 / 9.0);
             let image = self.view.render();
             ui.centered_and_justified(|ui| ui.add_sized(size, image));
 
-            self.overlay.show_broadcast(ui, video_rect, &self.broadcast);
-
-            crate::ui::control_panel(&ctx, "publish-controls", |ui| {
+            let bar = crate::ui::bottom_bar(&ctx, "publish-controls", &self.ticket, |ui| {
                 self.picker.ui(ui, &self.broadcast);
             });
+            let above_bar = video_rect.with_max_y(bar.min.y);
+            self.overlay.show_broadcast(ui, above_bar, &self.broadcast);
         }
 
         fn on_exit(&mut self) {
@@ -266,7 +264,7 @@ mod preview {
         }
     }
 
-    /// The video source picker in the window's control panel.
+    /// The video source picker in the window's control bar.
     ///
     /// A switch opens the new source, then sets it on the broadcast in place of
     /// the old one. If the new source fails to open, the old one keeps

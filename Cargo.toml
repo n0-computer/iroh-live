@@ -37,17 +37,17 @@ iroh-gossip = "0.103.0"
 noq-proto = { version = "1.6", default-features = false }
 iroh-tickets = "1.0.0"
 iroh-smol-kv = { version = "0.5.0", default-features = false }
-hang = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
-moq-net = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", features = ["async"] }
-moq-mux = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
-moq-json = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", features = ["async"] }
-moq-audio = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", default-features = false }
-moq-video = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", default-features = false }
-moq-auth = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", default-features = false }
-moq-relay = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", default-features = false }
-moq-tokio = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", default-features = false }
+hang = "0.22.0"
+moq-net = { version = "0.22.0", features = ["async"] }
+moq-mux = "0.22.0"
+moq-json = { version = "0.22.0", features = ["async"] }
+moq-audio = { version = "0.22.0", default-features = false }
+moq-video = { version = "0.22.0", default-features = false }
+moq-auth = { version = "0.22.0", default-features = false }
+moq-relay = { version = "0.22.0", default-features = false }
+moq-tokio = { version = "0.22.0", default-features = false }
 # moq-net's poll primitives (`Waiter`, `Bridge`, `wait`), no longer re-exported.
-kio = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
+kio = "0.7.0"
 # rcan's delegation format version 2. Its crate version is still 0.4.1, the
 # number of the version-1 release on crates.io, so bump the rev, not the version.
 rcan = { git = "https://github.com/n0-computer/rcan", rev = "302152f3d3bb2d22a2975951c24fb52c81f4f414" }
@@ -58,7 +58,7 @@ rcan = { git = "https://github.com/n0-computer/rcan", rev = "302152f3d3bb2d22a29
 eframe = { version = "0.37.0", default-features = false }
 # The wgpu moq-video renders with. `iroh_live::media::wgpu` re-exports it, so
 # an application names wgpu types without a version of its own. Bump it with
-# the moq rev.
+# moq.
 wgpu = { version = "30", default-features = false }
 egui = "0.37.0"
 egui-wgpu = "0.37.0"
@@ -92,13 +92,3 @@ absolute_paths = "allow"
 manual_let_else = "warn"
 allow_attributes_without_reason = "warn"
 mod_module_files = "deny"
-
-# rind-rustls seals and opens QUIC packets per path only from this commit on,
-# which iroh's multipath QUIC needs on every packet. rind is patched with it so
-# the graph keeps one rind. The rev is the head of Frando/rind's
-# fix/quic-per-path-keys branch, pinned so the branch cannot drift. Drop both
-# patches once kixel-ai/rind#1278 is merged and released, and move the crates'
-# default from `crypto-aws-lc-rs` to `crypto-rind` then.
-[patch.crates-io]
-rind = { git = "https://github.com/Frando/rind", rev = "554655499c1a66e1b672b4e930272996e038d598" }
-rind-rustls = { git = "https://github.com/Frando/rind", rev = "554655499c1a66e1b672b4e930272996e038d598" }

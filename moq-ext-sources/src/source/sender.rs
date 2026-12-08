@@ -1,6 +1,9 @@
 //! The push end of a source, and the demand a source reports back to it.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -75,19 +78,45 @@ impl Sink<video::Frame> for FrameSlot {
     }
 }
 
+/// A PCM frame in a [`PcmFanout`], with the instant it entered the source.
+#[derive(Debug, Clone)]
+pub struct PcmFrame {
+    /// The samples and their timestamp.
+    pub frame: audio::Frame,
+    /// When the producer pushed the frame into its sender.
+    pub sent_at: Instant,
+    /// Whether the source lost audio between the previous frame and this one.
+    ///
+    /// An encoder starts its timeline again at this frame's timestamp, so the
+    /// lost time stays in the timestamps.
+    pub gap: bool,
+}
+
+impl std::ops::Deref for PcmFrame {
+    type Target = audio::Frame;
+
+    fn deref(&self) -> &audio::Frame {
+        &self.frame
+    }
+}
+
 /// The fan-out a PCM source writes into.
 ///
 /// Every attached broadcast reads it through its own receiver.
-pub type PcmFanout = tokio::sync::broadcast::Sender<audio::Frame>;
+pub type PcmFanout = tokio::sync::broadcast::Sender<PcmFrame>;
 
 /// A [`PcmFanout`] that does not keep the source alive.
-pub type WeakPcmFanout = tokio::sync::broadcast::WeakSender<audio::Frame>;
+pub type WeakPcmFanout = tokio::sync::broadcast::WeakSender<PcmFrame>;
 
 impl Sink<audio::Frame> for PcmFanout {
     fn deliver(&self, frame: audio::Frame) {
         // An error only means no broadcast is attached, and the frame is
         // dropped.
-        let _ = self.send(frame);
+        let _ = self.send(PcmFrame {
+            frame,
+            sent_at: Instant::now(),
+            gap: false,
+        });
     }
 }
 
