@@ -4,8 +4,11 @@
 //! the dial, and each test starts its pulls without yielding, so no dial
 //! fails and retires a pull while a test counts them.
 
+mod common;
+
 use std::time::Duration;
 
+use common::cluster;
 use iroh::SecretKey;
 use iroh_live::{BroadcastTicket, layout::LiveLayout};
 use iroh_live_node::test_util::endpoint;
@@ -13,18 +16,6 @@ use iroh_live_relay::{
     Error,
     pull::{Client, Limits, PullGuard, Pulls},
 };
-use moq_relay::cluster::Cluster;
-use n0_future::task::AbortOnDropHandle;
-
-/// Returns a cluster with a running driver, and nothing else.
-fn cluster() -> (Cluster, AbortOnDropHandle<()>) {
-    let (cluster, driver) =
-        Cluster::new(moq_relay::cluster::Options::new(Default::default())).expect("init cluster");
-    let task = tokio::spawn(async move {
-        driver.run().await.ok();
-    });
-    (cluster, AbortOnDropHandle::new(task))
-}
 
 /// Returns a ticket to the `cam` broadcast of an endpoint nobody runs.
 fn ticket() -> BroadcastTicket {
@@ -118,9 +109,14 @@ async fn spellings_of_one_ticket_share_a_pull() {
     limits.total = 1;
     let pulls = Pulls::new(endpoint().await, cluster).with_limits(limits);
     let ticket = ticket();
-    let (lower, upper) = (ticket.to_string(), ticket.to_qr_string());
-    assert_ne!(lower, upper);
+    let lower = ticket.to_string();
+    // The scheme is case-insensitive, so this is another spelling of the ticket.
+    let upper = lower
+        .strip_prefix("ilv1:")
+        .map(|rest| format!("ILV1:{rest}"))
+        .expect("a ticket serializes with its scheme");
     let respelled: BroadcastTicket = upper.parse().expect("either case parses");
+    assert_eq!(respelled, ticket);
 
     let _first = pulls
         .start(browser(1), &lower, &ticket)

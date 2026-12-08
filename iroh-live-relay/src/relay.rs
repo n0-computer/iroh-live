@@ -1,4 +1,4 @@
-//! The bound relay: moq-relay for browsers, and the iroh session handler for iroh clients.
+//! The bound relay: moq-relay for unidentified clients, and the iroh session handler for identified ones.
 
 use std::{
     net::SocketAddr,
@@ -19,8 +19,8 @@ use tokio_util::sync::DropGuard;
 use tracing::{info, warn};
 
 use crate::{
-    Access, Browsers, Config, Error, admit, iroh_sessions::IrohSessions, pull, relay_error,
-    serve_embedded_file, shared_port,
+    Access, Config, Error, iroh_sessions::IrohSessions, pull, relay_error, serve_embedded_file,
+    shared_port, unidentified::admit,
 };
 
 /// A relay with its listeners bound, ready to mount on a router and run.
@@ -28,7 +28,7 @@ use crate::{
 /// [`bind`](Self::bind) binds the browser listeners and reads the access
 /// settings. The relay serves iroh clients on the endpoint it was bound with,
 /// once [`mount`](Self::mount) adds it to that endpoint's router, and serves
-/// browsers once [`run`](Self::run) runs.
+/// unidentified clients once [`run`](Self::run) runs.
 ///
 /// # Examples
 ///
@@ -92,7 +92,7 @@ impl Relay {
 
         let mut relay_config = moq_relay::Config::default();
         // The public prefixes stay with the relay's own `admit`, which applies
-        // them to browsers and iroh clients alike.
+        // them to both kinds of client alike.
         relay_config.auth.url = config.auth.url.clone();
         // HTTP shares the QUIC port unless told otherwise. On port 0 moq-relay
         // would draw a separate port for each, and the page, which dials the
@@ -129,9 +129,7 @@ impl Relay {
         let pulls =
             pull::Pulls::new(endpoint, moq.cluster().clone()).with_limits(config.pull_limits);
         // Without an auth server, `admit` decides every browser session.
-        let admissions = moq
-            .admissions()
-            .filter(|_| !matches!(access.browsers, Browsers::AuthServer));
+        let admissions = moq.admissions().filter(|_| !access.auth_server);
         let admit_task = match admissions {
             Some(admissions) => Some(AbortOnDropHandle::new(tokio::spawn(admit(
                 admissions,
@@ -251,7 +249,7 @@ impl Relay {
         ShutdownTrigger(self.moq.shutdown_trigger().clone())
     }
 
-    /// Serves browsers until a drain ends, then closes the iroh sessions.
+    /// Serves unidentified clients until a drain ends, then closes the iroh sessions.
     ///
     /// With signals, the first SIGINT or SIGTERM drains the browser sessions,
     /// and a second one ends the relay at once. Dropping the future stops the
