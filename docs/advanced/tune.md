@@ -142,9 +142,9 @@ fn pin(player: &Player) {
 
 ## See what happens
 
-The stats overlay of `irl watch` shows the rendition, the frame rate, the
-decode time, the latency, and the link's round trip and loss. To see why the
-player switched, turn on its logs, as
+The stats overlay of `irl watch --debug` shows the rendition, the frame
+rate, the decode time, the latency, and the link's round trip and loss. To
+see why the player switched, turn on its logs, as
 [`RUST_LOG`](../reference/cli.md#rust_log) shows. A program reads the same
 values from the player:
 

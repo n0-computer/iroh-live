@@ -3,24 +3,20 @@
 use std::{fmt, sync::Arc, time::SystemTime};
 
 use moq_auth::KeySet;
+use moq_net::SessionError;
 
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
 use crate::{Grant, PeerId};
 
 /// A [`TokenVerifier`] of JWTs, which checks them with a moq-auth [`KeySet`] as moq-relay does.
 ///
-/// A valid token admits the peer with the publish and subscribe prefixes its
-/// claims grant at the requested path, and its `exp` claim becomes the
-/// authorization's expiry. A token whose root does not overlap the requested
-/// path is a rejection.
+/// A valid token grants the prefixes its claims give at the requested path
+/// and expires with its `exp` claim. A token whose root does not overlap the
+/// requested path is rejected, and so is one with a rate cap, which a node
+/// cannot enforce.
 ///
-/// A token that caps a rate, publishing or receiving, is a rejection too. A
-/// node does not enforce such caps, and dropping one would grant more than
-/// the token states. moq-auth refuses an unknown claim for the same reason.
-///
-/// A JWT is a bearer token: whoever holds it may use it. When the peer has
-/// an iroh key, prefer a capability chain bound to that key, which a thief
-/// cannot use.
+/// A JWT is a bearer credential. When the peer has an iroh key, prefer a
+/// key-bound capability chain.
 ///
 /// # Examples
 ///
@@ -39,7 +35,7 @@ pub struct JwtVerifier {
 impl fmt::Debug for JwtVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JwtVerifier")
-            .field("keys", &self.keys.keys.len())
+            .field("keys", &self.keys.keys().len())
             .finish()
     }
 }
@@ -110,8 +106,8 @@ fn authorization(grant: moq_auth::Grant, path: &str) -> Decision {
 /// Returns the rejection for a token moq-auth refuses.
 fn rejection(err: moq_auth::Error) -> Rejection {
     let code = match err {
-        moq_auth::Error::TokenExpired => moq_net::Error::Expired,
-        _ => moq_net::Error::Unauthorized,
+        moq_auth::Error::TokenExpired => SessionError::Expired,
+        _ => SessionError::Unauthorized,
     };
     Rejection::new(format!("invalid token: {err}")).with_code(code)
 }
@@ -127,9 +123,7 @@ mod tests {
 
     fn keys() -> KeySet {
         let key = Key::generate(Algorithm::HS256, None).expect("a key");
-        KeySet {
-            keys: vec![Arc::new(key)],
-        }
+        KeySet::new([key]).expect("one key")
     }
 
     /// Returns claims under `spaces/alice` that let the holder publish under `bob/`.
@@ -172,7 +166,7 @@ mod tests {
         let verifier = JwtVerifier::new(keys.clone());
         let token = sign(&keys, &claims());
         let rejection = verify(&verifier, &token, "/spaces/eve").expect_err("rejected");
-        assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+        assert_eq!(rejection.code(), &SessionError::Unauthorized);
     }
 
     #[test]
@@ -186,10 +180,7 @@ mod tests {
                 .expect("after 1970"),
         );
         let rejection = verify(&verifier, &sign(&keys, &claims), "/").expect_err("rejected");
-        assert!(
-            matches!(rejection.code(), moq_net::Error::Expired),
-            "{rejection}"
-        );
+        assert_eq!(rejection.code(), &SessionError::Expired, "{rejection}");
     }
 
     #[test]
@@ -197,7 +188,7 @@ mod tests {
         let verifier = JwtVerifier::new(keys());
         let token = sign(&keys(), &claims());
         let rejection = verify(&verifier, &token, "/").expect_err("rejected");
-        assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+        assert_eq!(rejection.code(), &SessionError::Unauthorized);
     }
 
     #[test]
@@ -223,8 +214,9 @@ mod tests {
         let verifier = JwtVerifier::new(keys());
         for token in ["", "not-a-jwt", "a.b.c", "rcan1:aaaa"] {
             let rejection = verify(&verifier, token, "/").expect_err(token);
-            assert!(
-                matches!(rejection.code(), moq_net::Error::Unauthorized),
+            assert_eq!(
+                rejection.code(),
+                &SessionError::Unauthorized,
                 "{token}: {rejection}"
             );
             assert!(
@@ -234,7 +226,7 @@ mod tests {
         }
     }
 
-    /// A cap the node cannot enforce is refused rather than dropped, as moq-auth refuses an unknown claim.
+    /// A rate cap the node cannot enforce is refused rather than dropped.
     #[test]
     fn a_token_with_a_rate_cap_rejects() {
         let keys = keys();
@@ -246,7 +238,7 @@ mod tests {
         ] {
             let token = sign(&keys, &claims);
             let rejection = verify(&verifier, &token, "/").expect_err("rejected");
-            assert!(matches!(rejection.code(), moq_net::Error::Unauthorized));
+            assert_eq!(rejection.code(), &SessionError::Unauthorized);
             assert!(rejection.reason().contains("rate"), "{rejection}");
             let grant = verifier.verify_grant(&token, "/").expect("verified");
             assert_eq!(
@@ -300,9 +292,7 @@ mod tests {
         let body = BASE64URL_NOPAD.encode(payload.as_bytes());
         let signed = format!("{header}.{body}");
         let signature = BASE64URL_NOPAD.encode(&signer.sign(signed.as_bytes()).to_bytes());
-        let keys = KeySet {
-            keys: vec![Arc::new(key)],
-        };
+        let keys = KeySet::new([key]).expect("one key");
         (keys, format!("{signed}.{signature}"))
     }
 
@@ -320,9 +310,6 @@ mod tests {
         let (keys, token) = sign_raw(r#"{"root":"spaces/alice","publish":["*/cam"]}"#);
         let rejection =
             verify(&JwtVerifier::new(keys), &token, "/spaces/alice").expect_err("rejected");
-        assert!(
-            matches!(rejection.code(), moq_net::Error::Unauthorized),
-            "{rejection}"
-        );
+        assert_eq!(rejection.code(), &SessionError::Unauthorized, "{rejection}");
     }
 }

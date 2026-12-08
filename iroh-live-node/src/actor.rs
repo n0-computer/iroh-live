@@ -7,6 +7,7 @@ use std::{
 };
 
 use iroh::{EndpointAddr, EndpointId};
+use moq_net::SessionError;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::{
@@ -18,7 +19,7 @@ use tracing::{Instrument, debug, error, info, info_span, warn};
 use crate::{
     ConnectOptions, Error, LinkId, Session,
     admission::decide,
-    handshake::{Hop, SessionParts, dial_session},
+    handshake::{SessionParts, dial_session, node_id},
     link::{self, LatestSample},
     node::Shared,
     policy::{Authorization, Event, PeerRequest, Rejection},
@@ -388,7 +389,7 @@ impl Actor {
                 // nothing while it closes.
                 self.reauth.remove(&link);
                 if let Some(session) = self.session(link) {
-                    session.close(rejection.code().clone());
+                    session.close(rejection.code().clone().into());
                 }
             }
         }
@@ -425,7 +426,7 @@ impl Actor {
             auth,
         } = parts;
         let latest_sample = LatestSample::default();
-        let hop = Hop::of(&peer);
+        let hop = node_id(&peer);
         let mut state = self.shared.state.lock().expect("poisoned");
         let link = LinkId(state.next_id());
         let session = Session {
@@ -516,7 +517,7 @@ impl Actor {
         let handle = self.sessions.spawn(
             async move {
                 let _monitor = AbortOnDropHandle::new(tokio::spawn(monitor));
-                let run = moq_net::time::run(driver);
+                let run = moq_net::clock::run(driver);
                 tokio::pin!(run);
                 let ended = tokio::select! {
                     () = cancel.cancelled() => None,
@@ -526,7 +527,7 @@ impl Actor {
                 let err = match ended {
                     Some(err) => err,
                     None => {
-                        moq.abort(moq_net::Error::Cancel);
+                        moq.abort(SessionError::Cancel.into());
                         run.await
                     }
                 };
@@ -548,7 +549,7 @@ impl Actor {
             return;
         };
         match result {
-            Ok(moq_net::Error::Closed | moq_net::Error::Cancel) => {
+            Ok(moq_net::Error::Closed | moq_net::Error::Session(SessionError::Cancel)) => {
                 info!(peer = %peer.fmt_short(), %link, "session closed");
             }
             Ok(err) => info!(peer = %peer.fmt_short(), %link, error = %err, "session ended"),
@@ -586,7 +587,7 @@ impl Actor {
 fn undecided(rejection: &Rejection) -> bool {
     matches!(
         rejection.code(),
-        moq_net::Error::Timeout | moq_net::Error::TooManyRequests
+        SessionError::Timeout | SessionError::TooManyRequests
     )
 }
 
