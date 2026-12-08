@@ -508,10 +508,6 @@ pub(crate) struct RoomArgs {
 #[derive(Args, Debug)]
 pub(crate) struct RemoteArgs {
     /// Ticket that `irl publish` printed.
-    ///
-    /// A ticket that names a media relay is read through that relay, which
-    /// decides what is shown, so open such a ticket only from someone you
-    /// trust.
     #[arg(conflicts_with_all = ["endpoint_id", "broadcast_name"])]
     pub(crate) ticket: Option<BroadcastTicket>,
 
