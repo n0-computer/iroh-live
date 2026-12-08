@@ -135,7 +135,7 @@ mod app {
     /// Subscribes `node` to the ticket's broadcast and plays it until it ends.
     async fn watch_with(node: &Node, opts: WatchOpts) -> n0_error::Result {
         let ticket = opts.ticket;
-        println!("connecting to {} ...", ticket.without_token());
+        println!("connecting to {ticket} ...");
         let subscription = node.subscribe_ticket(&ticket).await?;
         let remote = subscription.remote_broadcast();
         println!("connected!");
