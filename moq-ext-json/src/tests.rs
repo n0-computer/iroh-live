@@ -221,3 +221,29 @@ fn create_makes_a_timed_track_and_refuses_a_duplicate() {
         Err(moq_json::Error::Net(moq_net::Error::Duplicate))
     ));
 }
+
+/// `create` passes the config on: with deltas off, each update is a group a reader skips past.
+#[test]
+fn create_passes_the_config_to_the_track() {
+    type Map = std::collections::BTreeMap<String, u64>;
+    let broadcast = moq_net::broadcast::Info::new().produce();
+    let consumer = broadcast.consume();
+    let read_two_updates = |name: &str, config: snapshot::Config| {
+        let writer = ValueWriter::<Map>::create(&broadcast, name, config).expect("a new track");
+        let track = consumer.track(name).expect("the track");
+        let mut reader = snapshot::Consumer::<Map>::new(track, Default::default());
+        writer.update(&Map::from([("a".into(), 1)])).expect("write");
+        writer.update(&Map::from([("a".into(), 2)])).expect("write");
+        let waiter = kio::Waiter::noop();
+        let mut read = Vec::new();
+        while let Poll::Ready(Ok(Some(timed))) = reader.poll_next(&waiter) {
+            read.push(timed.value["a"]);
+        }
+        read
+    };
+    // A delta extends the open group, so the reader sees both updates.
+    assert_eq!(read_two_updates("deltas", Default::default()), [1, 2]);
+    // The second update opens a group of its own, which supersedes the first.
+    let config = snapshot::Config::default().with_deltas(false);
+    assert_eq!(read_two_updates("snapshots", config), [2]);
+}

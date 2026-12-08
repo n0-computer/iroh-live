@@ -126,19 +126,22 @@ struct Shared<T: Serialize> {
 }
 
 impl<T: Serialize> ValueWriter<T> {
-    /// Creates the track `name` in `broadcast`, counting milliseconds, and a writer that publishes to it.
+    /// Creates the track `name` in `broadcast` and a writer that publishes to it.
     ///
-    /// For a broadcast with more than one value track, or a track with
-    /// another [`snapshot::Config`]. With the default config, changes ride as
-    /// deltas in one group, so one stream, which costs the fewest bytes; a
-    /// lost packet then holds back the updates behind it until it is resent.
-    /// With `deltas` off, each update is a group of its own on a stream of its
-    /// own, for values where every update counts.
+    /// The track counts milliseconds, as [`update`](Self::update) needs. Use
+    /// this for a broadcast with more than one value track, or for a track
+    /// with another [`snapshot::Config`]. With the default config, changes
+    /// ride as deltas in one group, which costs the fewest bytes, but a lost
+    /// packet holds back the updates behind it until it is resent. With
+    /// [`deltas`](snapshot::Config::deltas) off, each update opens a group of
+    /// its own, and a reader skips to the newest group as it arrives, so a new
+    /// value never waits behind a lost one. Create the track before the
+    /// broadcast is announced, so that no reader asks for it before it exists.
     ///
     /// # Errors
     ///
-    /// Fails with [`moq_net::Error::Duplicate`] if `broadcast` already has a
-    /// track `name`.
+    /// Fails with [`moq_net::Error::Duplicate`] while a live track in
+    /// `broadcast` holds `name`.
     ///
     /// # Examples
     ///
@@ -149,8 +152,7 @@ impl<T: Serialize> ValueWriter<T> {
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// let broadcast = moq_net::broadcast::Info::new().produce();
     /// let status = ValueWriter::<String>::create(&broadcast, "status", Default::default())?;
-    /// let mut events = snapshot::Config::default();
-    /// events.deltas = false;
+    /// let events = snapshot::Config::default().with_deltas(false);
     /// let event = ValueWriter::<u64>::create(&broadcast, "event", events)?;
     /// status.update(&"ready".to_string())?;
     /// event.update(&1)?;
@@ -163,7 +165,9 @@ impl<T: Serialize> ValueWriter<T> {
         config: snapshot::Config,
     ) -> Result<Self, ValueError> {
         let info = track::Info::default().with_timescale(moq_net::Timescale::MILLI);
-        let track = (broadcast.create_track(name, info)).ok_or(moq_net::Error::Duplicate)?;
+        let track = broadcast
+            .create_track(name, info)
+            .ok_or(moq_net::Error::Duplicate)?;
         Ok(Self::new(track, config))
     }
 
