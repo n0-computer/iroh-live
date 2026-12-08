@@ -50,7 +50,7 @@ subscription asks for. An unset `min` counts as zero, and an unset `max` waits
 as long as the publisher keeps media.
 
 The clock's delay follows upstream's rule, the one `moq play` applies
-(`rs/moq-cli/src/play` at the pinned rev). Each track asks the clock for a
+(`rs/moq-cli/src/play` at the moq release in use). Each track asks the clock for a
 target, and the clock runs at the largest one. A track's target is its
 catalog `delay` plus a jitter allowance. hang's catalog spec requires a player
 to hold at least that allowance:

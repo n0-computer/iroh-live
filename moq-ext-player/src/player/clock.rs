@@ -14,7 +14,7 @@ use moq_mux::{
     container::Kind,
     sync::{Consumer, Producer, Track},
 };
-use moq_net::{Timestamp, time::Instant};
+use moq_net::{Timestamp, clock::Instant};
 use tokio_util::sync::CancellationToken;
 
 /// The clock that keeps a player's audio and video in step.

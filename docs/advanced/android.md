@@ -91,10 +91,8 @@ which implies `capture` and `playback`. Without echo cancellation, a phone on
 speaker sends its own output back to the peer.
 
 The demo turns on no `crypto-*` feature, since the workspace depends on
-`iroh-live` with default features off, so it runs on rind. Inside this
-repository it gets the root `Cargo.toml`'s `[patch.crates-io]` block for
-rind. An app built from the demo outside the repository must copy that block
-or turn on `crypto-ring` or `crypto-aws-lc-rs`, see
+`iroh-live` with default features off, so it runs on rind. An app built from
+the demo can turn on `crypto-ring` or `crypto-aws-lc-rs` instead, see
 [Crates and features](../reference/features.md#crypto-backend).
 
 Video comes from Kotlin, but the Rust side opens the microphone with

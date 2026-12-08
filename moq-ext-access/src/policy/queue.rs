@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use moq_net::SessionError;
+
 use super::{Authorization, Decision, PeerRequest, Policy, Rejection};
 use crate::PeerId;
 
@@ -13,7 +15,7 @@ use crate::PeerId;
 /// the policy while the application holds a clone to answer from.
 ///
 /// A request that finds the queue full is rejected at once with
-/// [`moq_net::Error::TooManyRequests`], so a slow application does not pile up
+/// [`moq_net::SessionError::TooManyRequests`], so a slow application does not pile up
 /// sessions whose peers wait. A node also gives up on a decision after its
 /// decide timeout, such as `NodeConfig::decide_timeout` in iroh-live-node,
 /// which is 10 seconds there by default. Raise it when a person answers.
@@ -59,7 +61,7 @@ impl<P: PeerId> Queue<P> {
     /// Creates a queue that holds up to `capacity` requests.
     ///
     /// A request that finds the queue full is rejected with
-    /// [`moq_net::Error::TooManyRequests`]. A node treats that as no answer
+    /// [`moq_net::SessionError::TooManyRequests`]. A node treats that as no answer
     /// when it asks again about a live peer: the peer keeps its
     /// authorization, and the node asks again later.
     ///
@@ -100,7 +102,7 @@ impl<P: PeerId> Policy<P> for Queue<P> {
             return Err(match err {
                 async_channel::TrySendError::Full(_) => {
                     Rejection::new("the admission queue is full")
-                        .with_code(moq_net::Error::TooManyRequests)
+                        .with_code(SessionError::TooManyRequests)
                 }
                 // A closed queue admits nobody any more.
                 async_channel::TrySendError::Closed(_) => {

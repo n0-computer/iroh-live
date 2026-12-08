@@ -15,7 +15,7 @@ use std::{
 
 use iroh::EndpointId;
 use moq_net::{
-    Reconnect, auth,
+    NodeId, Reconnect, SessionError, auth,
     auth::Token,
     origin::{self, Link},
     reconnect::{self, Action, Attempt, Verdict},
@@ -33,7 +33,7 @@ use url::Url;
 
 use crate::{
     Error, LinkId, Node,
-    handshake::Hop,
+    handshake::node_id,
     link::{self, LatestSample},
     node::{Shared, Tasks},
     state::{LinkEntry, LinkRole, served},
@@ -63,7 +63,8 @@ pub struct RelayConfig {
     /// The tokens the node presents to the media relay, the first as the connection credential.
     ///
     /// Every dial presents them, in the MoQ SETUP and as `?jwt=` in the URL,
-    /// since the SETUP of moq-lite-06 has no token field. Replace them on a
+    /// since the SETUP of moq-lite-06, the newest version a node dials with,
+    /// has no token field. Replace them on a
     /// live link through [`RelayLink::tokens`], before the old ones expire.
     pub tokens: Vec<Token>,
     /// Whether the media relay's routes enter the node's route table.
@@ -137,12 +138,10 @@ pub enum RelayStatus {
     Reconnecting,
     /// The relay refused the link's tokens, or closed its session over them.
     ///
-    /// A relay that only renews a session sends a GOAWAY instead, which is
-    /// no refusal. The link keeps redialing with backoff and the tokens set
-    /// through [`RelayLink::tokens`], since the relay's keys may change.
-    /// Only `iroh://` links report it. An `https://` link that the relay
-    /// refuses stops redialing and ends [`Detached`](Self::Detached), since
-    /// moq-tokio gives up on tokens the relay refused.
+    /// Only `iroh://` links report it; they keep redialing with backoff and
+    /// the tokens set through [`RelayLink::tokens`]. A refused `https://`
+    /// link stops redialing and ends [`Detached`](Self::Detached), as
+    /// moq-tokio does not retry refused credentials.
     Refused(Refusal),
     /// The link was detached, or the node shut down.
     Detached,
@@ -162,11 +161,9 @@ impl Refusal {
     /// Returns the refusal a MoQ error from the relay stands for, if it is one.
     fn of(err: &moq_net::Error) -> Option<Self> {
         match err {
-            moq_net::Error::Unauthorized
-            | moq_net::Error::Session(moq_net::SessionError::Unauthorized) => {
-                Some(Self::Unauthorized)
-            }
-            moq_net::Error::Expired | moq_net::Error::Session(moq_net::SessionError::Expired) => {
+            moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
+            | moq_net::Error::Session(SessionError::Unauthorized) => Some(Self::Unauthorized),
+            moq_net::Error::Expired | moq_net::Error::Session(SessionError::Expired) => {
                 Some(Self::Expired)
             }
             _ => None,
@@ -233,11 +230,10 @@ impl RelayLink {
 
     /// Returns the tokens the link presents, seeded from [`RelayConfig::tokens`].
     ///
-    /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial,
-    /// and a media relay that refused the old ones is dialed again at once. Set new
-    /// ones before the old ones expire: iroh-live-relay asks the link to
-    /// reconnect when the token its session presented expires, and the link
-    /// then presents the new ones without reporting a refusal.
+    /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial
+    /// and redials at once after a refusal. Set new ones before the old ones
+    /// expire, so the reconnect iroh-live-relay asks for at expiry presents
+    /// them without a refusal.
     #[must_use]
     pub fn tokens(&self) -> auth::Tokens {
         self.inner.tokens.clone()
@@ -251,7 +247,7 @@ impl RelayLink {
         info!(url = %self.inner.url, "detaching relay");
         match &self.inner.uplink {
             Uplink::Tokio(connection) => {
-                connection.abort(moq_net::Error::Cancel);
+                connection.abort(SessionError::Cancel.into());
                 closed(&connection.monitor()).await;
             }
             Uplink::Iroh { stop, .. } => stop.cancel(),
@@ -337,11 +333,11 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     }
     let iroh_relay = iroh_relay(&config.url)?;
     // A relay that declares a hop of its own is matched by kind instead.
-    let hop = Hop::of(&iroh_relay.unwrap_or_else(|| iroh::SecretKey::generate().public()));
+    let hop = node_id(&iroh_relay.unwrap_or_else(|| iroh::SecretKey::generate().public()));
     let subscriber = config
         .consume
         .then(|| shared.table.clone().with_link(Link::Upstream));
-    let (uplink, tokens) = uplink(shared, &config, iroh_relay, &hop, subscriber.clone())?;
+    let (uplink, tokens) = uplink(shared, &config, iroh_relay, hop, subscriber.clone())?;
     let latest_sample = LatestSample::default();
     let link = register(
         shared,
@@ -442,7 +438,7 @@ fn uplink(
     shared: &Arc<Shared>,
     config: &RelayConfig,
     iroh_relay: Option<EndpointId>,
-    hop: &Hop,
+    hop: NodeId,
     subscriber: Option<origin::Producer>,
 ) -> Result<(Uplink, auth::Tokens), Error> {
     if let Some(relay) = iroh_relay {
@@ -456,8 +452,9 @@ fn uplink(
     // rind there if nothing is installed. Install the selected backend first,
     // for a node whose endpoint was not bound through `MoqPreset`.
     crate::crypto_provider();
+    // The same versions as an iroh dial, see `moq_transport_iroh::ALPN`.
     let mut tokio_config = moq_tokio::client::Config::default();
-    tokio_config.connect.tokens = config.tokens.clone();
+    tokio_config.connect.version = moq_transport_iroh::dial_versions();
     let mut client = tokio_config
         .init()
         .map_err(|err| {
@@ -466,8 +463,9 @@ fn uplink(
             })
         })?
         .with_publisher(served(&shared.table))
-        .with_peer_node(hop.id())
-        .with_cost(RELAY_COST);
+        .with_peer_node(hop)
+        .with_cost(RELAY_COST)
+        .with_credentials(config.tokens.clone());
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
     }
@@ -483,7 +481,7 @@ fn register(shared: &Shared, uplink: &Uplink, entry: LinkEntry) -> Result<LinkId
     let mut state = shared.state.lock().expect("poisoned");
     if state.closed {
         if let Uplink::Tokio(connection) = uplink {
-            connection.abort(moq_net::Error::Cancel);
+            connection.abort(SessionError::Cancel.into());
         }
         return Err(e!(Error::ShutDown));
     }
@@ -568,24 +566,26 @@ async fn tokio_uplink(
                     info!("relay connected");
                 }
             }
-            Phase::Disconnected { failure } => {
+            Phase::Disconnected { failure, .. } => {
                 if status.set(RelayStatus::Reconnecting).is_ok() {
                     warn!(error = ?failure, "relay session dropped, redialing");
                 }
             }
-            Phase::Connecting { failure } => debug!(error = ?failure, "relay connecting"),
+            Phase::Connecting { failure, .. } => debug!(error = ?failure, "relay connecting"),
             // A link that gave up, such as on a refused token, is worth a
             // warning. One stopped locally is not.
             Phase::Closed {
                 failure: Some(failure),
+                ..
             } => {
                 warn!(error = ?failure, "relay link closed for good");
                 break;
             }
-            Phase::Closed { failure: None } => {
+            Phase::Closed { failure: None, .. } => {
                 debug!("relay link closed");
                 break;
             }
+            phase => debug!(?phase, "relay link phase"),
         }
         let update = tokio::select! {
             // The connection aborts as the task ends.
@@ -644,7 +644,7 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
     } = parts;
     let mut client = moq_net::Client::new()
         .with_publisher(served(&shared.table))
-        .with_peer_node(Hop::of(&relay).id())
+        .with_peer_node(node_id(&relay))
         .with_cost(RELAY_COST);
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
@@ -852,7 +852,7 @@ impl IrohUplink {
         info!("relay connected");
         while self.drivers.try_join_next().is_some() {}
         self.drivers.spawn(async move {
-            moq_net::time::run(driver).await;
+            moq_net::clock::run(driver).await;
         });
         // A new session is a new path, even if QUIC numbers it alike.
         self.sampler.lock().expect("poisoned").new_session();
@@ -934,9 +934,8 @@ fn handshake_verdict(err: &moq_net::Error) -> Verdict {
 /// Returns the pause before the next run, after a run that waited `pause` before it.
 ///
 /// Resets to [`REDIAL_MIN`] only when the run's last session, established at
-/// `established`, lasted [`STABLE_SESSION`] by `now`. A relay that accepts
-/// each session and drops it at once, such as with a GOAWAY whose redirect
-/// the policy refuses, so still meets a growing pause.
+/// `established`, lasted [`STABLE_SESSION`] by `now`, so a relay that drops
+/// every session at once still meets a growing pause.
 fn next_pause(
     pause: Duration,
     established: Option<tokio::time::Instant>,
@@ -975,7 +974,7 @@ struct StopOnDrop(moq_tokio::Connecting);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        self.0.abort(moq_net::Error::Cancel);
+        self.0.abort(SessionError::Cancel.into());
     }
 }
 
@@ -1056,10 +1055,10 @@ mod tests {
     #[test]
     fn a_refused_or_expired_token_settles_the_walk() {
         for err in [
-            moq_net::Error::Unauthorized,
+            moq_net::Error::Stream(moq_net::StreamError::Unauthorized),
             moq_net::Error::Expired,
-            moq_net::Error::Session(moq_net::SessionError::Unauthorized),
-            moq_net::Error::Session(moq_net::SessionError::Expired),
+            moq_net::Error::Session(SessionError::Unauthorized),
+            moq_net::Error::Session(SessionError::Expired),
         ] {
             assert_eq!(handshake_verdict(&err), Verdict::Settled, "{err}");
         }
@@ -1072,7 +1071,7 @@ mod tests {
             Some(Refusal::Expired)
         );
         assert_eq!(
-            LinkFailure::Moq(moq_net::Error::Unauthorized).refusal(),
+            LinkFailure::Moq(moq_net::Error::Stream(moq_net::StreamError::Unauthorized)).refusal(),
             Some(Refusal::Unauthorized)
         );
         assert_eq!(LinkFailure::Moq(moq_net::Error::Timeout).refusal(), None);

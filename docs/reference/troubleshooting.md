@@ -86,9 +86,9 @@ Use `auto` to fall back to software.
 
 ### The picture lags
 
-- Check the `Net` section of the stats overlay. A long round trip or loss
-  points at the link, and the player then holds more and steps down the
-  ladder.
+- Check the `Net` section of the stats overlay, which `irl watch --debug`
+  shows. A long round trip or loss points at the link, and the player then
+  holds more and steps down the ladder.
 - `--latency realtime` holds less than the default. `--latency smooth` holds
   more, which helps on Wi-Fi.
 - On a Raspberry Pi 4, the hardware decoder adds about 700 ms. Use
@@ -158,13 +158,13 @@ A library build without `capture`, `pipewire` and `render` needs none of them.
 
 ### Types from moq do not match
 
-Your crate builds a moq crate from another rev than iroh-live does. Use the
-same git rev, see [Install](../getting-started/install.md#use-the-library).
+Your crate builds a moq crate at another minor version than iroh-live does.
+Use the same version, see [Install](../getting-started/install.md#use-the-library).
 
 ### Why is iroh-live not on crates.io?
 
-It depends on moq's unreleased `main` branch, and a crate with git
-dependencies cannot be published. See
+It depends on `rcan` from git, and a crate with git dependencies cannot be
+published. See
 [Install](../getting-started/install.md#use-the-library).
 
 ## Known gaps

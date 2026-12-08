@@ -288,7 +288,7 @@ pub(crate) fn timed() -> moq_net::track::Info {
 
 /// Returns the current time, for a frame of a [`timed`] track.
 pub(crate) fn now() -> moq_net::Timestamp {
-    moq_net::Timestamp::from(moq_net::time::Instant::now())
+    moq_net::Timestamp::from(moq_net::clock::Instant::now())
 }
 
 /// Returns a port that is free for both UDP and TCP right now.
@@ -321,7 +321,7 @@ impl iroh::protocol::ProtocolHandler for OpenSessions {
         let transport =
             moq_transport_iroh::Transport::new(connection).map_err(AcceptError::from_err)?;
         let handshake = moq_net::Server::new()
-            .handshake(moq_net::time::Instant::now(), transport)
+            .handshake(moq_net::clock::Instant::now(), transport)
             .await
             .map_err(AcceptError::from_err)?;
         let (_session, driver) = handshake
@@ -330,7 +330,7 @@ impl iroh::protocol::ProtocolHandler for OpenSessions {
             .ok()
             .await
             .map_err(AcceptError::from_err)?;
-        let err = moq_net::time::run(driver).await;
+        let err = moq_net::clock::run(driver).await;
         debug!(error = %err, "iroh session ended");
         Ok(())
     }
@@ -340,6 +340,10 @@ impl iroh::protocol::ProtocolHandler for OpenSessions {
 pub(crate) fn noq_client() -> moq_tokio::Client {
     let mut connect = moq_tokio::connect::Config::default();
     connect.tls.insecure = Some(true);
+    // On moq-lite-07 a client closes its own session over a broadcast outside
+    // its grant. The tests publish some on purpose to see the relay refuse
+    // them, so they dial the versions a node dials, moq-lite-06 and older.
+    connect.version = moq_transport_iroh::dial_versions();
     connect
         .init(moq_tokio::quic::Config::default())
         .expect("init client")
@@ -428,9 +432,7 @@ pub(crate) async fn routed_soon(origin: &origin::Producer, path: &str) -> bool {
 /// Returns a key set of one fresh signing key.
 pub(crate) fn signing_keys() -> KeySet {
     let key = Key::generate(Algorithm::HS256, None).expect("a key");
-    KeySet {
-        keys: vec![Arc::new(key)],
-    }
+    KeySet::new([Arc::new(key)]).expect("distinct key ids")
 }
 
 /// Returns claims that publish under `publish`, read under `subscribe`, and expire in an hour.

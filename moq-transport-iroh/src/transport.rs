@@ -11,7 +11,7 @@ use std::{
 use bytes::Bytes;
 use iroh::{
     Endpoint, EndpointAddr,
-    endpoint::{self, Connection, ConnectionError, ConnectionStats, PathStats},
+    endpoint::{self, ConnectOptions, Connection, ConnectionError, ConnectionStats, PathStats},
 };
 use kio::{Bridge, Waiter};
 use moq_net::transport::{
@@ -111,11 +111,13 @@ impl Transport {
 
     /// Dials `peer` and returns the MoQ transport over the connection.
     ///
-    /// Offers only [`ALPN`], the newest MoQ version. iroh's
-    /// [`Router`](iroh::protocol::Router) sorts the ALPNs it accepts, and TLS
-    /// picks the first of the server's that the client offers, so offering
-    /// older versions too would settle every dial on the oldest moq-lite. Hand
-    /// the transport to [`moq_net::Client::connect`].
+    /// Offers [`dial_alpns`](crate::dial_alpns), [`ALPN`] first. TLS picks the
+    /// first of the server's ALPNs that the client offers, and iroh's
+    /// [`Router`](iroh::protocol::Router) lists them in the order they were
+    /// mounted, newest first for a handler mounted under [`alpns`](crate::alpns).
+    /// So a dial settles on the newest version both sides offer, and still
+    /// reaches a peer whose newest version is older. Hand the transport to
+    /// [`moq_net::Client::connect`].
     ///
     /// Dropping the future abandons the dial.
     ///
@@ -138,7 +140,33 @@ impl Transport {
         endpoint: &Endpoint,
         peer: impl Into<EndpointAddr>,
     ) -> Result<Self, Error> {
-        let connection = endpoint.connect(peer, ALPN).await.map_err(Error::connect)?;
+        Self::connect_with_opts(endpoint, peer, ConnectOptions::new()).await
+    }
+
+    /// Dials `peer` with iroh's connect `options` and returns the MoQ transport.
+    ///
+    /// Offers the ALPNs as [`connect`](Self::connect) does, and replaces any
+    /// additional ALPNs `options` names.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`connect`](Self::connect) does.
+    pub async fn connect_with_opts(
+        endpoint: &Endpoint,
+        peer: impl Into<EndpointAddr>,
+        options: ConnectOptions,
+    ) -> Result<Self, Error> {
+        let older = crate::dial_alpns()
+            .into_iter()
+            .skip(1)
+            .map(<[u8]>::to_vec)
+            .collect();
+        let connection = endpoint
+            .connect_with_opts(peer, ALPN, options.with_additional_alpns(older))
+            .await
+            .map_err(Error::connect)?
+            .await
+            .map_err(Error::connect)?;
         Self::new(connection)
     }
 
@@ -306,10 +334,11 @@ impl moq_net::transport::Metrics for Metrics {
     }
 
     /// Returns the congestion window over the round trip of the selected path.
-    fn estimated_send_rate(&self) -> Option<u64> {
+    fn estimated_send_rate(&self) -> Option<moq_net::bandwidth::Rate> {
         let path = self.path?;
         let rtt = path.rtt.as_secs_f64();
-        (path.cwnd > 0 && rtt > 0.0).then(|| (path.cwnd as f64 * 8.0 / rtt) as u64)
+        (path.cwnd > 0 && rtt > 0.0)
+            .then(|| moq_net::bandwidth::Rate::from_bps((path.cwnd as f64 * 8.0 / rtt) as u64))
     }
 }
 
@@ -413,20 +442,17 @@ pub(crate) mod tests {
 
     /// Returns a dialed and an accepted transport, the server speaking every MoQ ALPN.
     ///
-    /// The server's ALPNs are sorted, as iroh's `Router` sorts them.
+    /// The server lists its ALPNs newest first, as a handler mounted under
+    /// [`alpns`](crate::alpns) on iroh's `Router` does.
     pub(crate) async fn pair() -> (Transport, Transport, [Endpoint; 2]) {
-        let mut alpns = crate::alpns();
-        alpns.sort();
-        pair_with(None, alpns, None).await
+        pair_with(None, crate::alpns(), None).await
     }
 
     /// Returns a pair like [`pair`] whose endpoints use `config`.
     pub(crate) async fn pair_configured(
         config: endpoint::QuicTransportConfig,
     ) -> (Transport, Transport, [Endpoint; 2]) {
-        let mut alpns = crate::alpns();
-        alpns.sort();
-        pair_with(None, alpns, Some(config)).await
+        pair_with(None, crate::alpns(), Some(config)).await
     }
 
     /// Runs `fut` to completion, failing the test after [`TIMEOUT`].
@@ -458,11 +484,28 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn dial_negotiates_the_newest_alpn() {
+    async fn a_server_accepts_moq_lite_07() {
+        let newest = moq_net::ALPNS[0].as_bytes();
+        let (client, server, _endpoints) = pair_with(Some(newest), crate::alpns(), None).await;
+        assert_eq!(client.protocol(), Some(moq_net::ALPNS[0]));
+        assert_eq!(server.protocol(), client.protocol());
+    }
+
+    #[tokio::test]
+    async fn dial_negotiates_the_dial_alpn() {
         let (client, server, _endpoints) = pair().await;
         assert_eq!(client.protocol(), std::str::from_utf8(ALPN).ok());
         assert_eq!(server.protocol(), client.protocol());
         assert_eq!(client.address(), Address::Setup);
+    }
+
+    #[tokio::test]
+    async fn dial_reaches_a_peer_on_an_older_alpn() {
+        let previous = b"moq-lite-05".as_slice();
+        assert!(crate::dial_alpns().contains(&previous));
+        let (client, server, _endpoints) = pair_with(None, vec![previous], None).await;
+        assert_eq!(client.protocol(), Some("moq-lite-05"));
+        assert_eq!(server.protocol(), client.protocol());
     }
 
     #[tokio::test]
@@ -628,12 +671,12 @@ pub(crate) mod tests {
         server: Transport,
         builder: moq_net::Client,
     ) -> (moq_net::Session, moq_net::server::Handshake) {
-        let now = moq_net::time::Instant::now();
+        let now = moq_net::clock::Instant::now();
         // The client's driver writes the SETUP the server waits for, so it runs
         // alongside the accept.
         let connect = async {
             let (session, driver) = builder.connect(now, client).await.expect("connect");
-            tokio::spawn(moq_net::time::run(driver));
+            tokio::spawn(moq_net::clock::run(driver));
             session
         };
         let accept = async {
