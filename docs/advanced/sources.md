@@ -119,6 +119,13 @@ match ring.push(&samples, at) {
 # }
 ```
 
+A video source keeps only the newest frame: a push replaces a frame that
+no reader has taken yet, so a render loop can push at its own rate without
+building a queue. A reader that samples on a schedule of its own, such as a
+sender with fixed slots, calls `VideoFrames::newest_at(at)`. It waits until
+`at` and returns the newest frame with the instant it entered the source,
+from a camera, a screen or a push source alike.
+
 ## Publish a file without a decoder
 
 By default, a `file:` source publishes the file's H.264 and AAC as they are

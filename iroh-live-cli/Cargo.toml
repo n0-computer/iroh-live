@@ -19,7 +19,10 @@ bytesize = "2.7"
 clap = { version = "4.6.10", features = ["derive"] }
 derive_more = { version = "2.1.1", features = ["debug", "display"] }
 dirs = "7"
-eframe = { workspace = true, features = ["default_fonts", "wgpu"] }
+# `clipboard` reaches the system clipboard: arboard, and smithay-clipboard on
+# Wayland. Without it egui keeps copied text inside the window, so the copy
+# buttons do nothing another program can see.
+eframe = { workspace = true, features = ["clipboard", "default_fonts", "wgpu"] }
 iroh = { workspace = true }
 iroh-live = { workspace = true, features = ["capture", "file", "playback", "render", "rooms", "record"] }
 moq-net = { workspace = true }
@@ -48,7 +51,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = "0.7.20"
 toml = "1"
 tracing = "0.1.44"
-tracing-subscriber = "0.3.23"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
 # The `doc_commands` test: `shlex` splits the shell lines of the docs, and
