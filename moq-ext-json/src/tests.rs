@@ -206,3 +206,18 @@ fn a_value_error_converts_into_an_any_error() {
     let closed = moq_json::Error::Net(moq_net::Error::Closed);
     assert_eq!(err.to_string(), closed.to_string());
 }
+
+/// `create` makes a millisecond track, so updates stamp; a second track of the same name is refused.
+#[test]
+fn create_makes_a_timed_track_and_refuses_a_duplicate() {
+    let broadcast = moq_net::broadcast::Info::new().produce();
+    let writer =
+        ValueWriter::<u64>::create(&broadcast, "value", Default::default()).expect("a new track");
+    writer.update(&1).expect("a timed track");
+    assert_eq!(writer.lock().info.timescale, Some(Timescale::MILLI));
+    let again = ValueWriter::<u64>::create(&broadcast, "value", Default::default());
+    assert!(matches!(
+        again.map_err(ValueError::into_json),
+        Err(moq_json::Error::Net(moq_net::Error::Duplicate))
+    ));
+}

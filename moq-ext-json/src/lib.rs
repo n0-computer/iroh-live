@@ -16,17 +16,10 @@
 //!
 //! ```
 //! use moq_ext_json::ValueWriter;
-//! use moq_net::{Timescale, track};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let broadcast = moq_net::broadcast::Info::new().produce();
-//! let track = broadcast
-//!     .create_track(
-//!         "latency",
-//!         track::Info::default().with_timescale(Timescale::MILLI),
-//!     )
-//!     .ok_or("the track exists")?;
-//! let latency = ValueWriter::<u64>::new(track, Default::default());
+//! let latency = ValueWriter::<u64>::create(&broadcast, "latency", Default::default())?;
 //! // Both succeed, even within one millisecond.
 //! latency.update(&150)?;
 //! latency.update(&160)?;
@@ -133,9 +126,51 @@ struct Shared<T: Serialize> {
 }
 
 impl<T: Serialize> ValueWriter<T> {
+    /// Creates the track `name` in `broadcast`, counting milliseconds, and a writer that publishes to it.
+    ///
+    /// For a broadcast with more than one value track, or a track with
+    /// another [`snapshot::Config`]. With the default config, changes ride as
+    /// deltas in one group, so one stream, which costs the fewest bytes; a
+    /// lost packet then holds back the updates behind it until it is resent.
+    /// With `deltas` off, each update is a group of its own on a stream of its
+    /// own, for values where every update counts.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`moq_net::Error::Duplicate`] if `broadcast` already has a
+    /// track `name`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use moq_ext_json::ValueWriter;
+    /// use moq_json::snapshot;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let broadcast = moq_net::broadcast::Info::new().produce();
+    /// let status = ValueWriter::<String>::create(&broadcast, "status", Default::default())?;
+    /// let mut events = snapshot::Config::default();
+    /// events.deltas = false;
+    /// let event = ValueWriter::<u64>::create(&broadcast, "event", events)?;
+    /// status.update(&"ready".to_string())?;
+    /// event.update(&1)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn create(
+        broadcast: &moq_net::broadcast::Producer,
+        name: &str,
+        config: snapshot::Config,
+    ) -> Result<Self, ValueError> {
+        let info = track::Info::default().with_timescale(moq_net::Timescale::MILLI);
+        let track = (broadcast.create_track(name, info)).ok_or(moq_net::Error::Duplicate)?;
+        Ok(Self::new(track, config))
+    }
+
     /// Creates a writer that publishes to `track`.
     ///
     /// The track must be timed, and nothing else should write to it.
+    /// [`create`](Self::create) makes such a track.
     pub fn new(track: track::Producer, config: snapshot::Config) -> Self {
         let info = track.info().clone();
         Self {

@@ -220,8 +220,9 @@ pub use iroh_live_rooms as rooms;
 /// follows the subscription to a restarted publisher. In a room,
 /// `Room::publish_value` publishes one to the members, and
 /// `Room::read_values` reads it from each of them. A track next to media
-/// goes through `LocalBroadcast::value_track`, and any other through
-/// [`ValueWriter::new`] on a track of your own. The track counts
+/// goes through `LocalBroadcast::value_track`, and any other, or one with
+/// another [`snapshot::Config`](json::snapshot::Config), through
+/// [`ValueWriter::create`] in the fill of [`Node::publish_with`]. The track counts
 /// milliseconds, and the [`ValueWriter`] stamps each update with the time it
 /// is made. This publishes a latency in milliseconds and reads it back:
 ///
