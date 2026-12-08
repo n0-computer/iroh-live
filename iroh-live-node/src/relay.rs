@@ -230,11 +230,10 @@ impl RelayLink {
 
     /// Returns the tokens the link presents, seeded from [`RelayConfig::tokens`].
     ///
-    /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial,
-    /// and a media relay that refused the old ones is dialed again at once. Set new
-    /// ones before the old ones expire: iroh-live-relay asks the link to
-    /// reconnect when the token its session presented expires, and the link
-    /// then presents the new ones without reporting a refusal.
+    /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial
+    /// and redials at once after a refusal. Set new ones before the old ones
+    /// expire, so the reconnect iroh-live-relay asks for at expiry presents
+    /// them without a refusal.
     #[must_use]
     pub fn tokens(&self) -> auth::Tokens {
         self.inner.tokens.clone()
@@ -799,9 +798,8 @@ fn handshake_verdict(err: &moq_net::Error) -> Verdict {
 /// Returns the pause before the next run, after a run that waited `pause` before it.
 ///
 /// Resets to [`REDIAL_MIN`] only when the run's last session, established at
-/// `established`, lasted [`STABLE_SESSION`] by `now`. A relay that accepts
-/// each session and drops it at once, such as with a GOAWAY whose redirect
-/// the policy refuses, so still meets a growing pause.
+/// `established`, lasted [`STABLE_SESSION`] by `now`, so a relay that drops
+/// every session at once still meets a growing pause.
 fn next_pause(
     pause: Duration,
     established: Option<tokio::time::Instant>,

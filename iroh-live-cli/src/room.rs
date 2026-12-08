@@ -474,7 +474,7 @@ mod window {
             tile_label(ui, response.rect, &format!("{} (you)", self.display_name));
         }
 
-        /// Draws one peer's tile: the picture, its label, and the stats bar.
+        /// Draws one peer's tile: the picture, its label, and the stats bar of `--debug`.
         fn draw_peer(&mut self, ui: &mut egui::Ui, index: usize, cell: egui::Vec2) {
             let Some(remote) = self.tiles.get(index).map(|tile| tile.remote) else {
                 return;
@@ -484,7 +484,9 @@ mod window {
                 return;
             };
             let rect = tile.view.draw(ui, cell).rect;
-            tile.view.draw_overlay(ui, rect);
+            if self.playback.debug {
+                tile.view.draw_overlay(ui, rect);
+            }
             tile_label(ui, rect, &label);
         }
 

@@ -21,13 +21,12 @@ pub trait TokenVerifier<P: PeerId>: fmt::Debug + Send + Sync + 'static {
 
 /// A policy that decides with a [`TokenVerifier`] when the peer presents a token.
 ///
-/// With a token, the verifier decides. A token it rejects is a rejection,
-/// and never falls through to the fallback, so a peer cannot get the
-/// fallback's rights with a forged token. A credential no verifier can
-/// read, such as a SETUP token of another kind, is a rejection too: see
-/// [`SessionRequest::presents_credential`](crate::SessionRequest::presents_credential).
-/// Only a peer that presents no credential gets the fallback policy's
-/// decision. The default fallback, [`Closed`], makes the token required.
+/// A rejected or unreadable credential is a rejection and never falls
+/// through, so a forged token cannot earn the fallback's rights. Only a peer
+/// that presents no credential (see
+/// [`SessionRequest::presents_credential`](crate::SessionRequest::presents_credential))
+/// gets the fallback's decision; the default fallback, [`Closed`], makes the
+/// token required.
 ///
 /// One case falls through: when a node decides again about a live session
 /// and the verifier rejects its token with [`moq_net::SessionError::Expired`], the
