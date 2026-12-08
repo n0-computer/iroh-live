@@ -144,6 +144,24 @@ source that fails to open leaves the broadcast as it was. Then it calls
 - `tone(hz, layout)` and `test_pattern(layout)` generate sound.
 - `push(format)` returns a `FrameSender` for PCM the application produces,
   and `spawn(name, format, run)` runs a producer on a thread of its own.
+- `ring(format)` returns an `AudioRing` for PCM from an audio device's
+  callback. Its `push` copies the samples into a lock-free ring of 640 ms
+  and their length, timestamp and sequence number into a ring of headers
+  beside it. Both rings are written once when created, so the callback
+  never takes their first page faults. A push never allocates, locks or
+  blocks. A thread drains both every 5 ms into the fan-out, joining packets
+  that follow each other into frames of at least 20 ms, so the fan-out's
+  100 frames still hold two seconds. While no broadcast reads the source,
+  it drains every 100 ms and discards. The drain polls because waking a
+  thread or a task from the callback would leave it for the kernel or a
+  scheduler. A push that does not fit is refused whole with
+  `PushError::Full`, and the drain sees the hole in the sequence numbers.
+  It also compares each packet's timestamp with where the previous packet
+  ended, and takes a difference over 20 ms as a jump. Either way it marks
+  the next frame as a gap, and the encode loop starts its timeline again at
+  the frame's own timestamp, so the lost time stays in the PTS. Dropping
+  the ring ends the source, and once the source is gone the drain stops
+  and pushes return `PushError::Closed`.
 
 For echo cancellation, the config's `aec` holds the canceller of the speaker's
 `playback::Engine`, from `Engine::canceller` (needs the `aec` feature). The
@@ -216,6 +234,21 @@ reports back, needs to map an echoed timestamp to its own frame.
 and `LocalBroadcast::video_timing` reads it back: the source timestamp, and
 when the frame was captured and encoded.
 
+`LocalBroadcast::video_timings()` returns a `VideoTimings` stream with one
+`VideoFrameTiming` for each frame a rendition encodes and publishes: the
+rendition, the source and broadcast timestamps, the encoded size, when the
+frame entered its source, when it reached the encoder and when its encoded
+data reached the track, its payload bytes, and whether it is a keyframe. It
+also counts the source frames lost since the frame encoded before
+(`dropped`), to the latest-wins reader, to the encoder, or with a failed
+encoder, and the frames left out for a lower frame rate (`skipped`), and
+marks a break: a new source, a rendition that resumed after nobody watched
+it, a reopened encoder, or a jump in the source's timeline. It needs no
+setting on the encoding. A rendition notes a frame only while a stream
+exists, but counts lost frames for every frame, so a stream taken late
+reports nothing from before it. The stream works as the audio one below
+does.
+
 Before a rendition is advertised, `encode::Config::probe()` runs once for it,
 so the catalog entry describes exactly what the track will carry. The whole
 ladder is probed before any of it reaches the catalog. With the encoder `Auto`
@@ -241,6 +274,26 @@ group, and a new subscriber joins at a group boundary, so shorter groups lose
 less audio on a loss and join a little closer to live. Longer groups mean
 fewer streams, which matters most to a media relay with many subscribers.
 20 ms puts each Opus frame in a group of its own, as moq-audio did before.
+
+`LocalBroadcast::audio_timings()` returns an `AudioTimings` stream with one
+`AudioFrameTiming` for each PCM frame the audio task hands to its encoder:
+the source and broadcast timestamps, the sample count and format, when the
+frame entered its source and when it reached the encoder, and the packets
+and bytes its encoding published. It covers every raw source, the microphone
+included, whose buffers exist only inside the publication. The audio task
+times a frame only while a stream exists, and a stream that falls behind
+loses the oldest timings instead of holding up the audio.
+
+Both streams are a `Timings<T>`, the audio one of `AudioFrameTiming` and the
+video one of `VideoFrameTiming`, and the fields they share mean the same:
+`dropped` counts the frames lost since the frame encoded before, and
+`discontinuity` marks a frame whose timeline starts over, which a loss alone
+does not. The channel behind a stream is made when the first one is taken,
+so a broadcast nobody observes holds no buffer for its timings. A stream
+yields what is encoded after it was taken, goes on across source
+changes, and ends once the broadcast closes, after the timings already sent.
+It holds 512 timings, and one that falls further behind loses the oldest and
+counts them in `missed()`.
 
 ## Demand
 
@@ -377,3 +430,9 @@ clean finish.
   release tokens.
 - `VideoEncoding::with_record_timing` and `LocalBroadcast::video_timing`:
   the timing record, 64 bytes for each of the last 512 pictures.
+- `moq-ext-publisher/src/publish/timings.rs`: the `Timings` stream that the
+  audio and video timings share.
+- `moq-ext-publisher/src/publish/audio_timing.rs`: `LocalBroadcast::audio_timings`
+  and the per-frame audio timing.
+- `moq-ext-publisher/src/publish/video_timing.rs`: `LocalBroadcast::video_timings`
+  and the per-frame video timing.

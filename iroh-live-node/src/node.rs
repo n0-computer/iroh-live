@@ -16,7 +16,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use moq_ext_json::ValueWriter;
-use moq_net::{Path, broadcast, origin, track};
+use moq_net::{Path, broadcast, origin};
 use n0_error::{AnyError, e};
 use n0_future::{Stream, StreamExt, stream, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
@@ -31,7 +31,6 @@ use crate::{
     actor::{Actor, ActorMessage},
     admission,
     handshake::SessionParts,
-    json,
     layout::Layout,
     policy::{self, Authorization, DynPolicy, Policy},
     publish, reauth, relay, route,
@@ -461,9 +460,9 @@ impl Node {
     /// caller's choice instead. The last clone of the writer to drop finishes
     /// the track. The track exists before the broadcast is announced, so no
     /// reader misses it. Readers open it with [`Subscription::value_track`].
-    /// To put the track next to others, create it in
-    /// [`publish_with`](Self::publish_with)'s fill and pass it to
-    /// [`ValueWriter::new`].
+    /// To put the track next to others, call [`ValueWriter::new`] in
+    /// [`publish_with`](Self::publish_with)'s fill, or
+    /// [`ValueWriter::with_opts`] to give it other options.
     ///
     /// # Errors
     ///
@@ -492,11 +491,7 @@ impl Node {
         name: &str,
     ) -> Result<(Publication, ValueWriter<T>), Error> {
         self.publish_with(path, audience, |broadcast| {
-            let info = track::Info::default().with_timescale(moq_net::Timescale::MILLI);
-            let track = broadcast
-                .create_track(name, info)
-                .ok_or(moq_net::Error::Duplicate)?;
-            Ok::<_, moq_net::Error>(ValueWriter::new(track, json::snapshot::Config::default()))
+            ValueWriter::new(broadcast, name)
         })
     }
 

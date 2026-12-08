@@ -60,9 +60,9 @@ irl watch <TICKET>
 
 **It works when a window opens and shows the picture.** With
 `--test-source`, the picture is a sweeping bar with a frame counter and a
-clock, and a marker flashes with each beep. A line of statistics runs along
-the bottom edge of the window, and the terminal prints
-`playing, press Ctrl+C to stop`.
+clock, and a marker flashes with each beep. The terminal prints
+`playing, press Ctrl+C to stop`. With `--debug`, a line of statistics runs
+along the bottom of the window.
 
 <!-- TODO(screenshot): docs/images/irl-watch.png, the `irl watch` window with the test pattern and the stats overlay. -->
 

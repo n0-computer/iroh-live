@@ -272,9 +272,9 @@ fn attach_relay(
 
 /// Ends the process with an error once `relay` refuses the link's token.
 ///
-/// A refused link would otherwise redial in silence, which looks like a
-/// relay that is down. A relay that cannot read its keys answers with a
-/// failed dial, not a refusal, so a refusal is final.
+/// Otherwise a refused link redials silently and looks like a relay that is
+/// down. A relay that cannot read its keys fails the dial instead of
+/// refusing, so a refusal is final.
 fn exit_on_refusal(link: RelayLink, relay: EndpointId) {
     tokio::spawn(async move {
         let mut status = link.status();
