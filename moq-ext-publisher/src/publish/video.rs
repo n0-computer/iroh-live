@@ -516,13 +516,11 @@ impl Encoder {
             Err(err) => err,
         };
         warn!(error = format_args!("{err:#}"), "rendition encoder failed");
-        // Aborting the track shows a subscriber the cause instead of a bare
-        // reset.
-        let cause = moq_net::Error::Transport(format!("{err:#}"));
         let err = Arc::new(err);
         self.reporter
             .rendition(&self.name, RenditionState::Failed(err.clone().into()));
-        self.producer.abort(cause);
+        // Dropping the publisher unfinished ends the track for its subscribers.
+        drop(self.producer);
         Some(err)
     }
 

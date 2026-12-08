@@ -411,8 +411,7 @@ impl<B> Publication<B> {
 
     /// Returns the ticket that names this publication.
     ///
-    /// It holds the node's endpoint id and the path. Add a relay and a token
-    /// with [`BroadcastTicket::with_relay`] and [`BroadcastTicket::with_token`].
+    /// It holds the node's endpoint id and the path.
     #[must_use]
     pub fn ticket(&self) -> BroadcastTicket {
         self.inner.core.ticket()
@@ -444,7 +443,7 @@ impl<B> Publication<B> {
     ///
     /// Takes effect on every live session at once: a peer that may no longer
     /// see it loses the path, and what it reads there ends with
-    /// [`moq_net::Error::Unauthorized`]. Does nothing once withdrawn.
+    /// [`moq_net::StreamError::Unauthorized`]. Does nothing once withdrawn.
     ///
     /// # Errors
     ///
@@ -485,7 +484,7 @@ impl<B> Publication<B> {
     /// Withdraws the publication from every link and from the route table.
     ///
     /// Peers lose the path, and what they read there ends with
-    /// [`moq_net::Error::Unauthorized`]. The broadcast stays open for whoever
+    /// [`moq_net::StreamError::Unauthorized`]. The broadcast stays open for whoever
     /// holds it, unannounced.
     pub fn unpublish(&self) {
         self.inner.core.unpublish();

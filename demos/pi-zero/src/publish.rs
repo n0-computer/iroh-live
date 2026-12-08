@@ -92,8 +92,8 @@ pub(crate) async fn cmd_publish(opts: PublishOpts) -> n0_error::Result {
     };
 
     let ticket = publication.ticket();
-    println!("publishing at {ticket}");
-    let ticket_str = ticket.to_qr_string();
+    let ticket_str = ticket.to_string();
+    println!("publishing at {ticket_str}");
 
     // The e-paper is optional: a failure only logs a warning. Its SPI and
     // BUSY waits block for seconds, so they run off the async workers.

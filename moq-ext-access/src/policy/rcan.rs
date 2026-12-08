@@ -11,16 +11,13 @@ use std::{
 };
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use moq_net::{Prefix, Prefixes};
+use moq_net::{Prefix, Prefixes, SessionError};
 use n0_error::stack_error;
 use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
 use self::resource::ResourceCap;
 use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
-use crate::{
-    Grant, PeerId,
-    token::{MAX_CHAIN_BYTES, RCAN_CHAIN_PREFIX as CHAIN_PREFIX, chain_token},
-};
+use crate::{Grant, PeerId};
 
 mod resource;
 
@@ -29,6 +26,12 @@ pub const MAX_LINKS: usize = 8;
 
 /// The most bytes one encoded link of a capability chain may take.
 pub const MAX_LINK_BYTES: usize = 2 * 1024;
+
+/// The most bytes the binary form of a chain may take: its links, each with its postcard length.
+const MAX_CHAIN_BYTES: usize = 1 + MAX_LINKS * (2 + MAX_LINK_BYTES);
+
+/// The prefix of a chain's token, before the base32 of its binary form, named after rcan's format version 2.
+const CHAIN_PREFIX: &str = "rcan2:";
 
 /// The first segment of every moq resource.
 ///
@@ -308,7 +311,7 @@ impl RcanVerifier {
                 // genuine chain gets this code.
                 InvocationError::Expired { .. } => {
                     Rejection::new("a link of the capability chain expired")
-                        .with_code(moq_net::Error::Expired)
+                        .with_code(SessionError::Expired)
                 }
                 err => Rejection::new(format!("invalid capability chain: {err:#}")),
             });
@@ -372,7 +375,7 @@ impl Chain {
         capability: &MoqCapability,
         expires: SystemTime,
     ) -> Self {
-        let cap = ResourceCap(capability.clone());
+        let cap = ResourceCap::new(capability.clone());
         let link = Delegation::issue(principal, to, &cap, link_expiry(expires));
         Self {
             links: vec![link],
@@ -399,7 +402,7 @@ impl Chain {
         expires: SystemTime,
     ) -> Result<Self, ChainError> {
         let cap = match capability {
-            Some(capability) => ResourceCap(capability.clone()),
+            Some(capability) => ResourceCap::new(capability.clone()),
             None => self.meet.clone(),
         };
         if !self.meet.permits(&cap) {
@@ -479,7 +482,10 @@ impl Chain {
     /// Returns the chain as a token: `rcan2:` and the lowercase, unpadded base32 of [`to_bytes`](Self::to_bytes).
     #[must_use]
     pub fn to_token(&self) -> String {
-        chain_token(&self.to_bytes())
+        let encoded = data_encoding::BASE32_NOPAD
+            .encode(&self.to_bytes())
+            .to_ascii_lowercase();
+        format!("{CHAIN_PREFIX}{encoded}")
     }
 
     /// Returns the binary form: the postcard sequence of the encoded links.
@@ -512,8 +518,12 @@ impl Chain {
             return Err(ChainError::TooLarge);
         }
         // Each link must name the one before's audience as its issuer. Read
-        // from the unverified headers first, so a chain that anyone could
-        // extend with links of their own costs one signature, not one per link.
+        // from the unverified headers first, so links appended with keys
+        // that do not continue the chain cost no signature check. A chain
+        // whose headers do link up, under any principal and for any holder,
+        // is still verified link by link up to its first bad signature,
+        // before a verifier compares its principal and holder: at most
+        // `MAX_LINKS` checks. rcan reads a link's keys only while verifying it.
         let keys = raw
             .iter()
             .map(|link| link_keys(link))

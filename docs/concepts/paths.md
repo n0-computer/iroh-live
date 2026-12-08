@@ -107,57 +107,29 @@ node, whatever that node's policy.
 # use iroh_live::{BroadcastTicket, Node};
 # fn f(node: Node, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 let ticket = node.ticket_for(peer, "hello")?;
-println!("{ticket}"); // irl:advey...
+println!("{ticket}"); // ilv1:<endpoint id>/live/~/hello
 let parsed: BroadcastTicket = ticket.to_string().parse()?;
 # Ok(())
 # }
 ```
 
-A broadcast ticket without a token is not a secret. It names a publisher and
-a path, and the publisher's policy and the publication's audience decide who
-may read it. A ticket with a token is a secret, since anyone who has it can
-present the token.
+A broadcast ticket is not a secret. It names a publisher and a path, and the
+publisher's policy and the publication's audience decide who may read it.
 
 The ticket holds no network addresses. iroh finds them from the endpoint id:
 through DNS and [pkarr](https://pkarr.org) (signed records published to a
 DHT) on the internet, and through mDNS on a local network. That also keeps
 the QR code small.
 
-The string is `irl:` and the base32 of a binary payload whose first
-field names the kind of ticket, broadcast or room, and the version of
-its fields. A newer iroh-live may write a kind or version an older one
-cannot read, which then fails with "this ticket needs a newer iroh-live,
-please upgrade". A token rides in its shortest form: an rcan chain in its
-binary form, and a JWT as its text. `Ticket` parses either kind. Parsing
-accepts either case, and `to_qr_string()` returns the uppercase form,
-which a QR code holds in fewer modules.
-
-A ticket may also name a media relay, with `with_relay`, and a token for the
-viewer to present there, with `with_token`. A viewer then reads the broadcast
-from that media relay and does not dial the publisher:
-
-```rust,no_run
-# use iroh_live::{Publication, Token, media::LocalBroadcast};
-# fn f(publication: Publication<LocalBroadcast>, relay: iroh::EndpointId, viewer_token: Token)
-# -> Result<(), iroh_live::node::Error> {
-let ticket = publication.ticket().with_relay(relay).with_token(viewer_token)?;
-println!("{ticket}");
-# Ok(())
-# }
-```
-
-Only a publication with the default audience reaches a media relay. See
-[Tokens in a ticket](../advanced/tokens.md#tokens-in-a-ticket).
-
 A *call ticket* is a broadcast ticket for the `call` path. `irl call` prints
 one.
 
 ## Room tickets
 
-A `RoomTicket` holds a gossip topic and a list of *bootstrap members*, the
-members a new member joins through. Its string is a ticket of the room kind,
-in the same `irl:` form as a broadcast ticket. Tickets of earlier versions,
-`ilv1:` and `room2`, are refused with a request for a new ticket.
+A `RoomTicket` holds the room's secret, from which its gossip topic and its
+public room id derive, and a list of *bootstrap members*, the members a new
+member joins through. Its string is an `iroh_tickets` ticket of kind
+`room3`, and a ticket of the earlier `room2` kind is refused.
 `Room::ticket()` returns the room's ticket with this member listed, so share
 that one with the people who join.
 

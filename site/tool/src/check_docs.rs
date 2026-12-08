@@ -1,7 +1,7 @@
 //! Checks that the hand-written docs agree with their sources of truth.
 //!
-//! - Every moq git rev that a Markdown file names equals the one that the root
-//!   `Cargo.toml` pins.
+//! - Every moq version that a Markdown file names matches the one that the
+//!   root `Cargo.toml` uses.
 //! - Every Cargo feature of `iroh-live` and `iroh-live-cli` appears in
 //!   `docs/reference/features.md`.
 //!
@@ -9,7 +9,7 @@
 //! are checked by a unit test in `iroh-live-cli`, since clap is the source
 //! of truth there.
 
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
 use anyhow::{Result, bail};
 use fs_err as fs;
@@ -19,7 +19,7 @@ use crate::markdown::markdown_files;
 
 /// Runs the checks and fails if one finds a problem.
 pub(crate) fn run(root: &Path) -> Result<()> {
-    let mut errors = check_moq_rev(root)?;
+    let mut errors = check_moq_version(root)?;
     errors.extend(check_features(root)?);
     for error in &errors {
         println!("{error}");
@@ -31,34 +31,43 @@ pub(crate) fn run(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Returns a problem for every moq rev in the Markdown that differs from the pinned one.
-fn check_moq_rev(root: &Path) -> Result<Vec<String>> {
-    let moq_rev = Regex::new(r#"github\.com/moq-dev/moq"[^\n]*?rev\s*=\s*"([0-9a-f]+)""#).unwrap();
-    let pinned_rev = Regex::new(r"pinned to rev `([0-9a-f]+)`").unwrap();
-    let manifest = fs::read_to_string(root.join("Cargo.toml"))?;
-    let pinned: BTreeSet<&str> = moq_rev
-        .captures_iter(&manifest)
-        .map(|c| c.get(1).unwrap().as_str())
-        .collect();
-    let [rev] = pinned.into_iter().collect::<Vec<_>>()[..] else {
+/// Returns a problem for every moq version in the Markdown that differs from the root's.
+///
+/// A moq crate line in a sample names the same `major.minor` as `moq-net` in the
+/// root `Cargo.toml`, and no sample builds moq from git.
+fn check_moq_version(root: &Path) -> Result<Vec<String>> {
+    let manifest: toml::Table = fs::read_to_string(root.join("Cargo.toml"))?.parse()?;
+    let moq_net = &manifest["workspace"]["dependencies"]["moq-net"];
+    let Some(version) = moq_net
+        .as_str()
+        .or_else(|| moq_net.get("version").and_then(|v| v.as_str()))
+    else {
         return Ok(vec![
-            "the root Cargo.toml must pin exactly one moq rev".to_string(),
+            "the root Cargo.toml must take moq-net from crates.io by version".to_string(),
         ]);
     };
+    let minor = version.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
+    let moq_dep = Regex::new(
+        r#"(?m)^(?:moq-[a-z]+|hang)\s*=\s*(?:"([0-9.]+)"|\{[^\n]*?version\s*=\s*"([0-9.]+)")"#,
+    )
+    .unwrap();
+    let moq_git = Regex::new(r#"github\.com/moq-dev/moq"[^\n]*?rev\s*="#).unwrap();
     let mut errors = Vec::new();
     for md in markdown_files(root)? {
         let text = fs::read_to_string(&md)?;
-        for caps in moq_rev
-            .captures_iter(&text)
-            .chain(pinned_rev.captures_iter(&text))
-        {
-            if &caps[1] != rev {
-                let rel = md.strip_prefix(root)?.display();
+        let rel = md.strip_prefix(root)?.display();
+        for caps in moq_dep.captures_iter(&text) {
+            let named = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str();
+            if named != minor && !named.starts_with(&format!("{minor}.")) {
                 errors.push(format!(
-                    "{rel} names moq rev {}, but Cargo.toml pins {rev}",
-                    &caps[1]
+                    "{rel} names moq version {named}, but Cargo.toml uses {version}"
                 ));
             }
+        }
+        if moq_git.is_match(&text) {
+            errors.push(format!(
+                "{rel} builds moq from git, but Cargo.toml uses {version} from crates.io"
+            ));
         }
     }
     Ok(errors)

@@ -30,7 +30,7 @@ use std::time::Duration;
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
     EndpointConfig, Node, NodeConfig, Publication, Reach,
-    moq_net::{Timescale, Timestamp, frame::Frame, time::Instant, track},
+    moq_net::{Timescale, Timestamp, frame::Frame, clock::Instant, track},
 };
 
 #[tokio::main]
