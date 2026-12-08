@@ -2,8 +2,7 @@
 
 use std::{
     collections::HashSet,
-    fmt,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
 };
@@ -18,135 +17,40 @@ use tracing::{info, warn};
 
 use crate::Error;
 
-/// A file whose parsed value the relay keeps, and reads again on [`refresh`](Self::refresh).
+/// The JWT keys of `--auth-key`, read again when the file changes.
 ///
-/// The parser gets the file's text, or `None` once the file is gone. A file
-/// that cannot be read for another reason, or does not parse, keeps the
-/// value last parsed, and a file that does not parse marks it stale until
-/// it parses again. A value that `waits` for applies only once the next
-/// check reads the same text, so a file caught mid-rewrite does not apply.
-/// Clones share the value.
-pub(crate) struct WatchedFile<T> {
+/// The relay's one reader of the file: identified and unidentified clients verify
+/// with the same keys, read at the same moment. A file that is missing,
+/// cannot be read, or does not parse, as it may for a moment while an
+/// editor rewrites it, keeps the keys last read: it refuses new tokens and
+/// keeps the live sessions it admitted, which are decided again with those
+/// keys. A file missing at two checks in a row is gone, and every JWT is
+/// refused. Clones share the keys.
+#[derive(Clone, derive_more::Debug)]
+pub(crate) struct KeyFile {
     path: PathBuf,
-    parse: fn(Option<&str>) -> Result<T, String>,
-    /// Reports whether a change from the first value to the second waits for the next check.
-    waits: fn(&T, &T) -> bool,
-    current: Arc<RwLock<Current<T>>>,
+    #[debug(skip)]
+    current: Arc<RwLock<Current>>,
 }
 
-/// The text last read, and the value last parsed.
-struct Current<T> {
-    text: Option<String>,
-    value: Arc<T>,
-    /// Whether the text last read did not parse.
+/// What the last check saw, and the keys last parsed, `None` once the file is gone.
+struct Current {
+    seen: Seen,
+    keys: Arc<Option<JwtVerifier>>,
+    /// Whether the last check found the file unusable: missing, unreadable, or not parsing.
     stale: bool,
-    /// The value of the text last read, which applies if the next check reads the same text.
-    pending: Option<T>,
 }
 
-impl<T> Clone for WatchedFile<T> {
-    fn clone(&self) -> Self {
-        Self {
-            path: self.path.clone(),
-            parse: self.parse,
-            waits: self.waits,
-            current: self.current.clone(),
-        }
-    }
+/// What one check of the key file saw.
+#[derive(PartialEq, Eq)]
+enum Seen {
+    /// The file's text, at most [`MAX_KEY_FILE_BYTES`] of it.
+    Text(String),
+    /// No file.
+    Missing,
+    /// A file that cannot be read, with the reason.
+    Unreadable(String),
 }
-
-impl<T> fmt::Debug for WatchedFile<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WatchedFile")
-            .field("path", &self.path)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<T> WatchedFile<T> {
-    /// Watches the file at `path`, whose `text` parsed as `value`.
-    fn new(
-        path: PathBuf,
-        text: String,
-        value: T,
-        parse: fn(Option<&str>) -> Result<T, String>,
-        waits: fn(&T, &T) -> bool,
-    ) -> Self {
-        Self {
-            path,
-            parse,
-            waits,
-            current: Arc::new(RwLock::new(Current {
-                text: Some(text),
-                value: Arc::new(value),
-                stale: false,
-                pending: None,
-            })),
-        }
-    }
-
-    /// Returns the value last parsed.
-    pub(crate) fn get(&self) -> Arc<T> {
-        self.current.read().expect("poisoned").value.clone()
-    }
-
-    /// Reads the file again, and reports whether its value changed.
-    pub(crate) fn refresh(&self) -> bool {
-        let path = self.path.display();
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => Some(text),
-            Err(err) if err.kind() == ErrorKind::NotFound => None,
-            Err(err) => {
-                warn!(%path, error = %err, "cannot read the file, keeping what it held");
-                return false;
-            }
-        };
-        // Parsed before taking the write lock, which would hold back every
-        // reader while the parser verifies signatures.
-        let changed = self.current.read().expect("poisoned").text != text;
-        let parsed = changed.then(|| (self.parse)(text.as_deref()));
-        let mut current = self.current.write().expect("poisoned");
-        if current.text == text {
-            let Some(value) = current.pending.take() else {
-                return false;
-            };
-            info!(%path, "read the changed file, unchanged since the last check");
-            current.value = Arc::new(value);
-            return true;
-        }
-        // Another check changed the text in between, so parse what this one read.
-        let parsed = parsed.unwrap_or_else(|| (self.parse)(text.as_deref()));
-        // Kept even when it does not parse, so the next check does not warn again.
-        current.text = text;
-        current.stale = parsed.is_err();
-        current.pending = None;
-        match parsed {
-            Ok(value) if (self.waits)(&current.value, &value) => {
-                info!(%path, "read the changed file, applying it if the next check reads the same");
-                current.pending = Some(value);
-                false
-            }
-            Ok(value) => {
-                info!(%path, "read the changed file");
-                current.value = Arc::new(value);
-                true
-            }
-            Err(reason) => {
-                warn!(%path, %reason, "the changed file does not parse, keeping what it held");
-                false
-            }
-        }
-    }
-}
-
-/// The JWT keys of `--auth-key`, or `None` once the file is gone, which refuses every JWT.
-///
-/// The relay's one reader of the file: iroh clients and browsers verify
-/// with the same keys, read at the same moment. A file that does not parse,
-/// as it may for a moment while an editor rewrites it, refuses new tokens
-/// and keeps the live sessions it admitted, which are decided again with
-/// the keys last read.
-pub(crate) type KeyFile = WatchedFile<Option<JwtVerifier>>;
 
 impl KeyFile {
     /// Reads the JWT keys at `path`: a JWK set, or a single JWK.
@@ -161,63 +65,167 @@ impl KeyFile {
                 source: Arc::new(source),
             })
         };
-        let text = std::fs::read_to_string(path).map_err(|err| keys_error(err.into()))?;
+        let text = read_bounded(path)
+            .and_then(|text| text.ok_or_else(|| ErrorKind::NotFound.into()))
+            .map_err(|err| keys_error(err.into()))?;
         let keys = parse_keys(&text).map_err(keys_error)?;
-        Ok(Self::new(
-            path.to_owned(),
-            text,
-            Some(JwtVerifier::new(keys)),
-            |text| match text {
-                Some(text) => parse_keys(text)
-                    .map(|keys| Some(JwtVerifier::new(keys)))
-                    .map_err(|err| err.to_string()),
-                None => Ok(None),
-            },
-            |_, _| false,
-        ))
+        Ok(Self {
+            path: path.to_owned(),
+            current: Arc::new(RwLock::new(Current {
+                seen: Seen::Text(text),
+                keys: Arc::new(Some(JwtVerifier::new(keys))),
+                stale: false,
+            })),
+        })
     }
 
-    /// Returns the keys a new token is verified with.
+    /// Reads the file again, and reports whether its keys changed.
     ///
-    /// # Errors
-    ///
-    /// Fails with the reason when the file is gone, or does not parse.
-    pub(crate) fn for_new_tokens(&self) -> Result<JwtVerifier, &'static str> {
-        let current = self.current.read().expect("poisoned");
-        match (current.value.as_ref(), current.stale) {
-            (None, _) => Err(GONE),
-            (Some(_), true) => {
-                Err("the relay's JWT key file does not parse, so it refuses new JWTs until it does")
+    /// It reads the whole file each time, at most [`MAX_KEY_FILE_BYTES`],
+    /// and compares the text: a file rewritten within the same second may
+    /// keep its size and modification time. A file past the limit counts as
+    /// one that cannot be read. A file missing for the
+    /// first time only refuses new tokens, since an editor or a copy may
+    /// replace it by deleting it first, and is gone at the next check. Each
+    /// change of state is logged once. It blocks on the file system, so run
+    /// it off the async runtime.
+    pub(crate) fn refresh(&self) -> bool {
+        let path = self.path.display();
+        let seen = match read_bounded(&self.path) {
+            Ok(Some(text)) => Seen::Text(text),
+            Ok(None) => Seen::Missing,
+            Err(err) => Seen::Unreadable(err.to_string()),
+        };
+        // Parsed before the lock, which verifiers wait on.
+        let parsed = match &seen {
+            Seen::Text(text) => Some(
+                parse_keys(text)
+                    .map(JwtVerifier::new)
+                    .map_err(|err| err.to_string()),
+            ),
+            Seen::Missing | Seen::Unreadable(_) => None,
+        };
+        let mut current = self.current.write().expect("poisoned");
+        if current.seen == seen {
+            // Missing at a second check in a row: gone.
+            if seen == Seen::Missing && current.keys.is_some() {
+                warn!(%path, "the key file is still missing, refusing every JWT");
+                current.keys = Arc::new(None);
+                return true;
             }
-            (Some(verifier), false) => Ok(verifier.clone()),
+            return false;
         }
+        // The state is kept even when it is not usable, so the next check does not warn again.
+        current.stale = true;
+        match (&seen, parsed) {
+            (Seen::Missing, _) => {
+                warn!(%path, "the key file is missing, refusing new JWTs; live sessions end if it is still missing at the next check");
+            }
+            (Seen::Unreadable(reason), _) => {
+                warn!(%path, %reason, "cannot read the key file, refusing new JWTs and keeping the keys it held");
+            }
+            (Seen::Text(_), Some(Ok(keys))) => {
+                info!(%path, "read the changed key file");
+                current.keys = Arc::new(Some(keys));
+                current.stale = false;
+                current.seen = seen;
+                return true;
+            }
+            (Seen::Text(_), parsed) => {
+                let reason = parsed.and_then(Result::err).unwrap_or_default();
+                warn!(%path, %reason, "the changed key file does not parse, keeping the keys it held");
+            }
+        }
+        current.seen = seen;
+        false
     }
 
     /// Verifies a JWT with the keys last read, and reports whether it is unbounded.
     ///
     /// See [`JwtVerifier::verify_unbounded`] for what an unbounded token is.
     ///
-    /// A new session is refused while the file does not parse, and a live
-    /// one is decided with the keys last read.
+    /// A new session is refused while the file is gone or unusable,
+    /// with [`unavailable`]'s code: the relay cannot judge the token then,
+    /// so the client should dial again rather than give up on it. A live
+    /// session is decided with the keys last read, and closes as
+    /// unauthorized once the file is gone.
     pub(crate) fn verify_unbounded(
         &self,
         token: &str,
         request: &PeerRequest<EndpointId>,
     ) -> Result<(Authorization, bool), Rejection> {
-        let verifier = match request.event() {
-            Event::Connect => self.for_new_tokens().map_err(Rejection::new)?,
-            Event::Reauthorize => self
-                .get()
-                .as_ref()
-                .clone()
-                .ok_or_else(|| Rejection::new(GONE))?,
+        self.verifier(request.event())?
+            .verify_unbounded(token, request)
+    }
+
+    /// Returns the keys a token is verified with for `event`, as [`verify_unbounded`](Self::verify_unbounded) picks them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the rejection of a new session while the file is gone or does
+    /// not parse, and of a live one once the file is gone.
+    pub(crate) fn verifier(&self, event: Event) -> Result<JwtVerifier, Rejection> {
+        let current = self.current.read().expect("poisoned");
+        let new = event == Event::Connect;
+        let reason = match current.keys.as_ref() {
+            Some(keys) if !(new && current.stale) => return Ok(keys.clone()),
+            Some(_) => {
+                "the relay's JWT key file is missing, unreadable or does not parse, so it refuses \
+                 new JWTs until it is usable"
+            }
+            None => "the relay's JWT key file is gone, so it refuses every JWT",
         };
-        verifier.verify_unbounded(token, request)
+        let rejection = Rejection::new(reason);
+        Err(if new {
+            rejection.with_code(unavailable())
+        } else {
+            rejection
+        })
     }
 }
 
-/// Why a JWT is refused once the key file is gone.
-const GONE: &str = "the relay's JWT key file is gone, so it refuses every JWT";
+/// Returns the code a session is refused with while the relay cannot verify tokens.
+///
+/// It is the code moq-relay closes a session with while its auth server is
+/// down, so both kinds of client see the same one. A client takes
+/// it as a failed dial, not as a refusal of its token.
+pub(crate) fn unavailable() -> moq_net::Error {
+    let unavailable = moq_relay::auth::Error::Unavailable(String::new());
+    moq_net::Error::Session(moq_net::SessionError::from(&unavailable))
+}
+
+/// The most bytes the relay reads of its key file or its revocation file, far more than any key set takes.
+const MAX_KEY_FILE_BYTES: usize = 1024 * 1024;
+
+/// Reads the file at `path`, or `None` once it is gone.
+///
+/// It reads at most [`MAX_KEY_FILE_BYTES`] and one bytes, so a huge file
+/// never stalls the reader, and fails on a file past the limit. It fails on
+/// anything but a regular file too: opening a pipe blocks until it has a
+/// writer, and one that a shell's process substitution made reads empty at
+/// the second check.
+fn read_bounded(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(std::io::Error::other("not a regular file")),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    }
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let mut text = String::new();
+    file.take(MAX_KEY_FILE_BYTES as u64 + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > MAX_KEY_FILE_BYTES {
+        return Err(std::io::Error::other(format!(
+            "the file is larger than {MAX_KEY_FILE_BYTES} bytes, more than any key set takes"
+        )));
+    }
+    Ok(Some(text))
+}
 
 /// Parses a JWK set, or a single JWK.
 fn parse_keys(text: &str) -> Result<KeySet, moq_auth::Error> {
@@ -242,7 +250,20 @@ fn parse_keys(text: &str) -> Result<KeySet, moq_auth::Error> {
 /// Writing a new file and renaming it over the old one means the relay
 /// never reads it half-written: its new links apply at once, and the links
 /// it drops a check later.
-pub(crate) type RevocationFile = WatchedFile<HashSet<Vec<u8>>>;
+#[derive(Clone, derive_more::Debug)]
+pub(crate) struct RevocationFile {
+    path: PathBuf,
+    #[debug(skip)]
+    current: Arc<RwLock<Revoked>>,
+}
+
+/// The text last read, the links that apply, and the links that wait for the next check.
+struct Revoked {
+    text: Option<String>,
+    links: Arc<HashSet<Vec<u8>>>,
+    /// The links of the text last read, which apply if the next check reads the same text.
+    pending: Option<HashSet<Vec<u8>>>,
+}
 
 impl RevocationFile {
     /// Reads the revoked links at `path`.
@@ -257,25 +278,90 @@ impl RevocationFile {
                 message: format!("--rcan-revoked {}: {reason}", path.display()),
             })
         };
-        let text = std::fs::read_to_string(path).map_err(|err| config_error(err.to_string()))?;
-        let links = parse_links(&text).map_err(config_error)?;
-        Ok(Self::new(
-            path.to_owned(),
-            text,
-            links,
-            |text| match text {
-                Some(text) => parse_links(text),
-                None => Err("the file is gone".to_owned()),
-            },
+        let text = read_bounded(path)
+            .and_then(|text| text.ok_or_else(|| ErrorKind::NotFound.into()))
+            .map_err(|err| config_error(err.to_string()))?;
+        let links = parse_revocations(Some(&text)).map_err(config_error)?;
+        Ok(Self {
+            path: path.to_owned(),
+            current: Arc::new(RwLock::new(Revoked {
+                text: Some(text),
+                links: Arc::new(links),
+                pending: None,
+            })),
+        })
+    }
+
+    /// Reads the file again, and reports whether the revoked links changed.
+    ///
+    /// Reads as [`KeyFile::refresh`] does, and blocks on the file system the
+    /// same way. A list that drops a link waits for the next check.
+    pub(crate) fn refresh(&self) -> bool {
+        let path = self.path.display();
+        let text = match read_bounded(&self.path) {
+            Ok(text) => text,
+            Err(err) => {
+                warn!(%path, error = %err, "cannot read the revocation file, keeping the links it held");
+                return false;
+            }
+        };
+        // Parsed before taking the write lock, which would hold back every
+        // decision while the parser verifies signatures.
+        let changed = self.current.read().expect("poisoned").text != text;
+        let parsed = changed.then(|| parse_revocations(text.as_deref()));
+        let mut current = self.current.write().expect("poisoned");
+        if current.text == text {
+            let Some(links) = current.pending.take() else {
+                return false;
+            };
+            info!(%path, "read the changed revocation file, unchanged since the last check");
+            current.links = Arc::new(links);
+            return true;
+        }
+        // Another check changed the text in between, so parse what this one read.
+        let parsed = parsed.unwrap_or_else(|| parse_revocations(text.as_deref()));
+        // Kept even when it does not parse, so the next check does not warn again.
+        current.text = text;
+        current.pending = None;
+        match parsed {
             // A list that drops a link may be a file caught mid-rewrite.
-            |old, new| !old.is_subset(new),
-        ))
+            Ok(links) if !current.links.is_subset(&links) => {
+                info!(%path, "read the changed revocation file, applying it if the next check reads the same");
+                current.pending = Some(links);
+                false
+            }
+            Ok(links) => {
+                info!(%path, "read the changed revocation file");
+                current.links = Arc::new(links);
+                true
+            }
+            Err(reason) => {
+                warn!(%path, %reason, "the changed revocation file does not parse, keeping the links it held");
+                false
+            }
+        }
     }
 }
 
 impl Revocations for RevocationFile {
     fn is_revoked(&self, link: &[u8]) -> bool {
-        self.get().contains(link)
+        self.current.read().expect("poisoned").links.contains(link)
+    }
+}
+
+/// Parses a revocation file's text, `None` once the file is gone.
+///
+/// # Errors
+///
+/// Fails for a file that is gone or past [`MAX_KEY_FILE_BYTES`], and with
+/// the number of the first line that is no link, and why.
+fn parse_revocations(text: Option<&str>) -> Result<HashSet<Vec<u8>>, String> {
+    match text {
+        None => Err("the file is gone".to_owned()),
+        Some(text) if text.len() > MAX_KEY_FILE_BYTES => Err(format!(
+            "the file is larger than {MAX_KEY_FILE_BYTES} bytes"
+        )),
+        Some(text) => parse_links(text),
     }
 }
 
@@ -309,55 +395,78 @@ mod tests {
         key.to_base64().expect("encodes")
     }
 
+    /// A file that turns unusable refuses new tokens, and live sessions keep its last keys until it is usable again.
     #[test]
-    fn a_key_file_keeps_its_keys_until_it_parses_or_is_gone() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let path = dir.path().join("keys.jwk");
-        std::fs::write(&path, jwk()).expect("writes");
-        let keys = KeyFile::load(&path).expect("a key");
-        assert!(!keys.refresh(), "unchanged");
-        assert!(keys.for_new_tokens().is_ok());
-
-        // Truncated mid-rewrite: the keys last read stay for live sessions,
-        // and new tokens are refused.
-        std::fs::write(&path, "").expect("writes");
-        assert!(!keys.refresh());
-        assert!(keys.get().is_some());
-        assert!(keys.for_new_tokens().is_err());
-
-        std::fs::write(&path, jwk()).expect("writes");
-        assert!(keys.refresh(), "another key");
-        assert!(keys.for_new_tokens().is_ok());
-
-        // Removed, every token is refused.
-        std::fs::remove_file(&path).expect("removes");
-        assert!(keys.refresh());
-        assert!(keys.get().is_none());
-        assert!(keys.for_new_tokens().is_err());
-    }
-
-    /// While the file does not parse, a new session's JWT is refused and a live one's still verifies.
-    #[test]
-    fn a_file_that_does_not_parse_refuses_new_tokens_and_keeps_live_ones() {
+    fn an_unusable_key_file_keeps_its_keys_for_live_sessions() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("keys.jwk");
         let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
         key.to_file(&path).expect("writes");
         let keys = KeyFile::load(&path).expect("a key");
+        assert!(!keys.refresh(), "unchanged");
         let claims = moq_auth::Claims::default()
             .with_subscribe(["".parse::<moq_auth::Prefix>().expect("a prefix")]);
         let token = key.sign(&claims).expect("signed");
         let peer = iroh::SecretKey::generate().public();
         let request =
             |event| PeerRequest::new(peer, moq_ext_access::SessionRequest::default(), event);
-        keys.verify_unbounded(&token, &request(Event::Connect))
-            .expect("verifies");
-        std::fs::write(&path, "{").expect("writes");
-        keys.refresh();
-        keys.verify_unbounded(&token, &request(Event::Connect))
-            .expect_err("a new session while the file does not parse");
-        keys.verify_unbounded(&token, &request(Event::Reauthorize))
-            .expect("a live session keeps the keys last read");
+        let huge = format!("{}{}", jwk(), " ".repeat(MAX_KEY_FILE_BYTES));
+        // `None` puts a directory where the file was.
+        let unusable: [(&str, Option<Vec<u8>>); 5] = [
+            ("truncated mid-rewrite", Some(Vec::new())),
+            ("not parsing", Some(b"{".to_vec())),
+            ("not UTF-8", Some(vec![0xff, 0xfe, 0xfd])),
+            ("past the size limit", Some(huge.into_bytes())),
+            ("a directory", None),
+        ];
+        for (case, contents) in unusable {
+            match &contents {
+                Some(bytes) => std::fs::write(&path, bytes).expect("writes"),
+                None => {
+                    std::fs::remove_file(&path).expect("removes");
+                    std::fs::create_dir(&path).expect("a directory");
+                }
+            }
+            assert!(!keys.refresh(), "{case}");
+            assert!(!keys.refresh(), "{case}: unchanged");
+            keys.verify_unbounded(&token, &request(Event::Connect))
+                .expect_err(case);
+            keys.verify_unbounded(&token, &request(Event::Reauthorize))
+                .expect(case);
+            if contents.is_none() {
+                std::fs::remove_dir(&path).expect("removes");
+            }
+            key.to_file(&path).expect("writes");
+            assert!(keys.refresh(), "{case}: usable again");
+            keys.verify_unbounded(&token, &request(Event::Connect))
+                .expect(case);
+        }
+    }
+
+    /// A file missing at one check refuses new tokens and keeps live sessions; missing at two, it is gone.
+    #[test]
+    fn a_key_file_is_gone_only_when_missing_at_two_checks() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("keys.jwk");
+        std::fs::write(&path, jwk()).expect("writes");
+        let keys = KeyFile::load(&path).expect("a key");
+        std::fs::remove_file(&path).expect("removes");
+        assert!(!keys.refresh(), "a file missing for a moment");
+        assert!(
+            keys.verifier(Event::Reauthorize).is_ok(),
+            "live sessions keep the keys"
+        );
+        assert!(keys.verifier(Event::Connect).is_err(), "new tokens wait");
+        // Back before the next check: nothing ended.
+        std::fs::write(&path, jwk()).expect("writes");
+        assert!(keys.refresh(), "another key");
+        assert!(keys.verifier(Event::Connect).is_ok());
+        std::fs::remove_file(&path).expect("removes");
+        assert!(!keys.refresh());
+        assert!(keys.refresh(), "still missing: gone");
+        assert!(keys.verifier(Event::Reauthorize).is_err());
+        assert!(keys.verifier(Event::Connect).is_err());
+        assert!(!keys.refresh(), "gone stays gone");
     }
 
     #[test]
@@ -378,6 +487,41 @@ mod tests {
         assert!(matches!(err, Error::Keys { .. }), "{err:#}");
         let err = KeyFile::load(&dir.path().join("missing")).expect_err("no file");
         assert!(matches!(err, Error::Keys { .. }), "{err:#}");
+        std::fs::write(&path, " ".repeat(MAX_KEY_FILE_BYTES + 1)).expect("writes");
+        let err = KeyFile::load(&path).expect_err("too large");
+        assert!(format!("{err:#}").contains("larger"), "{err:#}");
+    }
+
+    /// A pipe is no key file: opening one would block the reader, and it reads empty the second time.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_refused_rather_than_read() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let fifo = dir.path().join("keys.fifo");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("runs mkfifo");
+        assert!(made.success());
+        // On a thread, since a reader that opens the pipe never returns.
+        let within = |check: Box<dyn FnOnce() -> bool + Send>| {
+            let (done, result) = std::sync::mpsc::channel();
+            std::thread::spawn(move || done.send(check()).ok());
+            result.recv_timeout(std::time::Duration::from_secs(5))
+        };
+        let path = fifo.clone();
+        let refused = within(Box::new(move || KeyFile::load(&path).is_err()));
+        assert_eq!(refused, Ok(true), "loading a pipe");
+
+        let path = dir.path().join("keys.jwk");
+        std::fs::write(&path, jwk()).expect("writes");
+        let keys = KeyFile::load(&path).expect("a key");
+        std::fs::rename(&fifo, &path).expect("replaces the file");
+        let live = keys.clone();
+        let unchanged = within(Box::new(move || !live.refresh()));
+        assert_eq!(unchanged, Ok(true), "checking a pipe");
+        assert!(keys.verifier(Event::Connect).is_err(), "new tokens wait");
+        assert!(keys.verifier(Event::Reauthorize).is_ok());
     }
 
     /// Returns the revocation lines of a chain's two links, and the links' encodings.

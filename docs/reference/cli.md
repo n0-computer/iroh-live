@@ -8,8 +8,9 @@ Every feature but `qlog` is on by default, and the Linux-only ones compile to
 nothing on macOS and Windows. The [features reference](features.md#iroh-live-cli) lists
 them. `record` and `run` never open a window.
 
-Every command reads its key from `IROH_SECRET` when it is set, so its
-tickets survive a restart, and its log filter from `RUST_LOG`. Without
+Every command that binds an endpoint reads its key from `IROH_SECRET` when
+it is set, unless `--key` names a stored key, so its tickets survive a
+restart, and its log filter from `RUST_LOG`. Without
 `RUST_LOG`, only errors are logged. See
 [Environment variables](#environment-variables).
 
@@ -106,13 +107,11 @@ Transport:
 | Flag | Description |
 |---|---|
 | `--name <NAME>` | Broadcast name, as the ticket carries it (default: `hello`) |
-| `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay, and name it in the ticket, so viewers watch through it |
+| `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay |
 | `--relay-token-file <PATH>` | Present the token in this file to `--relay`: a JWT or an rcan chain |
 | `--relay-token <TOKEN>` | Present this token to `--relay`. Prefer the file or the `IRL_RELAY_TOKEN` variable, since other users can read a command line. The variable counts only with `--relay` and without either flag |
 | `--key <NAME>` | Bind with the stored key of this name, which `irl key <NAME>` creates. A node that presents an rcan chain binds with the key the chain names |
-| `--viewer-token-file <PATH>` | Put the token in this file in the ticket, for viewers to present to `--relay`. It is the viewers' token, separate from this node's `--relay-token` |
-| `--viewer-token <TOKEN>` | Put this token in the ticket, as `--viewer-token-file` does |
-| `--no-serve` | Accept no incoming sessions. Only useful with `--relay`, whose ticket it prints |
+| `--no-serve` | Accept no incoming sessions and print no ticket. Only useful with `--relay` |
 | `--no-qr` | Do not print the QR code |
 
 Window:
@@ -132,10 +131,12 @@ drops. Every broadcast of the node with the `Granted` audience goes to the
 media relay. The link only publishes: it does not add the media relay's routes to this
 node's route table. The command prints the path at which viewers find the
 broadcast on the media relay. Use a media relay that keeps each publisher to
-its own paths, as [`iroh-live-relay`](relay.md) does. On one where anyone may
-publish anywhere, a viewer can be served a forgery. When a private media
-relay refuses the token, or the lack of one, the command prints why and exits
-with status 1.
+its own paths, as [`iroh-live-relay`](relay.md) does: of the paths that name
+a publisher, an iroh client publishes only at its
+[own paths](relay.md#access), whatever its token grants, and a browser at
+none. On a media relay where anyone may publish anywhere, a viewer can be
+served a forgery. When a private media relay refuses the token, or the lack of one, the
+command prints why and exits with status 1.
 
 `--preview` draws the frames that go to the encoders, so it decodes nothing.
 `--video rpicam` cannot be previewed, because its frames arrive encoded. A
@@ -201,7 +202,11 @@ irl rcan revoke <PATH> --link <N>
 
 `mint` issues a new chain, signed with the principal's stored key
 `--key`, to the key `--to`. It needs `--subscribe`, `--subscribe-all`,
-`--publish` or `--all`, which grants both everywhere. Prefixes are absolute
+`--publish` or `--all`, which grants both everywhere. `iroh-live-relay` keeps
+any chain's publishing to the holder's [own paths](relay.md#access) where
+paths name their owner. A prefix set cannot leave those roots out of every
+path, so there an `--all` chain publishes at the holder's own paths only; for
+more, pass `--subscribe-all` and a `--publish` for each prefix. Prefixes are absolute
 paths. An empty prefix is refused, since it would cover every path: say
 `--subscribe-all` for that. `--pull` lets the holder have a media relay pull
 tickets under its `--subscribe` prefixes, and is refused without them. In the chain,
@@ -212,24 +217,21 @@ each prefix `P` is the resource `moq/P/`, with `read` for subscribing,
 input, signed with the stored key its last link names. Without `--subscribe`
 or `--publish` the new link passes on the chain's whole grant, and `--pull`
 alone is refused. With them it grants exactly what they name, and the command
-refuses a grant wider than the chain's and notes on stderr each right of the
-chain that the link drops.
+refuses a grant wider than the chain's.
 
 Both print the chain as an `rcan2:` token, or write its binary form to
 `--out`, a new file readable by this user only, which they never overwrite.
-On stderr they first describe the chain: its holder, what it grants, and
-when it expires, with a note when the chain expires before the new link
-would. `--ttl` is how long the new link is valid (default: `1h`), such as
-`15m`, `8h` or `7d`. `M` is refused, since it reads as months. A media
+`--ttl` is how long the new link is valid (default: `1h`), such as `15m`,
+`8h` or `7d`. A media
 relay refuses a chain valid for longer than its `--max-token-lifetime`, 30
 days by default. Every command that reads a chain, `irl publish
 --relay-token-file` too, takes either form.
 
 `inspect` prints each link: its issuer, its audience, its expiry,
-and its grants in the text form, such as `read:moq/live/` or
-`write:moq/live/alice/`. It then prints the grant of the whole chain
-under `moq/`, which is what every link grants, and the grants a media
-relay ignores because they name no moq path. `inspect` escapes control
+and the prefixes it lets the holder subscribe, publish and pull under.
+It then prints the grant of the whole chain under `moq/`, which is what
+every link grants, and notes when a link also grants what a media relay
+ignores, such as a resource outside `moq/`. `inspect` escapes control
 and format characters in the paths it prints, since a chain comes from
 anyone.
 
@@ -246,7 +248,7 @@ Subscribes to a broadcast and plays it. `irl play` is an alias.
 
 | Flag | Description |
 |---|---|
-| `<TICKET>` | The ticket `irl publish` printed. A ticket that names a media relay is watched through it, with the ticket's token, and that relay decides what is shown, so open such a ticket only from someone you trust |
+| `<TICKET>` | The ticket `irl publish` printed |
 | `--endpoint-id <ID>` | The publisher's endpoint id, instead of a ticket. Needs `--name` |
 | `--name <NAME>` | The broadcast name, with `--endpoint-id` |
 | `--no-video` | Play audio only. No window opens |
@@ -354,7 +356,7 @@ encoded frames go straight into the container.
 
 | Flag | Description |
 |---|---|
-| `<TICKET>` | The ticket `irl publish` printed. A ticket that names a media relay is watched through it, with the ticket's token, and that relay decides what is shown, so open such a ticket only from someone you trust |
+| `<TICKET>` | The ticket `irl publish` printed |
 | `--endpoint-id <ID>` | The publisher's endpoint id, instead of a ticket. Needs `--name` |
 | `--name <NAME>` | The broadcast name, with `--endpoint-id` |
 | `-o`, `--output <PATH>` | The file to write (default: `recording.mp4`) |
@@ -412,7 +414,7 @@ audio = "none"
 
 [[recv]]
 name = "friend"
-ticket = "irl:..."          # as `irl publish` printed it
+ticket = "ilv1:..."         # as `irl publish` printed it
 audio_output = "default"     # or "none"
 record = "friend.mp4"        # optional, the extension picks the container
 rendition = "low"            # optional, the rendition to record

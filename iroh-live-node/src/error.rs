@@ -13,7 +13,6 @@ use n0_error::{AnyError, stack_error};
 /// dial each get the same failure.
 #[stack_error(derive, add_meta)]
 #[derive(Clone)]
-#[non_exhaustive]
 pub enum Error {
     /// The QUIC connection could not be set up.
     ///
@@ -120,27 +119,9 @@ pub enum Error {
         #[error(source, std_err)]
         source: Arc<AnyError>,
     },
-    /// A string is not a [`Ticket`](crate::Ticket), or not of the kind asked for.
-    #[error("invalid ticket: {reason}")]
+    /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
+    #[error("invalid broadcast ticket: {reason}")]
     InvalidTicket { reason: &'static str },
-    /// A ticket is of a kind or version this build does not know, from a newer iroh-live.
-    #[error("this ticket needs a newer iroh-live (ticket kind {kind}), please upgrade")]
-    NewerTicket { kind: u32 },
-    /// A media relay that a ticket names refused the viewer.
-    #[error("the media relay {} refused the viewer: {refusal}", relay.fmt_short())]
-    RelayRefused {
-        relay: EndpointId,
-        refusal: crate::Refusal,
-    },
-    /// The media relay that a ticket names could not be reached.
-    #[error("the media relay {} could not be reached", relay.fmt_short())]
-    RelayUnreachable { relay: EndpointId },
-    /// A session with the peer presents another token.
-    ///
-    /// A session presents one token, and a node keeps the sessions with one
-    /// peer to one token. Close the session with the other token first.
-    #[error("a session with {} presents another token", peer.fmt_short())]
-    TokenConflict { peer: EndpointId },
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,

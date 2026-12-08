@@ -1,8 +1,7 @@
 //! The relay's token verifier for iroh clients: JWTs and rcan capability chains.
 
 use std::{
-    collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -12,7 +11,7 @@ use moq_ext_access::policy::{
     TokenVerifier,
 };
 
-use crate::{Config, OwnPaths, iroh_sessions::own_paths, watched::KeyFile};
+use crate::{Config, OwnPaths, paths::own_paths, watched::KeyFile};
 
 /// A key whose rcan capability chains the relay accepts, and the root that limits them.
 ///
@@ -52,39 +51,6 @@ pub(crate) struct IrohTokens {
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
     pulls: bool,
-    /// The chains decoded last, shared by every clone.
-    decoded: Arc<Mutex<Decoded>>,
-}
-
-/// How many decoded chains [`Decoded`] keeps.
-const DECODED_CHAINS: usize = 64;
-
-/// The chains of the configured principals decoded last, by token.
-///
-/// Decoding verifies every link's signature, and one session that names a
-/// ticket is decided at two paths and for its pull, then again on every key
-/// file change. A chain decodes the same whenever it is presented, as its
-/// expiry is checked at each decision, so each is decoded once while it is
-/// among the last [`DECODED_CHAINS`].
-#[derive(Debug, Default)]
-struct Decoded(VecDeque<(String, Chain)>);
-
-impl Decoded {
-    /// Returns the chain `token` decoded to, if it is among the last decoded.
-    fn get(&self, token: &str) -> Option<Chain> {
-        self.0
-            .iter()
-            .find(|(decoded, _)| decoded == token)
-            .map(|(_, chain)| chain.clone())
-    }
-
-    /// Records that `token` decoded to `chain`, forgetting the oldest beyond the limit.
-    fn insert(&mut self, token: &str, chain: Chain) {
-        if self.0.len() >= DECODED_CHAINS {
-            self.0.pop_front();
-        }
-        self.0.push_back((token.to_owned(), chain));
-    }
 }
 
 /// One principal's verifier, as [`IrohTokens`] holds it.
@@ -105,8 +71,7 @@ impl IrohTokens {
         let own_paths = config.auth.own_paths;
         let principals = config
             .auth
-            .rcan
-            .principals
+            .rcan_principals
             .iter()
             .map(|principal| {
                 let mut verifier = RcanVerifier::new(principal.key().as_verifying_key())
@@ -134,7 +99,6 @@ impl IrohTokens {
             principals,
             max_lifetime: config.auth.max_token_lifetime,
             pulls: false,
-            decoded: Default::default(),
         }
     }
 
@@ -185,16 +149,13 @@ impl IrohTokens {
         if self.principals.is_empty() {
             return Err(Rejection::new("this relay verifies no rcan chains"));
         }
-        // The principal first: decoding verifies every signature, which a
-        // chain of a principal the relay does not know must not cost.
-        let principal = Chain::principal_of(token)?;
+        let chain: Chain = token.parse()?;
         // Each key is listed once, see `Config::validate`.
         let principal = self
             .principals
             .iter()
-            .find(|known| known.verifier.principal() == principal)
+            .find(|known| known.verifier.principal() == chain.principal())
             .ok_or_else(|| Rejection::new("no rcan principal of this relay issued the chain"))?;
-        let chain = self.decode(token)?;
         // Each link, not only the earliest: a holder delegates until its own link expires.
         check_lifetime(
             "a link of the chain",
@@ -211,19 +172,6 @@ impl IrohTokens {
             .verifier
             .verify_chain(&chain, request.peer(), purpose)?;
         Ok((authorization, principal.own_paths))
-    }
-
-    /// Decodes the chain `token`, or returns it as decoded before.
-    fn decode(&self, token: &str) -> Result<Chain, Rejection> {
-        if let Some(chain) = self.decoded.lock().expect("poisoned").get(token) {
-            return Ok(chain);
-        }
-        let chain: Chain = token.parse()?;
-        self.decoded
-            .lock()
-            .expect("poisoned")
-            .insert(token, chain.clone());
-        Ok(chain)
     }
 }
 
@@ -334,7 +282,7 @@ mod tests {
     /// Returns a config with `principals` and `--auth-own-paths own_paths`.
     fn config_with(principals: &[RcanPrincipal], own_paths: OwnPaths) -> Config {
         let mut config = Config::default();
-        config.auth.rcan.principals = principals.to_vec();
+        config.auth.rcan_principals = principals.to_vec();
         config.auth.own_paths = own_paths;
         config
     }
@@ -721,46 +669,5 @@ mod tests {
                 "{rejection}"
             );
         }
-    }
-
-    /// A chain of an unknown principal is refused before its signatures are checked, and a known one decodes once.
-    #[test]
-    fn a_chain_is_matched_to_a_principal_first_and_decoded_once() {
-        let (team, stranger, device) = (key(1), key(3), key(2));
-        let verifier = tokens(&[principal(&team)], false);
-        // A stranger's chain with a broken signature names the principal
-        // that issued it, which is all the relay reads of it.
-        let mut bytes = reader_chain(&stranger, &device, "")
-            .parse::<Chain>()
-            .expect("a chain")
-            .to_bytes();
-        *bytes.last_mut().expect("a signature") ^= 1;
-        let forged = format!(
-            "rcan2:{}",
-            data_encoding::BASE32_NOPAD
-                .encode(&bytes)
-                .to_ascii_lowercase()
-        );
-        let rejection = verifier
-            .verify(&forged, &request(&device))
-            .expect_err("a stranger's chain");
-        assert!(
-            rejection.reason().contains("no rcan principal"),
-            "{rejection}"
-        );
-        assert!(verifier.decoded.lock().expect("poisoned").0.is_empty());
-
-        let chain = reader_chain(&team, &device, "");
-        let pulls = verifier.for_pulls();
-        verifier
-            .verify(&chain, &request(&device))
-            .expect("a session");
-        pulls
-            .verify(&chain, &request(&device))
-            .expect_err("reads but never pulls");
-        verifier
-            .verify(&chain, &request(&device))
-            .expect("a session again");
-        assert_eq!(verifier.decoded.lock().expect("poisoned").0.len(), 1);
     }
 }
