@@ -1,12 +1,8 @@
 //! Sessions from identified clients: iroh nodes, decided by a policy on their endpoint id.
 //!
-//! moq-tokio's server has no iroh backend, and an iroh session's auth request
-//! would carry no peer identity anyway. So the media relay accepts iroh sessions
-//! itself with [`IrohSessions`], and asks a
-//! [`Policy`](iroh_live_node::policy::Policy) about each. The rules both kinds
-//! of client share live in [`admission`](crate::admission), and this
-//! handler only reads the credential from the handshake and controls the
-//! session.
+//! moq-relay has no iroh listener, so [`IrohSessions`] accepts iroh sessions
+//! and asks a [`Policy`](iroh_live_node::policy::Policy) about each, with the
+//! shared rules from [`admission`](crate::admission).
 
 use std::{
     pin::Pin,
@@ -21,7 +17,7 @@ use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
     policy::{self, Authorization, Event, PeerRequest},
 };
-use moq_net::Prefix;
+use moq_net::{Prefix, SessionError};
 use moq_relay::cluster::Cluster;
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -37,21 +33,15 @@ use crate::{
 /// How long a closing session gets to tell its peer when the media relay shuts down.
 const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
-/// How long a session the relay asked to reconnect keeps serving before the relay closes it.
-///
-/// The client dials its new session meanwhile, so its broadcasts move over
-/// without a gap.
+/// How long a session asked to reconnect keeps serving, so the client moves over without a gap.
 const DRAIN_DEADLINE: Duration = Duration::from_secs(5);
 
 /// The protocol handler that accepts iroh clients' MoQ sessions into the cluster.
 ///
-/// It decides each session with the relay's [`Access::set_iroh_policy`], by
-/// default [`Access::default_iroh_policy`]. A rejection closes
-/// the session with the rejection's code. An authorization's grant bounds
-/// what the client publishes into the cluster and what it reads from it.
-/// When the authorization expires the session gets a GOAWAY, so a client
-/// that renewed its token reconnects with it, and one that did not is
-/// refused as expired.
+/// Each session is decided by the iroh policy (see [`Access::set_iroh_policy`]),
+/// whose grant bounds what the client publishes and reads. A rejection closes
+/// the session with its code; at expiry the session gets a GOAWAY, so the
+/// client reconnects with a renewed token or is refused.
 #[derive(Clone, derive_more::Debug)]
 pub(crate) struct IrohSessions {
     #[debug(skip)]
@@ -61,17 +51,16 @@ pub(crate) struct IrohSessions {
     access: Access,
     /// The relays that may link to this one as cluster peers.
     peers: cluster::Peers,
-    /// Cancelled when the router shuts down or the owning relay drops, which closes every session.
+    /// Cancelled when the router shuts down or the relay drops, closing every session.
     shutdown: CancellationToken,
 }
 
 impl IrohSessions {
     /// Creates the handler for `cluster`, which decides sessions with `access`.
     ///
-    /// A session that names a ticket in its path pulls the ticket's
-    /// broadcast, as an unidentified client's does, if `access` lets it. A
-    /// session that may not read the ticket's path, or would exceed the pulls'
-    /// [`Limits`](crate::pull::Limits), is refused. A session that requests
+    /// A session that names a ticket pulls it if `access` lets it, and is
+    /// refused if it may not read the ticket's path or would exceed the
+    /// [`Limits`](crate::pull::Limits). A session that requests
     /// [`cluster::LINK_PATH`] is a cluster link, which only `peers` may open.
     pub(crate) fn new(
         cluster: Cluster,
@@ -90,9 +79,8 @@ impl IrohSessions {
 
     /// Returns a guard that stops this handler and its clones when dropped.
     ///
-    /// The router holds clones of the handler, so the relay that owns it
-    /// holds this guard: once it drops, every live session closes and new
-    /// ones are refused, while the router keeps serving its other protocols.
+    /// Live sessions close and new ones are refused; the router keeps serving
+    /// its other protocols.
     pub(crate) fn stop_on_drop(&self) -> DropGuard {
         self.shutdown.clone().drop_guard()
     }
@@ -107,13 +95,12 @@ impl IrohSessions {
 
     /// Runs one session until it closes or the media relay shuts down.
     async fn serve(&self, connection: Connection) -> Result<(), AcceptError> {
-        // A stopped relay admits nobody, and drops a session it was admitting,
-        // with its pull.
+        // A stopped relay drops a session it was admitting, with its pull.
         let admitted = tokio::select! {
             biased;
             () = self.shutdown.cancelled() => {
                 debug!("the relay stopped, refusing an iroh client");
-                return Err(AcceptError::from_err(moq_net::Error::Cancel));
+                return Err(AcceptError::from_err(moq_net::Error::from(SessionError::Cancel)));
             }
             admitted = self.admit(connection) => admitted?,
         };
@@ -137,7 +124,7 @@ impl IrohSessions {
             moq_transport_iroh::Transport::new(connection).map_err(AcceptError::from_err)?;
         let handshake = tokio::time::timeout(
             moq_transport_iroh::HANDSHAKE_TIMEOUT,
-            moq_net::Server::new().handshake(moq_net::time::Instant::now(), transport),
+            moq_net::Server::new().handshake(moq_net::clock::Instant::now(), transport),
         )
         .await
         .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
@@ -148,9 +135,8 @@ impl IrohSessions {
         // Logged without the query: a token rides it as `?jwt=`.
         let session = SessionRequest::from_handshake(&handshake);
         let path = session.path().to_owned();
-        // A ticket the relay pulls for the session, read under the name it asked for.
-        // It comes with the request at the ticket's path, which decides
-        // whether the session reads and pulls the ticket.
+        // A named ticket, with the request at its path that decides whether
+        // the session reads and pulls it.
         let requested = match requested_ticket(handshake.path()) {
             Ok(requested) => requested.map(|(name, ticket)| {
                 let at_ticket = PeerRequest::new(
@@ -162,13 +148,13 @@ impl IrohSessions {
             }),
             Err(err) => {
                 info!(error = %err, "refusing an iroh client");
-                handshake.close(moq_net::Error::Unauthorized);
+                handshake.close(SessionError::Unauthorized.into());
                 return Err(AcceptError::from_err(err));
             }
         };
         let dialed = PeerRequest::new(peer, session.clone(), Event::Connect);
-        // Marked seen before the decision, so a change during it is not
-        // missed, and one before it does not decide the session again at once.
+        // Marked seen before deciding, so a change during the decision is not
+        // missed.
         let mut access_changes = self.access.changes();
         access_changes.mark_unchanged();
         let admitted = match &requested {
@@ -178,15 +164,15 @@ impl IrohSessions {
             }),
             Some((_, ticket, at_ticket)) => self.decide_ticket(&dialed, ticket, at_ticket).await,
         };
-        // A decision that expired already is refused here, or the session
-        // would be asked to reconnect as soon as it ran, again and again.
+        // Refuse an already-expired decision, or the session would loop on
+        // reconnects.
         let admitted = admitted.and_then(|(authorization, reads_ticket, decided)| {
             if authorization
                 .expires
                 .is_some_and(|expires| expires <= SystemTime::now())
             {
                 return Err(policy::Rejection::new("the authorization expired")
-                    .with_code(moq_net::Error::Expired));
+                    .with_code(SessionError::Expired));
             }
             Ok((authorization, reads_ticket, decided))
         });
@@ -198,22 +184,22 @@ impl IrohSessions {
                     code = %rejection.code(),
                     "the policy rejected the iroh client",
                 );
-                handshake.close(rejection.code().clone());
+                handshake.close(rejection.code().clone().into());
                 return Err(AcceptError::from_err(rejection));
             }
         };
         // A session that presents a credential ends at `--max-session` from now.
         let start = session.presents_credential().then(SystemTime::now);
-        // The ticket's broadcast, mounted at the name the session asked for.
-        // A session that cannot have it there is refused rather than served
-        // the cluster at that name, where others may publish.
+        // A session that cannot get the ticket's broadcast at its name is
+        // refused rather than served whatever others publish there.
         let mounted = match &requested {
             Some((name, ticket, _)) => match crate::pull::mounted(&self.cluster, name, ticket) {
                 Some(mounted) => Some(mounted),
                 None => {
                     info!("refusing an iroh client whose ticket cannot be mounted");
-                    handshake.close(moq_net::Error::InvalidPath);
-                    return Err(AcceptError::from_err(moq_net::Error::InvalidPath));
+                    let refused = moq_net::Error::from(SessionError::ProtocolViolation);
+                    handshake.close(refused.clone());
+                    return Err(AcceptError::from_err(refused));
                 }
             },
             None => None,
@@ -236,7 +222,7 @@ impl IrohSessions {
                     Err(err) => {
                         info!(error = %err, "refusing the iroh client's pull");
                         let code = match err {
-                            crate::Error::PullDenied { .. } => moq_net::Error::Unauthorized,
+                            crate::Error::PullDenied { .. } => SessionError::Unauthorized.into(),
                             _ => moq_net::Error::TooManyRequests,
                         };
                         handshake.close(code);
@@ -247,17 +233,14 @@ impl IrohSessions {
             None => None,
         };
         let grant = &authorization.grant;
-        // Whatever the policy granted, the client publishes under the owned
-        // roots only at its own paths, where viewers take it for itself.
+        // Under the owned roots the client publishes only at its own paths.
         let own_publish = paths::own_publish(&grant.publish, "", Some(peer));
-        // An empty half of the grant scopes to nothing, which moq refuses, so
-        // the session then gets no origin for it.
+        // moq refuses an empty scope, so an empty half gets no origin.
         let publish = (!own_publish.is_empty())
             .then(|| self.cluster.origin.scope("", &own_publish))
             .transpose()
             .map_err(AcceptError::from_err)?;
-        // A session that names a ticket reads the pulled broadcast at that
-        // name, if the decision at the ticket's path lets it read there.
+        // The pulled broadcast, if the decision at the ticket's path allows it.
         let mut reads = grant.subscribe.clone();
         if let Some((name, _, _)) = &requested
             && reads_ticket
@@ -276,6 +259,11 @@ impl IrohSessions {
             })
             .transpose()
             .map_err(AcceptError::from_err)?;
+        // No `requests()` here: on moq-lite-07 the session answers a token a
+        // client presents in band with AUTH_ERROR (unsupported), and grants its
+        // connection credential only what these scoped handles allow. A client
+        // with renewed tokens keeps the session and presents them on the redial
+        // that the expiry's GOAWAY asks for.
         let mut handshake = handshake;
         if let Some(serving) = serving {
             handshake = handshake.with_publisher(serving);
@@ -288,7 +276,7 @@ impl IrohSessions {
                 .await
                 .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
                 .map_err(AcceptError::from_err)?;
-        // The session ends with the decision that allowed its pull, too.
+        // The session also ends with the decision that allowed its pull.
         let pull_expires = pull.as_ref().and_then(|pull| pull.expires);
         let expires = earliest(authorization.expires, pull_expires);
         info!(%path, grant = ?authorization.grant, publish = ?own_publish, reads_ticket, ?expires, bounded = start.is_some(), "iroh client admitted");
@@ -318,8 +306,10 @@ impl IrohSessions {
     ) -> Result<Admitted, AcceptError> {
         if !self.peers.admits(&peer) {
             info!("refusing a cluster link from an endpoint that --cluster-peer does not list");
-            handshake.close(moq_net::Error::Unauthorized);
-            return Err(AcceptError::from_err(moq_net::Error::Unauthorized));
+            handshake.close(SessionError::Unauthorized.into());
+            return Err(AcceptError::from_err(moq_net::Error::from(
+                SessionError::Unauthorized,
+            )));
         }
         let link = self.peers.link(&self.cluster);
         let handshake = handshake
@@ -354,11 +344,9 @@ impl IrohSessions {
 
     /// Decides a session that names `ticket`, which the relay pulls for it.
     ///
-    /// The session's own rights are decided at the path it dialed, where a
-    /// rejection only leaves it without them. Whether it reads the ticket is
-    /// decided `at_ticket`, the request at the ticket's path, which must
-    /// admit the session. Returns the authorization, whether it reads the
-    /// ticket, and each decision that admitted it.
+    /// The dialed path's decision may reject without refusing the session;
+    /// `at_ticket` must admit it. Returns the authorization, whether the
+    /// session reads the ticket, and the decisions that admitted it.
     async fn decide_ticket(
         &self,
         dialed: &PeerRequest,
@@ -393,9 +381,9 @@ impl IrohSessions {
 
     /// Runs an admitted session until it ends, reaches its `end`, or the media relay shuts down.
     ///
-    /// When the access changes, the decisions in `recheck` are made again,
-    /// and their earliest expiry, capped by the pull's, replaces the
-    /// authorization's. A session that reaches its end is asked to reconnect.
+    /// On an access change the decisions in `recheck` are made again and their
+    /// earliest expiry, capped by the pull's, becomes the new end. At its end
+    /// the session is asked to reconnect.
     async fn run(
         &self,
         session: moq_net::Session,
@@ -409,12 +397,11 @@ impl IrohSessions {
             start,
             pull_expires,
         } = end;
-        let run = moq_net::time::run(driver);
+        let run = moq_net::clock::run(driver);
         tokio::pin!(run);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
-        // The decision made again on an access change. It runs beside the
-        // driver, so a slow policy never stalls the session, and a newer
-        // change replaces it.
+        // Runs beside the driver so a slow policy never stalls the session; a
+        // newer change replaces it.
         let mut deciding: Option<Pin<Box<dyn Future<Output = Redecided> + Send + '_>>> = None;
         let ending = loop {
             let (deadline, bounded) = match start {
@@ -432,11 +419,10 @@ impl IrohSessions {
                     debug!(error = %err, "iroh session ended");
                     return;
                 }
-                () = self.shutdown.cancelled() => break Ending::Close(moq_net::Error::Cancel),
+                () = self.shutdown.cancelled() => break Ending::Close(SessionError::Cancel),
                 () = until(deadline) => {
-                    // Asked to reconnect either way: a client that renewed its
-                    // token moves to a new session with it, and one that did
-                    // not is refused as expired when it dials again.
+                    // A client with a renewed token moves over; one without is
+                    // refused when it dials again.
                     if bounded {
                         info!("the iroh client's session reached --max-session, asking it to reconnect");
                     } else {
@@ -486,10 +472,10 @@ impl IrohSessions {
         }
         let code = match ending {
             Ending::Close(code) => code,
-            Ending::Reconnect => moq_net::Error::Cancel,
+            Ending::Reconnect => SessionError::Cancel,
         };
         // The driver keeps running, so the session can tell its peer.
-        session.abort(code);
+        session.abort(code.into());
         if tokio::time::timeout(CLOSE_GRACE, run).await.is_err() {
             warn!(grace = ?CLOSE_GRACE, "iroh session did not close in time");
         }
@@ -499,8 +485,7 @@ impl IrohSessions {
 impl IrohSessions {
     /// Makes the decisions in `recheck` again, and returns their earliest expiry.
     ///
-    /// A policy that does not decide in time leaves the session as it is,
-    /// until `current`, and the next access change asks it again.
+    /// A policy that times out leaves the session serving until `current`.
     ///
     /// # Errors
     ///
@@ -510,7 +495,7 @@ impl IrohSessions {
         for decided in recheck {
             let decision = self.decide(&decided.request).await;
             if let Err(rejection) = &decision
-                && matches!(rejection.code(), moq_net::Error::Timeout)
+                && matches!(rejection.code(), SessionError::Timeout)
             {
                 warn!(
                     timeout = ?DECIDE_TIMEOUT,
@@ -532,22 +517,18 @@ type Redecided = Result<Option<SystemTime>, Ending>;
 #[derive(Debug)]
 enum Ending {
     /// Closes the session with this code, which a client takes as a refusal of its token.
-    Close(moq_net::Error),
+    Close(SessionError),
     /// Sends a GOAWAY, so the client dials a new session with the same token.
     Reconnect,
 }
 
-/// Returns until when a session admitted with `admitted` keeps serving, given the decision made again now.
-///
-/// The session keeps serving until the decision's expiry, `None` for never,
-/// if the grant did not change.
+/// Returns the new expiry of a session admitted with `admitted`, if its grant is unchanged.
 ///
 /// # Errors
 ///
-/// Returns how to end the session otherwise. A rejection closes it. A token
-/// that still verifies is never a refusal: a changed grant, wider or
-/// narrower, asks the client to reconnect. A narrower grant thus serves for
-/// at most [`DRAIN_DEADLINE`] more.
+/// Returns how to end the session otherwise: a rejection closes it, and any
+/// changed grant asks the client to reconnect, so a narrower grant serves at
+/// most [`DRAIN_DEADLINE`] more.
 fn reauthorized(
     decision: &policy::Decision,
     admitted: &Grant,
@@ -572,7 +553,7 @@ fn reauthorized(
     }
 }
 
-/// A decision about a live session, as the relay makes it again when the access changes.
+/// A decision about a live session, made again when the access changes.
 struct Decided {
     request: PeerRequest,
     /// The grant the decision gave when the session was admitted.
@@ -580,7 +561,7 @@ struct Decided {
 }
 
 impl Decided {
-    /// Creates the decision that `request` made with `grant`, to make again as a reauthorization.
+    /// Creates the decision that `request` made with `grant`.
     fn new(grant: Grant, request: &PeerRequest) -> Self {
         Self {
             request: PeerRequest::new(
@@ -597,9 +578,9 @@ impl Decided {
 struct SessionEnd {
     /// When the decisions that admitted the session expire, `None` for never.
     expires: Option<SystemTime>,
-    /// When the session was admitted, which `--max-session` runs from, if it presented a credential.
+    /// When a session with a credential was admitted, for `--max-session`.
     start: Option<SystemTime>,
-    /// When the decision that allowed the session's pull expires, which no later decision extends.
+    /// When the decision that allowed the pull expires; later decisions never extend it.
     pull_expires: Option<SystemTime>,
 }
 
@@ -649,7 +630,7 @@ impl ProtocolHandler for IrohSessions {
 mod tests {
     use super::*;
 
-    /// A key change that changes a token's grant reconnects its session, one that rejects the token closes it.
+    /// A changed grant reconnects the session, a rejection closes it.
     #[test]
     fn a_changed_grant_reconnects_and_a_rejection_closes() {
         let admitted = Grant::publish_under("tokens".parse::<Prefix>().unwrap());
@@ -670,14 +651,14 @@ mod tests {
             reauthorized(&decided(&admitted), &admitted),
             Ok(None)
         ));
-        let expired = policy::Rejection::new("expired").with_code(moq_net::Error::Expired);
+        let expired = policy::Rejection::new("expired").with_code(SessionError::Expired);
         assert!(matches!(
             reauthorized(&Err(expired), &admitted),
-            Err(Ending::Close(moq_net::Error::Expired))
+            Err(Ending::Close(SessionError::Expired))
         ));
         assert!(matches!(
             reauthorized(&Err(policy::Rejection::new("gone")), &admitted),
-            Err(Ending::Close(moq_net::Error::Unauthorized))
+            Err(Ending::Close(SessionError::Unauthorized))
         ));
     }
 

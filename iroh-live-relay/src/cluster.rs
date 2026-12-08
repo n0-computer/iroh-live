@@ -44,25 +44,30 @@ pub(crate) struct Peers {
 
 impl Peers {
     /// Returns the peers in `listed` other than `own`, which a link runs with `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `limits.live_edges` is a share of memory that cannot be read.
     pub(crate) fn new(
         own: EndpointId,
         listed: &[EndpointId],
         limits: &moq_relay::limits::Peer,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
         if listed.contains(&own) {
             warn!("--cluster-peer lists this relay's own endpoint id, which it skips");
         }
         let peers = listed.iter().copied().filter(|id| *id != own).collect();
         // TODO(upstream): `limits::Peer::resolve` (moq-dev/moq#10666), once
-        // the moq pin makes it public.
+        // moq-relay makes it public. `Relay::load` already refused a zero
+        // `live_edges` with it.
         let mut resolved = moq_net::session::Limits::default();
         resolved.announces = limits.announces;
-        resolved.live_edges = (limits.live_edges > 0).then_some(limits.live_edges);
-        Self {
+        resolved.live_edges = limits.live_edges.resolve()?;
+        Ok(Self {
             own,
             peers: Arc::new(peers),
             limits: resolved,
-        }
+        })
     }
 
     /// Returns whether the relay with endpoint id `peer` may link to this one.
@@ -82,8 +87,8 @@ impl Peers {
     /// The handles moq-relay's own peer dials take: the peer is offered every
     /// broadcast, hidden ones included, and what it announces enters the
     /// cluster as routes learned on a peer link.
-    // TODO(upstream): `Cluster::peer_link` (moq-dev/moq#10666), once the moq
-    // pin has it.
+    // TODO(upstream): `Cluster::peer_link` (moq-dev/moq#10666), once a moq
+    // release has it.
     pub(crate) fn link(&self, cluster: &Cluster) -> PeerLink {
         let subscriber = cluster.origin.clone().with_link(Link::Peer);
         PeerLink {
@@ -171,10 +176,15 @@ mod tests {
         let limits = moq_relay::limits::Peer::default();
         let dials: usize = ids
             .iter()
-            .map(|own| Peers::new(*own, &ids, &limits).dialed().count())
+            .map(|own| {
+                Peers::new(*own, &ids, &limits)
+                    .expect("peers")
+                    .dialed()
+                    .count()
+            })
             .sum();
         assert_eq!(dials, 3, "three pairs, one dial each");
-        let peers = Peers::new(ids[0], &ids, &limits);
+        let peers = Peers::new(ids[0], &ids, &limits).expect("peers");
         assert!(!peers.admits(&ids[0]), "a relay does not link to itself");
         assert!(peers.admits(&ids[1]));
     }
