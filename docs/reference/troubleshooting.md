@@ -101,9 +101,9 @@ Use `auto` to fall back to software.
 
 ### The picture lags
 
-- Check the `Net` section of the stats overlay. A long round trip or loss
-  points at the link, and the player then holds more and steps down the
-  ladder.
+- Check the `Net` section of the stats overlay, which `irl watch --debug`
+  shows. A long round trip or loss points at the link, and the player then
+  holds more and steps down the ladder.
 - `--latency realtime` holds less than the default. `--latency smooth` holds
   more, which helps on Wi-Fi.
 - On a Raspberry Pi 4, the hardware decoder adds about 700 ms. Use
