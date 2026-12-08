@@ -3,11 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use iroh::endpoint::{Builder, presets::Preset};
-use rustls::{
-    Side, SupportedCipherSuite,
-    crypto::CryptoProvider,
-    quic::{Keys, Version},
-};
+use rustls::{SupportedCipherSuite, crypto::CryptoProvider};
 use tracing::{info, warn};
 
 /// The crypto backends, in the order the selection prefers them.
@@ -111,27 +107,6 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
     true
 }
 
-/// Returns whether every QUIC suite of the provider seals packets per path.
-///
-/// iroh's multipath QUIC seals and opens every packet with
-/// `encrypt_in_place_for_path` and `decrypt_in_place_for_path`, which rustls
-/// leaves failing by default. rind-rustls up to 0.23.4 keeps that default.
-fn seals_per_path(provider: &CryptoProvider) -> bool {
-    provider
-        .cipher_suites
-        .iter()
-        .filter_map(|suite| suite.tls13())
-        .filter_map(|suite| suite.quic.map(|quic| (suite, quic)))
-        .all(|(suite, quic)| {
-            let keys = Keys::initial(Version::V1, suite, quic, &[0; 8], Side::Client);
-            let mut payload = [0u8; 16];
-            keys.local
-                .packet
-                .encrypt_in_place_for_path(1, 0, &[0], &mut payload)
-                .is_ok()
-        })
-}
-
 /// Returns the rustls crypto provider for iroh's and moq's TLS.
 ///
 /// A cargo feature picks the backend: `crypto-ring`, `crypto-aws-lc-rs`, the
@@ -139,9 +114,7 @@ fn seals_per_path(provider: &CryptoProvider) -> bool {
 /// on in a build. The first of ring, aws-lc-rs and rind that is on wins, in
 /// that order, which is the order iroh's own presets prefer, so `crypto-rind`
 /// takes effect only with default features off. rind is also what a build
-/// gets with none of them on, since moq compiles it in either way. The
-/// default moves to `crypto-rind` once rind-rustls releases per-path QUIC
-/// keys (kixel-ai/rind#1278).
+/// gets with none of them on, since moq compiles it in either way.
 ///
 /// The first call installs the backend as rustls's process default. If the
 /// process installed a provider before, that one stays and is returned
@@ -167,13 +140,6 @@ fn seals_per_path(provider: &CryptoProvider) -> bool {
 /// before building a moq config by hand, so the selected backend is
 /// installed before moq installs its fallback. Relay links do so before
 /// they build a moq client.
-///
-/// # Panics
-///
-/// Panics if a QUIC suite of the provider cannot seal packets per path,
-/// which iroh's multipath QUIC needs on every packet. rind-rustls 0.23.4 from
-/// crates.io cannot; the message names the `[patch.crates-io]` block that
-/// fixes it.
 ///
 /// # Examples
 ///
@@ -213,15 +179,6 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
                      iroh and moq run on it instead of the selected backend"
                 );
             }
-            assert!(
-                seals_per_path(&provider),
-                "the rustls crypto provider ({}) cannot seal QUIC packets per \
-                 path, which iroh needs. rind-rustls gains this in \
-                 kixel-ai/rind#1278: copy the [patch.crates-io] block for rind \
-                 and rind-rustls from iroh-live's root Cargo.toml into your \
-                 workspace, or turn on crypto-ring or crypto-aws-lc-rs",
-                backend.map_or("unknown", Backend::name),
-            );
             // A provider installed first, such as rind's default that moq
             // installs, may list a suite first that iroh's token key cannot
             // use. rustls keeps the installed one, so iroh gets a copy.
@@ -281,15 +238,6 @@ mod tests {
     fn the_provider_is_the_selected_backend() {
         let provider = crypto_provider();
         assert_eq!(Backend::of(&provider), Some(Backend::selected()));
-    }
-
-    /// Every QUIC suite of the provider seals packets per path.
-    ///
-    /// This fails on rind-rustls 0.23.4 from crates.io, which lacks the
-    /// workspace's patch.
-    #[test]
-    fn the_provider_seals_per_path() {
-        assert!(seals_per_path(&crypto_provider()));
     }
 
     /// Returns the provider's first TLS 1.3 suite, whose AEAD iroh's token

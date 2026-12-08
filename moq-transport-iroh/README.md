@@ -28,7 +28,7 @@ use moq_transport_iroh::Transport;
 // `endpoint` is a bound `iroh::Endpoint`.
 let transport = Transport::connect(&endpoint, peer).await?;
 let (session, driver) = moq_net::Client::new()
-    .connect(moq_net::time::Instant::now(), transport)
+    .connect(moq_net::clock::Instant::now(), transport)
     .await?;
 # Ok(())
 # }

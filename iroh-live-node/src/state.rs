@@ -19,17 +19,13 @@ use std::{
 
 use iroh::EndpointId;
 use moq_ext_access::Viewer;
-use moq_net::{Path, Prefix, Prefixes, auth, origin};
+use moq_net::{NodeId, Path, Prefix, Prefixes, auth, origin};
 use n0_future::task::AbortOnDropHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::{
-    Grant, LinkId, LinkKind,
-    handshake::{Hop, Source},
-    link::LatestSample,
-    policy::Authorization,
-    publish::AudienceKind,
+    Grant, LinkId, LinkKind, link::LatestSample, policy::Authorization, publish::AudienceKind,
 };
 
 /// The node's publications and links.
@@ -54,11 +50,8 @@ pub(crate) struct State {
 #[derive(Debug, Clone)]
 pub(crate) struct Authorized {
     pub(crate) authorization: Authorization,
-    /// The authorization's expiry on moq's clock, worked out once when it is stored.
-    ///
-    /// moq skips a grant equal to the last one, so the expiry must not move
-    /// on every re-authorization.
-    expires: Option<moq_net::time::Instant>,
+    /// The authorization's expiry on moq's wall clock.
+    expires: Option<kio::clock::Wall>,
     /// Whether the authorization expired before a new decision replaced it.
     ///
     /// A lapsed authorization grants nothing, so an expired token loses its
@@ -69,14 +62,16 @@ pub(crate) struct Authorized {
 impl Authorized {
     /// Returns `authorization` as the node applies it from now on.
     pub(crate) fn new(authorization: Authorization) -> Self {
-        let left = authorization
+        let lapsed = authorization
             .expires
-            .map(|expires| expires.duration_since(SystemTime::now()));
+            .is_some_and(|expires| expires < SystemTime::now());
+        // A time before 1970 has long passed.
+        let expires = authorization.expires.map(|expires| {
+            kio::clock::Wall::try_from(expires).unwrap_or(kio::clock::Wall::UNIX_EPOCH)
+        });
         Self {
-            lapsed: matches!(left, Some(Err(_))),
-            expires: left.and_then(|left| {
-                moq_net::time::Instant::now().checked_add(left.unwrap_or_default())
-            }),
+            lapsed,
+            expires,
             authorization,
         }
     }
@@ -142,7 +137,7 @@ pub(crate) struct LinkEntry {
     /// What the link is, with what only that kind of link has.
     pub(crate) role: LinkRole,
     /// The identity the link's routes are attributed to in the route table.
-    pub(crate) hop: Hop,
+    pub(crate) hop: NodeId,
     /// The link's sessions' authorization, which moq enforces on them.
     #[debug(skip)]
     pub(crate) auth: auth::Handle,
@@ -539,36 +534,8 @@ impl State {
         grant
     }
 
-    /// Returns the link whose peer announced a route from `source`.
-    ///
-    /// A route is attributed to the hop its session's peer declares, or else
-    /// to the hop this node assigned the session. `None` for a route
-    /// published on this node, and for an unknown hop while no media relay, or more
-    /// than one, feeds the table.
-    pub(crate) fn link_for(&self, source: Source) -> Option<LinkId> {
-        let Source::Peer(_) = source else {
-            return None;
-        };
-        if let Some(id) = Hop::of_route(source).and_then(|hop| self.link_with_hop(hop)) {
-            return Some(id);
-        }
-        // moq-relay declares a hop of its own, not the one derived from its
-        // endpoint id, and iroh-live-node peers always carry the derived one.
-        // So an unknown hop is a relay's, but not one we can name if several
-        // relays feed the table.
-        let mut relays = self
-            .links
-            .iter()
-            .filter(|(_, link)| link.is_consuming_relay())
-            .map(|(id, _)| *id);
-        match (relays.next(), relays.next()) {
-            (Some(id), None) => Some(id),
-            _ => None,
-        }
-    }
-
     /// Returns the link whose peer carries `hop`, if any.
-    pub(crate) fn link_with_hop(&self, hop: Hop) -> Option<LinkId> {
+    pub(crate) fn link_with_hop(&self, hop: NodeId) -> Option<LinkId> {
         self.links
             .iter()
             .find(|(_, link)| link.hop == hop)
@@ -619,6 +586,7 @@ mod tests {
     use moq_net::origin::RouteOptions;
 
     use super::*;
+    use crate::handshake::node_id;
 
     /// A route table, with the task that drives it.
     struct Table {
@@ -629,10 +597,9 @@ mod tests {
     impl Table {
         /// Creates a route table and drives it on the current runtime.
         fn new() -> Self {
-            let hop = Hop::of(&SecretKey::generate().public());
-            let (producer, driver) = origin::Producer::new(origin::Config::new(hop.id()));
+            let (producer, driver) = origin::Producer::new(origin::Config::default());
             let driver = tokio::spawn(async move {
-                moq_net::time::run(driver).await;
+                moq_net::clock::run(driver).await;
             });
             Self {
                 producer,
@@ -679,7 +646,7 @@ mod tests {
     fn link(role: LinkRole) -> LinkEntry {
         LinkEntry {
             role,
-            hop: Hop::of(&SecretKey::generate().public()),
+            hop: node_id(&SecretKey::generate().public()),
             auth: auth::Handle::new(),
             latest_sample: LatestSample::default(),
         }
@@ -693,7 +660,7 @@ mod tests {
     /// Returns a direct link with `peer`, whose session holds `grant`.
     fn direct_with(peer: EndpointId, grant: Grant) -> LinkEntry {
         LinkEntry {
-            hop: Hop::of(&peer),
+            hop: node_id(&peer),
             ..link(LinkRole::Direct {
                 peer,
                 authorized: Some(Authorized::new(grant.into())),
@@ -706,51 +673,16 @@ mod tests {
         link(LinkRole::Relay { consume: true })
     }
 
-    /// Returns a route source with a hop no link carries.
-    fn unknown_hop() -> Source {
-        Source::Peer(Hop::of(&SecretKey::generate().public()).id().get())
-    }
-
     #[test]
-    fn link_for_maps_an_unknown_hop_to_the_only_relay() {
-        let mut state = State::default();
-        assert_eq!(state.link_for(unknown_hop()), None);
-
-        add(&mut state, LinkId(1), direct());
-        assert_eq!(state.link_for(unknown_hop()), None);
-
-        add(&mut state, LinkId(2), relay());
-        assert_eq!(state.link_for(unknown_hop()), Some(LinkId(2)));
-
-        add(&mut state, LinkId(3), relay());
-        assert_eq!(state.link_for(unknown_hop()), None);
-    }
-
-    #[test]
-    fn link_for_ignores_a_relay_that_feeds_nothing() {
-        let mut state = State::default();
-        add(&mut state, LinkId(1), relay());
-        add(
-            &mut state,
-            LinkId(2),
-            link(LinkRole::Relay { consume: false }),
-        );
-        assert_eq!(state.link_for(unknown_hop()), Some(LinkId(1)));
-    }
-
-    #[test]
-    fn link_for_finds_a_known_hop_and_skips_local_routes() {
+    fn link_with_hop_finds_the_link_of_a_hop() {
         let mut state = State::default();
         let direct = direct();
         let hop = direct.hop;
         add(&mut state, LinkId(1), direct);
         add(&mut state, LinkId(2), relay());
-        add(&mut state, LinkId(3), relay());
-        assert_eq!(
-            state.link_for(Source::Peer(hop.id().get())),
-            Some(LinkId(1))
-        );
-        assert_eq!(state.link_for(Source::Local), None);
+        assert_eq!(state.link_with_hop(hop), Some(LinkId(1)));
+        let unknown = node_id(&SecretKey::generate().public());
+        assert_eq!(state.link_with_hop(unknown), None);
     }
 
     #[test]
@@ -869,7 +801,7 @@ mod tests {
             &mut state,
             LinkId(1),
             LinkEntry {
-                hop: Hop::of(&relay_id),
+                hop: node_id(&relay_id),
                 ..relay()
             },
         );
