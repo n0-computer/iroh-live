@@ -11,7 +11,7 @@ use std::{
 };
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use moq_net::{Prefix, Prefixes};
+use moq_net::{Prefix, Prefixes, SessionError};
 use n0_error::stack_error;
 use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
@@ -250,12 +250,11 @@ impl RcanVerifier {
         self.principal
     }
 
-    /// Verifies `chain` as presented by `holder`, and returns what it authorizes for `purpose`.
+    /// Verifies `chain` as presented by `holder` and returns what it authorizes for `purpose`.
     ///
-    /// For a [`Purpose::Session`] this is [`TokenVerifier::verify`] for a
-    /// chain decoded already, so a caller that picks a verifier by
-    /// [`Chain::principal`] decodes it once. A chain that grants nothing for
-    /// `purpose` under the root is a rejection.
+    /// For [`Purpose::Session`] this is [`TokenVerifier::verify`] on a chain
+    /// decoded already. A chain that grants nothing for `purpose` under the
+    /// root is rejected.
     pub fn verify_chain<H>(&self, chain: &Chain, holder: &H, purpose: Purpose) -> Decision
     where
         H: Borrow<[u8; 32]>,
@@ -303,12 +302,11 @@ impl RcanVerifier {
             Authorizer::new(self.principal).check_invocation_from(peer, chain.meet.clone(), &proofs)
         {
             return Err(match err {
-                // The chain runs from the principal to the peer, which the
-                // checks above and the decoding made sure of, so only a
-                // genuine chain gets this code.
+                // Principal and holder are checked above, so only a genuine
+                // chain gets this code.
                 InvocationError::Expired { .. } => {
                     Rejection::new("a link of the capability chain expired")
-                        .with_code(moq_net::Error::Expired)
+                        .with_code(SessionError::Expired)
                 }
                 err => Rejection::new(format!("invalid capability chain: {err:#}")),
             });
@@ -454,12 +452,10 @@ impl Chain {
 
     /// Returns when the chain's last link to expire stops being valid, or `None` if a link never expires.
     ///
-    /// A link whose expiry the system clock cannot hold counts as one that
-    /// never expires.
-    ///
-    /// The chain stops authorizing at [`expires`](Self::expires), but each
-    /// link holder can keep delegating until its own link expires. A bound on
-    /// how long a token may live must therefore hold for this one.
+    /// Each link holder can keep delegating until its own link expires, so a
+    /// bound on token lifetime must hold for this, not only for
+    /// [`expires`](Self::expires). An expiry the system clock cannot hold
+    /// counts as never.
     #[must_use]
     pub fn latest_expiry(&self) -> Option<SystemTime> {
         self.links
@@ -511,13 +507,10 @@ impl Chain {
         if raw.iter().any(|link| link.len() > MAX_LINK_BYTES) {
             return Err(ChainError::TooLarge);
         }
-        // Each link must name the one before's audience as its issuer. Read
-        // from the unverified headers first, so links appended with keys
-        // that do not continue the chain cost no signature check. A chain
-        // whose headers do link up, under any principal and for any holder,
-        // is still verified link by link up to its first bad signature,
-        // before a verifier compares its principal and holder: at most
-        // `MAX_LINKS` checks. rcan reads a link's keys only while verifying it.
+        // Check from the unverified headers that each link's issuer is the
+        // previous audience, so links that do not continue the chain cost no
+        // signature check. A linked-up chain costs at most `MAX_LINKS`
+        // signature checks before a verifier compares principal and holder.
         let keys = raw
             .iter()
             .map(|link| link_keys(link))
@@ -593,7 +586,7 @@ impl From<&Chain> for moq_net::auth::Token {
 impl FromStr for Chain {
     type Err = ChainError;
 
-    /// Decodes a token from [`to_token`](Chain::to_token), in either case, as [`from_bytes`](Chain::from_bytes) does.
+    /// Decodes a token from [`to_token`](Chain::to_token), in either case.
     fn from_str(token: &str) -> Result<Self, Self::Err> {
         Self::from_bytes(&token_bytes(token)?)
     }

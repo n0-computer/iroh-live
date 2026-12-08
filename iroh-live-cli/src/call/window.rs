@@ -84,7 +84,7 @@ pub(super) fn run(local: Local, args: CallArgs) -> Result {
 pub(super) struct CallApp {
     /// Closes the broadcast and the node when the window closes.
     pub(super) teardown: Teardown,
-    /// This node's ticket, shown in the top bar and as a QR code.
+    /// This node's ticket, shown in the control bar and as a QR code.
     pub(super) ticket: String,
     /// The ticket as a QR code, or `None` where it does not render.
     pub(super) qr: Option<TicketQr>,

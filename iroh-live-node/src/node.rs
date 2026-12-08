@@ -16,7 +16,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use moq_ext_json::ValueWriter;
-use moq_net::{Path, broadcast, origin, track};
+use moq_net::{Path, broadcast, origin};
 use n0_error::{AnyError, e};
 use n0_future::{Stream, StreamExt, stream, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
@@ -30,8 +30,7 @@ use crate::{
     RelayConfig, RelayLink, Session, Subscription,
     actor::{Actor, ActorMessage},
     admission,
-    handshake::{Hop, SessionParts},
-    json,
+    handshake::SessionParts,
     layout::Layout,
     policy::{self, Authorization, DynPolicy, Policy},
     publish, reauth, relay, route,
@@ -85,11 +84,11 @@ pub struct NodeConfig {
     /// How long the node waits for each decision of its policy.
     ///
     /// A decision that takes longer is a rejection with
-    /// [`moq_net::Error::Timeout`]. The default is [`DECIDE_TIMEOUT`]. Raise it
+    /// [`moq_net::SessionError::Timeout`]. The default is [`DECIDE_TIMEOUT`]. Raise it
     /// when a person answers, as with a [`policy::Queue`].
     ///
     /// When the node asks again about a live session, a timeout or a full
-    /// queue ([`moq_net::Error::TooManyRequests`]) is no rejection: the
+    /// queue ([`moq_net::SessionError::TooManyRequests`]) is no rejection: the
     /// session keeps its authorization, and the node asks again later.
     pub decide_timeout: Duration,
     /// A route table to use instead of a new one, such as a media relay's cluster origin.
@@ -246,10 +245,12 @@ impl Node {
         let (table, table_task) = match config.table {
             Some(table) => (table, None),
             None => {
-                let (table, driver) = origin::Producer::new(origin::Config::new(Hop::of(&id).id()));
+                // A fresh node id per run: moq-lite-07 takes a stable node id
+                // across restarts for one node and would merge their routes.
+                let (table, driver) = origin::Producer::new(origin::Config::default());
                 let task = tokio::spawn(
                     async move {
-                        let err = moq_net::time::run(driver).await;
+                        let err = moq_net::clock::run(driver).await;
                         debug!(error = %err, "route table finished");
                     }
                     .instrument(info_span!("route_table")),
@@ -459,9 +460,9 @@ impl Node {
     /// caller's choice instead. The last clone of the writer to drop finishes
     /// the track. The track exists before the broadcast is announced, so no
     /// reader misses it. Readers open it with [`Subscription::value_track`].
-    /// To put the track next to others, create it in
-    /// [`publish_with`](Self::publish_with)'s fill and pass it to
-    /// [`ValueWriter::new`].
+    /// To put the track next to others, call [`ValueWriter::new`] in
+    /// [`publish_with`](Self::publish_with)'s fill, or
+    /// [`ValueWriter::with_opts`] to give it other options.
     ///
     /// # Errors
     ///
@@ -490,11 +491,7 @@ impl Node {
         name: &str,
     ) -> Result<(Publication, ValueWriter<T>), Error> {
         self.publish_with(path, audience, |broadcast| {
-            let info = track::Info::default().with_timescale(moq_net::Timescale::MILLI);
-            let track = broadcast
-                .create_track(name, info)
-                .ok_or(moq_net::Error::Duplicate)?;
-            Ok::<_, moq_net::Error>(ValueWriter::new(track, json::snapshot::Config::default()))
+            ValueWriter::new(broadcast, name)
         })
     }
 
@@ -688,7 +685,7 @@ impl Node {
             .send(ActorMessage::ConnectTicket {
                 peer,
                 options,
-                origin,
+                origin: Box::new(origin),
                 reply,
             })
             .await

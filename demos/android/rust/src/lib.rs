@@ -939,13 +939,7 @@ fn draw(
         // MediaCodec decodes into an ImageReader, so the picture reaches GL
         // without a CPU copy.
         Surface::HardwareBuffer(surface) => {
-            let buffer = match surface.buffer() {
-                Ok(buffer) => buffer,
-                Err(err) => {
-                    warn!(error = %err, "decoded frame has no hardware buffer");
-                    return false;
-                }
-            };
+            let buffer = surface.buffer();
             // SAFETY: the EGL context is current, and `buffer` holds its own
             // reference for the whole call.
             unsafe {

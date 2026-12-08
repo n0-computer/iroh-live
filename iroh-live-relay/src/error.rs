@@ -42,15 +42,11 @@ pub enum Error {
     #[error("the publisher did not announce {path} within {timeout:?}")]
     Timeout { path: Path, timeout: Duration },
     /// The session named a ticket whose path it may not read.
-    ///
-    /// A session that reads the path but may not pull is served what the
-    /// publisher pushed there. See [`Config::open_pulls`](crate::Config::open_pulls).
     #[error("this session may not read {path}, the path of the ticket it named")]
     PullDenied { path: Path },
     /// A session asked for a ticket whose peer does not own the ticket's path.
     ///
-    /// The relay serves only a ticket whose path is its peer's own, such as
-    /// `live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`.
+    /// A peer owns `live/<peer>/...` and `rooms/<peer>/...`.
     #[error("{} does not own {path}", peer.fmt_short())]
     NotOwner { path: Path, peer: EndpointId },
     /// A session asked for a ticket that holds a token.

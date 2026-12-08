@@ -57,7 +57,7 @@ pub enum Error {
     /// The session ended.
     #[error("the session closed")]
     SessionClosed {
-        /// Is [`moq_net::Error::Cancel`] if either side closed it.
+        /// Is [`moq_net::SessionError::Cancel`] if either side closed it.
         #[error(source, std_err)]
         source: moq_net::Error,
     },

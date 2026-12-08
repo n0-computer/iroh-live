@@ -7,7 +7,7 @@ use std::{
 };
 
 use iroh::{EndpointAddr, EndpointId};
-use moq_net::origin;
+use moq_net::{SessionError, origin};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::{
@@ -19,7 +19,7 @@ use tracing::{Instrument, debug, error, info, info_span, warn};
 use crate::{
     ConnectOptions, Direction, Error, LinkId, Session,
     admission::decide,
-    handshake::{Hop, SessionParts, dial_session},
+    handshake::{SessionParts, dial_session, node_id},
     link::{self, LatestSample},
     node::Shared,
     policy::{Authorization, Event, PeerRequest, Rejection},
@@ -51,7 +51,7 @@ pub(crate) enum ActorMessage {
     ConnectTicket {
         peer: EndpointAddr,
         options: ConnectOptions,
-        origin: origin::Producer,
+        origin: Box<origin::Producer>,
         reply: oneshot::Sender<Result<Session, Error>>,
     },
     Register {
@@ -222,7 +222,7 @@ impl Actor {
                 options,
                 origin,
                 reply,
-            } => self.connect_ticket(peer, options, origin, reply),
+            } => self.connect_ticket(peer, options, *origin, reply),
             ActorMessage::Register { parts, reply } => {
                 reply.send(self.register(*parts)).ok();
             }
@@ -356,7 +356,7 @@ impl Actor {
                 && !session.is_closing()
             {
                 debug!(peer = %peer.fmt_short(), link = %inner.link, "replacing the session with one that presents the token");
-                session.close(moq_net::Error::Cancel);
+                session.close(SessionError::Cancel.into());
             }
         }
     }
@@ -390,7 +390,7 @@ impl Actor {
             }
             // Nothing else uses the session of a subscribe that gave up.
             if let Err(Ok(session)) = reply.send(result) {
-                session.close(moq_net::Error::Cancel);
+                session.close(SessionError::Cancel.into());
             }
             return;
         }
@@ -547,7 +547,7 @@ impl Actor {
                 // nothing while it closes.
                 self.reauth.remove(&link);
                 if let Some(session) = self.session(link) {
-                    session.close(rejection.code().clone());
+                    session.close(rejection.code().clone().into());
                 }
             }
         }
@@ -587,7 +587,7 @@ impl Actor {
         } = parts;
         let ticket = ticket_origin.is_some();
         let latest_sample = LatestSample::default();
-        let hop = Hop::of(&peer);
+        let hop = node_id(&peer);
         let mut state = self.shared.state.lock().expect("poisoned");
         let link = LinkId(state.next_id());
         let session = Session {
@@ -694,7 +694,7 @@ impl Actor {
         let handle = self.sessions.spawn(
             async move {
                 let _monitor = AbortOnDropHandle::new(tokio::spawn(monitor));
-                let run = moq_net::time::run(driver);
+                let run = moq_net::clock::run(driver);
                 tokio::pin!(run);
                 let ended = tokio::select! {
                     () = cancel.cancelled() => None,
@@ -704,7 +704,7 @@ impl Actor {
                 let err = match ended {
                     Some(err) => err,
                     None => {
-                        moq.abort(moq_net::Error::Cancel);
+                        moq.abort(SessionError::Cancel.into());
                         run.await
                     }
                 };
@@ -726,7 +726,7 @@ impl Actor {
             return;
         };
         match result {
-            Ok(moq_net::Error::Closed | moq_net::Error::Cancel) => {
+            Ok(moq_net::Error::Closed | moq_net::Error::Session(SessionError::Cancel)) => {
                 info!(peer = %peer.fmt_short(), %link, "session closed");
             }
             Ok(err) => info!(peer = %peer.fmt_short(), %link, error = %err, "session ended"),
@@ -764,7 +764,7 @@ impl Actor {
 fn undecided(rejection: &Rejection) -> bool {
     matches!(
         rejection.code(),
-        moq_net::Error::Timeout | moq_net::Error::TooManyRequests
+        SessionError::Timeout | SessionError::TooManyRequests
     )
 }
 
