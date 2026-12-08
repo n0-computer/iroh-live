@@ -1,8 +1,6 @@
-# The moq crates come from moq-dev/moq by git rev (`f0aaaac39`), set in
-# `[workspace.dependencies]` of the root `Cargo.toml`, and the root
-# `[patch.crates-io]` takes rind and rind-rustls from git. `Cargo.lock` pins
-# both, so the `--locked` jobs build what a local checkout builds. See
-# docs/getting-started/install.md.
+# The moq crates come from crates.io, set in `[workspace.dependencies]` of the
+# root `Cargo.toml`. `Cargo.lock` pins them, so the `--locked` jobs build what
+# a local checkout builds. See docs/getting-started/install.md.
 name: CI
 on:
   push:
@@ -121,8 +119,7 @@ jobs:
       - run: cargo check --locked -p iroh-live --tests --examples --no-default-features --features player
       - run: cargo check --locked -p iroh-live --tests --examples --no-default-features --features publisher
       # Each crypto backend alone. Its graph holds no other backend's crate,
-      # except rind, which moq always compiles in. The default backend is
-      # crypto-aws-lc-rs until rind ships per-path QUIC keys.
+      # except rind, which moq always compiles in.
       - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-rind -- -D warnings
       - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-ring -- -D warnings
       - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-aws-lc-rs -- -D warnings
@@ -150,7 +147,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo nextest run --locked --profile ci --workspace
       # The workspace run is on the default aws-lc-rs, so the node's tests
-      # run again on rind, through the workspace's [patch.crates-io].
+      # run again on rind.
       - run: cargo nextest run --locked --profile ci -p iroh-live-node --no-default-features --features crypto-rind
       # The qlog test needs its feature, which the workspace run leaves off.
       - run: cargo nextest run --locked --profile ci -p iroh-live-node --features qlog --test qlog
@@ -161,7 +158,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo make format-check
-      # Checks Markdown links and anchors, and the moq rev and feature list in docs.
+      # Checks Markdown links and anchors, and the moq version and feature list in docs.
       - run: cargo run --locked -p iroh-live-site -- check
 
   check-macos:

@@ -12,7 +12,7 @@ use iroh_live::{
     node::policy::Policy,
 };
 use iroh_live_node::test_util::{TestNode, eventually, step};
-use moq_net::broadcast;
+use moq_net::{SessionError, broadcast};
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher as _};
 
@@ -187,7 +187,7 @@ async fn losing_the_session_ends_the_call_as_lost() {
     let (call_a, _call_b) = connect(&a, &b).await;
 
     for session in a.node.sessions().get() {
-        session.close(moq_net::Error::Cancel);
+        session.close(SessionError::Cancel.into());
     }
     assert_eq!(step("lost", call_a.ended()).await, HangUpReason::Lost);
 
@@ -404,7 +404,7 @@ async fn a_call_after_a_lost_session_dials_again() {
     let (call_a, call_b) = connect(&a, &b).await;
 
     for session in a.node.sessions().get() {
-        session.close(moq_net::Error::Cancel);
+        session.close(SessionError::Cancel.into());
     }
     assert_eq!(step("lost", call_a.ended()).await, HangUpReason::Lost);
     drop(call_a);

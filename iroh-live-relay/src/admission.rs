@@ -1,32 +1,24 @@
-//! The admission rules both kinds of client share, apart from their transports.
-//!
-//! An identified client, an iroh node, is decided by the iroh policy, and an
-//! unidentified one by [`Access::decide_unidentified`]. The rules they share
-//! live here, once:
+//! The admission rules shared by identified and unidentified clients.
 //!
 //! - A session without a credential gets [`Anonymous`]: the open rule, or
 //!   the public area.
-//! - A session reads its credential from a [`SessionRequest`], so a token in
-//!   the query (`?jwt=` or `?token=`) or in the SETUP counts alike, and two
-//!   different tokens, a token of another kind and one that is not UTF-8 are
-//!   refused, never taken for no credential.
-//! - A bearer token (JWT) is verified with the key file, which refuses new
-//!   sessions with a retryable code while it is unusable, and keeps live
-//!   ones on the keys last read. A key-bound token (rcan chain) needs an
-//!   identified client.
+//! - The credential comes from a [`SessionRequest`], so `?jwt=`, `?token=`
+//!   and the SETUP count alike; two different tokens, a token of another
+//!   kind, or a non-UTF-8 one are refused, never taken for no credential.
+//! - A bearer token (JWT) is verified with the key file; while that file is
+//!   unusable new sessions get a retryable refusal and live ones keep the
+//!   keys last read. A key-bound token (rcan chain) needs an identified
+//!   client.
 //! - A token valid for longer than `--max-token-lifetime` is refused, and a
-//!   session that presents a credential ends at `--max-session`.
-//! - Publishing under the owned roots is cut to the client's own paths.
+//!   session with a credential ends at `--max-session`.
+//! - Publishing under the owned roots is limited to the client's own paths.
 //! - A session that names a ticket holds its pull through
 //!   [`Access::pull_ticket`].
 //!
-//! The adapters, [`IrohSessions`](crate::iroh_sessions::IrohSessions) and
-//! the moq-relay admissions in [`unidentified`](crate::unidentified), only
-//! read the credential from their transport and control the session. They
-//! differ in what a changed decision does to a live session: an identified
-//! client gets a GOAWAY, since the relay scopes its origins itself, and an
-//! unidentified client's lease is updated in place, which moq-relay
-//! applies to the live session.
+//! The transport adapters, [`IrohSessions`](crate::iroh_sessions::IrohSessions)
+//! and [`unidentified`](crate::unidentified), read the credential and act on
+//! changed decisions: an identified client gets a GOAWAY, an unidentified
+//! client's lease is updated in place.
 
 use std::time::SystemTime;
 
@@ -47,7 +39,7 @@ use crate::{
     tokens::check_token_expiry,
 };
 
-/// The prefix an unidentified client publishes under on an open relay, as moq-relay's anonymous rules name it.
+/// The prefix an unidentified client publishes under on an open relay.
 pub(crate) const ANON: &str = "anon";
 
 /// Why a session without a credential is refused when the relay has no rule for it.
@@ -60,7 +52,7 @@ pub(crate) struct Anonymous {
     open: bool,
     /// The `--auth-public-*` prefixes, rooted at `/`.
     public: Grant,
-    /// Whether an identified client also publishes at its own paths, as `--auth-own-paths everyone` makes it.
+    /// Whether an identified client also publishes at its own paths (`--auth-own-paths everyone`).
     own_paths: bool,
 }
 
@@ -74,13 +66,13 @@ impl Anonymous {
         }
     }
 
-    /// Returns what a session without a credential gets, rooted at `/`, for the client that proved the key `peer`, if any.
+    /// Returns the grant, rooted at `/`, for a session without a credential from `peer`, if identified.
     ///
     /// On an open relay every session reads everything, an identified client
-    /// publishes at its own paths, and an unidentified one under [`ANON`]. On
-    /// a private relay a session gets the public area, and an identified
-    /// client also its own paths with `--auth-own-paths everyone`. `None`
-    /// refuses the session.
+    /// publishes at its own paths and an unidentified one under [`ANON`]. On a
+    /// private relay a session gets the public area, plus own paths for an
+    /// identified client with `--auth-own-paths everyone`. `None` refuses the
+    /// session.
     pub(crate) fn grant(&self, peer: Option<EndpointId>) -> Option<Grant> {
         let own = peer.map(paths::own_paths).unwrap_or_default();
         if self.open {
@@ -116,19 +108,17 @@ pub(crate) struct HeldPull {
 }
 
 impl Access {
-    /// Decides an unidentified client's session at `path`, on the credential `session` presents, as `event`.
+    /// Decides an unidentified client's session at `path`.
     ///
-    /// Returns the grant relative to `path`, as moq-relay roots it, with
-    /// publishing under the owned roots cut away, and the token's expiry. The
-    /// adapter bounds the session by `--max-session`.
+    /// Returns the grant relative to `path`, with publishing under the owned
+    /// roots removed, and the token's expiry. The caller applies
+    /// `--max-session`.
     ///
     /// # Errors
     ///
-    /// Returns the rejection: of a grant that the own-paths rule leaves
-    /// empty, of a credential the relay cannot verify, with
-    /// [`unavailable`](crate::watched::unavailable)'s code while the key
-    /// file is unusable, of a chain, which needs an identified client, and of
-    /// a session without a credential the relay has no rule for.
+    /// Rejects a credential the relay cannot verify (retryably while the key
+    /// file is unusable), an rcan chain, a grant the own-paths rule leaves
+    /// empty, and a session without a credential the relay has no rule for.
     pub(crate) fn decide_unidentified(
         &self,
         session: &SessionRequest,
@@ -150,13 +140,13 @@ impl Access {
             moq_auth::Grant::new(grant.publish.rebase(path), grant.subscribe.rebase(path))
         };
         // An unidentified client has no own paths, so it publishes nothing
-        // under the owned roots, whatever its token grants. The grant is
-        // rooted where moq-relay roots it: its own root, or the dialed path.
+        // under the owned roots. moq-relay roots the grant at its own root or
+        // the dialed path.
         let root = grant.root.clone().unwrap_or_else(|| path.to_owned());
         let granted = !grant.publish.path.is_empty();
         grant.publish.path = paths::own_publish(&grant.publish.path, &root, None);
         if granted && grant.publish.path.is_empty() && grant.subscribe.path.is_empty() {
-            // Named here, rather than refused by moq-relay as a useless grant.
+            // A clearer reason than moq-relay's refusal of an empty grant.
             return Err(Rejection::new(format!(
                 "the token grants publishing only under {}, where only identified (iroh) \
                  clients publish, at their own paths, and nothing else",
@@ -197,21 +187,16 @@ impl Access {
         Ok(grant)
     }
 
-    /// Starts and holds the pull of `ticket` for a session that named it as `name`, if the session may pull.
+    /// Starts and holds the pull of `ticket`, named `name`, if the session may pull.
     ///
-    /// A session pulls only if it reads the ticket's path. With
-    /// `--open-pulls` that is enough. Without, the relay's pull policy must
-    /// also accept `request` at the ticket's path, which takes an rcan chain.
-    /// So a session policy that narrows what a chain reads also keeps it
-    /// from pulling. A browser has no request to pass, since a JWT never
-    /// pulls. Returns `None` for a session that reads the path but may not
-    /// pull: it reads what the publisher pushed there. A pull comes with when
-    /// the decision that allowed it expires, `None` for never, which the
-    /// session must not outlive.
+    /// The session must read the ticket's path. Unless `--open-pulls` is set,
+    /// the pull policy must also accept `request`, which takes an rcan chain;
+    /// browsers pass `None` since a JWT never pulls. Returns `None` when the
+    /// session may read but not pull. The session must not outlive the
+    /// returned [`HeldPull::expires`].
     ///
-    /// The pull is held alongside the session, so a session that names an
-    /// unreachable ticket still starts. Dropping the returned pull releases
-    /// the session's hold.
+    /// The dial runs in the background, so an unreachable ticket does not
+    /// block the session. Dropping the result releases the hold.
     ///
     /// # Errors
     ///
@@ -262,7 +247,7 @@ impl Access {
     }
 }
 
-/// Returns the policy that decides identified clients' sessions by `anonymous` without a credential, and by `tokens` with one.
+/// Returns the identified-client policy: `tokens` for a credential, `anonymous` otherwise.
 pub(crate) fn identified_policy(
     anonymous: Anonymous,
     tokens: Option<impl moq_ext_access::policy::TokenVerifier<EndpointId> + 'static>,
@@ -297,17 +282,13 @@ fn raw_name(path: &str) -> &str {
 
 /// Returns the ticket a session asked for in its `path`, with the name it asked for it under.
 ///
-/// A ticket is read from the raw path first: its own escapes are part of it,
-/// and decoding them first would change what it names. Each spelling is
-/// parsed once.
+/// The raw path is parsed first, since decoding a ticket's own escapes would
+/// change what it names.
 ///
 /// # Errors
 ///
 /// Fails with [`Error::NotOwner`] for a ticket whose peer does not own its
-/// path. The relay serves a ticket's path whether it
-/// pulls or the publisher pushed there, and a viewer takes what it reads as
-/// the ticket peer's, so a ticket that names someone else's path would let
-/// one peer's broadcast pass for another's.
+/// path, which would let one peer's broadcast pass for another's.
 pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTicket)>, Error> {
     let raw = raw_name(path);
     let (name, ticket) = match raw.parse::<BroadcastTicket>() {
@@ -345,7 +326,7 @@ mod tests {
         access.decide_unidentified(&SessionRequest::new(path), path, Event::Connect)
     }
 
-    /// The open rule for an identified client is what [`relay_policy`](crate::relay_policy) grants, and an unidentified client publishes under `anon/`.
+    /// The open rule matches [`relay_policy`](crate::relay_policy), with `anon/` for unidentified clients.
     #[test]
     fn the_open_rule_is_one_for_both_kinds() {
         let open = Anonymous::new(true, Grant::nothing(), false);
@@ -361,7 +342,7 @@ mod tests {
         assert!(unidentified.allows_subscribe("live/someone/cam"));
     }
 
-    /// On a private relay both kinds get the public area, and only an identified client its own paths too.
+    /// On a private relay both kinds get the public area, and identified clients their own paths.
     #[test]
     fn the_public_area_is_one_for_both_kinds() {
         let demo: Prefix = "demo".parse().expect("a prefix");
@@ -456,7 +437,7 @@ mod tests {
         assert!(!a_browser_may_publish(bare));
     }
 
-    /// A ticket whose peer does not own its path is refused, whatever it is pushed or pulled.
+    /// A ticket whose peer does not own its path is refused.
     #[test]
     fn a_requested_ticket_must_name_its_paths_owner() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();

@@ -27,10 +27,9 @@ use crate::{
 
 /// A relay with its listeners bound, ready to mount on a router and run.
 ///
-/// [`bind`](Self::bind) binds the browser listeners and reads the access
-/// settings. The relay serves iroh clients on the endpoint it was bound with,
-/// once [`mount`](Self::mount) adds it to that endpoint's router, and serves
-/// unidentified clients once [`run`](Self::run) runs.
+/// The relay serves iroh clients once [`mount`](Self::mount) adds it to the
+/// bound endpoint's router, and unidentified clients while [`run`](Self::run)
+/// runs.
 ///
 /// # Examples
 ///
@@ -56,25 +55,22 @@ pub struct Relay {
     endpoint_id: EndpointId,
     quic_addr: SocketAddr,
     http_addr: SocketAddr,
-    /// Whether [`mount`](Self::mount) was called, so [`run`](Self::run) can warn if not.
+    /// Whether [`mount`](Self::mount) was called.
     mounted: AtomicBool,
     /// Answers the browser admissions, unless an auth server does.
     #[debug(skip)]
     _admit_task: Option<AbortOnDropHandle<()>>,
-    /// Stops the mounted iroh session handler when the relay drops, as [`run`](Self::run) returns or is cancelled.
+    /// Stops the mounted iroh session handler when the relay drops.
     #[debug(skip)]
     _stop_sessions: DropGuard,
 }
 
 impl Relay {
-    /// Checks `config`, reads its files, and binds the browser listeners, with `endpoint` for iroh.
+    /// Loads `config`, binds the browser listeners, and uses `endpoint` for iroh clients and pulls.
     ///
-    /// It logs the access summary and its warnings, such as that the relay
-    /// is open.
-    ///
-    /// The relay's id is `endpoint`'s. The relay pulls tickets over `endpoint` too. It runs moq-relay on
-    /// [`iroh_live_node::crypto_provider`], the backend the `crypto-*`
-    /// features select, or on a provider the process installed before.
+    /// Logs the access summary and its warnings. TLS uses
+    /// [`iroh_live_node::crypto_provider`] unless the process installed one
+    /// before.
     ///
     /// # Errors
     ///
@@ -85,20 +81,18 @@ impl Relay {
         let endpoint_id = endpoint.id();
         let mut access = Access::load(&config, endpoint_id)?;
         access.check_files();
-        // Logged here, so an embedded relay states its access too, the
-        // warning of an open relay included.
+        // Logged here so an embedded relay states its access too.
         info!(access = ?access.mode(), "{}", access.summary());
         for warning in access.warnings() {
             warn!("{warning}");
         }
 
         let mut relay_config = moq_relay::Config::default();
-        // The public prefixes stay with the relay's own `admit`, which applies
-        // them to both kinds of client alike.
+        // Public prefixes stay with our own `admit`, which serves both kinds
+        // of client.
         relay_config.auth.url = config.auth.url.clone();
-        // HTTP shares the QUIC port unless told otherwise. On port 0 moq-relay
-        // would draw a separate port for each, and the page, which dials the
-        // port it was served from, would find no QUIC listener there.
+        // HTTP shares the QUIC port: the page dials the port it was served
+        // from, and on port 0 moq-relay would pick two different ports.
         let (quic_bind, http_bind) = match config.http_bind {
             Some(http_bind) => (config.bind, http_bind),
             None => {
@@ -114,8 +108,7 @@ impl Relay {
         // Self-signed TLS. No ACME yet.
         relay_config.listen.tls.generate = vec!["localhost".to_string()];
         relay_config.web.http.listen = Some(http_bind);
-        // The viewer serves `/` and every other path, which the WebSocket
-        // fallback would take.
+        // The viewer serves every path, so the WebSocket fallback is off.
         relay_config.web.ws = false;
         let mut moq = moq_relay::Relay::load(relay_config)
             .await
@@ -143,13 +136,12 @@ impl Relay {
                 None
             }
         };
-        // Not moq-relay's iroh listener: `IrohSessions` accepts iroh clients,
-        // since it knows who they are.
+        // iroh clients are identified, so they get their own handler.
         let sessions = IrohSessions::new(
             moq.cluster().clone(),
             pulls,
             access.clone(),
-            Served::new(&moq),
+            Served::new(&moq).map_err(relay_error)?,
         );
         let mut relay = Self {
             moq,
@@ -173,10 +165,9 @@ impl Relay {
         self.endpoint_id
     }
 
-    /// Returns the relay's access state, which sets the policy for iroh clients.
+    /// Returns the relay's access state.
     ///
-    /// A clone outlives [`run`](Self::run), so it can replace the policy or
-    /// have the sessions decided again while the relay serves.
+    /// A clone can replace the policy or recheck sessions while the relay runs.
     #[must_use]
     pub fn access(&self) -> &Access {
         &self.access
@@ -202,10 +193,9 @@ impl Relay {
 
     /// Mounts the relay's iroh session handler on `router` under the moq ALPNs.
     ///
-    /// `router` must belong to the endpoint the relay was bound with. The
-    /// caller may add its own protocols, and spawns and shuts down the router.
-    /// The handler serves while the relay lives: once the relay drops, it
-    /// closes its sessions and refuses new ones.
+    /// `router` must belong to the endpoint the relay was bound with; the
+    /// caller owns it. Once the relay drops, the handler closes its sessions
+    /// and refuses new ones.
     pub fn mount(&self, router: RouterBuilder) -> RouterBuilder {
         if router.endpoint().id() != self.endpoint_id {
             warn!(
@@ -222,8 +212,7 @@ impl Relay {
 
     /// Returns the relay's HTTP routes: moq-relay's and the web viewer's.
     ///
-    /// Add routes to them and pass the result to [`with_web`](Self::with_web).
-    /// moq-relay's routes serve `/certificate.sha256` and apply CORS to GETs.
+    /// Extend them and pass the result to [`with_web`](Self::with_web).
     pub fn web_routes(&self) -> axum::Router {
         self.moq
             .web()
@@ -273,8 +262,7 @@ impl Relay {
         if !self.mounted.load(Ordering::Relaxed) {
             warn!("the relay is not mounted on a router, so it refuses every iroh client");
         }
-        // The rest of `self` drops on return, or with the future, which
-        // stops the iroh session handler.
+        // Dropping `self` stops the iroh session handler.
         self.moq.run().await.map_err(relay_error)
     }
 }
@@ -295,8 +283,8 @@ impl ShutdownTrigger {
 
 /// Binds the relay's default endpoint: the key in the data directory, announced over mDNS.
 ///
-/// The key is in `IROH_LIVE_RELAY_DATA`, or else in `iroh-live-relay/` under
-/// the platform's data directory. The relay makes it on the first run.
+/// The key lives in `IROH_LIVE_RELAY_DATA`, or else in `iroh-live-relay/`
+/// under the platform's data directory, and is created on first run.
 ///
 /// # Errors
 ///
@@ -305,9 +293,8 @@ impl ShutdownTrigger {
 pub async fn bind_endpoint() -> Result<Endpoint, Error> {
     iroh_live_node::crypto_provider();
     let secret_key = secret_key()?;
-    // mDNS finds a ticket's publisher on this machine or LAN at once, where
-    // pkarr and DNS take seconds and need internet. `Announce`, since clients
-    // reach the relay by endpoint id.
+    // mDNS finds local publishers at once, without internet; `Announce`
+    // because clients dial the relay by endpoint id.
     let endpoint = EndpointConfig::default()
         .with_secret_key(secret_key)
         .with_mdns(Mdns::Announce)
@@ -324,8 +311,8 @@ pub async fn bind_endpoint() -> Result<Endpoint, Error> {
 
 /// Loads the relay's iroh identity, generating and storing one on first run.
 ///
-/// Every ticket through this relay names its endpoint id, so a file that does
-/// not hold a key is an error, and never a reason to make a new identity.
+/// Tickets name the relay's endpoint id, so an unreadable key file is an
+/// error rather than a reason to make a new identity.
 fn secret_key() -> Result<SecretKey, Error> {
     let dir = match std::env::var_os("IROH_LIVE_RELAY_DATA") {
         Some(dir) => PathBuf::from(dir),

@@ -12,6 +12,7 @@ use iroh_live_node::{
 };
 use iroh_live_relay::{Config, Relay, ShutdownTrigger};
 use moq_auth::{Algorithm, Claims, Key, KeySet};
+use moq_net::SessionError;
 use n0_watcher::Watcher;
 use tokio::task::JoinHandle;
 
@@ -138,12 +139,12 @@ impl RawClient {
         }
         let (session, driver) = step(
             "the handshake",
-            moq.connect(moq_net::time::Instant::now(), transport),
+            moq.connect(moq_net::clock::Instant::now(), transport),
         )
         .await
         .expect("the relay admits the session");
         let driving =
-            n0_future::task::AbortOnDropHandle::new(tokio::spawn(moq_net::time::run(driver)));
+            n0_future::task::AbortOnDropHandle::new(tokio::spawn(moq_net::clock::run(driver)));
         Self {
             session,
             _held: Box::new((published, broadcast, driving)),
@@ -161,9 +162,7 @@ impl RawClient {
 
 fn signing_keys() -> KeySet {
     let key = Key::generate(Algorithm::HS256, None).expect("a key");
-    KeySet {
-        keys: vec![Arc::new(key)],
-    }
+    KeySet::new([Arc::new(key)]).expect("distinct key ids")
 }
 
 /// Returns a JWT of `keys` that publishes under `studio/`, reads everything, and expires in `ttl`.
@@ -180,27 +179,17 @@ fn token(keys: &KeySet, ttl: Duration) -> String {
 
 /// Reports whether `err` closed a session because its token expired.
 fn expired(err: &moq_net::Error) -> bool {
-    matches!(
-        err,
-        moq_net::Error::Expired | moq_net::Error::Session(moq_net::SessionError::Expired)
-    )
+    matches!(err, moq_net::Error::Session(SessionError::Expired))
 }
 
 /// Reports whether `err` closed a session because the relay refused its token.
 fn unauthorized(err: &moq_net::Error) -> bool {
-    matches!(
-        err,
-        moq_net::Error::Unauthorized | moq_net::Error::Session(moq_net::SessionError::Unauthorized)
-    )
+    matches!(err, moq_net::Error::Session(SessionError::Unauthorized))
 }
 
 /// Reports whether `err` closed a session because it outlasted the drain's deadline.
 fn cut_by_drain(err: &moq_net::Error) -> bool {
-    matches!(
-        err,
-        moq_net::Error::GoawayTimeout
-            | moq_net::Error::Session(moq_net::SessionError::GoawayTimeout)
-    )
+    matches!(err, moq_net::Error::Session(SessionError::GoawayTimeout))
 }
 
 /// moq-relay's drain deadline, which the media relay keeps at its default.
@@ -237,7 +226,7 @@ async fn an_iroh_session_gets_a_goaway_when_the_relay_drains() {
         !relay.running.is_finished(),
         "the relay stopped before the iroh client left"
     );
-    raw.session.abort(moq_net::Error::Cancel);
+    raw.session.abort(SessionError::Cancel.into());
     let took = relay.stopped(since).await;
     assert!(took < Duration::from_secs(5), "the drain took {took:?}");
 }

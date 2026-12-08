@@ -31,8 +31,7 @@ fn key_file(name: &str) -> String {
 
 /// Checks that `name` is a single, non-empty file name.
 ///
-/// `dir.join(name)` escapes `dir` for an absolute name or `..`. This catches
-/// typos. It is not a security check.
+/// This catches typos such as a path or `..`; it is not a security check.
 pub(crate) fn check_key_name(name: &str) -> Result<()> {
     if !name.is_empty() && Path::new(name).file_name() == Some(name.as_ref()) {
         return Ok(());
@@ -51,9 +50,7 @@ fn key_path() -> Result<PathBuf> {
         .join("secret_keys"))
 }
 
-/// Returns the directory the stored keys live in, creating it if needed.
-///
-/// The directory is accessible by this user only, also one that existed.
+/// Returns the directory the stored keys live in, created if needed and restricted to this user.
 fn key_dir() -> Result<PathBuf> {
     let dir = key_path()?;
     let mut builder = std::fs::DirBuilder::new();
@@ -69,8 +66,8 @@ fn key_dir() -> Result<PathBuf> {
 
 /// Makes `dir` accessible by this user only, if others may access it.
 ///
-/// The keys in it are readable by this user only, but a directory others may
-/// write lets them swap a key, and one they may list shows which keys exist.
+/// Others who can write the directory could swap a key, and listing it shows
+/// which keys exist.
 fn restrict(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {

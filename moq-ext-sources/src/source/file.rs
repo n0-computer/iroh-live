@@ -238,7 +238,7 @@ mod tests {
         format: AudioFormat,
     ) -> (
         FrameSender<moq_audio::Frame>,
-        tokio::sync::broadcast::Receiver<moq_audio::Frame>,
+        tokio::sync::broadcast::Receiver<crate::PcmFrame>,
         crate::AudioSource,
     ) {
         let (sender, source) = crate::AudioSource::push(format);
@@ -304,9 +304,9 @@ mod tests {
         });
 
         let mut samples: Vec<f32> = Vec::new();
-        while let Ok(frame) = rx.blocking_recv() {
+        while let Ok(pcm) = rx.blocking_recv() {
             samples.extend(
-                frame
+                pcm.frame
                     .data
                     .as_chunks::<4>()
                     .0
