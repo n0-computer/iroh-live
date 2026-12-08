@@ -26,6 +26,7 @@
 //! | Microphone | [`AudioSource::microphone`] | `capture` |
 //! | Raspberry Pi camera through `rpicam-vid` | [`VideoSource::rpicam`], `rpicam_h264` | `rpicam` (Linux) |
 //! | Pushed by the application | [`VideoSource::push`], [`AudioSource::push`], [`VideoSource::spawn`], [`AudioSource::spawn`] | always |
+//! | Pushed from an audio callback | [`AudioSource::ring`] | always |
 //! | Any of the above, switched while published | [`VideoSource::switchable`] | always |
 //!
 //! [`EncodedVideo`] and [`EncodedAudio`] are media that arrives encoded, from
@@ -113,7 +114,8 @@ pub use self::{
     error::{Error, SourceClosed},
     frames::VideoFrames,
     source::{
-        AudioFormat, AudioSource, FileEnd, FrameSender, VideoFormat, VideoSource, VideoSwitch,
+        AudioFormat, AudioRing, AudioSource, FileEnd, FrameSender, PushError, VideoFormat,
+        VideoSource, VideoSwitch,
     },
     status::{ByPtr, SlotState},
 };

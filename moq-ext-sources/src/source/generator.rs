@@ -760,7 +760,7 @@ mod tests {
             || started.elapsed() < Duration::from_secs(5),
             |(_, at)| at.elapsed() < Duration::from_millis(600),
         ) {
-            let Ok(frame) = frames.try_recv() else {
+            let Ok(crate::PcmFrame { frame, .. }) = frames.try_recv() else {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             };

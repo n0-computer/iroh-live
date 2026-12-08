@@ -445,6 +445,100 @@ async fn stalled_audio_timings_do_not_hold_up_the_audio() {
     assert_eq!(kept + stalled.missed(), TOTAL);
 }
 
+/// Publishes a ring source in [`TONE_FORMAT`] as PCM, and reads every packet of its track.
+async fn ring_pcm() -> (
+    moq_ext_sources::AudioRing,
+    LocalBroadcast,
+    moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
+) {
+    let (ring, source) = AudioSource::ring(TONE_FORMAT).expect("the drain thread starts");
+    let encoding = AudioEncoding::pcm(TONE_FORMAT);
+    let name = encoding.track_name();
+    let broadcast = LocalBroadcast::new();
+    broadcast.set_audio(source, encoding).expect("valid");
+    audio_becomes(&broadcast, SlotState::Running).await;
+    let track = broadcast
+        .consume()
+        .track(&name)
+        .expect("the track exists")
+        // Every packet, rather than skipping to the newest group.
+        .subscribe(moq_net::track::Subscription::default().with_ranges([
+            moq_net::track::Range::from(moq_net::track::Start::Live {
+                min: Some(Duration::from_secs(60)),
+                max: Some(Duration::from_secs(60)),
+            }),
+        ]))
+        .await
+        .expect("subscribed");
+    let reader = moq_mux::container::Consumer::new(
+        track,
+        moq_mux::container::legacy::Wire(moq_mux::container::Kind::Audio),
+    );
+    (ring, broadcast, reader)
+}
+
+/// Returns the PTS of every packet `reader` reads until the track ends, in microseconds.
+async fn every_pts(
+    mut reader: moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
+) -> Vec<u128> {
+    tokio::time::timeout(TIMEOUT, async {
+        let mut all = Vec::new();
+        while let Some(read) = reader.read().await.expect("readable") {
+            if let moq_mux::container::Read::Frame { frame, .. } = read {
+                all.push(frame.timestamp.as_micros().expect("scaled"));
+            }
+        }
+        all
+    })
+    .await
+    .expect("the track ends")
+}
+
+/// Pushes a 20 ms packet of silence at each of `stamps` from a plain thread, then drops the ring.
+///
+/// The packets fit in the ring together, so none is refused however late
+/// the drain runs.
+fn push_from_thread(
+    mut ring: moq_ext_sources::AudioRing,
+    stamps: impl IntoIterator<Item = u64> + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let packet = [0.0f32; 960];
+        for micros in stamps {
+            let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
+            ring.push(&packet, timestamp).expect("room");
+        }
+    })
+}
+
+/// Packets pushed from a plain thread go out in order, and the source ends with the ring.
+#[tokio::test]
+async fn a_ring_source_publishes_its_packets_in_order() {
+    let (ring, broadcast, reader) = ring_pcm().await;
+    let pusher = push_from_thread(ring, (0..25).map(|index| index * 20_000));
+    let pts = every_pts(reader).await;
+    pusher.join().expect("the pusher");
+    audio_becomes(&broadcast, SlotState::Ended).await;
+    assert_eq!(pts.len(), 25, "every 20 ms packet went out");
+    for pair in pts.windows(2) {
+        assert_eq!(pair[1] - pair[0], 20_000, "packets stay 20 ms apart");
+    }
+}
+
+/// A jump in the pushed timestamps stays in the PTS, so later audio keeps its place.
+#[tokio::test]
+async fn a_timestamp_jump_leaves_a_gap() {
+    let (ring, _broadcast, reader) = ring_pcm().await;
+    let stamps = (0..5).chain(10..15).map(|index| index * 20_000);
+    let pusher = push_from_thread(ring, stamps);
+    let pts = every_pts(reader).await;
+    pusher.join().expect("the pusher");
+    let steps: Vec<u128> = pts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let mut expected = vec![20_000; 9];
+    expected[4] = 120_000;
+    assert_eq!(steps, expected, "the 100 ms pause is kept");
+}
+
 /// Publishes `source` as the one rendition `rendition`, watches it, and waits until it sent frames.
 ///
 /// Returns the broadcast, the rendition's track name, and the subscription that watches it.

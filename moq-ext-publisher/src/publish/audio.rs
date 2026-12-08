@@ -145,7 +145,11 @@ async fn pcm(
             frame = frames.recv() => frame,
             () = stop.cancelled() => break,
         };
-        let PcmFrame { mut frame, sent_at } = match frame {
+        let PcmFrame {
+            mut frame,
+            sent_at,
+            gap,
+        } = match frame {
             Ok(frame) => frame,
             Err(broadcast::error::RecvError::Lagged(missed)) => {
                 debug!(missed, "the audio publish fell behind its source");
@@ -156,6 +160,12 @@ async fn pcm(
             }
             Err(broadcast::error::RecvError::Closed) => break,
         };
+        if gap {
+            // The source lost audio. The timeline starts again at this frame,
+            // so the lost time stays in the timestamps.
+            encoder.reanchor();
+            discontinuity = true;
+        }
         let source_timestamp = frame.timestamp;
         frame.timestamp = source_clock.map(source_timestamp, None);
         write(job, stats, &mut encoder, frame, || FrameNote {
