@@ -18,7 +18,6 @@ use moq_ext_json::ValueWriter;
 use moq_net::{
     Path, Prefix, broadcast,
     origin::{self, RouteOptions},
-    track,
 };
 use n0_error::{AnyError, e};
 use n0_future::task::AbortOnDropHandle;
@@ -28,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, debug_span, info};
 
 use crate::{
-    BroadcastTicket, Error, Node, PathConvention, json,
+    BroadcastTicket, Error, Node, PathConvention,
     node::Shared,
     state::{PublicationEntry, State},
 };
@@ -216,11 +215,14 @@ impl<'a> PublishBuilder<'a> {
     /// [`update`](ValueWriter::update) replaces the value, and a reader that
     /// subscribes late gets the current one at once. The track counts
     /// milliseconds, and the [`ValueWriter`] stamps each update with the time
-    /// it is made. The track exists before the broadcast is announced, so no
+    /// it is made; [`update_at`](ValueWriter::update_at) takes a time of the
+    /// caller's choice instead. The last clone of the writer to drop finishes
+    /// the track. The track exists before the broadcast is announced, so no
     /// reader misses it. Readers open it with
     /// [`Subscription::value_track`](crate::Subscription::value_track). To put
-    /// the track next to others, create it in
-    /// [`build_with`](Self::build_with) and pass it to [`ValueWriter::new`].
+    /// the track next to others, call [`ValueWriter::new`] in
+    /// [`build_with`](Self::build_with)'s fill, or
+    /// [`ValueWriter::with_opts`] to give it other options.
     ///
     /// # Errors
     ///
@@ -243,13 +245,7 @@ impl<'a> PublishBuilder<'a> {
         self,
         track: &str,
     ) -> Result<Publication<ValueWriter<T>>, Error> {
-        self.build_with(|broadcast| {
-            let info = track::Info::default().with_timescale(moq_net::Timescale::MILLI);
-            let track = broadcast
-                .create_track(track, info)
-                .ok_or(moq_net::Error::Duplicate)?;
-            Ok::<_, moq_net::Error>(ValueWriter::new(track, json::snapshot::Config::default()))
-        })
+        self.build_with(|broadcast| ValueWriter::new(broadcast, track))
     }
 }
 

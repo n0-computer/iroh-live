@@ -11,17 +11,14 @@ use crate::{Config, OwnPaths, paths::Ownership, watched::KeyFile};
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
-/// A token that starts with `rcan2:` is a capability chain, which the
-/// principal that issued its first link decides. Any other token is a JWT. A
-/// token the relay has no verifier for is a rejection, so a client cannot get
-/// the anonymous rules by sending one.
-///
-/// Every token, and every link of a chain, must expire within
-/// `--max-token-lifetime`, unless that is `never`.
+/// A token starting with `rcan2:` is a chain, any other a JWT. A token the
+/// relay has no verifier for is rejected, never taken for no token. Every
+/// token, and every link of a chain, must expire within
+/// `--max-token-lifetime`.
 #[derive(Debug, Clone)]
 pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
-    /// Whether a token also lets the client publish at its own paths, as `--auth-own-paths everyone` does.
+    /// Whether a token also grants the client's own paths (`--auth-own-paths everyone`).
     own_paths: bool,
     /// The rule that names each client's own paths, from `Config::path_ownership`.
     ownership: Ownership,
@@ -32,7 +29,7 @@ pub(crate) struct IrohTokens {
 }
 
 impl IrohTokens {
-    /// Creates a verifier of JWTs with `keys`, and of chains that the config's principals issued.
+    /// Creates a verifier of JWTs with `keys`, and of chains from the config's principals.
     pub(crate) fn new(keys: Option<KeyFile>, config: &Config) -> Self {
         let principals = config
             .auth
@@ -53,8 +50,8 @@ impl IrohTokens {
 
     /// Returns this verifier deciding pulls instead of sessions.
     ///
-    /// Its grant's subscribe half holds where a chain grants `read` and
-    /// `use`. A JWT never pulls.
+    /// A chain grants pulling where it grants `read` and `use`; a JWT never
+    /// pulls.
     pub(crate) fn for_pulls(&self) -> Self {
         Self {
             pulls: true,
@@ -103,16 +100,16 @@ impl IrohTokens {
     }
 }
 
-/// Refuses a token that never expires, or stays valid for longer than `max` from now, as `--max-token-lifetime` does.
+/// Refuses a token that never expires or outlives `max` from now (`--max-token-lifetime`).
 pub(crate) fn check_token_expiry(expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
     check_lifetime("the token", expires, max)
 }
 
 /// Refuses `what` if it never expires, or stays valid for longer than `max` from now.
 ///
-/// A `max` of [`Duration::MAX`] accepts any expiry. One second of slack keeps
-/// a chain signed for exactly `max` valid, since its expiry is one second
-/// after the last second its link names.
+/// A `max` of [`Duration::MAX`] accepts any expiry. One second of slack
+/// keeps a chain signed for exactly `max` valid, since its expiry falls one
+/// second after the last second its link names.
 fn check_lifetime(what: &str, expires: Option<SystemTime>, max: Duration) -> Result<(), String> {
     if max == Duration::MAX {
         return Ok(());
@@ -293,7 +290,7 @@ mod tests {
             .expect_err("longer than thirty days");
     }
 
-    /// Every link must expire within the limit, so a long-lived parent cannot hide behind a short-lived child.
+    /// A long-lived parent link cannot hide behind a short-lived child.
     #[test]
     fn every_link_must_expire_within_the_lifetime_limit() {
         let (team, holder, device) = (key(1), key(2), key(3));

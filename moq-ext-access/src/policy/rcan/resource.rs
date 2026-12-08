@@ -17,17 +17,15 @@
 //! and `*` is every key. `read,write:moq/live/` is the boundaries
 //! `(moq/live/, read|write)` and `(moq/live0, nothing)`.
 //!
-//! Decoding refuses another version, unknown bits, more than
-//! [`MAX_BOUNDARIES`] boundaries, keys over [`MAX_KEY_LEN`] bytes, keys out of
-//! order, two neighbours with the same verbs, and a leading boundary that
-//! grants nothing, so every capability has one boundary list.
+//! Decoding accepts only the canonical form: version 1, known bits, at most
+//! [`MAX_BOUNDARIES`] boundaries, keys of at most [`MAX_KEY_LEN`] bytes in
+//! order, no two neighbours with the same verbs, and no leading boundary
+//! that grants nothing.
 //!
-//! A moq node acts on `read`, `write` and `use` over whole subtrees
-//! `moq/P/`, the moq path `P` under [`MOUNT`]. It reads a capability as
-//! those three sets of moq prefixes, and ignores the rest: the admin verbs,
-//! the other verbs, other resources, and ranges that are no whole subtree. A
-//! link keeps the bytes it was signed with, so a chain that carries the rest
-//! still round-trips.
+//! A moq node reads only `read`, `write` and `use` over whole subtrees
+//! `moq/P/` (the moq path `P` under [`MOUNT`]) and ignores everything else.
+//! A link keeps the bytes it was signed with, so such grants still
+//! round-trip.
 
 use moq_net::{Prefix, Prefixes};
 use serde::{Deserialize, Serialize};
@@ -300,7 +298,7 @@ mod tests {
         )
     }
 
-    /// A moq grant of `read,write:moq/live/alice/` has the bytes another tool writes for it, which read back with an admin bit too.
+    /// A moq grant of `read,write:moq/live/alice/` matches another tool's bytes, with or without an admin bit.
     #[test]
     fn golden_moq_grant() {
         let alice = cap(&["live/alice"], &["live/alice"], &[]);
