@@ -70,7 +70,7 @@ mod tests {
 
     fn rendition(width: u32, height: u32, bitrate: u64) -> VideoConfig {
         let mut config = VideoConfig::new(VideoCodec::H264(H264 {
-            inline: true,
+            in_band: true,
             profile: 0x64,
             constraints: 0,
             level: 0x1f,

@@ -18,7 +18,7 @@ use iroh_live_node::{
     Publication, Reach, Session,
     policy::{self, Event, PeerRequest, Queue, Rejection},
 };
-use moq_net::{Prefix, Prefixes, broadcast};
+use moq_net::{Prefix, Prefixes, SessionError, broadcast};
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher};
@@ -508,7 +508,7 @@ async fn closing_a_session_cuts_the_peer_off() {
     let mut bob_reading = reading(&subscription.broadcast()).await;
 
     let session = step("alice sees bob", session_with(&alice.node, bob.id())).await;
-    session.close(moq_net::Error::Cancel);
+    session.close(SessionError::Cancel.into());
     ends("bob after alice closed the session", &mut bob_reading).await;
 
     alice.shutdown().await;
@@ -608,7 +608,7 @@ async fn a_queue_refuses_a_peer_without_a_token() {
             let reason = step("the refused session closes", session.closed()).await;
             assert!(
                 matches!(&reason, Error::SessionClosed { source, .. }
-                    if !matches!(source, moq_net::Error::Cancel)),
+                    if !matches!(source, moq_net::Error::Session(SessionError::Cancel))),
                 "a session without a token was admitted: {reason:#}"
             );
         }
@@ -842,7 +842,7 @@ async fn a_slow_decision_times_out() {
             let reason = step("the session closes", session.closed()).await;
             assert!(
                 matches!(&reason, Error::SessionClosed { source, .. }
-                    if matches!(source, moq_net::Error::Session(moq_net::SessionError::Timeout)
+                    if matches!(source, moq_net::Error::Session(SessionError::Timeout)
                         | moq_net::Error::Timeout)),
                 "not closed for the timeout: {reason:#}"
             );
@@ -1017,7 +1017,7 @@ async fn reset(subscriber: &mut moq_net::track::Subscriber) -> moq_net::Error {
 fn unauthorized(err: &moq_net::Error) -> bool {
     matches!(
         err,
-        moq_net::Error::Unauthorized | moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
+        moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
     )
 }
 
@@ -1313,44 +1313,4 @@ async fn attaching_a_relay_with_an_unusable_url_fails() {
         );
     }
     alice.shutdown().await;
-}
-
-/// A ticket whose media relay cannot be reached fails the subscribe, rather than wait for it.
-#[tokio::test]
-#[traced_test]
-async fn a_ticket_whose_relay_cannot_be_reached_fails() {
-    let alice = Peer::spawn().await;
-    let path = moq_net::Path::new(&alice.path("cam")).expect("a path");
-    let nowhere = iroh::SecretKey::generate().public();
-    let ticket = iroh_live_node::BroadcastTicket::at(alice.id(), path).with_relay(nowhere);
-    let err = tokio::time::timeout(
-        Duration::from_secs(10),
-        alice.node.subscribe_ticket(&ticket),
-    )
-    .await
-    .expect("the subscribe waits for a relay nobody runs")
-    .expect_err("resolved through a relay nobody runs");
-    assert!(matches!(err, Error::RelayUnreachable { .. }), "{err:#}");
-    alice.shutdown().await;
-}
-
-/// A ticket read through a media relay must name the owner of its path, as a direct one must.
-///
-/// Whatever the relay serves at the path is taken for the ticket peer's, so
-/// a ticket that names a friend at a stranger's path would pass the
-/// stranger's broadcast off as the friend's.
-#[tokio::test]
-#[traced_test]
-async fn a_relay_ticket_whose_peer_does_not_own_the_path_is_refused() {
-    let viewer = Peer::spawn().await;
-    let friend = iroh::SecretKey::generate().public();
-    let mallory = iroh::SecretKey::generate().public();
-    let relay = iroh::SecretKey::generate().public();
-    let path = moq_net::Path::new(&format!("live/{mallory}/cam")).expect("a path");
-    let forged = iroh_live_node::BroadcastTicket::at(friend, path).with_relay(relay);
-    let err = step("subscribe", viewer.node.subscribe_ticket(&forged))
-        .await
-        .expect_err("a forged owner");
-    assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
-    viewer.shutdown().await;
 }

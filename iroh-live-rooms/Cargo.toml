@@ -18,9 +18,14 @@ iroh = { workspace = true }
 iroh-gossip = { workspace = true }
 iroh-live-node = { workspace = true }
 iroh-smol-kv = { workspace = true }
+iroh-tickets = { workspace = true }
 # The chat window track, see `chat`.
 moq-json = { workspace = true }
-moq-net = { workspace = true }
+# TODO(upstream): `test-support` for `track::Subscriber::with_range`, which
+# moq 0.22 keeps behind it. The chat reader starts at the newest group with
+# it, since older groups only replay what the newest holds. A test hook, not
+# an API, so a moq bump may remove it.
+moq-net = { workspace = true, features = ["test-support"] }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 n0-watcher = "1.0.1"

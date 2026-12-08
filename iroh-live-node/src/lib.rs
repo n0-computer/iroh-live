@@ -62,7 +62,7 @@
 //! audience admits it, within its [`Grant`]. The node re-authorizes every
 //! session when a publication or an audience changes, so a peer taken out of
 //! an audience loses the path at once, and what it read there ends with
-//! [`moq_net::Error::Unauthorized`].
+//! [`moq_net::StreamError::Unauthorized`].
 //!
 //! A [`policy`] decides who may hold a session and with which grant, on accept
 //! and on dial (see [`NodeConfig::policy`]). The node asks it again when an
@@ -153,6 +153,6 @@ pub use self::{
     relay::{Refusal, RelayConfig, RelayLink, RelayStatus},
     route::Subscription,
     session::Session,
-    ticket::{BroadcastTicket, Ticket},
+    ticket::BroadcastTicket,
     value::ValueReader,
 };

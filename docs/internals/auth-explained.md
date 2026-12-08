@@ -430,7 +430,7 @@ so a chain may carry grants for other services alongside.
 
 `ConnectOptions::token` sends the token twice. It goes in the MoQ SETUP as an
 out-of-band token, and also as `?jwt=` in the setup path. The second copy is
-there because moq-lite-06, the newest version iroh peers negotiate, has no
+there because moq-lite-06, the newest version iroh peers dial with, has no
 token field in its SETUP.
 `SessionRequest::token` reads the SETUP token first, then the `jwt` query
 parameter, then `token`. A SETUP token counts only if it is out-of-band and

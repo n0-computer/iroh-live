@@ -17,8 +17,7 @@
 //! A [`BroadcastTicket`] names a peer and the path it publishes at, whatever
 //! the convention. [`Node::subscribe_ticket`] grants the ticket's publisher
 //! that one path while the subscription lives, so a viewer needs no
-//! convention. A ticket may also name a media relay to watch through, with a
-//! [`Token`] for the viewer to present there.
+//! convention.
 #![cfg_attr(
     all(feature = "player", feature = "publisher"),
     doc = r#"
@@ -80,7 +79,6 @@ router.shutdown().await?;
 //! - [`Publication`]: a published broadcast, from [`Node::publish`].
 //! - [`LivePaths`]: the default `<root>/<peer>/<name>` path convention.
 //! - [`BroadcastTicket`]: a publisher's endpoint id and the path of a broadcast.
-//! - [`Ticket`]: any ticket string, a broadcast or a room to join.
 //! - [`calls::Calls`]: one-to-one calls.
 #![cfg_attr(
     feature = "rooms",
@@ -120,8 +118,7 @@ router.shutdown().await?;
 //! Only `crypto-aws-lc-rs` is on by default. `crypto-rind`, `crypto-ring` and
 //! `crypto-aws-lc-rs` pick the rustls backend that iroh and moq share, see
 //! [`crypto_provider`]. With more than one on, ring wins over aws-lc-rs and
-//! both over rind, so `crypto-rind` needs default features off. The default
-//! moves to `crypto-rind` once rind releases per-path QUIC keys.
+//! both over rind, so `crypto-rind` needs default features off.
 //!
 //! `player` builds the receive side of `media`, `publisher` the send side,
 //! and `media` both. Device features turn on their side: `capture`, `file`
@@ -204,8 +201,8 @@ pub use iroh_live_node::{
     LinkKind, LivePaths, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind,
     NetworkSample, Node, NodeConfig, NodePaths, PathConvention, PathOwnership, Publication,
     PublishBuilder, Reach, RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session,
-    Subscription, Ticket, Token, ValueError, ValueReader, ValueWriter, WeakPublication,
-    crypto_provider, load_or_create_secret_key, policy,
+    Subscription, Token, ValueError, ValueReader, ValueWriter, WeakPublication, crypto_provider,
+    load_or_create_secret_key, policy,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;

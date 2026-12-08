@@ -32,13 +32,14 @@ use std::time::SystemTime;
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, Grant, SessionRequest,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, PathOwnership, SessionRequest,
     policy::{self, DynPolicy, Event, PeerRequest, Rejection},
 };
-use moq_ext_access::policy::Chain;
+use moq_ext_access::policy::{Chain, decide_within};
 use moq_net::{Prefix, Prefixes};
+use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{
     Access, AccessMode, Error, paths,
@@ -133,7 +134,8 @@ impl Access {
     ///
     /// # Errors
     ///
-    /// Returns the rejection: of a credential the relay cannot verify, with
+    /// Returns the rejection: of a grant that the own-paths rule leaves
+    /// empty, of a credential the relay cannot verify, with
     /// [`unavailable`](crate::watched::unavailable)'s code while the key
     /// file is unusable, of a chain, which needs an identified client, and of
     /// a session without a credential the relay has no rule for.
@@ -161,8 +163,17 @@ impl Access {
         // under the owned roots, whatever its token grants. The grant is
         // rooted where moq-relay roots it: its own root, or the dialed path.
         let root = grant.root.clone().unwrap_or_else(|| path.to_owned());
+        let granted = !grant.publish.path.is_empty();
         grant.publish.path =
             paths::own_publish(self.path_ownership(), &grant.publish.path, &root, None);
+        if granted && grant.publish.path.is_empty() && grant.subscribe.path.is_empty() {
+            // Named here, rather than refused by moq-relay as a useless grant.
+            return Err(Rejection::new(format!(
+                "the token grants publishing only under {}, where only identified (iroh) \
+                 clients publish, at their own paths, and nothing else",
+                paths::owned_roots(self.path_ownership(), "or"),
+            )));
+        }
         Ok(grant)
     }
 
@@ -199,13 +210,24 @@ impl Access {
 
     /// Starts and holds the pull of `ticket` for a session that named it as `name`, if the session may pull.
     ///
-    /// As [`start_pull`](Self::start_pull), and the pull is then held
-    /// alongside the session, so a session that names an unreachable ticket
-    /// still starts. Dropping the returned pull releases the session's hold.
+    /// A session pulls only if it reads the ticket's path. With
+    /// `--open-pulls` that is enough. Without, the relay's pull policy must
+    /// also accept `request` at the ticket's path, which takes an rcan chain.
+    /// So a session policy that narrows what a chain reads also keeps it
+    /// from pulling. A browser has no request to pass, since a JWT never
+    /// pulls. Returns `None` for a session that reads the path but may not
+    /// pull: it reads what the publisher pushed there. A pull comes with when
+    /// the decision that allowed it expires, `None` for never, which the
+    /// session must not outlive.
+    ///
+    /// The pull is held alongside the session, so a session that names an
+    /// unreachable ticket still starts. Dropping the returned pull releases
+    /// the session's hold.
     ///
     /// # Errors
     ///
-    /// As [`start_pull`](Self::start_pull).
+    /// Fails with [`Error::PullDenied`] for a session that may not read the
+    /// path, and as [`Pulls::start`] does.
     pub(crate) async fn pull_ticket(
         &self,
         pulls: &Pulls,
@@ -215,10 +237,28 @@ impl Access {
         reads_ticket: bool,
         request: Option<&PeerRequest>,
     ) -> Result<Option<HeldPull>, Error> {
-        let started = self
-            .start_pull(pulls, client, &name, ticket, reads_ticket, request)
-            .await?;
-        Ok(started.map(|(pull, expires)| HeldPull {
+        if !reads_ticket {
+            return Err(e!(Error::PullDenied {
+                path: ticket.path().clone()
+            }));
+        }
+        let may_pull = if self.open_pulls {
+            Some(None)
+        } else if let (Some(policy), Some(request)) = (&self.pull_tokens, request) {
+            decide_within(&**policy, request, DECIDE_TIMEOUT)
+                .await
+                .ok()
+                .filter(|auth| auth.grant.allows_subscribe(ticket.path().as_str()))
+                .map(|auth| auth.expires)
+        } else {
+            None
+        };
+        let Some(expires) = may_pull else {
+            debug!(path = %ticket.path(), "serving the ticket's path without a pull");
+            return Ok(None);
+        };
+        let pull = pulls.start(client, &name, ticket)?;
+        Ok(Some(HeldPull {
             _task: AbortOnDropHandle::new(tokio::spawn(async move {
                 match pull.connected().await {
                     Ok(()) => Some(pull),
@@ -247,11 +287,77 @@ pub(crate) fn identified_policy(
     }
 }
 
+/// Returns the broadcast name a session asked for in its path, if any.
+///
+/// A URL carries the name percent-encoded, so `/my%20cam` asks for `my cam`.
+/// A name that does not decode to UTF-8 is none.
+pub(crate) fn requested_name(path: &str) -> Option<String> {
+    let name = percent_encoding::percent_decode_str(raw_name(path))
+        .decode_utf8()
+        .ok()?;
+    (!name.is_empty()).then(|| name.into_owned())
+}
+
+/// Returns the name in `path` as it was sent: without the leading slash and the query.
+fn raw_name(path: &str) -> &str {
+    path.split('?')
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('/')
+}
+
+/// Returns the ticket a session asked for in its `path`, with the name it asked for it under.
+///
+/// A ticket is read from the raw path first: its own escapes are part of it,
+/// and decoding them first would change what it names. Each spelling is
+/// parsed once.
+///
+/// # Errors
+///
+/// Fails with [`Error::NotOwner`] for a ticket whose peer does not own its
+/// path. The relay serves a ticket's path whether it
+/// pulls or the publisher pushed there, and a viewer takes what it reads as
+/// the ticket peer's, so a ticket that names someone else's path would let
+/// one peer's broadcast pass for another's.
+pub(crate) fn requested_ticket(
+    path: &str,
+    ownership: &dyn PathOwnership<EndpointId>,
+) -> Result<Option<(String, BroadcastTicket)>, Error> {
+    let raw = raw_name(path);
+    let (name, ticket) = match raw.parse::<BroadcastTicket>() {
+        Ok(ticket) => (raw.to_owned(), ticket),
+        Err(_) => {
+            let Some(name) = requested_name(path) else {
+                return Ok(None);
+            };
+            let Ok(ticket) = name.parse::<BroadcastTicket>() else {
+                return Ok(None);
+            };
+            (name, ticket)
+        }
+    };
+    if !paths::owns(ownership, &ticket) {
+        return Err(e!(Error::NotOwner {
+            path: ticket.path().clone(),
+            peer: ticket.peer(),
+        }));
+    }
+    Ok(Some((name, ticket)))
+}
+
 #[cfg(test)]
 mod tests {
-    use iroh_live_node::policy::Policy;
+    use iroh_live_node::{LivePaths, PathConvention, policy::Policy};
 
     use super::*;
+
+    /// Returns the grant on an open relay for an unidentified client that dialed `path`.
+    fn unidentified_open_grant(path: &str) -> Result<moq_auth::Grant, policy::Rejection> {
+        let mut config = crate::Config::default();
+        config.auth.open = true;
+        let access = Access::load(&config, iroh::SecretKey::generate().public()).expect("open");
+        access.decide_unidentified(&SessionRequest::new(path), path, Event::Connect)
+    }
 
     /// The open rule for an identified client is what `PublishOwnPaths` over the default rule grants, and an unidentified client publishes under `anon/`.
     #[test]
@@ -302,5 +408,119 @@ mod tests {
             "no rule for an unidentified client"
         );
         assert!(own_only.grant(Some(peer)).is_some());
+    }
+
+    /// Returns whether [`unidentified_open_grant`] lets a browser at the root publish at `path`.
+    fn a_browser_may_publish(path: &str) -> bool {
+        unidentified_open_grant("/")
+            .expect("a grant")
+            .publish
+            .path
+            .matches(path)
+    }
+
+    #[test]
+    fn a_browser_publishes_under_anon() {
+        assert!(a_browser_may_publish("anon/hello"));
+        assert!(a_browser_may_publish("anon/hello/cam"));
+        assert!(!a_browser_may_publish("hello"));
+        assert!(
+            !a_browser_may_publish("anonx/cam"),
+            "a prefix ends at a segment"
+        );
+        assert!(!a_browser_may_publish("live/someone/cam"));
+        assert!(!a_browser_may_publish("rooms/someone/topic/cam"));
+    }
+
+    /// The grant is rooted at the dialed path, so its publish half must not reach below it.
+    #[test]
+    fn an_open_grant_for_an_unidentified_client_is_reduced_to_the_dialed_path() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        for dialed in [
+            format!("/live/{peer}"),
+            format!("/rooms/{peer}/topic"),
+            "/live".to_owned(),
+            "/hello".to_owned(),
+        ] {
+            let grant = unidentified_open_grant(&dialed).expect("a grant");
+            assert!(
+                !grant.publish.path.matches("cam"),
+                "a browser at {dialed} may publish cam beneath it"
+            );
+            assert!(grant.subscribe.path.matches("cam"), "{dialed}");
+        }
+        // A path under the anonymous prefix may be published at and beneath.
+        let grant = unidentified_open_grant("/anon/hello").expect("a grant");
+        assert!(grant.publish.path.matches(""));
+        assert!(grant.publish.path.matches("cam"));
+        let grant = unidentified_open_grant("/anon").expect("a grant");
+        assert!(grant.publish.path.matches("cam"));
+    }
+
+    /// A browser that dials a ticket reads it, and publishes nothing beneath it.
+    #[test]
+    fn a_browser_at_a_ticket_path_publishes_nothing() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let path = LivePaths::default().path_for(peer, "cam").expect("a path");
+        let ticket = BroadcastTicket::at(peer, path);
+        let grant = unidentified_open_grant(&format!("/{ticket}")).expect("a grant");
+        assert!(grant.publish.path.is_empty());
+        assert!(grant.subscribe.path.matches(""));
+    }
+
+    /// A browser cannot publish at the name a pull is read under.
+    ///
+    /// Pulls are read at the ticket's spelling, which always has a `/` between
+    /// the endpoint id and the name.
+    #[test]
+    fn a_browser_cannot_publish_at_a_pulled_name() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let path = LivePaths::default().path_for(peer, "cam").expect("a path");
+        let ticket = BroadcastTicket::at(peer, path);
+        let full = ticket.to_string();
+        let bare = full.strip_prefix("ilv1:").expect("a ticket prefix");
+        assert!(!a_browser_may_publish(&full));
+        assert!(!a_browser_may_publish(bare));
+    }
+
+    /// A ticket whose peer does not own its path is refused, whatever it is pushed or pulled.
+    #[test]
+    fn a_requested_ticket_must_name_its_paths_owner() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let mallory = iroh::SecretKey::from_bytes(&[8; 32]).public();
+        let own = LivePaths::default().path_for(peer, "cam").expect("a path");
+        let ticket = BroadcastTicket::at(peer, own.clone());
+        let (_, found) = requested_ticket(&format!("/{ticket}"), &*paths::default_path_ownership())
+            .expect("an owned ticket")
+            .expect("a ticket");
+        assert_eq!(found.peer(), peer);
+
+        let forged = BroadcastTicket::at(mallory, own);
+        let err = requested_ticket(&format!("/{forged}"), &*paths::default_path_ownership())
+            .expect_err("a forged owner");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        let custom =
+            BroadcastTicket::at(peer, moq_net::Path::new("fleet/kiosk/cam").expect("a path"));
+        let err = requested_ticket(&format!("/{custom}"), &*paths::default_path_ownership())
+            .expect_err("no verifiable owner");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+    }
+
+    #[test]
+    fn a_requested_name_drops_the_slash_and_the_query() {
+        assert_eq!(requested_name("/abc?jwt=x").as_deref(), Some("abc"));
+        assert_eq!(requested_name(""), None);
+        assert_eq!(requested_name("/"), None);
+    }
+
+    #[test]
+    fn a_requested_name_is_percent_decoded() {
+        assert_eq!(requested_name("/my%20cam").as_deref(), Some("my cam"));
+        assert_eq!(
+            requested_name("/caf%C3%A9?jwt=x").as_deref(),
+            Some("caf\u{e9}")
+        );
+        assert_eq!(requested_name("/100%25").as_deref(), Some("100%"));
+        assert_eq!(requested_name("/%FF"), None);
     }
 }

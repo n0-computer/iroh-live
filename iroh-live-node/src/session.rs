@@ -6,13 +6,13 @@ use std::sync::{
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use moq_net::{Path, origin};
+use moq_net::{NodeId, Path};
 use n0_error::e;
 use tracing::info;
 
 use crate::{
     Direction, Error, Grant, LinkId, NetworkPath, NetworkSample, SessionRequest, Subscription,
-    handshake::Hop, link::LatestSample, node::Shared, route,
+    link::LatestSample, node::Shared, route,
 };
 
 /// A direct session with a peer.
@@ -29,7 +29,7 @@ use crate::{
 /// // Resolves through this session only, never through a media relay.
 /// let subscription = session.subscribe("live/camera").await?;
 /// # drop(subscription);
-/// session.close(moq_net::Error::Cancel);
+/// session.close(moq_net::SessionError::Cancel.into());
 /// let reason = session.closed().await;
 /// # drop(reason);
 /// # Ok(())
@@ -47,17 +47,10 @@ pub(crate) struct SessionInner {
     pub(crate) peer: EndpointId,
     pub(crate) direction: Direction,
     pub(crate) request: SessionRequest,
-    /// The token this node presented, on a session it dialed.
-    pub(crate) presented: Option<String>,
-    /// The origin the peer's announcements enter, on a session a ticket opened.
-    ///
-    /// Such a session serves only the ticket's subscription: it never
-    /// announces into the route table, and no connect returns it.
-    pub(crate) ticket_origin: Option<origin::Consumer>,
     pub(crate) connection: Connection,
     pub(crate) moq: moq_net::Session,
     /// The identity the peer's routes are attributed to in the route table.
-    pub(crate) hop: Hop,
+    pub(crate) hop: NodeId,
     pub(crate) latest_sample: LatestSample,
     pub(crate) shared: Weak<Shared>,
     /// Set by [`Session::close`], so a connect right after it dials anew.
@@ -125,9 +118,6 @@ impl Session {
     /// is only as strong as the grants: a peer whose grant lets it publish
     /// the path could declare this peer's hop and be resolved here.
     ///
-    /// The session that [`Node::subscribe_ticket`](crate::Node::subscribe_ticket)
-    /// opens for a ticket's token sees only the ticket's path.
-    ///
     /// # Errors
     ///
     /// Fails with [`Error::NotGranted`] if the session's grant does not let
@@ -146,24 +136,10 @@ impl Session {
         let Some(shared) = self.inner.shared.upgrade() else {
             return Err(e!(Error::ShutDown));
         };
-        // A ticket's session announces into its own origin, where every
-        // route is the peer's.
-        let ticket = self.inner.ticket_origin.clone();
-        let only_ours = ticket.is_some();
-        let view = ticket.unwrap_or_else(|| route::direct_view(&shared.table));
-        // A hop no other link carries is taken to be the peer's own declaration.
+        let view = route::direct_view(&shared.table);
+        // Routes the session announced carry the hop it was pinned to.
         let own = self.inner.hop;
-        let link = self.inner.link;
-        let ours = |hop: Hop| {
-            only_ours
-                || hop == own
-                || shared
-                    .state
-                    .lock()
-                    .expect("poisoned")
-                    .link_with_hop(hop)
-                    .is_none_or(|other| other == link)
-        };
+        let ours = |hop: NodeId| hop == own;
         let instance = tokio::select! {
             found = route::announced_by(&view, &path, ours) => match found {
                 Ok(instance) => instance,
@@ -181,8 +157,7 @@ impl Session {
             path,
             view,
             broadcast,
-            Some(self.inner.link),
-            Some(instance),
+            Some((self.inner.link, instance)),
             self.inner.shared.clone(),
         ))
     }
@@ -294,7 +269,7 @@ impl Session {
     /// Waits until the session ends, and returns why.
     ///
     /// A close either side asked for is [`Error::SessionClosed`] with
-    /// [`moq_net::Error::Cancel`] as its source. Cancellation safe.
+    /// [`moq_net::SessionError::Cancel`] as its source. Cancellation safe.
     pub async fn closed(&self) -> Error {
         let source = self.inner.moq.closed().await;
         e!(Error::SessionClosed { source })

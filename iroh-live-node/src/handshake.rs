@@ -1,10 +1,10 @@
 //! The MoQ handshake of a direct session, dialed or accepted.
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::sync::Arc;
 
 use iroh::{EndpointAddr, EndpointId, endpoint::Connection};
 use moq_ext_access::Viewer;
-use moq_net::{auth, origin};
+use moq_net::{NodeId, SessionError, auth, origin};
 use n0_error::e;
 use tracing::{info, warn};
 
@@ -13,64 +13,20 @@ use crate::{
     policy::Authorization, state::served, transport,
 };
 
-/// Where a route entered the node's route table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Source {
-    /// Published on this node.
-    Local,
-    /// Announced by a session that carries this hop id, 0 if it named none.
-    Peer(u64),
-}
-
-impl Source {
-    /// Returns where `route` entered the table.
-    ///
-    /// moq made its own `Source` crate-private, and keeps
-    /// [`entered_from`](origin::RouteInfo::entered_from) behind its
-    /// `test-support` feature as the one read of it.
-    pub(crate) fn of(route: &origin::RouteInfo) -> Self {
-        match route.entered_from() {
-            Some(hop) => Self::Peer(hop),
-            None => Self::Local,
-        }
-    }
-}
-
-/// The moq hop id the routes of one link carry.
+/// Returns the moq node id a link's session with the node `id` is pinned to, which attributes its routes to the link.
 ///
-/// Never zero: moq reserves zero for a route whose announcer named no hop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, derive_more::Display)]
-pub(crate) struct Hop(NonZeroU64);
-
-impl Hop {
-    /// Returns the hop of the node with endpoint id `id`.
-    ///
-    /// Derived from the id, so a media relay recognizes this node's routes after a
-    /// restart. The first eight bytes of an ed25519 key are already uniform.
-    /// Masked below 2^53, since JavaScript clients read hop ids as numbers.
-    pub(crate) fn of(id: &EndpointId) -> Self {
-        let bytes: [u8; 8] = id.as_bytes()[..8]
-            .try_into()
-            .expect("an endpoint id is 32 bytes");
-        let value = u64::from_le_bytes(bytes) & ((1u64 << 53) - 1);
-        Self(NonZeroU64::new(value.max(1)).expect("at least one"))
-    }
-
-    /// Returns the hop a route entered through.
-    ///
-    /// Returns `None` for a route this node published, or one announced with
-    /// no hop.
-    pub(crate) fn of_route(source: Source) -> Option<Self> {
-        match source {
-            Source::Peer(id) => NonZeroU64::new(id).map(Self),
-            Source::Local => None,
-        }
-    }
-
-    /// Returns the id moq takes.
-    pub(crate) fn id(self) -> NonZeroU64 {
-        self.0
-    }
+/// The node hands it to `with_peer_node`, and moq reports it back as
+/// [`RouteInfo::peer_node`](origin::RouteInfo::peer_node) on every route the
+/// session announced. Derived from the id, so every session with one peer
+/// carries the same node id. The first eight bytes of an ed25519 key are
+/// already uniform. Masked below 2^53, since JavaScript clients read node
+/// ids as numbers.
+pub(crate) fn node_id(id: &EndpointId) -> NodeId {
+    let bytes: [u8; 8] = id.as_bytes()[..8]
+        .try_into()
+        .expect("an endpoint id is 32 bytes");
+    let value = u64::from_le_bytes(bytes) & ((1u64 << 53) - 1);
+    NodeId::new(value.max(1)).expect("at least one")
 }
 
 /// Authorizes `auth` for what a direct session with `peer` may see now.
@@ -110,12 +66,6 @@ pub(crate) struct SessionParts {
     /// The count of `Node::reauthorize` calls before that decision started.
     pub(crate) reauthorized: u64,
     pub(crate) request: SessionRequest,
-    /// The token this node presented, on a session it dialed.
-    pub(crate) presented: Option<String>,
-    /// The origin the peer's announcements enter, on a session a ticket opened.
-    ///
-    /// `None` for a session that announces into the route table.
-    pub(crate) ticket_origin: Option<origin::Consumer>,
     pub(crate) moq: moq_net::Session,
     pub(crate) driver: moq_net::Driver,
     /// The session's authorization, which the node keeps up to date.
@@ -126,14 +76,11 @@ pub(crate) struct SessionParts {
 ///
 /// Asks the node's policy first. The session's authorization is in place
 /// before the handshake, so the dialed peer sees only what its grant and the
-/// audiences let it see, as an accepted one does. The peer's announcements
-/// enter `ticket`, an origin of one ticket subscription's own, if given, and
-/// the route table otherwise.
+/// audiences let it see, as an accepted one does.
 pub(crate) async fn dial_session(
     shared: Arc<Shared>,
     peer: EndpointAddr,
     options: ConnectOptions,
-    ticket: Option<origin::Producer>,
 ) -> Result<SessionParts, Error> {
     let peer_id = peer.id;
     let request = SessionRequest::new(options.path.as_deref().unwrap_or_default());
@@ -143,14 +90,9 @@ pub(crate) async fn dial_session(
             info!(reason = source.reason(), code = %source.code(), "the policy rejected the dial");
             e!(Error::Rejected { source })
         })?;
-    let connection = shared
-        .endpoint
-        .connect_with_opts(peer, crate::ALPN, options.quic.clone())
-        .await
-        .map_err(transport::Error::connect)?
-        .await
-        .map_err(transport::Error::connect)?;
-    let transport = transport::Transport::new(connection)?;
+    let transport =
+        transport::Transport::connect_with_opts(&shared.endpoint, peer, options.quic.clone())
+            .await?;
     let connection = transport.connection().clone();
     let auth = auth::Handle::new();
     authorize_direct(&shared, &auth, peer_id, &authorization.grant);
@@ -159,12 +101,14 @@ pub(crate) async fn dial_session(
         &options,
         peer_id,
         &served(&shared.table),
-        Some(ticket.clone().unwrap_or_else(|| subscriber(&shared))),
+        Some(subscriber(&shared)),
         auth.clone(),
     )
     .await
     .map_err(|source| match source {
-        moq_net::Error::Unauthorized | moq_net::Error::App(_) => e!(Error::Refused { source }),
+        moq_net::Error::Session(SessionError::Unauthorized | SessionError::App(_)) => {
+            e!(Error::Refused { source })
+        }
         source => e!(Error::Moq { source }),
     })?;
     Ok(SessionParts {
@@ -174,8 +118,6 @@ pub(crate) async fn dial_session(
         authorization,
         reauthorized,
         request,
-        presented: options.token.map(|token| token.as_str().to_owned()),
-        ticket_origin: ticket.map(|ticket| ticket.consume()),
         moq,
         driver,
         auth,
@@ -198,7 +140,7 @@ pub(crate) async fn client_handshake(
 ) -> Result<(moq_net::Session, moq_net::Driver), moq_net::Error> {
     let mut client = moq_net::Client::new()
         .with_publisher(publish.clone())
-        .with_peer_node(Hop::of(&peer).id())
+        .with_peer_node(node_id(&peer))
         .with_auth(auth);
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
@@ -213,7 +155,7 @@ pub(crate) async fn client_handshake(
     {
         client = client.with_token(token);
     }
-    // The SETUP of moq-lite-06, the newest version iroh peers negotiate, has no
+    // The SETUP of moq-lite-06, the newest version a node dials with, has no
     // token field, so the token also rides the setup path.
     if options.path.is_some() || options.token.is_some() {
         let target = moq_ext_access::token::setup_url(
@@ -231,13 +173,13 @@ pub(crate) async fn client_handshake(
             }
         }
     }
-    // moq-lite-06 starts without a round trip, but a version that exchanges
-    // SETUP on a stream waits for the peer's reply. A peer that never sends it
+    // moq-lite-06 starts without a round trip, but moq-lite-07 waits for the
+    // peer's SETUP and its answer to the connection credential. A peer that never sends it
     // would hold the dial, and every connect queued behind it, until the
     // connection closes.
     tokio::time::timeout(
         transport::HANDSHAKE_TIMEOUT,
-        client.connect(moq_net::time::Instant::now(), transport),
+        client.connect(moq_net::clock::Instant::now(), transport),
     )
     .await
     .map_err(|_| moq_net::Error::Timeout)?
@@ -250,15 +192,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_hop_is_stable_and_in_range() {
+    fn the_node_id_is_stable_and_in_range() {
         let id = SecretKey::generate().public();
-        let hop = Hop::of(&id);
-        assert_eq!(hop, Hop::of(&id), "the same id gives the same hop");
-        assert!(hop.id().get() < 1 << 53, "{hop}");
+        let node = node_id(&id);
+        assert_eq!(node, node_id(&id), "the same id gives the same node id");
+        assert!(node.get() < 1 << 53, "{node}");
         assert_ne!(
-            hop,
-            Hop::of(&SecretKey::generate().public()),
-            "two ids give two hops"
+            node,
+            node_id(&SecretKey::generate().public()),
+            "two ids give two node ids"
         );
     }
 }
