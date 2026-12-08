@@ -20,6 +20,7 @@ use iroh_live_node::{
     Audience, ConnectOptions, Direction, Error, Grant, Node, NodeConfig, Reach, Session,
     policy::{self, Authorization, Decision, Event, PeerRequest, Policy, Rejection},
 };
+use moq_net::SessionError;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 use tokio::sync::Notify;
@@ -101,7 +102,7 @@ async fn a_rejection_at_expiry_closes_the_sessions_with_its_code() {
                 grant: Grant::subscribe_only(),
                 expires: Some(SystemTime::now() + SHORT),
             }),
-            Event::Reauthorize => Err(Rejection::new("revoked").with_code(moq_net::Error::App(42))),
+            Event::Reauthorize => Err(Rejection::new("revoked").with_code(SessionError::App(42))),
         },
     )))
     .await;
@@ -115,10 +116,7 @@ async fn a_rejection_at_expiry_closes_the_sessions_with_its_code() {
         panic!("not a closed session: {err:#}");
     };
     assert!(
-        matches!(
-            source,
-            moq_net::Error::Session(moq_net::SessionError::App(42))
-        ),
+        matches!(source, moq_net::Error::Session(SessionError::App(42))),
         "bob sees the rejection's code: {err:#}"
     );
     eventually("alice forgets bob", || {

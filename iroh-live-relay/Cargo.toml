@@ -55,8 +55,7 @@ humantime = "2.3"
 humantime-serde = "1.1.1"
 
 [features]
-# aws-lc-rs until kixel-ai/rind#1278 is released, then `crypto-rind`. See
-# iroh-live-node's features.
+# aws-lc-rs, see iroh-live-node's features.
 default = ["crypto-aws-lc-rs"]
 # The rustls backend for iroh, moq-relay's listeners and its clients, see
 # `iroh_live_node::crypto_provider`. With more than one on, ring wins over

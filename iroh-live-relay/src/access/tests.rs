@@ -3,6 +3,7 @@ use iroh_live_node::{
     SessionRequest,
     policy::{Event, PeerRequest},
 };
+use moq_net::SessionError;
 
 use super::*;
 use crate::{RcanPrincipal, relay_policy};
@@ -258,8 +259,9 @@ fn a_private_relay_never_takes_a_credential_for_none() {
         ] {
             let rejection = iroh_client(access, session.clone())
                 .expect_err(&format!("{name}: {session:?} took for anonymous"));
-            assert!(
-                matches!(rejection.code(), moq_net::Error::Unauthorized),
+            assert_eq!(
+                rejection.code(),
+                &SessionError::Unauthorized,
                 "{name}: {rejection}"
             );
         }
@@ -626,7 +628,7 @@ fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
     ])
     .expect("private");
     let rejection = decide(&with_area, Event::Connect).expect_err("an expired token");
-    assert!(matches!(rejection.code(), moq_net::Error::Expired));
+    assert!(matches!(rejection.code(), SessionError::Expired));
     let live = decide(&with_area, Event::Reauthorize)
         .expect("the public area")
         .grant;

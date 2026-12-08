@@ -8,17 +8,16 @@ before it. `ValueWriter` takes the stamp from the moq clock and moves it one
 millisecond past the previous stamp when the clock has not advanced, so two
 updates in the same millisecond both succeed. Clones share the track and the
 stamps, and the last clone to drop finishes the track.
+`ValueWriter::with_opts` takes a `ValueOpts` for the track's priority,
+compression and refresh and the snapshot codec options, and
+`ValueWriter::from_track` wraps a timed track made elsewhere.
 
 ```rust
 use moq_ext_json::ValueWriter;
-use moq_net::{Timescale, track};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let broadcast = moq_net::broadcast::Info::new().produce();
-let track = broadcast
-    .create_track("latency", track::Info::default().with_timescale(Timescale::MILLI))
-    .ok_or("the track exists")?;
-let latency = ValueWriter::<u64>::new(track, Default::default());
+let latency = ValueWriter::<u64>::new(&broadcast, "latency")?;
 latency.update(&150)?;
 latency.update(&160)?;
 # Ok(())
