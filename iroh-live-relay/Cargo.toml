@@ -15,9 +15,8 @@ path = "src/main.rs"
 [dependencies]
 moq-relay = { workspace = true }
 moq-tokio = { workspace = true }
-# The grants and leases the relay answers its admissions with, and with
-# `serve` the reference policy that decides browsers under `--auth-key`.
-moq-auth = { workspace = true, features = ["async", "serve"] }
+# The grants and leases the relay answers its admissions with.
+moq-auth = { workspace = true, features = ["async"] }
 moq-net = { workspace = true }
 # The policy types, the JWT verifier and the rcan verifier for iroh clients' tokens.
 moq-ext-access = { workspace = true, features = ["jwt", "rcan"] }

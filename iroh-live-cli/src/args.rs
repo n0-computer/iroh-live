@@ -22,11 +22,10 @@ pub(crate) struct TransportArgs {
     #[arg(long, default_value = "hello")]
     pub(crate) name: String,
 
-    /// Also push the broadcast to this media relay endpoint, and name it in the ticket.
+    /// Also push the broadcast to this media relay endpoint.
     ///
-    /// Viewers of the ticket then watch through the media relay. Use one
-    /// that keeps each publisher to its own paths, as iroh-live-relay does.
-    /// Elsewhere a viewer can be served a forgery.
+    /// Use a media relay that keeps each publisher to its own paths, as
+    /// iroh-live-relay does. Elsewhere a viewer can be served a forgery.
     #[arg(long)]
     pub(crate) relay: Option<EndpointId>,
 
@@ -58,25 +57,6 @@ pub(crate) struct TransportArgs {
     #[arg(long, value_name = "PATH", requires = "relay")]
     pub(crate) relay_token_file: Option<PathBuf>,
 
-    /// Puts this token in the printed ticket, for viewers to present to --relay.
-    ///
-    /// It is the viewers' token, not this node's: a JWT, or an rcan chain
-    /// for one viewer's key. Anyone who has the ticket can use it, so give
-    /// it a short lifetime and only the right to read this broadcast.
-    #[arg(
-        long,
-        value_name = "TOKEN",
-        requires = "relay",
-        conflicts_with = "viewer_token_file"
-    )]
-    pub(crate) viewer_token: Option<Token>,
-
-    /// Puts the token in this file in the printed ticket, for viewers to present to --relay.
-    ///
-    /// As --viewer-token. A chain may be in its token or its binary form.
-    #[arg(long, value_name = "PATH", requires = "relay")]
-    pub(crate) viewer_token_file: Option<PathBuf>,
-
     /// Binds with the stored key of this name, in `<config dir>/iroh-live/secret_keys`.
     ///
     /// Create it first with `irl key <NAME>`. A node that presents an rcan
@@ -105,26 +85,6 @@ impl TransportArgs {
             var,
             "relay",
         )
-    }
-
-    /// Returns the token for viewers to present to the relay, from --viewer-token or its file.
-    ///
-    /// Refuses the token this node presents to the relay, which the ticket
-    /// would hand to every viewer.
-    pub(crate) fn viewer_token(&self) -> Result<Option<Token>> {
-        let viewer = read_token(
-            self.viewer_token.as_ref(),
-            self.viewer_token_file.as_deref(),
-            None,
-            "viewer",
-        )?;
-        if viewer.is_some() && viewer == self.relay_token()? {
-            return Err(anyerr!(
-                "the viewer token is this node's own relay token, which the ticket would \
-                 hand to every viewer; give viewers a token of their own"
-            ));
-        }
-        Ok(viewer)
     }
 
     /// Returns whether the node accepts subscribers, which `--no-serve` turns off.
@@ -548,10 +508,6 @@ pub(crate) struct RoomArgs {
 #[derive(Args, Debug)]
 pub(crate) struct RemoteArgs {
     /// Ticket that `irl publish` printed.
-    ///
-    /// A ticket that names a media relay is read through that relay, which
-    /// decides what is shown, so open such a ticket only from someone you
-    /// trust.
     #[arg(conflicts_with_all = ["endpoint_id", "broadcast_name"])]
     pub(crate) ticket: Option<BroadcastTicket>,
 
@@ -674,7 +630,7 @@ pub(crate) struct RcanGrantArgs {
     ///
     /// `M` is refused, since it reads as months. A relay refuses a chain
     /// valid for longer than its --max-token-lifetime, 30 days by default.
-    #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = ttl_arg)]
+    #[arg(long, value_name = "DURATION", default_value = "1h", value_parser = humantime::parse_duration)]
     pub(crate) ttl: std::time::Duration,
 
     /// Writes the chain to this file in its binary form, instead of printing its token.
@@ -695,23 +651,6 @@ fn prefix_arg(text: &str) -> std::result::Result<moq_net::Prefix, String> {
     text.parse().map_err(|err| format!("{err}"))
 }
 
-/// Parses a duration for `--ttl`, refusing the unit `M`.
-///
-/// humantime reads `M` as months and `m` as minutes, and `15M` meant as
-/// minutes would make a link valid for over a year.
-fn ttl_arg(text: &str) -> std::result::Result<std::time::Duration, String> {
-    let months = text
-        .split(|c: char| c.is_ascii_digit() || c.is_whitespace())
-        .any(|unit| unit == "M");
-    if months {
-        return Err(
-            "`M` reads as months; write `m` for minutes, `d` for days or `months` in full"
-                .to_owned(),
-        );
-    }
-    humantime::parse_duration(text).map_err(|err| err.to_string())
-}
-
 /// Arguments for `irl rcan mint`.
 #[derive(Args, Debug)]
 pub(crate) struct RcanMintArgs {
@@ -727,6 +666,12 @@ pub(crate) struct RcanMintArgs {
     pub(crate) to: iroh::PublicKey,
 
     /// Grants subscribing and publishing under every path.
+    ///
+    /// iroh-live-relay keeps publishing under `live/` and `rooms/` to the
+    /// holder's own paths, those that name its key, whatever a chain grants.
+    /// A grant cannot leave those out of every path, so there this chain
+    /// publishes at the holder's own paths only. For more, pass
+    /// --subscribe-all and a --publish for each prefix.
     #[arg(long, conflicts_with_all = ["subscribe", "subscribe_all", "publish"])]
     pub(crate) all: bool,
 

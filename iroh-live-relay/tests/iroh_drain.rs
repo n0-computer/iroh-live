@@ -166,10 +166,13 @@ fn signing_keys() -> KeySet {
     }
 }
 
-/// Returns a JWT of `keys` that publishes and reads everything, and expires in `ttl`.
+/// Returns a JWT of `keys` that publishes under `studio/`, reads everything, and expires in `ttl`.
+///
+/// A grant to publish everywhere is cut to the client's own paths, so the
+/// token names the root the tests publish under.
 fn token(keys: &KeySet, ttl: Duration) -> String {
     let mut claims = Claims::default()
-        .with_publish(["".parse::<moq_net::Prefix>().expect("a prefix")])
+        .with_publish(["studio".parse::<moq_net::Prefix>().expect("a prefix")])
         .with_subscribe(["".parse::<moq_net::Prefix>().expect("a prefix")]);
     claims.expires = Some((SystemTime::now() + ttl).try_into().expect("after 1970"));
     keys.sign(&claims).expect("signed")
