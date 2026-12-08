@@ -112,17 +112,13 @@ key = "/etc/iroh-live-relay/public.jwk"
 own_paths = "tokens"
 max_token_lifetime = "7d"
 max_session = "12h"
-
-[auth.rcan]
 # The team key that `irl key team` prints. A chain from it may grant
 # anything on the relay, and pulls where it grants read and use.
-principals = ["TEAM_KEY"]
+rcan_principals = ["TEAM_KEY"]
 # Links that `irl rcan revoke` printed, one per line.
-revoked = "/etc/iroh-live-relay/revoked"
-
-[auth.public]
+rcan_revoked = "/etc/iroh-live-relay/revoked"
 # Without a token, a session may only watch demo/.
-subscribe = ["demo"]
+public_subscribe = ["demo"]
 ```
 
 The [relay reference](../reference/relay.md#config-file) lists the keys.

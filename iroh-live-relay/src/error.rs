@@ -41,10 +41,11 @@ pub enum Error {
     /// The publisher did not announce the path in time.
     #[error("the publisher did not announce {path} within {timeout:?}")]
     Timeout { path: Path, timeout: Duration },
-    /// The session may not pull: its token grants no pull of the ticket's path, or it may not read the path.
+    /// The session named a ticket whose path it may not read.
     ///
-    /// See [`Config::open_pulls`](crate::Config::open_pulls).
-    #[error("this session may not have the relay pull {path}")]
+    /// A session that reads the path but may not pull is served what the
+    /// publisher pushed there. See [`Config::open_pulls`](crate::Config::open_pulls).
+    #[error("this session may not read {path}, the path of the ticket it named")]
     PullDenied { path: Path },
     /// A session asked for a ticket whose peer does not own the ticket's path.
     ///
@@ -52,12 +53,6 @@ pub enum Error {
     /// `live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`.
     #[error("{} does not own {path}", peer.fmt_short())]
     NotOwner { path: Path, peer: EndpointId },
-    /// A session asked for a ticket that holds a token.
-    ///
-    /// A path shows up in logs, so a token belongs in the session's
-    /// credentials. Ask for the ticket without its token.
-    #[error("the requested ticket holds a token; present the token as a credential instead")]
-    TokenInPath,
     /// The media relay already holds as many pulls as its limits allow.
     #[error("the relay already holds its limit of {limit} pulls")]
     PullLimit { limit: usize },

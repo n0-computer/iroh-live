@@ -393,9 +393,8 @@ pub extern "system" fn Java_com_n0_irohlive_demo_IrohBridge_dial(
 
 /// Dials the peer `ticket` names, calls it, and returns the new session.
 async fn dial_impl(ticket: String, size: Size) -> Result<jlong> {
+    info!(%ticket, %size, "parsing call ticket");
     let ticket: BroadcastTicket = ticket.parse().context("failed to parse call ticket")?;
-    // The ticket's token is a credential, so the log shows the ticket without it.
-    info!(ticket = %ticket.without_token(), %size, "dialing call ticket");
 
     let (node, router) = bind_node().await?;
     info!(id = %node.endpoint().id().fmt_short(), "endpoint ready");
