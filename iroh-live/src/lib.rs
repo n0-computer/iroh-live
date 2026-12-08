@@ -158,8 +158,9 @@ pub mod media {
     };
     #[cfg(feature = "publisher")]
     pub use moq_ext_publisher::{
-        AudioEncodeStats, AudioEncoding, EncodeStats, LocalBroadcast, MediaSpec, PublishStats,
-        PublishStatus, PublishTiming, RenditionState, VideoEncoding, VideoRendition,
+        AudioEncodeStats, AudioEncoding, AudioFrameTiming, AudioTimings, EncodeStats,
+        LocalBroadcast, MediaSpec, PublishStats, PublishStatus, PublishTiming, RenditionState,
+        Timings, VideoEncoding, VideoFrameTiming, VideoRendition, VideoTimings,
     };
     #[cfg(all(target_os = "linux", feature = "pipewire", feature = "publisher"))]
     pub use moq_ext_sources::PortalGrant;
@@ -173,8 +174,8 @@ pub mod media {
     pub use moq_ext_sources::{AudioInfo, MediaFile, MediaInfo, VideoFileConfig, VideoInfo};
     #[cfg(feature = "publisher")]
     pub use moq_ext_sources::{
-        AudioSource, BouncePattern, EncodedAudio, EncodedFrame, EncodedVideo, FileEnd, FrameSender,
-        VideoSource, spec,
+        AudioRing, AudioSource, BouncePattern, EncodedAudio, EncodedFrame, EncodedVideo, FileEnd,
+        FrameSender, PushError, VideoSource, spec,
         spec::{AudioSourceSpec, OpenOptions, VideoSourceSpec},
     };
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
@@ -201,8 +202,8 @@ pub use iroh_live_node::{
     LinkKind, LivePaths, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind,
     NetworkSample, Node, NodeConfig, NodePaths, PathConvention, PathOwnership, Publication,
     PublishBuilder, Reach, RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session,
-    Subscription, Token, ValueError, ValueReader, ValueWriter, WeakPublication, crypto_provider,
-    load_or_create_secret_key, policy,
+    Subscription, Token, ValueError, ValueOpts, ValueReader, ValueWriter, WeakPublication,
+    crypto_provider, load_or_create_secret_key, policy,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;
@@ -221,7 +222,8 @@ pub use iroh_live_rooms as rooms;
 /// `room.publish(name).build_value(track)` publishes one to the members, and
 /// `Room::read_values` reads it from each of them. A track next to media
 /// goes through `LocalBroadcast::value_track`, and any other through
-/// [`ValueWriter::new`] on a track of your own. The track counts
+/// [`ValueWriter::new`] in the fill of [`PublishBuilder::build_with`], or
+/// [`ValueWriter::with_opts`] for one with other [`ValueOpts`]. The track counts
 /// milliseconds, and the [`ValueWriter`] stamps each update with the time it
 /// is made. This publishes a latency in milliseconds and reads it back:
 ///

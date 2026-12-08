@@ -109,7 +109,7 @@ impl CallApp {
     /// Draws the waiting screen.
     pub(super) fn waiting_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.draw_backdrop(ui);
-        crate::ui::top_bar(ui, ctx, &self.ticket);
+        crate::ui::bottom_bar(ctx, "call-waiting-controls", &self.ticket, |_| {});
 
         let answering = self.pending.is_some();
         let side = qr_side(ctx.content_rect().size());
@@ -166,11 +166,10 @@ impl CallApp {
         if let Screen::Scanning(view) = &mut self.screen {
             view.draw(ui);
         }
-        crate::ui::top_bar(ui, ctx, &self.ticket);
 
         let mut cancel = false;
-        crate::ui::control_panel(ctx, "call-scan-controls", |ui| {
-            cancel = ui.add_sized(BUTTON, egui::Button::new("Cancel")).clicked();
+        crate::ui::bottom_bar(ctx, "call-scan-controls", &self.ticket, |ui| {
+            cancel = ui.button("Cancel").clicked();
         });
         if cancel {
             info!("the scan was cancelled");
@@ -181,7 +180,7 @@ impl CallApp {
     /// Draws the calling screen and its cancel button.
     pub(super) fn calling_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.draw_backdrop(ui);
-        crate::ui::top_bar(ui, ctx, &self.ticket);
+        crate::ui::bottom_bar(ctx, "call-calling-controls", &self.ticket, |_| {});
 
         let Screen::Calling(calling) = &self.screen else {
             return;
@@ -199,18 +198,23 @@ impl CallApp {
         }
     }
 
-    /// Draws the call: the peer, this node in a corner, and the overlay.
+    /// Draws the call: the peer, this node in a corner, and the control bar.
+    ///
+    /// The bar and the stats overlay of `--debug` above it hide while the
+    /// pointer is still, as in `irl watch`.
     pub(super) fn in_call_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let expanded = match &self.screen {
             Screen::InCall(call) => call.remote.overlay_expanded(),
             Screen::Waiting(_) | Screen::Scanning(_) | Screen::Calling(_) => false,
         };
-        let show_overlay = self.cursor.update(ctx, expanded);
+        let pinned = crate::ui::controls_pinned(ctx) || expanded;
+        let show_controls = self.cursor.update(ctx, pinned);
 
         let Self {
             screen,
             preview,
             ticket,
+            playback,
             ..
         } = self;
         let Screen::InCall(call) = screen else {
@@ -223,7 +227,10 @@ impl CallApp {
 
         let pip = egui::vec2(PIP_WIDTH, PIP_WIDTH / ASPECT);
         egui::Area::new(egui::Id::unique("call-pip"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, [-10.0, -10.0])
+            .anchor(
+                egui::Align2::RIGHT_BOTTOM,
+                [-10.0, -10.0 - crate::ui::BOTTOM_BAR_HEIGHT],
+            )
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::new()
@@ -233,20 +240,21 @@ impl CallApp {
                     .show(ui, |ui| ui.add_sized(pip, preview.render()));
             });
 
-        if !show_overlay {
+        if !show_controls {
             return;
         }
-        crate::ui::top_bar(ui, ctx, ticket);
-        call.remote.draw_overlay(ui, video_rect);
-
         let mut hang_up = false;
-        crate::ui::control_panel(ctx, "call-controls", |ui| {
+        let bar = crate::ui::bottom_bar(ctx, "call-controls", ticket, |ui| {
             call.remote.controls(ui, "call");
             hang_up = ui
                 .button("Hang up")
                 .on_hover_text("End the call and go back to the ticket")
                 .clicked();
         });
+        if playback.debug {
+            let above_bar = video_rect.with_max_y(bar.min.y);
+            call.remote.draw_overlay(ui, above_bar);
+        }
         if hang_up {
             info!("hanging up");
             self.hang_up("you hung up");

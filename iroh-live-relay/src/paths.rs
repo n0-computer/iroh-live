@@ -57,15 +57,13 @@ pub(crate) fn owned_roots(rule: &dyn PathOwnership<EndpointId>, conjunction: &st
         .join(&format!(" {conjunction} "))
 }
 
-/// Returns `publish`, rooted at `root`, with every prefix that reaches `rule`'s domain cut to `peer`'s own paths.
+/// Returns `publish`, relative to `root`, with every prefix that reaches `rule`'s domain limited to `peer`'s own paths.
 ///
-/// A prefix outside the domain stays. One that reaches it keeps only the
-/// part of `peer`'s own paths it covers, and a session without a peer, a
-/// browser or another unidentified client, keeps nothing of it. A prefix
-/// set cannot hold "everything but the domain", so a prefix above it, such
-/// as `""`, is cut to the own paths alone. `root` is the path the prefixes
-/// are relative to, `""` for an absolute grant. A prefix that does not fit
-/// under `root` is dropped.
+/// Prefixes outside the domain stay; without a `peer` nothing in the domain
+/// stays. A prefix above the domain, such as `""`, keeps only the own paths,
+/// since a prefix set cannot express "everything but the domain". `root` is
+/// `""` for an absolute grant, and a prefix that does not fit under it is
+/// dropped.
 pub(crate) fn own_publish(
     rule: &dyn PathOwnership<EndpointId>,
     publish: &Prefixes,
@@ -122,7 +120,7 @@ mod tests {
         assert_eq!(cut, prefixes(&["live"]));
     }
 
-    /// An identified client's grant reaches the roots only at its own paths, and an unidentified one's not at all.
+    /// Under the roots an identified client keeps only its own paths, an unidentified one nothing.
     #[test]
     fn a_publish_grant_reaches_the_roots_only_at_own_paths() {
         let (me, other) = (peer(1), peer(2));
@@ -174,7 +172,7 @@ mod tests {
         );
     }
 
-    /// A grant rooted at the dialed path is cut where it lands, and stays relative to that path.
+    /// A grant rooted at the dialed path is limited where it lands and stays relative.
     #[test]
     fn a_rooted_grant_is_cut_where_it_lands() {
         let me = peer(1);

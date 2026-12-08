@@ -14,10 +14,7 @@
 //! The default build carries no JWT or crypto stack. The `jwt` feature adds
 //! `policy::JwtVerifier` on moq-auth, and the `rcan` feature adds
 //! `policy::RcanVerifier` on ed25519 capability chains in rcan's delegation
-//! format version 2. No `rcan` type is part of the public API, so a release of
-//! `rcan` with the same format is no breaking change here. A conversion between
-//! [`Grant`] and `moq_auth::Grant` is left out on purpose: expiry lives on
-//! [`policy::Authorization`], not on the grant.
+//! format version 2. No `rcan` type is part of the public API.
 
 #![forbid(unsafe_code)]
 
@@ -176,8 +173,8 @@ pub mod token {
 
 /// What a peer asked for when it opened a session.
 ///
-/// Its `Debug` output names the query keys and whether a credential is
-/// present, but never a query value or the token, so a request is safe to log.
+/// Its `Debug` output redacts query values and the token, so a request is
+/// safe to log.
 #[derive(Clone, Default)]
 pub struct SessionRequest {
     path: String,
@@ -188,12 +185,12 @@ pub struct SessionRequest {
 /// The credential a peer presented outside the request target.
 #[derive(Clone, Default)]
 enum Credential {
-    /// None: the token is the one in the query, if any.
+    /// No credential outside the target; the query's token counts, if any.
     #[default]
     InQuery,
     /// A token, such as the out-of-band token of a MoQ SETUP.
     Token(String),
-    /// A credential no verifier can read: of another kind, not UTF-8, or one of two different tokens.
+    /// A credential no verifier can read, such as two different tokens.
     Unusable,
 }
 
@@ -254,13 +251,12 @@ impl SessionRequest {
 
     /// Returns the request of a SETUP with `target` and a token of the given type and bytes.
     ///
-    /// An out-of-band token, type [`moq_net::setup::Token::OUT_OF_BAND`],
-    /// that is valid UTF-8 is the request's token. Any other token is
-    /// unusable: the request then has no [`token`](Self::token), not even one
-    /// from the query, but still [presents a credential](Self::presents_credential),
-    /// so a policy can refuse it rather than take the peer for anonymous. So
-    /// is a token that differs from one in the query, and two different
-    /// tokens in the query: a session presents one token.
+    /// Only a UTF-8 token of type [`moq_net::setup::Token::OUT_OF_BAND`] that
+    /// agrees with any query token becomes the request's token. Any other
+    /// token, or two different tokens in the query, is unusable: the request
+    /// has no [`token`](Self::token) but still
+    /// [presents a credential](Self::presents_credential), so a policy refuses
+    /// it rather than treating the peer as anonymous.
     #[must_use]
     pub fn from_setup(target: &str, token: Option<(u64, &[u8])>) -> Self {
         let mut request = Self::new(target);
@@ -288,9 +284,8 @@ impl SessionRequest {
 
     /// Returns this request for `path`, with the same query and credential.
     ///
-    /// `path` is a path as it is, not a request target: a `?` in it is part
-    /// of the path, never the start of a query whose token the request would
-    /// then present.
+    /// `path` is taken literally, not as a request target: a `?` in it never
+    /// starts a query.
     #[must_use]
     pub fn with_path(mut self, path: &str) -> Self {
         path.trim_matches('/').clone_into(&mut self.path);
@@ -338,9 +333,7 @@ impl SessionRequest {
 
     /// Reports whether the peer presented a credential, usable or not.
     ///
-    /// It is true when the request has a [`token`](Self::token), and also
-    /// when its SETUP carried a token of another kind or one that is not
-    /// UTF-8. A peer for which this is false is anonymous.
+    /// A peer for which this is false is anonymous.
     #[must_use]
     pub fn presents_credential(&self) -> bool {
         matches!(self.credential, Credential::Unusable) || self.token().is_some()

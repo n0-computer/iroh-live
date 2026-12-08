@@ -20,7 +20,8 @@ pub use self::media_file::{AudioInfo, MediaFile, MediaInfo, VideoFileConfig, Vid
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 pub use self::rpicam::RpicamConfig;
 pub use self::{
-    sender::{Demand, DemandGuard, FrameSender, PcmFanout, WeakPcmFanout},
+    ring::{AudioRing, PushError},
+    sender::{Demand, DemandGuard, FrameSender, PcmFanout, PcmFrame, WeakPcmFanout},
     switch::VideoSwitch,
 };
 use crate::{
@@ -37,6 +38,7 @@ mod file;
 mod generator;
 #[cfg(feature = "file")]
 mod media_file;
+mod ring;
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 mod rpicam;
 mod scaled;
@@ -363,6 +365,12 @@ impl VideoSource {
     /// the sender will push, and a broadcast advertises its size. A frame of
     /// another size is scaled to the rendition's.
     ///
+    /// The source keeps only the newest frame: a push replaces a frame that no
+    /// reader has taken yet, and never blocks or queues. A producer can push at
+    /// its own rate, such as from a render loop, and a reader that samples on
+    /// its own schedule gets the newest picture with
+    /// [`VideoFrames::newest_at`].
+    ///
     /// An application may switch devices while it pushes. Timestamps only have
     /// to rise within one device's run: a broadcast re-anchors a timeline that
     /// goes back or jumps far ahead, and starts a new group there.
@@ -587,8 +595,8 @@ impl Drop for AudioInner {
 /// A raw audio source.
 ///
 /// Runs while any clone exists, until its input ends: a file that does not
-/// loop, or a push source whose senders are gone. Cheap to clone. Every
-/// broadcast it feeds reads all of its samples.
+/// loop, a push source whose senders are gone, or a ring that is dropped.
+/// Cheap to clone. Every broadcast it feeds reads all of its samples.
 #[derive(Debug, Clone)]
 pub struct AudioSource {
     inner: Arc<AudioInner>,
@@ -779,12 +787,51 @@ impl AudioSource {
         Ok(source)
     }
 
+    /// Returns a source fed from an audio callback through the returned ring.
+    ///
+    /// For an application that runs its own audio device, such as a game
+    /// engine. [`AudioRing::push`] never allocates, locks, or blocks, so it
+    /// can run on the device's real-time callback, where
+    /// [`push`](Self::push) cannot. It hands samples and their timestamps
+    /// instead of [`audio::Frame`]s. A thread of the source drains the ring
+    /// every 5 ms and feeds every broadcast as [`push`](Self::push) does. A
+    /// packet the full ring refuses, or a jump in the pushed timestamps,
+    /// shows downstream as a gap in the timestamps.
+    ///
+    /// The source ends when the ring is dropped. Once every handle to the
+    /// source is dropped, the ring's pushes return
+    /// [`PushError::Closed`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the drain thread cannot be started.
+    pub fn ring(format: AudioFormat) -> Result<(AudioRing, Self), Error> {
+        let (ring, drain) = ring::ring(format);
+        let (fanout, stop, source) = Self::pcm_fanout("ring", format, Driver::Thread);
+        std::thread::Builder::new()
+            .name("audio-ring".into())
+            .spawn(move || drain.run(fanout, stop))?;
+        Ok((ring, source))
+    }
+
     /// Returns a PCM source in `format` and the sender that feeds it.
     fn pcm(
         label: &'static str,
         format: AudioFormat,
         driver: Driver,
     ) -> (FrameSender<audio::Frame>, Self) {
+        let (fanout, stop, source) = Self::pcm_fanout(label, format, driver);
+        let sender = FrameSender::new(Arc::new(fanout), stop, source.inner.demand.clone());
+        (sender, source)
+    }
+
+    /// Returns a PCM source in `format`, the fan-out that feeds it, and the
+    /// token cancelled once the source is gone.
+    fn pcm_fanout(
+        label: &'static str,
+        format: AudioFormat,
+        driver: Driver,
+    ) -> (PcmFanout, CancellationToken, Self) {
         let (fanout, _) = tokio::sync::broadcast::channel(PCM_BUFFER);
         let stop = CancellationToken::new();
         let kind = AudioKind::Pcm {
@@ -792,8 +839,7 @@ impl AudioSource {
             fanout: fanout.downgrade(),
         };
         let source = Self::new(label, kind, stop.clone(), driver);
-        let sender = FrameSender::new(Arc::new(fanout), stop, source.inner.demand.clone());
-        (sender, source)
+        (fanout, stop, source)
     }
 
     /// Returns what the source produces.
@@ -826,7 +872,7 @@ impl AudioSource {
 #[cfg(all(test, any(feature = "pattern", feature = "file")))]
 impl AudioSource {
     /// Returns a receiver of the PCM the source produces, while its producer runs.
-    pub(crate) fn subscribe_pcm(&self) -> Option<tokio::sync::broadcast::Receiver<audio::Frame>> {
+    pub(crate) fn subscribe_pcm(&self) -> Option<tokio::sync::broadcast::Receiver<PcmFrame>> {
         match &self.inner.kind {
             AudioKind::Pcm { fanout, .. } => fanout.upgrade().map(|fanout| fanout.subscribe()),
             #[cfg(feature = "capture")]
@@ -905,6 +951,43 @@ mod tests {
         assert!(frames.next().await.is_some());
         drop(sender);
         assert!(frames.next().await.is_none());
+    }
+
+    /// A push replaces a frame no reader took, and a reader sampling at its own instants gets the newest.
+    #[tokio::test(start_paused = true)]
+    async fn a_pushed_source_keeps_only_the_newest_frame() {
+        let format = VideoFormat {
+            size: video::Size::new(2, 2),
+            rate: rate(30),
+        };
+        let (sender, source) = VideoSource::push(format);
+        let mut frames = source.observe();
+        let push = |micros| {
+            let surface = video::Surface::rgba(&[0; 16], format.size).expect("2x2");
+            let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
+            sender
+                .push(video::Frame::new(timestamp, surface))
+                .expect("open");
+        };
+        for micros in 1..=3 {
+            push(micros);
+        }
+        let now = || tokio::time::Instant::now().into_std();
+        let micros = |frame: &video::Frame| frame.timestamp.as_micros().expect("timed");
+        let (frame, _) = frames.newest_at(now()).await.expect("a frame");
+        assert_eq!(
+            micros(&frame),
+            3,
+            "three pushes before one read are one frame"
+        );
+        push(4);
+        drop(sender);
+        let (frame, _) = frames.newest_at(now()).await.expect("the last frame");
+        assert_eq!(micros(&frame), 4);
+        assert!(
+            frames.newest_at(now()).await.is_none(),
+            "the source ends with its sender"
+        );
     }
 
     #[tokio::test]
@@ -998,7 +1081,7 @@ mod tests {
         assert_eq!(format.sample_rate, 48_000);
         assert_eq!(format.layout, layout);
         let mut frames = fanout.upgrade().expect("the generator runs").subscribe();
-        let frame = tokio::time::timeout(Duration::from_secs(5), frames.recv())
+        let PcmFrame { frame, .. } = tokio::time::timeout(Duration::from_secs(5), frames.recv())
             .await
             .expect("the generator sends")
             .expect("the generator runs");
