@@ -16,17 +16,10 @@
 //!
 //! ```
 //! use moq_ext_json::ValueWriter;
-//! use moq_net::{Timescale, track};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let broadcast = moq_net::broadcast::Info::new().produce();
-//! let track = broadcast
-//!     .create_track(
-//!         "latency",
-//!         track::Info::default().with_timescale(Timescale::MILLI),
-//!     )
-//!     .ok_or("the track exists")?;
-//! let latency = ValueWriter::<u64>::new(track, Default::default());
+//! let latency = ValueWriter::<u64>::new(&broadcast, "latency")?;
 //! // Both succeed, even within one millisecond.
 //! latency.update(&150)?;
 //! latency.update(&160)?;
@@ -86,6 +79,82 @@ impl From<moq_net::Error> for ValueError {
     }
 }
 
+/// Options for a value track that [`ValueWriter::with_opts`] creates.
+///
+/// Carries the [`track::Info`] the track is created with and the
+/// [`snapshot::Config`] the writer encodes with. The default is a millisecond
+/// track with moq-net's defaults otherwise, written with the default
+/// [`snapshot::Config`]. The setters cover the common knobs;
+/// [`with_info`](Self::with_info) and [`with_config`](Self::with_config)
+/// replace either part whole. An info without a
+/// [`timescale`](track::Info::timescale) gets milliseconds.
+#[derive(Debug, Clone, Default)]
+pub struct ValueOpts {
+    info: track::Info,
+    config: snapshot::Config,
+}
+
+impl ValueOpts {
+    /// Sets whether changes ride as merge-patch deltas in the open group.
+    ///
+    /// On, the default, changes cost the fewest bytes, but a lost packet holds
+    /// back the updates behind it until it is resent. Off, each update opens a
+    /// group of its own, and a reader skips to the newest group as it arrives,
+    /// so a new value never waits behind a lost one. See
+    /// [`snapshot::Config::deltas`].
+    #[must_use]
+    pub fn with_deltas(mut self, deltas: bool) -> Self {
+        self.config.deltas = deltas;
+        self
+    }
+
+    /// Sets the track's priority against other tracks, higher first.
+    ///
+    /// See [`track::Info::priority`].
+    #[must_use]
+    pub fn with_priority(mut self, priority: i8) -> Self {
+        self.info.priority = priority;
+        self
+    }
+
+    /// Sets how the track's frames are compressed per group.
+    ///
+    /// [`Compression::Deflate`](track::Compression::Deflate) suits JSON
+    /// whose updates repeat field names. See [`track::Info::compression`].
+    #[must_use]
+    pub fn with_compression(mut self, compression: track::Compression) -> Self {
+        self.info.compression = compression;
+        self
+    }
+
+    /// Sets when a reader asks for a new group, which starts with a full value.
+    ///
+    /// With deltas on, a [`ratio`](track::Refresh::ratio) lets a late reader
+    /// start from a fresh snapshot rather than replay a long group. See
+    /// [`track::Info::refresh`].
+    #[must_use]
+    pub fn with_refresh(mut self, refresh: track::Refresh) -> Self {
+        self.info.refresh = refresh;
+        self
+    }
+
+    /// Replaces the track's properties.
+    ///
+    /// An info without a timescale still gets milliseconds.
+    #[must_use]
+    pub fn with_info(mut self, info: track::Info) -> Self {
+        self.info = info;
+        self
+    }
+
+    /// Replaces the writer's codec options.
+    #[must_use]
+    pub fn with_config(mut self, config: snapshot::Config) -> Self {
+        self.config = config;
+        self
+    }
+}
+
 /// Writes a latest-value JSON track, stamping each update with the time it is made.
 ///
 /// Each update gets the moq clock's time, `Timestamp::from(Instant::now())`
@@ -96,9 +165,8 @@ impl From<moq_net::Error> for ValueError {
 /// one millisecond runs a few milliseconds ahead of the clock and meets it
 /// again once the updates slow down.
 ///
-/// The track must be timed: on a track without a
-/// [`timescale`](track::Info::timescale), every update fails with
-/// [`moq_net::Error::TimestampMismatch`].
+/// The track must be timed, so [`from_track`](Self::from_track) refuses one
+/// without a [`timescale`](track::Info::timescale).
 ///
 /// Clones share the track and the stamps, and each update stamps and writes
 /// under one lock, so clones on several threads cannot reorder their stamps.
@@ -133,18 +201,103 @@ struct Shared<T: Serialize> {
 }
 
 impl<T: Serialize> ValueWriter<T> {
-    /// Creates a writer that publishes to `track`.
+    /// Creates the track `name` in `broadcast` with default options, and a writer that publishes to it.
     ///
-    /// The track must be timed, and nothing else should write to it.
-    pub fn new(track: track::Producer, config: snapshot::Config) -> Self {
+    /// The track counts milliseconds, as [`update`](Self::update) needs.
+    /// Changes ride as deltas in one group, which costs the fewest bytes, but
+    /// a lost packet holds back the updates behind it until it is resent.
+    /// [`with_opts`](Self::with_opts) takes other [`ValueOpts`]. Create the
+    /// track before the broadcast is announced, so that no reader asks for it
+    /// before it exists.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`moq_net::Error::Duplicate`] while a live track in
+    /// `broadcast` holds `name`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use moq_ext_json::ValueWriter;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let broadcast = moq_net::broadcast::Info::new().produce();
+    /// let status = ValueWriter::<String>::new(&broadcast, "status")?;
+    /// status.update(&"ready".to_string())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn new(broadcast: &moq_net::broadcast::Producer, name: &str) -> Result<Self, ValueError> {
+        Self::with_opts(broadcast, name, ValueOpts::default())
+    }
+
+    /// Creates the track `name` in `broadcast` with `opts`, and a writer that publishes to it.
+    ///
+    /// The options set the track's properties, such as its priority or
+    /// compression, and the [`snapshot::Config`] of the writer. The track
+    /// counts milliseconds unless the options give it another timescale.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`moq_net::Error::Duplicate`] while a live track in
+    /// `broadcast` holds `name`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use moq_ext_json::{ValueOpts, ValueWriter};
+    /// use moq_net::track::Compression;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let broadcast = moq_net::broadcast::Info::new().produce();
+    /// let opts = ValueOpts::default()
+    ///     .with_deltas(false)
+    ///     .with_priority(10)
+    ///     .with_compression(Compression::Deflate);
+    /// let event = ValueWriter::<u64>::with_opts(&broadcast, "event", opts)?;
+    /// event.update(&1)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_opts(
+        broadcast: &moq_net::broadcast::Producer,
+        name: &str,
+        opts: ValueOpts,
+    ) -> Result<Self, ValueError> {
+        let ValueOpts { mut info, config } = opts;
+        if info.timescale.is_none() {
+            info.timescale = Some(moq_net::Timescale::MILLI);
+        }
+        let track = broadcast
+            .create_track(name, info)
+            .ok_or(moq_net::Error::Duplicate)?;
+        Self::from_track(track, config)
+    }
+
+    /// Creates a writer that publishes to `track`, a track made elsewhere.
+    ///
+    /// Nothing else should write to the track. [`new`](Self::new) and
+    /// [`with_opts`](Self::with_opts) create the track as well.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`moq_net::Error::TimestampMismatch`] if the track has no
+    /// [`timescale`](track::Info::timescale), since every update on it would.
+    pub fn from_track(
+        track: track::Producer,
+        config: snapshot::Config,
+    ) -> Result<Self, ValueError> {
         let info = track.info().clone();
-        Self {
+        if info.timescale.is_none() {
+            return Err(moq_net::Error::TimestampMismatch.into());
+        }
+        Ok(Self {
             shared: Arc::new(Mutex::new(Shared {
                 producer: snapshot::Producer::new(track, config),
                 info,
                 last: None,
             })),
-        }
+        })
     }
 
     /// Publishes `value`, stamped now.
@@ -154,8 +307,7 @@ impl<T: Serialize> ValueWriter<T> {
     ///
     /// # Errors
     ///
-    /// Fails with [`moq_net::Error::Closed`] once the track is finished,
-    /// with [`moq_net::Error::TimestampMismatch`] on an untimed track, and
+    /// Fails with [`moq_net::Error::Closed`] once the track is finished, and
     /// with any error of [`snapshot::Producer::update`].
     pub fn update(&self, value: &T) -> Result<Option<usize>, ValueError> {
         let mut shared = self.lock();

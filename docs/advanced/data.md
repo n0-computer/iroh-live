@@ -138,7 +138,14 @@ returns an `n0_error::Result`.
 
 `LocalBroadcast::value_track` puts such a track next to the video and audio,
 and also returns a `ValueWriter`. Create it in the fill closure of
-`Node::publish_with`, so it exists before anyone can ask for it. In a room,
+`Node::publish_with`, so it exists before anyone can ask for it. In that
+closure, `ValueWriter::new(broadcast, name)` makes a value track without
+media, for several value tracks in one broadcast. `ValueWriter::with_opts`
+takes a `ValueOpts` as well, which sets the track's priority, compression
+and refresh, and the snapshot codec options. With `with_deltas(false)`, each
+update starts a group of its own, so a reader never waits for a newer value
+behind a lost packet. `ValueWriter::from_track` wraps a timed track made
+elsewhere. In a room,
 `Room::publish_value` publishes the track to the members and
 `Room::read_values` reads it from each of them, as [Rooms](../guides/rooms.md)
 describes. `iroh_live::json` re-exports moq-json for other typed JSON
