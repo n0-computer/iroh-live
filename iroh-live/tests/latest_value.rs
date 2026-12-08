@@ -31,7 +31,8 @@ async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
                 .ok_or(moq_net::Error::Duplicate)
         })
         .expect("publish");
-    let writer = ValueWriter::<u64>::new(track, snapshot::Config::default());
+    let writer =
+        ValueWriter::<u64>::from_track(track, snapshot::Config::default()).expect("a timed track");
     for (at, latency) in [100, 150, 200].into_iter().enumerate() {
         writer
             .update_at(&latency, millis(at as u64))

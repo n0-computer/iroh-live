@@ -201,8 +201,8 @@ pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
     NodeConfig, Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session,
-    Subscription, UnpublishOnDrop, ValueError, ValueReader, ValueWriter, crypto_provider, layout,
-    load_or_create_secret_key,
+    Subscription, UnpublishOnDrop, ValueError, ValueOpts, ValueReader, ValueWriter,
+    crypto_provider, layout, load_or_create_secret_key,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;
@@ -220,9 +220,9 @@ pub use iroh_live_rooms as rooms;
 /// follows the subscription to a restarted publisher. In a room,
 /// `Room::publish_value` publishes one to the members, and
 /// `Room::read_values` reads it from each of them. A track next to media
-/// goes through `LocalBroadcast::value_track`, and any other, or one with
-/// another [`snapshot::Config`](json::snapshot::Config), through
-/// [`ValueWriter::create`] in the fill of [`Node::publish_with`]. The track counts
+/// goes through `LocalBroadcast::value_track`, and any other through
+/// [`ValueWriter::new`] in the fill of [`Node::publish_with`], or
+/// [`ValueWriter::with_opts`] for one with other [`ValueOpts`]. The track counts
 /// milliseconds, and the [`ValueWriter`] stamps each update with the time it
 /// is made. This publishes a latency in milliseconds and reads it back:
 ///

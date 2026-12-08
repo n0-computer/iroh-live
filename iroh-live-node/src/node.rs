@@ -31,7 +31,6 @@ use crate::{
     actor::{Actor, ActorMessage},
     admission,
     handshake::{Hop, SessionParts},
-    json,
     layout::Layout,
     policy::{self, Authorization, DynPolicy, Policy},
     publish, reauth, relay, route,
@@ -459,9 +458,9 @@ impl Node {
     /// caller's choice instead. The last clone of the writer to drop finishes
     /// the track. The track exists before the broadcast is announced, so no
     /// reader misses it. Readers open it with [`Subscription::value_track`].
-    /// To put the track next to others, or to give it another
-    /// [`snapshot::Config`](json::snapshot::Config), call
-    /// [`ValueWriter::create`] in [`publish_with`](Self::publish_with)'s fill.
+    /// To put the track next to others, call [`ValueWriter::new`] in
+    /// [`publish_with`](Self::publish_with)'s fill, or
+    /// [`ValueWriter::with_opts`] to give it other options.
     ///
     /// # Errors
     ///
@@ -490,7 +489,7 @@ impl Node {
         name: &str,
     ) -> Result<(Publication, ValueWriter<T>), Error> {
         self.publish_with(path, audience, |broadcast| {
-            ValueWriter::create(broadcast, name, json::snapshot::Config::default())
+            ValueWriter::new(broadcast, name)
         })
     }
 
