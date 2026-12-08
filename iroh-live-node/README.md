@@ -87,8 +87,10 @@ trust model.
 ## Media relays
 
 `Node::attach_relay(RelayConfig::new(url))` stays attached to a media relay at an
-`iroh://` URL, and redials it with backoff. A node attaches to media relays
-over iroh only. The link runs moq-net's connect policy (`moq_net::Reconnect`), which also follows a media relay's
+`iroh://` URL, and redials it with backoff. The opt-in `relay-url` feature
+adds `https://`, `http://`, `moqt://` and `moql://` media relays through
+moq-tokio's client, which compiles in its own QUIC stack and crypto library.
+The link runs moq-net's connect policy (`moq_net::Reconnect`), which also follows a media relay's
 GOAWAY. `RelayConfig::iroh(id)` builds the `iroh://` URL from an endpoint id.
 `RelayConfig::tokens` are the tokens the link presents on every dial, and
 `RelayLink::tokens()` replaces them on a live link. Publications with the

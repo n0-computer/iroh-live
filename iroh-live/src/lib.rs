@@ -119,6 +119,11 @@ router.shutdown().await?;
 //! [`crypto_provider`]. With more than one on, ring wins over aws-lc-rs and
 //! both over rind, so `crypto-rind` needs default features off.
 //!
+//! `relay-url` lets [`Node::attach_relay`] reach media relays by `https://`,
+//! `http://`, `moqt://` or `moql://` URL as well as over iroh. It is off by
+//! default, since it compiles in moq-tokio with its own QUIC stack and crypto
+//! library.
+//!
 //! `player` builds the receive side of `media`, `publisher` the send side,
 //! and `media` both. Device features turn on their side: `capture`, `file`
 //! and `rpicam` imply `publisher`, `playback`, `render` and `record` imply

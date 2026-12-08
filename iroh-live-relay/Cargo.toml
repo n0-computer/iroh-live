@@ -66,8 +66,8 @@ qlog = ["iroh-live-node/qlog"]
 test-util = []
 
 [dev-dependencies]
-# The shared test endpoint, node and wait helpers.
-iroh-live-node = { workspace = true, features = ["test-util"] }
+# The shared test endpoint, node and wait helpers, and relay links by URL.
+iroh-live-node = { workspace = true, features = ["test-util", "relay-url"] }
 # The `pull` module, which the tests drive without a relay.
 iroh-live-relay = { path = ".", default-features = false, features = ["test-util"] }
 iroh = { workspace = true }

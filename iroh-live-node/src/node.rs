@@ -686,14 +686,15 @@ impl Node {
         }))
     }
 
-    /// Attaches to the media relay at `config.url` over iroh, redialing it with backoff.
+    /// Attaches to the media relay at `config.url`, redialing it with backoff.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::InvalidRelayUrl`] for a URL other than
-    /// `iroh://<endpoint-id>/`, such as an `https://` one, since a node
-    /// attaches to media relays over iroh only, and with [`Error::ShutDown`]
-    /// once the node has shut down.
+    /// `iroh://<endpoint-id>/`, such as an `https://` one, unless the
+    /// `relay-url` feature is on, with `Error::Relay` if that feature's client
+    /// cannot be set up, and with [`Error::ShutDown`] once the node has shut
+    /// down.
     ///
     /// # Panics
     ///

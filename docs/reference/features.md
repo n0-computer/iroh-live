@@ -92,6 +92,7 @@ turns on no side and applies to whichever side is on.
 | `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs | | all |
 | `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains. On by default | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |
+| `relay-url` | Relay links by `https://`, `http://`, `moqt://` or `moql://` URL, to media relays without an iroh front door. Compiles in moq-tokio with its own QUIC stack and crypto library | | all |
 
 Without `player` or `publisher`, `iroh-live` is the node, tickets, layouts
 and calls, with no codec dependency. A `player`-only build has no
@@ -200,7 +201,7 @@ define them:
 | `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2` | none |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
-| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs`, `rcan` |
+| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, `qlog`, forwarded to `iroh`, and `relay-url` | `crypto-aws-lc-rs`, `rcan` |
 | `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog` | `crypto-aws-lc-rs` |
 
 `moq-ext-access` keeps `rcan` off by default, since it does not assume a
