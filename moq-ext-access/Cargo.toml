@@ -14,8 +14,6 @@ workspace = true
 [dependencies]
 # A bounded multi-consumer channel, for the queue policy.
 async-channel = "2.5.0"
-# The verb sets of the resource form.
-bitflags = { version = "2.13", optional = true }
 data-encoding = { version = "2.11.1", optional = true }
 ed25519-dalek = { version = "3", optional = true }
 moq-auth = { workspace = true, optional = true }
@@ -35,7 +33,6 @@ jwt = ["dep:moq-auth"]
 # Verifies rcan capability chains bound to the peer's ed25519 key.
 rcan = [
     "dep:rcan",
-    "dep:bitflags",
     "dep:data-encoding",
     "dep:ed25519-dalek",
     "dep:postcard",

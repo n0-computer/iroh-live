@@ -149,6 +149,6 @@ pub use self::{
     relay::{IrohLink, Refusal, RelayConfig, RelayLink, RelayStatus},
     route::Subscription,
     session::Session,
-    ticket::{BroadcastTicket, Ticket},
+    ticket::BroadcastTicket,
     value::ValueReader,
 };

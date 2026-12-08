@@ -42,15 +42,14 @@ n0-watcher = "1.0.1"
 # The congestion controllers: BBR3, which `MoqPreset` binds with, and the
 # CUBIC and NewReno a `Congestion` names.
 noq-proto = { workspace = true }
-# The binary payload of a `BroadcastTicket`.
-postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+percent-encoding = "2.3.2"
 # The rind provider `crypto_provider` installs, built here to reorder its
 # suites. moq compiles it in either way.
 rind-rustls = "0.23.4"
 # The crypto provider iroh and moq share, see `crypto-*` below. The ring and
 # aws-lc-rs providers come with their features.
 rustls = { version = "0.23.46", default-features = false, features = ["std"] }
-serde = { version = "1.0.229", features = ["derive"] }
+serde = "1.0.229"
 # `time` seeds each session driver's clock, `macros` is for `select!`.
 tokio = { version = "1.54.1", features = ["sync", "time", "macros", "rt"] }
 tokio-util = "0.7.20"

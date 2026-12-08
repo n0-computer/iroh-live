@@ -1,4 +1,4 @@
-//! The bound relay: moq-relay for browsers, and the iroh session handler for iroh clients.
+//! The bound relay: moq-relay for unidentified clients, and the iroh session handler for identified ones.
 
 use std::{
     net::SocketAddr,
@@ -19,8 +19,8 @@ use tokio_util::sync::DropGuard;
 use tracing::{info, warn};
 
 use crate::{
-    Access, Browsers, Config, Error, admit, cluster, iroh_sessions::IrohSessions, pull,
-    relay_error, serve_embedded_file, shared_port,
+    Access, Config, Error, cluster, iroh_sessions::IrohSessions, pull, relay_error,
+    serve_embedded_file, shared_port, unidentified::admit,
 };
 
 /// A relay with its listeners bound, ready to mount on a router and run.
@@ -28,7 +28,7 @@ use crate::{
 /// [`bind`](Self::bind) binds the browser listeners and reads the access
 /// settings. The relay serves iroh clients on the endpoint it was bound with,
 /// once [`mount`](Self::mount) adds it to that endpoint's router, and serves
-/// browsers once [`run`](Self::run) runs.
+/// unidentified clients once [`run`](Self::run) runs.
 ///
 /// # Examples
 ///
@@ -111,9 +111,7 @@ impl Relay {
         let pulls = pull::Pulls::new(endpoint.clone(), moq.cluster().clone())
             .with_limits(config.pull_limits);
         // Without an auth server, `admit` decides every browser session.
-        let admissions = moq
-            .admissions()
-            .filter(|_| !matches!(access.browsers, Browsers::AuthServer));
+        let admissions = moq.admissions().filter(|_| !access.auth_server);
         let admit_task = match admissions {
             Some(admissions) => Some(AbortOnDropHandle::new(tokio::spawn(admit(
                 admissions,
@@ -251,7 +249,7 @@ impl Relay {
         ShutdownTrigger(self.moq.shutdown_trigger().clone())
     }
 
-    /// Serves browsers until a drain ends, then closes the iroh sessions.
+    /// Serves unidentified clients until a drain ends, then closes the iroh sessions.
     ///
     /// It dials the cluster peers it links to, and keeps their links up while
     /// it serves; a drain closes them last, once the browser sessions left.
@@ -285,9 +283,9 @@ impl Relay {
 /// settings apply as they are.
 pub(crate) fn moq_config(config: &Config) -> Result<moq_relay::Config, Error> {
     let mut moq = config.moq.clone();
-    // `admit` decides browsers unless an auth server does. The public
-    // prefixes stay with `admit`, which applies them to browsers and iroh
-    // clients alike.
+    // `admit` decides unidentified clients unless an auth server does. The
+    // public prefixes stay with `admit`, which applies them to both kinds of
+    // client alike.
     moq.auth = moq_relay::auth::Config::default();
     moq.auth.url = config.auth.url.clone();
     // The viewer serves `/` and every other path, which the WebSocket

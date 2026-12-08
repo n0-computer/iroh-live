@@ -1,7 +1,10 @@
 //! Pull ownership: the relay pulls a ticket only for the peer that owns its path.
 
+mod common;
+
 use std::time::Duration;
 
+use common::cluster;
 use iroh::SecretKey;
 use iroh_live::{BroadcastTicket, layout::LiveLayout};
 use iroh_live_node::{
@@ -11,18 +14,7 @@ use iroh_live_node::{
 use iroh_live_relay::pull::{self, Client, Pulls};
 use moq_net::Path;
 use moq_relay::cluster::Cluster;
-use n0_future::task::AbortOnDropHandle;
 use serial_test::serial;
-
-/// Returns a cluster with a running driver, and nothing else.
-fn cluster() -> (Cluster, AbortOnDropHandle<()>) {
-    let (cluster, driver) =
-        Cluster::new(moq_relay::cluster::Options::new(Default::default())).expect("init cluster");
-    let task = tokio::spawn(async move {
-        driver.run().await.ok();
-    });
-    (cluster, AbortOnDropHandle::new(task))
-}
 
 /// Starts a node that serves `live/<its id>/<name>`.
 async fn publisher(name: &str) -> TestNode {
@@ -111,7 +103,7 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
         .expect("a path");
     let ticket = BroadcastTicket::at(publisher.node.id(), path.clone());
     let raw = ticket.to_string();
-    assert!(raw.starts_with("irl:") && !raw.contains('%'), "{raw}");
+    assert!(raw.ends_with("/100%25"), "{raw}");
 
     let pulls = Pulls::new(endpoint().await, cluster.clone());
     let guard = step("no timeout", pulls.pull(Client::Unknown, &raw, &ticket))
