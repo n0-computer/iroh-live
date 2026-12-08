@@ -1301,5 +1301,19 @@ async fn attaching_a_relay_with_an_unusable_url_fails() {
             "{url}: {err:#}"
         );
     }
+    // A node attaches to media relays over iroh only.
+    for url in [
+        "https://relay.example/",
+        "http://localhost:4443/",
+        "moqt://relay.example/",
+        "moql://relay.example/",
+    ] {
+        let config = iroh_live_node::RelayConfig::new(url.parse().expect("a URL"));
+        let err = alice.node.attach_relay(config).expect_err(url);
+        assert!(
+            matches!(err, Error::InvalidRelayUrl { reason, .. } if reason.contains("over iroh only")),
+            "{url}: {err:#}"
+        );
+    }
     alice.shutdown().await;
 }

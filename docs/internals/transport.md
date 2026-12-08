@@ -178,15 +178,15 @@ returns a `NetworkPath` summary of each open path, the selected one first.
 ## Relay links
 
 `Node::attach_relay(RelayConfig::new(url))` attaches to a media relay at an
-`iroh://` or `https://` URL. `https://` links use moq-tokio's client.
-`iroh://` links dial through the node's own endpoint, since moq-tokio has no
-iroh transport.
+`iroh://` URL, dialing it through the node's own endpoint. A node attaches to
+media relays over iroh only and refuses any other scheme with
+`Error::InvalidRelayUrl`.
 
-Both run moq-net's connect policy, `moq_net::Reconnect`. It redials with
+The link runs moq-net's connect policy, `moq_net::Reconnect`. It redials with
 jittered backoff, and on a GOAWAY it dials the replacement while the old
 session drains. The policy gives up when its first round of dials reaches no
 media relay, or when the media relay refuses tokens that have not changed
-since. An `iroh://` link then starts it again after a pause that doubles from
+since. The link then starts it again after a pause that doubles from
 1 s to 30 s, so it stays attached to a media relay that is down when it
 attaches.
 `RelayLink::status()` watches its `RelayStatus`.
@@ -229,8 +229,8 @@ first and every older version after it, so it still reaches a peer built
 before moq-lite-06. A dial does not offer moq-lite-07 yet. On moq-lite-07 the
 dialing side closes its own session when it announces a broadcast outside the
 publish grant the peer answered its credential with, and a node serves every
-publication a peer may read, leaving it to the peer to take what it accepts. A
-media relay link over moq-tokio offers the same versions. Accepting sessions
+publication a peer may read, leaving it to the peer to take what it accepts.
+Accepting sessions
 still take moq-lite-07 from any client. An ALPN this build
 does not speak fails with `UnsupportedAlpn`, which the node wraps as
 `Error::Transport`.

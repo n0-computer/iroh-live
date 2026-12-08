@@ -3653,7 +3653,6 @@ dependencies = [
  "moq-ext-json",
  "moq-json",
  "moq-net",
- "moq-tokio",
  "moq-transport-iroh",
  "n0-error",
  "n0-future",
