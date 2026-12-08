@@ -207,8 +207,9 @@ struct RelayInner {
     status: Watchable<RelayStatus>,
     #[debug(skip)]
     tokens: auth::Tokens,
+    /// Stops the link's task when cancelled.
     #[debug(skip)]
-    uplink: Uplink,
+    stop: CancellationToken,
     #[debug(skip)]
     shared: Weak<Shared>,
     #[debug(skip)]
@@ -245,8 +246,7 @@ impl RelayLink {
     /// Idempotent. Cancellation safe: the link's task finishes the close.
     pub async fn detach(&self) {
         info!(url = %self.inner.url, "detaching relay");
-        let Uplink::Iroh { stop, .. } = &self.inner.uplink;
-        stop.cancel();
+        self.inner.stop.cancel();
         if let Some(tasks) = self.inner.tasks.upgrade()
             && let Some(relay) = tasks.remove_relay(self.inner.link)
         {
@@ -275,7 +275,7 @@ impl Tasks {
     /// Keeps a relay link's task running until the link detaches.
     fn insert_relay(&self, link: LinkId, task: RelayTask) {
         let mut relays = self.relays.lock().expect("poisoned");
-        // Drop the handles of links whose client gave up.
+        // Drop the handles of links whose task ended.
         relays.retain(|_, relay| !relay.task.is_finished());
         relays.insert(link, task);
     }
@@ -331,10 +331,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     let subscriber = config
         .consume
         .then(|| shared.table.clone().with_link(Link::Upstream));
-    let uplink = Uplink::Iroh {
-        relay,
-        stop: CancellationToken::new(),
-    };
+    let stop = CancellationToken::new();
     // The authorization every session of the link shares.
     let tokens = auth::Tokens::new(config.tokens.clone());
     let latest_sample = LatestSample::default();
@@ -352,18 +349,17 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     let url = redacted(&config.url);
     info!(%url, consume = config.consume, "attaching relay");
     let status = Watchable::new(RelayStatus::Connecting);
-    let task = spawn_uplink(
-        &uplink,
-        LinkParts {
-            shared: shared.clone(),
-            config,
-            tokens: tokens.clone(),
-            subscriber,
-            link,
-            latest_sample,
-            status: status.clone(),
-        },
-    );
+    let span = info_span!("relay", %url, %link);
+    let parts = LinkParts {
+        shared: shared.clone(),
+        config,
+        tokens: tokens.clone(),
+        subscriber,
+        link,
+        latest_sample,
+        status: status.clone(),
+    };
+    let task = tokio::spawn(iroh_uplink(parts, relay, stop.clone()).instrument(span));
     node.tasks.insert_relay(
         link,
         RelayTask {
@@ -383,7 +379,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
             url,
             status,
             tokens,
-            uplink,
+            stop,
             shared: Arc::downgrade(shared),
             tasks: Arc::downgrade(&node.tasks),
         }),
@@ -423,7 +419,7 @@ fn iroh_relay(url: &Url) -> Result<EndpointId, Error> {
             .ok_or_else(|| invalid_url(url, "the host is not an endpoint id")),
         _ => Err(invalid_url(
             url,
-            "unsupported scheme, a node attaches to media relays over iroh only, use iroh://<endpoint-id>",
+            "unsupported scheme, a node attaches to media relays over iroh only: use iroh://<endpoint-id>",
         )),
     }
 }
@@ -452,22 +448,6 @@ struct LinkParts {
     link: LinkId,
     latest_sample: LatestSample,
     status: Watchable<RelayStatus>,
-}
-
-/// Spawns the task that runs a relay link's uplink.
-fn spawn_uplink(uplink: &Uplink, parts: LinkParts) -> tokio::task::JoinHandle<()> {
-    let span = info_span!("relay", url = %redacted(&parts.config.url), link = %parts.link);
-    let Uplink::Iroh { relay, stop } = uplink;
-    tokio::spawn(iroh_uplink(parts, *relay, stop.clone()).instrument(span))
-}
-
-/// How a relay link reaches its media relay.
-enum Uplink {
-    /// An iroh dial loop to the media relay with endpoint id `relay`, stopped by cancelling `stop`.
-    Iroh {
-        relay: EndpointId,
-        stop: CancellationToken,
-    },
 }
 
 /// The first pause before redialing a media relay.
@@ -762,8 +742,15 @@ async fn dial_relay(
     attempt: Attempt<Url>,
 ) -> Result<Dialed, (LinkFailure, Verdict)> {
     let unusable = |err: Error| (LinkFailure::Dial(err), Verdict::Unusable);
-    // A GOAWAY may name a URL of another scheme.
-    let relay = iroh_relay(attempt.target()).map_err(unusable)?;
+    let target = attempt.target();
+    // A GOAWAY may name a URL of another scheme, which a node cannot dial.
+    if target.scheme() != "iroh" {
+        return Err(unusable(invalid_url(
+            target,
+            "the media relay redirected the link to a URL the node cannot follow",
+        )));
+    }
+    let relay = iroh_relay(target).map_err(unusable)?;
     let transport = transport::Transport::connect(&endpoint, relay)
         .await
         .map_err(|err| (LinkFailure::Dial(err.into()), Verdict::Retry))?;
@@ -848,11 +835,13 @@ mod tests {
             "http://relay.example/",
             "moqt://relay.example/",
             "moql://relay.example/",
+            "ftp://relay.example/",
         ] {
             let url: Url = other.parse().expect("url");
             let err = iroh_relay(&url).expect_err(other);
             assert!(
-                matches!(err, Error::InvalidRelayUrl { reason, .. } if reason.contains("over iroh only")),
+                matches!(&err, Error::InvalidRelayUrl { reason, .. }
+                    if reason.contains("scheme") && reason.contains("over iroh only")),
                 "{err:#}"
             );
         }
@@ -890,16 +879,6 @@ mod tests {
         let err = iroh_relay(&url).expect_err("no endpoint id");
         assert!(
             matches!(err, Error::InvalidRelayUrl { reason, .. } if reason.contains("endpoint id")),
-            "{err:#}"
-        );
-    }
-
-    #[test]
-    fn an_unsupported_scheme_is_invalid() {
-        let url: Url = "ftp://relay.example/".parse().expect("url");
-        let err = iroh_relay(&url).expect_err("unsupported");
-        assert!(
-            matches!(err, Error::InvalidRelayUrl { reason, .. } if reason.contains("scheme")),
             "{err:#}"
         );
     }
