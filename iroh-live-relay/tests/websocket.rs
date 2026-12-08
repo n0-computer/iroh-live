@@ -27,7 +27,7 @@ async fn start() -> Running {
 fn private_beyond_loopback() -> Config {
     let mut config = Config::default();
     config.bind = "[::]:0".parse().expect("an address");
-    config.auth.public.subscribe = vec!["demo".parse().expect("a prefix")];
+    config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
     config
 }
 
@@ -183,9 +183,9 @@ async fn websocket(port: u16) -> moq_tokio::Result<moq_tokio::Connection> {
 #[tokio::test]
 async fn a_private_relay_beyond_loopback_serves_websocket_for_a_public_area_or_when_asked() {
     let mut config = private_beyond_loopback();
-    config.auth.public.subscribe.clear();
+    config.auth.public_subscribe.clear();
     // A reader with a chain from this principal is the only one admitted.
-    config.auth.rcan.principals = vec![iroh::SecretKey::generate().public()];
+    config.auth.rcan_principals = vec![iroh::SecretKey::generate().public()];
     // Whether the relay refused the session itself, rather than serving no
     // fallback to dial.
     let refused = |result: moq_tokio::Result<moq_tokio::Connection>| {

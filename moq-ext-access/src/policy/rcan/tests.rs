@@ -1,6 +1,7 @@
 use std::fmt;
 
 use ed25519_dalek::SigningKey;
+use rcan::CapabilityEncoding;
 
 use super::*;
 use crate::{SessionRequest, policy::Event};
@@ -122,7 +123,7 @@ fn a_wider_later_link_is_narrowed_to_the_meet() {
         &bob,
         phone.verifying_key(),
         alice.verifying_key(),
-        &MoqCapability::all().to_resource(MOUNT),
+        &ResourceCap(MoqCapability::all()),
         link_expiry(hours(1)),
     );
     let chain = raw_chain(vec![issued.links[0].clone(), wider]);
@@ -193,7 +194,7 @@ fn a_broken_or_forged_chain_is_refused() {
         &mallory,
         phone.verifying_key(),
         alice.verifying_key(),
-        &publish_under("bob").to_resource(MOUNT),
+        &ResourceCap(publish_under("bob")),
         link_expiry(hours(1)),
     );
     // Linked, but delegating another principal's capability.
@@ -201,7 +202,7 @@ fn a_broken_or_forged_chain_is_refused() {
         &bob,
         phone.verifying_key(),
         mallory.verifying_key(),
-        &publish_under("bob").to_resource(MOUNT),
+        &ResourceCap(publish_under("bob")),
         link_expiry(hours(1)),
     );
     for link in [skipped, regrafted] {
@@ -212,6 +213,42 @@ fn a_broken_or_forged_chain_is_refused() {
     let forged = forged(&issue(&alice, &bob, &publish_under("bob")).links[0]);
     let err = Chain::from_bytes(&chain_bytes(&[forged])).expect_err("forged");
     assert!(matches!(err, ChainError::BadSignature), "{err}");
+}
+
+/// A principal's first link followed by links that do not follow it is refused as broken, before their signatures are checked.
+///
+/// Anyone who holds a principal's first link, as a ticket carries it, can
+/// add links signed with keys of their own. Each such signature verifies,
+/// so only checking the links' issuers first keeps the relay from
+/// verifying all of them.
+#[test]
+fn links_that_do_not_follow_are_refused_before_their_signatures() {
+    let (alice, bob, mallory) = (key(1), key(2), key(9));
+    let issued = issue(&alice, &bob, &publish_under("bob")).links[0].encode();
+    // Signed by mallory, whom nobody delegated to, with the signature broken:
+    // checked first, it would be refused as a bad signature.
+    let junk = Delegation::delegate(
+        &mallory,
+        mallory.verifying_key(),
+        alice.verifying_key(),
+        &ResourceCap(publish_under("bob")),
+        link_expiry(hours(1)),
+    );
+    let chain = chain_bytes(&[issued, forged(&junk), forged(&junk)]);
+    let err = Chain::from_bytes(&chain).expect_err("broken");
+    assert!(matches!(err, ChainError::Broken), "{err}");
+    // A verifier refuses it as unauthorized, like any chain that does not decode.
+    let token = format!(
+        "{CHAIN_PREFIX}{}",
+        data_encoding::BASE32_NOPAD
+            .encode(&chain)
+            .to_ascii_lowercase()
+    );
+    let rejection = verify(&alice_verifier(), &bob, &token).expect_err("broken");
+    assert!(
+        matches!(rejection.code(), moq_net::Error::Unauthorized),
+        "{rejection}"
+    );
 }
 
 #[test]
@@ -326,7 +363,7 @@ fn the_earliest_link_sets_the_expiry() {
 #[test]
 fn a_link_that_never_expires_is_reported() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
-    let cap = publish_under("bob").to_resource(MOUNT);
+    let cap = ResourceCap(publish_under("bob"));
     let forever = Delegation::issue(&alice, bob.verifying_key(), &cap, Expires::Never);
     let chain = raw_chain(vec![forever.clone()]);
     assert_eq!(chain.latest_expiry(), None);
@@ -350,7 +387,7 @@ fn a_link_that_never_expires_is_reported() {
 #[test]
 fn an_expiry_past_the_clock_counts_as_never() {
     let (alice, bob, phone) = (key(1), key(2), key(3));
-    let cap = publish_under("bob").to_resource(MOUNT);
+    let cap = ResourceCap(publish_under("bob"));
     let far = Delegation::issue(&alice, bob.verifying_key(), &cap, Expires::At(u64::MAX));
     let bounded = Delegation::delegate(
         &bob,
@@ -395,14 +432,25 @@ fn a_root_limits_the_grant() {
 #[test]
 fn grants_on_other_resources_are_ignored() {
     let (alice, bob) = (key(1), key(2));
-    let mut cap = publish_under("live/bob").to_resource(MOUNT);
-    cap.grant_prefix(b"secret/app/", Verbs::READ | Verbs::LIST);
-    let chain = raw_chain(vec![Delegation::issue(
-        &alice,
-        bob.verifying_key(),
-        &cap,
-        link_expiry(hours(1)),
-    )]);
+    // `write:moq/live/bob/` and `read,list:secret/app/`.
+    let bytes = resource::wire(
+        resource::VERSION,
+        0,
+        &[
+            (b"moq/live/bob/", 4),
+            (b"moq/live/bob0", 0),
+            (b"secret/app/", 1 | 2),
+            (b"secret/app0", 0),
+        ],
+    );
+    let cap = rcan::OpaqueCapability::decode(&bytes).expect("opaque bytes");
+    let link = Delegation::issue(&alice, bob.verifying_key(), &cap, link_expiry(hours(1)));
+    let chain = Chain::from_bytes(&chain_bytes(&[link.encode()])).expect("a chain");
+    assert_eq!(
+        chain.to_bytes(),
+        chain_bytes(&[link.encode()]),
+        "the bytes ride along"
+    );
     let grant = verify(&alice_verifier(), &bob, &chain.to_token())
         .expect("admitted")
         .grant;
@@ -457,7 +505,7 @@ fn an_auto_delegation_is_refused() {
     let auto = Delegation::auto_delegate(
         &bob,
         phone.verifying_key(),
-        &publish_under("bob").to_resource(MOUNT),
+        &ResourceCap(publish_under("bob")),
         link_expiry(hours(1)),
     );
     let bytes = chain_bytes(&[issued.links[0].encode(), auto.encode()]);
@@ -547,60 +595,28 @@ fn a_peer_id_that_is_no_ed25519_key_rejects() {
     assert!(rejection.reason().contains("ed25519"), "{rejection}");
 }
 
+/// A chain grants what its links carry, so one in memory equals the one its token decodes to.
+///
+/// A pull prefix outside the subscribe prefixes grants no pull, and a link
+/// does not carry it.
 #[test]
-fn a_capability_maps_to_its_resources_and_back() {
-    let capability = MoqCapability::new()
+fn a_new_chain_grants_what_its_token_does() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let stray = MoqCapability::new()
         .with_subscribe(prefix("live"))
-        .with_publish(prefix("live/alice"))
-        .with_pull(prefix("live/alice"));
-    let cap = capability.to_resource(MOUNT);
-    assert_eq!(MoqCapability::from_resource(&cap, MOUNT), capability);
-    let mut expected = ResourceCap::prefix(b"moq/live/", Verbs::READ);
-    expected.grant_prefix(b"moq/live/alice/", Verbs::WRITE | Verbs::USE);
-    assert_eq!(cap, expected);
-    let all = MoqCapability::all().to_resource(MOUNT);
+        .with_pull(prefix("other"));
+    let chain = issue(&alice, &bob, &stray);
+    let parsed: Chain = chain.to_token().parse().expect("decodes");
+    assert_eq!(chain, parsed);
+    assert!(chain.capability().pull.is_empty());
+    alice_verifier()
+        .verify_chain(&chain, &device(&bob), Purpose::Session)
+        .expect("the chain admits as its token does");
+    let delegated = issue(&alice, &bob, &MoqCapability::all())
+        .delegate(&bob, phone.verifying_key(), Some(&stray), hours(1))
+        .expect("narrower");
     assert_eq!(
-        all,
-        ResourceCap::prefix(b"moq/", Verbs::READ | Verbs::WRITE)
+        delegated,
+        delegated.to_token().parse::<Chain>().expect("decodes")
     );
-}
-
-#[test]
-fn the_principal_of_a_token_is_read_without_its_signatures() {
-    let (alice, bob, carol) = (key(1), key(2), key(3));
-    let chain = issue(&alice, &bob, &publish_under("bob"))
-        .delegate(&bob, carol.verifying_key(), None, hours(1))
-        .expect("bob holds the chain");
-    assert_eq!(
-        Chain::principal_of(&chain.to_token()).expect("a principal"),
-        alice.verifying_key()
-    );
-    // Read before any signature is checked.
-    let forged = chain_bytes(&[forged(&chain.links[0])]);
-    let token = format!(
-        "{CHAIN_PREFIX}{}",
-        data_encoding::BASE32_NOPAD
-            .encode(&forged)
-            .to_ascii_lowercase()
-    );
-    assert_eq!(
-        Chain::principal_of(&token).expect("a principal"),
-        alice.verifying_key()
-    );
-    assert!(matches!(
-        token.parse::<Chain>(),
-        Err(ChainError::BadSignature)
-    ));
-    for bad in [
-        "a.jwt".to_owned(),
-        CHAIN_PREFIX.to_owned(),
-        format!(
-            "{CHAIN_PREFIX}{}",
-            data_encoding::BASE32_NOPAD
-                .encode(&chain_bytes(&[vec![2; 8]]))
-                .to_ascii_lowercase()
-        ),
-    ] {
-        assert!(Chain::principal_of(&bad).is_err(), "{bad}");
-    }
 }

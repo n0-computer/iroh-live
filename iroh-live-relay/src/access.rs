@@ -7,21 +7,20 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT,
-    policy::{DynPolicy, PeerRequest, Policy},
+    Grant,
+    policy::{DynPolicy, Policy},
 };
-use moq_auth::{Permissions, serve};
-use moq_ext_access::policy::{Verify, decide_within};
-use moq_net::{Prefix, Prefixes};
+use moq_ext_access::policy::Verify;
+use moq_net::Prefix;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use tokio::sync::watch;
-use tracing::{debug, info};
+use tracing::info;
 
 use crate::{
     Config, Error, OwnPaths, WebSocketFallback,
-    iroh_sessions::{ANON, anonymous_policy, relay_policy},
-    pull::{Client, PullGuard, Pulls},
+    admission::{ANON, Anonymous, identified_policy},
+    paths::{owned_roots, reaches_owned},
     tokens::IrohTokens,
     watched::KeyFile,
 };
@@ -32,8 +31,8 @@ use crate::{
 pub enum AccessMode {
     /// Every session reads every broadcast, and the relay verifies no tokens.
     ///
-    /// Browsers publish under `anon/`, and iroh clients at their own paths.
-    /// Only `--auth-open` selects it.
+    /// Unidentified clients publish under `anon/`, and identified (iroh)
+    /// clients at their own paths. Only `--auth-open` selects it.
     Open,
     /// Token holders get what their token grants, others the `--auth-public-*` prefixes.
     Private,
@@ -41,14 +40,6 @@ pub enum AccessMode {
 
 /// How often the relay checks its JWT key file for changes.
 const FILE_CHECK: Duration = Duration::from_secs(1);
-
-/// The roots of the paths that name an iroh publisher, `live/<id>/...` and `rooms/<id>/...`.
-const OWNED_ROOTS: [&str; 2] = ["live", "rooms"];
-
-/// Reports whether `prefix` covers a path beneath one of the [`OWNED_ROOTS`].
-fn reaches_owned(prefix: &Prefix) -> bool {
-    OWNED_ROOTS.iter().any(|root| prefix.overlaps(root))
-}
 
 /// The access state of a [`Relay`](crate::Relay): its mode, token checks and watched files.
 ///
@@ -59,16 +50,18 @@ fn reaches_owned(prefix: &Prefix) -> bool {
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
-    /// How browser sessions are decided.
-    pub(crate) browsers: Browsers,
+    /// Whether the `--auth-url` server decides unidentified clients, inside moq-relay.
+    pub(crate) auth_server: bool,
+    /// What a session without a credential gets.
+    pub(crate) anonymous: Anonymous,
     /// Decides iroh clients unless the relay got another policy.
     default_iroh: Arc<dyn DynPolicy<EndpointId>>,
     /// Decides iroh clients now: the default, or the one [`set_iroh_policy`](Self::set_iroh_policy) set.
     iroh: Arc<RwLock<Arc<dyn DynPolicy<EndpointId>>>>,
     /// Decides which iroh clients may pull without `--open-pulls`: those with an rcan chain that grants it.
-    pull_tokens: Option<Arc<dyn DynPolicy<EndpointId>>>,
+    pub(crate) pull_tokens: Option<Arc<dyn DynPolicy<EndpointId>>>,
     /// Whether any session that may read a ticket's path may pull it.
-    open_pulls: bool,
+    pub(crate) open_pulls: bool,
     /// The longest a session admitted with a token lasts.
     max_session: Duration,
     /// The longest a token may stay valid from the time it is presented, [`Duration::MAX`] for no bound.
@@ -87,17 +80,6 @@ pub struct Access {
     file_check: Option<Arc<AbortOnDropHandle<()>>>,
 }
 
-/// How the relay decides browser sessions.
-#[derive(Debug, Clone)]
-pub(crate) enum Browsers {
-    /// Every session gets [`browser_grant`](crate::iroh_sessions::browser_grant).
-    Open,
-    /// moq-auth's reference policy decides, with the relay's keys and public prefixes.
-    Reference(Box<serve::Policy>),
-    /// The `--auth-url` server decides, inside moq-relay.
-    AuthServer,
-}
-
 impl Access {
     /// Returns the access mode.
     #[must_use]
@@ -109,7 +91,7 @@ impl Access {
     ///
     /// A client with a token gets what the token grants, and one without a
     /// token gets the public prefixes on a private relay. On an open relay
-    /// it is [`relay_policy`].
+    /// it is [`relay_policy`](crate::relay_policy).
     #[must_use]
     pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
         self.default_iroh.clone()
@@ -124,12 +106,12 @@ impl Access {
     /// # Errors
     ///
     /// Fails with [`Error::AccessConfig`] on an open relay, which serves
-    /// browsers every broadcast whatever the policy.
+    /// unidentified clients every broadcast whatever the policy.
     pub fn set_iroh_policy(&self, policy: impl Policy<EndpointId>) -> Result<(), Error> {
         if self.mode == AccessMode::Open {
             return Err(config_error(
-                "a custom iroh policy needs a private relay, since an open one serves browsers \
-                 every broadcast; replace --auth-open with a private setting, such as a public prefix",
+                "a custom iroh policy needs a private relay, since an open one serves unidentified \
+                 clients every broadcast; replace --auth-open with a private setting, such as a public prefix",
             ));
         }
         info!("the relay decides iroh clients with a custom policy");
@@ -171,7 +153,7 @@ impl Access {
         config.validate()?;
         // Its secret key sits in the relay's data directory, so whoever reads
         // that, from a backup or a shared volume, could mint any chain.
-        if config.auth.rcan.principals.contains(&relay_id) {
+        if config.auth.rcan_principals.contains(&relay_id) {
             return Err(config_error(
                 "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
                  relay's data directory; use a key kept apart from any node",
@@ -183,39 +165,23 @@ impl Access {
         // principal for is refused, never taken for no token at all.
         let tokens =
             (mode == AccessMode::Private).then(|| IrohTokens::new(key_file.clone(), config));
-        let anonymous = config.anonymous();
-        let browsers = match (config.auth.url.is_some(), mode) {
-            (true, _) => Browsers::AuthServer,
-            (false, AccessMode::Open) => Browsers::Open,
-            (false, AccessMode::Private) => {
-                // No keys: the policy refuses a well-formed JWT as `NoKeys`,
-                // and the relay verifies it with its own key file, which
-                // iroh clients use too.
-                let mut reference = serve::Policy::default();
-                reference.public = anonymous.clone();
-                Browsers::Reference(Box::new(reference))
-            }
-        };
-        let anonymous_iroh = match mode {
-            AccessMode::Open => Arc::new(relay_policy()),
-            AccessMode::Private => {
-                anonymous_policy(&anonymous, config.auth.own_paths == OwnPaths::Everyone)
-            }
-        };
-        let default_iroh: Arc<dyn DynPolicy<EndpointId>> = match &tokens {
-            Some(tokens) => Arc::new(Verify::new(tokens.clone()).with_fallback(anonymous_iroh)),
-            None => anonymous_iroh,
-        };
+        let anonymous = Anonymous::new(
+            mode == AccessMode::Open,
+            config.anonymous(),
+            config.auth.own_paths == OwnPaths::Everyone,
+        );
+        let default_iroh = identified_policy(anonymous.clone(), tokens.clone());
         // No fallback: a pull needs a chain, since a JWT never pulls.
         let pull_tokens = tokens
-            .filter(|_| !config.auth.rcan.principals.is_empty())
+            .filter(|_| !config.auth.rcan_principals.is_empty())
             .map(|tokens| {
                 Arc::new(Verify::new(tokens.for_pulls())) as Arc<dyn DynPolicy<EndpointId>>
             });
         let (summary, warnings) = config.describe(mode);
         Ok(Self {
             mode,
-            browsers,
+            auth_server: config.auth.url.is_some(),
+            anonymous,
             iroh: Arc::new(RwLock::new(default_iroh.clone())),
             default_iroh,
             pull_tokens,
@@ -244,7 +210,12 @@ impl Access {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 interval.tick().await;
-                if keys.refresh() {
+                let refresh = keys.clone();
+                // Reading the file blocks, so it runs off the runtime's workers.
+                let changed = tokio::task::spawn_blocking(move || refresh.refresh())
+                    .await
+                    .unwrap_or(false);
+                if changed {
                     changes.send_modify(|count| *count += 1);
                 }
             }
@@ -267,64 +238,18 @@ impl Access {
         self.iroh.read().expect("poisoned").clone()
     }
 
-    /// Returns when a session admitted with a token now reaches `--max-session`.
-    ///
-    /// A bound past the clock's range is no bound, `None`.
-    pub(crate) fn session_bound(&self) -> Option<SystemTime> {
-        SystemTime::now().checked_add(self.max_session)
-    }
-
     /// Returns when a session first admitted at `start` ends on a token that `expires`, and whether `--max-session` ends it first.
+    ///
+    /// `None` is no expiry. A bound past the clock's range is no bound.
     pub(crate) fn session_end(
         &self,
         expires: Option<SystemTime>,
         start: SystemTime,
     ) -> (Option<SystemTime>, bool) {
-        session_end(expires, start.checked_add(self.max_session))
-    }
-
-    /// Starts the pull of `ticket` for a session that named it as `name`, if the session may pull.
-    ///
-    /// A session pulls only if it reads the ticket's path. With
-    /// `--open-pulls` that is enough. Without, the relay's pull policy must
-    /// also accept `request` at the ticket's path, which takes an rcan chain.
-    /// So a session policy that narrows what a chain reads also keeps it
-    /// from pulling. A browser has no request to pass, since a JWT never
-    /// pulls. Returns `None` for a session that reads the path but may not
-    /// pull: it reads what the publisher pushed there.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`Error::PullDenied`] for a session that may not read the
-    /// path, and as [`Pulls::start`] does.
-    pub(crate) async fn start_pull(
-        &self,
-        pulls: &Pulls,
-        client: Client,
-        name: &str,
-        ticket: &BroadcastTicket,
-        reads_ticket: bool,
-        request: Option<&PeerRequest>,
-    ) -> Result<Option<PullGuard>, Error> {
-        if !reads_ticket {
-            return Err(e!(Error::PullDenied {
-                path: ticket.path().clone()
-            }));
+        match start.checked_add(self.max_session) {
+            Some(bound) if expires.is_none_or(|expires| bound < expires) => (Some(bound), true),
+            _ => (expires, false),
         }
-        let may_pull = if self.open_pulls {
-            true
-        } else if let (Some(policy), Some(request)) = (&self.pull_tokens, request) {
-            decide_within(&**policy, request, DECIDE_TIMEOUT)
-                .await
-                .is_ok_and(|auth| auth.grant.allows_subscribe(ticket.path().as_str()))
-        } else {
-            false
-        };
-        if !may_pull {
-            debug!(path = %ticket.path(), "serving the ticket's path without a pull");
-            return Ok(None);
-        }
-        pulls.start(client, name, ticket).map(Some)
     }
 }
 
@@ -355,7 +280,7 @@ impl Config {
             WebSocketFallback::Auto => {
                 self.mode() == AccessMode::Open
                     || is_loopback(self.http_listener().ip())
-                    || !self.auth.public.subscribe.is_empty()
+                    || !self.auth.public_subscribe.is_empty()
             }
         }
     }
@@ -371,23 +296,23 @@ impl Config {
         auth.key.is_some()
             || auth.url.is_some()
             || auth.own_paths != OwnPaths::None
-            || !auth.public.publish.is_empty()
-            || !auth.public.subscribe.is_empty()
-            || !auth.rcan.principals.is_empty()
+            || !auth.public_publish.is_empty()
+            || !auth.public_subscribe.is_empty()
+            || !auth.rcan_principals.is_empty()
     }
 
     /// Returns what a session without a token gets in private mode, rooted at `/`.
-    fn anonymous(&self) -> Permissions {
-        let public = &self.auth.public;
-        Permissions::new(
-            public.publish.iter().cloned().collect::<Prefixes>(),
-            public.subscribe.iter().cloned().collect::<Prefixes>(),
-        )
+    fn anonymous(&self) -> Grant {
+        let auth = &self.auth;
+        Grant {
+            subscribe: auth.public_subscribe.iter().cloned().collect(),
+            publish: auth.public_publish.iter().cloned().collect(),
+        }
     }
 
     /// Reports whether something verifies tokens locally: a key file or a principal.
     fn verifies_tokens(&self) -> bool {
-        self.auth.key.is_some() || !self.auth.rcan.principals.is_empty()
+        self.auth.key.is_some() || !self.auth.rcan_principals.is_empty()
     }
 
     /// Checks the access settings as [`Relay::bind`](crate::Relay::bind) does, without reading any file.
@@ -416,8 +341,8 @@ impl Config {
             _ => {}
         }
         for (flag, prefixes) in [
-            ("--auth-public-publish", &auth.public.publish),
-            ("--auth-public-subscribe", &auth.public.subscribe),
+            ("--auth-public-publish", &auth.public_publish),
+            ("--auth-public-subscribe", &auth.public_subscribe),
         ] {
             // A trailing comma or an empty variable in a list adds `""`, which
             // covers every path: refused unless it stands alone.
@@ -429,15 +354,16 @@ impl Config {
             }
         }
         if let Some(prefix) = auth
-            .public
-            .publish
+            .public_publish
             .iter()
             .find(|prefix| reaches_owned(prefix))
         {
             return Err(config_error(format!(
-                "--auth-public-publish {prefix:?} lets sessions without a token publish at \
-                 live/<id>/... or rooms/<id>/..., where viewers cannot tell them from the real \
-                 publisher; use a prefix outside live/ and rooms/, such as demo"
+                "--auth-public-publish {prefix:?} lets sessions without a token publish at iroh \
+                 publishers' own paths under {}, where viewers cannot tell them from the real \
+                 publisher; use a prefix outside {}, such as demo",
+                owned_roots("or"),
+                owned_roots("and"),
             )));
         }
         if auth.max_token_lifetime.is_zero() {
@@ -452,7 +378,7 @@ impl Config {
             ));
         }
         let admits_a_reader =
-            self.verifies_tokens() || auth.url.is_some() || !auth.public.subscribe.is_empty();
+            self.verifies_tokens() || auth.url.is_some() || !auth.public_subscribe.is_empty();
         if self.mode() == AccessMode::Private && !admits_a_reader {
             return Err(config_error(
                 "this relay would refuse every reader; add --auth-key <PATH>, \
@@ -469,8 +395,8 @@ impl Config {
         let mut warnings = Vec::new();
         if mode == AccessMode::Open {
             summary = format!(
-                "access: open; every session reads everything, browsers publish under {ANON}/ \
-                 and iroh clients at their own paths"
+                "access: open; every session reads everything, unidentified clients publish \
+                 under {ANON}/ and identified (iroh) clients at their own paths"
             );
             warnings.push(
                 "access is open: anyone who reaches the relay reads every broadcast on it; replace \
@@ -480,12 +406,11 @@ impl Config {
         } else {
             summary = format!(
                 "access: private; without a token, subscribe: {}; publish: {}",
-                list(&auth.public.subscribe),
-                list(&auth.public.publish)
+                list(&auth.public_subscribe),
+                list(&auth.public_publish)
             );
             if let Some(prefix) = auth
-                .public
-                .subscribe
+                .public_subscribe
                 .iter()
                 .find(|prefix| prefix.is_empty())
             {
@@ -494,27 +419,40 @@ impl Config {
                      broadcast on this private relay; name the prefixes they may read instead"
                 ));
             } else if let Some(prefix) = auth
-                .public
-                .subscribe
+                .public_subscribe
                 .iter()
                 .find(|prefix| reaches_owned(prefix))
             {
                 warnings.push(format!(
                     "--auth-public-subscribe {prefix:?} lets sessions without a token read iroh \
-                     publishers' broadcasts under live/ or rooms/"
+                     publishers' broadcasts under {}",
+                    owned_roots("or"),
+                ));
+            }
+            if auth.url.is_some() {
+                // TODO(upstream): a grant filter on moq-relay's auth, so the
+                // relay can cut the server's grants to own paths itself.
+                warnings.push(format!(
+                    "--auth-url: the auth server's grants reach unidentified clients as they \
+                     are, so the relay cannot keep them out of iroh publishers' own paths \
+                     under {}; the server must never grant them publishing there",
+                    owned_roots("or"),
                 ));
             }
             if auth.url.is_some() && !self.verifies_tokens() {
                 warnings.push(
-                    "--auth-url decides browsers only, so iroh clients without a public prefix \
-                     are refused; add --auth-key <PATH> or --rcan-principal <KEY> to admit them"
+                    "--auth-url decides unidentified clients only, so identified (iroh) clients \
+                     without a public prefix are refused; add --auth-key <PATH> or \
+                     --rcan-principal <KEY> to admit them"
                         .to_owned(),
                 );
             }
             let http = self.http_listener();
-            let browsers_admitted =
-                auth.url.is_none() && (auth.key.is_some() || !auth.public.subscribe.is_empty());
-            if browsers_admitted && !is_loopback(http.ip()) {
+            // An auth server admits unidentified clients too: browsers still
+            // load the page and the pin over this listener.
+            let unidentified_admitted =
+                auth.url.is_some() || auth.key.is_some() || !auth.public_subscribe.is_empty();
+            if unidentified_admitted && !is_loopback(http.ip()) {
                 warnings.push(format!(
                     "the web viewer on {http} is plain HTTP, and so is the certificate pin it \
                      loads: a browser's token is only as safe as the network; put a TLS proxy in \
@@ -530,7 +468,7 @@ impl Config {
             }
         }
         let anonymous_pulls =
-            mode == AccessMode::Open || auth.public.subscribe.iter().any(reaches_owned);
+            mode == AccessMode::Open || auth.public_subscribe.iter().any(reaches_owned);
         if self.open_pulls && anonymous_pulls {
             warnings.push(
                 "--open-pulls: sessions without a token may make the relay dial any iroh endpoint"
@@ -538,19 +476,6 @@ impl Config {
             );
         }
         (summary, warnings)
-    }
-}
-
-/// Returns when a session whose authorization `expires` ends under `bound`, and whether the bound ends it first.
-///
-/// `None` is no expiry, and no bound.
-pub(crate) fn session_end(
-    expires: Option<SystemTime>,
-    bound: Option<SystemTime>,
-) -> (Option<SystemTime>, bool) {
-    match bound {
-        Some(bound) if expires.is_none_or(|expires| bound < expires) => (Some(bound), true),
-        _ => (expires, false),
     }
 }
 
