@@ -45,7 +45,7 @@
 mod publish;
 mod stats;
 
-pub use moq_ext_json::{ValueError, ValueWriter};
+pub use moq_ext_json::{ValueError, ValueOpts, ValueWriter};
 pub use moq_ext_sources::{Error, SlotState, SourceClosed};
 
 pub use self::{

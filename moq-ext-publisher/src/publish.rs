@@ -911,19 +911,9 @@ impl LocalBroadcast {
     /// ```
     pub fn value_track<T: serde::Serialize>(&self, name: &str) -> Result<ValueWriter<T>, Error> {
         self.check_open()?;
-        let track = self
-            .shared
-            .producer
-            .create_track(
-                name,
-                moq_net::track::Info::default().with_timescale(moq_net::Timescale::MILLI),
-            )
-            .ok_or_else(|| Error::broadcast(moq_net::Error::Duplicate))?;
+        let writer = ValueWriter::new(&self.shared.producer, name).map_err(Error::broadcast)?;
         debug!(parent: &self.shared.span, track = name, "value track created");
-        Ok(ValueWriter::new(
-            track,
-            moq_json::snapshot::Config::default(),
-        ))
+        Ok(writer)
     }
 
     /// Returns the raw video source this broadcast encodes, if any.
