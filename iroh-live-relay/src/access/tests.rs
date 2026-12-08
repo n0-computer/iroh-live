@@ -3,6 +3,7 @@ use iroh_live_node::{
     SessionRequest,
     policy::{Event, PeerRequest, PublishOwnPaths},
 };
+use moq_net::SessionError;
 
 use super::*;
 use crate::default_path_ownership;
@@ -229,14 +230,15 @@ fn a_private_relay_never_takes_a_credential_for_none() {
         ] {
             let rejection = iroh_client(access, session.clone())
                 .expect_err(&format!("{name}: {session:?} took for anonymous"));
-            assert!(
-                matches!(rejection.code(), moq_net::Error::Unauthorized),
+            assert_eq!(
+                rejection.code(),
+                &SessionError::Unauthorized,
                 "{name}: {rejection}"
             );
         }
     }
     // A chain on a relay that verifies only JWTs, and the other way round.
-    let chain = format!("{}x", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+    let chain = "rcan2:x";
     let rejection =
         iroh_client(&keyed, SessionRequest::default().with_token(chain)).expect_err("no principal");
     assert!(rejection.reason().contains("no rcan chains"), "{rejection}");
@@ -444,6 +446,26 @@ fn an_auth_url_on_plain_http_warns() {
     assert!(!warns("127.0.0.1:4443"));
 }
 
+/// With `--auth-url` the relay cannot cut the server's grants to own paths, and warns that the server must.
+#[test]
+fn an_auth_url_warns_that_the_server_keeps_own_paths() {
+    let access = load(&[
+        "--auth-url",
+        "https://auth.example",
+        "--bind",
+        "127.0.0.1:0",
+    ])
+    .expect("private");
+    assert!(
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("--auth-url") && warning.contains("live/ or rooms/")),
+        "{:?}",
+        access.warnings
+    );
+}
+
 /// `--auth-url` with a principal: the server decides browsers, and the principal's chains decide iroh clients.
 #[test]
 fn an_auth_url_with_a_principal_decides_iroh_clients_by_chain() {
@@ -507,6 +529,7 @@ fn the_session_bound_runs_from_the_first_admission() {
     assert_eq!(end, Some(start + Duration::from_secs(3600)));
     let soon = SystemTime::now() + Duration::from_secs(60);
     assert_eq!(access.session_end(Some(soon), start), (Some(soon), false));
+    assert_eq!(access.session_end(None, start), (end, true));
 }
 
 /// The relay's own endpoint id is no principal: its secret key sits in the relay's data directory.
@@ -542,4 +565,42 @@ fn a_public_publish_prefix_may_not_reach_the_rules_domain() {
     };
     assert!(message.contains("studio/"), "{message}");
     assert!(!message.contains("live/"), "{message}");
+}
+
+/// A live session whose token expired keeps the public area at most, and a new one with that token is refused.
+#[test]
+fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
+    let team = iroh::SecretKey::generate();
+    let device = iroh::SecretKey::generate();
+    let principal = team.public().to_string();
+    let expired = moq_ext_access::policy::Chain::issue(
+        team.as_signing_key(),
+        device.public().as_verifying_key(),
+        &moq_ext_access::policy::MoqCapability::all(),
+        SystemTime::now() - Duration::from_secs(60),
+    )
+    .to_token();
+    let decide = |access: &Access, event| {
+        let session = SessionRequest::default().with_token(expired.clone());
+        let request = PeerRequest::new(device.public(), session, event);
+        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+    };
+    let with_area = load(&[
+        "--rcan-principal",
+        &principal,
+        "--auth-public-subscribe",
+        "demo",
+    ])
+    .expect("private");
+    let rejection = decide(&with_area, Event::Connect).expect_err("an expired token");
+    assert!(matches!(rejection.code(), SessionError::Expired));
+    let live = decide(&with_area, Event::Reauthorize)
+        .expect("the public area")
+        .grant;
+    assert!(live.allows_subscribe("demo/stage"));
+    assert!(!live.allows_subscribe("private/stage"));
+    assert!(live.publish.is_empty());
+    // Without a public area the live session is refused too.
+    let closed = load(&["--rcan-principal", &principal]).expect("private");
+    decide(&closed, Event::Reauthorize).expect_err("no public area");
 }

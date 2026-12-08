@@ -152,7 +152,7 @@ fn an_expired_link_rejects_as_expired() {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1),
     );
     let rejection = verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("rejected");
-    assert!(matches!(rejection.code(), moq_net::Error::Expired));
+    assert_eq!(rejection.code(), &SessionError::Expired);
 }
 
 #[test]
@@ -165,8 +165,9 @@ fn an_expired_chain_from_someone_else_is_unauthorized_not_expired() {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1),
     );
     let rejection = verify(&alice_verifier(), &bob, &chain.to_token()).expect_err("rejected");
-    assert!(
-        matches!(rejection.code(), moq_net::Error::Unauthorized),
+    assert_eq!(
+        rejection.code(),
+        &SessionError::Unauthorized,
         "{:?}",
         rejection.code()
     );
@@ -245,10 +246,7 @@ fn links_that_do_not_follow_are_refused_before_their_signatures() {
             .to_ascii_lowercase()
     );
     let rejection = verify(&alice_verifier(), &bob, &token).expect_err("broken");
-    assert!(
-        matches!(rejection.code(), moq_net::Error::Unauthorized),
-        "{rejection}"
-    );
+    assert_eq!(rejection.code(), &SessionError::Unauthorized, "{rejection}");
 }
 
 #[test]
@@ -595,8 +593,28 @@ fn a_peer_id_that_is_no_ed25519_key_rejects() {
     assert!(rejection.reason().contains("ed25519"), "{rejection}");
 }
 
-/// The chain bound that a build without the `rcan` feature knows is this module's.
+/// A chain grants what its links carry, so one in memory equals the one its token decodes to.
+///
+/// A pull prefix outside the subscribe prefixes grants no pull, and a link
+/// does not carry it.
 #[test]
-fn the_shared_chain_bound_is_the_verifiers() {
-    assert_eq!(MAX_CHAIN_BYTES, 1 + MAX_LINKS * (2 + MAX_LINK_BYTES));
+fn a_new_chain_grants_what_its_token_does() {
+    let (alice, bob, phone) = (key(1), key(2), key(3));
+    let stray = MoqCapability::new()
+        .with_subscribe(prefix("live"))
+        .with_pull(prefix("other"));
+    let chain = issue(&alice, &bob, &stray);
+    let parsed: Chain = chain.to_token().parse().expect("decodes");
+    assert_eq!(chain, parsed);
+    assert!(chain.capability().pull.is_empty());
+    alice_verifier()
+        .verify_chain(&chain, &device(&bob), Purpose::Session)
+        .expect("the chain admits as its token does");
+    let delegated = issue(&alice, &bob, &MoqCapability::all())
+        .delegate(&bob, phone.verifying_key(), Some(&stray), hours(1))
+        .expect("narrower");
+    assert_eq!(
+        delegated,
+        delegated.to_token().parse::<Chain>().expect("decodes")
+    );
 }

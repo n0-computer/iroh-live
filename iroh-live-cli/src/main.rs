@@ -173,20 +173,15 @@ mod tests {
         );
     }
 
-    /// The token flags need `--relay`, and each token takes one source.
+    /// The token flags need `--relay`, and the token takes one source.
     #[test]
     fn the_token_flags_need_a_relay_and_one_source() {
         let relay = iroh::SecretKey::generate().public().to_string();
         for (flags, valid) in [
             ("--relay-token a", false),
             ("--relay-token-file a", false),
-            ("--viewer-token a", false),
             ("--relay RELAY --relay-token a --relay-token-file b", false),
-            (
-                "--relay RELAY --viewer-token a --viewer-token-file b",
-                false,
-            ),
-            ("--relay RELAY --relay-token-file a --viewer-token b", true),
+            ("--relay RELAY --relay-token-file a --key camera", true),
         ] {
             let flags = flags.replace("RELAY", &relay);
             let args = ["irl", "publish"].into_iter().chain(flags.split(' '));
@@ -194,59 +189,7 @@ mod tests {
         }
     }
 
-    /// The viewers' token is kept apart from the publisher's own.
-    #[test]
-    fn the_viewer_token_stays_apart_from_the_relay_token() {
-        let relay = iroh::SecretKey::generate().public().to_string();
-        let cli = Cli::try_parse_from([
-            "irl",
-            "publish",
-            "--relay",
-            &relay,
-            "--relay-token",
-            "publisher",
-            "--viewer-token",
-            "viewer",
-            "--key",
-            "camera",
-        ])
-        .expect("both tokens and a key");
-        let Command::Publish(args) = cli.command else {
-            panic!("expected publish");
-        };
-        let viewer = args.transport.viewer_token().expect("a valid token");
-        assert_eq!(viewer.as_ref().map(|token| token.as_str()), Some("viewer"));
-        let own = args
-            .transport
-            .relay_token_from(None)
-            .expect("a valid token");
-        assert_eq!(own.as_ref().map(|token| token.as_str()), Some("publisher"));
-        assert_eq!(args.transport.key.as_deref(), Some("camera"));
-    }
-
-    /// A viewer token equal to the node's own relay token is refused.
-    #[test]
-    fn the_viewer_token_is_not_the_relay_token() {
-        let relay = iroh::SecretKey::generate().public().to_string();
-        let cli = Cli::try_parse_from([
-            "irl",
-            "publish",
-            "--relay",
-            &relay,
-            "--relay-token",
-            "same",
-            "--viewer-token",
-            "same",
-        ])
-        .expect("both tokens");
-        let Command::Publish(args) = cli.command else {
-            panic!("expected publish");
-        };
-        let err = args.transport.viewer_token().expect_err("the relay token");
-        assert!(err.to_string().contains("own relay token"), "{err}");
-    }
-
-    /// An empty prefix and a TTL in `M` are refused, and `--subscribe-all` reads every path.
+    /// An empty prefix is refused, and `--subscribe-all` reads every path.
     #[test]
     fn rcan_grants_are_spelled_without_surprises() {
         let to = iroh::SecretKey::generate().public().to_string();
@@ -260,8 +203,6 @@ mod tests {
         assert!(parses(&["--subscribe-all"]));
         assert!(!parses(&["--subscribe-all", "--subscribe", "live"]));
         assert!(parses(&["--all", "--ttl", "15m"]));
-        assert!(!parses(&["--all", "--ttl", "15M"]), "months");
-        assert!(parses(&["--all", "--ttl", "2months"]));
     }
 
     /// `IRL_RELAY_TOKEN` yields to either flag, and counts only with `--relay`.

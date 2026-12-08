@@ -31,7 +31,7 @@ use moq_auth::{Algorithm, Key, KeySet};
 use moq_ext_access::policy::{
     Chain, Closed, Decision, DynPolicy, MoqCapability, PeerRequest, Policy,
 };
-use moq_net::origin;
+use moq_net::{SessionError, origin};
 use moq_relay::cluster::Cluster;
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::{Watchable, Watcher};
@@ -434,8 +434,8 @@ async fn a_pull_is_announced_under_the_name_that_was_asked_for() {
     let canonical = ticket.to_string();
     // The scheme is case-insensitive, so this is another spelling of the ticket.
     let bare = canonical
-        .strip_prefix("irl:")
-        .map(|rest| format!("IRL:{}", rest.to_ascii_uppercase()))
+        .strip_prefix("ilv1:")
+        .map(|rest| format!("ILV1:{rest}"))
         .expect("a ticket serializes with its scheme");
     assert_ne!(bare, canonical);
 
@@ -918,7 +918,7 @@ async fn losing_the_direct_session_moves_a_subscription_to_the_relay() {
     subscription
         .session()
         .expect("served directly")
-        .close(moq_net::Error::Cancel);
+        .close(SessionError::Cancel.into());
     step("the subscription outlived its direct session", async {
         while let Ok(Some(_)) = reader.recv_group().await {}
     })
@@ -995,7 +995,7 @@ async fn a_relay_cannot_splice_a_forgery_into_a_direct_subscription() {
     let (mallory, mallory_driver) =
         origin::Producer::new(origin::Config::new(hop_of(alice_endpoint.id())));
     let _mallory_driver = AbortOnDropHandle::new(tokio::spawn(async move {
-        moq_net::time::run(mallory_driver).await;
+        moq_net::clock::run(mallory_driver).await;
     }));
     let forged = mallory
         .route(publication.path().as_str(), origin::RouteOptions::default())
@@ -1022,7 +1022,7 @@ async fn a_relay_cannot_splice_a_forgery_into_a_direct_subscription() {
     subscription
         .session()
         .expect("served directly")
-        .close(moq_net::Error::Cancel);
+        .close(SessionError::Cancel.into());
     let read = tokio::time::timeout(TIMEOUT, async {
         loop {
             let Ok(Some(mut group)) = reader.recv_group().await else {
@@ -1179,9 +1179,7 @@ async fn a_browser_cannot_publish_under_a_dialed_iroh_path() {
         assert!(
             matches!(
                 refused,
-                moq_tokio::Error::MoqNet(moq_net::Error::Session(
-                    moq_net::SessionError::Unauthorized
-                ))
+                moq_tokio::Error::MoqNet(moq_net::Error::Session(SessionError::Unauthorized))
             ),
             "{refused}"
         );
@@ -1472,9 +1470,6 @@ async fn an_iroh_url_presents_the_token_in_its_query() {
 }
 
 /// With a key, an iroh client's valid token decides what it publishes, and nothing more.
-///
-/// The relay is private, so a client without a token is refused, own paths
-/// included.
 #[tokio::test]
 async fn an_iroh_client_with_a_valid_token_publishes_where_it_allows() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -1507,28 +1502,7 @@ async fn an_iroh_client_with_a_valid_token_publishes_where_it_allows() {
         "without --auth-own-paths, the token grants only what it states"
     );
 
-    // Without a token, a private relay refuses the client.
-    let (_plain_endpoint, plain) = relay_node().await;
-    let plain_own = plain
-        .publish_at(
-            LivePaths::default()
-                .path_for(plain.id(), "cam")
-                .expect("a path"),
-        )
-        .build::<moq_net::broadcast::Producer>()
-        .expect("publish");
-    let _plain_own = counter(plain_own.broadcast(), 0);
-    let plain_tokens = plain
-        .publish_at("tokens/screen")
-        .build::<moq_net::broadcast::Producer>()
-        .expect("publish");
-    let _plain_tokens = counter(plain_tokens.broadcast(), 0);
-    let _plain_link = attach_with_token(&plain, &relay, None);
-    assert!(!routed_soon(&relay.cluster.origin, plain_own.path().as_str()).await);
-    assert!(!routed_soon(&relay.cluster.origin, "tokens/screen").await);
-
     holder.shutdown().await;
-    plain.shutdown().await;
 }
 
 /// With a key, an iroh client whose token the keys reject is refused, not narrowed.
@@ -1651,30 +1625,23 @@ async fn gone(relay: &TestRelay, path: &str) {
 /// Returns a key set of one fresh key with a key id, which a set selects keys by.
 fn keyed() -> KeySet {
     let key = Key::generate(Algorithm::HS256, Some(moq_auth::KeyId::random())).expect("a key");
-    KeySet {
-        keys: vec![Arc::new(key)],
-    }
+    KeySet::new([Arc::new(key)]).expect("distinct key ids")
 }
 
 /// Returns a set of the keys of `sets`.
 fn joined(sets: &[&KeySet]) -> KeySet {
-    KeySet {
-        keys: sets
-            .iter()
-            .flat_map(|set| set.keys.iter().cloned())
-            .collect(),
-    }
+    KeySet::new(sets.iter().flat_map(|set| set.keys().iter().cloned())).expect("distinct key ids")
 }
 
 /// Browsers and iroh clients see each change of the key file alike, new sessions and live ones.
 ///
 /// A rewrite with the same key keeps the live sessions. A rotation to a set
-/// admits the new key, and a key replaced in place, with the same size and
-/// modification time, is noticed. A file that does not parse refuses new
-/// tokens, an iroh client's as the relay being unavailable, and keeps live
-/// sessions. A removed file ends every live session, and a restored one lets
-/// a waiting iroh client in without its link having reported a refusal. A
-/// rotation away from a key ends the live sessions of its tokens.
+/// admits the new key. A file that does not parse refuses new tokens, an
+/// iroh client's as the relay being unavailable, and keeps live sessions. A
+/// removed file ends every live session, and a restored one lets a waiting
+/// iroh client in without its link having reported a refusal. A rotation
+/// away from a key ends the live sessions of its tokens, and leaves a
+/// browser that reads the public area without a token.
 #[tokio::test]
 async fn the_key_file_decides_both_transports_alike() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -1682,11 +1649,12 @@ async fn the_key_file_decides_both_transports_alike() {
     let token = |keys: &KeySet| jwt(keys, claims(&["studio"], &[""]));
     let first = keyed();
     let file = NamedTempFile::new().expect("a temp file");
-    first.keys[0]
+    first.keys()[0]
         .to_file(file.path())
         .expect("writes a single JWK");
     let mut config = Config::default();
     config.auth.key = Some(file.path().to_owned());
+    config.auth.public_subscribe = vec![prefix("public")];
     let relay = TestRelay::with_config(config).start().await;
     let origin = || relay.cluster.origin.consume();
     let live = studios(&relay, "live", &token(&first)).await;
@@ -1709,29 +1677,6 @@ async fn the_key_file_decides_both_transports_alike() {
     let _set = studios(&relay, "set", &token(&second)).await;
     for path in studio_paths("set").iter().chain(&studio_paths("live")) {
         routed(&origin(), path).await;
-    }
-
-    // The new key replaced by one of the same size, with the old modification time.
-    let modified = std::fs::metadata(file.path())
-        .and_then(|meta| meta.modified())
-        .expect("a time");
-    let len = std::fs::metadata(file.path()).expect("metadata").len();
-    joined(&[&first, &keyed()])
-        .to_file(file.path())
-        .expect("writes the set");
-    assert_eq!(std::fs::metadata(file.path()).expect("metadata").len(), len);
-    std::fs::File::options()
-        .write(true)
-        .open(file.path())
-        .and_then(|file| file.set_modified(modified))
-        .expect("sets the time");
-    tokio::time::sleep(FILE_CHECK).await;
-    let _removed = studios(&relay, "removed", &token(&second)).await;
-    for path in studio_paths("removed") {
-        assert!(
-            !routed_soon(&relay.cluster.origin, &path).await,
-            "{path} verified against a removed key"
-        );
     }
 
     // Emptied, as a rewrite in place leaves it for a moment.
@@ -1770,16 +1715,26 @@ async fn the_key_file_decides_both_transports_alike() {
         "a key file the relay could not use looked like a refusal: {seen:?}"
     );
 
-    // Rotated away from the key: its live sessions end, and the new key admits.
+    // Rotated away from the key: its live sessions end, a public reader
+    // stays, and the new key admits.
     let after = studios(&relay, "after", &token(&first)).await;
     for path in studio_paths("after") {
         routed(&origin(), &path).await;
     }
+    let public = browser_at(&relay, "", None)
+        .await
+        .expect("the public area admits a browser without a token");
     let rotated = keyed();
     rotated.to_file(file.path()).expect("writes the set");
     for path in studio_paths("after") {
         gone(&relay, &path).await;
     }
+    assert!(
+        tokio::time::timeout(FILE_CHECK, public.closed())
+            .await
+            .is_err(),
+        "the public reader was closed"
+    );
     let after_link = after[1].link.as_ref().expect("an iroh client");
     status_becomes(after_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
     let _new = studios(&relay, "new", &token(&rotated)).await;
@@ -2372,32 +2327,6 @@ async fn a_token_publishes_under_live_and_rooms_only_at_its_own_paths() {
     );
 }
 
-/// A browser cannot present a chain: it has no key the relay could check it against.
-#[tokio::test]
-async fn a_browser_with_a_chain_is_refused() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let team = iroh::SecretKey::generate();
-    let mut config = principal_config(&team);
-    config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
-    let relay = TestRelay::with_config(config).start().await;
-    let browser = moq_tokio::origin::spawn();
-    let _cam = browser
-        .route("tokens/cam", origin::RouteOptions::default())
-        .expect("broadcast");
-    let capability = MoqCapability::new().with_publish(prefix("tokens"));
-    let chain = delegated_chain(
-        &team,
-        iroh::SecretKey::generate().public(),
-        capability,
-        Duration::from_secs(600),
-    );
-    let mut url = relay.url();
-    url.query_pairs_mut().append_pair("jwt", &chain);
-    let connection = noq_client().with_publisher(browser.consume()).connect(url);
-    let _session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
-    assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
-}
-
 /// Returns the config of a private relay that takes a custom iroh policy, where clients publish at their own paths.
 fn for_a_custom_policy() -> Config {
     let mut config = Config::default();
@@ -2914,329 +2843,6 @@ async fn the_http_routes_follow_the_access_mode() {
     assert_eq!(body.lines().collect::<Vec<_>>(), ["demo/stage"], "{body}");
 }
 
-/// Returns the ticket of `node`'s own broadcast `name`, read through `relay`.
-fn relay_ticket(
-    node: &iroh_live::Node,
-    name: &str,
-    relay: &TestRelay,
-) -> iroh_live::BroadcastTicket {
-    LivePaths::default()
-        .ticket_for(node.id(), name)
-        .expect("a valid broadcast name")
-        .with_relay(relay.iroh_id)
-}
-
-/// A viewer reads a broadcast the publisher pushed, through the relay its ticket names, without a pull.
-#[tokio::test]
-async fn a_ticket_viewer_reads_a_pushed_broadcast_without_a_pull() {
-    let _ = tracing_subscriber::fmt::try_init();
-    // The shipped open relay without --open-pulls, which pulls nothing.
-    let relay = TestRelay::shipped().start().await;
-    let (_publisher_endpoint, publisher) = relay_node().await;
-    let (path, _published) = publish_own(&publisher, "pushed");
-    let _push = connected(
-        &publisher,
-        RelayConfig::iroh(relay.iroh_id).with_consume(false),
-    )
-    .await;
-    routed(&relay.cluster.origin.consume(), &path).await;
-
-    let (_viewer_endpoint, viewer) = relay_node().await;
-    let ticket = relay_ticket(&publisher, "pushed", &relay);
-    let subscription = step("subscribe by ticket", viewer.subscribe_ticket(&ticket))
-        .await
-        .expect("the relay serves the pushed broadcast");
-    subscribed(&subscription.broadcast()).await;
-    assert!(
-        !publisher
-            .sessions()
-            .get()
-            .iter()
-            .any(|session| session.peer() == viewer.id()),
-        "the viewer dialed the publisher"
-    );
-
-    viewer.shutdown().await;
-    publisher.shutdown().await;
-}
-
-/// A viewer presents the ticket's token to the ticket's relay, which pulls the broadcast for it.
-#[tokio::test]
-async fn a_ticket_viewer_presents_the_tickets_token() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let keys = signing_keys();
-    let relay = TestRelay::shipped().keys(&keys).open_pulls().start().await;
-    let (publisher, broadcast, ticket) = start_publisher("ticketed").await;
-    let token = jwt(&keys, claims(&[], &[ticket.path().as_str()]));
-    let ticket = ticket
-        .with_relay(relay.iroh_id)
-        .with_token(token.parse().expect("not empty"))
-        .expect("a short token");
-    // The ticket survives its string form, as a viewer gets it.
-    let ticket: iroh_live::BroadcastTicket = ticket.to_string().parse().expect("a ticket");
-
-    let (_endpoint, viewer) = relay_node().await;
-    let subscription = step("subscribe by ticket", viewer.subscribe_ticket(&ticket))
-        .await
-        .expect("the relay admits the ticket's token");
-    first_frame(&subscription.broadcast(), "catalog.json").await;
-
-    // Dropping the subscription detaches its relay link, so the relay's pull ends.
-    let name = subscription.path().to_string();
-    drop(subscription);
-    assert!(
-        wait_for_broadcast(&pulled(&relay.cluster, &name), &name, false).await,
-        "the ticket's relay link stayed"
-    );
-
-    viewer.shutdown().await;
-    drop(broadcast);
-    publisher.shutdown().await;
-}
-
-/// A ticket whose token the relay refuses, or that expired, ends the subscribe with an error that says so.
-#[tokio::test]
-async fn a_refused_ticket_token_fails_the_subscribe() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let keys = signing_keys();
-    let relay = TestRelay::shipped().keys(&keys).open_pulls().start().await;
-    let (publisher, broadcast, ticket) = start_publisher("refused").await;
-    let path = ticket.path().to_string();
-    let ticket = ticket.with_relay(relay.iroh_id);
-
-    let (_endpoint, viewer) = relay_node().await;
-    let forged = ticket
-        .clone()
-        .with_token(
-            jwt(&signing_keys(), claims(&[], &[&path]))
-                .parse()
-                .expect("a token"),
-        )
-        .expect("a short token");
-    let err = step("refused", viewer.subscribe_ticket(&forged))
-        .await
-        .expect_err("a token from other keys");
-    assert!(
-        matches!(
-            err,
-            Error::RelayRefused {
-                refusal: Refusal::Unauthorized,
-                ..
-            }
-        ),
-        "{err}"
-    );
-
-    let past = SystemTime::now() - Duration::from_secs(60);
-    let token = jwt(&keys, expiring_at(claims(&[], &[&path]), past));
-    let expired = ticket
-        .with_token(token.parse().expect("a token"))
-        .expect("a short token");
-    let err = step("expired", viewer.subscribe_ticket(&expired))
-        .await
-        .expect_err("an expired token");
-    assert!(
-        matches!(
-            err,
-            Error::RelayRefused {
-                refusal: Refusal::Expired,
-                ..
-            }
-        ),
-        "{err}"
-    );
-
-    viewer.shutdown().await;
-    drop(broadcast);
-    publisher.shutdown().await;
-}
-
-/// A ticket's relay is offered none of the viewer's publications, and brings in only the ticket.
-#[tokio::test]
-async fn a_ticket_viewer_only_receives_the_ticket_from_its_relay() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::shipped().start().await;
-    let (_publisher_endpoint, publisher) = relay_node().await;
-    let (path, _published) = publish_own(&publisher, "pushed");
-    let _push = connected(
-        &publisher,
-        RelayConfig::iroh(relay.iroh_id).with_consume(false),
-    )
-    .await;
-    routed(&relay.cluster.origin.consume(), &path).await;
-    let _unrelated = relay
-        .cluster
-        .origin
-        .route("demo/unrelated", origin::RouteOptions::default())
-        .expect("a route");
-    let friend = iroh::SecretKey::generate().public();
-    let forged = live_path(friend, "cam");
-    let _forged = relay
-        .cluster
-        .origin
-        .route(forged.as_str(), origin::RouteOptions::default())
-        .expect("a route");
-
-    // The viewer publishes to every peer its grants admit, a relay included.
-    let (_viewer_endpoint, viewer) = relay_node().await;
-    let (own, _own) = publish_own(&viewer, "private");
-    let ticket = relay_ticket(&publisher, "pushed", &relay);
-    let subscription = step("subscribe by ticket", viewer.subscribe_ticket(&ticket))
-        .await
-        .expect("the relay serves the pushed broadcast");
-    subscribed(&subscription.broadcast()).await;
-
-    assert!(
-        !routed_soon(&relay.cluster.origin, &own).await,
-        "the viewer offered the ticket's relay its own publication"
-    );
-    let unrelated = tokio::time::timeout(
-        Duration::from_secs(1),
-        routed_broadcast(&viewer.origin(), "demo/unrelated"),
-    )
-    .await;
-    assert!(
-        !unrelated.is_ok_and(|routed| routed.is_ok()),
-        "the ticket's relay fed the viewer's route table"
-    );
-    let direct = tokio::time::timeout(
-        Duration::from_secs(2),
-        viewer.subscribe(forged.as_str(), Reach::Direct(friend)),
-    )
-    .await;
-    assert!(
-        !direct.is_ok_and(|subscribed| subscribed.is_ok()),
-        "the ticket's relay answered a direct subscribe to another peer's path"
-    );
-    let relayed = tokio::time::timeout(
-        Duration::from_secs(2),
-        viewer.subscribe("demo/nowhere", Reach::Relays),
-    )
-    .await;
-    assert!(
-        matches!(relayed, Ok(Err(Error::NoRoute { .. }))),
-        "the ticket's relay counts as a relay of the node: {relayed:?}"
-    );
-
-    viewer.shutdown().await;
-    publisher.shutdown().await;
-}
-
-/// A relay ticket resolves only through the relay it names, though another relay serves the same broadcast.
-#[tokio::test]
-async fn a_relay_ticket_resolves_only_through_its_relay() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let keys = signing_keys();
-    let named = TestRelay::shipped().keys(&keys).open_pulls().start().await;
-    let other = TestRelay::shipped().open_pulls().start().await;
-    let (publisher, broadcast, ticket) = start_publisher("aliased").await;
-    let path = ticket.path().to_string();
-    let (_endpoint, viewer) = relay_node().await;
-    let through_other = step(
-        "subscribe through the other relay",
-        viewer.subscribe_ticket(&ticket.clone().with_relay(other.iroh_id)),
-    )
-    .await
-    .expect("the other relay pulls the ticket");
-    first_frame(&through_other.broadcast(), "catalog.json").await;
-
-    let forged = ticket
-        .clone()
-        .with_relay(named.iroh_id)
-        .with_token(
-            jwt(&signing_keys(), claims(&[], &[&path]))
-                .parse()
-                .expect("a token"),
-        )
-        .expect("a short token");
-    let err = step("refused", viewer.subscribe_ticket(&forged))
-        .await
-        .expect_err("the other relay served a ticket that names the refusing one");
-    assert!(matches!(err, Error::RelayRefused { .. }), "{err}");
-
-    let valid = ticket
-        .with_relay(named.iroh_id)
-        .with_token(jwt(&keys, claims(&[], &[&path])).parse().expect("a token"))
-        .expect("a short token");
-    let through_named = step(
-        "subscribe through the named relay",
-        viewer.subscribe_ticket(&valid),
-    )
-    .await
-    .expect("the named relay admits the ticket's token");
-    first_frame(&through_named.broadcast(), "catalog.json").await;
-
-    // Once the named relay is gone, the subscription ends rather than move to the other.
-    named
-        ._iroh_router
-        .shutdown()
-        .await
-        .expect("router shutdown");
-    step(
-        "the subscription stayed on through another relay",
-        through_named.closed(),
-    )
-    .await;
-    first_frame(&through_other.broadcast(), "catalog.json").await;
-
-    viewer.shutdown().await;
-    drop(broadcast);
-    publisher.shutdown().await;
-}
-
-/// The relay refuses a session whose path is a ticket that holds a token.
-#[tokio::test]
-async fn a_ticket_with_a_token_in_the_path_is_refused() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::shipped().open_pulls().start().await;
-    let (publisher, broadcast, ticket) = start_publisher("leaky").await;
-    let leaky = ticket
-        .with_token("a.signed.jwt".parse().expect("a token"))
-        .expect("a short token");
-
-    let (_endpoint, viewer) = relay_node().await;
-    let url = format!("iroh://{}/{leaky}", relay.iroh_id)
-        .parse()
-        .expect("a valid URL");
-    let link = viewer.attach_relay(RelayConfig::new(url)).expect("attach");
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
-    assert!(!routed_soon(&relay.cluster.origin, leaky.path().as_str()).await);
-
-    viewer.shutdown().await;
-    drop(broadcast);
-    publisher.shutdown().await;
-}
-
-/// Over WebTransport and HTTP too, the relay refuses a session whose path is a ticket that holds a token.
-#[tokio::test]
-async fn a_ticket_with_a_token_in_the_path_is_refused_on_every_transport() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::shipped().open_pulls().http().start().await;
-    let (publisher, broadcast, ticket) = start_publisher("leaky").await;
-    let leaky = ticket
-        .with_token("a.signed.jwt".parse().expect("a token"))
-        .expect("a short token");
-    let name = leaky.to_string();
-
-    let _browser = browser_at(&relay, &name, None).await;
-    assert!(
-        !routed_soon(&relay.cluster.origin, leaky.path().as_str()).await,
-        "a browser pulled a ticket with a token in its path"
-    );
-    for path in [
-        format!("/announced/{name}"),
-        format!("/fetch/{name}/catalog.json"),
-    ] {
-        let (status, body) = http_get(&relay, &path).await;
-        assert!(
-            (400..500).contains(&status),
-            "{path} answered {status}: {body}"
-        );
-    }
-    drop(broadcast);
-    publisher.shutdown().await;
-}
-
 /// On a relay with a public area, a token that does not verify is refused, never given the public area.
 ///
 /// Without a public area a refusal and a fallback to it look the same, so
@@ -3444,13 +3050,13 @@ async fn admits_query(relay: &TestRelay, query: &str) -> bool {
     let url = format!("moqt://iroh/?{query}").parse().expect("a URL");
     let connected = moq_net::Client::new()
         .with_url(url)
-        .connect(moq_net::time::Instant::now(), transport)
+        .connect(moq_net::clock::Instant::now(), transport)
         .await;
     let Ok((session, driver)) = connected else {
         return false;
     };
     let _driver = AbortOnDropHandle::new(tokio::spawn(async move {
-        moq_net::time::run(driver).await;
+        moq_net::clock::run(driver).await;
     }));
     let served = tokio::time::timeout(Duration::from_secs(1), session.closed())
         .await

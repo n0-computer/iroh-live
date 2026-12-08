@@ -11,7 +11,11 @@
 //! sessions could come through these admissions too, and moq-relay's
 //! session supervision could replace the iroh handler's own session control.
 
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+    time::SystemTime,
+};
 
 use iroh_live_node::{
     SessionRequest,
@@ -25,8 +29,7 @@ use tracing::{Instrument, debug, info, info_span};
 
 use crate::{
     Access,
-    admission::HeldPull,
-    iroh_sessions::requested_ticket,
+    admission::{HeldPull, requested_ticket},
     pull::{self, Pulls},
     watched::unavailable,
 };
@@ -40,43 +43,28 @@ use crate::{
 /// A session whose path names a ticket reads the ticket's broadcast at that
 /// name, and is decided at the broadcast's path, so its token must reach that
 /// path. It holds a pull of the broadcast while it runs, if
-/// [`Access::start_pull`] lets it. A session that reads the ticket's path but
+/// [`Access::pull_ticket`] lets it. A session that reads the ticket's path but
 /// may not pull reads what the publisher pushed there.
 ///
 /// A token a session presents in band later is bounded by `--max-session`
 /// from the session's first admission, so renewing it never extends the
 /// session.
 pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Access) {
-    // Yields the id of a session that ended, or `None` for an attached credential.
+    // The tasks that hold the leases, each with its session's start, which
+    // it releases when it ends or panics.
     let mut held = JoinSet::new();
-    // When each live session was first admitted, by its id.
-    let mut started: HashMap<String, SystemTime> = HashMap::new();
+    let mut starts = Starts::default();
     loop {
         let admission = tokio::select! {
             admission = admissions.next() => match admission {
                 Some(admission) => admission,
                 None => break,
             },
-            Some(ended) = held.join_next(), if !held.is_empty() => {
-                if let Ok(Some(id)) = ended {
-                    started.remove(&id);
-                }
-                continue;
-            }
+            Some(_) = held.join_next(), if !held.is_empty() => continue,
         };
         let attached = admission.attached();
         let id = admission.request.id.clone();
-        let start = match started.get(&id) {
-            Some(start) if attached => *start,
-            _ => {
-                if attached {
-                    debug!(
-                        "an attached admission for a session not admitted here, bounding it from now"
-                    );
-                }
-                SystemTime::now()
-            }
-        };
+        let start = starts.start(&id, attached, SystemTime::now());
         // Each admission logs how the client reached the relay.
         let span = info_span!(
             "unidentified_client",
@@ -89,7 +77,7 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Acce
         // missed.
         let mut changes = access.changes();
         changes.mark_unchanged();
-        let admitted = admit_one(&admission, &pulls, &access, start)
+        let admitted = admit_one(&admission, &pulls, &access, *start)
             .instrument(span.clone())
             .await;
         let Admitted {
@@ -107,18 +95,49 @@ pub(crate) async fn admit(mut admissions: Admissions, pulls: Pulls, access: Acce
         // The lease ends with the session, and the pull's claim with it.
         let (lease, consumer) = lease::Producer::new(grant);
         admission.grant(consumer);
-        if !attached {
-            started.insert(id.clone(), start);
-        }
+        starts.hold(id, &start);
         let access = access.clone();
         held.spawn(
             async move {
-                let _pull = pull;
-                hold_lease(lease, recheck, &access, changes).await;
-                (!attached).then_some(id)
+                let _start = start;
+                hold_lease(lease, recheck, pull, &access, changes).await;
             }
             .instrument(span),
         );
+    }
+}
+
+/// When each live session was first admitted, held by the tasks of its credentials' leases.
+///
+/// A session's start stays while any of its credentials holds a lease, its
+/// first one or one it presented in band, so renewing a token never
+/// extends the session, not even once the first credential is revoked.
+#[derive(Debug, Default)]
+struct Starts(HashMap<String, Weak<SystemTime>>);
+
+impl Starts {
+    /// Returns when the session `id` started, for an admission at `now`.
+    ///
+    /// An `attached` admission belongs to a session admitted before, and
+    /// takes its start. One for a session not held here starts now.
+    fn start(&self, id: &str, attached: bool, now: SystemTime) -> Arc<SystemTime> {
+        match self.0.get(id).and_then(Weak::upgrade) {
+            Some(start) if attached => start,
+            _ => {
+                if attached {
+                    debug!(
+                        "an attached admission for a session not admitted here, bounding it from now"
+                    );
+                }
+                Arc::new(now)
+            }
+        }
+    }
+
+    /// Records the `start` of the session `id`, which lasts while a lease's task holds it.
+    fn hold(&mut self, id: String, start: &Arc<SystemTime>) {
+        self.0.retain(|_, start| start.strong_count() > 0);
+        self.0.entry(id).or_insert_with(|| Arc::downgrade(start));
     }
 }
 
@@ -144,6 +163,13 @@ struct Recheck {
 }
 
 impl Recheck {
+    /// Reports whether `decided` lets a ticket's session read the ticket's broadcast, which is the grant's root since it was decided at the broadcast's path.
+    ///
+    /// A session that names no ticket reads none.
+    fn reads_ticket(&self, decided: &moq_auth::Grant) -> bool {
+        self.mount.is_some() && decided.subscribe.path.matches("")
+    }
+
     /// Returns the lease's grant for `decided`: with the ticket's mount, and ending at the session's end.
     fn grant(
         &self,
@@ -207,7 +233,7 @@ async fn admit_one(
             debug!(path = %request.path, "admitting a ticket's session");
             // Whether the session may read the ticket's broadcast, which is
             // the grant's root since it was decided at the broadcast's path.
-            let reads_ticket = recheck.decided.subscribe.path.matches("");
+            let reads_ticket = recheck.reads_ticket(&recheck.decided);
             let client = pull::Client::from_addr(request.remote);
             // No pull request: an unidentified client presents a JWT at
             // most, which never pulls, so its pull has no expiry of its own.
@@ -229,10 +255,12 @@ async fn admit_one(
 ///
 /// A decision that refuses the session now revokes the lease, such as for a
 /// token that the keys no longer verify. One that grants something else
-/// updates the lease, which moq-relay applies to the live session.
+/// updates the lease, which moq-relay applies to the live session, and
+/// drops the session's `pull` once it no longer reads the ticket.
 async fn hold_lease(
     lease: lease::Producer,
     mut recheck: Recheck,
+    mut pull: Option<HeldPull>,
     access: &Access,
     mut changes: watch::Receiver<u64>,
 ) {
@@ -257,6 +285,10 @@ async fn hold_lease(
             Ok((decided, _)) if decided == recheck.decided => {}
             Ok((decided, grant)) => {
                 info!(path = %recheck.decided_at, "the access changed an unidentified client's grant, updating it");
+                if pull.is_some() && !recheck.reads_ticket(&decided) {
+                    info!(path = %recheck.decided_at, "the session no longer reads the ticket, dropping its pull");
+                    pull = None;
+                }
                 recheck.decided = decided;
                 lease.update(grant);
             }
@@ -298,10 +330,7 @@ fn session_of(request: &moq_auth::Request, attached: bool) -> Result<SessionRequ
 /// Returns moq-relay's error for `rejection`: unavailable while the relay cannot verify tokens, forbidden otherwise.
 fn auth_error(rejection: Rejection) -> moq_relay::auth::Error {
     let reason = rejection.reason().to_owned();
-    if matches!(
-        (rejection.code(), unavailable()),
-        (moq_net::Error::Session(code), moq_net::Error::Session(unavailable)) if *code == unavailable
-    ) {
+    if *rejection.code() == unavailable() {
         moq_relay::auth::Error::Unavailable(reason)
     } else {
         moq_relay::auth::Error::Forbidden(reason)
@@ -318,11 +347,55 @@ mod tests {
     fn request(query: Option<&str>, setup: Option<&str>) -> moq_auth::Request {
         let mut request = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
         request.query = query.map(str::to_owned);
-        request.token = setup.map(|token| moq_auth::Token {
-            kind: moq_auth::Token::OUT_OF_BAND,
-            value: token.as_bytes().to_vec(),
-        });
+        request.token =
+            setup.map(|token| moq_auth::Token::new(moq_auth::Token::OUT_OF_BAND, token));
         request
+    }
+
+    /// A ticket's session holds its pull only while its decision reads the ticket's broadcast.
+    #[test]
+    fn a_ticket_session_reads_the_ticket_only_while_its_grant_does() {
+        let recheck = |mount: Option<&str>| Recheck {
+            session: SessionRequest::new("/"),
+            decided_at: "/live/peer/cam".to_owned(),
+            mount: mount.map(str::to_owned),
+            start: SystemTime::now(),
+            decided: moq_auth::Grant::default(),
+        };
+        let reads = moq_auth::Grant::new(moq_net::Prefixes::new(), moq_net::Prefixes::all());
+        let narrowed = moq_auth::Grant::default();
+        let ticket = recheck(Some("live/peer/cam"));
+        assert!(ticket.reads_ticket(&reads));
+        assert!(
+            !ticket.reads_ticket(&narrowed),
+            "a narrowed grant reads the ticket"
+        );
+        assert!(
+            !recheck(None).reads_ticket(&reads),
+            "a session without a ticket reads one"
+        );
+    }
+
+    /// A session's start outlives a revoked first credential while an in-band one holds a lease.
+    #[test]
+    fn a_renewal_keeps_the_sessions_start_after_the_first_credential_goes() {
+        let mut starts = Starts::default();
+        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+        let later = first + Duration::from_secs(3600);
+        let first_lease = starts.start("s", false, first);
+        starts.hold("s".to_owned(), &first_lease);
+        let renewal = starts.start("s", true, later);
+        assert_eq!(*renewal, first, "a renewal takes the start");
+        starts.hold("s".to_owned(), &renewal);
+        // The first credential is revoked; the renewal holds on.
+        drop(first_lease);
+        assert_eq!(*starts.start("s", true, later), first);
+        drop(renewal);
+        assert_eq!(
+            *starts.start("s", true, later),
+            later,
+            "a session no longer held starts again"
+        );
     }
 
     /// A renewal on a session dialed with `?jwt=` presents the new token alone.
@@ -354,10 +427,10 @@ mod tests {
     fn an_unidentified_client_presenting_a_chain_is_refused() {
         let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
         let (access, _dir) = keyed(&key);
-        let chain = format!("{}abc", moq_ext_access::token::RCAN_CHAIN_PREFIX);
+        let chain = "rcan2:abc";
         for request in [
             request(Some(&format!("jwt={chain}")), None),
-            request(None, Some(&chain)),
+            request(None, Some(chain)),
         ] {
             let session = session_of(&request, false).expect("a session");
             let rejection = access
@@ -365,6 +438,27 @@ mod tests {
                 .expect_err("a chain");
             assert!(rejection.reason().contains("key-bound"), "{rejection}");
         }
+    }
+
+    /// A token that grants publishing only where an unidentified client may not is refused with a reason that names the rule.
+    #[test]
+    fn a_grant_the_own_paths_rule_empties_is_refused_by_name() {
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        let (access, _dir) = keyed(&key);
+        let mut claims = moq_auth::Claims::default()
+            .with_publish(["live".parse::<moq_auth::Prefix>().expect("a prefix")]);
+        claims.expires = Some(
+            (SystemTime::now() + Duration::from_secs(3600))
+                .try_into()
+                .expect("after 1970"),
+        );
+        let token = key.sign(&claims).expect("signed");
+        let session =
+            session_of(&request(Some(&format!("jwt={token}")), None), false).expect("a session");
+        let rejection = access
+            .decide_unidentified(&session, "/", Event::Connect)
+            .expect_err("nothing left to grant");
+        assert!(rejection.reason().contains("own paths"), "{rejection}");
     }
 
     /// `?token=` is a credential for an unidentified client as for an identified one: verified, never ignored.

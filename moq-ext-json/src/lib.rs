@@ -42,7 +42,7 @@ use std::{
 };
 
 use moq_json::snapshot;
-use moq_net::{Timestamp, time::Instant, track};
+use moq_net::{Timestamp, clock::Instant, track};
 use n0_error::stack_error;
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -98,7 +98,7 @@ impl From<moq_net::Error> for ValueError {
 ///
 /// The track must be timed: on a track without a
 /// [`timescale`](track::Info::timescale), every update fails with
-/// [`moq_net::Error::TimestampMismatch`].
+/// [`moq_net::StreamError::TimestampMismatch`].
 ///
 /// Clones share the track and the stamps, and each update stamps and writes
 /// under one lock, so clones on several threads cannot reorder their stamps.
@@ -155,7 +155,7 @@ impl<T: Serialize> ValueWriter<T> {
     /// # Errors
     ///
     /// Fails with [`moq_net::Error::Closed`] once the track is finished,
-    /// with [`moq_net::Error::TimestampMismatch`] on an untimed track, and
+    /// with [`moq_net::StreamError::TimestampMismatch`] on an untimed track, and
     /// with any error of [`snapshot::Producer::update`].
     pub fn update(&self, value: &T) -> Result<Option<usize>, ValueError> {
         let mut shared = self.lock();
@@ -170,13 +170,13 @@ impl<T: Serialize> ValueWriter<T> {
     /// Publishes `value` at `at`, a time the caller chose.
     ///
     /// The caller owns the order: an `at` that starts a group at or before
-    /// the previous group fails with [`moq_net::Error::TimestampMismatch`]. A
+    /// the previous group fails with [`moq_net::StreamError::TimestampMismatch`]. A
     /// later [`update`](Self::update) stamps after `at`.
     ///
     /// # Errors
     ///
     /// As [`update`](Self::update), and fails with
-    /// [`moq_net::Error::TimestampMismatch`] for an `at` the track cannot
+    /// [`moq_net::StreamError::TimestampMismatch`] for an `at` the track cannot
     /// take.
     pub fn update_at(&self, value: &T, at: Timestamp) -> Result<Option<usize>, ValueError> {
         let mut shared = self.lock();
