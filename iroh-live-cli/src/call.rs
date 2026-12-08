@@ -50,10 +50,9 @@ async fn setup(args: &CallArgs) -> Result<Local> {
         let calls: Calls<LocalBroadcast> = Calls::new(node)?;
         let broadcast = calls.side().clone();
         source::configure(&broadcast, &args.capture, speaker.as_ref()).await?;
-        let ticket = calls.ticket();
-        transport::print_qr(&ticket.to_qr_string(), args.no_qr);
-        let ticket = ticket.to_string();
+        let ticket = calls.ticket().to_string();
         println!("your call ticket: {ticket}");
+        transport::print_qr(&ticket, args.no_qr);
         info!(ticket, "waiting for a call");
         Ok((broadcast, calls, ticket))
     })

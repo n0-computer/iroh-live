@@ -61,8 +61,7 @@ patchbay = "0.8.0"
 workspace = true
 
 [features]
-# aws-lc-rs until kixel-ai/rind#1278 is released, then `crypto-rind`. See
-# iroh-live-node's features. `rcan` is on by default, as in iroh-live-node.
+# aws-lc-rs, see iroh-live-node's features. `rcan` is on by default, as in iroh-live-node.
 default = ["crypto-aws-lc-rs", "rcan"]
 # The rustls backend iroh and moq share, see `crypto_provider`. With more than
 # one on, ring wins over aws-lc-rs, and both over rind, so `crypto-rind` needs

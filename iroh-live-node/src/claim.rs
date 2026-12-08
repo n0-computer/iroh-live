@@ -73,20 +73,6 @@ pub(crate) fn owns_by_id(peer: &EndpointId, path: &Path) -> bool {
 }
 
 impl Node {
-    /// Reports whether `peer` owns `path` here.
-    ///
-    /// The node's [`paths`](crate::NodeConfig::paths) decide a path in
-    /// their [`domain`](PathOwnership::domain): it belongs to the peer they
-    /// name or to no one. A path outside the domain falls to the generic rule
-    /// of [`claim_path`](Self::claim_path), unless `generic` is false.
-    pub(crate) fn owns(&self, peer: EndpointId, path: &Path, generic: bool) -> bool {
-        let paths = &self.shared.paths;
-        match paths.owner_of(path.as_str()) {
-            Some(owner) => owner == peer,
-            None => generic && !paths.domain().matches(path.as_str()) && owns_by_id(&peer, path),
-        }
-    }
-
     /// Widens what `peer` may publish on this node to `path`, for as long as the claim lives.
     ///
     /// moq grants are prefixes, so the claim covers every path beneath `path`
@@ -142,7 +128,15 @@ impl Node {
         if peer == self.shared.id {
             return Ok(unrecorded());
         }
-        if !self.owns(peer, path, true) {
+        // The node's paths decide a path in their domain: it belongs to the
+        // peer they name or to no one. A path outside the domain falls to
+        // the generic rule.
+        let paths = &self.shared.paths;
+        let owned = match paths.owner_of(path.as_str()) {
+            Some(owner) => owner == peer,
+            None => !paths.domain().matches(path.as_str()) && owns_by_id(&peer, path),
+        };
+        if !owned {
             // The authorization alone allows the path, so there is nothing to keep.
             if granted() {
                 return Ok(unrecorded());

@@ -16,6 +16,7 @@ use iroh_live_node::{
     NodeConfig,
     test_util::{TIMEOUT, TestNode, step},
 };
+use moq_net::SessionError;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher as _;
 
@@ -94,7 +95,7 @@ async fn a_watched_broadcast_follows_the_member() {
         .await
         .expect("subscribe");
     let session = probe.session().expect("a direct session");
-    session.close(iroh_live::moq_net::Error::Cancel);
+    session.close(SessionError::Cancel.into());
     step("the subscription ends", probe.closed()).await;
     // Skip what arrived before the close.
     tokio::time::sleep(Duration::from_millis(500)).await;

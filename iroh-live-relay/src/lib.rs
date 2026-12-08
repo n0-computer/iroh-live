@@ -161,8 +161,10 @@ pub struct Config {
     /// Lets every session the relay admits to read a ticket's path pull it.
     ///
     /// A pull makes the relay dial an endpoint the client chose. Without this
-    /// flag only an rcan chain that grants pulling may do that. With it, on an
-    /// relay opened with --auth-open anyone may. Meant for local and development use.
+    /// flag only an rcan chain that grants pulling may do that. With it, on a
+    /// relay opened with --auth-open anyone may, and on a private one so may a
+    /// session without a token whose public prefixes reach the path. Meant
+    /// for local and development use.
     #[arg(long)]
     pub open_pulls: bool,
 
@@ -196,7 +198,8 @@ pub struct AuthConfig {
 
     /// Verifies JWTs with the keys in this file, and makes the relay private.
     ///
-    /// The file holds a JWK or a JWK set, as `moq auth` writes them. A JWT is
+    /// The file holds a JWK or a JWK set, as `moq auth` writes them, and is a
+    /// regular file, since the relay reads it again: not a pipe. A JWT is
     /// a bearer token, so prefer --rcan-principal chains for iroh clients.
     /// The relay reads the file again when it changes, and decides every live
     /// session again within a second: a session whose token no longer
@@ -207,10 +210,12 @@ pub struct AuthConfig {
     /// Asks this auth server about every unidentified client's session, as moq-relay does, and makes the relay private.
     ///
     /// The server decides unidentified clients only, and alone:
-    /// --max-token-lifetime, --max-session and the relay's refusals of chains
-    /// and of tokens in a ticket's path then hold for identified (iroh)
-    /// clients only. Those present tokens that --auth-key or --rcan-principal
-    /// verify, and are refused without them.
+    /// --max-token-lifetime, --max-session and the relay's refusal of chains
+    /// then hold for identified (iroh) clients only. Those present tokens that --auth-key or --rcan-principal
+    /// verify, and are refused without them. The rule that keeps publishing
+    /// under `live/` and `rooms/` to own paths holds for identified clients
+    /// only too: the server must never grant an unidentified client
+    /// publishing there, and the relay warns at startup.
     #[arg(
         id = "auth_url",
         long = "auth-url",
@@ -287,7 +292,7 @@ pub struct AuthConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum OwnPaths {
-    /// No client: a token grants exactly what it states.
+    /// No client: a token grants what it states, cut to own paths under `live/` and `rooms/`.
     #[default]
     None,
     /// Every client, with a token or without. Anyone can make a new endpoint id, so anyone may publish.

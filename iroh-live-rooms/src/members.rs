@@ -512,9 +512,7 @@ async fn read_once<T: DeserializeOwned>(
             Err(err) => err.into_json(),
         };
         match err {
-            moq_json::Error::Net(
-                moq_net::Error::NotFound | moq_net::Error::Stream(moq_net::StreamError::NotFound),
-            ) => {
+            moq_json::Error::Net(moq_net::Error::Stream(moq_net::StreamError::NotFound)) => {
                 info!(%peer, %track, "the member's broadcast has no such value track, not reading it");
                 return false;
             }
@@ -547,7 +545,7 @@ mod tests {
             SecretKey::from_bytes(&[1; 32]).public(),
             SecretKey::from_bytes(&[2; 32]).public(),
         );
-        let at = Timestamp::from(moq_net::time::Instant::now());
+        let at = Timestamp::from(moq_net::clock::Instant::now());
         let updates = [(a, Some(1)), (b, Some(2)), (a, Some(3)), (b, None)];
         for (member, value) in updates {
             let value = value.map(|value| Timed::new(value, at));

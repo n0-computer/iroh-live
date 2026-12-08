@@ -94,7 +94,12 @@ impl PeerGroupOptions {
     /// Returns these options with `token` presented on every session the peer group dials.
     ///
     /// The peer group dials the forwarder sessions and the sessions that read
-    /// the members' hints. It sets their SETUP path and cost itself.
+    /// the members' hints. It sets their SETUP path and cost itself. A dial
+    /// shares a live session of its kind with the member, or a dial to it in
+    /// flight, whatever token that one presents, as
+    /// [`ConnectOptions::with_token`](crate::ConnectOptions::with_token)
+    /// says, so the token reaches the member only on a session the peer
+    /// group opens.
     #[must_use]
     pub fn with_token(mut self, token: impl Into<Token>) -> Self {
         self.token = Some(token.into());

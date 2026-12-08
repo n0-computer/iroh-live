@@ -13,7 +13,6 @@ use n0_error::{AnyError, stack_error};
 /// dial each get the same failure.
 #[stack_error(derive, add_meta)]
 #[derive(Clone)]
-#[non_exhaustive]
 pub enum Error {
     /// The QUIC connection could not be set up.
     ///
@@ -61,7 +60,7 @@ pub enum Error {
     /// The session ended.
     #[error("the session closed")]
     SessionClosed {
-        /// Is [`moq_net::Error::Cancel`] if either side closed it.
+        /// Is [`moq_net::SessionError::Cancel`] if either side closed it.
         #[error(source, std_err)]
         source: moq_net::Error,
     },
@@ -134,29 +133,9 @@ pub enum Error {
         #[error(source, std_err)]
         source: Arc<AnyError>,
     },
-    /// A string is not a [`Ticket`](crate::Ticket), or not of the kind asked for.
-    #[error("invalid ticket: {reason}")]
+    /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
+    #[error("invalid broadcast ticket: {reason}")]
     InvalidTicket { reason: &'static str },
-    /// A ticket is of a kind or version this build does not know, from a newer iroh-live.
-    #[error("this ticket needs a newer iroh-live (ticket kind {kind}), please upgrade")]
-    NewerTicket { kind: u32 },
-    /// A media relay that a ticket names refused the viewer.
-    #[error("the media relay {} refused the viewer: {refusal}", relay.fmt_short())]
-    RelayRefused {
-        relay: EndpointId,
-        refusal: crate::Refusal,
-    },
-    /// The media relay that a ticket names could not be reached.
-    #[error("the media relay {} could not be reached", relay.fmt_short())]
-    RelayUnreachable { relay: EndpointId },
-    /// A dial to the peer with another token is in flight.
-    ///
-    /// A node keeps its sessions with one peer to one token, and the session
-    /// of a newly accepted token replaces the others. Two dials with
-    /// different tokens would race to replace each other, so the second
-    /// waits for the first to finish.
-    #[error("a dial to {} presents another token", peer.fmt_short())]
-    TokenConflict { peer: EndpointId },
     /// A peer group exists at the root, with other options.
     ///
     /// [`Node::peer_group_at`](crate::Node::peer_group_at) returns it.

@@ -164,9 +164,8 @@ fn start_encoder(
 ) -> Result<moq_audio::encode::Producer, Error> {
     let track = encoding.track_name();
     let options = encoding.options(track.clone());
-    let mut broadcast = job.producer.clone();
     let encoder =
-        moq_audio::encode::Producer::new(&mut broadcast, job.catalog.clone(), input, &options)
+        moq_audio::encode::Producer::new(&job.producer, job.catalog.clone(), input, &options)
             .map_err(Error::encoder)?;
     job.reporter.slot(SlotState::Running);
     job.reporter.rendition(
@@ -301,6 +300,6 @@ async fn capture_loop(
 /// A host can stamp a buffer a little after now, and a clock created after
 /// the capture started cannot name an instant before it.
 #[cfg(feature = "capture")]
-fn captured_at(clock: &moq_mux::Clock, captured: moq_net::time::Instant) -> moq_net::Timestamp {
+fn captured_at(clock: &moq_mux::Clock, captured: moq_net::clock::Instant) -> moq_net::Timestamp {
     clock.capture(captured).unwrap_or_else(|_| clock.now())
 }

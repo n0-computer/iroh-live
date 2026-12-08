@@ -153,6 +153,15 @@ impl rcan::Capability for ResourceCap {
 }
 
 impl ResourceCap {
+    /// Returns `capability` as a link carries it: with pulls only where it also subscribes.
+    ///
+    /// A link stores `use` next to `read`, and reads back a pull only where
+    /// both hold, so a chain in memory grants what its token decodes to.
+    pub(crate) fn new(mut capability: MoqCapability) -> Self {
+        capability.pull = capability.pull.intersect(&capability.subscribe);
+        Self(capability)
+    }
+
     /// Reports whether this capability grants every moq prefix `other` does.
     pub(crate) fn permits(&self, other: &Self) -> bool {
         let (ours, theirs) = (&self.0, &other.0);

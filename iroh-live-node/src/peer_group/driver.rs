@@ -97,14 +97,14 @@ impl Dial {
 /// Reports whether `err` says that the peer refused the session.
 ///
 /// A peer refuses before the handshake, or closes the session with
-/// [`moq_net::Error::Unauthorized`] right after it.
+/// [`SessionError::Unauthorized`](moq_net::SessionError::Unauthorized) right
+/// after it.
 fn is_refusal(err: &Error) -> bool {
     match err {
         Error::Refused { .. } => true,
         Error::SessionClosed { source, .. } => matches!(
             source,
-            moq_net::Error::Unauthorized
-                | moq_net::Error::Session(moq_net::SessionError::Unauthorized)
+            moq_net::Error::Session(moq_net::SessionError::Unauthorized)
         ),
         _ => false,
     }

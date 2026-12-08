@@ -18,7 +18,7 @@ use iroh_live_node::{Publication, Reach, test_util::step};
 use iroh_live_rooms::{
     Error, JoinOptions, MemberConnection, Room, RoomState, RoomTicket, chat::Chat,
 };
-use moq_net::{Timestamp, announce, broadcast, track};
+use moq_net::{SessionError, Timestamp, announce, broadcast, track};
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher as _;
@@ -65,7 +65,7 @@ fn counting_into(broadcast: &broadcast::Producer, first: u32) -> AbortOnDropHand
         for counter in first.. {
             if track
                 .write_frame(moq_net::frame::Frame::new(
-                    Timestamp::from(moq_net::time::Instant::now()),
+                    Timestamp::from(moq_net::clock::Instant::now()),
                     counter.to_be_bytes().to_vec(),
                 ))
                 .is_err()
@@ -268,7 +268,7 @@ async fn a_member_that_reconnects_is_connected_again() {
 
     drop(subscription);
     let session = peer_b.node.connect(a).await.expect("the open session");
-    session.close(moq_net::Error::Cancel);
+    session.close(SessionError::Cancel.into());
     for (room, peer, what) in [(&room_b, a, "b sees a"), (&room_a, b, "a sees b")] {
         tokio::time::timeout(
             DISCONNECT_NOTICE,
