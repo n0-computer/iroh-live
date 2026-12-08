@@ -66,10 +66,11 @@ pub struct VideoFrameTiming {
     /// a failed or reopened encoder, count too. Frames sent while nobody
     /// watched the rendition do not.
     pub dropped: u64,
-    /// How many frames the rendition left out since its previous encoded frame, to keep its frame rate.
+    /// How many frames the rendition left out to keep its frame rate.
     ///
-    /// Only a rendition with a [`rate`](crate::VideoRendition::rate) below
-    /// its source's leaves frames out.
+    /// Counts the frames left out since its previous encoded frame. Only a
+    /// rendition with a [`rate`](crate::VideoRendition::rate) below its
+    /// source's leaves frames out.
     pub skipped: u64,
 }
 

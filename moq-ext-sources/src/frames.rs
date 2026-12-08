@@ -288,14 +288,15 @@ impl VideoFrames {
             let sent = self.rx.borrow_and_update();
             if let Some((frame, sent_at)) = sent.frame.clone() {
                 let new = sent.has_changed();
-                let keyframes = sent.keyframes;
+                let (keyframes, count) = (sent.keyframes, sent.count);
                 drop(sent);
                 if !new && self.rx.has_changed().is_err() {
                     // The producer is gone and this handle returned its last frame.
                     return None;
                 }
-                // A repeat has the same requests, so this clears the flag.
-                self.returned(sent_at, keyframes);
+                // A repeat has the same requests and number, so this clears
+                // the flag and counts no coalesced frame.
+                self.returned(sent_at, keyframes, count);
                 return Some((frame, sent_at));
             }
         }
@@ -565,6 +566,7 @@ mod tests {
         });
         let (newest, sent_at) = frames.newest_at(start + ms(25)).await.expect("a frame");
         assert_eq!(micros(&newest), 2);
+        assert_eq!(frames.coalesced(), 1, "frame 1 was replaced unread");
         assert_eq!(sent_at, start + ms(20), "the instant of the frame returned");
         assert_eq!(frames.sent_at(), Some(sent_at));
         let slot = sender.await.expect("the sender runs");
@@ -576,6 +578,7 @@ mod tests {
             (3, start + ms(30)),
             "without a newer frame, the last one comes again with its instant"
         );
+        assert_eq!(frames.coalesced(), 0, "a repeat replaced no frame");
         drop(slot);
     }
 
