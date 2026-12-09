@@ -114,14 +114,14 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// on in a build. The first of ring, aws-lc-rs and rind that is on wins, in
 /// that order, which is the order iroh's own presets prefer, so `crypto-rind`
 /// takes effect only with default features off. rind is also what a build
-/// gets with none of them on, since moq compiles it in either way.
+/// gets with none of them on, since this crate compiles it in either way.
 ///
 /// The first call installs the backend as rustls's process default. If the
 /// process installed a provider before, that one stays and is returned
 /// instead, so an application that installs its own provider first runs
 /// iroh-live on it. Every call returns the same `Arc`. Two installs happen
 /// without the application asking for them: moq code that runs first, such
-/// as a hand-built `moq_tokio::client::Config`, installs rind, and rustls's
+/// as a hand-built moq client or media relay config, installs rind, and rustls's
 /// `ClientConfig::builder()` installs ring when rustls has only its `ring`
 /// feature on, as through reqwest's `rustls-tls`. The first call logs a
 /// warning when the provider it finds is not the selected backend.
@@ -138,8 +138,7 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// WebTransport and media relay configs read the process default when they are
 /// built, and moq installs rind there if nothing is installed yet. Call this
 /// before building a moq config by hand, so the selected backend is
-/// installed before moq installs its fallback. Relay links do so before
-/// they build a moq client.
+/// installed before moq installs its fallback.
 ///
 /// # Examples
 ///
@@ -230,7 +229,6 @@ mod tests {
         assert!(Arc::ptr_eq(&provider, &crypto_provider()));
         let installed = CryptoProvider::get_default().expect("installed");
         assert!(Arc::ptr_eq(&provider, installed));
-        assert!(Arc::ptr_eq(&provider, &moq_tokio::crypto::provider()));
     }
 
     /// The installed provider is the backend the features select.

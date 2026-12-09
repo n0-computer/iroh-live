@@ -76,8 +76,8 @@ and a subscription reads from the best route there.
 
 A *relay link* is a session with a media relay that the node keeps open.
 `Node::attach_relay(RelayConfig::iroh(relay_id))` creates one, and it redials
-with backoff when the session drops. It works with `iroh-live-relay` over
-iroh, and with any media relay over `https://`. The media relay's routes enter
+with backoff when the session drops. A node attaches to media relays over
+iroh only, such as `iroh-live-relay`. The media relay's routes enter
 the same table at a higher cost than a direct session, so a direct route wins
 while it exists.
 

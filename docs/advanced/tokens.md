@@ -145,11 +145,9 @@ fn attach_with_token(
 A `Chain` converts into a `Token` with `Token::from(chain)`, or `chain.into()`
 where a `Token` is expected. A chain needs an `iroh://` relay link, and a node
 bound with the key its last link names, through
-`EndpointConfig::with_secret_key`. An `https://` link reaches the media relay
-as an [unidentified client](../reference/relay.md#access), as a browser
-does, and so presents JWTs only.
+`EndpointConfig::with_secret_key`.
 
-When the media relay refuses the token, an `iroh://` link reports
+When the media relay refuses the token, the link reports
 `RelayStatus::Refused(Refusal::Unauthorized)`, or `Refusal::Expired` for an
 expired one, and keeps redialing with backoff. Set a fresh token to get back
 in.

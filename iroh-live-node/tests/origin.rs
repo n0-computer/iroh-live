@@ -7,7 +7,9 @@ mod common;
 
 use std::{num::NonZeroU64, time::Duration};
 
-use common::{TIMEOUT, TestBroadcast, announcement, endpoint, read_counter, step, subscription};
+use common::{
+    TIMEOUT, TestBroadcast, announcement, endpoint, origin, read_counter, step, subscription,
+};
 use iroh::{
     Endpoint, EndpointAddr,
     endpoint::Connection,
@@ -19,13 +21,6 @@ use moq_net::{
 };
 use n0_future::task::AbortOnDropHandle;
 use tokio::sync::mpsc;
-
-/// Creates an origin with hop `hop`, its driver spawned.
-fn origin(hop: u64) -> origin::Producer {
-    moq_tokio::origin::spawn_config(origin::Config::new(
-        NonZeroU64::new(hop).expect("a non-zero hop"),
-    ))
-}
 
 fn now() -> moq_net::clock::Instant {
     moq_net::clock::Instant::now()

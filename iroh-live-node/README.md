@@ -86,15 +86,16 @@ trust model.
 
 ## Media relays
 
-`Node::attach_relay(RelayConfig::new(url))` stays attached to a media relay at an
-`iroh://` or `https://` URL, and redials it with backoff. Both kinds run
-moq-net's connect policy (`moq_net::Reconnect`), which also follows a media relay's
-GOAWAY. `RelayConfig::iroh(id)` builds the `iroh://` URL from an endpoint id.
-`RelayConfig::tokens` are the tokens the link presents on every dial, and
-`RelayLink::tokens()` replaces them on a live link. Publications with the
-`Granted` audience go to the media relay, and the media relay's routes join the route
-table at a higher cost than a direct route. A node that only publishes through
-the media relay sets `RelayConfig::consume` to false.
+`Node::attach_relay(RelayConfig::new(url))` stays attached to a media relay at
+an `iroh://` URL, and redials it with backoff. A node attaches to media relays
+over iroh only. The link runs moq-net's connect policy (`moq_net::Reconnect`),
+which also follows a media relay's GOAWAY. `RelayConfig::iroh(id)` builds the
+`iroh://` URL from an endpoint id. `RelayConfig::tokens` are the tokens the
+link presents on every dial, and `RelayLink::tokens()` replaces them on a live
+link. Publications with the `Granted` audience go to the media relay, and the
+media relay's routes join the route table at a higher cost than a direct
+route. A node that only publishes through the media relay sets
+`RelayConfig::consume` to false.
 
 A media relay is trusted with every path it forwards. On a media relay where anyone may
 publish anywhere, a peer can publish `live/<victim>/cam`, and a subscriber whose

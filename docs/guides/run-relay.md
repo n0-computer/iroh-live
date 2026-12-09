@@ -95,13 +95,9 @@ carries the page and its certificate pin, so on a private media relay a
 browser's token is only as safe as the network. The media relay warns about
 this when the viewer listens beyond loopback. A page on `https://` cannot
 pin the certificate, and browsers refuse the self-signed one. The media
-relay cannot load a certificate of your own yet. Until it can:
-
-- Serve the viewer to people on a network you control over `http://`, as the
-  media relay does by default.
-- Or let publishers attach a relay link over `https://` to a moq-relay that
-  has a real certificate, and send browsers there. A moq-relay cannot pull
-  tickets over iroh.
+relay cannot load a certificate of your own yet. Until it can, serve the
+viewer to people on a network you control over `http://`, as the media relay
+does by default.
 
 ## Checklist
 

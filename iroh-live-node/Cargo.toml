@@ -28,8 +28,6 @@ moq-ext-json = { workspace = true }
 # `NetworkSample`, the reading a link monitor publishes for adaptation.
 moq-ext-adaptive = { workspace = true }
 moq-transport-iroh = { workspace = true }
-# Relay links over QUIC and WebTransport (`https://`, `moqt://`, `moql://`).
-moq-tokio = { workspace = true }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 n0-watcher = "1.0.1"
@@ -38,7 +36,7 @@ n0-watcher = "1.0.1"
 noq-proto = { workspace = true }
 percent-encoding = "2.3.2"
 # The rind provider `crypto_provider` installs, built here to reorder its
-# suites. moq compiles it in either way.
+# suites.
 rind-rustls = "0.23.5"
 # The crypto provider iroh and moq share, see `crypto-*` below. The ring and
 # aws-lc-rs providers come with their features.
@@ -59,7 +57,7 @@ default = ["crypto-aws-lc-rs", "rcan"]
 # (see `crypto_provider`). Features are additive: with more than one on,
 # ring wins over aws-lc-rs, as in iroh, and both over rind, so `crypto-rind`
 # takes effect only with default features off. rind, pure Rust, is also what
-# a build gets with none on, since moq always compiles it in. rind-rustls
+# a build gets with none on, since it is always compiled in. rind-rustls
 # seals multipath QUIC's packets per path from 0.23.5 on.
 crypto-rind = []
 crypto-ring = ["iroh/tls-ring", "rustls/ring"]
