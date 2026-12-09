@@ -666,8 +666,8 @@ pub(crate) struct RcanMintArgs {
     /// Grants subscribing and publishing under every path.
     ///
     /// iroh-live-relay limits an every-path publish grant to the holder's own
-    /// paths (`live/<key>/...`), so this chain publishes nowhere else. For more, pass --subscribe-all and a --publish for each
-    /// prefix.
+    /// paths (`live/<key>/...`), so this chain publishes nowhere else. For
+    /// more, pass --subscribe-all and a --publish for each prefix.
     #[arg(long, conflicts_with_all = ["subscribe", "subscribe_all", "publish"])]
     pub(crate) all: bool,
 

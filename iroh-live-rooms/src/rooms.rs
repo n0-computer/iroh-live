@@ -220,10 +220,11 @@ impl Rooms {
     /// Fails with [`Error::Node`] if the peer group cannot be created: with
     /// `PeerGroupOverlap` when a peer group of this node covers `rooms` or
     /// lies under the room's root, with `PeerGroupExists` when the
-    /// application holds a peer group at the room's root, and with
+    /// application holds a peer group at the room's root, with
     /// `NotPeerGroupAudience` when a publication under the root outlived an
-    /// earlier [`Rooms`]. Fails with [`Error::Gossip`] if the gossip topic
-    /// cannot be joined.
+    /// earlier [`Rooms`], and with `ReservedPath` when the domain of the
+    /// node's path convention covers the room's root or lies under it. Fails
+    /// with [`Error::Gossip`] if the gossip topic cannot be joined.
     pub async fn join(
         &self,
         ticket: &RoomTicket,

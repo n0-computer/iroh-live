@@ -109,9 +109,9 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 
 - A session with a valid token gets what the token grants, and nothing more,
   except that it publishes under `live/` only at its
-  [own paths](#access), and never under `rooms/`. A token that does not verify is refused, and so is one the media relay
-  has no key or principal for, a SETUP token of another kind, and one that
-  is not UTF-8. A new session that presents a credential never falls back
+  [own paths](#access), and never under `rooms/`. A token that does not
+  verify is refused, and so is one the media relay has no key or principal
+  for, a SETUP token of another kind, and one that is not UTF-8. A new session that presents a credential never falls back
   to the public area, so a client that expects its token to be checked never
   ends up anonymous.
 - A session without any credential gets exactly the `--auth-public-*`
