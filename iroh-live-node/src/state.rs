@@ -63,7 +63,7 @@ pub(crate) struct PeerGroupEntry {
     pub(crate) root: Path,
     /// Places a member's paths under the root: `<root>/<member>`.
     pub(crate) paths: Arc<LivePaths>,
-    /// The handle, so `Node::peer_group` can hand out the peer group that exists.
+    /// Counts the live handles, so `Node::peer_group` refuses a root whose peer group lives.
     #[debug(skip)]
     pub(crate) group: Weak<PeerGroupInner>,
     pub(crate) members: BTreeSet<EndpointId>,
@@ -109,14 +109,6 @@ impl Authorized {
             lapsed,
             expires,
             authorization,
-        }
-    }
-
-    /// Returns the grant the session takes now: nothing once the authorization lapsed.
-    fn grant(&self) -> Grant {
-        match self.lapsed {
-            true => Grant::nothing(),
-            false => self.authorization.grant.clone(),
         }
     }
 }
@@ -457,6 +449,8 @@ impl State {
                 .into_iter()
                 .flat_map(|prefix| match root.matches(prefix.as_str()) {
                     true => Prefixes::from(prefix).intersect(&own),
+                    // TODO(upstream): a moq grant that carried excluded
+                    // prefixes could leave the root out of a prefix above it.
                     false => Prefixes::from(prefix),
                 })
                 .collect();
@@ -510,7 +504,9 @@ impl State {
     /// Returns `base` widened by the claimed paths of `peer` it does not cover yet.
     ///
     /// A claimed path that `base` already lets the peer publish adds nothing,
-    /// but stays recorded, so it takes effect if the base narrows.
+    /// but stays recorded, so it takes effect if the base narrows. So does a
+    /// claimed path at, under or above a peer group's root, where the peer
+    /// group decides alone.
     pub(crate) fn effective_grant(&self, peer: Option<&EndpointId>, base: &Grant) -> Grant {
         let Some(paths) = peer.and_then(|peer| self.claims.get(peer)) else {
             return base.clone();
@@ -518,6 +514,7 @@ impl State {
         paths
             .keys()
             .filter(|path| !base.allows_publish(path.as_str()))
+            .filter(|path| self.peer_group_overlapping(path).is_none())
             .fold(base.clone(), |grant, path| {
                 grant
                     .with_publish_prefix(path.as_str())
@@ -620,6 +617,8 @@ impl State {
     pub(crate) fn link_view(&self, viewer: Viewer<'_, EndpointId>, base: &Grant) -> auth::Grant {
         let peer = match viewer {
             Viewer::Direct(peer) | Viewer::Forwarder(peer) => Some(peer),
+            // A media relay. A new viewer kind needs its own arm here, or it
+            // publishes everything.
             _ => None,
         };
         let base = &self.effective_grant(peer, base);
@@ -647,11 +646,7 @@ impl State {
     /// is for another audience, or for a peer group that ended, which must
     /// not reach the new one's members.
     pub(crate) fn check_peer_group_root(&self, root: &Path) -> Result<(), Error> {
-        if let Some(other) = self
-            .peer_groups
-            .values()
-            .find(|other| root.has_prefix(&other.root) || other.root.has_prefix(root))
-        {
+        if let Some(other) = self.peer_group_overlapping(root) {
             return Err(e!(Error::PeerGroupOverlap {
                 root: root.clone(),
                 other: other.root.clone()
@@ -668,6 +663,13 @@ impl State {
             }));
         }
         Ok(())
+    }
+
+    /// Returns the peer group whose root covers `path` or lies under it, if any.
+    fn peer_group_overlapping(&self, path: &Path) -> Option<&PeerGroupEntry> {
+        self.peer_groups.values().find(|peer_group| {
+            path.has_prefix(&peer_group.root) || peer_group.root.has_prefix(path)
+        })
     }
 
     /// Reports whether `path` lies under a peer group's root.
@@ -777,7 +779,7 @@ pub(crate) fn served(table: &origin::Producer) -> origin::Consumer {
 fn admitted(authorized: Option<&Authorized>) -> Option<Grant> {
     authorized
         .filter(|authorized| !authorized.lapsed)
-        .map(Authorized::grant)
+        .map(|authorized| authorized.authorization.grant.clone())
 }
 
 /// Reports whether `path` lies strictly beneath `upper`.
@@ -1222,7 +1224,7 @@ mod tests {
             grant: Grant::everything(),
             expires: Some(SystemTime::now() - std::time::Duration::from_secs(1)),
         };
-        assert_eq!(Authorized::new(expired).grant(), Grant::nothing());
+        assert!(admitted(Some(&Authorized::new(expired))).is_none());
     }
 
     /// The id of the peer group the peer group tests use.
@@ -1230,11 +1232,16 @@ mod tests {
 
     /// Adds peer group [`PEER_GROUP`] at `party`, with `members`.
     fn add_peer_group(state: &mut State, members: &[EndpointId]) {
+        add_peer_group_at(state, "party", members);
+    }
+
+    /// Adds peer group [`PEER_GROUP`] at `root`, with `members`.
+    fn add_peer_group_at(state: &mut State, root: &str, members: &[EndpointId]) {
         state.add_peer_group(
             PEER_GROUP,
             PeerGroupEntry {
-                root: Path::new("party").expect("a path"),
-                paths: Arc::new(LivePaths::with_root("party".parse().expect("a prefix"))),
+                root: Path::new(root).expect("a path"),
+                paths: Arc::new(LivePaths::with_root(root.parse().expect("a prefix"))),
                 group: Weak::new(),
                 members: members.iter().copied().collect(),
                 open_paths: false,
@@ -1326,6 +1333,53 @@ mod tests {
             outsider_grant.publish,
             "the session reports the grant its link applies"
         );
+    }
+
+    /// A ticket claim widens nothing at, under or above a peer group's root.
+    #[test]
+    fn a_claim_never_widens_a_grant_under_a_peer_group_root() {
+        let (host, member, outsider) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let path = |path: String| Path::new(&path).expect("a path");
+
+        let mut state = State::default();
+        add_peer_group(&mut state, &[member]);
+        add(
+            &mut state,
+            LinkId(1),
+            direct_with(outsider, Grant::nothing()),
+        );
+        let cam = path(format!("party/{outsider}/cam"));
+        state.claim_path(outsider, &cam).expect("claimed");
+        assert!(
+            !grant_of(&state, LinkId(1)).publish.matches(cam.as_str()),
+            "a claim lets a peer outside the peer group publish under its root"
+        );
+        assert_eq!(
+            state.session_grant(LinkId(1)).publish,
+            grant_of(&state, LinkId(1)).publish
+        );
+        state.remove_peer_group(PEER_GROUP);
+        assert!(
+            grant_of(&state, LinkId(1)).publish.matches(cam.as_str()),
+            "the claim stays recorded and applies once the peer group ends"
+        );
+
+        let mut state = State::default();
+        add_peer_group_at(&mut state, &format!("party/{host}"), &[host, member]);
+        add(&mut state, LinkId(1), direct_with(host, Grant::nothing()));
+        state
+            .claim_path(host, &path(format!("party/{host}")))
+            .expect("claimed");
+        let grant = grant_of(&state, LinkId(1));
+        assert!(
+            !grant.publish.matches(&format!("party/{host}/{member}/cam")),
+            "a claim on the root lets the host publish in another member's name"
+        );
+        assert!(grant.publish.matches(&format!("party/{host}/{host}/cam")));
     }
 
     #[test]

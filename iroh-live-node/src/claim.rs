@@ -101,7 +101,9 @@ impl Node {
     /// which the claim also covers, belong to the peer or to no one, provided
     /// the convention's ownership carries down to sub-paths, as
     /// [`PathOwnership`] requires. Hop pinning and the route table rely on
-    /// that.
+    /// that. A claim at, under or above a [peer group](crate::peer_group)'s
+    /// root widens nothing while the peer group lives, since it decides
+    /// there alone.
     ///
     /// # Errors
     ///

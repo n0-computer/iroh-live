@@ -35,17 +35,21 @@ Members subscribe under the root as usual, and
 `PeerGroup::path_for(member, name)` names a member's broadcast. Under the
 root, `Reach::Direct(member)` and `Reach::Both(member)` resolve the path
 through a session with that member only, never through another peer's
-route or a media relay's.
+route or a media relay's. `Reach::Relays` and a read of this node's own
+path there resolve only this node's own publication.
 
 Under the root the peer group decides alone what each peer may publish,
 whatever the node's policy grants there: a member publishes under
 `<root>/<its id>/`, and any other peer nothing, so no member can announce
-a path in another member's name. `PeerGroupOptions::with_open_paths` lets
+a path in another member's name. A ticket claim adds nothing there either. `PeerGroupOptions::with_open_paths` lets
 every member publish anywhere under the root. A policy grant *above* the
 root, such as `Grant::everything()` or one over `rooms` for a root under
 `rooms`, still reaches beneath it, because a grant is a set of prefixes
-and cannot leave a subtree out. Give peers grants beside the root, not
-above it, if members must not be able to pose as each other.
+and cannot leave a subtree out. Such a grant lets a peer route another
+member's path into `Node::origin`; a read of that member's path through
+`Node::subscribe` or a session never resolves the route, but waits while
+it lasts. Give peers grants beside the root, not above it, if members must
+not be able to pose as each other.
 
 A peer group adds its members' paths to every session the policy admits.
 To keep a member out, reject its session in the policy.
