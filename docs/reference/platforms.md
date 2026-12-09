@@ -1,8 +1,8 @@
 # Platform support
 
 H.264 encodes and decodes everywhere, through the openh264 software codec that
-moq-video builds in. The rest of this page is about hardware paths and about
-what we have run.
+moq-video builds with the `openh264` feature, which is on by default. The rest
+of this page is about hardware paths and about what we have run.
 
 The backends themselves are documented upstream:
 [moq-video](https://doc.moq.dev/lib/rs/crate/moq-video) covers capture,
@@ -100,11 +100,12 @@ See [Publish from a Raspberry Pi](../advanced/raspberry-pi.md).
 ## Codec backends
 
 moq-video picks the codec backend: platform hardware first, then openh264 as
-the software fallback. `moq_video::encode::Backend` and
-`moq_video::decode::Backend` let a caller ask for `Auto`, `Hardware`,
-`Software` or one backend by name, such as `Named("vaapi")`. The CLI's
-`--encoder` and `--decoder` take `auto`, `hardware` (`hw`), `software` (`sw`)
-or a name from moq-video's `encode::NAMES` and `decode::NAMES`.
+the software fallback when the build has the `openh264` feature.
+`moq_video::encode::Backend` and `moq_video::decode::Backend` let a caller ask
+for `Auto`, `Hardware`, `Software` or one backend by name, such as
+`Named("vaapi")`. The CLI's `--encoder` and `--decoder` take `auto`, `hardware`
+(`hw`), `software` (`sw`) or a name from moq-video's `encode::NAMES` and
+`decode::NAMES`.
 
 ## Codecs without software fallback
 

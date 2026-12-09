@@ -1,9 +1,10 @@
 # Video codecs
 
-iroh-live encodes H.264 and H.265. H.264 is the default, and every build can
-encode and decode it: moq-video's openh264 software codec is always compiled
-in. H.265 has no software codec in iroh-live. It needs a platform codec
-backend on both sides of a broadcast.
+iroh-live encodes H.264 and H.265. H.264 is the default, and a build with the
+`openh264` feature, which is on by default, encodes and decodes it on any
+host through moq-video's openh264 software codec. A build without it needs a
+platform backend for H.264 too. H.265 has no software codec in iroh-live. It
+needs a platform codec backend on both sides of a broadcast.
 
 Select the codec with `irl publish --codec h265`, or from Rust with the
 `codec` field of a `VideoRendition`'s encoder config. The `--codec` flag
@@ -20,12 +21,13 @@ own codec.
 | macOS | VideoToolbox | encode, decode | encode, decode | none |
 | Windows | Media Foundation | encode, decode | encode, decode | none |
 | Android | MediaCodec | encode, decode | encode, decode | moq-video's `mediacodec` |
-| Every platform | openh264 (software) | encode, decode | none | always on |
+| Every platform | openh264 (software) | encode, decode | none | `openh264`, on by default |
 
 Automatic selection tries the hardware backends first and then openh264. For
-H.265, no software backend is left to try, so the encoder or decoder fails to
-open when no platform backend accepts the stream. A backend that you name with
-`--encoder` or `--decoder` is the only one tried.
+H.265, and for H.264 without `openh264`, no software backend is left to try, so
+the encoder or decoder fails to open when no platform backend accepts the
+stream. A backend that you name with `--encoder` or `--decoder` is the only one
+tried.
 
 The NVDEC and MediaCodec decoders also decode AV1. VP8 and VP9 decode only
 when the application turns on moq-video's `vpx` feature, which needs libvpx on

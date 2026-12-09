@@ -25,9 +25,7 @@ moq-ext-json = { workspace = true }
 moq-json = { workspace = true }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
-# The software H.264 fallback. The workspace takes moq-video without defaults,
-# which would drop it.
-moq-video = { workspace = true, features = ["openh264"] }
+moq-video = { workspace = true }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 serde = "1.0.229"
@@ -39,7 +37,11 @@ tracing = "0.1.44"
 tokio = { version = "1.54.1", features = ["full", "test-util"] }
 
 [features]
-default = []
+default = ["openh264"]
+# OpenH264, the software H.264 encoder that automatic selection falls back to
+# when no hardware encoder opens. On by default. Without it, a host without a
+# hardware H.264 encoder cannot publish H.264.
+openh264 = ["moq-video/openh264"]
 # Camera, screen and microphone capture. Off for a build that only publishes
 # frames it makes itself, since the device stack needs V4L2 and ALSA on Linux.
 capture = ["moq-ext-sources/capture", "moq-video/capture", "moq-audio/capture"]

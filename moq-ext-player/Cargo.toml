@@ -21,9 +21,7 @@ moq-ext-publisher = { workspace = true, optional = true }
 moq-ext-sources = { workspace = true }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
-# The software H.264 fallback. The workspace takes moq-video without defaults,
-# which would drop it.
-moq-video = { workspace = true, features = ["openh264"] }
+moq-video = { workspace = true }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 tokio = { version = "1.54.1", features = ["sync", "time"] }
@@ -39,7 +37,11 @@ moq-ext-sources = { workspace = true, features = ["pattern", "file"] }
 tokio = { version = "1.54.1", features = ["full"] }
 
 [features]
-default = []
+default = ["openh264"]
+# OpenH264, the software H.264 decoder that automatic selection falls back to
+# when no hardware decoder opens. On by default. Without it, a host without a
+# hardware H.264 decoder cannot play H.264.
+openh264 = ["moq-video/openh264"]
 # `RemoteBroadcast::mux_source`, for recording with moq-mux's exporters.
 record = []
 # Speaker output.
