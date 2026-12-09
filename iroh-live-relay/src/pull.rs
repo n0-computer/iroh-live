@@ -35,7 +35,9 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{BroadcastTicket, Grant, Node, NodeConfig, PathClaim, Subscription, policy};
+use iroh_live_node::{
+    BroadcastTicket, Grant, LivePaths, Node, NodeConfig, PathClaim, Subscription, policy,
+};
 use moq_net::SessionError;
 use moq_relay::cluster::Cluster;
 use n0_error::e;
@@ -226,9 +228,12 @@ pub fn mounted(cluster: &Cluster, requested: &str, ticket: &BroadcastTicket) -> 
 /// #     requested: &str,
 /// # ) -> Result<(), iroh_live_relay::Error> {
 /// use iroh_live_node::BroadcastTicket;
-/// use iroh_live_relay::pull::{Client, Pulls, mounted};
+/// use iroh_live_relay::{
+///     default_path_ownership,
+///     pull::{Client, Pulls, mounted},
+/// };
 ///
-/// let pulls = Pulls::new(endpoint, cluster.clone());
+/// let pulls = Pulls::new(endpoint, cluster.clone(), default_path_ownership());
 /// if let Ok(ticket) = requested.parse::<BroadcastTicket>() {
 ///     // Hold the guard while the session that asked runs.
 ///     let _guard = pulls.pull(Client::Unknown, requested, &ticket).await?;
@@ -370,37 +375,25 @@ impl Drop for PullGuard {
 impl Pulls {
     /// Creates the pulls of a media relay, which dial over `endpoint` into `cluster`.
     ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    #[must_use]
-    pub fn new(endpoint: iroh::Endpoint, cluster: Cluster) -> Self {
-        Self::new_with_ownership(endpoint, cluster, paths::default_path_ownership())
-    }
-
-    /// Creates the pulls of a media relay that pull only what `ownership` names its owner's.
-    ///
     /// A pull claims a ticket's path only for the peer that `ownership`
-    /// names its owner, and the pull node's claims follow the same rule, as
-    /// [`Config::path_ownership`](crate::Config::path_ownership) sets it.
+    /// names its owner, as [`Config::path_ownership`](crate::Config::path_ownership)
+    /// sets it, [`default_path_ownership`](crate::default_path_ownership) by default.
     ///
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
     #[must_use]
-    pub fn new_with_ownership(
-        endpoint: iroh::Endpoint,
-        cluster: Cluster,
-        ownership: Ownership,
-    ) -> Self {
+    pub fn new(endpoint: iroh::Endpoint, cluster: Cluster, ownership: Ownership) -> Self {
         // A forwarder: a publisher offers the pull node only what may be
         // carried on to others, never a `Peers` publication, even one whose
-        // set names this relay.
+        // set names this relay. Its claims follow `ownership` too, next to
+        // the live paths that place nothing here, so a rule of another root
+        // still pulls.
         let config = NodeConfig::default()
             .with_forwarder()
             .with_policy(policy::Open(Grant::nothing()))
             .with_table(cluster.origin.clone())
-            .with_path_ownership(ownership.clone());
+            .with_paths((LivePaths::default(), ownership.clone()));
         Self {
             shared: Shared {
                 ownership,
@@ -843,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn owner_accepts_only_canonical_live_and_rooms_paths() {
+    fn owner_accepts_only_paths_below_a_canonical_live_or_rooms_id() {
         let ownership = paths::default_path_ownership();
         let owner = |path: &Path| ownership.owner_of(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
@@ -855,8 +848,7 @@ mod tests {
             owner(&path(&format!("rooms/{peer}/{topic}/cam"))),
             Some(peer)
         );
-        assert_eq!(owner(&path(&format!("rooms/{peer}/{topic}"))), None);
-        assert_eq!(owner(&path(&format!("rooms/{peer}/topic/cam"))), None);
+        assert_eq!(owner(&path(&format!("rooms/{peer}"))), None);
         assert_eq!(owner(&path("fleet/robot/cam")), None);
         assert_eq!(owner(&path(&format!("live/{peer}"))), None);
         assert_eq!(owner(&path(&format!("other/{peer}/cam"))), None);

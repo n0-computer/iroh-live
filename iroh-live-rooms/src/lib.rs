@@ -7,7 +7,7 @@
 //! on demand. The rooms know nothing of what the broadcasts carry, apart
 //! from [`chat`], a text chat every member can publish next to its media,
 //! and a broadcast of one latest-value JSON track for state the members
-//! share, which `room.publish(name).build_value(track)` publishes and
+//! share, which `room.publish(name)?.build_value(track)` publishes and
 //! [`Room::read_values`] reads from every member. Both readers build on [`Room::for_each_member`], which runs a
 //! task for each member that publishes a given name, and on
 //! [`Room::subscriptions`], which subscribes to one member's broadcast again
@@ -34,9 +34,9 @@
 //! read every member's broadcasts and publish into the room. Share it only
 //! with the people you want in the room, over a channel you trust.
 //!
-//! The node has to let each peer publish at its [`RoomPaths`], or
+//! The node has to let each peer publish at its [`member_paths`], or
 //! [`Room::subscribe`] fails.
-//! `NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`
+//! `NodeConfig::default().with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`
 //! does that.
 //!
 //! ```no_run
@@ -52,7 +52,7 @@
 //!     .await?;
 //! // Published while `_cam` lives. Fill it with tracks, or build a
 //! // `LocalBroadcast` in it instead.
-//! let _cam: Publication = room.publish("cam").build()?;
+//! let _cam: Publication = room.publish("cam")?.build()?;
 //!
 //! let mut state = room.state();
 //! # use n0_watcher::Watcher;
@@ -90,7 +90,7 @@ mod ticket;
 
 pub use self::{
     members::{MemberSubscriptions, MemberValue, MemberValues},
-    room::{MemberConnection, Room, RoomMember, RoomPaths, RoomState},
+    room::{MemberConnection, Room, RoomMember, RoomState, member_paths},
     rooms::{ALPN, Error, Rooms},
     ticket::RoomTicket,
 };

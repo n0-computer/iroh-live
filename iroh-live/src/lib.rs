@@ -228,7 +228,7 @@ pub use iroh_live_rooms as rooms;
 /// [`PublishBuilder::build_value`] publishes a broadcast with one latest-value
 /// track, and [`Subscription::value_track`] reads it with a [`ValueReader`]
 /// that follows the subscription to a restarted publisher. In a room,
-/// `room.publish(name).build_value(track)` publishes one to the members, and
+/// `room.publish(name)?.build_value(track)` publishes one to the members, and
 /// `Room::read_values` reads it from each of them. A track next to media
 /// goes through `LocalBroadcast::value_track`, and any other through
 /// [`ValueWriter::new`] in the fill of [`PublishBuilder::build_with`], or

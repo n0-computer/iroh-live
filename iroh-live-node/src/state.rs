@@ -451,7 +451,7 @@ impl State {
     /// leave a subtree out.
     fn member_grant(&self, peer: &EndpointId, mut base: Grant) -> Grant {
         for peer_group in self.peer_groups.values() {
-            let root = peer_group.paths.root();
+            let root = peer_group.paths.domain();
             let own = peer_group.publish_of(peer);
             let mut publish: Prefixes = std::mem::take(&mut base.publish)
                 .into_iter()
@@ -463,7 +463,7 @@ impl State {
             publish.extend(own);
             base.publish = publish;
             if peer_group.members.contains(peer) {
-                base.subscribe.insert(root.clone());
+                base.subscribe.extend(root);
             }
         }
         base

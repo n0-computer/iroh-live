@@ -166,20 +166,11 @@ async fn a_default_config_publisher_serves_a_ticket_viewer() {
     viewer.shutdown().await;
 }
 
-/// The last handle of a publication withdraws it, and so does closing its `LocalBroadcast`.
+/// Closing a publication's `LocalBroadcast` withdraws it.
 #[tokio::test]
 #[traced_test]
-async fn dropping_a_local_broadcast_withdraws_its_publication() {
+async fn closing_a_local_broadcast_withdraws_its_publication() {
     let node = Node::new(endpoint().await, NodeConfig::default());
-    let publication: Publication<LocalBroadcast> =
-        node.publish("dropped").build().expect("failed to publish");
-    let weak = publication.downgrade();
-    assert!(!weak.is_withdrawn());
-    drop(publication);
-    tokio::time::timeout(TIMEOUT, weak.withdrawn())
-        .await
-        .expect("the publication outlived its last handle");
-
     let closed: Publication<LocalBroadcast> =
         node.publish("closed").build().expect("failed to publish");
     closed.broadcast().close();

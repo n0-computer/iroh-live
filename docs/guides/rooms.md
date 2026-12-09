@@ -17,7 +17,7 @@ irl room --display-name bob <TICKET>
 let room = live.rooms.join(&RoomTicket::generate(), Some("ada".into())).await?;
 println!("room ticket: {}", room.ticket());
 // The members read it while `cam` lives. Fill it with sources as in any broadcast.
-let cam: Publication<LocalBroadcast> = room.publish("cam").build()?;
+let cam: Publication<LocalBroadcast> = room.publish("cam")?.build()?;
 # drop(cam);
 # Ok(())
 # }
@@ -41,10 +41,9 @@ bootstrap member.
 ## From Rust
 
 Rooms need the `rooms` feature. `RoomsNode::bind` binds an endpoint and
-sets up a node for rooms on it. The node's config adds `RoomPaths::all()` to
-its `LivePaths` and lets peers publish at their own paths, so members publish
-under their room paths,
-and the router accepts both the node's sessions and the rooms' gossip.
+sets up a node for rooms on it. Its policy lets each peer publish at its own
+live paths and at its room paths, `rooms/<its id>/`, and the router accepts
+both the node's sessions and the rooms' gossip.
 `RoomsNode::shutdown` leaves every joined room, which tells the other members
 at once, and then shuts the node and the router down. Dropping the last
 `Room` handle leaves that room in the background, and the shutdown waits for
@@ -73,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let room = live.rooms.join(&ticket, Some("ada".into())).await?;
     println!("room ticket: {}", room.ticket());
 
-    let cam: Publication<LocalBroadcast> = room.publish("cam").build()?;
+    let cam: Publication<LocalBroadcast> = room.publish("cam")?.build()?;
     cam.broadcast().set_media(MediaSpec::test()).await?;
 
     let mut state = room.state();
@@ -100,10 +99,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Only an application whose config includes `RoomPaths`, as `RoomsNode`'s
+Only an application whose policy grants the room paths, as `RoomsNode`'s
 does, lets members publish room broadcasts. The `rooms` feature alone grants
 nothing. An application that builds its own node and router composes the
-rules with `NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`, creates
+rules with
+`NodeConfig::default().with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`, creates
 the service with `Rooms::new(&node)`, and mounts it with `Rooms::mount` next
 to `Node::mount`. A node that joins a room without `Rooms::mount` logs a
 warning, since the other members cannot reach its gossip.
@@ -153,7 +153,7 @@ once. The `Publication` it builds keeps the name in this member's
 announcement: dropping its last handle, `unpublish`, or closing the broadcast
 removes it. A name must not be empty or contain a slash.
 
-`room.publish(name).build_value::<T>(track)` publishes state the members share,
+`room.publish(name)?.build_value::<T>(track)` publishes state the members share,
 such as presence or a game, as a broadcast with one latest-value JSON track
 and no media catalog. `Room::read_values::<T>(name, track)` reads it from
 every member that publishes it, as `MemberValue { member, value }` updates,
