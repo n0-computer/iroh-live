@@ -22,6 +22,7 @@ the rooms crate as `iroh_live::rooms` behind the `rooms` feature.
 | [`iroh-live`](../../iroh-live) | The facade: `Calls`, `SubscriptionExt`, `RoomExt`, `RoomsNode`, and the re-exports of the crates below | yes |
 | [`iroh-live-node`](../../iroh-live-node) | The node: route table, publications and audiences, sessions, relay links, policies, link statistics, `BroadcastTicket`, `LiveLayout`, `EndpointConfig`, `MoqPreset` | yes |
 | [`moq-transport-iroh`](../../moq-transport-iroh) | MoQ sessions over iroh connections: dial, accept, ALPN negotiation | yes |
+| [`moq-transport-noq`](../../moq-transport-noq) | MoQ sessions over plain noq connections: dial by socket address, accept, TLS configs that offer the MoQ ALPNs. Nothing in the workspace uses it yet | no |
 | [`iroh-live-rooms`](../../iroh-live-rooms) | Rooms: gossip membership and members-only broadcasts. No media | yes |
 | [`moq-ext-access`](../../moq-ext-access) | Grants, policies, token verifiers, the `Layout` trait and audiences | no |
 | [`moq-ext-publisher`](../../moq-ext-publisher) | `LocalBroadcast`: encodes sources into a ladder of renditions | no |
@@ -217,6 +218,7 @@ define them:
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
 | `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`; `jwt` and `rcan`, forwarded to `moq-ext-access`; `mdns`; `portmapper` and `qlog`, forwarded to `iroh`; `test-util` | `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` |
+| `moq-transport-noq` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, with the precedence of `iroh-live-node`; `platform-verifier`; `runtime-tokio`, forwarded to `noq` | `crypto-aws-lc-rs` |
 | `iroh-live-rooms` | `test-util` | none |
 | `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog`, `test-util` | `crypto-aws-lc-rs` |
 
