@@ -1,10 +1,9 @@
 //! Tests of peer groups on nodes in one process.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use moq_net::{Prefix, Prefixes, auth};
-use n0_future::future::poll_once;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -301,9 +300,10 @@ async fn a_forging_member_never_answers_a_read_of_another_member() {
     }
 }
 
-/// A read of a member's path never resolves another member's forgery, even where a policy grant above the root lets it into the table.
+/// A read pinned to a member never resolves another member's forgery, even where a policy grant above the root lets it into the table.
 ///
-/// The table routes the forgery, which came first, so the read waits until it goes.
+/// The table routes the forgery, which came first, so the read waits until
+/// it goes. A read of the table's route would resolve the forgery at once.
 #[tokio::test]
 #[traced_test]
 async fn a_read_of_a_member_never_resolves_a_forged_route() {
@@ -339,9 +339,12 @@ async fn a_read_of_a_member_never_resolves_a_forged_route() {
     let read = {
         let read = alice.node.subscribe(&path, Reach::Both(bob.id()));
         let mut read = std::pin::pin!(read);
+        // Long enough for bob's announcement to reach alice, and for a read
+        // of the table's route to resolve the forgery.
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut read).await;
         assert!(
-            poll_once(&mut read).await.is_none(),
-            "the read resolves the table's route, carol's forgery"
+            early.is_err(),
+            "the read resolved while carol's forgery is routed"
         );
         drop(forged);
         step("alice reads bob's broadcast", read)

@@ -574,8 +574,9 @@ impl Node {
     /// Under a [peer group](crate::peer_group)'s root, [`Reach::Direct`] and
     /// [`Reach::Both`] resolve the path through a session with the named peer
     /// only, as [`Session::subscribe`] does, so a route another peer
-    /// announced at the path never answers. [`Reach::Relays`] and a read of
-    /// this node's own path there resolve only this node's own publication.
+    /// announced at the path never answers. [`Reach::Relays`] and a read that
+    /// names this node as the peer resolve only this node's own publication
+    /// there.
     ///
     /// The [crate docs](crate#trust-and-grants) explain the trust model.
     ///

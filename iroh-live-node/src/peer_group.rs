@@ -7,9 +7,9 @@
 //! `<root>/<member id>/`. Under the root the peer group decides alone what a
 //! peer may publish, whatever the node's policy grants there; a policy grant
 //! above the root still reaches beneath it. Such a grant lets a peer route
-//! another member's path into [`Node::origin`]; a read of that member's path
-//! through [`Node::subscribe`] or a session never resolves the route, but
-//! waits while it lasts.
+//! another member's path into [`Node::origin`]; a read pinned to that member,
+//! through [`Node::subscribe`] with a [`Reach`](crate::Reach) naming it or
+//! through its session, never resolves the route, but waits while it lasts.
 //!
 //! A peer group is not a MoQ group, the run of frames in a track.
 //!
