@@ -138,7 +138,10 @@ A build with none of the `crypto-*` features compiles no backend. It runs on
 the provider the application installs as rustls's process default before it
 binds an endpoint, such as one of its own. Without one, `crypto_provider`
 returns `None`, the presets set no provider, and binding the endpoint fails
-with iroh's `BindError::InvalidCryptoProvider`.
+with iroh's `BindError::InvalidCryptoProvider`. Whether a bind works then
+depends on whether something installed a process default first, so an app
+that turns on no `crypto-*` feature installs its provider before it binds an
+endpoint.
 
 Any crate in the graph that depends on iroh-live, iroh-live-node or
 iroh-live-relay with default features turns aws-lc-rs back on, so a library

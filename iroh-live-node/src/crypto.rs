@@ -129,9 +129,13 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// `Arc`. With no `crypto-*` feature on, this returns the provider the
 /// process installed, and `None` if it installed none. The presets then set
 /// no provider, and binding the endpoint fails with iroh's
-/// `BindError::InvalidCryptoProvider`. Two installs happen
-/// without the application asking for them: moq code that runs first, such
-/// as a hand-built moq client or media relay config, installs rind, and rustls's
+/// `BindError::InvalidCryptoProvider`. An application that turns on no
+/// `crypto-*` feature installs its provider before it binds an endpoint, as
+/// otherwise binding depends on whether something else installed one first.
+///
+/// Two installs can happen without the application asking for them: in a
+/// process that also runs moq's own transports, such as a media relay on
+/// moq-relay, moq installs rind when its code runs first, and rustls's
 /// `ClientConfig::builder()` installs ring when rustls has only its `ring`
 /// feature on, as through reqwest's `rustls-tls`. The first call logs a
 /// warning when the provider it finds is not the selected backend.
@@ -144,11 +148,12 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// default, and moq keeps the process default.
 ///
 /// [`MoqPreset`](crate::MoqPreset), [`MinimalPreset`] and
-/// [`EndpointConfig`](crate::EndpointConfig) hand it to iroh. moq's QUIC,
-/// WebTransport and media relay configs read the process default when they are
-/// built, and moq installs rind there if nothing is installed yet. Call this
-/// before building a moq config by hand, so the selected backend is
-/// installed before moq installs its fallback.
+/// [`EndpointConfig`](crate::EndpointConfig) hand it to iroh. In a process
+/// that also runs moq's own transports, their QUIC, WebTransport and media
+/// relay configs read the process default when they are built, and moq
+/// installs rind there if nothing is installed yet. Such a process calls this
+/// before it builds a moq config, so the selected backend is installed before
+/// moq installs its fallback.
 ///
 /// # Examples
 ///
