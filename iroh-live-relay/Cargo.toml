@@ -24,8 +24,10 @@ iroh = { workspace = true }
 # The node that pulls tickets, the endpoint setup, and the `live/` layout with
 # the grant that keeps a peer to its own paths.
 # `crypto-rind` is the fallback backend: moq-relay compiles rind in either
-# way, and it is the last pick, behind ring and aws-lc-rs.
-iroh-live-node = { workspace = true, features = ["crypto-rind"] }
+# way, and it is the last pick, behind ring and aws-lc-rs. `mdns` because
+# `bind_endpoint` announces the relay on the local network, and `portmapper`
+# as in the node's defaults.
+iroh-live-node = { workspace = true, features = ["crypto-rind", "mdns", "portmapper"] }
 # Plain MoQ over iroh for the relay's own sessions: dial, accept, ALPNs.
 moq-transport-iroh = { workspace = true }
 # The room layout's part of the grant that keeps a peer to its own paths.

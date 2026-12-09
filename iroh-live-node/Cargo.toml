@@ -15,8 +15,9 @@ workspace = true
 derive_more = { version = "2.1.1", features = ["display", "debug", "from"] }
 data-encoding = "2.11.1"
 iroh = { workspace = true }
-# mDNS address lookup for `EndpointConfig`, for networks without internet access.
-iroh-mdns-sd = "=0.1.0-pre1"
+# mDNS address lookup for `EndpointConfig`, for networks without internet
+# access. The `mdns` feature.
+iroh-mdns-sd = { version = "=0.1.0-pre1", optional = true }
 # The clock and poll helpers that drive moq's connect policy for iroh relay links.
 kio = { workspace = true }
 moq-net = { workspace = true }
@@ -51,8 +52,19 @@ url = "2.5.9"
 [features]
 # aws-lc-rs is the default backend.
 # `rcan` is on by default, so a node verifies capability chains out of the
-# box. A build that turns default features off to pick a backend adds it back.
-default = ["crypto-aws-lc-rs", "rcan"]
+# box, and `mdns` and `portmapper`, so it finds peers on the local network
+# and asks the router for port mappings. A build that turns default features
+# off to pick a backend adds back the ones it wants.
+default = ["crypto-aws-lc-rs", "rcan", "mdns", "portmapper"]
+# `Mdns` and `EndpointConfig::with_mdns`: finds peers on the local network,
+# without internet access. Without it, an endpoint id resolves only through
+# pkarr and DNS, so two nodes on a network without internet access need each
+# other's addresses.
+mdns = ["dep:iroh-mdns-sd"]
+# Asks the local router for a port mapping over UPnP, PCP and NAT-PMP, for
+# iroh's direct connections. Without it, a connection relies on hole punching
+# and iroh relays.
+portmapper = ["iroh/portmapper"]
 # The rustls crypto backend for iroh's QUIC and TLS and for moq's transports
 # (see `crypto_provider`). Features are additive: with more than one on,
 # ring wins over aws-lc-rs, as in iroh, and both over rind, so `crypto-rind`
@@ -92,7 +104,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 
 [[test]]
 name = "qlog"
-required-features = ["qlog"]
+required-features = ["qlog", "mdns"]
 
 [[example]]
 name = "delegated_publisher"
