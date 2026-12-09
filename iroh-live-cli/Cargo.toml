@@ -34,8 +34,6 @@ moq-ext-egui = { workspace = true }
 # The source specifiers in the config file.
 moq-ext-sources = { workspace = true, features = ["serde"] }
 moq-mux = { workspace = true }
-# The room chat track: a JSON window, which `@moq/room` reads too.
-moq-json = { workspace = true }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 n0-watcher = "1.0.1"

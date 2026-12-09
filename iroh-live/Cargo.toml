@@ -9,7 +9,6 @@ license = "MIT OR Apache-2.0"
 readme = "README.md"
 
 [dependencies]
-data-encoding = "2.11.1"
 derive_more = { version = "2.1.1", features = ["debug"] }
 iroh = { workspace = true }
 iroh-live-node = { workspace = true }
