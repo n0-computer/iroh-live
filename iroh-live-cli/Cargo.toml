@@ -24,8 +24,10 @@ dirs = "7"
 # buttons do nothing another program can see.
 eframe = { workspace = true, features = ["clipboard", "default_fonts", "wgpu"] }
 iroh = { workspace = true }
-# `rcan` for `irl rcan`: capability chains and their verifier.
-iroh-live = { workspace = true, features = ["capture", "file", "playback", "render", "rooms", "record", "rcan"] }
+# `rcan` for `irl rcan`: capability chains and their verifier. aws-lc-rs is
+# the crypto backend, and `mdns` and `portmapper` are on, as in iroh-live's
+# defaults.
+iroh-live = { workspace = true, features = ["crypto-aws-lc-rs", "capture", "file", "playback", "render", "rooms", "record", "rcan", "mdns", "portmapper"] }
 # Parses `--ttl` and prints expiries.
 humantime = "2.3"
 moq-net = { workspace = true }
@@ -33,8 +35,6 @@ moq-ext-egui = { workspace = true }
 # The source specifiers in the config file.
 moq-ext-sources = { workspace = true, features = ["serde"] }
 moq-mux = { workspace = true }
-# The room chat track: a JSON window, which `@moq/room` reads too.
-moq-json = { workspace = true }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 n0-watcher = "1.0.1"
@@ -76,16 +76,16 @@ eframe = { workspace = true, features = ["wayland", "x11"] }
 # `irl watch` are most of the CLI and need them, so the dependencies ask for
 # them directly. Playback uses the same audio stacks as capture.
 #
-# Every feature is on by default, so a plain `cargo build` or `cargo install`
-# gets each backend its platform can reach. Cargo features cannot depend on
-# the target, so the crates below gate the code and its dependencies on
-# `target_os` instead: off Linux, `pipewire`, `rpicam`, `vaapi`, `nvidia` and
-# `v4l2` compile to nothing, and macOS and Windows get their capture and codec
-# frameworks (AVFoundation, ScreenCaptureKit, VideoToolbox, Media Foundation,
-# WGC, WASAPI) without a feature. On Linux, the build needs libpipewire and
-# libclang for `pipewire` and `pulseaudio`; the GPU codecs bring their
-# bindings and load their drivers at runtime, so a host without a GPU still
-# builds and runs.
+# Every feature but `qlog` is on by default, so a plain `cargo build` or
+# `cargo install` gets each backend its platform can reach. Cargo features
+# cannot depend on the target, so the crates below gate the code and its
+# dependencies on `target_os` instead: off Linux, `pipewire`, `rpicam`,
+# `vaapi`, `nvidia` and `v4l2` compile to nothing, and macOS and Windows get
+# their capture and codec frameworks (AVFoundation, ScreenCaptureKit,
+# VideoToolbox, Media Foundation, WGC, WASAPI) without a feature. On Linux,
+# the build needs libpipewire and libclang for `pipewire` and `pulseaudio`;
+# the GPU codecs bring their bindings and load their drivers at runtime, so a
+# host without a GPU still builds and runs.
 #
 # Not here: moq-video's `vpx`, which needs libvpx on the build host, and
 # MediaCodec, which only the Android demo uses, since `irl` has no Android

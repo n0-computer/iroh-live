@@ -90,9 +90,9 @@ process.
 which implies `capture` and `playback`. Without echo cancellation, a phone on
 speaker sends its own output back to the peer.
 
-The demo turns on no `crypto-*` feature, since the workspace depends on
-`iroh-live` with default features off, so it runs on rind. An app built from
-the demo can turn on `crypto-ring` or `crypto-aws-lc-rs` instead, see
+The demo turns on `crypto-ring`, iroh's own default backend, which the NDK's
+C compiler builds. An app built from the demo can turn on `crypto-aws-lc-rs`
+or `crypto-rind` instead, see
 [Crates and features](../reference/features.md#crypto-backend).
 
 Video comes from Kotlin, but the Rust side opens the microphone with

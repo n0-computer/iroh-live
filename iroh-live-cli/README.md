@@ -32,5 +32,6 @@ longer than five seconds.
 
 ## Features
 
-Every feature is on by default, and the Linux-only ones compile to nothing on
-macOS and Windows. [Cargo features](../docs/reference/features.md) lists them.
+Every feature but `qlog` is on by default, and the Linux-only ones compile to
+nothing on macOS and Windows.
+[Cargo features](../docs/reference/features.md) lists them.
