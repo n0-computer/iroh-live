@@ -10,7 +10,7 @@ use iroh::{
     Endpoint, RelayMode,
     endpoint::{Builder, Connection},
 };
-use iroh_live_node::{EndpointConfig, Mdns, MoqPreset};
+use iroh_live_node::{EndpointConfig, MoqPreset};
 
 /// The ALPN the test endpoints speak.
 const ALPN: &[u8] = b"iroh-live/qlog-test";
@@ -91,9 +91,10 @@ fn connection_id<'a>(name: &'a str, side: &str) -> Option<&'a str> {
 
 /// Returns a builder set up by [`EndpointConfig`] without mDNS.
 fn configured() -> Builder {
-    EndpointConfig::default()
-        .with_mdns(Mdns::Off)
-        .apply(Builder::empty())
+    let config = EndpointConfig::default();
+    #[cfg(feature = "mdns")]
+    let config = config.with_mdns(iroh_live_node::Mdns::Off);
+    config.apply(Builder::empty())
 }
 
 /// Binds `builder` for local use only: no relay and no address lookup.
