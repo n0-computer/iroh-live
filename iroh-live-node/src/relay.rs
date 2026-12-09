@@ -882,23 +882,24 @@ mod tests {
 
     #[test]
     fn a_url_relay_is_refused() {
-        for other in [
-            "https://relay.example/",
-            "http://relay.example/",
-            "moqt://relay.example/",
-            "moql://relay.example/",
-            "ftp://relay.example/",
-        ] {
+        // Without the feature, the reason for a URL relay names it.
+        #[cfg(not(feature = "relay-url"))]
+        let refused = [
+            ("https://relay.example/", "relay-url feature"),
+            ("http://relay.example/", "relay-url feature"),
+            ("moqt://relay.example/", "relay-url feature"),
+            ("moql://relay.example/", "relay-url feature"),
+            ("ftp://relay.example/", "over iroh only"),
+        ];
+        // With it, a URL relay never gets here, and the reason lists its schemes.
+        #[cfg(feature = "relay-url")]
+        let refused = [("ftp://relay.example/", "https://")];
+        for (other, why) in refused {
             let url: Url = other.parse().expect("url");
             let err = iroh_relay(&url).expect_err(other);
-            // Without the feature, the reason for a URL relay names it.
-            let off = !cfg!(feature = "relay-url");
-            let url_relay = !other.starts_with("ftp");
             assert!(
                 matches!(&err, Error::InvalidRelayUrl { reason, .. }
-                    if reason.contains("scheme")
-                        && (!off || reason.contains("over iroh only"))
-                        && (!off || !url_relay || reason.contains("relay-url feature"))),
+                    if reason.contains("unsupported scheme") && reason.contains(why)),
                 "{err:#}"
             );
         }

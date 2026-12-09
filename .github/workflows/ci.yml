@@ -145,6 +145,8 @@ jobs:
           # The default features are crypto-aws-lc-rs and rcan.
           refuse default 'ring'
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      # The node alone: above, the media relay's dev-dependency turns `relay-url` on.
+      - run: cargo clippy --locked -p iroh-live-node --all-targets -- -D warnings
       - run: cargo nextest run --locked --profile ci --workspace
       # The workspace run is on the default aws-lc-rs, so the node's tests
       # run again on rind.
