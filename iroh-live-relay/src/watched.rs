@@ -10,7 +10,7 @@ use std::{
 use iroh::EndpointId;
 use moq_auth::KeySet;
 use moq_ext_access::policy::{
-    Chain, Decision, Event, JwtVerifier, PeerRequest, Rejection, Revocations, TokenVerifier,
+    Authorization, Chain, Event, JwtVerifier, PeerRequest, Rejection, Revocations,
 };
 use moq_net::SessionError;
 use n0_error::e;
@@ -134,13 +134,20 @@ impl KeyFile {
         false
     }
 
-    /// Verifies a JWT with the keys last read.
+    /// Verifies a JWT with the keys last read, and reports whether it is unbounded.
+    ///
+    /// See [`JwtVerifier::verify_unbounded`] for what an unbounded token is.
     ///
     /// While the file is unusable a new session is refused with the
     /// retryable [`unavailable`] code. A live session uses the keys last read
     /// and closes once the file is gone.
-    pub(crate) fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
-        self.verifier(request.event())?.verify(token, request)
+    pub(crate) fn verify_unbounded(
+        &self,
+        token: &str,
+        request: &PeerRequest<EndpointId>,
+    ) -> Result<(Authorization, bool), Rejection> {
+        self.verifier(request.event())?
+            .verify_unbounded(token, request)
     }
 
     /// Returns the keys to verify a token with for `event`.
@@ -408,16 +415,17 @@ mod tests {
             }
             assert!(!keys.refresh(), "{case}");
             assert!(!keys.refresh(), "{case}: unchanged");
-            keys.verify(&token, &request(Event::Connect))
+            keys.verify_unbounded(&token, &request(Event::Connect))
                 .expect_err(case);
-            keys.verify(&token, &request(Event::Reauthorize))
+            keys.verify_unbounded(&token, &request(Event::Reauthorize))
                 .expect(case);
             if contents.is_none() {
                 std::fs::remove_dir(&path).expect("removes");
             }
             key.to_file(&path).expect("writes");
             assert!(keys.refresh(), "{case}: usable again");
-            keys.verify(&token, &request(Event::Connect)).expect(case);
+            keys.verify_unbounded(&token, &request(Event::Connect))
+                .expect(case);
         }
     }
 

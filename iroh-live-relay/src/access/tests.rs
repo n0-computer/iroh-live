@@ -6,7 +6,7 @@ use iroh_live_node::{
 use moq_net::SessionError;
 
 use super::*;
-use crate::relay_policy;
+use crate::{RcanPrincipal, relay_policy};
 
 #[derive(Parser)]
 struct Cli {
@@ -127,6 +127,13 @@ fn a_relay_that_admits_no_reader_is_refused() {
         let message = refused(args);
         assert!(message.contains("every reader"), "{message}");
     }
+    let message = refused(&[
+        "--auth-own-paths",
+        "tokens",
+        "--auth-public-subscribe",
+        "demo",
+    ]);
+    assert!(message.contains("--auth-own-paths tokens"), "{message}");
 }
 
 #[test]
@@ -170,6 +177,14 @@ fn a_public_wildcard_is_refused() {
             );
         }
     }
+}
+
+#[test]
+fn a_principal_with_a_wildcard_root_is_refused() {
+    let arg = format!("{}@spaces/*", principal());
+    assert!(Cli::try_parse_from(["relay", "--rcan-principal", &arg]).is_err());
+    let err = arg.parse::<RcanPrincipal>().expect_err("a wildcard root");
+    assert!(err.to_string().contains("literal path"), "{err}");
 }
 
 #[test]
@@ -293,9 +308,9 @@ fn the_modes_compose_the_iroh_policy() {
 }
 
 #[test]
-fn the_startup_line_names_the_mode_and_the_warnings_follow() {
+fn the_startup_lines_describe_the_access() {
     let open = load(&["--auth-open"]).expect("open");
-    assert!(open.summary.starts_with("access: open"));
+    assert!(open.summary[0].starts_with("access: open"));
     assert!(
         open.warnings
             .iter()
@@ -303,20 +318,56 @@ fn the_startup_line_names_the_mode_and_the_warnings_follow() {
     );
 
     let keys = KeysFile::new();
-    let local = load(&["--auth-key", keys.arg(), "--bind", "127.0.0.1:0"]).expect("private");
-    assert_eq!(
-        local.summary,
-        "access: private; without a token, subscribe: none; publish: none"
-    );
-    assert!(local.warnings.is_empty(), "{:?}", local.warnings);
-    let exposed = load(&["--auth-key", keys.arg()]).expect("private");
+    let key = principal();
+    let private = load(&[
+        "--auth-key",
+        keys.arg(),
+        "--rcan-principal",
+        &format!("{key}@spaces/team"),
+        "--auth-public-subscribe",
+        "demo",
+        "--bind",
+        "127.0.0.1:0",
+    ])
+    .expect("private");
+    let text = private.summary.join("\n");
+    assert!(text.contains("access: private"), "{text}");
     assert!(
-        exposed
-            .warnings
+        text.contains("without a token: subscribe \"demo\", publish none"),
+        "{text}"
+    );
+    // The key in full, since two short forms may read the same.
+    assert!(
+        text.contains(&format!("rcan chains from {key}@spaces/team")),
+        "{text}"
+    );
+    assert!(!text.contains("own paths"), "{text}");
+    assert!(text.contains("sessions of at most 24h"), "{text}");
+    assert!(text.contains("pulls: rcan chains"), "{text}");
+    assert!(private.warnings.is_empty(), "{:?}", private.warnings);
+
+    for (who, line) in [
+        (
+            "tokens",
+            "own paths: for chains from a principal without a root, and for JWTs",
+        ),
+        ("everyone", "own paths: for every token, and without one"),
+    ] {
+        let access = load(&["--auth-key", keys.arg(), "--auth-own-paths", who]).expect("private");
+        let text = access.summary.join("\n");
+        assert!(text.contains(line), "{text}");
+    }
+
+    let jwts = load(&["--auth-key", keys.arg(), "--max-token-lifetime", "never"]).expect("private");
+    let text = jwts.summary.join("\n");
+    assert!(text.contains("any lifetime"), "{text}");
+    assert!(text.contains("pulls: none"), "{text}");
+    assert!(
+        jwts.warnings
             .iter()
             .any(|warning| warning.contains("plain HTTP")),
         "{:?}",
-        exposed.warnings
+        jwts.warnings
     );
 }
 
@@ -337,19 +388,15 @@ fn a_public_area_is_named_and_a_wide_one_warns() {
     let warned =
         |access: &Access, what: &str| access.warnings.iter().any(|warning| warning.contains(what));
     let demo = area("demo,talks").expect("a public area");
+    let text = demo.summary.join("\n");
     assert!(
-        demo.summary
-            .contains("subscribe: \"demo\", \"talks\"; publish: none"),
-        "{}",
-        demo.summary
+        text.contains("subscribe \"demo\", \"talks\", publish none"),
+        "{text}"
     );
     assert!(demo.warnings.is_empty(), "{:?}", demo.warnings);
     let everything = area("").expect("everything, spelled out");
-    assert!(
-        everything.summary.contains("subscribe: \"\";"),
-        "{}",
-        everything.summary
-    );
+    let text = everything.summary.join("\n");
+    assert!(text.contains("subscribe \"\","), "{text}");
     assert!(
         warned(&everything, "read every broadcast"),
         "{:?}",
@@ -411,6 +458,20 @@ fn an_auth_url_without_an_iroh_verifier_warns() {
             .iter()
             .any(|warning| warning.contains("--auth-url decides unidentified clients only"))
     );
+}
+
+#[test]
+fn the_startup_lines_hide_the_auth_servers_secret() {
+    let access = load(&[
+        "--auth-url",
+        "https://relay:hunter2@auth.example/check?key=q-secret#f-secret",
+    ])
+    .expect("private");
+    let text = access.summary.join("\n");
+    assert!(text.contains("https://auth.example/check"), "{text}");
+    for secret in ["hunter2", "q-secret", "f-secret"] {
+        assert!(!text.contains(secret), "{text}");
+    }
 }
 
 /// With `--auth-url`, browsers still load the viewer and its pin over plain HTTP, which warns as it does without.
@@ -526,6 +587,19 @@ fn the_relays_own_id_is_no_principal() {
         Ok(_) => panic!("accepted the relay's own id as a principal"),
     }
     Access::load(&config, iroh::SecretKey::generate().public()).expect("another relay");
+}
+
+/// A key listed twice, with two roots, is refused rather than decided by the order of the flags.
+#[test]
+fn a_principal_listed_twice_is_refused() {
+    let key = principal();
+    let message = refused(&[
+        "--rcan-principal",
+        &format!("{key}@spaces/a"),
+        "--rcan-principal",
+        &format!("{key}@spaces/b"),
+    ]);
+    assert!(message.contains("more than once"), "{message}");
 }
 
 /// A live session whose token expired keeps the public area at most, and a new one with that token is refused.

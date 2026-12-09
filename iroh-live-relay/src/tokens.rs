@@ -5,12 +5,33 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use iroh::EndpointId;
+use iroh::{EndpointId, PublicKey};
 use moq_ext_access::policy::{
-    Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, Revocations, TokenVerifier,
+    Authorization, Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, Revocations,
+    TokenVerifier,
 };
 
 use crate::{Config, OwnPaths, paths::own_paths, watched::KeyFile};
+
+/// A key whose rcan capability chains the relay accepts, and the root that limits them.
+///
+/// The flag form is `KEY[@ROOT]`, as `--rcan-principal` takes it. A root
+/// limits a chain's grant to the paths at or below it.
+///
+/// # Examples
+///
+/// ```
+/// use iroh_live_relay::RcanPrincipal;
+///
+/// let team = iroh::SecretKey::generate().public();
+/// let whole_relay = RcanPrincipal::new(team);
+/// let one_space = RcanPrincipal::new(team).with_root("spaces/team".parse()?);
+/// let parsed: RcanPrincipal = format!("{team}@spaces/team").parse()?;
+/// assert_eq!(parsed, one_space);
+/// assert_eq!(whole_relay.to_string(), team.to_string());
+/// # Ok::<_, Box<dyn std::error::Error>>(())
+/// ```
+pub type RcanPrincipal = moq_ext_access::policy::Principal<PublicKey>;
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
@@ -21,12 +42,20 @@ use crate::{Config, OwnPaths, paths::own_paths, watched::KeyFile};
 #[derive(Debug, Clone)]
 pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
-    /// Whether a token also grants the client's own paths (`--auth-own-paths everyone`).
-    own_paths: bool,
-    principals: Vec<RcanVerifier>,
+    /// Which tokens also let the client publish at its own paths, as `--auth-own-paths` says.
+    own_paths: OwnPaths,
+    principals: Vec<Principal>,
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
     pulls: bool,
+}
+
+/// One principal's verifier, as [`IrohTokens`] holds it.
+#[derive(Debug, Clone)]
+struct Principal {
+    verifier: RcanVerifier,
+    /// Whether a chain it accepts also lets the client publish at its own paths.
+    own_paths: bool,
 }
 
 impl IrohTokens {
@@ -36,22 +65,34 @@ impl IrohTokens {
         revoked: Option<Arc<dyn Revocations>>,
         config: &Config,
     ) -> Self {
+        let own_paths = config.auth.own_paths;
         let principals = config
             .auth
             .rcan_principals
             .iter()
             .map(|principal| {
-                let verifier = RcanVerifier::new(principal.as_verifying_key());
-                match &revoked {
-                    Some(revoked) => verifier.with_revocations(revoked.clone()),
-                    None => verifier,
+                let mut verifier = RcanVerifier::new(principal.key().as_verifying_key())
+                    .with_root(principal.root().clone());
+                if let Some(revoked) = &revoked {
+                    verifier = verifier.with_revocations(revoked.clone());
+                }
+                // A chain is bound to its holder's key, so the own paths it
+                // adds are the holder's. `everyone` adds them without a
+                // token, so to every chain too.
+                let own_paths = match own_paths {
+                    OwnPaths::None => false,
+                    OwnPaths::Tokens => principal.root().is_empty(),
+                    OwnPaths::Everyone => true,
+                };
+                Principal {
+                    verifier,
+                    own_paths,
                 }
             })
             .collect();
         Self {
             keys,
-            // `everyone` gets them without a token, so with one too.
-            own_paths: config.auth.own_paths == OwnPaths::Everyone,
+            own_paths,
             principals,
             max_lifetime: config.auth.max_token_lifetime,
             pulls: false,
@@ -69,8 +110,12 @@ impl IrohTokens {
         }
     }
 
-    /// Verifies a JWT with the key file.
-    fn verify_jwt(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
+    /// Verifies a JWT with the key file, and reports whether it adds the client's own paths.
+    fn verify_jwt(
+        &self,
+        token: &str,
+        request: &PeerRequest<EndpointId>,
+    ) -> Result<(Authorization, bool), Rejection> {
         let keys = self
             .keys
             .as_ref()
@@ -80,19 +125,33 @@ impl IrohTokens {
                 "a JWT never makes this relay pull; an rcan chain with the use verb does",
             ));
         }
-        keys.verify(token, request)
+        let (authorization, unbounded) = keys.verify_unbounded(token, request)?;
+        let own_paths = match self.own_paths {
+            OwnPaths::None => false,
+            // A JWT is a bearer token that anyone it is shared with presents,
+            // so it adds them only where it already lets its holder publish.
+            OwnPaths::Tokens => unbounded && !authorization.grant.publish.is_empty(),
+            // `everyone` adds them without a token, so with any token too.
+            OwnPaths::Everyone => true,
+        };
+        Ok((authorization, own_paths))
     }
 
-    /// Verifies a chain with the principal that issued it.
-    fn verify_chain(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
+    /// Verifies a chain with the principal that issued it, and reports whether it adds the client's own paths.
+    fn verify_chain(
+        &self,
+        token: &str,
+        request: &PeerRequest<EndpointId>,
+    ) -> Result<(Authorization, bool), Rejection> {
         if self.principals.is_empty() {
             return Err(Rejection::new("this relay verifies no rcan chains"));
         }
         let chain: Chain = token.parse()?;
-        let verifier = self
+        // Each key is listed once, see `Config::validate`.
+        let principal = self
             .principals
             .iter()
-            .find(|verifier| verifier.principal() == chain.principal())
+            .find(|known| known.verifier.principal() == chain.principal())
             .ok_or_else(|| Rejection::new("no rcan principal of this relay issued the chain"))?;
         // Each link, not only the earliest: a holder delegates until its own link expires.
         check_lifetime(
@@ -106,7 +165,10 @@ impl IrohTokens {
         } else {
             Purpose::Session
         };
-        verifier.verify_chain(&chain, request.peer(), purpose)
+        let authorization = principal
+            .verifier
+            .verify_chain(&chain, request.peer(), purpose)?;
+        Ok((authorization, principal.own_paths))
     }
 }
 
@@ -144,14 +206,14 @@ fn check_lifetime(what: &str, expires: Option<SystemTime>, max: Duration) -> Res
 
 impl TokenVerifier<EndpointId> for IrohTokens {
     fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
-        let mut authorization = if Chain::is_chain(token) {
+        let (mut authorization, add_own_paths) = if Chain::is_chain(token) {
             self.verify_chain(token, request)?
         } else {
             self.verify_jwt(token, request)?
         };
         check_token_expiry(authorization.expires, self.max_lifetime).map_err(Rejection::new)?;
         // Own paths are for publishing, which a pull's decision does not grant.
-        if self.own_paths && !self.pulls {
+        if add_own_paths && !self.pulls {
             authorization
                 .grant
                 .publish
@@ -163,7 +225,7 @@ impl TokenVerifier<EndpointId> for IrohTokens {
 
 #[cfg(test)]
 mod tests {
-    use iroh::{PublicKey, SecretKey};
+    use iroh::SecretKey;
     use iroh_live_node::SessionRequest;
     use moq_ext_access::policy::{Event, MoqCapability};
     use moq_net::Prefix;
@@ -182,37 +244,73 @@ mod tests {
         SystemTime::now() + Duration::from_secs(hours * 3600)
     }
 
-    /// Returns a chain from `principal` to `holder` that reads everything, valid until `expires`.
-    fn reader_chain(principal: &SecretKey, holder: &SecretKey, expires: SystemTime) -> String {
-        let capability = MoqCapability::new().with_subscribe(Prefix::all());
+    /// Parses `prefix`, which must be valid.
+    fn prefix(prefix: &str) -> Prefix {
+        prefix.parse().expect("a prefix")
+    }
+
+    /// Returns `key`'s public key as a principal of the whole relay.
+    fn principal(key: &SecretKey) -> RcanPrincipal {
+        RcanPrincipal::new(key.public())
+    }
+
+    /// Returns a chain from `principal` to `holder` that reads under `root`.
+    fn reader_chain(principal: &SecretKey, holder: &SecretKey, root: &str) -> String {
+        let capability = MoqCapability::new().with_subscribe(prefix(root));
         Chain::issue(
             principal.as_signing_key(),
             holder.public().as_verifying_key(),
             &capability,
-            expires,
+            in_hours(1),
         )
         .to_token()
     }
 
-    /// Returns a config with `principals`, and with `--auth-own-paths everyone` if `own_paths`.
-    fn config(principals: &[PublicKey], own_paths: bool) -> Config {
+    /// Returns a config with `principals`, and with `--auth-own-paths tokens` if `own_paths`.
+    fn config(principals: &[RcanPrincipal], own_paths: bool) -> Config {
+        let mode = if own_paths {
+            OwnPaths::Tokens
+        } else {
+            OwnPaths::None
+        };
+        config_with(principals, mode)
+    }
+
+    /// Returns a config with `principals` and `--auth-own-paths own_paths`.
+    fn config_with(principals: &[RcanPrincipal], own_paths: OwnPaths) -> Config {
         let mut config = Config::default();
         config.auth.rcan_principals = principals.to_vec();
-        if own_paths {
-            config.auth.own_paths = OwnPaths::Everyone;
-        }
+        config.auth.own_paths = own_paths;
         config
     }
 
-    fn tokens(principals: &[PublicKey], own_paths: bool) -> IrohTokens {
+    fn tokens(principals: &[RcanPrincipal], own_paths: bool) -> IrohTokens {
         IrohTokens::new(None, None, &config(principals, own_paths))
+    }
+
+    /// A principal's key and root must parse, and the root must be a literal path.
+    #[test]
+    fn a_malformed_rcan_principal_is_refused() {
+        let team = key(1).public();
+        for bad in [
+            format!("{team}@spaces/*"),
+            format!("{team}@spaces//team"),
+            "not-a-key".to_owned(),
+            "not-a-key@spaces".to_owned(),
+            // An unset variable in `$KEY@$ROOT` must not grant the whole relay.
+            format!("{team}@"),
+            format!("{team}@/"),
+        ] {
+            let err = bad.parse::<RcanPrincipal>().expect_err(&bad);
+            assert!(err.to_string().contains("principal"), "{err}");
+        }
     }
 
     #[test]
     fn iroh_tokens_send_each_kind_to_its_verifier() {
         let (team, device) = (key(1), key(2));
-        let verifier = tokens(&[team.public()], false);
-        let chain = reader_chain(&team, &device, in_hours(1));
+        let verifier = tokens(&[principal(&team)], false);
+        let chain = reader_chain(&team, &device, "");
         let grant = verifier
             .verify(&chain, &request(&device))
             .expect("the principal accepts its chain")
@@ -232,54 +330,63 @@ mod tests {
     #[test]
     fn a_chain_from_no_principal_is_refused() {
         let (team, stranger, device) = (key(1), key(3), key(2));
-        let verifier = tokens(&[team.public()], false);
+        let verifier = tokens(&[principal(&team)], false);
         let rejection = verifier
-            .verify(
-                &reader_chain(&stranger, &device, in_hours(1)),
-                &request(&device),
-            )
+            .verify(&reader_chain(&stranger, &device, ""), &request(&device))
             .expect_err("a stranger's chain");
         assert!(rejection.reason().contains("issued"), "{rejection}");
     }
 
-    /// `--auth-own-paths everyone` adds the own paths to a token session too, and to no pull.
     #[test]
-    fn own_paths_follow_the_flag() {
+    fn own_paths_follow_the_flag_and_the_principals_root() {
         let (team, device) = (key(1), key(2));
         let own = format!("live/{}/cam", device.public());
-        let chain = reader_chain(&team, &device, in_hours(1));
-        let granted = |verifier: &IrohTokens| {
+        let at_root = reader_chain(&team, &device, "");
+        let granted = |verifier: &IrohTokens, chain: &str| {
             verifier
-                .verify(&chain, &request(&device))
+                .verify(chain, &request(&device))
                 .expect("accepted")
                 .grant
         };
-        assert!(!granted(&tokens(&[team.public()], false)).allows_publish(&own));
-        let grant = granted(&tokens(&[team.public()], true));
+        let off = tokens(&[principal(&team)], false);
+        assert!(!granted(&off, &at_root).allows_publish(&own));
+        let on = tokens(&[principal(&team)], true);
+        let grant = granted(&on, &at_root);
         assert!(grant.allows_publish(&own));
         assert!(grant.allows_publish(&format!("rooms/{}/topic/cam", device.public())));
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
+        // A principal below the relay root never adds them.
+        let space = tokens(
+            &[principal(&team).with_root("spaces/team".parse().expect("a prefix"))],
+            true,
+        );
+        let chain = reader_chain(&team, &device, "spaces/team");
+        assert!(!granted(&space, &chain).allows_publish(&own));
     }
 
     /// Every link must expire, and the chain must not outlive `--max-token-lifetime`.
     #[test]
     fn a_chain_must_expire_within_the_lifetime_limit() {
         let (team, device) = (key(1), key(2));
-        let principals = [team.public()];
+        let principals = [principal(&team)];
+        let capability = MoqCapability::new().with_subscribe(Prefix::all());
+        let chain_until = |expires: SystemTime| {
+            Chain::issue(
+                team.as_signing_key(),
+                device.public().as_verifying_key(),
+                &capability,
+                expires,
+            )
+            .to_token()
+        };
         let mut limited = config(&principals, false);
         limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
         let verifier = IrohTokens::new(None, None, &limited);
         verifier
-            .verify(
-                &reader_chain(&team, &device, in_hours(7 * 24)),
-                &request(&device),
-            )
+            .verify(&chain_until(in_hours(7 * 24)), &request(&device))
             .expect("exactly the limit");
         let rejection = verifier
-            .verify(
-                &reader_chain(&team, &device, in_hours(8 * 24)),
-                &request(&device),
-            )
+            .verify(&chain_until(in_hours(8 * 24)), &request(&device))
             .expect_err("longer than the limit");
         assert!(
             rejection.reason().contains("--max-token-lifetime"),
@@ -287,16 +394,10 @@ mod tests {
         );
         // The default of thirty days admits the same chain.
         tokens(&principals, false)
-            .verify(
-                &reader_chain(&team, &device, in_hours(8 * 24)),
-                &request(&device),
-            )
+            .verify(&chain_until(in_hours(8 * 24)), &request(&device))
             .expect("within thirty days");
         tokens(&principals, false)
-            .verify(
-                &reader_chain(&team, &device, in_hours(31 * 24)),
-                &request(&device),
-            )
+            .verify(&chain_until(in_hours(31 * 24)), &request(&device))
             .expect_err("longer than thirty days");
     }
 
@@ -304,7 +405,7 @@ mod tests {
     #[test]
     fn every_link_must_expire_within_the_lifetime_limit() {
         let (team, holder, device) = (key(1), key(2), key(3));
-        let verifier = tokens(&[team.public()], false);
+        let verifier = tokens(&[principal(&team)], false);
         let capability = MoqCapability::new().with_subscribe(Prefix::all());
         let parent = Chain::issue(
             team.as_signing_key(),
@@ -353,7 +454,7 @@ mod tests {
     #[test]
     fn a_short_link_does_not_hide_a_long_one() {
         let (team, alice) = (key(1), key(2));
-        let mut limited = config(&[team.public()], false);
+        let mut limited = config(&[principal(&team)], false);
         limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
         let reader = MoqCapability::new().with_subscribe(Prefix::all());
         let holder = alice.public().as_verifying_key();
@@ -373,5 +474,197 @@ mod tests {
         check_token_expiry(None, Duration::MAX).expect("no limit");
         let err = check_token_expiry(None, Duration::from_secs(3600)).expect_err("never expires");
         assert!(err.contains("never"), "{err}");
+    }
+
+    /// Writes `keys` as a key set to a file in `dir`, and returns a verifier of `config` that reads it.
+    fn verifier_of(
+        dir: &std::path::Path,
+        keys: &[&moq_auth::Key],
+        mut config: Config,
+    ) -> IrohTokens {
+        let path = dir.join("keys.json");
+        moq_auth::KeySet::new(keys.iter().map(|key| (*key).clone()))
+            .expect("a key set")
+            .to_file(&path)
+            .expect("writes the keys");
+        config.auth.key = Some(path.clone());
+        let keys = KeyFile::load(&path).expect("keys");
+        IrohTokens::new(Some(keys), None, &config)
+    }
+
+    /// Writes a fresh key to a file in `dir`, and returns it with a verifier of `config` that reads it.
+    fn jwt_tokens(dir: &std::path::Path, config: Config) -> (moq_auth::Key, IrohTokens) {
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        let verifier = verifier_of(dir, &[&key], config);
+        (key, verifier)
+    }
+
+    /// Returns `device`'s request for a session at the relay root.
+    fn at_root(device: &SecretKey) -> PeerRequest<EndpointId> {
+        PeerRequest::new(device.public(), SessionRequest::new("/"), Event::Connect)
+    }
+
+    /// Returns a JWT signed with `key`, rooted at `root`, that reads everything below it for an hour.
+    fn jwt(key: &moq_auth::Key, root: &str) -> String {
+        let claims = moq_auth::Claims::default()
+            .with_root(root)
+            .with_subscribe([Prefix::all()])
+            .with_expires(Some(in_hours(1).try_into().expect("after 1970")));
+        key.sign(&claims).expect("signed")
+    }
+
+    /// Returns a JWT signed with `key`, rooted at `root`, that reads everything below it and publishes under `demo` for an hour.
+    fn publisher_jwt(key: &moq_auth::Key, root: &str) -> String {
+        let claims = moq_auth::Claims::default()
+            .with_root(root)
+            .with_subscribe([Prefix::all()])
+            .with_publish([prefix("demo")])
+            .with_expires(Some(in_hours(1).try_into().expect("after 1970")));
+        key.sign(&claims).expect("signed")
+    }
+
+    /// `--auth-own-paths tokens` adds the own paths to a publishing JWT rooted at `/`, and not to one rooted below it.
+    #[test]
+    fn own_paths_reach_only_a_jwt_rooted_at_the_relay_root() {
+        let device = key(2);
+        let own = format!("live/{}/cam", device.public());
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (key, verifier) = jwt_tokens(dir.path(), config(&[], true));
+        let request = at_root(&device);
+        let whole = verifier
+            .verify(&publisher_jwt(&key, ""), &request)
+            .expect("admitted");
+        assert!(whole.grant.allows_publish(&own));
+        let below = verifier
+            .verify(&publisher_jwt(&key, "spaces/team"), &request)
+            .expect("admitted");
+        assert!(!below.grant.allows_publish(&own));
+    }
+
+    /// A JWT that only reads never publishes under `--auth-own-paths tokens`, as anyone it is shared with presents it.
+    #[test]
+    fn own_paths_never_reach_a_read_only_jwt() {
+        let device = key(2);
+        let own = format!("live/{}/cam", device.public());
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (key, verifier) = jwt_tokens(dir.path(), config(&[], true));
+        let request = at_root(&device);
+        let viewer = verifier.verify(&jwt(&key, ""), &request).expect("admitted");
+        assert!(viewer.grant.allows_subscribe(&own));
+        assert!(viewer.grant.publish.is_empty(), "{viewer:?}");
+    }
+
+    /// Under `--auth-own-paths everyone`, a token never grants less than no token: a scoped JWT and a rooted chain add the own paths too.
+    #[test]
+    fn own_paths_reach_every_token_under_everyone() {
+        let (team, device) = (key(1), key(2));
+        let own = format!("live/{}/cam", device.public());
+        let request = at_root(&device);
+        let space = principal(&team).with_root(prefix("spaces/team"));
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let (key, verifier) = jwt_tokens(dir.path(), config_with(&[space], OwnPaths::Everyone));
+        for token in [
+            jwt(&key, "spaces/team"),
+            jwt(&key, ""),
+            reader_chain(&team, &device, "spaces/team"),
+        ] {
+            let admitted = verifier.verify(&token, &request).expect("admitted");
+            assert!(admitted.grant.allows_publish(&own), "{admitted:?}");
+        }
+    }
+
+    /// In a key set that mixes keys with and without a scope, only a token of a key without one adds the own paths.
+    #[test]
+    fn own_paths_follow_the_key_that_signed_the_jwt() {
+        let device = key(2);
+        let own = format!("live/{}/cam", device.public());
+        let dir = tempfile::tempdir().expect("a temp dir");
+        // A set of several keys verifies only tokens that name their key.
+        let kid = |id: &str| Some(moq_auth::KeyId::decode(id).expect("a key id"));
+        let unscoped =
+            moq_auth::Key::generate(moq_auth::Algorithm::HS256, kid("unscoped")).expect("a key");
+        let scoped = moq_auth::Key::generate(moq_auth::Algorithm::HS256, kid("scoped"))
+            .expect("a key")
+            .with_scope(moq_auth::Scope::new(
+                "",
+                [prefix("demo")].into_iter().collect::<moq_net::Prefixes>(),
+                moq_net::Prefixes::all(),
+            ))
+            .expect("a scope");
+        let verifier = verifier_of(dir.path(), &[&scoped, &unscoped], config(&[], true));
+        let request = at_root(&device);
+        let granted = |key: &moq_auth::Key| {
+            verifier
+                .verify(&publisher_jwt(key, ""), &request)
+                .expect("admitted")
+                .grant
+        };
+        assert!(granted(&unscoped).allows_publish(&own));
+        let scoped_grant = granted(&scoped);
+        assert!(scoped_grant.allows_publish("demo/cam"));
+        assert!(!scoped_grant.allows_publish(&own), "{scoped_grant:?}");
+    }
+
+    /// A key with a scope never adds the own paths, whatever root its token claims.
+    #[test]
+    fn own_paths_never_reach_a_jwt_of_a_scoped_key() {
+        let device = key(2);
+        let own = format!("live/{}/cam", device.public());
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let scope = moq_auth::Scope::new(
+            "spaces/team",
+            moq_net::Prefixes::all(),
+            moq_net::Prefixes::all(),
+        );
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
+            .expect("a key")
+            .with_scope(scope)
+            .expect("a scope");
+        let verifier = verifier_of(dir.path(), &[&key], config(&[], true));
+        let request = at_root(&device);
+        // The scope's subtree, spelled from the root `/`.
+        let claims = moq_auth::Claims::default()
+            .with_root("")
+            .with_subscribe(["spaces/team".parse::<Prefix>().expect("a prefix")])
+            .with_expires(Some(in_hours(1).try_into().expect("after 1970")));
+        let token = key.sign(&claims).expect("within the scope");
+        let admitted = verifier.verify(&token, &request).expect("admitted");
+        assert!(admitted.grant.allows_subscribe("spaces/team/talk"));
+        assert!(!admitted.grant.allows_publish(&own), "{admitted:?}");
+    }
+
+    /// A chain whose last link names another key is refused, even when the client signed that link.
+    ///
+    /// A link to the relay would make the relay a holder of the chain at
+    /// every other verifier of the same principal.
+    #[test]
+    fn a_chain_that_ends_at_another_key_is_refused() {
+        let (team, alice) = (key(1), key(2));
+        let verifier = tokens(&[principal(&team)], false);
+        let gate_to = |audience: &SecretKey| {
+            Chain::issue(
+                team.as_signing_key(),
+                alice.public().as_verifying_key(),
+                &MoqCapability::new().with_subscribe(Prefix::all()),
+                in_hours(1),
+            )
+            .delegate(
+                alice.as_signing_key(),
+                audience.public().as_verifying_key(),
+                None,
+                SystemTime::now() + Duration::from_secs(60),
+            )
+            .expect("alice holds the chain")
+            .to_token()
+        };
+        for audience in [key(7), key(8)] {
+            let rejection = verifier
+                .verify(&gate_to(&audience), &request(&alice))
+                .expect_err("addressed to another key");
+            assert!(
+                rejection.reason().contains("bound to another key"),
+                "{rejection}"
+            );
+        }
     }
 }

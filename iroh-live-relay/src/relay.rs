@@ -76,11 +76,12 @@ impl Relay {
     /// each other, and with [`Error::Relay`] if a listener does not bind.
     pub async fn bind(config: Config, endpoint: Endpoint) -> Result<Self, Error> {
         iroh_live_node::crypto_provider();
+        config.validate()?;
         let endpoint_id = endpoint.id();
         let mut access = Access::load(&config, endpoint_id)?;
         access.check_files();
         // Logged here so an embedded relay states its access too.
-        info!(access = ?access.mode(), "{}", access.summary());
+        info!(access = ?access.mode(), summary = %access.summary().join("\n"), "access");
         for warning in access.warnings() {
             warn!("{warning}");
         }

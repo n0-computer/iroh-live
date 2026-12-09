@@ -67,8 +67,8 @@ pub struct Access {
     pub(crate) max_token_lifetime: Duration,
     key_file: Option<KeyFile>,
     revoked: Option<RevocationFile>,
-    /// The startup line that names the access mode.
-    summary: String,
+    /// The startup lines that describe the access.
+    summary: Vec<String>,
     /// What the operator should know about the access at startup.
     warnings: Vec<String>,
     /// Counts the changes that recheck the live sessions.
@@ -124,9 +124,9 @@ impl Access {
         self.changes.send_modify(|count| *count += 1);
     }
 
-    /// Returns the startup line that names the access mode.
+    /// Returns the startup lines that describe the access.
     #[must_use]
-    pub fn summary(&self) -> &str {
+    pub fn summary(&self) -> &[String] {
         &self.summary
     }
 
@@ -148,7 +148,12 @@ impl Access {
         config.validate()?;
         // Its secret key sits in the data directory, so a backup could mint
         // any chain.
-        if config.auth.rcan_principals.contains(&relay_id) {
+        if config
+            .auth
+            .rcan_principals
+            .iter()
+            .any(|principal| *principal.key() == relay_id)
+        {
             return Err(config_error(
                 "an --rcan-principal is the relay's own endpoint id, whose secret key sits in the \
                  relay's data directory; use a key kept apart from any node",
@@ -327,6 +332,14 @@ impl Config {
             }
             _ => {}
         }
+        if auth.url.is_some()
+            && !(auth.public_publish.is_empty() && auth.public_subscribe.is_empty())
+        {
+            return Err(config_error(
+                "--auth-url conflicts with the --auth-public-* prefixes, as in moq-relay; pass one \
+                 or the other",
+            ));
+        }
         for (flag, prefixes) in [
             ("--auth-public-publish", &auth.public_publish),
             ("--auth-public-subscribe", &auth.public_subscribe),
@@ -364,9 +377,28 @@ impl Config {
                 "--max-session must be at least a second; it bounds how long a token session lasts",
             ));
         }
+        // Two roots for one key would leave the flag order to decide a chain.
+        for (index, principal) in auth.rcan_principals.iter().enumerate() {
+            if auth.rcan_principals[..index]
+                .iter()
+                .any(|earlier| earlier.key() == principal.key())
+            {
+                return Err(config_error(format!(
+                    "--rcan-principal {} is listed more than once; give each key one root, \
+                     or use a key per root",
+                    principal.key()
+                )));
+            }
+        }
         if auth.rcan_revoked.is_some() && auth.rcan_principals.is_empty() {
             return Err(config_error(
                 "--rcan-revoked applies to rcan chains, but no --rcan-principal verifies them",
+            ));
+        }
+        if auth.own_paths == OwnPaths::Tokens && !self.verifies_tokens() {
+            return Err(config_error(
+                "--auth-own-paths tokens applies to the tokens the relay verifies, but nothing \
+                 verifies them; add --auth-key <PATH> or --rcan-principal <KEY>",
             ));
         }
         let admits_a_reader =
@@ -380,27 +412,79 @@ impl Config {
         Ok(())
     }
 
-    /// Returns the startup line that names the access mode, and the warnings.
-    fn describe(&self, mode: AccessMode) -> (String, Vec<String>) {
+    /// Returns the startup lines that describe the access, and the warnings.
+    fn describe(&self, mode: AccessMode) -> (Vec<String>, Vec<String>) {
         let auth = &self.auth;
-        let summary;
+        let mut lines = Vec::new();
         let mut warnings = Vec::new();
         if mode == AccessMode::Open {
-            summary = format!(
+            lines.push(format!(
                 "access: open; every session reads everything, unidentified clients publish \
                  under {ANON}/ and identified (iroh) clients at their own paths"
-            );
+            ));
             warnings.push(
                 "access is open: anyone who reaches the relay reads every broadcast on it; replace \
                  --auth-open with --auth-key <PATH> or --rcan-principal <KEY> to restrict it"
                     .to_owned(),
             );
         } else {
-            summary = format!(
-                "access: private; without a token, subscribe: {}; publish: {}",
-                list(&auth.public_subscribe),
-                list(&auth.public_publish)
-            );
+            lines.push("access: private".to_owned());
+            let mut anonymous =
+                if auth.public_subscribe.is_empty() && auth.public_publish.is_empty() {
+                    "refused".to_owned()
+                } else {
+                    format!(
+                        "subscribe {}, publish {}",
+                        list(&auth.public_subscribe),
+                        list(&auth.public_publish)
+                    )
+                };
+            if auth.own_paths == OwnPaths::Everyone {
+                anonymous.push_str(", and identified (iroh) clients publish at their own paths");
+            }
+            match &auth.url {
+                Some(url) => lines.push(format!(
+                    "  without a token: unidentified clients as {} decides, identified (iroh) \
+                     clients {anonymous}",
+                    without_credentials(url)
+                )),
+                None => lines.push(format!("  without a token: {anonymous}")),
+            }
+            let mut verifiers = Vec::new();
+            if let Some(path) = &auth.key {
+                verifiers.push(format!("JWTs checked with {}", path.display()));
+            }
+            if !auth.rcan_principals.is_empty() {
+                // In full: a short form of two keys may read the same.
+                let principals: Vec<String> = auth
+                    .rcan_principals
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                verifiers.push(format!("rcan chains from {}", principals.join(", ")));
+            }
+            if !verifiers.is_empty() {
+                let lifetime = match auth.max_token_lifetime {
+                    Duration::MAX => "any lifetime".to_owned(),
+                    max => format!("a lifetime of at most {}", format_duration(max)),
+                };
+                lines.push(format!(
+                    "  tokens: {}; {lifetime}, sessions of at most {}",
+                    verifiers.join(", "),
+                    format_duration(auth.max_session)
+                ));
+                match auth.own_paths {
+                    OwnPaths::None => {}
+                    OwnPaths::Tokens => lines.push(
+                        "  own paths: for chains from a principal without a root, and for JWTs \
+                         that publish somewhere and may grant every path"
+                            .to_owned(),
+                    ),
+                    OwnPaths::Everyone => {
+                        lines.push("  own paths: for every token, and without one".to_owned())
+                    }
+                }
+            }
             if let Some(prefix) = auth
                 .public_subscribe
                 .iter()
@@ -451,6 +535,14 @@ impl Config {
                 ));
             }
         }
+        let pulls = if self.open_pulls {
+            "any session that may read the ticket's path"
+        } else if !auth.rcan_principals.is_empty() {
+            "rcan chains that grant read and use on the ticket's path"
+        } else {
+            "none; see --open-pulls"
+        };
+        lines.push(format!("  pulls: {pulls}"));
         let anonymous_pulls =
             mode == AccessMode::Open || auth.public_subscribe.iter().any(reaches_owned);
         if self.open_pulls && anonymous_pulls {
@@ -459,7 +551,31 @@ impl Config {
                     .to_owned(),
             );
         }
-        (summary, warnings)
+        (lines, warnings)
+    }
+}
+
+/// Returns `url` without its user name, password, query and fragment, for the startup line.
+///
+/// moq-relay sends the auth server's secret as the password of `--auth-url`,
+/// a service may take one in the query or the fragment, and the startup line
+/// goes to stdout and the log.
+fn without_credentials(url: &url::Url) -> url::Url {
+    let mut url = url.clone();
+    // Fails only for a URL that cannot hold credentials, which then has none.
+    url.set_password(None).ok();
+    url.set_username("").ok();
+    url.set_query(None);
+    url.set_fragment(None);
+    url
+}
+
+/// Formats `duration` in whole hours, minutes or seconds, as `--max-session` takes it.
+fn format_duration(duration: Duration) -> String {
+    match duration.as_secs() {
+        secs if secs > 0 && secs % 3600 == 0 => format!("{}h", secs / 3600),
+        secs if secs > 0 && secs % 60 == 0 => format!("{}m", secs / 60),
+        _ => humantime::format_duration(duration).to_string(),
     }
 }
 

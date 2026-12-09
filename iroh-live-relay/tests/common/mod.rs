@@ -467,7 +467,7 @@ pub(crate) fn public_area() -> Config {
 /// Returns the config of a private relay that verifies the chains `principal` issued.
 pub(crate) fn principal_config(principal: &iroh::SecretKey) -> Config {
     let mut config = Config::default();
-    config.auth.rcan_principals = vec![principal.public()];
+    config.auth.rcan_principals = vec![iroh_live_relay::RcanPrincipal::new(principal.public())];
     config
 }
 

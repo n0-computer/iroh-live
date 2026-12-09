@@ -15,12 +15,13 @@ setting of a private relay such as `--auth-key`, `--rcan-principal` or
 `--auth-public-subscribe`. Without one it exits with an error that names
 them, as moq-relay does without `--auth-url` or `--auth-public`.
 
-On start, the media relay prints its endpoint id, its access mode, any
-warnings about it, and the addresses it listens at:
+On start, the media relay prints its endpoint id, its access mode with the
+sessions it admits and pulls for, and the addresses it listens at:
 
 ```text
 iroh endpoint: <ENDPOINT_ID>
 access: open; every session reads everything, unidentified clients publish under anon/ and identified (iroh) clients at their own paths
+  pulls: none; see --open-pulls
 warning: access is open: anyone who reaches the relay reads every broadcast on it; ...
 http port: 4443
 iroh-live relay listening at http://localhost:4443
@@ -35,16 +36,17 @@ the media relay at once.
 
 | Flag | Default | Description |
 |---|---|---|
+| `--config <PATH>` | none | Reads these settings from a TOML file, below the flags on the command line, see [Config file](#config-file) |
 | `--bind <ADDR>` | `[::]:4443` | WebTransport bind address, over UDP. With port 0, the media relay picks a port that is free over both UDP and TCP, so the web viewer can share it |
 | `--http-bind <ADDR>` | the address `--bind` bound, over TCP | HTTP bind address for the web viewer. The page connects to its own origin, so another port needs `?url=` |
 | `--auth-open` | off | Opens the media relay: anyone who reaches it reads every broadcast, see [Open](#open) |
 | `--auth-key <PATH>` | none | Verifies JWTs from both kinds of client with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
-| `--rcan-principal <KEY>` | none | Accepts rcan capability chains that this key issued, from iroh clients. Repeatable |
+| `--rcan-principal <KEY[@ROOT]>` | none | Accepts rcan capability chains that this key issued, from iroh clients. `ROOT` limits what they grant. Repeatable, once per key |
 | `--rcan-revoked <PATH>` | none | Refuses chains that hold a link this file lists, see [Revocation](#revocation) |
 | `--auth-url <URL>` | none | Asks this auth server about every unidentified client's session, as moq-relay does |
 | `--auth-public-publish <PREFIX>` | none | Lets sessions without a token publish under these prefixes |
 | `--auth-public-subscribe <PREFIX>` | none | Lets sessions without a token subscribe under these prefixes |
-| `--auth-own-paths <WHO>` | `none` | Lets these iroh clients also publish at their own paths: `none` or `everyone`, see [Private](#private) |
+| `--auth-own-paths <WHO>` | `none` | Lets these iroh clients also publish at their own paths: `none`, `tokens` or `everyone`, see [Private](#private) |
 | `--max-session <DURATION>` | `24h` | Bounds how long a session admitted with a token lasts |
 | `--max-token-lifetime <DURATION>` | `30d` | Refuses JWTs and chains that stay valid for longer, from when they are presented. `never` accepts any lifetime, and tokens that never expire |
 | `--open-pulls` | off | Lets any session that may read a ticket's path make the media relay pull it, see [Pulls](#pulls) |
@@ -58,6 +60,28 @@ with the `--auth-public-*` flags, as in moq-relay. Every `--auth-*` and
 duration flags and `--auth-own-paths none`.
 
 TLS certificates are self-signed and generated at startup. There is no ACME.
+
+### Config file
+
+`--config <PATH>` takes every flag above from a TOML file. `--bind`,
+`--http-bind` and `--open-pulls` are top-level keys. The auth settings go in
+an `[auth]` table, with these keys:
+
+- `key`, `url` and `own_paths` for `--auth-key`, `--auth-url` and
+  `--auth-own-paths`.
+- `max_token_lifetime` and `max_session` under their flags' names.
+- `public_publish` and `public_subscribe` for the `--auth-public-*` flags.
+- `rcan_principals` and `rcan_revoked` for the `--rcan-*` flags.
+
+A list flag is an array, such as `public_subscribe = ["demo"]`, a switch is a
+boolean, and a value or a duration is a string, such as
+`own_paths = "tokens"` or `max_session = "12h"`. An unknown key is an error.
+A relative path in the file, such as `key = "public.jwk"`, resolves against
+the media relay's working directory, as on the command line, and not
+against the file's directory.
+A flag on the command line replaces the file's value, a list included.
+[Run a media relay](../guides/run-relay.md#from-a-config-file) has an
+example.
 
 ## Access
 
@@ -113,9 +137,15 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 - A session without any credential gets exactly the `--auth-public-*`
   prefixes, rooted at `/`, for both kinds of client alike. Without
   prefixes it is refused.
-- `--auth-own-paths everyone` adds an iroh client's own paths for every
-  iroh client, with a token or without. Anyone can make a new endpoint id,
-  so then anyone may publish.
+- `--auth-own-paths tokens` adds an iroh client's own paths when it holds
+  a chain from a principal without a root, which is bound to the client's
+  key, or a JWT that already lets it publish somewhere and may grant every
+  path: rooted at `/` and signed by a key without a scope. A JWT is a bearer
+  token, so a read-only one never adds them: a viewer link shared with
+  `?jwt=` would otherwise let anyone who opens it publish.
+- `--auth-own-paths everyone` adds them for every iroh client, with any
+  token or without one, so a token never grants less than no token. Anyone
+  can make a new endpoint id, so then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
   bound the media relay sends an iroh client a GOAWAY, and the client dials
   a new session with its token while the old one serves for up to five
@@ -144,7 +174,8 @@ each other:
 
 - No access setting at all.
 - `--auth-open` with any setting of a private media relay.
-
+- `--auth-url` with an `--auth-public-*` prefix, on the command line or in a
+  config file.
 - A public publish prefix that reaches `live/<id>/...` or `rooms/<id>/...`,
   such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for
@@ -154,8 +185,14 @@ each other:
   every path, so pass it alone, as `''`, if that is meant.
 - A private media relay that would admit no reader: no key, no principal, no
   public subscribe prefix and no `--auth-url`.
-- `--rcan-revoked` without `--rcan-principal`, or a file it names that
-  cannot be read.
+- `--auth-own-paths tokens` without `--auth-key` or `--rcan-principal`, and
+  `--rcan-revoked` without `--rcan-principal`.
+- An `--rcan-principal` root with `*` or `**`, one that is not a valid path,
+  and an empty one after the `@`, as an unset variable in `$KEY@$ROOT`
+  leaves.
+- A key passed to `--rcan-principal` twice, with one root or two.
+- An `--rcan-revoked` file that cannot be read, or that has a line that is
+  no link.
 - A `--max-session` under a second, or a zero `--max-token-lifetime`.
 - An `--rcan-principal` that is the media relay's own endpoint id. Its
   secret key sits in the relay's data directory, so anyone who reads that
@@ -241,8 +278,9 @@ resource `moq/P/`:
 
 A resource without the trailing `/`, a resource outside `moq/`, and a range
 that is no whole subtree grant nothing here. The chain carries them, and the
-media relay ignores them. A chain that grants no path is refused, and a
-chain stays valid until its earliest link expires. Every link must name the
+media relay ignores them. A principal's `ROOT` then limits the grant to the
+paths at or below it. A chain that grants no path is refused, and a chain
+stays valid until its earliest link expires. Every link must name the
 chain's principal as the capability's owner: an rcan auto-delegation, which
 names none, is refused.
 
@@ -452,5 +490,11 @@ Run a private media relay whose public area lets anyone watch `demo/`, for a
 team whose members present rcan chains:
 
 ```sh
-iroh-live-relay --rcan-principal <TEAM_KEY> --auth-public-subscribe demo
+iroh-live-relay --rcan-principal <TEAM_KEY> --auth-own-paths tokens --auth-public-subscribe demo
+```
+
+Read every setting from a file, with a shorter session bound:
+
+```sh
+iroh-live-relay --config relay.toml --max-session 1h
 ```
