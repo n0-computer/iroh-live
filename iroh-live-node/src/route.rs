@@ -22,7 +22,7 @@ use n0_future::{Stream, task::AbortOnDropHandle};
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{Instrument, debug, info, info_span};
 
 use crate::{
     BroadcastTicket, Error, LinkId, Node, PathClaim, Reach, ServingLink, Session, ValueReader,
@@ -117,6 +117,23 @@ impl Routes {
         }
         self.hop
     }
+}
+
+/// Creates a route table and spawns its driver, which stops when the handle drops.
+///
+/// # Panics
+///
+/// Panics when called outside a Tokio runtime.
+pub(crate) fn spawn_table(config: origin::Config) -> (origin::Producer, AbortOnDropHandle<()>) {
+    let (table, driver) = origin::Producer::new(config);
+    let task = tokio::spawn(
+        async move {
+            let err = moq_net::clock::run(driver).await;
+            debug!(error = %err, "route table finished");
+        }
+        .instrument(info_span!("route_table")),
+    );
+    (table, AbortOnDropHandle::new(task))
 }
 
 /// Returns the routes `table` announces at `path` and beneath it.
@@ -678,7 +695,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cheaper_instance_taking_over_moves_the_subscription() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 5);
         let followed = Followed::start(&table, "cam", None, false).await;
         assert_eq!(followed.identity(), Some(first.identity()));
@@ -690,7 +707,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_ending_instance_hands_over_to_one_that_remains() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
         let second = route(&table, "cam", 5);
         let followed = Followed::start(&table, "cam", None, false).await;
@@ -703,7 +720,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_successor_that_routes_just_after_the_end_takes_over() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
         let followed = Followed::start(&table, "cam", None, false).await;
         // Long enough that the end is not a quick one.
@@ -744,7 +761,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_subscription_ends_once_nothing_serves_the_path() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let only = route(&table, "cam", 1);
         let followed = Followed::start(&table, "cam", None, false).await;
 
@@ -837,7 +854,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pinned_subscription_never_moves_to_another_instance() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 5);
         let followed = Followed::start(&table, "cam", Some(first.identity()), false).await;
 
@@ -850,7 +867,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pinned_subscription_stays_while_its_instance_serves() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
         let followed = Followed::start(&table, "cam", Some(first.identity()), false).await;
 
