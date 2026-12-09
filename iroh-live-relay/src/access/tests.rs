@@ -736,3 +736,27 @@ fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
     let closed = load(&["--rcan-principal", &principal]).expect("private");
     decide(&closed, Event::Reauthorize).expect_err("no public area");
 }
+
+#[test]
+fn cluster_peers_over_iroh_are_listed_and_warn() {
+    let peer = iroh::SecretKey::generate().public();
+    let mut config = parse(&["--auth-open"]);
+    config.cluster.peers = vec![peer];
+    let access = Access::load(&config, iroh::SecretKey::generate().public()).expect("valid access");
+    assert!(
+        access
+            .summary()
+            .iter()
+            .any(|line| line.contains(&peer.to_string())),
+        "{:?}",
+        access.summary()
+    );
+    assert!(
+        access
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("--cluster-peer")),
+        "{:?}",
+        access.warnings
+    );
+}

@@ -26,7 +26,7 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use crate::{
     Access,
     admission::{HeldPull, requested_ticket},
-    paths,
+    cluster, paths,
     pull::{Client, Pulls},
 };
 
@@ -49,6 +49,8 @@ pub(crate) struct IrohSessions {
     /// Pulls the broadcasts that sessions name by ticket.
     pulls: Pulls,
     access: Access,
+    /// The relays that may link to this one as cluster peers.
+    peers: cluster::Peers,
     /// Cancelled when the router shuts down or the relay drops, closing every session.
     shutdown: CancellationToken,
 }
@@ -58,12 +60,19 @@ impl IrohSessions {
     ///
     /// A session that names a ticket pulls it if `access` lets it, and is
     /// refused if it may not read the ticket's path or would exceed the
-    /// [`Limits`](crate::pull::Limits).
-    pub(crate) fn new(cluster: Cluster, pulls: Pulls, access: Access) -> Self {
+    /// [`Limits`](crate::pull::Limits). A session that requests
+    /// [`cluster::LINK_PATH`] is a cluster link, which only `peers` may open.
+    pub(crate) fn new(
+        cluster: Cluster,
+        pulls: Pulls,
+        access: Access,
+        peers: cluster::Peers,
+    ) -> Self {
         Self {
             cluster,
             pulls,
             access,
+            peers,
             shutdown: CancellationToken::new(),
         }
     }
@@ -120,6 +129,9 @@ impl IrohSessions {
         .await
         .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
         .map_err(AcceptError::from_err)?;
+        if cluster::is_link_path(handshake.path()) {
+            return self.admit_link(peer, handshake).await;
+        }
         // Logged without the query: a token rides it as `?jwt=`.
         let session = SessionRequest::from_handshake(&handshake);
         let path = session.path().to_owned();
@@ -279,6 +291,48 @@ impl IrohSessions {
             recheck,
             access_changes,
             pull,
+        })
+    }
+
+    /// Admits a cluster link from `peer`, if the relay lists it as a cluster peer.
+    ///
+    /// The access settings play no part: a listed peer links whatever
+    /// tokens it holds, and any other endpoint is refused whatever its tokens
+    /// grant. The link serves until it closes or the relay shuts down.
+    async fn admit_link(
+        &self,
+        peer: iroh::EndpointId,
+        handshake: moq_net::server::Handshake,
+    ) -> Result<Admitted, AcceptError> {
+        if !self.peers.admits(&peer) {
+            info!("refusing a cluster link from an endpoint that --cluster-peer does not list");
+            handshake.close(SessionError::Unauthorized.into());
+            return Err(AcceptError::from_err(moq_net::Error::from(
+                SessionError::Unauthorized,
+            )));
+        }
+        let link = self.peers.link(&self.cluster);
+        let handshake = handshake
+            .with_publisher(link.publisher)
+            .with_subscriber(link.subscriber)
+            .with_limits(link.limits);
+        let (session, driver) =
+            tokio::time::timeout(moq_transport_iroh::HANDSHAKE_TIMEOUT, handshake.ok())
+                .await
+                .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
+                .map_err(AcceptError::from_err)?;
+        info!("cluster peer linked");
+        Ok(Admitted {
+            session,
+            driver,
+            end: SessionEnd {
+                expires: None,
+                start: None,
+                pull_expires: None,
+            },
+            recheck: Vec::new(),
+            access_changes: self.access.changes(),
+            pull: None,
         })
     }
 

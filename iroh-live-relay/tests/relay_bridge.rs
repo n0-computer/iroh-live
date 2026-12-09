@@ -142,7 +142,12 @@ async fn bridge(publisher: End, subscriber: End) {
     let relay = TestRelay::open().start().await;
     let (path, published) = publish_into(&relay, publisher).await;
     routed(&relay.cluster.origin.consume(), &path).await;
+    watch(&relay, &path, publisher, subscriber).await;
+    drop(published);
+}
 
+/// Reads the broadcast at `path` from `relay` as a client of kind `subscriber`, and checks what `publisher` published.
+async fn watch(relay: &TestRelay, path: &str, publisher: End, subscriber: End) {
     match subscriber {
         End::Noq => {
             let sub_origin = moq_tokio::origin::spawn();
@@ -152,7 +157,7 @@ async fn bridge(publisher: End, subscriber: End) {
                     .connect(relay.url()),
             )
             .await;
-            let (announced, broadcast) = next_announced(&sub_origin, &path).await;
+            let (announced, broadcast) = next_announced(&sub_origin, path).await;
             assert_eq!(announced, path);
             let catalog = first_frame(&broadcast, "catalog.json").await;
             if let End::Noq = publisher {
@@ -164,7 +169,7 @@ async fn bridge(publisher: End, subscriber: End) {
             let node = iroh_live::Node::new(sub_ep.clone(), trusting());
             let broadcast = step("subscribe timeout", async {
                 let session = node.connect(relay.iroh_id).await?;
-                let subscription = session.subscribe(path.as_str()).await?;
+                let subscription = session.subscribe(path).await?;
                 Ok::<_, iroh_live::node::Error>(subscription.remote_broadcast())
             })
             .await
@@ -196,7 +201,72 @@ async fn bridge(publisher: End, subscriber: End) {
             sub_ep.close().await;
         }
     }
+}
+
+/// Two relays that list each other link over iroh as cluster peers.
+///
+/// A broadcast an iroh client publishes at one relay is watched at the other,
+/// by an iroh client and by a browser, and a browser's broadcast crosses the
+/// link the other way.
+#[tokio::test]
+async fn relays_that_list_each_other_link_over_iroh() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let (a_key, b_key) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+    let a = TestRelay::shipped()
+        .secret_key(a_key.clone())
+        .cluster_peers(&[b_key.public()])
+        .start()
+        .await;
+    let b = TestRelay::shipped()
+        .secret_key(b_key.clone())
+        .cluster_peers(&[a_key.public()])
+        .start()
+        .await;
+
+    let (path, published) = publish_into(&a, End::Iroh).await;
+    routed(&b.cluster.origin.consume(), &path).await;
+    for subscriber in [End::Iroh, End::Noq] {
+        info!(?subscriber, "watching across the cluster link");
+        watch(&b, &path, End::Iroh, subscriber).await;
+    }
     drop(published);
+
+    let (path, _published) = publish_into(&b, End::Noq).await;
+    routed(&a.cluster.origin.consume(), &path).await;
+}
+
+/// Only a relay that the relay lists opens a cluster link, whatever its token grants.
+///
+/// A refused link publishes nothing into the relay, and a client that dials
+/// the link path with a token for every path is refused like one without.
+#[tokio::test]
+async fn only_a_listed_relay_opens_a_cluster_link() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let listed = iroh::SecretKey::generate().public();
+    let relay = TestRelay::shipped()
+        .keys(&keys)
+        .cluster_peers(&[listed])
+        .start()
+        .await;
+    let (_endpoint, intruder) = relay_node().await;
+    let _cam = publish_at(&intruder, "intruder/cam");
+    let url: url::Url = format!("iroh://{}/.cluster", relay.iroh_id)
+        .parse()
+        .expect("a valid URL");
+    for token in [None, Some(jwt(&keys, claims(&[""], &[""])))] {
+        let mut config = RelayConfig::new(url.clone());
+        if let Some(token) = token {
+            config = config.with_token(token.parse().expect("not empty"));
+        }
+        let link = intruder.attach_relay(config).expect("attach");
+        status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+        link.detach().await;
+    }
+    assert!(
+        !routed_soon(&relay.cluster.origin, "intruder/cam").await,
+        "a refused cluster link published into the relay"
+    );
 }
 
 /// Publishes a broadcast into `relay` from a client of kind `end`.

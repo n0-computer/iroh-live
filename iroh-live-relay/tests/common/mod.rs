@@ -148,6 +148,12 @@ impl TestRelayBuilder {
         self
     }
 
+    /// Links to the relays with these endpoint ids as cluster peers, as `--cluster-peer` does.
+    pub(crate) fn cluster_peers(mut self, peers: &[iroh::EndpointId]) -> Self {
+        self.iroh_live_config().cluster.peers = peers.to_vec();
+        self
+    }
+
     /// Binds the relay's iroh endpoint with `secret_key`.
     pub(crate) fn secret_key(mut self, secret_key: iroh::SecretKey) -> Self {
         self.secret_key = Some(secret_key);

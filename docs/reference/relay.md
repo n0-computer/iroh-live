@@ -53,6 +53,7 @@ the media relay at once.
 | `--max-session <DURATION>` | `24h` | Bounds how long a session admitted with a token lasts |
 | `--max-token-lifetime <DURATION>` | `30d` | Refuses JWTs and chains that stay valid for longer, from when they are presented. `never` accepts any lifetime, and tokens that never expire |
 | `--open-pulls` | off | Lets any session that may read a ticket's path make the media relay pull it, see [Pulls](#pulls) |
+| `--cluster-peer <ENDPOINT_ID>` | none | Links to the media relay with this endpoint id as a cluster peer over iroh, if it lists this one too, see [Cluster over iroh](#cluster-over-iroh). Repeatable |
 | `-h`, `--help` | | Prints the flags |
 
 The prefix flags take a comma-separated list, such as `anon,demo`. A prefix
@@ -84,6 +85,9 @@ an `[auth]` table, with these keys:
 - `max_token_lifetime` and `max_session` under their flags' names.
 - `public_publish` and `public_subscribe` for the `--auth-public-*` flags.
 - `rcan_principals` and `rcan_revoked` for the `--rcan-*` flags.
+
+`--cluster-peer` goes in a `[cluster]` table as `peers`, an array of
+endpoint ids.
 
 A list flag is an array, such as `public_subscribe = ["demo"]`, a switch is a
 boolean, and a value or a duration is a string, such as
@@ -160,6 +164,35 @@ session, by its token or the public area. It becomes a cluster peer, whose
 broadcasts count as routes rather than ingest, only with a grant that names
 a link, which only an `--auth-url` server such as `moq auth serve
 --mtls-link peer` gives today.
+
+### Cluster over iroh
+
+`--cluster-peer` links media relays over iroh, by endpoint id, without a
+TLS certificate or an open port between them. Two media relays link when
+each lists the other's endpoint id, the one its startup prints as `iroh
+endpoint`. The one with the lower endpoint id dials, and redials with
+backoff while the other is down. A link carries broadcasts both ways, as a
+moq-relay cluster link does: a broadcast published at one media relay is
+watched at the other by iroh clients and browsers alike.
+
+```toml
+[cluster]
+peers = ["<endpoint id of the other relay>"]
+```
+
+A cluster peer reads every broadcast on the media relay and publishes at
+any path, whatever the access settings say, so list only relays you trust
+as much as this one; the startup prints the peers and warns about this.
+The media relay admits a link only from an endpoint it lists, since iroh
+proves the dialer's endpoint id. A token plays no part: a client that
+dials the link path, `/.cluster`, with a token for every path is refused
+like one without. Pulls keep their ownership check, so a media relay still
+pulls a ticket only from the endpoint it names. Links run under moq-relay's
+`[moq.limits.peer]` limits. They close after the browser sessions, when the
+media relay drains.
+
+These links sit next to `[moq.cluster]`, whose peers moq-relay dials over
+QUIC or WebTransport, and both can be used at once.
 
 ## Access
 

@@ -144,6 +144,25 @@ The viewer is then at `https://relay.example.com/`, and WebTransport on UDP
 443 presents the same certificate. The media relay reads both files again
 when they change, so a renewal needs no restart. Open UDP and TCP 443.
 
+## Link two media relays
+
+Two media relays can share their broadcasts over iroh, so a viewer near one
+watches what a publisher sent to the other. Start each with the other's
+endpoint id, which the startup prints as `iroh endpoint`:
+
+```sh
+# On relay A.
+iroh-live-relay --auth-key keys.jwk --cluster-peer <RELAY_B_KEY>
+# On relay B.
+iroh-live-relay --auth-key keys.jwk --cluster-peer <RELAY_A_KEY>
+```
+
+The two need no certificate or open port between them, and the link
+comes back by itself after either restarts. Each reads every broadcast
+on the other and may publish at any path, so link only relays you
+control. The [relay reference](../reference/relay.md#cluster-over-iroh)
+has the details.
+
 ## Checklist
 
 Before you expose a media relay:
