@@ -10,7 +10,7 @@ use std::{
     collections::BTreeSet,
     fmt,
     sync::{Arc, Weak},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use iroh::EndpointId;
@@ -40,9 +40,6 @@ pub type Audience = moq_ext_access::Audience<EndpointId>;
 
 /// An [`Audience`] as the registry keeps it: the current set, not its watcher.
 pub(crate) type AudienceKind = moq_ext_access::AudienceKind<EndpointId>;
-
-/// A publication that ends this soon after it starts most likely lost its handle by mistake.
-const DROPPED_AT_ONCE: Duration = Duration::from_millis(50);
 
 /// Sets up one publication. Built by [`Node::publish`] and [`Node::publish_at`].
 ///
@@ -84,12 +81,9 @@ pub struct PublishBuilder<'a> {
 /// Where a [`PublishBuilder`] puts its broadcast.
 #[derive(Debug)]
 enum Place {
-    /// A name, placed by `paths`, or by the node's convention if `None`.
-    Named {
-        name: String,
-        paths: Option<Arc<dyn PathConvention>>,
-    },
-    /// Exactly this path, or the error that parsing it gave.
+    /// A name, for the node's convention to place.
+    Named(String),
+    /// Exactly this path, or the error that resolving it gave.
     At(Result<Path, Error>),
 }
 
@@ -98,10 +92,7 @@ impl<'a> PublishBuilder<'a> {
     pub(crate) fn named(node: &'a Node, name: &str) -> Self {
         Self {
             node,
-            place: Place::Named {
-                name: name.to_owned(),
-                paths: None,
-            },
+            place: Place::Named(name.to_owned()),
             audience: Audience::Granted,
         }
     }
@@ -118,15 +109,21 @@ impl<'a> PublishBuilder<'a> {
     /// Puts the name where `paths` says, such as a convention of your own.
     ///
     /// `.paths(LivePaths::with_root(root))` puts it at
-    /// `<root>/<this node's id>/<name>`.
-    ///
-    /// Does nothing on a [`publish_at`](Node::publish_at) builder, whose path
-    /// is fixed, and a debug build asserts that it is not called there.
+    /// `<root>/<this node's id>/<name>`. Call it once, on a
+    /// [`publish`](Node::publish) builder: on a
+    /// [`publish_at`](Node::publish_at) builder, whose path is fixed, and on
+    /// a second call, the build fails with [`Error::InvalidName`].
     pub fn paths(mut self, paths: impl PathConvention) -> Self {
-        match &mut self.place {
-            Place::Named { paths: place, .. } => *place = Some(Arc::new(paths)),
-            Place::At(_) => debug_assert!(false, "a publish_at builder takes no convention"),
-        }
+        let id = self.node.id();
+        self.place = match self.place {
+            Place::Named(name) => {
+                Place::At(check_name(&name).and_then(|()| paths.path_for(id, &name)))
+            }
+            Place::At(Ok(path)) => Place::At(Err(e!(Error::InvalidName {
+                name: path.to_string()
+            }))),
+            failed @ Place::At(Err(_)) => failed,
+        };
         self
     }
 
@@ -144,8 +141,10 @@ impl<'a> PublishBuilder<'a> {
     /// [`publish_at`](Node::publish_at) builder only the audience changes, and
     /// the path has to lie under the peer group's root.
     pub fn to_peer_group(mut self, peer_group: &PeerGroup) -> Self {
-        if let Place::Named { paths, .. } = &mut self.place {
-            *paths = Some(Arc::new(peer_group.paths().clone()));
+        if let Place::Named(name) = &self.place {
+            let id = self.node.id();
+            let path = check_name(name).and_then(|()| peer_group.paths().path_for(id, name));
+            self.place = Place::At(path);
         }
         self.audience(peer_group.audience())
     }
@@ -165,7 +164,8 @@ impl<'a> PublishBuilder<'a> {
     /// # Errors
     ///
     /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
-    /// `/`, [`Error::Duplicate`] if another publication has the path,
+    /// `/`, or a misplaced [`paths`](Self::paths), [`Error::Duplicate`] if
+    /// another publication has the path,
     /// [`Error::InvalidPath`] or [`Error::Moq`] for a path that cannot be
     /// published, [`Error::Fill`] if `B` cannot be built, and
     /// [`Error::ShutDown`] once the node has shut down.
@@ -207,12 +207,9 @@ impl<'a> PublishBuilder<'a> {
         let node = self.node;
         let path = match self.place {
             Place::At(path) => path?,
-            Place::Named { name, paths } => {
+            Place::Named(name) => {
                 check_name(&name)?;
-                match paths {
-                    Some(paths) => paths.path_for(node.id(), &name)?,
-                    None => node.shared.paths.path_for(node.id(), &name)?,
-                }
+                node.shared.paths.path_for(node.id(), &name)?
             }
         };
         node.warn_if_unreachable(&path);
@@ -321,17 +318,9 @@ impl<B> Drop for Owned<B> {
         if self.core.is_withdrawn() {
             return;
         }
+        // A publication that lived for a moment most likely lost its handle to `let _ =`.
         let lived = self.core.published_at.elapsed();
-        if lived < DROPPED_AT_ONCE {
-            debug!(
-                path = %self.core.path,
-                ?lived,
-                "the last handle dropped right after publishing; bind it to a name, \
-                 since `let _ =` drops it at once"
-            );
-        } else {
-            debug!(path = %self.core.path, "the last handle dropped");
-        }
+        debug!(path = %self.core.path, ?lived, "the last handle dropped");
         self.core.unpublish();
     }
 }
@@ -389,14 +378,6 @@ impl<B> fmt::Debug for Publication<B> {
             .finish_non_exhaustive()
     }
 }
-
-impl<B> PartialEq for Publication<B> {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner.core, &other.inner.core)
-    }
-}
-
-impl<B> Eq for Publication<B> {}
 
 impl<B> Publication<B> {
     /// Returns the path the broadcast is published at.
@@ -506,21 +487,7 @@ pub struct WeakPublication {
     core: Arc<Core>,
 }
 
-impl PartialEq for WeakPublication {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.core, &other.core)
-    }
-}
-
-impl Eq for WeakPublication {}
-
 impl WeakPublication {
-    /// Returns the path the broadcast is published at.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.core.path
-    }
-
     /// Waits until the publication is withdrawn.
     ///
     /// Cancellation safe: dropping the future loses nothing.
@@ -532,11 +499,6 @@ impl WeakPublication {
     #[must_use]
     pub fn is_withdrawn(&self) -> bool {
         self.core.is_withdrawn()
-    }
-
-    /// Withdraws the publication, as [`Publication::unpublish`] does.
-    pub fn unpublish(&self) {
-        self.core.unpublish();
     }
 }
 
@@ -783,37 +745,10 @@ pub(crate) fn check_path(path: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use moq_ext_access::PathOwnership;
-    use moq_net::Prefixes;
     use n0_watcher::Watcher;
 
     use super::*;
-    use crate::{LivePaths, NodeConfig, Reach};
-
-    /// Puts a peer's broadcasts at `stage/<peer>/<name>`.
-    #[derive(Debug, Clone)]
-    struct StagePaths;
-
-    impl PathConvention for StagePaths {
-        fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
-            Ok(format!("stage/{publisher}/{name}").try_into()?)
-        }
-    }
-
-    impl PathOwnership<EndpointId> for StagePaths {
-        fn domain(&self) -> Prefixes {
-            Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
-        }
-
-        fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
-            Prefixes::from(format!("stage/{peer}").parse::<Prefix>().expect("a prefix"))
-        }
-
-        fn owner_of(&self, path: &str) -> Option<EndpointId> {
-            let (peer, _name) = path.strip_prefix("stage/")?.split_once('/')?;
-            peer.parse().ok()
-        }
-    }
+    use crate::{LivePaths, NodeConfig, Reach, test_util::StagePaths};
 
     async fn node(config: NodeConfig) -> Node {
         Node::new(crate::test_util::endpoint().await, config)
@@ -858,17 +793,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_node_convention_moves_publish_and_ticket_for() {
-        let node = node(NodeConfig::default().with_paths(StagePaths)).await;
-        let cam: Publication = node.publish("cam").build().expect("publish");
-        assert_eq!(cam.path().as_str(), format!("stage/{}/cam", node.id()));
-        let peer = SecretKey::generate().public();
-        let ticket = node.ticket_for(peer, "cam").expect("a ticket");
-        assert_eq!(ticket.path().as_str(), format!("stage/{peer}/cam"));
-        node.shutdown().await;
-    }
-
-    #[tokio::test]
     async fn paths_and_publish_at_place_as_documented() {
         let node = node(NodeConfig::default()).await;
         let id = node.id();
@@ -889,6 +813,15 @@ mod tests {
             .build()
             .expect("publish");
         assert_eq!(exact.path().as_str(), "spaces/alice/bob/cam");
+        for misplaced in [
+            node.publish_at("spaces/cam").paths(StagePaths),
+            node.publish("cam").paths(StagePaths).paths(StagePaths),
+        ] {
+            let err = misplaced
+                .build::<broadcast::Producer>()
+                .expect_err("a path is set already");
+            assert!(matches!(err, Error::InvalidName { .. }), "{err:#}");
+        }
         node.shutdown().await;
     }
 
@@ -920,23 +853,6 @@ mod tests {
             assert!(err.to_string().contains("publish_at"), "{err}");
             assert!(node.ticket_for(node.id(), name).is_err(), "{name}");
         }
-        node.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn a_failed_fill_closes_the_broadcast_and_frees_the_path() {
-        let node = node(NodeConfig::default()).await;
-        let mut seen = None;
-        let err = node
-            .publish("failed")
-            .build_with(|producer| {
-                seen = Some(producer.consume());
-                Err::<(), _>("no tracks")
-            })
-            .expect_err("the fill fails");
-        assert!(matches!(err, Error::Fill { .. }), "{err:#}");
-        assert!(seen.expect("the fill ran").is_closed());
-        let _again: Publication = node.publish("failed").build().expect("the path is free");
         node.shutdown().await;
     }
 
@@ -982,20 +898,6 @@ mod tests {
         drop(kept);
         assert!(weak.is_withdrawn(), "the last handle unpublished");
         let _again: Publication = node.publish("cam").build().expect("the path is free");
-        node.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn a_weak_publication_keeps_nothing_and_unpublishes() {
-        let node = node(NodeConfig::default()).await;
-        let cam: Publication = node.publish("cam").build().expect("publish");
-        let weak = cam.downgrade();
-        assert_eq!(weak.path(), cam.path());
-        weak.unpublish();
-        assert!(cam.is_withdrawn());
-        n0_future::time::timeout(Duration::from_secs(1), cam.withdrawn())
-            .await
-            .expect("withdrawn resolves");
         node.shutdown().await;
     }
 

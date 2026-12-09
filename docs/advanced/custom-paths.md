@@ -135,8 +135,11 @@ audience leaves it out.
 
 To use the convention for one publication only, on a node that keeps
 `live/` as its own, pass it to the builder: `node.publish("cam").paths(StagePaths)`.
-Peers push into this node at `stage/` only if its policy lets them, such as
-`with_policy(PublishOwnPaths(StagePaths))`.
+Peers then push into this node at `stage/` only if its policy lets them,
+such as `with_policy(PublishOwnPaths((LivePaths::default(), StagePaths)))`.
+Ticket claims follow the node's convention alone, so a claim under `stage/`
+falls to the generic rule: a path is a peer's when exactly one segment is its
+endpoint id.
 
 ## A token space
 

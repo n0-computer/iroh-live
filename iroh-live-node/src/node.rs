@@ -100,7 +100,7 @@ pub struct NodeConfig {
     /// The convention that names this node's broadcasts.
     ///
     /// The node's paths for `name` and its peers' follow it, and so do ticket
-    /// claims: a peer owns what the convention says it owns. The default is
+    /// claims, see [`Node::claim_path`]. The default is
     /// [`LivePaths::default()`], which is `live/<id>/<name>`.
     #[debug("{paths:?}")]
     pub paths: Arc<dyn NodePaths>,
@@ -110,6 +110,16 @@ pub struct NodeConfig {
     /// with [`PublishOwnPaths`](policy::PublishOwnPaths) over its
     /// convention. An explicit policy wins.
     pub publish_own_paths: bool,
+    /// Whether this node carries what it reads on to others, as a media relay's pull node does.
+    ///
+    /// Every session the node dials then names
+    /// [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE) in its SETUP path,
+    /// and a peer offers on it only its `Granted` publications, never a
+    /// `Peers` or `PeerGroup` one. An older peer ignores the role. The role
+    /// covers the sessions this node dials: a peer that dials it opens a
+    /// plain session, which [`Node::connect`] may hand out as well, so a
+    /// forwarder node is best left unmounted.
+    pub forwarder: bool,
 }
 
 impl Default for NodeConfig {
@@ -120,6 +130,7 @@ impl Default for NodeConfig {
             table: None,
             paths: Arc::new(LivePaths::default()),
             publish_own_paths: false,
+            forwarder: false,
         }
     }
 }
@@ -158,15 +169,21 @@ impl NodeConfig {
     ///
     /// Ticket claims follow its ownership rule too. A convention that names
     /// no owner, such as a token space, cannot be the node's convention:
-    /// publish at its paths one by one instead.
+    /// publish at its paths one by one instead. A pair places names with its
+    /// first convention and owns what either part owns, so pairing the
+    /// convention with a [`Reserved`](crate::Reserved) rule keeps ticket
+    /// claims out of an area.
     ///
     /// # Examples
     ///
     /// ```
-    /// use iroh_live_node::{LivePaths, NodeConfig};
+    /// use iroh_live_node::{LivePaths, NodeConfig, Reserved};
     ///
     /// let config = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?));
-    /// # drop(config);
+    /// // The live paths, and no ticket claims under `studio`.
+    /// let reserved =
+    ///     NodeConfig::default().with_paths((LivePaths::default(), Reserved("studio".parse()?)));
+    /// # drop((config, reserved));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -178,12 +195,20 @@ impl NodeConfig {
     /// Lets every peer publish into this node at the paths it owns.
     ///
     /// Those are the paths of the node's convention, `live/<peer id>/...` by
-    /// default. A one-to-one call
-    /// needs it, since the other side publishes its half into this node.
+    /// default. A one-to-one call needs it, since the other side publishes its half into this node.
     /// See [`publish_own_paths`](Self::publish_own_paths).
     #[must_use]
     pub fn with_publish_own_paths(mut self) -> Self {
         self.publish_own_paths = true;
+        self
+    }
+
+    /// Makes this node a forwarder, which dials every session as one.
+    ///
+    /// See [`forwarder`](Self::forwarder).
+    #[must_use]
+    pub fn with_forwarder(mut self) -> Self {
+        self.forwarder = true;
         self
     }
 }
@@ -230,6 +255,8 @@ pub(crate) struct Shared {
     pub(crate) id: EndpointId,
     pub(crate) policy: Arc<dyn DynPolicy<EndpointId>>,
     pub(crate) decide_timeout: Duration,
+    /// Whether the node dials every session as a forwarder.
+    pub(crate) forwarder: bool,
     /// The re-decides the application asked for, until the actor takes them.
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
@@ -304,6 +331,7 @@ impl Node {
             id,
             policy,
             decide_timeout: config.decide_timeout,
+            forwarder: config.forwarder,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
             paths: config.paths,
@@ -461,8 +489,8 @@ impl Node {
 
     /// Publishes at exactly `path`, such as a shared space that a token grants.
     ///
-    /// The path names no publisher, so the builder's
-    /// [`paths`](PublishBuilder::paths) does nothing here. Otherwise it is [`publish`](Self::publish).
+    /// The path names no publisher, so the builder takes no
+    /// [`paths`](PublishBuilder::paths). Otherwise it is [`publish`](Self::publish).
     ///
     /// # Examples
     ///
@@ -543,6 +571,11 @@ impl Node {
     /// If no route exists yet, reaches out as `reach` says. Cancellation safe:
     /// a dial this call started continues for other callers.
     ///
+    /// Under a [peer group](crate::peer_group)'s root, [`Reach::Direct`] and
+    /// [`Reach::Both`] resolve the path through a session with the named peer
+    /// only, as [`Session::subscribe`] does, so a route another peer
+    /// announced at the path never answers.
+    ///
     /// The [crate docs](crate#trust-and-grants) explain the trust model.
     ///
     /// # Errors
@@ -617,10 +650,6 @@ impl Node {
     /// returned as it is, and the options go unused. A token then reaches
     /// the peer only if you close that session first.
     ///
-    /// With [`ConnectOptions::forwarder`], the session is a forwarder session,
-    /// separate from the plain session that [`connect`](Self::connect)
-    /// returns.
-    ///
     /// # Errors
     ///
     /// As [`connect`](Self::connect).
@@ -645,23 +674,24 @@ impl Node {
         reply_rx.await.map_err(|_| e!(Error::ShutDown))?
     }
 
-    /// Creates the peer group whose paths lie under `root`, or returns the one that exists.
+    /// Creates the peer group whose paths lie under `root`.
     ///
     /// Each member may read everything under the root and publish under
-    /// `<root>/<its id>/`. [`PeerGroupOptions::with_open_paths`] lets members
-    /// publish anywhere under the root. The peer group's
-    /// [`audience`](PeerGroup::audience) admits the members. A call with the
-    /// options of the peer group that exists returns it. Peer groups are
-    /// experimental: see [`PeerGroup`].
+    /// `<root>/<its id>/`, and no other peer may publish there.
+    /// [`PeerGroupOptions::with_open_paths`] lets members publish anywhere
+    /// under the root. The peer group's [`audience`](PeerGroup::audience)
+    /// admits the members. A root takes one peer group at a time, so only
+    /// the code that created it, and the clones it hands out, set its
+    /// members. Peer groups are experimental: see [`PeerGroup`].
     ///
     /// # Errors
     ///
     /// Fails with [`Error::PeerGroupOverlap`] when `root` covers or lies under
-    /// another peer group's root, [`Error::PeerGroupExists`] when a peer group
-    /// exists at `root` with other options, [`Error::ReservedPath`] for the
+    /// another peer group's root, [`Error::PeerGroupExists`] while a peer
+    /// group exists at `root`, [`Error::ReservedPath`] for the
     /// empty root and a root that overlaps the node's own path convention,
-    /// [`Error::NotPeerGroupAudience`] when a publication with another
-    /// audience already exists under `root`, [`Error::InvalidPath`] or
+    /// [`Error::NotPeerGroupAudience`] when a publication already exists under
+    /// `root`, such as one for a peer group that ended, [`Error::InvalidPath`] or
     /// [`Error::Moq`] for a root that cannot be published, and
     /// [`Error::ShutDown`] once the node has shut down.
     pub fn peer_group(
@@ -826,38 +856,13 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use moq_net::{Path, Prefix, Prefixes};
+    use moq_net::Path;
     use n0_tracing_test::traced_test;
 
     use super::*;
-    use crate::{SessionRequest, policy::PeerRequest};
-
-    /// Puts a peer's broadcasts at `stage/<peer>/<name>`.
-    #[derive(Debug, Clone)]
-    struct StagePaths;
-
-    impl PathConvention for StagePaths {
-        fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
-            Ok(format!("stage/{publisher}/{name}").try_into()?)
-        }
-    }
-
-    impl PathOwnership<EndpointId> for StagePaths {
-        fn domain(&self) -> Prefixes {
-            Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
-        }
-
-        fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
-            let prefix: Prefix = format!("stage/{peer}").parse().expect("a prefix");
-            Prefixes::from(prefix)
-        }
-
-        fn owner_of(&self, path: &str) -> Option<EndpointId> {
-            let (peer, name) = path.strip_prefix("stage/")?.split_once('/')?;
-            let id: EndpointId = peer.parse().ok()?;
-            (id.to_string() == peer && !name.is_empty()).then_some(id)
-        }
-    }
+    use crate::{
+        Publication, Reserved, SessionRequest, policy::PeerRequest, test_util::StagePaths,
+    };
 
     fn id() -> EndpointId {
         SecretKey::generate().public()
@@ -879,33 +884,28 @@ mod tests {
         Node::new(crate::test_util::endpoint().await, config)
     }
 
-    #[test]
-    fn the_default_convention_is_live_paths() {
-        let peer = id();
-        let path = NodeConfig::default()
-            .paths
-            .path_for(peer, "cam")
-            .expect("a path");
-        assert_eq!(path.as_str(), format!("live/{peer}/cam"));
-    }
-
-    /// The convention set with `with_paths` decides the claims, and the live paths no longer do.
+    /// `with_paths` moves publish, `ticket_for` and the claims, and the generic rule keeps the rest.
     #[tokio::test]
-    async fn with_paths_moves_the_claim_rule() {
+    async fn with_paths_moves_publish_tickets_and_claims() {
         let node = spawn_node(NodeConfig::default().with_paths(StagePaths)).await;
         let (peer, other) = (id(), id());
-        let own = path(&format!("stage/{peer}/cam"));
+        let cam: Publication = node.publish("cam").build().expect("publish");
+        assert_eq!(cam.path().as_str(), format!("stage/{}/cam", node.id()));
+        let own = node
+            .ticket_for(peer, "cam")
+            .expect("a ticket")
+            .path()
+            .clone();
+        assert_eq!(own.as_str(), format!("stage/{peer}/cam"));
+
         node.claim_path(peer, &own).expect("its own stage path");
         let err = node
             .claim_path(other, &own)
             .expect_err("another peer's stage path");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
-        assert_eq!(node.shared.paths.owner_of(own.as_str()), Some(peer));
-        assert_eq!(
-            node.shared.paths.owner_of(&format!("live/{peer}/cam")),
-            None,
-            "the live paths are not the convention"
-        );
+        // Outside the convention's domain, one segment is the peer's id.
+        node.claim_path(peer, &path(&format!("live/{peer}/cam")))
+            .expect("the generic rule");
         node.shutdown().await;
     }
 
@@ -972,6 +972,24 @@ mod tests {
             .claim_path(alice, &other)
             .expect_err("the generic rule names bob");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        node.shutdown().await;
+    }
+
+    /// A [`Reserved`] rule paired with the convention keeps ticket claims out of its area.
+    #[tokio::test]
+    async fn a_reserved_area_takes_no_claims() {
+        let fleet = Reserved("fleet".parse().expect("a prefix"));
+        let node =
+            spawn_node(NodeConfig::default().with_paths((LivePaths::default(), fleet))).await;
+        let peer = id();
+        let err = node
+            .claim_path(peer, &path(&format!("fleet/{peer}/cam")))
+            .expect_err("nobody owns the reserved area");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        node.claim_path(peer, &path(&format!("live/{peer}/cam")))
+            .expect("the live paths still name the peer");
+        let cam: Publication = node.publish("cam").build().expect("publish");
+        assert_eq!(cam.path().as_str(), format!("live/{}/cam", node.id()));
         node.shutdown().await;
     }
 }

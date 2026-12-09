@@ -12,8 +12,6 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-# Peer group ids.
-blake3 = "1.8.7"
 derive_more = { version = "2.1.1", features = ["display", "debug", "from"] }
 data-encoding = "2.11.1"
 iroh = { workspace = true }

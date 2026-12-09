@@ -97,11 +97,11 @@ impl Node {
     /// [`domain`](PathOwnership::domain): it belongs to the peer they name or
     /// to no one, such as a bare `live/<id>`. A path outside the domain is
     /// the peer's when exactly one of its segments is the peer's endpoint id,
-    /// and no other segment parses as one. The paths
-    /// beneath a claimed path, which the claim also covers, belong to the
-    /// peer or to no one, provided the convention's ownership carries down
-    /// to sub-paths, as [`PathOwnership`] requires. Hop pinning and the route
-    /// table rely on that.
+    /// and no other segment parses as one. The paths beneath a claimed path,
+    /// which the claim also covers, belong to the peer or to no one, provided
+    /// the convention's ownership carries down to sub-paths, as
+    /// [`PathOwnership`] requires. Hop pinning and the route table rely on
+    /// that.
     ///
     /// # Errors
     ///
@@ -128,9 +128,7 @@ impl Node {
         if peer == self.shared.id {
             return Ok(unrecorded());
         }
-        // The node's paths decide a path in their domain: it belongs to the
-        // peer they name or to no one. A path outside the domain falls to
-        // the generic rule.
+        // The convention decides its domain, and the generic rule the rest.
         let paths = &self.shared.paths;
         let owned = match paths.owner_of(path.as_str()) {
             Some(owner) => owner == peer,

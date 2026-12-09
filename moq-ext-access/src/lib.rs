@@ -152,17 +152,21 @@ pub mod token {
         }
     }
 
-    /// Returns the setup target for `path`, with `token` in its `jwt` query.
+    /// Returns the setup target for `path`, with `token` in its `jwt` query, then `query`.
     ///
     /// `path` is a URL path, without its query. Escapes it already holds stay
     /// as they are. Characters a URL path cannot hold, such as a space or
-    /// `?`, are percent-encoded.
+    /// `?`, are percent-encoded. `query` takes pairs such as
+    /// [`FORWARDER_ROLE`](crate::FORWARDER_ROLE).
     #[must_use]
-    pub fn setup_url(path: &str, token: Option<&str>) -> String {
+    pub fn setup_url(path: &str, token: Option<&str>, query: &[(&str, &str)]) -> String {
         let mut url = url::Url::parse("moqt://setup/").expect("a valid URL");
         url.set_path(&format!("/{}", path.trim_start_matches('/')));
         if let Some(token) = token {
             url.query_pairs_mut().append_pair("jwt", token);
+        }
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
         }
         match url.query() {
             Some(query) => format!("{}?{query}", url.path()),
@@ -347,26 +351,12 @@ impl SessionRequest {
 /// everyone it admits.
 pub const FORWARDER_ROLE: (&str, &str) = ("role", "forwarder");
 
-/// Names a peer group: a member list bound to a path root.
+/// Names a peer group, a member list bound to a path root, on the node that holds it.
 ///
-/// The node that owns the peer group derives the id. This crate only
-/// compares it.
+/// The node hands the ids out and never reuses one, so an audience for a
+/// peer group that ended never admits the members of a later one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PeerGroupId([u8; 32]);
-
-impl PeerGroupId {
-    /// Returns the peer group id with these bytes.
-    #[must_use]
-    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
-    /// Returns the bytes of the id.
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-}
+pub struct PeerGroupId(pub u64);
 
 /// Who may see a publication.
 #[derive(Debug, Clone)]
@@ -380,10 +370,11 @@ pub enum Audience<P: PeerId> {
     /// through a clone of the watchable.
     ///
     /// Never offered to a forwarder either, so a relay that pulls as a
-    /// forwarder never reads it. Still, do not put a relay's endpoint id in
-    /// the set: a relay that dials the publisher as an ordinary peer reads
-    /// the publication, and then serves it to every session its own policy
-    /// admits.
+    /// forwarder never reads it from a publisher on this version. Still, do
+    /// not put a relay's endpoint id in the set: a relay that dials the
+    /// publisher as an ordinary peer, or an older publisher that ignores the
+    /// forwarder role, lets the relay read the publication, and it then
+    /// serves it to every session its own policy admits.
     Peers(n0_watcher::Watchable<BTreeSet<P>>),
     /// The members of the peer group with this id, as the node's registry holds them.
     ///
@@ -467,7 +458,6 @@ pub enum Direction {
 ///
 /// The kind decides which publications a link may be offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum LinkKind {
     /// A session with a peer, dialed or accepted.
     Direct,
@@ -730,6 +720,9 @@ mod tests {
         assert!(SessionRequest::new("/studio?jwt=t&role=forwarder").is_forwarder());
         assert!(!SessionRequest::new("/studio?role=viewer").is_forwarder());
         assert!(!SessionRequest::new("/studio").is_forwarder());
+        let target = token::setup_url("studio", Some("t"), &[FORWARDER_ROLE]);
+        assert_eq!(target, "/studio?jwt=t&role=forwarder");
+        assert!(SessionRequest::new(&target).is_forwarder());
     }
 
     #[test]
@@ -743,7 +736,7 @@ mod tests {
 
     #[test]
     fn a_token_rides_the_setup_path() {
-        let target = token::setup_url("", Some("a+b"));
+        let target = token::setup_url("", Some("a+b"), &[]);
         assert_eq!(target, "/?jwt=a%2Bb");
         assert_eq!(SessionRequest::new(&target).token(), Some("a+b"));
         assert_eq!(token::setup_token("a+b").value, b"a+b");
@@ -751,20 +744,26 @@ mod tests {
 
     #[test]
     fn a_setup_url_joins_path_and_token() {
-        assert_eq!(token::setup_url("", None), "/");
-        assert_eq!(token::setup_url("studio/cam", None), "/studio/cam");
-        assert_eq!(token::setup_url("/studio", None), "/studio");
-        assert_eq!(token::setup_url("studio", Some("abc")), "/studio?jwt=abc");
-        let request = SessionRequest::new(&token::setup_url("studio", Some("abc")));
+        assert_eq!(token::setup_url("", None, &[]), "/");
+        assert_eq!(token::setup_url("studio/cam", None, &[]), "/studio/cam");
+        assert_eq!(token::setup_url("/studio", None, &[]), "/studio");
+        assert_eq!(
+            token::setup_url("studio", Some("abc"), &[]),
+            "/studio?jwt=abc"
+        );
+        let request = SessionRequest::new(&token::setup_url("studio", Some("abc"), &[]));
         assert_eq!(request.path(), "studio");
         assert_eq!(request.token(), Some("abc"));
     }
 
     #[test]
     fn a_setup_url_encodes_what_a_path_cannot_hold() {
-        assert_eq!(token::setup_url("my cam?x#y", None), "/my%20cam%3Fx%23y");
+        assert_eq!(
+            token::setup_url("my cam?x#y", None, &[]),
+            "/my%20cam%3Fx%23y"
+        );
         // An escape the path already holds is not encoded twice.
-        assert_eq!(token::setup_url("my%20cam", None), "/my%20cam");
+        assert_eq!(token::setup_url("my%20cam", None, &[]), "/my%20cam");
     }
 
     #[test]
@@ -828,7 +827,7 @@ mod tests {
     /// Returns a peer group audience with id byte `n` whose members are `members`.
     fn peer_group(n: u8, members: &[&str]) -> AudienceKind<String> {
         AudienceKind::PeerGroup(
-            PeerGroupId::from_bytes([n; 32]),
+            PeerGroupId(n.into()),
             members.iter().map(|member| member.to_string()).collect(),
         )
     }

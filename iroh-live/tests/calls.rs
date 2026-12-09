@@ -96,6 +96,30 @@ async fn a_call_rings_answers_and_hangs_up() {
     b.shutdown().await;
 }
 
+/// A call keeps this node's side published after the last service handle drops.
+#[tokio::test]
+#[traced_test]
+async fn a_call_outlives_the_service_handle() {
+    let (a, b) = (Peer::start().await, Peer::start().await);
+    let side = a.calls.ticket().path().clone();
+    let (call_a, _call_b) = connect(&a, &b).await;
+    let Peer { test: a, calls } = a;
+
+    drop(calls);
+    assert!(
+        a.node.publications().get().contains(&side),
+        "the call keeps the side"
+    );
+    drop(call_a);
+    assert!(
+        !a.node.publications().get().contains(&side),
+        "the last call unpublished it"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 /// A node on the default config lets no peer publish into it, so it cannot read a callee's side.
 #[tokio::test]
 #[traced_test]

@@ -340,9 +340,11 @@ it. When the last claim on a path
 drops, the grant narrows again, and moq ends what local readers read there.
 
 A claim must not let one peer stand in for another, so the publisher has to
-own the path. The `owner_of` of the node's convention, `NodeConfig::paths`,
-decides a path it names an owner for. For any other path, exactly one
-segment must be the publisher's endpoint id in canonical hex. No other segment may parse as an endpoint id. A
+own the path. Inside the domain of the node's convention, `NodeConfig::paths`,
+its `owner_of` decides. Outside it, exactly one segment of the path must be
+the publisher's endpoint id in canonical hex, and no other segment may parse
+as an endpoint id. Pairing the convention with a `Reserved` rule keeps claims
+out of an area. A
 node accepts at most 64 claimed paths, and 16 KiB of them, per peer.
 
 ## Tokens

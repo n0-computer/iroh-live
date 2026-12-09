@@ -32,15 +32,27 @@ fn join(node: &Node, members: Vec<EndpointId>) -> Result<Publication, Box<dyn st
 ```
 
 Members subscribe under the root as usual, and
-`PeerGroup::path_for(member, name)` names a member's broadcast.
+`PeerGroup::path_for(member, name)` names a member's broadcast. Under the
+root, `Reach::Direct(member)` and `Reach::Both(member)` resolve the path
+through a session with that member only, never through another peer's
+route or a media relay's.
 
-Each member may read everything under the root and publish under
-`<root>/<its id>/`, so no member can announce a path in another member's
-name. `PeerGroupOptions::with_open_paths` lets every member publish
-anywhere under the root.
+Under the root the peer group decides alone what each peer may publish,
+whatever the node's policy grants there: a member publishes under
+`<root>/<its id>/`, and any other peer nothing, so no member can announce
+a path in another member's name. `PeerGroupOptions::with_open_paths` lets
+every member publish anywhere under the root. A policy grant *above* the
+root, such as `Grant::everything()` or one over `rooms` for a root under
+`rooms`, still reaches beneath it, because a grant is a set of prefixes
+and cannot leave a subtree out. Give peers grants beside the root, not
+above it, if members must not be able to pose as each other.
+
+A peer group adds its members' paths to every session the policy admits.
+To keep a member out, reject its session in the policy.
 
 The peer group ends when its last handle drops, and its publications then
-reach nobody. These rules apply:
+reach nobody, so keep the handle alive as long as the publications. These
+rules apply:
 
 - Peer group roots may not overlap. `Node::peer_group` fails with
   `PeerGroupOverlap` for a root that covers or lies under another peer
@@ -52,8 +64,9 @@ reach nobody. These rules apply:
   that audience fits only paths under the root. `Node::peer_group`, the
   publish builder and `Publication::set_audience` fail with
   `NotPeerGroupAudience` otherwise.
-- `Node::peer_group` with the options of the peer group that exists
-  returns it, and fails with `PeerGroupExists` for other options.
+- A root takes one peer group at a time. `Node::peer_group` fails with
+  `PeerGroupExists` while one lives there, and with `NotPeerGroupAudience`
+  while a publication of an ended one is still alive under the root.
 
 ## Trust
 
@@ -62,9 +75,11 @@ A peer group rests on these assumptions:
 - Members are trusted with each other's media.
 - The member list is trusted. Each node trusts its own list, and nothing
   checks that two members hold the same one.
-- Media relays never see peer group media. Do not put a media relay's
-  endpoint id in the member list: a relay that dials a member as an
-  ordinary peer would read the peer group's publications and serve them to
+- Media relays never see peer group media, and an iroh-live media relay
+  pulls as a forwarder, which a publisher on this version never offers it
+  either. Do not put a media relay's endpoint id in the member list: a
+  relay that dials a member as an ordinary peer, or reaches an older
+  publisher, would read the peer group's publications and serve them to
   everyone it admits.
 
 ## How rooms use it

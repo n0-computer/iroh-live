@@ -40,32 +40,27 @@ let fleet = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse(
 A convention is also an ownership rule: `LivePaths` says each peer owns the
 paths under `live/<its id>`. The node checks ticket claims with that rule, and
 `NodeConfig::with_publish_own_paths()` lets each peer publish into the node at
-the paths it owns. Inside the convention's *domain*, `live` by default, a
-path belongs to the peer the convention names or to no one, so a bare
-`live/<id>` is no one's. A ticket for a path outside the domain is the
-peer's when exactly one segment is its endpoint id. Rooms need no rule here:
-each room runs on a [peer group](peer-groups.md) at `rooms/<room id>`, with
-paths `rooms/<room id>/<endpoint id>/<name>`, and the peer group lets each
-member publish at its own paths in the room.
+the paths it owns. Inside the convention's *domain*, `live` for the live
+paths, a path belongs to the peer the rule names or to no one, so a bare
+`live/<id>` is no one's. A path outside the domain falls back to the generic
+rule: it is a peer's when exactly one segment is its endpoint id. To keep
+ticket claims out of an area, pair the convention with a `Reserved` rule,
+`with_paths((LivePaths::default(), Reserved("fleet".parse()?)))`.
+
+Rooms need no rule here: each room runs on a [peer group](peer-groups.md) at
+`rooms/<room id>`, with paths `rooms/<room id>/<endpoint id>/<name>`, and the
+peer group lets each member publish at its own paths in the room.
 
 ## Placing a broadcast
 
-The builder that `publish` returns places a broadcast in one of four ways:
-
-- `node.publish(name)` uses the node's convention.
-- `.paths(convention)` puts it where another convention says, such as
-  `LivePaths::with_root(root)` for `<root>/<endpoint id>/<name>`, or one of
-  your own.
-- `.to_peer_group(&group)` puts it at `<root>/<endpoint id>/<name>` under a
-  [peer group](peer-groups.md)'s root, for its members only. `Room::publish`
-  does this with the room's peer group.
-- `node.publish_at(path)` publishes at exactly `path`, such as a space that
-  a token grants.
-
-A name is one segment. `node.publish("live/studio")` fails with
-`Error::InvalidName` rather than landing at `live/<id>/live/studio`.
-[Publish at your own path](../advanced/custom-paths.md) shows each form, and a
-convention of your own.
+Besides `node.publish(name)`, the builder's `.paths(convention)` places a
+name with another convention, `.to_peer_group(&group)` puts it at
+`<root>/<endpoint id>/<name>` under a [peer group](peer-groups.md)'s root for
+its members only, as `Room::publish` does with the room's peer group, and
+`node.publish_at(path)` publishes at exactly `path`. A
+name is one segment, so `node.publish("live/studio")` fails with
+`Error::InvalidName`. [Publish at your own path](../advanced/custom-paths.md)
+shows each form, and a convention of your own.
 
 ## Who sees it
 

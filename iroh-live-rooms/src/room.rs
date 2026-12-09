@@ -180,6 +180,17 @@ impl Room {
         }
     }
 
+    /// Returns the peer group the room runs on.
+    ///
+    /// Only for tests that publish into the room past [`publish`](Self::publish),
+    /// such as a member forging another's broadcast.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn peer_group(&self) -> &PeerGroup {
+        &self.inner.peer_group
+    }
+
     /// Returns a ticket for this room with this member as its bootstrap peer.
     #[must_use]
     pub fn ticket(&self) -> RoomTicket {
@@ -205,12 +216,16 @@ impl Room {
     ///
     /// The path is `rooms/<room id>/<this member>/<name>`, and the audience
     /// is the room's membership as it changes. Build the broadcast with the
-    /// returned builder, such as `room.publish("cam").build::<LocalBroadcast>()`,
+    /// returned builder, such as `room.publish("cam")?.build::<LocalBroadcast>()`,
     /// or `build_value` for a latest-value JSON track that members read with
     /// [`read_values`](Self::read_values). The other members see `name` in
     /// [`RoomState`] while the [`Publication`](iroh_live_node::Publication) lives, and it leaves the room
-    /// once the last handle drops. Once the room is left, the broadcast
-    /// reaches nobody, and so it does once the room's last handle drops.
+    /// once the last handle drops. Once the room is left, or its last handle
+    /// drops, the broadcast reaches nobody until the room is joined again.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::Left`] once the room was left.
     ///
     /// # Examples
     ///
@@ -219,18 +234,22 @@ impl Room {
     /// use iroh_live_node::Publication;
     ///
     /// // rooms/<room id>/<this member>/cam, for the members only.
-    /// let cam: Publication = room.publish("cam").build()?;
-    /// let presence = room.publish("presence").build_value::<String>("status")?;
+    /// let cam: Publication = room.publish("cam")?.build()?;
+    /// let presence = room.publish("presence")?.build_value::<String>("status")?;
     /// presence.broadcast().update(&"typing".to_owned())?;
     /// # drop(cam);
     /// # Ok(())
     /// # }
     /// ```
-    pub fn publish(&self, name: &str) -> PublishBuilder<'_> {
-        self.inner
+    pub fn publish(&self, name: &str) -> Result<PublishBuilder<'_>, Error> {
+        if self.inner.done.get() {
+            return Err(e!(Error::Left));
+        }
+        Ok(self
+            .inner
             .node
             .publish(name)
-            .to_peer_group(&self.inner.peer_group)
+            .to_peer_group(&self.inner.peer_group))
     }
 
     /// Resolves `peer`'s broadcast `name` over the session with that member.

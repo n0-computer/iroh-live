@@ -28,8 +28,8 @@ const DATA_TRACK: &str = "data";
 fn publish_counter(
     room: &Room,
     name: &str,
-) -> Result<(Publication, AbortOnDropHandle<()>), iroh_live_node::Error> {
-    let publication: Publication = room.publish(name).build()?;
+) -> Result<(Publication, AbortOnDropHandle<()>), iroh_live_rooms::Error> {
+    let publication: Publication = room.publish(name)?.build()?;
     let writer = counting_into(publication.broadcast(), 0);
     Ok((publication, writer))
 }
@@ -184,6 +184,11 @@ async fn leaving_is_seen_at_once() {
         .await
         .expect_err("subscribe after leaving");
     assert!(matches!(err, Error::Left { .. }), "{err:#}");
+    let Err(err) = publish_counter(&room_a, "cam") else {
+        panic!("publish after leaving")
+    };
+    assert!(matches!(err, Error::Left { .. }), "{err:#}");
+    assert!(Chat::new(&room_a).is_err(), "a chat after leaving");
     // Idempotent.
     room_a.leave().await;
 
@@ -410,7 +415,10 @@ async fn invalid_names_are_refused() {
             panic!("an invalid name")
         };
         assert!(
-            matches!(err, iroh_live_node::Error::InvalidName { .. }),
+            matches!(
+                err,
+                Error::Node(iroh_live_node::Error::InvalidName { .. }, ..)
+            ),
             "{err:#}"
         );
     }
@@ -442,6 +450,10 @@ async fn leaving_through_one_handle_leaves_for_all() {
     let (peer_a, room_a, peer_b, _room_b) = two_peers_in_room().await;
     let other = room_a.clone();
     room_a.leave().await;
+    let Err(err) = publish_counter(&other, "cam") else {
+        panic!("publish after leaving")
+    };
+    assert!(matches!(err, Error::Left { .. }), "{err:#}");
     let err = other
         .subscribe(peer_b.id(), "cam")
         .await
@@ -551,6 +563,75 @@ async fn a_rejoined_room_publishes_a_dropped_name_again() {
     let room = peer.join(&ticket, "alice").await;
     let _again = publish_counter(&room, "cam").expect("publish after rejoining");
 
+    peer.shutdown().await;
+}
+
+/// A broadcast held across a leave reaches the members of the room joined again.
+#[tokio::test]
+#[traced_test]
+async fn a_publication_held_across_a_rejoin_reaches_the_members() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let (a, b) = (peer_a.id(), peer_b.id());
+    let ticket = room_a.ticket();
+    let (_cam, _writer) = publish_counter(&room_a, "cam").expect("publish");
+    wait_for_state(&room_b, "b sees a's cam", lists_cam(a)).await;
+
+    room_a.leave().await;
+    drop(room_a);
+    wait_for_state(&room_b, "a is gone", |state| {
+        !state.members.contains_key(&a)
+    })
+    .await;
+    let room_a = peer_a.join(&ticket, "alice").await;
+    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+    wait_for_state(&room_b, "b lists a's cam again", lists_cam(a)).await;
+    step("b reads a's cam", room_b.subscribe(a, "cam"))
+        .await
+        .expect("the held publication follows the new membership");
+
+    peer_a.shutdown().await;
+    peer_b.shutdown().await;
+}
+
+/// A rejoin while a handle of the left room lives runs on the room's peer group again.
+///
+/// A root takes one peer group at a time, and the left handle keeps the
+/// room's, so a join that made a new one would fail.
+#[tokio::test]
+#[traced_test]
+async fn a_rejoin_while_a_left_handle_lives_succeeds() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let (a, b) = (peer_a.id(), peer_b.id());
+    room_a.leave().await;
+    let again = peer_a.join(&room_a.ticket(), "alice").await;
+    wait_for_state(&again, "a sees b", |state| state.members.contains_key(&b)).await;
+    let _cam = publish_counter(&again, "cam").expect("publish");
+    wait_for_state(&room_b, "b sees a's cam", lists_cam(a)).await;
+    step("b reads a's cam", room_b.subscribe(a, "cam"))
+        .await
+        .expect("the rejoined room's broadcast reaches b");
+    let Err(err) = publish_counter(&room_a, "cam") else {
+        panic!("publish through the left handle")
+    };
+    assert!(matches!(err, Error::Left { .. }), "{err:#}");
+
+    peer_a.shutdown().await;
+    peer_b.shutdown().await;
+}
+
+/// Leaving a room joined twice here leaves it for both handles, which share one room.
+#[tokio::test]
+#[traced_test]
+async fn leaving_a_room_joined_twice_leaves_both_handles() {
+    let peer = Peer::spawn().await;
+    let ticket = RoomTicket::generate();
+    let room = peer.join(&ticket, "alice").await;
+    let again = peer.join(&ticket, "ada").await;
+    again.leave().await;
+    let Err(err) = publish_counter(&room, "cam") else {
+        panic!("one room, left through the second handle")
+    };
+    assert!(matches!(err, Error::Left { .. }), "{err:#}");
     peer.shutdown().await;
 }
 
@@ -727,17 +808,10 @@ async fn a_member_cannot_forge_anothers_broadcast() {
     let room_m = mallory.join(&room_b.ticket(), "mallory").await;
     let b = peer_b.id();
     let path = room_b.path_for(b, "cam").expect("a path");
-    let group = mallory
-        .node
-        .peer_group(
-            room_m.ticket().room_id().root(),
-            PeerGroupOptions::default(),
-        )
-        .expect("the room's peer group");
     let forgery: Publication = mallory
         .node
         .publish_at(path.as_str())
-        .audience(group.audience())
+        .audience(room_m.peer_group().audience())
         .build()
         .expect("publish at b's path");
     let _forger = counting_into(forgery.broadcast(), FORGED);
@@ -888,6 +962,7 @@ async fn a_published_value_reaches_the_other_member() {
     let a = peer_a.id();
     let status = room_a
         .publish("presence")
+        .expect("joined")
         .build_value::<String>("status")
         .expect("publish");
     status
@@ -937,6 +1012,7 @@ async fn read_values_follows_a_member_until_it_stops() {
     let mut presence = room_b.read_values::<String>("presence", "status");
     let status = room_a
         .publish("presence")
+        .expect("joined")
         .build_value::<String>("status")
         .expect("publish");
     status
@@ -986,6 +1062,7 @@ async fn read_values_skips_a_value_that_does_not_decode() {
     let mut presence = room_b.read_values::<String>("presence", "status");
     let status = room_a
         .publish("presence")
+        .expect("joined")
         .build_value::<Wire>("status")
         .expect("publish");
     status.broadcast().update(&Wire::Number(1)).expect("update");
@@ -1020,6 +1097,7 @@ async fn read_values_skips_a_member_without_the_track() {
     let mut presence = room_b.read_values::<String>("presence", "other");
     let status = room_a
         .publish("presence")
+        .expect("joined")
         .build_value::<String>("status")
         .expect("publish");
     status

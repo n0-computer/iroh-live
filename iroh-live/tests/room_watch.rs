@@ -79,7 +79,11 @@ async fn a_watched_broadcast_follows_the_member() {
     let player = watched.play(PlayerConfig::default()).expect("play");
     let mut frames = player.video_frames();
 
-    let cam: Publication<LocalBroadcast> = room_a.publish("cam").build().expect("publish");
+    let cam: Publication<LocalBroadcast> = room_a
+        .publish("cam")
+        .expect("joined")
+        .build()
+        .expect("publish");
     let rate = video::FrameRate::new(30, 1).expect("a valid rate");
     let size = video::Size::new(640, 360);
     cam.broadcast()

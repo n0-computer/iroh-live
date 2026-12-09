@@ -9,7 +9,7 @@
 //! on demand. The rooms know nothing of what the broadcasts carry, apart
 //! from [`chat`], a text chat every member can publish next to its media,
 //! and a broadcast of one latest-value JSON track for state the members
-//! share, which `room.publish(name).build_value(track)` publishes and
+//! share, which `room.publish(name)?.build_value(track)` publishes and
 //! [`Room::read_values`] reads from every member. Both readers build on [`Room::for_each_member`], which runs a
 //! task for each member that publishes a given name, and on
 //! [`Room::subscriptions`], which subscribes to one member's broadcast again
@@ -54,7 +54,7 @@
 //!     .await?;
 //! // Published while `_cam` lives. Fill it with tracks, or build a
 //! // `LocalBroadcast` in it instead.
-//! let _cam: Publication = room.publish("cam").build()?;
+//! let _cam: Publication = room.publish("cam")?.build()?;
 //!
 //! let mut state = room.state();
 //! # use n0_watcher::Watcher;
