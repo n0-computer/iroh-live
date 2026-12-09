@@ -20,7 +20,7 @@ use n0_future::{Stream, StreamExt, stream, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument, debug, info, info_span, trace, warn};
+use tracing::{Instrument, info, info_span, trace, warn};
 
 use crate::{
     BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, LivePaths, PathConvention,
@@ -337,15 +337,8 @@ impl Node {
             None => {
                 // A fresh node id per run: moq-lite-07 takes a stable node id
                 // across restarts for one node and would merge their routes.
-                let (table, driver) = origin::Producer::new(origin::Config::default());
-                let task = tokio::spawn(
-                    async move {
-                        let err = moq_net::clock::run(driver).await;
-                        debug!(error = %err, "route table finished");
-                    }
-                    .instrument(info_span!("route_table")),
-                );
-                (table, Some(AbortOnDropHandle::new(task)))
+                let (table, task) = route::spawn_table(origin::Config::default());
+                (table, Some(task))
             }
         };
         let ownership = NodeOwnership {
@@ -815,13 +808,14 @@ impl Node {
         }))
     }
 
-    /// Attaches to the media relay at `config.url`, redialing it with backoff.
+    /// Attaches to the media relay at `config.url` over iroh, redialing it with backoff.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::InvalidRelayUrl`] for an unsupported URL scheme or
-    /// an `iroh://` URL without an endpoint id, [`Error::Relay`] if the client
-    /// cannot be set up, and [`Error::ShutDown`] once the node has shut down.
+    /// Fails with [`Error::InvalidRelayUrl`] for a URL other than
+    /// `iroh://<endpoint-id>/`, such as an `https://` one, since a node
+    /// attaches to media relays over iroh only, and with [`Error::ShutDown`]
+    /// once the node has shut down.
     ///
     /// # Panics
     ///
