@@ -105,3 +105,31 @@ pub(crate) async fn monitor_direct(
         }
     }
 }
+
+/// Reads a relay link into `latest` across its reconnects.
+#[cfg(feature = "relay-url")]
+pub(crate) async fn monitor_relay(monitor: moq_tokio::connection::Monitor, latest: LatestSample) {
+    let mut sampler = LinkSampler::default();
+    let mut session = None;
+    let mut interval = tokio::time::interval(SAMPLE_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        interval.tick().await;
+        let sample = match monitor.stats() {
+            Some(stats) => {
+                // A new session is a new path.
+                let started = monitor.presence().sessions_started;
+                if session.replace(started) != Some(started) {
+                    sampler.new_session();
+                }
+                sampler.sample_session(&stats, Instant::now())
+            }
+            // Between sessions nothing is measured.
+            None => NetworkSample {
+                path_generation: sampler.path_generation(),
+                ..NetworkSample::default()
+            },
+        };
+        latest.set(sample);
+    }
+}

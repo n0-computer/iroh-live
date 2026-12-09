@@ -178,18 +178,24 @@ returns a `NetworkPath` summary of each open path, the selected one first.
 ## Relay links
 
 `Node::attach_relay(RelayConfig::new(url))` attaches to a media relay at an
-`iroh://` URL, dialing it through the node's own endpoint. A node attaches to
-media relays over iroh only and refuses any other scheme with
-`Error::InvalidRelayUrl`.
+`iroh://` URL, dialing it through the node's own endpoint. Without the
+`relay-url` feature, a node attaches to media relays over iroh only and
+refuses any other scheme with `Error::InvalidRelayUrl`. With it, `https://`,
+`http://`, `moqt://` and `moql://` links use moq-tokio's client, which runs
+the same connect policy itself and brings its own QUIC stack, kuic, and the
+rind crypto library. Such a link reports no `RelayStatus::Refused`: moq-tokio
+gives up on tokens the media relay refused, and the link ends `Detached`.
+Keep `http://` to local development: moq-tokio pins a certificate fingerprint
+it fetches over plain HTTP, and its WebSocket fallback for such a URL is
+cleartext, so anyone on the path can read or capture a token the link carries.
 
-The link runs moq-net's connect policy, `moq_net::Reconnect`. It redials with
-jittered backoff, and on a GOAWAY it dials the replacement while the old
-session drains. The policy gives up when its first round of dials reaches no
-media relay, or when the media relay refuses tokens that have not changed
-since. The link then starts it again after a pause that doubles from
+An `iroh://` link runs moq-net's connect policy, `moq_net::Reconnect`. It
+redials with jittered backoff, and on a GOAWAY it dials the replacement while
+the old session drains. The policy gives up when its first round of dials
+reaches no media relay, or when the media relay refuses tokens that have not
+changed since. The link then starts it again after a pause that doubles from
 1 s to 30 s, so it stays attached to a media relay that is down when it
-attaches.
-`RelayLink::status()` watches its `RelayStatus`.
+attaches. `RelayLink::status()` watches its `RelayStatus`.
 
 Publications with the `Granted` audience go to the media relay.
 `RelayConfig::consume` defaults to true, which feeds every route the media relay

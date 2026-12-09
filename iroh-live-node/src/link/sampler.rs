@@ -93,6 +93,15 @@ impl LinkSampler {
         Some(sample)
     }
 
+    /// Reads `stats` of a session of a relay link by URL, which names no QUIC path.
+    ///
+    /// The caller starts each session with [`new_session`](Self::new_session).
+    #[cfg(feature = "relay-url")]
+    #[must_use]
+    pub(crate) fn sample_session(&mut self, stats: &Stats, now: Instant) -> NetworkSample {
+        self.sample(PathId::ZERO, stats, None, now)
+    }
+
     /// Folds `stats`, read on `path` at `now`, into a sample.
     ///
     /// A new path starts its history over, so no rate or minimum mixes two

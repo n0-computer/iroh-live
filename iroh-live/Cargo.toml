@@ -100,6 +100,9 @@ v4l2 = ["moq-ext-player?/v4l2", "moq-ext-publisher?/v4l2"]
 # Token verifiers in `node::policy`. `rcan` is on by default.
 jwt = ["iroh-live-node/jwt"]
 rcan = ["iroh-live-node/rcan"]
+# Relay links by `https://`, `http://`, `moqt://` or `moql://` URL, see
+# iroh-live-node's `relay-url`.
+relay-url = ["iroh-live-node/relay-url"]
 # qlog traces of every connection, into `QLOGDIR` if set.
 qlog = ["iroh-live-node/qlog"]
 # `Mdns` and `EndpointConfig::with_mdns`, local-network discovery. On by

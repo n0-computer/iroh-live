@@ -29,6 +29,9 @@ moq-ext-json = { workspace = true }
 # `NetworkSample`, the reading a link monitor publishes for adaptation.
 moq-ext-adaptive = { workspace = true }
 moq-transport-iroh = { workspace = true }
+# Relay links by URL (`https://`, `http://`, `moqt://`, `moql://`), see
+# `relay-url` below.
+moq-tokio = { workspace = true, optional = true }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 n0-watcher = "1.0.1"
@@ -79,6 +82,11 @@ jwt = ["moq-ext-access/jwt"]
 # Re-exports the rcan verifier, `policy::Chain` and the capability types.
 # On by default.
 rcan = ["moq-ext-access/rcan"]
+# Attaches to media relays by `https://`, `http://`, `moqt://` or `moql://`
+# URL as well as over iroh. Off by default: it compiles in moq-tokio with
+# its own QUIC stack, kuic and moq-crypto, and with them the rind crypto
+# library, regardless of the `crypto-*` features.
+relay-url = ["dep:moq-tokio"]
 # Helpers for tests that run nodes in one process, in `test_util`.
 test-util = []
 # Writes a qlog trace of each connection into `QLOGDIR`, if set, through

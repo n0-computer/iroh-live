@@ -121,6 +121,12 @@ router.shutdown().await?;
 //! features off. With none on, the application installs a provider itself, or
 //! binding an endpoint fails.
 //!
+//! `relay-url` lets [`Node::attach_relay`] reach media relays by `https://`,
+//! `http://`, `moqt://` or `moql://` URL as well as over iroh. It is off by
+//! default, since it compiles in moq-tokio with its own QUIC stack, kuic and
+//! moq-crypto, and with them the rind crypto library, regardless of the
+//! `crypto-*` features.
+//!
 //! `player` builds the receive side of `media`, `publisher` the send side,
 //! and `media` both. Device features turn on their side: `capture`, `file`
 //! and `rpicam` imply `publisher`, `playback`, `render` and `record` imply

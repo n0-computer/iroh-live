@@ -15,7 +15,7 @@ use common::{
 use iroh::endpoint::PathId;
 use iroh_live_node::{
     Audience, Congestion, ConnectOptions, Direction, Error, Grant, LinkKind, NodeConfig, Reach,
-    Session,
+    RelayStatus, Session,
     policy::{self, Event, PeerRequest, Queue, Rejection},
 };
 use moq_net::{Prefix, Prefixes, SessionError};
@@ -1293,16 +1293,26 @@ async fn a_pinned_subscribe_ignores_a_third_peer_with_an_overlapping_grant() {
 #[traced_test]
 async fn attaching_a_relay_with_an_unusable_url_fails() {
     let alice = Peer::spawn().await;
-    // A node attaches to media relays over iroh only, by endpoint id.
+    // Without the `relay-url` feature a node attaches to media relays over
+    // iroh only, by endpoint id. With it, a URL relay link dials and detaches.
+    // The hosts name nothing and the port has no listener, so no dial
+    // reaches a media relay.
+    let url_relay = (!cfg!(feature = "relay-url")).then_some("relay-url feature");
     for (url, why) in [
-        ("iroh://not-an-endpoint-id/", "endpoint id"),
-        ("https://relay.example/", "over iroh only"),
-        ("http://localhost:4443/", "over iroh only"),
-        ("moqt://relay.example/", "over iroh only"),
-        ("moql://relay.example/", "over iroh only"),
-        ("ftp://relay.example/", "over iroh only"),
+        ("iroh://not-an-endpoint-id/", Some("endpoint id")),
+        ("https://relay.invalid/", url_relay),
+        ("http://127.0.0.1:1/", url_relay),
+        ("moqt://relay.invalid/", url_relay),
+        ("moql://relay.invalid/", url_relay),
+        ("ftp://relay.invalid/", Some("scheme")),
     ] {
         let config = iroh_live_node::RelayConfig::new(url.parse().expect("a URL"));
+        let Some(why) = why else {
+            let link = alice.node.attach_relay(config).expect(url);
+            step("the relay link by URL never detached", link.detach()).await;
+            assert_eq!(link.status().get(), RelayStatus::Detached, "{url}");
+            continue;
+        };
         let err = alice.node.attach_relay(config).expect_err(url);
         assert!(
             matches!(&err, Error::InvalidRelayUrl { reason, .. } if reason.contains(why)),

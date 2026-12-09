@@ -78,9 +78,11 @@ and a subscription reads from the best route there.
 A *relay link* is a session with a media relay that the node keeps open.
 `Node::attach_relay(RelayConfig::iroh(relay_id))` creates one, and it redials
 with backoff when the session drops. A node attaches to media relays over
-iroh only, such as `iroh-live-relay`. The media relay's routes enter
-the same table at a higher cost than a direct session, so a direct route wins
-while it exists.
+iroh, such as `iroh-live-relay`. The opt-in `relay-url` feature also lets it
+attach to any MoQ media relay by `https://`, `http://`, `moqt://` or `moql://`
+URL, at the cost of compiling in moq-tokio with its own QUIC stack, kuic, and
+the rind crypto library. The media relay's routes enter the same table at a
+higher cost than a direct session, so a direct route wins while it exists.
 
 - The media relay sees every publication with the `Granted` audience, and
   never a `Peers` one. A media relay that *pulls* a broadcast dials the
