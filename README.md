@@ -8,7 +8,7 @@ video packet never delays audio. Each viewer's player picks the rendition its
 link can carry, and keeps audio and video in step.
 
 > **Early tech preview.** Expect frequent API changes.
-> iroh-live still has a git dependency (`rcan`), so it is not yet on
+> iroh-live still has git dependencies (`rcan` and moq), so it is not yet on
 > crates.io.
 
 ## Quick start

@@ -79,7 +79,7 @@ what it does not have.
 
 ## Status
 
-- iroh-live still has a git dependency (`rcan`), so it is not on crates.io. [Install](getting-started/install.md#use-the-library)
+- iroh-live still has git dependencies (`rcan` and moq), so it is not on crates.io. [Install](getting-started/install.md#use-the-library)
   has the dependency line.
 - Linux, macOS, Windows and Android are tested, with Linux as the main
   target. A specific feature may still have gaps on one platform, see
