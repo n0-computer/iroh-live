@@ -1,5 +1,5 @@
-# The moq crates come from crates.io, set in `[workspace.dependencies]` of the
-# root `Cargo.toml`. `Cargo.lock` pins them, so the `--locked` jobs build what
+# The moq crates come from git at a rev of moq's main branch, set in
+# `[workspace.dependencies]` of the root `Cargo.toml`. `Cargo.lock` pins them, so the `--locked` jobs build what
 # a local checkout builds. See docs/getting-started/install.md.
 name: CI
 on:

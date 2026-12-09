@@ -39,4 +39,6 @@ ignore = [
 allow-git = [
     # rcan's delegation format version 2, not on crates.io yet.
     "https://github.com/n0-computer/rcan",
+    # moq from its main branch, pinned by rev in the root Cargo.toml.
+    "https://github.com/moq-dev/moq",
 ]

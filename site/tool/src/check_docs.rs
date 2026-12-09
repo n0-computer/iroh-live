@@ -33,41 +33,54 @@ pub(crate) fn run(root: &Path) -> Result<()> {
 
 /// Returns a problem for every moq version in the Markdown that differs from the root's.
 ///
-/// A moq crate line in a sample names the same `major.minor` as `moq-net` in the
-/// root `Cargo.toml`, and no sample builds moq from git.
+/// The root `Cargo.toml` takes `moq-net` either from crates.io by version or
+/// from git at a rev. A moq crate line in a sample names the same `major.minor`
+/// in the first case and the same rev in the second, and never the other source.
 fn check_moq_version(root: &Path) -> Result<Vec<String>> {
     let manifest: toml::Table = fs::read_to_string(root.join("Cargo.toml"))?.parse()?;
     let moq_net = &manifest["workspace"]["dependencies"]["moq-net"];
-    let Some(version) = moq_net
+    let version = moq_net
         .as_str()
-        .or_else(|| moq_net.get("version").and_then(|v| v.as_str()))
-    else {
-        return Ok(vec![
-            "the root Cargo.toml must take moq-net from crates.io by version".to_string(),
-        ]);
+        .or_else(|| moq_net.get("version").and_then(|v| v.as_str()));
+    let rev = moq_net.get("rev").and_then(|v| v.as_str());
+    let source = match (version, rev) {
+        (_, Some(rev)) => format!("moq from git at {rev}"),
+        (Some(version), None) => format!("moq {version} from crates.io"),
+        (None, None) => {
+            return Ok(vec![
+                "the root Cargo.toml must take moq-net by version or by git rev".to_string(),
+            ]);
+        }
     };
-    let minor = version.splitn(3, '.').take(2).collect::<Vec<_>>().join(".");
+    let minor = version.map(|v| v.splitn(3, '.').take(2).collect::<Vec<_>>().join("."));
     let moq_dep = Regex::new(
         r#"(?m)^(?:moq-[a-z]+|hang)\s*=\s*(?:"([0-9.]+)"|\{[^\n]*?version\s*=\s*"([0-9.]+)")"#,
     )
     .unwrap();
-    let moq_git = Regex::new(r#"github\.com/moq-dev/moq"[^\n]*?rev\s*="#).unwrap();
+    let moq_git = Regex::new(r#"github\.com/moq-dev/moq"[^\n]*?rev\s*=\s*"([0-9a-f]+)""#).unwrap();
     let mut errors = Vec::new();
     for md in markdown_files(root)? {
         let text = fs::read_to_string(&md)?;
         let rel = md.strip_prefix(root)?.display();
         for caps in moq_dep.captures_iter(&text) {
             let named = caps.get(1).or_else(|| caps.get(2)).unwrap().as_str();
-            if named != minor && !named.starts_with(&format!("{minor}.")) {
+            let same = rev.is_none()
+                && minor
+                    .as_deref()
+                    .is_some_and(|m| named == m || named.starts_with(&format!("{m}.")));
+            if !same {
                 errors.push(format!(
-                    "{rel} names moq version {named}, but Cargo.toml uses {version}"
+                    "{rel} names moq version {named}, but Cargo.toml uses {source}"
                 ));
             }
         }
-        if moq_git.is_match(&text) {
-            errors.push(format!(
-                "{rel} builds moq from git, but Cargo.toml uses {version} from crates.io"
-            ));
+        for caps in moq_git.captures_iter(&text) {
+            let named = &caps[1];
+            if rev != Some(named) {
+                errors.push(format!(
+                    "{rel} builds moq from git at {named}, but Cargo.toml uses {source}"
+                ));
+            }
         }
     }
     Ok(errors)
