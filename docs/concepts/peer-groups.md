@@ -43,14 +43,14 @@ whatever the node's policy grants there: a member publishes under
 `<root>/<its id>/`, and any other peer nothing, so no member can announce
 a path in another member's name. A ticket claim adds nothing there
 either. `PeerGroupOptions::with_open_paths` lets every member publish
-anywhere under the root. A policy grant *above* the
-root, such as `Grant::everything()` or one over `rooms` for a root under
-`rooms`, still reaches beneath it, because a grant is a set of prefixes
-and cannot leave a subtree out. Such a grant lets a peer route another
-member's path into `Node::origin`; a read pinned to that member, with
-`Reach::Direct(member)`, `Reach::Both(member)` or the member's session,
-never resolves the route, but waits while it lasts. Give peers grants beside the root, not above it, if members must
-not be able to pose as each other.
+anywhere under the root. A policy grant *above* the root, such as
+`Grant::everything()` or one over `rooms` for a root under `rooms`, still
+reaches beneath it, because a grant is a set of prefixes and cannot leave
+a subtree out. Such a grant lets a peer route another member's path into
+`Node::origin`; a read pinned to that member, with `Reach::Direct(member)`,
+`Reach::Both(member)` or the member's session, never resolves the route,
+but waits while it lasts. Give peers grants beside the root, not above it,
+if members must not be able to pose as each other.
 
 A peer group adds its members' paths to every session the policy admits.
 To keep a member out, reject its session in the policy.
@@ -86,3 +86,15 @@ A peer group rests on these assumptions:
   relay that dials a member as an ordinary peer, or reaches an older
   publisher, would read the peer group's publications and serve them to
   everyone it admits.
+
+## How rooms use it
+
+A room is a place people join with a ticket. It finds its members, shows
+who is there, and carries chat and shared values. A peer group is the
+lower layer under it: each room runs on a peer group at `rooms/<room id>`,
+and the room sets the member list from its gossip announcements.
+`Room::publish` publishes into that peer group. Do not create a peer group
+of your own under `rooms`: one that covers `rooms` or lies under a room's
+root fails that room's joins with `PeerGroupOverlap`, and one at a room's
+root fails them with `PeerGroupExists`. While a room is joined, its root
+is taken. See [Run a room](../guides/rooms.md).

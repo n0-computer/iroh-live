@@ -47,18 +47,17 @@ rule: it is a peer's when exactly one segment is its endpoint id. To keep
 ticket claims out of an area, pair the convention with a `Reserved` rule,
 `with_paths((LivePaths::default(), Reserved("fleet".parse()?)))`.
 
-Room broadcasts live at `rooms/<endpoint id>/<topic>/<name>`, and a member
-owns `rooms/<its id>`, which `rooms::member_paths()` describes. A node that
-runs rooms lets each peer publish there with
-`with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`, which
-`RoomsNode` sets up.
+Rooms need no rule here: each room runs on a [peer group](peer-groups.md) at
+`rooms/<room id>`, with paths `rooms/<room id>/<endpoint id>/<name>`, and the
+peer group lets each member publish at its own paths in the room.
 
 ## Placing a broadcast
 
 Besides `node.publish(name)`, the builder's `.paths(convention)` places a
 name with another convention, `.to_peer_group(&group)` puts it at
 `<root>/<endpoint id>/<name>` under a [peer group](peer-groups.md)'s root for
-its members only, and `node.publish_at(path)` publishes at exactly `path`. A
+its members only, as `Room::publish` does with the room's peer group, and
+`node.publish_at(path)` publishes at exactly `path`. A
 name is one segment, so `node.publish("live/studio")` fails with
 `Error::InvalidName`. [Publish at your own path](../advanced/custom-paths.md)
 shows each form, and a convention of your own.
@@ -122,9 +121,12 @@ one.
 
 ## Room tickets
 
-A `RoomTicket` holds a gossip topic and a list of *bootstrap members*, the
-members a new member joins through. `Room::ticket()` returns the room's ticket
-with this member listed, so share that one with the people who join.
+A `RoomTicket` holds the room's secret, from which its gossip topic and its
+public room id derive, and a list of *bootstrap members*, the members a new
+member joins through. Its string is an `iroh_tickets` ticket of kind
+`room3`, and a ticket of the earlier `room2` kind is refused.
+`Room::ticket()` returns the room's ticket with this member listed, so share
+that one with the people who join.
 
 A room ticket is a bearer secret: anyone who has it can join the room and
 read its broadcasts. Share it only with the people you invite.

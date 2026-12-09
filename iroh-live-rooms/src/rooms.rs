@@ -10,23 +10,25 @@ use std::{
 };
 
 use iroh::{
-    EndpointId,
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
-use iroh_gossip::{Gossip, TopicId};
-use iroh_live_node::Node;
+use iroh_gossip::Gossip;
+use iroh_live_node::{
+    Node,
+    peer_group::{PeerGroup, PeerGroupOptions},
+};
 use iroh_smol_kv::ExpiryConfig;
 use n0_error::stack_error;
 use n0_future::{join_all, task::AbortOnDropHandle};
-use n0_watcher::Watchable;
+use n0_watcher::{Watchable, Watcher};
 use tokio::sync::{OnceCell, mpsc, oneshot};
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use crate::{
     actor::{Actor, EXPIRY_CHECK_INTERVAL, STATE_HORIZON},
     room::{Inner, Joined, Room, RoomState, WeakRoom},
-    ticket::RoomTicket,
+    ticket::{RoomId, RoomTicket},
 };
 
 /// The ALPN rooms speak, iroh-gossip's.
@@ -36,6 +38,7 @@ pub const ALPN: &[u8] = iroh_gossip::ALPN;
 
 /// An error from a room or the room service.
 #[stack_error(derive, add_meta, from_sources)]
+#[non_exhaustive]
 pub enum Error {
     /// The room's gossip topic could not be joined.
     #[error(transparent)]
@@ -86,18 +89,21 @@ pub struct Rooms {
     mounted: Arc<AtomicBool>,
     /// Set once a join has warned that the service is not mounted.
     warned_unmounted: Arc<AtomicBool>,
+    /// Held across a join, so two joins of one room cannot both start it.
+    joining: Arc<tokio::sync::Mutex<()>>,
     /// The rooms joined here, for [`leave_all`](Self::leave_all).
     ///
     /// Owns every room's actor task: dropping the last clone aborts those
     /// still running, and an entry goes once its actor has stopped.
     joined: Arc<Mutex<Vec<JoinedRoom>>>,
-    /// The members of each room joined here, by topic, which its room broadcasts are offered to.
+    /// The peer group of each room joined here, which outlives a leave.
     ///
-    /// Kept across a leave and the next join of the room, so a broadcast
-    /// published before the leave reaches the members again. An entry goes
-    /// once no room runs on it and no publication follows it. Taken after
-    /// `joined` when both are held.
-    members: Arc<Mutex<BTreeMap<TopicId, Watchable<BTreeSet<EndpointId>>>>>,
+    /// A root takes one peer group at a time, and a broadcast published into
+    /// a room follows the room's peer group, so a join takes the peer group
+    /// that a handle or a broadcast of an earlier join still uses. A later
+    /// join drops an entry once neither remains. Taken after `joined` when
+    /// both are held.
+    peer_groups: Arc<Mutex<BTreeMap<RoomId, PeerGroup>>>,
 }
 
 /// A room joined on a [`Rooms`], with the task running its actor.
@@ -116,6 +122,11 @@ impl JoinedRoom {
         } else {
             self.room.inner()
         }
+    }
+
+    /// Reports whether the actor has stopped and no handle keeps the room's peer group.
+    fn is_gone(&self) -> bool {
+        self.actor.is_finished() && self.room.inner().is_none()
     }
 }
 
@@ -144,8 +155,9 @@ impl Rooms {
             closing: Arc::default(),
             mounted: Arc::default(),
             warned_unmounted: Arc::default(),
+            joining: Arc::default(),
             joined: Arc::default(),
-            members: Arc::default(),
+            peer_groups: Arc::default(),
         }
     }
 
@@ -169,7 +181,7 @@ impl Rooms {
     pub async fn leave_all(&self) {
         let rooms: Vec<Arc<Inner>> = {
             let mut joined = self.joined.lock().expect("poisoned");
-            joined.retain(|room| !room.actor.is_finished());
+            joined.retain(|room| !room.is_gone());
             joined.iter().filter_map(JoinedRoom::running).collect()
         };
         join_all(rooms.iter().map(|room| room.leave())).await;
@@ -195,15 +207,24 @@ impl Rooms {
     /// Joins the room `ticket` names, as `display_name` if given.
     ///
     /// Subscribes to the room's gossip topic and starts announcing this
-    /// member. If the room is joined here already, returns that room, with
-    /// its display name set to `display_name`. If the room is still leaving,
-    /// because of [`Room::leave`] or because its last handle dropped, the
-    /// join waits for the leave first, within seconds, and joins anew. Room broadcasts published before an
-    /// earlier leave reach the members of the room again.
+    /// member. If this node is in the room already, returns that room, with
+    /// `display_name` as its name. If the room is still leaving, because it
+    /// was left or its last handle dropped, the join waits for the leave
+    /// first, within seconds. The room runs on a peer group at
+    /// `rooms/<room id>`, the one an earlier join of the room ran on while a
+    /// handle or a broadcast of that join lives, so its broadcasts reach the
+    /// members again.
     ///
     /// # Errors
     ///
-    /// Fails if the gossip topic cannot be joined.
+    /// Fails with [`Error::Node`] if the peer group cannot be created: with
+    /// `PeerGroupOverlap` when a peer group of this node covers `rooms` or
+    /// lies under the room's root, with `PeerGroupExists` when the
+    /// application holds a peer group at the room's root, with
+    /// `NotPeerGroupAudience` when a publication under the root outlived an
+    /// earlier [`Rooms`], and with `ReservedPath` when the domain of the
+    /// node's path convention covers the room's root or lies under it. Fails
+    /// with [`Error::Gossip`] if the gossip topic cannot be joined.
     pub async fn join(
         &self,
         ticket: &RoomTicket,
@@ -214,40 +235,35 @@ impl Rooms {
         {
             warn!("rooms are not mounted on a router: peers cannot reach this member's gossip");
         }
+        let _joining = self.joining.lock().await;
         let topic = ticket.topic_id();
-        // Two rooms of one topic would write the same announcement and members.
-        let running = self
-            .joined
-            .lock()
-            .expect("poisoned")
-            .iter()
-            .filter(|room| {
-                room.running()
-                    .is_some_and(|inner| inner.ticket.topic_id() == topic && !inner.is_leaving())
-            })
-            .find_map(|room| room.room.upgrade());
-        if let Some(room) = running {
-            room.set_display_name(display_name);
-            return Ok(room);
-        }
-        // The leave writes this member's announcement too. Written after the
+        // A leave writes this member's announcement too. Written after the
         // new one, it would show this member as gone until the next refresh.
-        let leaving: Vec<Arc<Inner>> = {
-            let joined = self.joined.lock().expect("poisoned");
-            joined
-                .iter()
-                .filter_map(|room| {
-                    room.running()
-                        .filter(|inner| room.room.is_dropped() || inner.is_leaving())
-                })
+        let mut leaving = Vec::new();
+        for entry in self.joined.lock().expect("poisoned").iter() {
+            let Some(inner) = entry
+                .running()
                 .filter(|inner| inner.ticket.topic_id() == topic)
-                .collect()
-        };
+            else {
+                continue;
+            };
+            match entry.room.upgrade() {
+                Some(room) if !inner.is_leaving() => {
+                    debug!(topic = %topic.fmt_short(), "the room is joined already");
+                    room.set_display_name(display_name);
+                    return Ok(room);
+                }
+                _ => leaving.push(inner),
+            }
+        }
         if !leaving.is_empty() {
-            debug!(topic = %topic.fmt_short(), "waiting for the dropped room to leave");
+            debug!(topic = %topic.fmt_short(), "waiting for the room to leave");
             join_all(leaving.iter().map(|room| room.leave())).await;
         }
+        let room_id = ticket.room_id();
         let me = self.node.endpoint().id();
+        drop(leaving);
+        let peer_group = self.peer_group(room_id)?;
         let gossip_topic = self
             .gossip
             .subscribe(topic, ticket.bootstrap().to_vec())
@@ -264,18 +280,6 @@ impl Rooms {
             },
         );
         let writer = kv.write(self.node.endpoint().secret_key().clone());
-        let members = {
-            let joined = self.joined.lock().expect("poisoned");
-            let mut members = self.members.lock().expect("poisoned");
-            members.retain(|topic, set| {
-                set.has_watchers()
-                    || joined.iter().any(|room| {
-                        room.running()
-                            .is_some_and(|inner| inner.ticket.topic_id() == *topic)
-                    })
-            });
-            members.entry(topic).or_default().clone()
-        };
 
         let (leave, inbox) = mpsc::channel(1);
         // Without `test-util` nothing keeps the sender, so the actor's
@@ -288,7 +292,7 @@ impl Rooms {
             ticket: ticket.clone(),
             node: self.node.clone(),
             state: Watchable::new(RoomState::default()),
-            members,
+            peer_group,
             leave,
             display_name: Watchable::new(display_name),
             done: Watchable::new(false),
@@ -304,25 +308,54 @@ impl Rooms {
             resync: None,
             rooms_closing: self.closing.clone(),
         };
-        let span = info_span!("room", topic = %topic.fmt_short(), me = %me.fmt_short());
+        let span = info_span!("room", room = %room_id, me = %me.fmt_short());
         // Not aborted with the last handle, but with the last `Rooms` clone:
         // the actor leaves and stops by itself, within seconds.
         let (joined, dropped) = oneshot::channel();
         let actor = AbortOnDropHandle::new(tokio::spawn(
             actor.run(inbox, dropped, restarts).instrument(span),
         ));
-        info!(topic = %topic.fmt_short(), "joined room");
+        info!(room = %room_id, "joined room");
         let room = Room {
             inner,
             _joined: Arc::new(Joined { _dropped: joined }),
         };
         let mut joined = self.joined.lock().expect("poisoned");
-        joined.retain(|room| !room.actor.is_finished());
+        joined.retain(|room| !room.is_gone());
         joined.push(JoinedRoom {
             room: room.downgrade(),
             actor,
         });
         Ok(room)
+    }
+}
+
+impl Rooms {
+    /// Returns the peer group of room `id`: the one an earlier join left, or a new one.
+    ///
+    /// Drops the peer groups that no room handle and no publication uses any more.
+    fn peer_group(&self, id: RoomId) -> Result<PeerGroup, Error> {
+        let published = self.node.publications().get();
+        let joined = self.joined.lock().expect("poisoned");
+        let mut peer_groups = self.peer_groups.lock().expect("poisoned");
+        peer_groups.retain(|kept, peer_group| {
+            joined.iter().any(|entry| {
+                entry
+                    .room
+                    .inner()
+                    .is_some_and(|inner| inner.ticket.room_id() == *kept)
+            }) || published
+                .iter()
+                .any(|path| path.has_prefix(peer_group.root()))
+        });
+        if let Some(peer_group) = peer_groups.get(&id) {
+            return Ok(peer_group.clone());
+        }
+        let peer_group = self
+            .node
+            .peer_group(id.root(), PeerGroupOptions::default())?;
+        peer_groups.insert(id, peer_group.clone());
+        Ok(peer_group)
     }
 }
 

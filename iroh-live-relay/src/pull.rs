@@ -836,19 +836,17 @@ mod tests {
     }
 
     #[test]
-    fn owner_accepts_only_paths_below_a_canonical_live_or_rooms_id() {
+    fn owner_accepts_only_canonical_live_paths() {
         let ownership = paths::default_path_ownership();
         let owner = |path: &Path| ownership.owner_of(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[4; 32]).public();
         assert_eq!(owner(&path(&format!("live/{peer}/cam"))), Some(peer));
         assert_eq!(owner(&path(&format!("live/{peer}/cam/hd"))), Some(peer));
-        let topic = iroh_live_rooms::RoomTicket::generate().topic_id();
-        assert_eq!(
-            owner(&path(&format!("rooms/{peer}/{topic}/cam"))),
-            Some(peer)
-        );
-        assert_eq!(owner(&path(&format!("rooms/{peer}"))), None);
+        // Room broadcasts never go to a relay, so no peer owns a room path here.
+        let room = iroh_live::rooms::RoomTicket::generate().room_id();
+        assert_eq!(owner(&path(&format!("rooms/{room}/{peer}/cam"))), None);
+        assert_eq!(owner(&path(&format!("rooms/{peer}/{room}/cam"))), None);
         assert_eq!(owner(&path("fleet/robot/cam")), None);
         assert_eq!(owner(&path(&format!("live/{peer}"))), None);
         assert_eq!(owner(&path(&format!("other/{peer}/cam"))), None);

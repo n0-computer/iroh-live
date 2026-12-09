@@ -46,7 +46,8 @@ pub enum Error {
     PullDenied { path: Path },
     /// A session asked for a ticket whose peer does not own the ticket's path.
     ///
-    /// A peer owns `live/<peer>/...` and `rooms/<peer>/...`.
+    /// The relay serves only a ticket whose path is its peer's own,
+    /// `live/<peer>/<name>`.
     #[error("{} does not own {path}", peer.fmt_short())]
     NotOwner { path: Path, peer: EndpointId },
     /// The media relay already holds as many pulls as its limits allow.

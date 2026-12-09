@@ -357,7 +357,11 @@ mod tests {
         ))
         .expect("admitted")
         .grant;
-        assert_eq!(open.grant(Some(peer)), Some(relay));
+        assert_eq!(open.grant(Some(peer)), Some(relay.clone()));
+        assert!(
+            !relay.allows_publish(&format!("rooms/{peer}/topic/cam")),
+            "rooms are reserved"
+        );
         let unidentified = open.grant(None).expect("admitted");
         assert!(unidentified.allows_publish("anon/cam"));
         assert!(!unidentified.allows_publish(&format!("live/{peer}/cam")));

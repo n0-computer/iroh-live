@@ -1366,13 +1366,15 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
     let room_a = alice
         .rooms
         .join(
-            &iroh_live_rooms::RoomTicket::generate(),
+            &iroh_live::rooms::RoomTicket::generate(),
             Some("alice".into()),
         )
         .await
         .expect("join");
-    let topic = room_a.ticket().topic_id();
-    let cam_path = format!("rooms/{}/{topic}/cam", bob.node.id());
+    let cam_path = room_a
+        .path_for(bob.node.id(), "cam")
+        .expect("a path")
+        .to_string();
 
     // Mallory publishes Bob's camera into the relay before Bob is there.
     let mallory = moq_tokio::origin::spawn();
@@ -2216,14 +2218,14 @@ async fn a_relay_with_a_key_and_a_principal_takes_either() {
     chain_holder.shutdown().await;
 }
 
-/// On a private relay, a token's publish grant reaches `live/` and `rooms/` only at the holder's own paths.
+/// On a private relay, a token's publish grant reaches `live/` only at the holder's own paths, and never `rooms/`.
 ///
 /// A chain with `write` on every path and a JWT that publishes `''` publish
 /// at the holder's own paths, never at another publisher's, so a viewer of
 /// that publisher's ticket never reads a forgery. A browser has no own
 /// paths, so its JWT publishes nothing there.
 #[tokio::test]
-async fn a_token_publishes_under_live_and_rooms_only_at_its_own_paths() {
+async fn a_token_publishes_under_live_only_at_its_own_paths_and_never_under_rooms() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let team = iroh::SecretKey::generate();
@@ -2253,11 +2255,11 @@ async fn a_token_publishes_under_live_and_rooms_only_at_its_own_paths() {
         let _forged_room = publish_at(holder, &forged_room);
         let _link = attach_with_token(holder, &relay, Some(token));
         routed(&relay.cluster.origin.consume(), &own).await;
-        routed(&relay.cluster.origin.consume(), &own_room).await;
-        for path in [forged, forged_room] {
+        // Room broadcasts never go to a relay, so not even its own room path.
+        for path in [forged, forged_room, own_room] {
             assert!(
                 !routed_soon(&relay.cluster.origin, &path).await,
-                "a {name} holder published at another publisher's path {path}"
+                "a {name} holder published at {path}"
             );
         }
         holder.shutdown().await;

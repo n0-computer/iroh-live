@@ -305,12 +305,11 @@ pub trait PathOwnership<P: PeerId> {
 
 `LivePaths` puts a peer's broadcasts at `live/<peer id>/<name>`. Its
 `owned_paths` is the prefix `live/<peer id>`, and its `owner_of` parses the id back
-out of a path. Rooms use `LivePaths` under `rooms` for
-`rooms/<member id>/<topic>/<name>`, with the prefix `rooms/<member id>`, so
-one prefix covers every room the member is in. A pair of rules is their
-union. Inside a rule's domain, `live` for `LivePaths`, a path belongs to the
-peer the rule names or to no one. `Reserved(prefix)` is a rule whose domain
-nobody owns.
+out of a path. A pair of rules is their union. Inside a rule's domain,
+`live` for `LivePaths`, a path belongs to the peer the rule names or to no
+one. `Reserved(prefix)` is a rule whose domain nobody owns. Rooms need no
+rule: each room runs on a peer group, which grants each member
+`rooms/<room id>/<member id>` on its own.
 
 `PublishOwnPaths(rule)` turns a rule into a policy. It admits every peer with
 `Grant::publish_under(rule.owned_paths(peer))`, which lets the peer read
@@ -494,12 +493,14 @@ requires each node's policy to let the other publish at
 
 ### Rooms
 
-A room is a gossip topic. Its members announce themselves, and the room
-keeps the current member ids in a `Watchable<BTreeSet<EndpointId>>`.
-`Room::publish(name)` places a broadcast at `rooms/<me>/<topic>/<name>`
-with `Audience::Peers(members.clone())`, through the node's publish builder. Every
-room publication shares the one watchable, so a member who joins sees all of
-them, and a member who leaves loses all of them. The rooms crate never touches the node's policy.
+A room is a gossip topic on a peer group. Its members announce themselves,
+and the room sets the peer group's member list from the announcements.
+`Room::publish(name)` places a broadcast at `rooms/<room id>/<me>/<name>`
+with `.to_peer_group(..)` on the room's peer group, so its audience is the peer group's
+members. A member who joins sees every room publication, and a member who
+leaves loses all of them. The peer group lets each member publish under
+`rooms/<room id>/<its id>/`, so the rooms crate never touches the node's
+policy.
 
 A room ticket is a bearer secret. Anyone who holds it can join the gossip
 topic, become a member, and so enter every member's audience.
@@ -559,7 +560,7 @@ key file and the token verifier.
 - *iroh clients* come in through the media relay's iroh session handler,
   which knows their endpoint id. On an open media relay it decides each
   session with `PublishOwnPaths(relay_paths())`: read the whole media relay,
-  and publish under `live/<id>/` and `rooms/<id>/`. The own-path setting of
+  and publish under `live/<id>/`. The own-path setting of
   a private relay adds `relay_paths().owned_paths(id)` to the publish half.
   On a private one the policy is a
   `Verify` over the media relay's token verifier, with the public prefixes
@@ -602,11 +603,9 @@ for a path the peer does not own fails with `NotOwner`.
 **Transit.** No node forwards. Every link serves the node's own
 publications only, never a route learned from another link. That is what
 lets the publish half act as a naming rule, and what keeps a `Peers`
-publication at the first hop. A forwarding node would need a separate rule
-for which paths it may forward, and something to carry an audience beyond the
-first hop. Options include forwarding only `Granted` publications on links
-that declare themselves forwarders, rcan capabilities to serve a path to a
-set, and end-to-end encryption.
+publication at the first hop. Transit would need a rule for which paths a node may forward,
+and something to carry an audience beyond the first hop. Options include
+rcan capabilities to serve a path to a set, and end-to-end encryption.
 
 **Revocation of rcan chains.** A chain stays valid until its earliest link
 expires. Neither a list of revoked links nor revocation statements signed by
@@ -621,7 +620,6 @@ Which type to use for each goal:
 |---|---|
 | let every peer read, and nobody publish | the default, `Open(Grant::subscribe_only())` |
 | let every peer read, and publish only under its own id | `NodeConfig::default().with_publish_own_paths()` |
-| also allow room broadcasts | `.with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))` |
 | admit only known peers | `PublishOwnPaths(LivePaths::default()).filter(..)`, plus `Node::reauthorize` when the set changes |
 | ask a person before admitting | `Queue`, with a longer `decide_timeout` |
 | require a token from moq-relay's issuer | `Verify::new(JwtVerifier::new(keys))` |
@@ -630,6 +628,7 @@ Which type to use for each goal:
 | give rights that end at a set time | return an `Authorization` with `expires` |
 | show a broadcast to every granted session, media relays included | `Audience::Granted` |
 | show a broadcast to a few peers, and never to a media relay | `Audience::Peers(watchable)` |
+| show a broadcast to a peer group's members | `.to_peer_group(&group)`, experimental |
 | change who sees a broadcast | update the `Peers` set, or `Publication::set_audience` |
 | play a ticket under any policy | `Node::subscribe_ticket` |
 | present a token when dialing | `ConnectOptions::token`, or `RelayConfig::tokens` for a media relay |

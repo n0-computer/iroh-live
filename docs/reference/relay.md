@@ -76,18 +76,19 @@ use one. A *bearer* credential, a JWT, works for whoever holds it, and
 either kind of client can present one.
 
 *Own paths* are the paths that name a client's endpoint id:
-`live/<id>/...` and `rooms/<id>/...` by default, as
-`default_path_ownership()` gives them; an embedder sets another rule in
-`Config::path_ownership`. Only iroh clients have an endpoint id. A node
-whose convention is not `live/` publishes its named broadcasts here only
-where a token, a public prefix or the relay's rule grants their paths.
-A viewer takes a broadcast under `live/` or `rooms/` for the publisher its
-path names, so in either access mode, whatever a token grants, an iroh client
-publishes there only at its own paths, and an unidentified client not at
-all. A grant is
-a set of prefixes, which cannot say "everything except `live/`", so a
-publish grant of `""` or `live` is narrowed to the client's own paths: a
-token that should also publish elsewhere names those prefixes, such as
+`live/<id>/...` by default, as `default_path_ownership()` gives them; an
+embedder sets another rule in `Config::path_ownership`. The default rule
+also reserves `rooms/`: room broadcasts go to the members of a room only,
+never to a media relay, so nobody owns a path there. Only iroh clients have
+an endpoint id. A node whose convention is not `live/` publishes its named
+broadcasts here only where a token, a public prefix or the relay's rule
+grants their paths. A viewer takes a broadcast under `live/` for the
+publisher its path names, so in either access mode, whatever a token
+grants, an iroh client publishes there only at its own paths, an
+unidentified client not at all, and nobody publishes under `rooms/`. A
+grant is a set of prefixes, which cannot say "everything except `live/`",
+so a publish grant of `""` or `live` is narrowed to the client's own paths:
+a token that should also publish elsewhere names those prefixes, such as
 `studio`.
 
 ### Open
@@ -107,10 +108,10 @@ it is open.
 With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 
 - A session with a valid token gets what the token grants, and nothing more,
-  except that it publishes under `live/` and `rooms/` only at its
-  [own paths](#access). A token that does not verify is refused, and so is one the media relay
-  has no key or principal for, a SETUP token of another kind, and one that
-  is not UTF-8. A new session that presents a credential never falls back
+  except that it publishes under `live/` only at its
+  [own paths](#access), and never under `rooms/`. A token that does not
+  verify is refused, and so is one the media relay has no key or principal
+  for, a SETUP token of another kind, and one that is not UTF-8. A new session that presents a credential never falls back
   to the public area, so a client that expects its token to be checked never
   ends up anonymous.
 - A session without any credential gets exactly the `--auth-public-*`
@@ -148,8 +149,8 @@ each other:
 - No access setting at all.
 - `--auth-open` with any setting of a private media relay.
 
-- A public publish prefix that reaches `live/<id>/...` or `rooms/<id>/...`,
-  such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
+- A public publish prefix that reaches `live/<id>/...` or `rooms/`,
+  such as `live`, `rooms` or `""`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for
   read-only access.
 - An empty prefix next to others in a public prefix list, such as the
@@ -301,7 +302,7 @@ Whether it reads the pulled broadcast is decided at the ticket's path. So a
 token for `live/<id>/cam` lets it read that ticket and nothing else.
 
 The media relay serves only a ticket whose path is its peer's own, such as
-`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`. It refuses a session
+`live/<peer>/<name>`. It refuses a session
 that names any other ticket with `NotOwner`, whether it would pull the ticket
 or read what was pushed there, since a viewer takes what it reads for the
 ticket peer's broadcast. The media relay logs that reason. An iroh client
@@ -344,9 +345,9 @@ unidentified client like a browser, and dials the QUIC port directly:
   trusted network.
 - Token: a JWT as `?jwt=<token>` in the URL, or as a SETUP token. An rcan
   chain is refused, since the client proves no key.
-- Paths: it publishes under the token's publish prefixes, outside `live/`
-  and `rooms/`, which hold identified clients' own paths, and on an open
-  media relay under `anon/`. Viewers find the broadcast at that path.
+- Paths: it publishes under the token's publish prefixes, outside `live/`,
+  which holds identified clients' own paths, and the reserved `rooms/`, and
+  on an open media relay under `anon/`. Viewers find the broadcast at that path.
 - `--max-session`: the session closes as expired at the bound, with no
   GOAWAY, so the client dials again, with a fresh token if its token
   expired.

@@ -335,9 +335,9 @@ impl Config {
             .find(|prefix| reaches_owned(&*self.path_ownership, prefix))
         {
             return Err(config_error(format!(
-                "--auth-public-publish {prefix:?} lets sessions without a token publish at iroh \
-                 publishers' own paths under {}, where viewers cannot tell them from the real \
-                 publisher; use a prefix outside {}, such as demo",
+                "--auth-public-publish {prefix:?} lets sessions without a token publish under {}, \
+                 where only iroh publishers publish, at their own paths, and viewers cannot tell \
+                 them from the real publisher; use a prefix outside {}, such as demo",
                 owned_roots(&*self.path_ownership, "or"),
                 owned_roots(&*self.path_ownership, "and"),
             )));
@@ -422,8 +422,8 @@ impl Config {
                 // the server's grants to own paths.
                 warnings.push(format!(
                     "--auth-url: the auth server's grants reach unidentified clients as they \
-                     are, so the relay cannot keep them out of iroh publishers' own paths \
-                     under {}; the server must never grant them publishing there",
+                     are, so the relay cannot keep them out of {}, where only iroh publishers \
+                     publish, at their own paths; the server must never grant them publishing there",
                     owned_roots(&*self.path_ownership, "or"),
                 ));
             }

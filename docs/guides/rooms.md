@@ -41,13 +41,15 @@ bootstrap member.
 ## From Rust
 
 Rooms need the `rooms` feature. `RoomsNode::bind` binds an endpoint and
-sets up a node for rooms on it. Its policy lets each peer publish at its own
-live paths and at its room paths, `rooms/<its id>/`, and the router accepts
-both the node's sessions and the rooms' gossip.
-`RoomsNode::shutdown` leaves every joined room, which tells the other members
-at once, and then shuts the node and the router down. Dropping the last
-`Room` handle leaves that room in the background, and the shutdown waits for
-such leaves too.
+sets up a node for rooms on it. The node lets peers publish at their own
+live paths, which calls need, and the router accepts both the node's
+sessions and the rooms' gossip. Each room runs on a
+[peer group](../concepts/peer-groups.md), which lets its members publish at
+their own room paths. Joining a room this node is in already returns that
+room. `RoomsNode::shutdown` leaves every joined room, which tells the other
+members at once, and then shuts the node and the router down. Dropping the
+last `Room` handle leaves that room in the background, and the shutdown
+waits for such leaves too.
 
 This program creates a room, prints its ticket, publishes the test pattern
 with its beeps, and plays the first broadcast another member announces. Pass
@@ -99,14 +101,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Only an application whose policy grants the room paths, as `RoomsNode`'s
-does, lets members publish room broadcasts. The `rooms` feature alone grants
-nothing. An application that builds its own node and router composes the
-rules with
-`NodeConfig::default().with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`, creates
-the service with `Rooms::new(&node)`, and mounts it with `Rooms::mount` next
-to `Node::mount`. A node that joins a room without `Rooms::mount` logs a
-warning, since the other members cannot reach its gossip.
+An application that builds its own node and router needs no rule for rooms
+in its config: each room's peer group grants its members their room paths.
+It creates the service with `Rooms::new(&node)`, and mounts it with
+`Rooms::mount` next to `Node::mount`. A node that joins a room without
+`Rooms::mount` logs a warning, since the other members cannot reach its
+gossip.
 
 ## Membership
 
@@ -146,9 +146,12 @@ member when its lease runs out.
 
 ## Publishing and subscribing
 
-`Room::publish(name)` returns the node's publish builder, preset to the room.
-It puts the broadcast at `rooms/<endpoint id>/<topic>/<name>`, where only the
-room's members can read it. A member that leaves or expires loses the path at
+`Room::publish(name)` returns the node's publish builder, preset to the room
+with `.to_peer_group(..)` on the room's peer group. It puts the broadcast at
+`rooms/<room id>/<endpoint id>/<name>`, where only the room's members can
+read it. The room id is derived from the ticket's secret, and tells nothing
+of the secret or the gossip topic. `Room::path_for(member, name)` names a
+member's broadcast. A member that leaves or expires loses the path at
 once. The `Publication` it builds keeps the name in this member's
 announcement: dropping its last handle, `unpublish`, or closing the broadcast
 removes it. A name must not be empty or contain a slash.
@@ -166,8 +169,9 @@ directly. The broadcast leaves the room when the last handle of its
 
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, so no other peer can stand in
-for it. It waits until the member announces the name, so bound the wait with
-a timeout. Leaving the room does not close subscriptions.
+for it. It waits until the room state lists the peer and the member
+announces the name, so bound the wait with a timeout. Leaving the room
+revokes the members' room paths on this node, which ends the subscriptions.
 
 `Room::subscriptions(peer, name)` subscribes to one member's broadcast, and
 again after each end of the subscription while the member lists the name,
@@ -201,7 +205,11 @@ such as one of `build_value`, apart from one whose catalog is late.
   anyone who has it can join, announce itself, and read the members' room
   broadcasts. Share it only with the people you invite.
 - A member that shows everyone subscribes to every other member, and no
-  server mixes or forwards the media, so rooms suit small groups.
+  server mixes the media, so rooms suit small groups.
+- Members never send room broadcasts to a media relay. A node attached to a
+  media relay may still route a copy that the relay announces at a room
+  path, so read room media with `Room::subscribe` and the helpers built on
+  it, never with `Node::subscribe`.
 - If every member listed in a ticket is offline, joining succeeds, but the
   room stays empty until another member reaches this one.
 
