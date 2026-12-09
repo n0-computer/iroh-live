@@ -567,6 +567,37 @@ fn a_public_publish_prefix_may_not_reach_the_rules_domain() {
     assert!(!message.contains("live/"), "{message}");
 }
 
+/// Gives each peer `stray/<peer>`, outside its `live` domain.
+#[derive(Debug)]
+struct StrayPaths;
+
+impl PathOwnership<EndpointId> for StrayPaths {
+    fn domain(&self) -> moq_net::Prefixes {
+        moq_net::Prefixes::from("live".parse::<Prefix>().expect("a prefix"))
+    }
+
+    fn owned_paths(&self, peer: &EndpointId) -> moq_net::Prefixes {
+        moq_net::Prefixes::from(format!("stray/{peer}").parse::<Prefix>().expect("a prefix"))
+    }
+
+    fn owner_of(&self, _path: &str) -> Option<EndpointId> {
+        None
+    }
+}
+
+#[test]
+fn the_rules_domain_must_cover_its_own_paths() {
+    let mut config = parse(&["--auth-open"]);
+    config.path_ownership = Arc::new(StrayPaths);
+    let Err(Error::AccessConfig { message, .. }) = config.validate() else {
+        panic!("accepted own paths outside the rule's domain");
+    };
+    assert!(message.contains("outside its domain"), "{message}");
+    parse(&["--auth-open"])
+        .validate()
+        .expect("the default rule");
+}
+
 /// A live session whose token expired keeps the public area at most, and a new one with that token is refused.
 #[test]
 fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {

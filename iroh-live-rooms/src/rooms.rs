@@ -196,9 +196,9 @@ impl Rooms {
     ///
     /// Subscribes to the room's gossip topic and starts announcing this
     /// member. If the room is joined here already, returns that room, with
-    /// its display name set to `display_name`. If the last handle of this
-    /// room dropped and the room is still leaving, the join waits for the
-    /// leave first, within seconds. Room broadcasts published before an
+    /// its display name set to `display_name`. If the room is still leaving,
+    /// because of [`Room::leave`] or because its last handle dropped, the
+    /// join waits for the leave first, within seconds, and joins anew. Room broadcasts published before an
     /// earlier leave reach the members of the room again.
     ///
     /// # Errors
@@ -223,7 +223,7 @@ impl Rooms {
             .iter()
             .filter(|room| {
                 room.running()
-                    .is_some_and(|inner| inner.ticket.topic_id() == topic)
+                    .is_some_and(|inner| inner.ticket.topic_id() == topic && !inner.is_leaving())
             })
             .find_map(|room| room.room.upgrade());
         if let Some(room) = running {
@@ -236,8 +236,10 @@ impl Rooms {
             let joined = self.joined.lock().expect("poisoned");
             joined
                 .iter()
-                .filter(|room| room.room.is_dropped())
-                .filter_map(JoinedRoom::running)
+                .filter_map(|room| {
+                    room.running()
+                        .filter(|inner| room.room.is_dropped() || inner.is_leaving())
+                })
                 .filter(|inner| inner.ticket.topic_id() == topic)
                 .collect()
         };
