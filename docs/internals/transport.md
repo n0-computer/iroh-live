@@ -221,19 +221,17 @@ path generation.
 
 `moq_transport_iroh::ALPN` is the newest MoQ version a dial offers, and
 `moq_transport_iroh::alpns()` returns every version this build speaks, newest
-first. Mount the
-node under all of them, in that order: iroh's `Router` passes the ALPNs to
-the endpoint in the order they were registered, and TLS picks the server's
-first match. A dial offers `moq_transport_iroh::dial_alpns()`: moq-lite-06
-first and every older version after it, so it still reaches a peer built
-before moq-lite-06. A dial does not offer moq-lite-07 yet. On moq-lite-07 the
-dialing side closes its own session when it announces a broadcast outside the
-publish grant the peer answered its credential with, and a node serves every
-publication a peer may read, leaving it to the peer to take what it accepts.
-Accepting sessions
-still take moq-lite-07 from any client. An ALPN this build
-does not speak fails with `UnsupportedAlpn`, which the node wraps as
-`Error::Transport`.
+first. Mount the node under all of them, in that order: iroh's `Router`
+passes the ALPNs to the endpoint in the order they were registered, and TLS
+picks the server's first match. A dial offers
+`moq_transport_iroh::dial_alpns()`: moq-lite-06 first and every older version
+after it, so it still reaches a peer built before moq-lite-06. A dial does not
+offer moq-lite-07 yet. On moq-lite-07 the dialing side closes its own session
+when it announces a broadcast outside the publish grant the peer answered its
+credential with, and a node serves every publication a peer may read, leaving
+it to the peer to take what it accepts. Accepting sessions still take
+moq-lite-07 from any client. An ALPN this build does not speak fails with
+`UnsupportedAlpn`, which the node wraps as `Error::Transport`.
 
 MoQ runs on raw QUIC, which has no request URI. So the request path and the
 token travel in the MoQ SETUP. The dialing node sets the token with moq-net's

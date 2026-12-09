@@ -319,3 +319,15 @@ fn secret_key() -> Result<SecretKey, Error> {
             })
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// moq-relay's TLS, through moq-tokio, runs on the provider the node installs.
+    #[test]
+    fn moq_tokio_uses_the_node_crypto_provider() {
+        let provider = iroh_live_node::crypto_provider();
+        assert!(Arc::ptr_eq(&provider, &moq_tokio::crypto::provider()));
+    }
+}
