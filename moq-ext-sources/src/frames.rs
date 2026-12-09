@@ -16,7 +16,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use tokio::sync::watch;
@@ -281,9 +281,14 @@ impl VideoFrames {
     /// Returns `None` once the producer is gone and this handle has seen its
     /// last frame.
     ///
+    /// Wakes a fraction of a millisecond after `at`, not on tokio's
+    /// millisecond timer ticks: the tokio timer sleeps until shortly before
+    /// `at`, and a blocking-pool thread sleeps the rest. Returns at once if
+    /// `at` has passed.
+    ///
     /// Cancellation safe.
     pub async fn newest_at(&mut self, at: Instant) -> Option<(Arc<video::Frame>, Instant)> {
-        tokio::time::sleep_until(at.into()).await;
+        sleep_until_precise(at).await;
         {
             let sent = self.rx.borrow_and_update();
             if let Some((frame, sent_at)) = sent.frame.clone() {
@@ -349,10 +354,54 @@ impl VideoFrames {
     }
 }
 
+/// How long before a deadline [`sleep_until_precise`] hands over from the tokio timer to a thread sleep.
+///
+/// The tokio timer wakes up to two milliseconds late, so its wake falls
+/// before the deadline.
+const TIMER_SLACK: Duration = Duration::from_millis(2);
+
+/// Sleeps until `deadline` with a thread's precision, and returns at once if it has passed.
+///
+/// `tokio::time::sleep_until` wakes up to two milliseconds late, on average
+/// one: the timer rounds the deadline up to the next whole millisecond of its
+/// clock, and the driver parks for whole milliseconds counted from a now it
+/// rounds down. A deadline that has just passed still waits for the next
+/// tick. So this sleeps on the tokio timer until [`TIMER_SLACK`] before the
+/// deadline, then sleeps the rest, at most that slack, on a blocking-pool
+/// thread. The OS wakes that thread within tens of microseconds, and the
+/// handoff back to the task adds about as much again. No runtime worker
+/// blocks or spins.
+///
+/// Under a paused tokio clock the thread sleep does not move the clock, so a
+/// last timer sleep takes it to the deadline.
+///
+/// Cancellation safe: a dropped sleep leaves the blocking thread to finish
+/// its short sleep alone.
+async fn sleep_until_precise(deadline: Instant) {
+    let deadline = tokio::time::Instant::from_std(deadline);
+    let now = tokio::time::Instant::now();
+    if deadline <= now {
+        return;
+    }
+    if let Some(coarse) = deadline.checked_sub(TIMER_SLACK)
+        && coarse > now
+    {
+        tokio::time::sleep_until(coarse).await;
+    }
+    let rest = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if !rest.is_zero() {
+        // Fails only when the runtime shuts down, which ends the wait anyway.
+        tokio::task::spawn_blocking(move || std::thread::sleep(rest))
+            .await
+            .ok();
+    }
+    if tokio::time::Instant::now() < deadline {
+        tokio::time::sleep_until(deadline).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::video::{Size, Surface};
 
@@ -639,6 +688,56 @@ mod tests {
         assert!(
             frames.newest_at(now()).await.is_none(),
             "a stream with no frame"
+        );
+    }
+
+    /// A sample wakes well under a millisecond after its instant, unlike the tokio timer.
+    ///
+    /// On Linux only, where CI timers are fine-grained. The tokio timer alone
+    /// wakes a millisecond late at the median.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn newest_at_wakes_at_its_instant() {
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        slot.send(frame(1));
+        let mut late = Vec::new();
+        for i in 0..40u64 {
+            // Spread the instants over the millisecond.
+            let at = Instant::now() + Duration::from_micros(3_000 + i * 137);
+            frames.newest_at(at).await.expect("a frame");
+            let woke = Instant::now();
+            assert!(woke >= at, "woke {:?} early", at - woke);
+            late.push(woke - at);
+        }
+        late.sort();
+        let median = late[late.len() / 2];
+        assert!(
+            median < Duration::from_micros(500),
+            "median lateness {median:?}, all {late:?}"
+        );
+    }
+
+    /// A sample whose instant has just passed returns without waiting for a timer tick.
+    ///
+    /// The tokio timer rounds such an instant up and waits for its tick.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn newest_at_a_past_instant_does_not_wait() {
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        slot.send(frame(1));
+        let mut waited = Vec::new();
+        for _ in 0..20 {
+            let at = Instant::now();
+            frames.newest_at(at).await.expect("a frame");
+            waited.push(at.elapsed());
+        }
+        waited.sort();
+        let median = waited[waited.len() / 2];
+        assert!(
+            median < Duration::from_micros(250),
+            "median wait {median:?}, all {waited:?}"
         );
     }
 
