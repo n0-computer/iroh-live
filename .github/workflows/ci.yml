@@ -147,7 +147,7 @@ jobs:
           refuse default 'ring' $both
           # An app's graph holds neither rind nor moq's own QUIC stack. Only
           # `crypto-rind` and `jwt` bring rind in, so they are not checked.
-          moq_quic='rind|rind-[a-z]+|moq-crypto|kuic|qmux|moq-tokio'
+          moq_quic='rind(-[a-z0-9-]+)?|kuic(-[a-z0-9-]+)?|moq-crypto|qmux|moq-tokio'
           app="-p iroh-live-node -p iroh-live"
           refuse app-default "$moq_quic" $app
           refuse app-ring "$moq_quic" $app --no-default-features --features crypto-ring,rcan
@@ -158,6 +158,10 @@ jobs:
       # The workspace run is on the default aws-lc-rs, so the node's tests
       # run again on rind.
       - run: cargo nextest run --locked --profile ci -p iroh-live-node --no-default-features --features crypto-rind
+      # Without a backend binding fails. Every other build names one, also
+      # the workspace run, where the relay turns `crypto-rind` on, and only
+      # this test passes without one.
+      - run: cargo nextest run --locked --profile ci -p iroh-live-node --lib --no-default-features -E 'test(bind_fails_without_a_provider)'
       # The qlog test needs its feature, which the workspace run leaves off.
       - run: cargo nextest run --locked --profile ci -p iroh-live-node --features qlog --test qlog
       # nextest does not run doctests. Via iroh-live-doc-tests, this also
