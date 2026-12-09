@@ -7,6 +7,7 @@ use std::{
     borrow::Borrow,
     fmt,
     str::FromStr,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -178,6 +179,17 @@ impl MoqCapability {
     }
 }
 
+/// Revoked chain links, which a [`RcanVerifier`] asks about on every decision.
+///
+/// The verifier asks synchronously, so `is_revoked` must not block: keep the
+/// set in memory and fill it from elsewhere.
+pub trait Revocations: fmt::Debug + Send + Sync + 'static {
+    /// Returns `true` if the link with this encoding is revoked.
+    ///
+    /// The encoding is rcan's, which [`Chain::link_string`] spells in base32.
+    fn is_revoked(&self, link: &[u8]) -> bool;
+}
+
 /// What a [`RcanVerifier`] verifies a chain for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
@@ -185,6 +197,22 @@ pub enum Purpose {
     Session,
     /// A pull: the grant's subscribe half holds the paths where the chain grants `read` and `use` together.
     Pull,
+}
+
+/// Returns `text` with its control and format characters escaped, as `\n` or `\u{202e}`.
+///
+/// A chain comes from anyone, so text read from one, such as a path it
+/// grants, must not add lines to a terminal's output or reorder it.
+#[must_use]
+pub fn escape_untrusted(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '"' | '\'' | '\\' => out.push(c),
+            c => out.extend(c.escape_debug()),
+        }
+    }
+    out
 }
 
 /// A [`TokenVerifier`] of rcan capability chains that a principal issued.
@@ -228,6 +256,7 @@ pub enum Purpose {
 pub struct RcanVerifier {
     principal: VerifyingKey,
     root: Prefix,
+    revocations: Option<Arc<dyn Revocations>>,
 }
 
 impl RcanVerifier {
@@ -237,6 +266,7 @@ impl RcanVerifier {
         Self {
             principal,
             root: Prefix::all(),
+            revocations: None,
         }
     }
 
@@ -244,6 +274,13 @@ impl RcanVerifier {
     #[must_use]
     pub fn with_root(mut self, root: Prefix) -> Self {
         self.root = root;
+        self
+    }
+
+    /// Returns this verifier refusing chains that hold a link `revocations` lists.
+    #[must_use]
+    pub fn with_revocations(mut self, revocations: Arc<dyn Revocations>) -> Self {
+        self.revocations = Some(revocations);
         self
     }
 
@@ -314,6 +351,17 @@ impl RcanVerifier {
                 err => Rejection::new(format!("invalid capability chain: {err:#}")),
             });
         }
+        if let Some(revocations) = &self.revocations
+            && let Some(index) = chain
+                .links
+                .iter()
+                .position(|link| revocations.is_revoked(&link.encode()))
+        {
+            return Err(Rejection::new(format!(
+                "link {} of the capability chain is revoked",
+                index + 1
+            )));
+        }
         Ok(chain.meet.0.clone().within(&self.root))
     }
 }
@@ -360,6 +408,22 @@ pub struct Chain {
     links: Vec<Delegation<ResourceCap>>,
     /// What every link grants, which the chain grants.
     meet: ResourceCap,
+}
+
+/// One link of a [`Chain`], as [`Chain::describe`] shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LinkSummary {
+    /// The key that signed the link.
+    pub issuer: VerifyingKey,
+    /// The key the link names, which holds the chain next.
+    pub audience: VerifyingKey,
+    /// When the link stops being valid, or `None` if it never does.
+    pub expires: Option<SystemTime>,
+    /// What the link grants on moq paths.
+    pub capability: MoqCapability,
+    /// Whether the link also grants what a moq node ignores: other resources or verbs, or ranges that are no whole subtree.
+    pub ignored: bool,
 }
 
 impl Chain {
@@ -473,6 +537,59 @@ impl Chain {
     #[must_use]
     pub fn capability(&self) -> MoqCapability {
         self.meet.0.clone()
+    }
+
+    /// Returns each link, with what it grants on moq paths, for display.
+    #[must_use]
+    pub fn describe(&self) -> Vec<LinkSummary> {
+        self.links
+            .iter()
+            .map(|link| {
+                let capability = link.capability();
+                // A link keeps the bytes it was signed with, which hold more
+                // than the moq grant if they differ from its canonical form.
+                let mut moq_only = Vec::new();
+                rcan::CapabilityEncoding::encode_into(&capability, &mut moq_only);
+                LinkSummary {
+                    issuer: *link.issuer(),
+                    audience: *link.audience(),
+                    expires: expiry_time(link.expires()),
+                    ignored: moq_only != link.capability_bytes(),
+                    capability: capability.0,
+                }
+            })
+            .collect()
+    }
+
+    /// Returns the link at `index`, counting from zero, as a revocation list names it.
+    ///
+    /// That is the lowercase, unpadded base32 of the link's encoding, which
+    /// [`Revocations::is_revoked`] gets decoded.
+    #[must_use]
+    pub fn link_string(&self, index: usize) -> Option<String> {
+        self.links.get(index).map(Delegation::encode_string)
+    }
+
+    /// Decodes a link as [`link_string`](Self::link_string) spells it, in any case, and returns its encoding.
+    ///
+    /// The encoding is what [`Revocations::is_revoked`] gets. The text must
+    /// be the whole link and nothing else, and its signature must verify, so
+    /// a revocation list with a typo, a pasted token or a trailing comment
+    /// is refused rather than read as some other link.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the [`ChainError`] that names the problem, such as
+    /// [`ChainError::BadSignature`].
+    pub fn parse_link(text: &str) -> Result<Vec<u8>, ChainError> {
+        let bytes = data_encoding::BASE32_NOPAD_NOCASE
+            .decode(text.as_bytes())
+            .map_err(|err| ChainError::malformed(format!("not a base32 link: {err}")))?;
+        if bytes.len() > MAX_LINK_BYTES {
+            return Err(ChainError::TooLarge);
+        }
+        let link = Delegation::<ResourceCap>::decode(&bytes).map_err(decode_error)?;
+        Ok(link.encode())
     }
 
     /// Returns the chain as a token: `rcan2:` and the lowercase, unpadded base32 of [`to_bytes`](Self::to_bytes).

@@ -161,7 +161,7 @@ JWTs or key-bound rcan chains from a `--rcan-principal` key. Prefer chains
 for iroh nodes: a chain is bound to the client's endpoint id, while a JWT
 works for whoever holds it. The
 [media relay's access rules](../reference/relay.md#access) say what each
-token grants, and how pulls and token lifetimes work.
+token grants, and how pulls, lifetimes and revocation work.
 
 With `irl`, keys and chains come from the command line. `irl key <NAME>`
 prints the public key of a stored key and makes the key on first use. Keys
@@ -184,6 +184,13 @@ irl rcan mint --key team --to <ALICE_KEY> --subscribe-all --ttl 30d --out alice.
 
 # Alice delegates it to her camera for 8 hours.
 irl rcan delegate alice.chain --key alice --to <CAM_KEY> --ttl 8h --out cam.chain
+
+# The links, and what the chain grants under moq/.
+irl rcan inspect cam.chain
+
+# Should the camera's key leak: the line for the --rcan-revoked file. It
+# revokes this link only, so alice must not delegate to that key again.
+irl rcan revoke cam.chain --link 2
 
 # The camera publishes with its key and the chain.
 irl publish --key cam --relay <RELAY_ENDPOINT_ID> --relay-token-file cam.chain
