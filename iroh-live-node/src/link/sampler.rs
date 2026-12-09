@@ -29,14 +29,6 @@ const MIN_PACKETS: u64 = 20;
 /// moved without a path change.
 const MIN_RTT_WINDOW: Duration = Duration::from_secs(15);
 
-/// Which path a reading is of: a QUIC path, or one session of a relay link by URL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PathKey {
-    Quic(PathId),
-    #[cfg(feature = "relay-url")]
-    Session(u64),
-}
-
 /// The counters one reading carries, and when it was taken.
 #[derive(Debug, Clone, Copy)]
 struct Reading {
@@ -58,7 +50,7 @@ struct Reading {
 /// generation. The link monitors in the parent module drive one on a timer.
 #[derive(Debug, Default)]
 pub(crate) struct LinkSampler {
-    path: Option<PathKey>,
+    path: Option<PathId>,
     path_generation: u64,
     /// This path's readings over the last [`MIN_RTT_WINDOW`], oldest first.
     readings: VecDeque<Reading>,
@@ -96,28 +88,18 @@ impl LinkSampler {
     ) -> Option<NetworkSample> {
         let paths = connection.paths();
         let selected = paths.iter().find(|path| path.is_selected())?;
-        let mut sample = self.sample(
-            PathKey::Quic(selected.id()),
-            &session.stats(),
-            delivery,
-            now,
-        );
+        let mut sample = self.sample(selected.id(), &session.stats(), delivery, now);
         sample.relayed = selected.is_relay();
         Some(sample)
     }
 
-    /// Reads `stats` of the session `session_number` of a link that reconnects.
+    /// Reads `stats` of a session of a relay link by URL, which names no QUIC path.
     ///
-    /// A new session number starts a new path, as a new QUIC path does.
+    /// The caller starts each session with [`new_session`](Self::new_session).
     #[cfg(feature = "relay-url")]
     #[must_use]
-    pub(crate) fn sample_session(
-        &mut self,
-        session_number: u64,
-        stats: &Stats,
-        now: Instant,
-    ) -> NetworkSample {
-        self.sample(PathKey::Session(session_number), stats, None, now)
+    pub(crate) fn sample_session(&mut self, stats: &Stats, now: Instant) -> NetworkSample {
+        self.sample(PathId::ZERO, stats, None, now)
     }
 
     /// Folds `stats`, read on `path` at `now`, into a sample.
@@ -126,7 +108,7 @@ impl LinkSampler {
     /// paths.
     fn sample(
         &mut self,
-        path: PathKey,
+        path: PathId,
         stats: &Stats,
         delivery: Option<moq_net::bandwidth::Rate>,
         now: Instant,
@@ -194,8 +176,8 @@ fn bits_per_second(latest: u64, base: u64, span: Duration) -> u64 {
 mod tests {
     use super::*;
 
-    const DIRECT: PathKey = PathKey::Quic(PathId::ZERO);
-    const BACKUP: PathKey = PathKey::Quic(PathId::MAX);
+    const DIRECT: PathId = PathId::ZERO;
+    const BACKUP: PathId = PathId::MAX;
 
     /// Returns session statistics with `rtt` in milliseconds and the counters.
     fn stats(rtt_ms: u64, lost: u64, sent: u64, received: u64) -> Stats {

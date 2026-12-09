@@ -110,14 +110,19 @@ pub(crate) async fn monitor_direct(
 #[cfg(feature = "relay-url")]
 pub(crate) async fn monitor_relay(monitor: moq_tokio::connection::Monitor, latest: LatestSample) {
     let mut sampler = LinkSampler::default();
+    let mut session = None;
     let mut interval = tokio::time::interval(SAMPLE_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         interval.tick().await;
         let sample = match monitor.stats() {
             Some(stats) => {
-                let session = monitor.presence().sessions_started;
-                sampler.sample_session(session, &stats, Instant::now())
+                // A new session is a new path.
+                let started = monitor.presence().sessions_started;
+                if session.replace(started) != Some(started) {
+                    sampler.new_session();
+                }
+                sampler.sample_session(&stats, Instant::now())
             }
             // Between sessions nothing is measured.
             None => NetworkSample {
