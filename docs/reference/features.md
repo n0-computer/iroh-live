@@ -30,6 +30,7 @@ the rooms crate as `iroh_live::rooms` behind the `rooms` feature.
 | [`moq-ext-json`](../../moq-ext-json) | `ValueWriter`: a latest-value JSON track writer that stamps each update | no |
 | [`moq-ext-sources`](../../moq-ext-sources) | Video and audio sources: test pattern, files, capture, push senders | no |
 | [`moq-ext-egui`](../../moq-ext-egui) | egui video views and the debug overlay | no |
+| [`moq-ext-bevy`](../../moq-ext-bevy) | Bevy video textures, in a workspace of its own | no |
 | [`iroh-live-cli`](../../iroh-live-cli) | The `irl` binary | yes |
 | [`iroh-live-relay`](../../iroh-live-relay) | The media relay server | yes |
 
@@ -213,6 +214,7 @@ define them:
 | `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2`, `test-util` | none |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
+| `moq-ext-bevy` | `player` | `player` |
 | `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`; `jwt` and `rcan`, forwarded to `moq-ext-access`; `mdns`; `portmapper` and `qlog`, forwarded to `iroh`; `test-util` | `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` |
 | `iroh-live-rooms` | `test-util` | none |
 | `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog`, `test-util` | `crypto-aws-lc-rs` |

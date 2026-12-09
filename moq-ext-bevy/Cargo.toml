@@ -1,0 +1,77 @@
+[package]
+name = "moq-ext-bevy"
+version = "0.1.0"
+edition = "2024"
+description = "Video from moq broadcasts on Bevy textures"
+authors = ["Franz Heinzmann <frando@n0.computer>"]
+repository = "https://github.com/n0-computer/iroh-live"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# A workspace of its own, so the root workspace's `--workspace` runs never
+# compile Bevy. The in-repo crates come in by path and bring their git pins
+# with them. Check it with `cargo check --manifest-path moq-ext-bevy/Cargo.toml`.
+[workspace]
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(docsrs)"] }
+# Off here: every Bevy system parameter (`Res<T>`, `Query<..>`) elides one.
+elided_lifetimes_in_paths = "allow"
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+or_fun_call = "warn"
+use_self = "warn"
+unused_async = "warn"
+manual_let_else = "warn"
+allow_attributes_without_reason = "warn"
+mod_module_files = "deny"
+
+# Bevy's usual dev profile: the game code builds fast, its dependencies run
+# optimized, so a debug build still plays and decodes video in real time.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[lints]
+workspace = true
+
+[features]
+default = ["player"]
+# A video texture that owns the player feeding it, and a `Volume` component.
+player = ["dep:moq-ext-player"]
+
+[dependencies]
+# Bevy 0.20 renders with wgpu 30, the same major as moq-video. Only the parts
+# the plugin draws with, so an app picks its own window, input and audio.
+bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_render", "bevy_pbr"] }
+# `VideoTexture::from_player` and `Volume`, behind the `player` feature.
+moq-ext-player = { path = "../moq-ext-player", default-features = false, optional = true }
+moq-ext-sources = { path = "../moq-ext-sources", default-features = false }
+# The GPU renderer. The version matches the root workspace's, and its wgpu is
+# the one Bevy renders with, so the renderer draws on Bevy's own device.
+moq-video = { version = "0.22.0", default-features = false, features = ["render"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
+tracing = "0.1.44"
+wgpu = { version = "30", default-features = false }
+
+[dev-dependencies]
+# The examples open a window and draw a 3D scene with a UI. No audio: Bevy's
+# alsa-sys clashes with cpal's.
+bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui"] }
+clap = { version = "4.6.7", features = ["derive"] }
+iroh = { version = "1.5.0", default-features = false }
+# The example binds an endpoint, so it names the crypto backend, mDNS and port
+# mapping, as the repository's binaries do.
+iroh-live = { path = "../iroh-live", default-features = false, features = ["crypto-aws-lc-rs", "mdns", "portmapper", "player", "publisher", "capture", "playback", "aec", "rooms", "pipewire", "vaapi"] }
+n0-error = "1.0.3"
+n0-future = "0.3.2"
+n0-watcher = "1.0.1"
+tokio = { version = "1.54.1", features = ["full"] }
+
+[[example]]
+name = "room"
+path = "examples/room.rs"
