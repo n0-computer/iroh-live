@@ -7,7 +7,9 @@
 use std::sync::Arc;
 
 use n0_error::e;
-use noq::crypto::rustls::{QuicClientConfig, QuicServerConfig};
+use noq::crypto::rustls::QuicClientConfig;
+#[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
+use noq::crypto::rustls::QuicServerConfig;
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{

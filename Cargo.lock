@@ -3679,6 +3679,7 @@ dependencies = [
  "moq-mux",
  "moq-net",
  "moq-transport-iroh",
+ "moq-transport-noq",
  "moq-video",
  "n0-watcher",
  "tokio",
