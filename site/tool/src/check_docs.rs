@@ -3,7 +3,7 @@
 //! - Every moq version that a Markdown file names matches the one that the
 //!   root `Cargo.toml` uses.
 //! - Every Cargo feature of each crate that `docs/reference/features.md`
-//!   links to in its crate table appears in it.
+//!   links to has a table row there, in that crate's part of the page.
 //!
 //! The Rust samples compile as doctests of `doc-tests`, and the CLI flags
 //! are checked by a unit test in `iroh-live-cli`, since clap is the source
@@ -73,24 +73,81 @@ fn check_moq_version(root: &Path) -> Result<Vec<String>> {
     Ok(errors)
 }
 
-/// Returns a problem for every Cargo feature missing from the feature reference.
+/// Returns a problem for every Cargo feature that the feature reference does
+/// not list for its crate.
 ///
-/// The crates are the ones the reference's crate table links to.
+/// The crates are the ones the reference links to as `../../<crate>`. Finding
+/// none is a problem too, since the check would pass without looking at a
+/// feature.
 fn check_features(root: &Path) -> Result<Vec<String>> {
     let doc = fs::read_to_string(root.join("docs/reference/features.md"))?;
     let link = Regex::new(r"\]\(\.\./\.\./([a-z0-9-]+)\)").unwrap();
     let mut errors = Vec::new();
+    let mut crates = 0;
     for krate in link.captures_iter(&doc).map(|c| c[1].to_string()) {
+        crates += 1;
         let manifest: toml::Table =
             fs::read_to_string(root.join(&krate).join("Cargo.toml"))?.parse()?;
         let features = manifest.get("features").and_then(|f| f.as_table());
         for feature in features.into_iter().flat_map(|f| f.keys()) {
-            if feature != "default" && !doc.contains(&format!("`{feature}`")) {
+            if feature != "default" && !lists_feature(&doc, &krate, feature) {
                 errors.push(format!(
-                    "feature `{feature}` of {krate} is missing from docs/reference/features.md"
+                    "feature `{feature}` of {krate} has no table row for {krate} in docs/reference/features.md"
                 ));
             }
         }
     }
+    if crates == 0 {
+        errors.push(
+            "docs/reference/features.md links to no crate, so no feature was checked".to_string(),
+        );
+    }
     Ok(errors)
+}
+
+/// Returns whether a table row of `doc` lists `feature` for `krate`.
+///
+/// Such a row names the feature in its first cell and sits in the section
+/// whose heading is the crate's name, or it names the crate in its first cell
+/// and the feature in a later one, as in the table of the lower crates. A
+/// mention in the text, or in another crate's part, does not count.
+fn lists_feature(doc: &str, krate: &str, feature: &str) -> bool {
+    let (krate_cell, feature) = (format!("`{krate}`"), format!("`{feature}`"));
+    let mut section = "";
+    doc.lines().any(|line| {
+        if line.starts_with('#') {
+            section = line.trim_start_matches('#').trim();
+        }
+        let Some((first, rest)) = line.strip_prefix('|').and_then(|row| row.split_once('|')) else {
+            return false;
+        };
+        (section == krate && first.contains(&feature))
+            || (first.trim() == krate_cell && rest.contains(&feature))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lists_feature;
+
+    #[test]
+    fn a_feature_counts_only_in_a_table_row_of_its_crate() {
+        let doc = "| `stray` | a row above every heading |\n\
+                   # Features\n\
+                   ### facade\n\
+                   `prose` is on by default.\n\
+                   | `one`, `two` | implies `implied` |\n\
+                   ### Other\n\
+                   | `late` | a row of another section |\n\
+                   | `lower` | `three` | `three` |\n\
+                   | `other` | `four` | none |\n";
+        for listed in ["one", "two"] {
+            assert!(lists_feature(doc, "facade", listed), "{listed}");
+        }
+        for unlisted in ["stray", "prose", "implied", "late", "three", "four"] {
+            assert!(!lists_feature(doc, "facade", unlisted), "{unlisted}");
+        }
+        assert!(lists_feature(doc, "lower", "three"));
+        assert!(!lists_feature(doc, "lower", "four"));
+    }
 }
