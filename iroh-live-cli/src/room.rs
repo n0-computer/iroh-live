@@ -80,7 +80,7 @@ async fn join(
         .unwrap_or_else(|| node.endpoint().id().fmt_short().to_string());
     let room = rooms.join(&ticket, Some(display_name.clone())).await?;
 
-    let broadcast: Publication<LocalBroadcast> = room.publish(BROADCAST_NAME).build()?;
+    let broadcast: Publication<LocalBroadcast> = room.publish(BROADCAST_NAME)?.build()?;
     source::configure(broadcast.broadcast(), &args.capture, speaker.as_ref()).await?;
     let chat = chat::Chat::new(&room)?;
 

@@ -8,7 +8,10 @@ use common::cluster;
 use iroh::SecretKey;
 use iroh_live::{BroadcastTicket, LivePaths, PathConvention, Publication};
 use iroh_live_node::test_util::{TestNode, endpoint, step};
-use iroh_live_relay::pull::{self, Client, Pulls};
+use iroh_live_relay::{
+    default_path_ownership,
+    pull::{self, Client, Pulls},
+};
 use moq_net::Path;
 use moq_relay::cluster::Cluster;
 use serial_test::serial;
@@ -49,7 +52,7 @@ async fn a_pull_of_another_peers_path_is_refused() {
     let forged = BroadcastTicket::at(mallory, victim_path.clone());
     let requested = forged.to_string();
 
-    let pulls = Pulls::new(endpoint().await, cluster.clone());
+    let pulls = Pulls::new(endpoint().await, cluster.clone(), default_path_ownership());
     let err = step(
         "no timeout",
         pulls.pull(Client::Unknown, &requested, &forged),
@@ -74,7 +77,7 @@ async fn a_path_outside_the_publishers_own_paths_is_refused() {
     let publisher =
         TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
     let id = publisher.node.id();
-    let pulls = Pulls::new(endpoint().await, cluster.clone());
+    let pulls = Pulls::new(endpoint().await, cluster.clone(), default_path_ownership());
     for path in [
         "fleet/robot/cam".to_owned(),
         format!("demo/{id}/x"),
@@ -117,7 +120,7 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
     let raw = ticket.to_string();
     assert!(raw.ends_with("/100%25"), "{raw}");
 
-    let pulls = Pulls::new(endpoint().await, cluster.clone());
+    let pulls = Pulls::new(endpoint().await, cluster.clone(), default_path_ownership());
     let guard = step("no timeout", pulls.pull(Client::Unknown, &raw, &ticket))
         .await
         .expect("pull");
@@ -125,6 +128,40 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
     let serving = pull::mounted(&cluster, &raw, &ticket).expect("a ticket the cluster mounts");
     assert!(routed(&serving, &raw).await, "mounted under {raw}");
     assert!(routed(&cluster, path.as_str()).await, "at its own path");
+
+    drop(guard);
+    publisher.shutdown().await;
+}
+
+/// A relay whose rule has another root pulls the paths that rule gives the publisher.
+///
+/// `live/eu` lies inside the default convention's domain, where the live
+/// paths name no owner, so the pull node's claim has to follow the relay's
+/// rule.
+#[tokio::test]
+#[serial]
+async fn a_relay_rooted_elsewhere_pulls_its_own_paths() {
+    let (cluster, _driver) = cluster();
+    let eu = LivePaths::with_root("live/eu".parse().expect("a prefix"));
+    let publisher =
+        TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    let _cam: Publication = publisher
+        .node
+        .publish("cam")
+        .paths(eu.clone())
+        .build()
+        .expect("publish");
+    let path = eu.path_for(publisher.node.id(), "cam").expect("a path");
+    let ticket = BroadcastTicket::at(publisher.node.id(), path.clone());
+
+    let pulls = Pulls::new(endpoint().await, cluster.clone(), std::sync::Arc::new(eu));
+    let guard = step(
+        "no timeout",
+        pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),
+    )
+    .await
+    .expect("the relay's rule gives the publisher the path");
+    assert!(routed(&cluster, path.as_str()).await);
 
     drop(guard);
     publisher.shutdown().await;

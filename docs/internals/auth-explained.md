@@ -305,7 +305,7 @@ pub trait PathOwnership<P: PeerId> {
 
 `LivePaths` puts a peer's broadcasts at `live/<peer id>/<name>`. Its
 `owned_paths` is the prefix `live/<peer id>`, and its `owner_of` parses the id back
-out of a path. `RoomPaths` does the same for
+out of a path. Rooms use `LivePaths` under `rooms` for
 `rooms/<member id>/<topic>/<name>`, with the prefix `rooms/<member id>`, so
 one prefix covers every room the member is in. A pair of rules is their
 union. Inside a rule's domain, `live` for `LivePaths`, a path belongs to the
@@ -317,8 +317,7 @@ nobody owns.
 anything and publish only at paths that name it. Bob can announce
 `live/<bob>/cam`, but an announcement of `live/<carol>/cam` from Bob never
 enters Alice's route table. `NodeConfig::with_publish_own_paths()` sets this
-policy over the node's convention and every rule added with
-`with_path_ownership`, such as `RoomPaths`.
+policy over the node's convention.
 
 Two more rules keep impersonation out:
 
@@ -342,9 +341,11 @@ it. When the last claim on a path
 drops, the grant narrows again, and moq ends what local readers read there.
 
 A claim must not let one peer stand in for another, so the publisher has to
-own the path. With `NodeConfig::path_ownership` set, its `owner_of` decides.
-Without it, exactly one segment of the path must be the publisher's endpoint
-id in canonical hex. No other segment may parse as an endpoint id. A
+own the path. Inside the domain of the node's convention, `NodeConfig::paths`,
+its `owner_of` decides. Outside it, exactly one segment of the path must be
+the publisher's endpoint id in canonical hex, and no other segment may parse
+as an endpoint id. Pairing the convention with a `Reserved` rule keeps claims
+out of an area. A
 node accepts at most 64 claimed paths, and 16 KiB of them, per peer.
 
 ## Tokens
@@ -620,7 +621,7 @@ Which type to use for each goal:
 |---|---|
 | let every peer read, and nobody publish | the default, `Open(Grant::subscribe_only())` |
 | let every peer read, and publish only under its own id | `NodeConfig::default().with_publish_own_paths()` |
-| also allow room broadcasts | `.with_path_ownership(RoomPaths::all()).with_publish_own_paths()` |
+| also allow room broadcasts | `.with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))` |
 | admit only known peers | `PublishOwnPaths(LivePaths::default()).filter(..)`, plus `Node::reauthorize` when the set changes |
 | ask a person before admitting | `Queue`, with a longer `decide_timeout` |
 | require a token from moq-relay's issuer | `Verify::new(JwtVerifier::new(keys))` |

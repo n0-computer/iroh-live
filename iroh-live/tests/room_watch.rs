@@ -10,7 +10,7 @@ use iroh_live::{
         LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoFrames, VideoRendition,
         VideoSource, video,
     },
-    rooms::{Room, RoomPaths, RoomTicket, Rooms},
+    rooms::{Room, RoomTicket, Rooms, member_paths},
 };
 use iroh_live_node::{
     Grant, NodeConfig, PathOwnership,
@@ -24,7 +24,7 @@ use n0_watcher::Watcher as _;
 /// A node with rooms, which lets its peers publish under their room scope.
 async fn spawn() -> (TestNode, Rooms) {
     let config = NodeConfig::default().with_policy(policy::from_fn(|request: &PeerRequest| {
-        Ok(Grant::publish_under(RoomPaths::all().owned_paths(request.peer())).into())
+        Ok(Grant::publish_under(member_paths().owned_paths(request.peer())).into())
     }));
     let mut rooms = None;
     let test = TestNode::spawn_with(config, |node, router| {
@@ -82,7 +82,11 @@ async fn a_watched_broadcast_follows_the_member() {
     let player = watched.play(PlayerConfig::default()).expect("play");
     let mut frames = player.video_frames();
 
-    let cam: Publication<LocalBroadcast> = room_a.publish("cam").build().expect("publish");
+    let cam: Publication<LocalBroadcast> = room_a
+        .publish("cam")
+        .expect("joined")
+        .build()
+        .expect("publish");
     let rate = video::FrameRate::new(30, 1).expect("a valid rate");
     let size = video::Size::new(640, 360);
     cam.broadcast()

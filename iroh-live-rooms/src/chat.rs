@@ -75,13 +75,14 @@ impl Chat {
     ///
     /// # Errors
     ///
-    /// Fails if the chat broadcast cannot be published.
+    /// Fails with [`Error::Left`](crate::Error::Left) once the room was left,
+    /// and if the chat broadcast cannot be published.
     ///
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn new(room: &Room) -> Result<Self> {
-        let writer: Publication<Writer> = room.publish(NAME).build()?;
+        let writer: Publication<Writer> = room.publish(NAME)?.build()?;
         let (tx, rx) = mpsc::channel(RECV_QUEUE);
         let weak = room.downgrade();
         let follow = room.for_each_member(NAME, move |from| {
@@ -152,7 +153,7 @@ impl Messages {
 
 /// This member's chat broadcast, and the task that writes and expires it.
 ///
-/// Built by `room.publish(NAME).build::<Writer>()`, which creates the track
+/// Built by `room.publish(NAME)?.build::<Writer>()`, which creates the track
 /// before the room announces the broadcast, or taken from [`Chat::split`].
 #[derive(Debug)]
 pub struct Writer {

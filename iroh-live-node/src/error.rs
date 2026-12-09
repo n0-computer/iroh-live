@@ -72,10 +72,12 @@ pub enum Error {
     /// [`Node::publish`](crate::Node::publish) takes one segment, which the
     /// node's convention places. Publish a path of several segments with
     /// [`Node::publish_at`](crate::Node::publish_at), or a convention of your
-    /// own with [`PublishBuilder::paths`](crate::PublishBuilder::paths).
+    /// own with [`PublishBuilder::paths`](crate::PublishBuilder::paths), once
+    /// per builder: `.paths` on a builder whose path is set already fails
+    /// with the path as the name.
     #[error(
-        "invalid broadcast name {name:?}: a name is one segment, not empty and without a `/`. \
-         Use publish_at for a path, or .paths for another convention"
+        "invalid broadcast name {name:?}: a name is one segment, not empty and without a `/`, \
+         placed once. Use publish_at for a path, or .paths for another convention"
     )]
     InvalidName { name: String },
     /// The path cannot be published or subscribed.

@@ -96,8 +96,14 @@ pub(crate) struct Actor {
 
 impl Drop for Actor {
     /// Lets [`Room::leave`](crate::Room::leave) return, even if the actor panicked.
+    ///
+    /// An actor that stops without [`shut_down`](Self::shut_down), such as
+    /// one that panicked, empties the audience of this member's room
+    /// broadcasts here.
     fn drop(&mut self) {
-        self.inner.done.set(true).ok();
+        if self.inner.done.set(true).is_ok() {
+            self.inner.members.set(BTreeSet::new()).ok();
+        }
     }
 }
 

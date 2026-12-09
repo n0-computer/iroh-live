@@ -40,31 +40,26 @@ let fleet = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse(
 A convention is also an ownership rule: `LivePaths` says each peer owns the
 paths under `live/<its id>`. The node checks ticket claims with that rule, and
 `NodeConfig::with_publish_own_paths()` lets each peer publish into the node at
-the paths it owns. Rooms add `RoomPaths::all()`, with paths
-`rooms/<endpoint id>/<topic>/<name>`, through `with_path_ownership`. A node
-that runs rooms takes
-`NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`,
-which `RoomsNode` sets up. Inside the *domain* of the convention or a rule,
-such as `live`, a path belongs to the peer the rule names or to no one, so a
-bare `live/<id>` is no one's. Only a path outside every domain falls back to
-the generic rule: it is a peer's when exactly one segment is its endpoint
-id.
+the paths it owns. Inside the convention's *domain*, `live` for the live
+paths, a path belongs to the peer the rule names or to no one, so a bare
+`live/<id>` is no one's. A path outside the domain falls back to the generic
+rule: it is a peer's when exactly one segment is its endpoint id. To keep
+ticket claims out of an area, pair the convention with a `Reserved` rule,
+`with_paths((LivePaths::default(), Reserved("fleet".parse()?)))`.
+
+Room broadcasts live at `rooms/<endpoint id>/<topic>/<name>`, and a member
+owns `rooms/<its id>`, which `rooms::member_paths()` describes. A node that
+runs rooms lets each peer publish there with
+`with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`, which
+`RoomsNode` sets up.
 
 ## Placing a broadcast
 
-The builder that `publish` returns places a broadcast in one of three ways:
-
-- `node.publish(name)` uses the node's convention.
-- `.paths(convention)` puts it where another convention says, such as
-  `LivePaths::with_root(root)` for `<root>/<endpoint id>/<name>`,
-  `RoomPaths::in_room(topic)`, or one of your own.
-- `node.publish_at(path)` publishes at exactly `path`, such as a space that
-  a token grants.
-
-A name is one segment. `node.publish("live/studio")` fails with
-`Error::InvalidName` rather than landing at `live/<id>/live/studio`.
-[Publish at your own path](../advanced/custom-paths.md) shows each form, and a
-convention of your own.
+Besides `node.publish(name)`, the builder's `.paths(convention)` places a
+name with another convention, and `node.publish_at(path)` publishes at exactly
+`path`. A name is one segment, so `node.publish("live/studio")` fails with
+`Error::InvalidName`. [Publish at your own path](../advanced/custom-paths.md)
+shows each form, and a convention of your own.
 
 ## Who sees it
 

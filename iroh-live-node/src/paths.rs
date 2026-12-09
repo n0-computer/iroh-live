@@ -7,14 +7,14 @@
 //!
 //! Room paths (`rooms/...`) belong to `iroh-live-rooms`.
 
-use std::{fmt::Debug, sync::Arc};
+use std::fmt::Debug;
 
 use iroh::EndpointId;
 use moq_ext_access::PathOwnership;
 use moq_net::{Path, Prefix, Prefixes};
 use n0_error::e;
 
-use crate::{BroadcastTicket, Error};
+use crate::{BroadcastTicket, Error, publish::check_name};
 
 /// Where a publisher's named broadcasts go.
 ///
@@ -49,9 +49,15 @@ pub trait PathConvention: Debug + Send + Sync + 'static {
     fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error>;
 }
 
-impl<T: PathConvention + ?Sized> PathConvention for Arc<T> {
+/// A pair places names with its first convention.
+///
+/// As a [`PathOwnership`] rule a pair is the union of both, so
+/// `(LivePaths::default(), Reserved(area))` names broadcasts like the live
+/// paths and lets no peer own a path in `area`, which keeps ticket claims
+/// out of it.
+impl<A: PathConvention, B: Debug + Send + Sync + 'static> PathConvention for (A, B) {
     fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
-        (**self).path_for(publisher, name)
+        self.0.path_for(publisher, name)
     }
 }
 
@@ -75,13 +81,13 @@ const DEFAULT_ROOT: &str = "live";
 /// # Examples
 ///
 /// ```
-/// use iroh_live_node::{LivePaths, PathConvention};
+/// use iroh_live_node::{LivePaths, PathConvention, PathOwnership};
 ///
 /// let live_paths = LivePaths::default();
 /// let peer = iroh::SecretKey::generate().public();
 /// let path = live_paths.path_for(peer, "studio")?;
 /// assert_eq!(path.as_str(), format!("live/{peer}/studio"));
-/// assert_eq!(live_paths.peer_and_name(&path), Some((peer, "studio")));
+/// assert_eq!(live_paths.owner_of(path.as_str()), Some(peer));
 /// # Ok::<(), iroh_live_node::Error>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -116,12 +122,6 @@ impl LivePaths {
         Self { root }
     }
 
-    /// Returns the prefix every path of this convention starts with.
-    #[must_use]
-    pub fn root(&self) -> &Prefix {
-        &self.root
-    }
-
     /// Returns `<root>/<rest>`, or `rest` for the empty root.
     fn under_root(&self, rest: &str) -> String {
         match self.root.is_empty() {
@@ -130,13 +130,12 @@ impl LivePaths {
         }
     }
 
-    /// Splits a path of this convention into the publisher and the name.
+    /// Splits a path of this convention into the publisher and what follows it.
     ///
-    /// The inverse of [`path_for`](PathConvention::path_for). Returns `None`
-    /// for a path elsewhere, one whose publisher segment is not an endpoint
-    /// id in its canonical hex spelling, or one without a name.
-    #[must_use]
-    pub fn peer_and_name<'a>(&self, path: &'a Path) -> Option<(EndpointId, &'a str)> {
+    /// Returns `None` for a path elsewhere, one whose publisher segment is not
+    /// an endpoint id in its canonical hex spelling, or one with nothing after
+    /// the publisher.
+    fn peer_and_name<'a>(&self, path: &'a Path) -> Option<(EndpointId, &'a str)> {
         let rest = match self.root.is_empty() {
             true => path.as_str(),
             false => path
@@ -164,17 +163,15 @@ impl LivePaths {
 impl PathConvention for LivePaths {
     /// Returns `<root>/<publisher>/<name>`.
     ///
-    /// Fails with [`Error::InvalidPath`] if `name` is empty, has an empty
-    /// segment, or makes no valid path.
+    /// Fails with [`Error::InvalidName`] if `name` is empty or holds a `/`,
+    /// and with [`Error::InvalidPath`] if it makes no valid path.
     fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
+        check_name(name)?;
         let invalid = || {
             e!(Error::InvalidPath {
                 path: name.to_owned()
             })
         };
-        if name.is_empty() || name.split('/').any(str::is_empty) {
-            return Err(invalid());
-        }
         let path = self.under_root(&format!("{publisher}/{name}"));
         path.parse::<Prefix>().map_err(|_| invalid())?;
         Path::new(&path).map_err(|_| invalid())
@@ -196,11 +193,10 @@ impl PathOwnership<EndpointId> for LivePaths {
         Prefixes::from(prefix)
     }
 
-    /// Returns the peer a path names, if [`path_for`](PathConvention::path_for) spells it that way.
+    /// Returns the peer whose id follows the root, for a path below `<root>/<peer>`.
     fn owner_of(&self, path: &str) -> Option<EndpointId> {
         let path = Path::new(path).ok()?;
-        let (peer, name) = self.peer_and_name(&path)?;
-        (self.path_for(peer, name).ok()? == path).then_some(peer)
+        self.peer_and_name(&path).map(|(peer, _)| peer)
     }
 }
 
@@ -209,10 +205,6 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
-    use crate::{
-        Grant, NodeConfig, SessionRequest,
-        policy::{self, PeerRequest, Policy, PublishOwnPaths},
-    };
 
     fn id() -> EndpointId {
         SecretKey::generate().public()
@@ -222,29 +214,11 @@ mod tests {
         text.parse().expect("a prefix")
     }
 
-    /// A node on another convention claims only the paths that convention says a peer owns.
-    #[tokio::test]
-    async fn a_nodes_convention_decides_its_claims() {
-        let live_paths = LivePaths::with_root(prefix("cams"));
-        let config = NodeConfig::default().with_paths(live_paths.clone());
-        let node = crate::Node::new(crate::test_util::endpoint().await, config);
-        let peer = id();
-
-        let inside = live_paths.path_for(peer, "cam").expect("a path");
-        node.claim_path(peer, &inside)
-            .expect("the convention's own path");
-        // No rule covers it, so the generic rule decides: one segment is the peer's id.
-        let outside = Path::new(&format!("live/{peer}/cam")).expect("a path");
-        node.claim_path(peer, &outside)
-            .expect("a path no rule covers");
-        node.shutdown().await;
-    }
-
     #[test]
     fn path_for_and_peer_and_name_invert() {
         let live_paths = LivePaths::default();
         let peer = id();
-        for name in ["cam", "cam/hd", "call"] {
+        for name in ["cam", "call"] {
             let path = live_paths.path_for(peer, name).expect("a path");
             assert_eq!(live_paths.peer_and_name(&path), Some((peer, name)));
         }
@@ -269,14 +243,12 @@ mod tests {
     fn a_root_of_several_segments_round_trips() {
         let live_paths = LivePaths::with_root(prefix("fleet/eu"));
         let (peer, other) = (id(), id());
-        let path = live_paths.path_for(peer, "cam/hd").expect("a path");
-        assert_eq!(path.as_str(), format!("fleet/eu/{peer}/cam/hd"));
-        assert_eq!(live_paths.peer_and_name(&path), Some((peer, "cam/hd")));
+        let path = live_paths.path_for(peer, "cam").expect("a path");
+        assert_eq!(path.as_str(), format!("fleet/eu/{peer}/cam"));
         assert_eq!(live_paths.owner_of(path.as_str()), Some(peer));
         assert!(live_paths.owned_paths(&peer).matches(path.as_str()));
         assert!(!live_paths.owned_paths(&other).matches(path.as_str()));
         let shallow = Path::new(&format!("fleet/{peer}/cam")).expect("a path");
-        assert_eq!(live_paths.peer_and_name(&shallow), None);
         assert_eq!(live_paths.owner_of(shallow.as_str()), None);
     }
 
@@ -286,7 +258,6 @@ mod tests {
         let peer = id();
         let path = live_paths.path_for(peer, "cam").expect("a path");
         assert_eq!(path.as_str(), format!("{peer}/cam"));
-        assert_eq!(live_paths.peer_and_name(&path), Some((peer, "cam")));
         assert_eq!(live_paths.owner_of(path.as_str()), Some(peer));
     }
 
@@ -303,29 +274,20 @@ mod tests {
         assert_eq!(live_paths.peer_and_name(&bare), None);
     }
 
-    #[test]
-    fn the_grant_matches_only_the_peers_own_paths() {
-        let live_paths = LivePaths::default();
-        let (a, b) = (id(), id());
-        let grant = Grant::publish_under(live_paths.owned_paths(&a));
-        assert!(grant.allows_publish(live_paths.path_for(a, "cam").expect("path").as_str()));
-        assert!(!grant.allows_publish(live_paths.path_for(b, "cam").expect("path").as_str()));
-        assert!(grant.allows_subscribe("anything/at/all"));
-    }
-
+    /// A peer owns every path below `live/<peer>`, one that names a second id included.
     #[test]
     fn the_live_paths_own_what_they_give() {
         let live_paths = LivePaths::default();
         let (peer, other) = (id(), id());
         let owned = live_paths.owned_paths(&peer);
-        for name in ["cam", "cam/hd"] {
-            let path = live_paths.path_for(peer, name).expect("a path");
-            assert!(owned.matches(path.as_str()), "{path}");
-            assert_eq!(live_paths.owner_of(path.as_str()), Some(peer), "{path}");
-            assert!(
-                !live_paths.owned_paths(&other).matches(path.as_str()),
-                "{path}"
-            );
+        for path in [
+            format!("live/{peer}/cam"),
+            format!("live/{peer}/cam/hd"),
+            format!("live/{peer}/{other}/cam"),
+        ] {
+            assert!(owned.matches(&path), "{path}");
+            assert_eq!(live_paths.owner_of(&path), Some(peer), "{path}");
+            assert!(!live_paths.owned_paths(&other).matches(&path), "{path}");
         }
         assert_eq!(live_paths.owner_of(&format!("live/{peer}")), None);
         assert_eq!(
@@ -339,62 +301,20 @@ mod tests {
     fn names_that_make_no_path_fail() {
         let live_paths = LivePaths::default();
         let peer = id();
-        for name in ["", "a//b", "/a", "a/", "*", "a/**"] {
+        for name in ["", "cam/hd", "a//b", "/a", "a/"] {
             let err = live_paths.path_for(peer, name).expect_err(name);
-            assert!(matches!(err, Error::InvalidPath { .. }), "{name}: {err:#}");
+            assert!(matches!(err, Error::InvalidName { .. }), "{name}: {err:#}");
             assert!(live_paths.ticket_for(peer, name).is_err(), "{name}");
         }
-    }
-
-    /// Returns the grant `policy` gives `peer` at its connect.
-    fn decided(policy: &impl Policy<EndpointId>, peer: EndpointId) -> Grant {
-        let request = PeerRequest::new(peer, SessionRequest::default(), policy::Event::Connect);
-        n0_future::future::block_on(Policy::decide(policy, &request))
-            .expect("admitted")
-            .grant
-    }
-
-    #[test]
-    fn publish_own_paths_gives_each_peer_its_own_paths() {
-        let live_paths = LivePaths::default();
-        let policy = PublishOwnPaths(live_paths.clone());
-        let (a, b) = (id(), id());
-        let for_a = decided(&policy, a);
-        let for_b = decided(&policy, b);
-        let cam_of = |peer| live_paths.path_for(peer, "cam").expect("path");
-        assert!(for_a.allows_publish(cam_of(a).as_str()));
-        assert!(!for_a.allows_publish(cam_of(b).as_str()));
-        assert!(for_b.allows_publish(cam_of(b).as_str()));
-        assert!(!for_b.allows_publish(cam_of(a).as_str()));
-    }
-
-    #[test]
-    fn a_pair_of_conventions_grants_both() {
-        let both = (
-            LivePaths::with_root(prefix("a")),
-            LivePaths::with_root(prefix("b")),
-        );
-        let (peer, other) = (id(), id());
-        let granted = decided(&PublishOwnPaths(both), peer);
-        assert!(granted.allows_publish(&format!("a/{peer}/cam")));
-        assert!(granted.allows_publish(&format!("b/{peer}/cam")));
-        assert!(!granted.allows_publish(&format!("a/{other}/cam")));
-        assert!(!granted.allows_publish(&format!("c/{peer}/cam")));
-        assert!(granted.allows_subscribe("anything"));
+        let err = live_paths.path_for(peer, "*").expect_err("a wildcard");
+        assert!(matches!(err, Error::InvalidPath { .. }), "{err:#}");
     }
 
     #[test]
     fn a_ticket_round_trips_a_name_with_reserved_characters() {
         let live_paths = LivePaths::default();
         let peer = id();
-        for name in [
-            "my cam",
-            "a?b=c#d",
-            "x%20y",
-            "caf\u{e9}/\u{1f600}",
-            "a+b&c",
-            "~",
-        ] {
+        for name in ["my cam", "a?b=c#d", "x%20y", "caf\u{e9}", "a+b&c", "~"] {
             let ticket = live_paths.ticket_for(peer, name).expect(name);
             let text = ticket.to_string();
             assert!(text.is_ascii(), "{text}");
@@ -404,11 +324,6 @@ mod tests {
             assert_eq!(
                 live_paths.peer_and_name(parsed.path()),
                 Some((peer, name)),
-                "{name}"
-            );
-            assert_eq!(
-                live_paths.owner_of(parsed.path().as_str()),
-                Some(peer),
                 "{name}"
             );
         }

@@ -59,8 +59,7 @@ A direct session's routes enter the table only within the session's grant.
 The node's policy decides the grant for each peer. The default policy grants
 `Grant::subscribe_only()`: a peer may read anything and publish nothing.
 `NodeConfig::with_publish_own_paths()` lets a peer publish under
-`live/<peer>/`, and `with_path_ownership(RoomPaths::all())` adds
-`rooms/<peer>/`.
+`live/<peer>/`, and `RoomsNode`'s policy adds `rooms/<peer>/`.
 
 The table is shared by everything on the node, and answers a ticket without
 dialing. A peer whose grant let it announce another publisher's path could

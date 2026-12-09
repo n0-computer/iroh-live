@@ -13,10 +13,10 @@ use common::{
 };
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, NodeConfig, PathOwnership, Reach, Session,
+    Audience, Direction, Error, Grant, NodeConfig, Reach, Session,
     policy::{self, PeerRequest, Rejection},
 };
-use moq_net::{Path, Prefix, Prefixes};
+use moq_net::Path;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -422,58 +422,6 @@ async fn claims_are_capped_by_bytes_and_repeats_are_free() {
         .claim_path(alice.id(), &long(0))
         .expect("a held path repeats freely");
     drop(held);
-
-    alice.shutdown().await;
-    bob.shutdown().await;
-}
-
-/// A rule in which one peer owns `fleet/cam` and nothing else.
-#[derive(Debug)]
-struct Fleet(EndpointId);
-
-impl PathOwnership<EndpointId> for Fleet {
-    fn domain(&self) -> Prefixes {
-        Prefixes::from("fleet".parse::<Prefix>().expect("a prefix"))
-    }
-
-    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
-        if *peer == self.0 {
-            Prefixes::from("fleet/cam".parse::<Prefix>().expect("a prefix"))
-        } else {
-            Prefixes::new()
-        }
-    }
-
-    fn owner_of(&self, path: &str) -> Option<EndpointId> {
-        (path == "fleet/cam").then_some(self.0)
-    }
-}
-
-#[tokio::test]
-#[traced_test]
-async fn an_added_rule_decides_the_paths_it_covers() {
-    let alice = Peer::spawn().await;
-    let bob = Peer::bare(
-        NodeConfig::default()
-            .with_policy(policy::Open(Grant::nothing()))
-            .with_path_ownership(Fleet(alice.id())),
-    )
-    .await;
-
-    bob.node
-        .claim_path(alice.id(), &Path::new("fleet/cam").expect("path"))
-        .expect("the rule names alice the owner");
-    let err = bob
-        .node
-        .claim_path(
-            iroh::SecretKey::generate().public(),
-            &Path::new("fleet/cam").expect("path"),
-        )
-        .expect_err("the rule names alice the owner");
-    assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
-    bob.node
-        .claim_path(alice.id(), &path_of(&alice, "cam"))
-        .expect("the live paths still name alice");
 
     alice.shutdown().await;
     bob.shutdown().await;

@@ -17,13 +17,13 @@ the subscription lives.
 | publish, or watch tickets | nothing |
 | push to a media relay, or hand out relay tickets | nothing |
 | make or answer one-to-one calls | `with_publish_own_paths()`, since the other side publishes into this node |
-| run rooms | nothing: `RoomsNode` sets it up, as `with_path_ownership(RoomPaths::all()).with_publish_own_paths()` |
+| run rooms | nothing: `RoomsNode` sets it up, as `with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))` |
 | name broadcasts with a convention of your own | `with_paths(convention)` |
 | admit only some peers, or ask a person | `with_policy(..)`, such as `PublishOwnPaths(rule).filter(..)` |
 
 `with_publish_own_paths()` lets each peer publish at the paths it owns: under
-`live/<its id>/` with the default convention, and under the paths of every
-rule added with `with_path_ownership`. An explicit `with_policy` replaces it.
+`live/<its id>/` with the default convention. An explicit `with_policy`
+replaces it.
 
 "Read everything" means every publication with the default audience. A
 broadcast that should reach only some peers uses an audience, below.

@@ -142,7 +142,7 @@ and refresh, and the snapshot codec options. With `with_deltas(false)`, each
 update starts a group of its own, so a reader never waits for a newer value
 behind a lost packet. `ValueWriter::from_track` wraps a timed track made
 elsewhere. In a room,
-`room.publish(name).build_value(track)` publishes the track to the members and
+`room.publish(name)?.build_value(track)` publishes the track to the members and
 `Room::read_values` reads it from each of them, as [Rooms](../guides/rooms.md)
 describes. `iroh_live::json` re-exports moq-json for other typed JSON
 tracks.

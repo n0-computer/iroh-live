@@ -1,14 +1,16 @@
 //! A node with rooms, set up in one call.
 
 use iroh::{Endpoint, protocol::Router};
-use iroh_live_node::{EndpointConfig, EndpointError, Node, NodeConfig};
-use iroh_live_rooms::{RoomPaths, Rooms};
+use iroh_live_node::{
+    EndpointConfig, EndpointError, LivePaths, Node, NodeConfig, policy::PublishOwnPaths,
+};
+use iroh_live_rooms::{Rooms, member_paths};
 use tracing::warn;
 
 /// A node that serves both live broadcasts and rooms, with its router.
 ///
-/// The node adds [`RoomPaths`] to its [`LivePaths`](iroh_live_node::LivePaths), so a
-/// member publishes under its room paths and under its own live paths. The
+/// The node lets every peer publish at its own [`LivePaths`] and at its
+/// room paths, [`member_paths`]. The
 /// router accepts the node's sessions and the rooms' gossip, so other
 /// members can reach this one.
 ///
@@ -62,8 +64,7 @@ impl RoomsNode {
         let node = Node::new(
             endpoint.clone(),
             NodeConfig::default()
-                .with_path_ownership(RoomPaths::all())
-                .with_publish_own_paths(),
+                .with_policy(PublishOwnPaths((LivePaths::default(), member_paths()))),
         );
         let rooms = Rooms::new(&node);
         let router = rooms.mount(node.mount(Router::builder(endpoint))).spawn();

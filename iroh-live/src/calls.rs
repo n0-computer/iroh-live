@@ -43,6 +43,7 @@
 //! dropped.
 
 use std::{
+    any::Any,
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
@@ -87,13 +88,18 @@ pub enum Error {
     /// This node does not let the peer publish its side into it.
     ///
     /// The node needs [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths),
-    /// or a policy that lets the peer publish at `path`.
+    /// or a policy that lets the peer publish at `path`. `publish_prefixes`
+    /// are the prefixes the peer may publish.
     #[error(
         "this node does not let {} publish its call side at {path}. \
          Build the node with NodeConfig::with_publish_own_paths()",
         peer.fmt_short()
     )]
-    NotGranted { peer: EndpointId, path: Path },
+    NotGranted {
+        peer: EndpointId,
+        path: Path,
+        publish_prefixes: moq_net::Prefixes,
+    },
     /// The node failed.
     #[error(transparent)]
     Node(iroh_live_node::Error),
@@ -132,6 +138,8 @@ impl CallState {
 /// The shared state behind every clone of [`Calls`] and every [`Call`].
 struct Inner {
     node: Node,
+    /// This node's [`Publication`] of its side, which stays published while any handle or call lives.
+    _side: Box<dyn Any + Send + Sync>,
     /// Who this node's side is offered to.
     audience: Watchable<BTreeSet<EndpointId>>,
     /// The peers that ring, as [`CallState::ringing`] derives them.
@@ -195,8 +203,8 @@ impl Inner {
 
 /// The call service of a node, with this node's side of every call.
 ///
-/// The side is published while any clone of the service lives. Cheap to
-/// clone. See the [module](self) for the protocol.
+/// The side is published while any clone of the service or any [`Call`]
+/// lives. Cheap to clone. See the [module](self) for the protocol.
 ///
 /// # Examples
 ///
@@ -236,8 +244,8 @@ impl<B> Calls<B> {
     /// every call in turn, so a camera and a preview keep running between
     /// calls. `B` is built from the route table's `broadcast::Producer`
     /// before the path is announced: a `LocalBroadcast`, or the producer
-    /// itself. Dropping the last clone of the service unpublishes the side,
-    /// which ends every call, and [`closed`](Self::closed) resolves.
+    /// itself. Dropping the last clone of the service and the last call
+    /// unpublishes the side.
     ///
     /// Each node has to let the other publish its side into it, as
     /// [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths)
@@ -255,7 +263,10 @@ impl<B> Calls<B> {
     /// Panics when called outside a Tokio runtime.
     pub fn new(node: &Node) -> Result<Self, Error>
     where
-        B: TryFrom<broadcast::Producer, Error: std::error::Error + Send + Sync + 'static>,
+        B: TryFrom<broadcast::Producer, Error: std::error::Error + Send + Sync + 'static>
+            + Send
+            + Sync
+            + 'static,
     {
         let audience = Watchable::new(BTreeSet::new());
         let side: Publication<B> = node
@@ -264,13 +275,14 @@ impl<B> Calls<B> {
             .build()?;
         let inner = Arc::new(Inner {
             node: node.clone(),
+            _side: Box::new(side.clone()),
             audience,
             ringing: Watchable::new(BTreeSet::new()),
             closed: CancellationToken::new(),
             state: Mutex::new(CallState::default()),
             task: OnceLock::new(),
         });
-        // Holds the side weakly, so the service ends when its last handle drops.
+        // Holds the side and the service weakly, so neither outlives its handles.
         let task = tokio::spawn(watch_rings(Arc::downgrade(&inner), side.downgrade()));
         inner.task.set(AbortOnDropHandle::new(task)).ok();
         info!(id = %node.id().fmt_short(), path = %side.path(), "calls started");
@@ -326,9 +338,9 @@ impl<B> Calls<B> {
     /// # Errors
     ///
     /// Fails with [`Error::AlreadyInCall`] if a call with `peer` exists,
-    /// [`Error::NotAnswered`] if the session ends first, and [`Error::Node`]
-    /// otherwise, holding [`NotGranted`](iroh_live_node::Error::NotGranted)
-    /// if the session's grant does not let the peer publish its side.
+    /// [`Error::NotAnswered`] if the session ends first, [`Error::NotGranted`]
+    /// if the session's grant does not let the peer publish its side, and
+    /// [`Error::Node`] otherwise.
     pub async fn call(&self, peer: EndpointId) -> Result<Call, Error> {
         let pending = self.begin(peer, false)?;
         self.ring(peer);
@@ -424,9 +436,16 @@ impl<B> Calls<B> {
             .await
             .map_err(|err| match err {
                 iroh_live_node::Error::NotAnnounced { .. } => e!(Error::NotAnswered { peer }),
-                iroh_live_node::Error::NotGranted { path, peer, .. } => {
-                    e!(Error::NotGranted { peer, path })
-                }
+                iroh_live_node::Error::NotGranted {
+                    path,
+                    peer,
+                    publish_prefixes,
+                    ..
+                } => e!(Error::NotGranted {
+                    peer,
+                    path,
+                    publish_prefixes
+                }),
                 err => Error::from(err),
             })?;
         let mut state = self.inner.lock();
@@ -568,7 +587,12 @@ async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
             _ => continue,
         };
         // A peer's side is the path the convention names for it and `CALL`.
-        let Some(peer) = paths.owner_of(announce.prefix.as_str()) else {
+        // Most paths end elsewhere, and are skipped before any parsing.
+        let path = announce.prefix.as_str();
+        if path.rsplit_once('/').is_none_or(|(_, name)| name != CALL) {
+            continue;
+        }
+        let Some(peer) = paths.owner_of(path) else {
             continue;
         };
         if paths.path_for(peer, CALL).ok().as_ref() != Some(&announce.prefix) {
