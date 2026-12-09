@@ -189,9 +189,11 @@ irl rcan delegate alice.chain --key alice --to <CAM_KEY> --ttl 8h --out cam.chai
 irl publish --key cam --relay <RELAY_ENDPOINT_ID> --relay-token-file cam.chain
 ```
 
-A JWT works the same way from `irl`: `--relay-token-file publisher.jwt`, or
-the `IRL_RELAY_TOKEN` environment variable. Avoid `--relay-token <TOKEN>`,
-since other users of the machine can read a command line.
+A JWT works the same way from `irl`: `--relay-token-file publisher.jwt`, or,
+for `irl publish`, the `IRL_RELAY_TOKEN` environment variable. `irl watch`
+does not read the variable, which would hand the token to any media relay a
+viewer is pointed at. Avoid `--relay-token <TOKEN>`, since other users of
+the machine can read a command line.
 
 ## Where to go next
 

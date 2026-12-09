@@ -533,7 +533,28 @@ impl Node {
         path: impl TryInto<Path, Error: Into<moq_net::Error>>,
         reach: Reach,
     ) -> Result<Subscription, Error> {
-        route::subscribe(self, crate::error::to_path(path)?, reach).await
+        route::subscribe(self, crate::error::to_path(path)?, reach, false).await
+    }
+
+    /// Resolves the broadcast at `path` as [`subscribe`](Self::subscribe) does, and keeps the subscription open while nothing serves it.
+    ///
+    /// For a path that sources take turns at, with gaps between the turns. A
+    /// subscription from [`subscribe`](Self::subscribe) closes once no route
+    /// has served the path for a moment. This one waits for the next route,
+    /// and closes once the node shuts down. Meanwhile
+    /// [`Subscription::broadcast`] returns the ended broadcast. A
+    /// `RemoteBroadcast` made from the subscription waits through the gaps
+    /// too.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`subscribe`](Self::subscribe) does.
+    pub async fn subscribe_kept_open(
+        &self,
+        path: impl TryInto<Path, Error: Into<moq_net::Error>>,
+        reach: Reach,
+    ) -> Result<Subscription, Error> {
+        route::subscribe(self, crate::error::to_path(path)?, reach, true).await
     }
 
     /// Resolves the broadcast `ticket` names, whatever grants this node has.

@@ -4,12 +4,13 @@ use std::{ops::Deref, sync::Arc, time::Duration};
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Mdns, Node, RelayConfig, RelayLink, RelayStatus, Subscription,
+    BroadcastTicket, EndpointConfig, Mdns, Node, Reach, RelayConfig, RelayLink, RelayStatus,
+    Subscription, Token,
     layout::LiveLayout,
     media::{RemoteBroadcast, SubscriptionExt},
     node::Refusal,
 };
-use moq_net::SessionError;
+use moq_net::{Path, SessionError};
 use n0_error::Result;
 use n0_watcher::Watcher;
 use tracing::{info, warn};
@@ -100,13 +101,18 @@ pub(crate) async fn bind_node(inbound: Inbound) -> Result<SharedNode> {
 
 /// Binds an endpoint for `args`, with the stored key `--key` names if set.
 pub(crate) async fn bind_transport(args: &TransportArgs) -> Result<SharedNode> {
-    let config = match &args.key {
+    bind_keyed(args.key.as_deref(), args.inbound()).await
+}
+
+/// Binds an endpoint with the stored key `key` if set, and from the environment otherwise.
+pub(crate) async fn bind_keyed(key: Option<&str>, inbound: Inbound) -> Result<SharedNode> {
+    let config = match key {
         Some(name) => {
             EndpointConfig::default().with_secret_key(crate::keys::stored_secret_key(name)?)
         }
         None => EndpointConfig::from_env()?,
     };
-    bind_node_with(config, args.inbound()).await
+    bind_node_with(config, inbound).await
 }
 
 /// Binds an endpoint with `config` and starts the MoQ transport on it.
@@ -217,14 +223,37 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
     Ok(sub)
 }
 
-/// Advertises this node's broadcast and returns its ticket.
+/// Subscribes to `path` on the attached media relays, and keeps the subscription open.
 ///
-/// Prints the ticket unless `--no-serve` is set, and attaches the media relay if one
-/// was named.
-pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
-    let ticket = LiveLayout::default()
-        .ticket(node.id(), &args.name)?
-        .to_string();
+/// Whoever publishes at the path is played. The subscription waits from
+/// one publisher to the next, so a gap between them does not end it.
+pub(crate) async fn subscribe_path(
+    node: &Node,
+    relay: EndpointId,
+    path: &Path,
+) -> Result<Subscribed> {
+    println!(
+        "watching {path} on media relay {}, press Ctrl+C to give up",
+        relay.fmt_short()
+    );
+    let subscription = node
+        .subscribe_kept_open(path.clone(), Reach::Relays)
+        .await?;
+    info!(relay = %relay.fmt_short(), %path, "subscribed");
+    Ok(Subscribed::open(subscription))
+}
+
+/// Advertises this node's broadcast at `path` and returns what the preview shows for it.
+///
+/// Prints the ticket, and attaches the media relay if one was named. A
+/// `--path` broadcast gets no ticket, since a viewer refuses a ticket whose
+/// publisher does not own the path, and the path and the command that
+/// watches it are shown instead.
+pub(crate) fn advertise(node: &Node, args: &TransportArgs, path: &Path) -> Result<String> {
+    let shown = match args.path {
+        Some(_) => path.to_string(),
+        None => BroadcastTicket::at(node.id(), path.clone()).to_string(),
+    };
     match (args.no_serve, args.relay) {
         (true, Some(_)) => {
             println!("not serving: subscribers reach this broadcast through the media relay")
@@ -233,41 +262,49 @@ pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
             "--no-serve without --relay: nothing can reach this broadcast, since \
              this node neither accepts subscribers nor pushes to a media relay"
         ),
+        (false, relay) if args.path.is_some() => {
+            let watch = relay.map(|relay| {
+                format!(", which viewers watch with:\n  irl watch --relay {relay} --path {path}")
+            });
+            println!("publishing at {path}{}", watch.unwrap_or_default());
+        }
         (false, _) => {
-            println!("publishing at {ticket}");
-            print_qr(&ticket, args.no_qr);
+            println!("publishing at {shown}");
+            print_qr(&shown, args.no_qr);
         }
     }
-
     if let Some(relay) = args.relay {
-        let link = attach_relay(node, relay, &args.name, args.relay_token()?)?;
-        exit_on_refusal(link, relay);
+        attach_relay(node, relay, path, args.relay_token()?, false)?;
     }
-    Ok(ticket)
+    Ok(shown)
 }
 
-/// Attaches to `relay`, presenting `token` if set, and redialing it if the session drops.
+/// Attaches to `relay` for `path`, presenting `token` if set, and redialing it if the session drops.
 ///
-/// The media relay receives every public broadcast of this node. The link does not
-/// consume, or it would mirror the media relay's whole namespace into the route table.
-fn attach_relay(
+/// The media relay receives every public broadcast of this node. A viewer
+/// `consume`s, to watch `path` there. A publisher does not, or it would
+/// mirror the media relay's whole namespace into the route table. Exits the
+/// process once the relay refuses the token.
+pub(crate) fn attach_relay(
     node: &Node,
     relay: EndpointId,
-    name: &str,
-    token: Option<moq_net::auth::Token>,
-) -> Result<RelayLink> {
-    let mut config = RelayConfig::iroh(relay).with_consume(false);
+    path: &Path,
+    token: Option<Token>,
+    consume: bool,
+) -> Result {
+    let mut config = RelayConfig::iroh(relay).with_consume(consume);
     if let Some(token) = token {
         config = config.with_token(token);
     }
     let link = node.attach_relay(config)?;
-    let path = LiveLayout::default()
-        .ticket(node.id(), name)?
-        .path()
-        .clone();
-    info!(relay = %relay.fmt_short(), %path, "pushing to media relay");
-    println!("pushing to media relay {relay}: viewers find the broadcast there at {path}");
-    Ok(link)
+    if consume {
+        info!(relay = %relay.fmt_short(), %path, "watching through media relay");
+    } else {
+        info!(relay = %relay.fmt_short(), %path, "pushing to media relay");
+        println!("pushing to media relay {relay}: viewers find the broadcast there at {path}");
+    }
+    exit_on_refusal(link, relay);
+    Ok(())
 }
 
 /// Ends the process with an error once `relay` refuses the link's token.

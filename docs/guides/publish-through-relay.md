@@ -107,9 +107,9 @@ async fn read_via_relay(
 ```
 
 This is how a Rust node reads a broadcast that a browser published on the
-media relay, as `iroh-live/examples/subscribe_test.rs` does. `irl watch`
-cannot, since a ticket names an iroh publisher, and a browser has no
-endpoint id.
+media relay, as `iroh-live/examples/subscribe_test.rs` does. From the
+command line, `irl watch --relay <RELAY_ENDPOINT_ID> --path <PATH>` does
+the same.
 
 ## Where to go next
 
