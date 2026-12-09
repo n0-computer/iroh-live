@@ -31,9 +31,11 @@ application on the open source SDK, and we operate the servers.
 4. Viewers read the broadcasts from the media relay, in a browser or with the SDK.
 
 The media relay checks every token, and your backend decides who gets one.
-[Access control](../concepts/access.md#tokens) explains tokens. The open source media
-relay has no mode yet that refuses every session without a token: by default
-it lets anyone read every broadcast on it.
+[Access control](../concepts/access.md#tokens) explains tokens. The open
+source media relay does the same in its private mode, which
+[Run a media relay](../guides/run-relay.md#choose-an-access-mode) sets up.
+It starts only with an access setting, and `--auth-open` lets anyone read
+every broadcast on it.
 
 ## What is not there yet
 

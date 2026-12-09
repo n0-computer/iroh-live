@@ -125,9 +125,10 @@ command test of `iroh-live-relay` and the doctests of `iroh-live-doc-tests`.
 Together they check:
 
 - every relative link and anchor in the repository's Markdown,
-- that every moq rev in the docs matches the root `Cargo.toml`, and that
-  every Cargo feature of `iroh-live` and `iroh-live-cli` is in
-  [Crates and features](../reference/features.md),
+- that every moq version in the docs matches the root `Cargo.toml`, and that
+  every Cargo feature of each crate that
+  [Crates and features](../reference/features.md) links to has a table row
+  there, in that crate's own table or in its row of the lower crates,
 - that every Rust block compiles,
 - that every command in a shell block of `docs/`, `site/` and the READMEs
   parses, and names packages, targets, features and `cargo make` tasks that

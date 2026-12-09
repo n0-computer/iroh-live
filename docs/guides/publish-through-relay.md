@@ -77,9 +77,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`RelayLink::status()` watches whether the link is connected. A media relay
-started with `--auth-key` accepts a JWT, which the link presents through
-`RelayConfig::with_token`. See [Use tokens](../advanced/tokens.md#tokens-for-a-relay-link).
+`RelayLink::status()` watches whether the link is connected, and reports
+`RelayStatus::Refused` when the media relay refuses its token. A private
+media relay, started with `--auth-key` or `--rcan-principal`, needs a token,
+a JWT or an rcan chain, which the link presents through
+`RelayConfig::with_token`. With `irl publish --relay`, pass it with
+`--relay-token-file`. See [Use tokens](../advanced/tokens.md#tokens-for-a-relay-link).
 
 ## Reading from a media relay
 
@@ -105,7 +108,8 @@ async fn read_via_relay(
 
 This is how a Rust node reads a broadcast that a browser published on the
 media relay, as `iroh-live/examples/subscribe_test.rs` does. `irl watch`
-cannot, since its tickets name a publisher, not a media relay.
+cannot, since a ticket names an iroh publisher, and a browser has no
+endpoint id.
 
 ## Where to go next
 

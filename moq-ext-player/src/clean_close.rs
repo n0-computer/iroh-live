@@ -13,7 +13,7 @@ pub(crate) trait CleanClose {
     ///
     /// A clean close is a cancel from either side: the session closed with no
     /// error, or the publisher or this side stopped the track. A producer
-    /// dropped without a finish or an abort also counts: its publisher went
+    /// dropped without a finish also counts: its publisher went
     /// away, and the rendition is not to blame.
     fn is_clean_close(&self) -> bool;
 }
@@ -22,8 +22,7 @@ impl CleanClose for moq_net::Error {
     fn is_clean_close(&self) -> bool {
         matches!(
             self,
-            Self::Cancel
-                | Self::Dropped
+            Self::Dropped
                 | Self::Session(SessionError::Cancel)
                 | Self::Stream(StreamError::Cancel | StreamError::Session(SessionError::Cancel))
         )
@@ -71,7 +70,6 @@ mod tests {
     #[test]
     fn a_cancelled_stream_is_a_clean_close() {
         assert!(moq_net::Error::Stream(StreamError::Cancel).is_clean_close());
-        assert!(moq_net::Error::Cancel.is_clean_close());
     }
 
     /// A publisher that drops its track without finishing it has gone away.

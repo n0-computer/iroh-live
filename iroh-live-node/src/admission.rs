@@ -9,12 +9,13 @@ use iroh::{EndpointId, endpoint::Connection};
 pub use moq_ext_access::Grant;
 /// What a peer asked for when it opened a session.
 pub use moq_ext_access::SessionRequest;
+use moq_net::{SessionError, auth::Token};
 use n0_error::e;
 use tracing::{debug, info};
 
 use crate::{
     Direction, Error,
-    handshake::{Hop, SessionParts, authorize_direct, subscriber},
+    handshake::{SessionParts, authorize_direct, node_id, subscriber},
     node::Shared,
     policy::{Authorization, Event, PeerRequest, Rejection},
     state::served,
@@ -27,8 +28,9 @@ use crate::{
 pub struct ConnectOptions {
     /// A token to present, sent in the MoQ SETUP and as `?jwt=` in the setup path.
     ///
-    /// The accepting node reads it as [`SessionRequest::token`].
-    pub token: Option<String>,
+    /// The accepting node reads it as [`SessionRequest::token`]. Its `Debug`
+    /// shows only its length.
+    pub token: Option<Token>,
     /// The path the SETUP requests, without a query.
     ///
     /// The accepting node reads it as [`SessionRequest::path`]. `None` requests
@@ -51,9 +53,13 @@ pub struct ConnectOptions {
 
 impl ConnectOptions {
     /// Returns these options with `token` presented to the peer.
+    ///
+    /// The token reaches the peer only on a new session: a connect that joins
+    /// a live session or a dial in flight keeps that session's token (see
+    /// [`Node::connect_with`](crate::Node::connect_with)).
     #[must_use]
-    pub fn with_token(mut self, token: impl Into<String>) -> Self {
-        self.token = Some(token.into());
+    pub fn with_token(mut self, token: Token) -> Self {
+        self.token = Some(token);
         self
     }
 
@@ -88,7 +94,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     let transport = transport::Transport::new(connection.clone())?;
     let opened = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
-        moq_net::Server::new().handshake(moq_net::time::Instant::now(), transport),
+        moq_net::Server::new().handshake(moq_net::clock::Instant::now(), transport),
     )
     .await;
     let handshake = match opened {
@@ -105,7 +111,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     let decided = tokio::select! {
         decided = authorize(shared, peer, &request, Direction::Accepted) => decided,
         _ = shared.shutdown.cancelled() => {
-            handshake.close(moq_net::Error::Cancel);
+            handshake.close(SessionError::Cancel.into());
             return Err(e!(Error::ShutDown));
         }
     };
@@ -118,12 +124,12 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
                 code = %rejection.code(),
                 "the policy rejected the session",
             );
-            handshake.close(rejection.code().clone());
+            handshake.close(rejection.code().clone().into());
             return Err(e!(Error::Rejected { source: rejection }));
         }
     };
     if shared.shutdown.is_cancelled() {
-        handshake.close(moq_net::Error::Cancel);
+        handshake.close(SessionError::Cancel.into());
         return Err(e!(Error::ShutDown));
     }
     info!(peer = %peer.fmt_short(), grant = ?authorization.grant, "admitting session");
@@ -131,7 +137,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     authorize_direct(shared, &auth, peer, &authorization.grant);
     let handshake = handshake
         .with_publisher(served(&shared.table))
-        .with_peer_node(Hop::of(&peer).id())
+        .with_peer_node(node_id(&peer))
         .with_subscriber(subscriber(shared));
     let (moq, driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake.ok())
         .await
@@ -183,4 +189,16 @@ pub(crate) async fn decide(
     request: &PeerRequest,
 ) -> Result<Authorization, Rejection> {
     moq_ext_access::policy::decide_within(&*shared.policy, request, shared.decide_timeout).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_options_debug_hides_the_token() {
+        let options = ConnectOptions::default().with_token("secret.jwt".parse().expect("a token"));
+        let debug = format!("{options:?}");
+        assert!(!debug.contains("secret"), "{debug}");
+    }
 }

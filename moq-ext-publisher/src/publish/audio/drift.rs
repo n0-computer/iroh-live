@@ -492,7 +492,7 @@ mod tests {
                 .expect("a catalog");
         let input = moq_audio::encode::Input::new(device.rate, moq_audio::Layout::Mono);
         let mut producer = moq_audio::encode::Producer::new(
-            &mut broadcast,
+            &broadcast,
             catalog,
             input,
             &encoding.options("audio".into()),

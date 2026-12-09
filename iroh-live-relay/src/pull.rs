@@ -5,11 +5,9 @@
 //! ticket's broadcast, and the publisher's session announces it straight into
 //! the cluster at its own path. The node's base grant is nothing, and each
 //! pull holds a [`PathClaim`] that lets the publisher announce the pulled path
-//! and the paths beneath it, so its other broadcasts stay out. The media relay pulls only a path
-//! the ticket's peer owns: its canonical `live/<peer>/<name>` path, or a room
-//! path with the peer as member. Anything else is refused with
-//! [`NotOwner`](iroh_live_node::Error::NotOwner). A session that named the
-//! ticket reads it under the name it asked for through [`mounted`].
+//! and the paths beneath it, so its other broadcasts stay out. Only a path the
+//! ticket's peer owns is pulled (see [`Error::NotOwner`]). The session reads
+//! the broadcast under the name it asked for through [`mounted`].
 //!
 //! A pull retires once no local session that named the ticket has held its
 //! [`PullGuard`] for the linger window. Its path then leaves the publisher's
@@ -18,15 +16,16 @@
 //! An idle timer on the connection cannot stand in for the guards, since
 //! iroh's keep-alives move its counters too.
 //!
-//! Every pull dials an iroh endpoint the session chose, so admission into
-//! pulls is bounded. [`Access`] says which sessions may pull at all: by
-//! default only one whose token grants reading the ticket's path. [`Limits`]
-//! caps the pulls the media relay holds at once, the pulls one [`Client`] holds, and
-//! how fast one client starts new dials. A session names one broadcast in its
-//! path, so it holds at most one pull.
+//! Every pull dials an iroh endpoint the session chose, so pulls are bounded:
+//! the access state says which sessions may pull, and [`Limits`] caps the
+//! total, the pulls per [`Client`], and the dial rate. A session holds at most
+//! one pull.
 //!
-//! [`run`](crate::run) sets this up. The module is public for a binary that
-//! embeds the media relay, and for the tests.
+//! Public with the `test-util` feature.
+#![cfg_attr(
+    not(feature = "test-util"),
+    allow(unreachable_pub, reason = "public with the test-util feature")
+)]
 
 use std::{
     collections::HashMap,
@@ -36,10 +35,8 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{
-    BroadcastTicket, Grant, Node, NodeConfig, PathClaim, Subscription, layout::LiveLayout, policy,
-};
-use iroh_live_rooms::RoomsLayout;
+use iroh_live_node::{BroadcastTicket, Grant, Node, NodeConfig, PathClaim, Subscription, policy};
+use moq_net::SessionError;
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_watcher::Watcher;
@@ -47,9 +44,6 @@ use tokio::{sync::watch, task::JoinSet, time::Instant};
 use tracing::{debug, info, warn};
 
 use crate::Error;
-
-/// Default for [`Pulls::with_linger`].
-const DEFAULT_LINGER: Duration = Duration::from_secs(10);
 
 /// How long to wait for the publisher's broadcast to resolve.
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -65,27 +59,6 @@ const RESOLVE_BACKOFF_MAX: Duration = Duration::from_secs(8);
 /// How many times in a row resolving again may fail before the pull retires.
 const MAX_RESOLVES: u32 = 5;
 
-/// Which sessions may pull the ticket they name.
-///
-/// [`admit`](crate::admit) and [`IrohSessions`](crate::IrohSessions) check it
-/// before they start a pull. [`Pulls::pull`] and [`Pulls::start`] do not.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Access {
-    /// Only a session whose token grants reading the ticket's path.
-    ///
-    /// The media relay verifies the token as it does for the session itself, but at
-    /// the path of the ticket's broadcast. Without `--auth-key` no token
-    /// verifies, so nobody pulls.
-    #[default]
-    Authorized,
-    /// Any session, with or without a token.
-    ///
-    /// Anyone who reaches the media relay can then make it dial any iroh endpoint,
-    /// within the [`Limits`]. Use it for local and development media relays, never
-    /// for a public one.
-    Open,
-}
-
 /// Bounds on the pulls a media relay holds and starts.
 ///
 /// `#[non_exhaustive]`, so start from [`Limits::default`] and set the fields.
@@ -96,19 +69,25 @@ pub struct Limits {
     ///
     /// Defaults to 256.
     pub total: usize,
-    /// The most pulls one [`Client`] holds at once, over all its sessions.
+    /// The most pulls one client holds at once, over all its sessions.
     ///
-    /// Defaults to 16.
+    /// An unidentified client counts by its IP address, an identified one by its
+    /// endpoint id. Defaults to 16.
     pub per_client: usize,
-    /// How many new dials one [`Client`] may start in a burst.
+    /// How many new dials one client may start in a burst.
     ///
     /// Joining a pull that is already dialing or live starts no dial.
     /// Defaults to 8.
     pub dial_burst: u32,
-    /// How long a [`Client`] waits to earn one more dial, up to [`dial_burst`](Self::dial_burst).
+    /// How long a client waits to earn one more dial, up to [`dial_burst`](Self::dial_burst).
     ///
     /// Defaults to five seconds.
     pub dial_interval: Duration,
+    /// How long a pull that no session holds stays connected.
+    ///
+    /// Defaults to ten seconds, long enough for a page reload to reuse the
+    /// connection.
+    pub linger: Duration,
 }
 
 impl Default for Limits {
@@ -118,6 +97,7 @@ impl Default for Limits {
             per_client: 16,
             dial_burst: 8,
             dial_interval: Duration::from_secs(5),
+            linger: Duration::from_secs(10),
         }
     }
 }
@@ -126,7 +106,7 @@ impl Default for Limits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Client {
-    /// A browser, by its IP address.
+    /// An unidentified client, by its IP address.
     Addr(IpAddr),
     /// An iroh client, by its endpoint id.
     ///
@@ -210,19 +190,12 @@ type Clients = Arc<Mutex<HashMap<Client, Budget>>>;
 /// How many budgets the media relay keeps before it forgets the idle ones.
 const CLIENTS_KEPT: usize = 1024;
 
-/// Returns the layout whose paths a pull may claim: `live/` and room paths.
-fn pull_layout() -> (LiveLayout, RoomsLayout) {
-    (LiveLayout::default(), RoomsLayout)
-}
-
-/// Returns `cluster` with `requested` reading the broadcast its ticket names.
+/// Returns `cluster` with the broadcast of `ticket` mounted at `requested`.
 ///
 /// Hand it to the session that named the ticket, which then finds the pulled
-/// broadcast at `requested`. `None` if `requested` is no ticket, or the origin
-/// refuses the mount.
+/// broadcast at `requested`. `None` if the origin refuses the mount.
 #[must_use]
-pub fn mounted(cluster: &Cluster, requested: &str) -> Option<Cluster> {
-    let ticket = requested.parse::<BroadcastTicket>().ok()?;
+pub fn mounted(cluster: &Cluster, requested: &str, ticket: &BroadcastTicket) -> Option<Cluster> {
     match cluster.origin.mount(requested, ticket.path()) {
         Ok(origin) => {
             let mut cluster = cluster.clone();
@@ -256,7 +229,7 @@ pub fn mounted(cluster: &Cluster, requested: &str) -> Option<Cluster> {
 /// if let Ok(ticket) = requested.parse::<BroadcastTicket>() {
 ///     // Hold the guard while the session that asked runs.
 ///     let _guard = pulls.pull(Client::Unknown, requested, &ticket).await?;
-///     let _view = mounted(&cluster, requested);
+///     let _view = mounted(&cluster, requested, &ticket);
 /// }
 /// # Ok(())
 /// # }
@@ -264,8 +237,6 @@ pub fn mounted(cluster: &Cluster, requested: &str) -> Option<Cluster> {
 #[derive(Clone, derive_more::Debug)]
 pub struct Pulls {
     shared: Shared,
-    /// Which sessions may pull, checked by the admissions.
-    access: Access,
     /// The task of each pull: its dial, and then its hold.
     #[debug(skip)]
     tasks: Arc<Mutex<JoinSet<()>>>,
@@ -278,13 +249,11 @@ pub struct Pulls {
 struct Shared {
     /// The node that dials publishers.
     node: Node,
-    /// How long a pull without sessions stays connected.
-    linger: Duration,
-    /// Live or dialing pulls, by local broadcast name.
+    /// Live or dialing pulls, by the publisher and path they pull.
     ///
     /// Claims and retirements happen under this lock, so an entry found here
     /// is still open.
-    pulls: Arc<Mutex<HashMap<String, Arc<Pull>>>>,
+    pulls: Arc<Mutex<HashMap<PullKey, Arc<Pull>>>>,
     /// How many pulls, live or dialing, each publisher has.
     publishers: Publishers,
     /// The bounds on pulls.
@@ -293,6 +262,14 @@ struct Shared {
     ///
     /// Taken after `pulls` when both are held.
     clients: Clients,
+}
+
+/// What a pull pulls: the publisher and the path, whichever spelling of the ticket named them.
+type PullKey = (EndpointId, String);
+
+/// Returns the key of the pull of `ticket`.
+fn pull_key(ticket: &BroadcastTicket) -> PullKey {
+    (ticket.peer(), ticket.path().to_string())
 }
 
 /// How far a pull's dial has got.
@@ -395,32 +372,17 @@ impl Pulls {
         let config = NodeConfig::default()
             .with_policy(policy::Open(Grant::nothing()))
             .with_table(cluster.origin.clone())
-            .with_layout(pull_layout());
+            .with_layout(crate::paths::ownership());
         Self {
             shared: Shared {
                 node: Node::new(endpoint, config),
-                linger: DEFAULT_LINGER,
                 pulls: Arc::new(Mutex::new(HashMap::new())),
                 publishers: Arc::new(Mutex::new(HashMap::new())),
                 limits: Limits::default(),
                 clients: Arc::new(Mutex::new(HashMap::new())),
             },
-            access: Access::default(),
             tasks: Arc::new(Mutex::new(JoinSet::new())),
         }
-    }
-
-    /// Sets which sessions may pull, which defaults to [`Access::Authorized`].
-    #[must_use]
-    pub fn with_access(mut self, access: Access) -> Self {
-        self.access = access;
-        self
-    }
-
-    /// Returns which sessions may pull.
-    #[must_use]
-    pub fn access(&self) -> Access {
-        self.access
     }
 
     /// Sets the bounds on pulls, which default to [`Limits::default`].
@@ -430,22 +392,12 @@ impl Pulls {
         self
     }
 
-    /// Sets how long an unused pull stays connected.
-    ///
-    /// Defaults to ten seconds, long enough for a page reload to reuse the
-    /// connection.
-    #[must_use]
-    pub fn with_linger(mut self, linger: Duration) -> Self {
-        self.shared.linger = linger;
-        self
-    }
-
     /// Pulls the broadcast `ticket` names into the cluster, and waits for it to connect.
     ///
     /// The pull is for a session of `client` that asked for `requested`.
     /// Hold the returned [`PullGuard`] while that session runs, and serve it
-    /// the cluster [`mounted`] at `requested`. Concurrent pulls of one name
-    /// share a dial. It does not check [`Access`].
+    /// the cluster [`mounted`] at `requested`. Concurrent pulls of one ticket
+    /// share a dial. The caller checks who may pull.
     ///
     /// Cancellation safe: dropping this future only drops the caller's hold.
     /// The dial runs on, and the pull retires as usual.
@@ -457,6 +409,7 @@ impl Pulls {
     /// [`Error::Subscribe`] if the publisher cannot be reached or refuses the
     /// path, and [`Error::Timeout`] if it does not announce the broadcast
     /// within 15 seconds.
+    #[cfg(feature = "test-util")]
     pub async fn pull(
         &self,
         client: Client,
@@ -468,12 +421,12 @@ impl Pulls {
         Ok(guard)
     }
 
-    /// Starts pulling the broadcast `ticket` names, or joins the pull of `requested`.
+    /// Starts pulling the broadcast `ticket` names for a session that asked for `requested`, or joins its pull.
     ///
     /// Returns at once with the hold, before the dial connects: await
     /// [`PullGuard::connected`] for its outcome. The [`Limits`] are checked
     /// here, so a session that exceeds them can be refused before it starts.
-    /// It does not check [`Access`].
+    /// The caller checks who may pull.
     ///
     /// # Errors
     ///
@@ -487,9 +440,9 @@ impl Pulls {
         requested: &str,
         ticket: &BroadcastTicket,
     ) -> Result<PullGuard, Error> {
-        // Keyed by the name the client asked for, as its mount is. Two
-        // spellings of one ticket share the publisher's session, but are
-        // held apart.
+        // Keyed by what it pulls, so spellings of one ticket share a pull and
+        // count once toward the limits.
+        let key = pull_key(ticket);
         let local_name = requested.to_owned();
         let limits = self.shared.limits;
 
@@ -510,7 +463,7 @@ impl Pulls {
                     limit: limits.per_client
                 }));
             }
-            let (pull, dial) = match pulls.get(&local_name) {
+            let (pull, dial) = match pulls.get(&key) {
                 Some(pull) => (Arc::clone(pull), false),
                 None => {
                     if pulls.len() >= limits.total {
@@ -522,7 +475,7 @@ impl Pulls {
                         return Err(e!(Error::DialRateLimit));
                     }
                     let pull = Arc::new(Pull::new());
-                    pulls.insert(local_name.clone(), Arc::clone(&pull));
+                    pulls.insert(key.clone(), Arc::clone(&pull));
                     (pull, true)
                 }
             };
@@ -547,13 +500,13 @@ impl Pulls {
                     Ok((subscription, publisher)) => {
                         pull.dial.send_replace(Dial::Connected);
                         shared
-                            .hold(ticket, name, pull, subscription, publisher)
+                            .hold(ticket, key, name, pull, subscription, publisher)
                             .await;
                     }
                     Err(err) => {
                         // Retire it, so the next pull dials again.
                         warn!(local_name = %name, error = %err, "pull dial failed");
-                        shared.retire(&name, &pull);
+                        shared.retire(&key, &pull);
                         pull.dial.send_replace(Dial::Failed(Arc::new(err)));
                     }
                 }
@@ -645,6 +598,7 @@ impl Shared {
     async fn hold(
         &self,
         ticket: BroadcastTicket,
+        key: PullKey,
         local_name: String,
         pull: Arc<Pull>,
         mut current: Subscription,
@@ -656,7 +610,7 @@ impl Shared {
                     info!(%local_name, "nothing serves the pulled broadcast any more");
                     true
                 }
-                () = self.wait_idle(&local_name, &pull) => {
+                () = self.wait_idle(&key, &pull) => {
                     info!(%local_name, "pull went idle, retiring it");
                     false
                 }
@@ -665,13 +619,13 @@ impl Shared {
                 break;
             }
             if !pull.is_held() {
-                self.retire(&local_name, &pull);
+                self.retire(&key, &pull);
                 break;
             }
             match self.resolve_again(&ticket, &local_name).await {
                 Some(next) => current = next,
                 None => {
-                    self.retire(&local_name, &pull);
+                    self.retire(&key, &pull);
                     break;
                 }
             }
@@ -708,7 +662,7 @@ impl Shared {
     ///
     /// The final check runs under the lock that [`Pulls::pull`] takes a hold
     /// under, so a pull held during the linger keeps running.
-    async fn wait_idle(&self, local_name: &str, pull: &Arc<Pull>) {
+    async fn wait_idle(&self, key: &PullKey, pull: &Arc<Pull>) {
         loop {
             if pull.is_held() {
                 let mut holders = pull.holders.subscribe();
@@ -718,32 +672,29 @@ impl Shared {
             }
 
             // Quiet for now. Wait out the linger, then confirm under the lock.
-            tokio::time::sleep(self.linger).await;
+            tokio::time::sleep(self.limits.linger).await;
 
             let mut pulls = self.pulls.lock().expect("poisoned");
             if pull.is_held() {
                 continue;
             }
-            remove_current(&mut pulls, local_name, pull);
+            remove_current(&mut pulls, key, pull);
             return;
         }
     }
 
-    /// Drops `pull` from the map, if it is still the entry for `local_name`.
+    /// Drops `pull` from the map, if it is still the entry for `key`.
     ///
-    /// A retired pull may have been replaced by a fresh dial for the same name.
-    fn retire(&self, local_name: &str, pull: &Arc<Pull>) {
-        remove_current(&mut self.pulls.lock().expect("poisoned"), local_name, pull);
+    /// A retired pull may have been replaced by a fresh dial for the same ticket.
+    fn retire(&self, key: &PullKey, pull: &Arc<Pull>) {
+        remove_current(&mut self.pulls.lock().expect("poisoned"), key, pull);
     }
 }
 
-/// Removes the entry for `local_name` if it is `pull`.
-fn remove_current(pulls: &mut HashMap<String, Arc<Pull>>, local_name: &str, pull: &Arc<Pull>) {
-    if pulls
-        .get(local_name)
-        .is_some_and(|entry| Arc::ptr_eq(entry, pull))
-    {
-        pulls.remove(local_name);
+/// Removes the entry for `key` if it is `pull`.
+fn remove_current(pulls: &mut HashMap<PullKey, Arc<Pull>>, key: &PullKey, pull: &Arc<Pull>) {
+    if pulls.get(key).is_some_and(|entry| Arc::ptr_eq(entry, pull)) {
+        pulls.remove(key);
     }
 }
 
@@ -811,7 +762,7 @@ impl Drop for PublisherClaim {
                     peer = %self.publisher.fmt_short(),
                     "last pull of the publisher retired, closing its session"
                 );
-                session.close(moq_net::Error::Cancel);
+                session.close(SessionError::Cancel.into());
             }
         }
     }
@@ -856,7 +807,7 @@ mod tests {
 
     #[test]
     fn owner_accepts_only_canonical_live_and_rooms_paths() {
-        let owner = |path: &Path| pull_layout().owner(path.as_str());
+        let owner = |path: &Path| crate::paths::ownership().owner(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[4; 32]).public();
         assert_eq!(owner(&path(&format!("live/{peer}/cam"))), Some(peer));

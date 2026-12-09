@@ -86,9 +86,9 @@ Use `auto` to fall back to software.
 
 ### The picture lags
 
-- Check the `Net` section of the stats overlay. A long round trip or loss
-  points at the link, and the player then holds more and steps down the
-  ladder.
+- Check the `Net` section of the stats overlay, which `irl watch --debug`
+  shows. A long round trip or loss points at the link, and the player then
+  holds more and steps down the ladder.
 - `--latency realtime` holds less than the default. `--latency smooth` holds
   more, which helps on Wi-Fi.
 - On a Raspberry Pi 4, the hardware decoder adds about 700 ms. Use
@@ -112,11 +112,29 @@ The browser has no usable WebTransport and fell back to WebSocket, which the
 media relay does not serve. Use Chromium, or Firefox 153 or newer. Safari does not
 work.
 
+### The media relay exits with "no access setting"
+
+The media relay needs to know who may read from it. Pass `--auth-key` or
+`--rcan-principal` for token holders, `--auth-public-subscribe` for a public
+area, or `--auth-open` for local use, which lets anyone who reaches the media
+relay read every broadcast. See [Access](relay.md#access).
+
 ### The media relay refuses a ticket
 
-The media relay pulls a ticket only for a session whose JWT grants reading its
-path, or for any session with `--open-pulls`. A media relay started with neither
-pulls nothing. See [Pulls](relay.md#pulls).
+The media relay pulls a ticket only for a session whose token lets it pull
+the ticket's path: a chain with `read` and `use` on it, from `irl rcan mint
+--pull`. With `--open-pulls` it pulls for any session it admits to read the
+path, a JWT holder included. A
+media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
+See [Pulls](relay.md#pulls).
+
+### `irl publish` says the media relay refused this node
+
+The media relay is private, and does not accept the token, or there is none.
+Pass a token with `--relay-token-file`: a JWT signed with the media relay's
+key, or an rcan chain from one of its principals. A chain also needs `--key`
+with the key its last link names. An expired token needs a fresh one. The
+[access rules](relay.md#access) list what the media relay accepts.
 
 ### `irl watch` cannot play a broadcast that is on the media relay
 
@@ -134,13 +152,13 @@ A library build without `capture`, `pipewire` and `render` needs none of them.
 
 ### Types from moq do not match
 
-Your crate builds a moq crate from another rev than iroh-live does. Use the
-same git rev, see [Install](../getting-started/install.md#use-the-library).
+Your crate builds a moq crate at another minor version than iroh-live does.
+Use the same version, see [Install](../getting-started/install.md#use-the-library).
 
 ### Why is iroh-live not on crates.io?
 
-It depends on moq's unreleased `main` branch, and a crate with git
-dependencies cannot be published. See
+It depends on `rcan` from git, and a crate with git dependencies cannot be
+published. See
 [Install](../getting-started/install.md#use-the-library).
 
 ## Known gaps
@@ -154,4 +172,5 @@ dependencies cannot be published. See
 - Not every feature has been tried on every platform. See
   [Platform support](platforms.md).
 - No node forwards another node's broadcasts. Only a media relay does.
-- A media relay cannot revoke an rcan chain or a JWT before it expires.
+- A media relay cannot revoke a JWT before it expires, except by removing its
+  key, nor an rcan chain, except by removing its principal and restarting.

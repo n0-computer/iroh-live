@@ -18,7 +18,7 @@ use iroh_live_node::{
     Session,
     policy::{self, Event, PeerRequest, Queue, Rejection},
 };
-use moq_net::{Prefix, Prefixes};
+use moq_net::{Prefix, Prefixes, SessionError};
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher};
@@ -498,7 +498,7 @@ async fn closing_a_session_cuts_the_peer_off() {
     let mut bob_reading = reading(&subscription.broadcast()).await;
 
     let session = step("alice sees bob", session_with(&alice.node, bob.id())).await;
-    session.close(moq_net::Error::Cancel);
+    session.close(SessionError::Cancel.into());
     ends("bob after alice closed the session", &mut bob_reading).await;
 
     alice.shutdown().await;
@@ -548,7 +548,7 @@ async fn a_queue_admits_a_token_within_the_grant_it_answers() {
         "bob connects with the token",
         bob.node.connect_with(
             alice.endpoint.addr(),
-            ConnectOptions::default().with_token("letmein"),
+            ConnectOptions::default().with_token("letmein".parse().expect("a token")),
         ),
     )
     .await
@@ -598,7 +598,7 @@ async fn a_queue_refuses_a_peer_without_a_token() {
             let reason = step("the refused session closes", session.closed()).await;
             assert!(
                 matches!(&reason, Error::SessionClosed { source, .. }
-                    if !matches!(source, moq_net::Error::Cancel)),
+                    if !matches!(source, moq_net::Error::Session(SessionError::Cancel))),
                 "a session without a token was admitted: {reason:#}"
             );
         }
@@ -832,7 +832,7 @@ async fn a_slow_decision_times_out() {
             let reason = step("the session closes", session.closed()).await;
             assert!(
                 matches!(&reason, Error::SessionClosed { source, .. }
-                    if matches!(source, moq_net::Error::Session(moq_net::SessionError::Timeout)
+                    if matches!(source, moq_net::Error::Session(SessionError::Timeout)
                         | moq_net::Error::Timeout)),
                 "not closed for the timeout: {reason:#}"
             );
@@ -1007,7 +1007,7 @@ async fn reset(subscriber: &mut moq_net::track::Subscriber) -> moq_net::Error {
 fn unauthorized(err: &moq_net::Error) -> bool {
     matches!(
         err,
-        moq_net::Error::Unauthorized | moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
+        moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
     )
 }
 
@@ -1293,11 +1293,19 @@ async fn a_pinned_subscribe_ignores_a_third_peer_with_an_overlapping_grant() {
 #[traced_test]
 async fn attaching_a_relay_with_an_unusable_url_fails() {
     let alice = Peer::spawn().await;
-    for url in ["ftp://relay.example/", "iroh://not-an-endpoint-id/"] {
+    // A node attaches to media relays over iroh only, by endpoint id.
+    for (url, why) in [
+        ("iroh://not-an-endpoint-id/", "endpoint id"),
+        ("https://relay.example/", "over iroh only"),
+        ("http://localhost:4443/", "over iroh only"),
+        ("moqt://relay.example/", "over iroh only"),
+        ("moql://relay.example/", "over iroh only"),
+        ("ftp://relay.example/", "over iroh only"),
+    ] {
         let config = iroh_live_node::RelayConfig::new(url.parse().expect("a URL"));
         let err = alice.node.attach_relay(config).expect_err(url);
         assert!(
-            matches!(err, Error::InvalidRelayUrl { .. }),
+            matches!(&err, Error::InvalidRelayUrl { reason, .. } if reason.contains(why)),
             "{url}: {err:#}"
         );
     }
