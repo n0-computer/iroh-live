@@ -145,7 +145,7 @@ impl<'a> PublishBuilder<'a> {
     /// the path has to lie under the peer group's root.
     pub fn to_peer_group(mut self, peer_group: &PeerGroup) -> Self {
         if let Place::Named { paths, .. } = &mut self.place {
-            *paths = Some(Arc::new(peer_group.paths().clone()));
+            *paths = Some(peer_group.paths().clone() as Arc<dyn PathConvention>);
         }
         self.audience(peer_group.audience())
     }

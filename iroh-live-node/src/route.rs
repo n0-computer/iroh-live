@@ -418,6 +418,19 @@ pub(crate) async fn subscribe(
     if node.shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
     }
+    // Under a peer group's root a member's broadcast comes from the member
+    // alone, never from a route another peer announced at its path.
+    if let Reach::Direct(peer) | Reach::Both(peer) = reach
+        && peer != node.shared.id
+        && node
+            .shared
+            .state
+            .lock()
+            .expect("poisoned")
+            .in_peer_group(&path)
+    {
+        return node.connect(peer).await?.subscribe(&path).await;
+    }
     let table = node.shared.table.consume();
     // A route the table already knows answers at once.
     if let Ok(broadcast) = table.request(&path, None).await {

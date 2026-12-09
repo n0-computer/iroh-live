@@ -12,7 +12,7 @@ use tracing::info;
 
 use crate::{
     Direction, Error, Grant, LinkId, NetworkPath, NetworkSample, SessionRequest, Subscription,
-    link::LatestSample, node::Shared, route, state::SessionKind,
+    link::LatestSample, node::Shared, route,
 };
 
 /// A direct session with a peer.
@@ -45,8 +45,6 @@ pub struct Session {
 pub(crate) struct SessionInner {
     pub(crate) link: LinkId,
     pub(crate) peer: EndpointId,
-    /// Whether the session is a forwarder session, and which side dialed it.
-    pub(crate) kind: SessionKind,
     pub(crate) direction: Direction,
     pub(crate) request: SessionRequest,
     pub(crate) connection: Connection,

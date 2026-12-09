@@ -6,6 +6,11 @@
 //! it when it accepts a session, after the peer's MoQ SETUP, and before it
 //! dials a peer. It decides each session on its own.
 //!
+//! [Peer groups](crate::peer_group) shape the grant the policy decides: under
+//! a peer group's root, a member publishes at its own paths and reads
+//! everything, whatever the grant says there, and another peer publishes
+//! nothing. Reject a session to keep a member out.
+//!
 //! To decide in the application, as a person who answers a call does, use a
 //! [`Queue`] and answer each [`Pending`] it yields. Raise
 //! [`NodeConfig::decide_timeout`](crate::NodeConfig::decide_timeout) then,

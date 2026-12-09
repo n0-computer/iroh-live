@@ -3663,7 +3663,6 @@ dependencies = [
 name = "iroh-live-node"
 version = "0.1.0"
 dependencies = [
- "blake3",
  "bytes",
  "data-encoding",
  "derive_more",

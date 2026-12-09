@@ -4,7 +4,9 @@
 //! [`PeerGroup::audience`] admits exactly them. Each member's node creates
 //! the peer group with the same root and the same member list. A member
 //! reads everything under the root, and publishes under
-//! `<root>/<member id>/`.
+//! `<root>/<member id>/`. Under the root the peer group decides alone what a
+//! peer may publish, whatever the node's policy grants there; a policy grant
+//! above the root still reaches beneath it.
 //!
 //! A peer group is not a MoQ group, the run of frames in a track.
 //!
@@ -23,7 +25,6 @@ use iroh::EndpointId;
 pub use moq_ext_access::PeerGroupId;
 use moq_net::{Path, Prefix};
 use n0_error::e;
-use n0_watcher::Watchable;
 use tracing::info;
 
 use crate::{
@@ -48,7 +49,8 @@ impl PeerGroupOptions {
     /// Returns these options with every member allowed to publish anywhere under the root.
     ///
     /// By default a member publishes only under `<root>/<member id>/`, so no
-    /// member can announce a path in another member's name.
+    /// member can announce a path in another member's name, as long as the
+    /// node's policy grants nothing above the root.
     #[must_use]
     pub fn with_open_paths(mut self) -> Self {
         self.open_paths = true;
@@ -86,12 +88,8 @@ pub(crate) struct PeerGroupInner {
     id: PeerGroupId,
     root: Path,
     /// Places a member's broadcasts at `<root>/<member>/<name>`.
-    paths: LivePaths,
+    paths: Arc<LivePaths>,
     options: PeerGroupOptions,
-    /// Tells this peer group from a later one with the same root.
-    handle: u64,
-    #[debug(skip)]
-    members: Watchable<BTreeSet<EndpointId>>,
     #[debug(skip)]
     shared: Weak<Shared>,
 }
@@ -104,14 +102,12 @@ impl Drop for PeerGroupInner {
         let Ok(mut state) = shared.state.lock() else {
             return;
         };
-        if state.remove_peer_group(self.id, self.handle) {
-            info!(root = %self.root, "peer group ended");
-        }
+        state.remove_peer_group(self.id);
     }
 }
 
 impl PeerGroup {
-    /// Returns the peer group's id, the hash of its root.
+    /// Returns the peer group's id, which no other peer group on this node ever takes.
     #[must_use]
     pub fn id(&self) -> PeerGroupId {
         self.inner.id
@@ -133,23 +129,15 @@ impl PeerGroup {
     ///
     /// Takes effect on every live session at once, as an audience change does.
     pub fn set_members(&self, members: impl IntoIterator<Item = EndpointId>) {
-        let shared = self.inner.shared.upgrade();
-        let own = shared.as_ref().map(|shared| shared.id);
+        let Some(shared) = self.inner.shared.upgrade() else {
+            return;
+        };
         let members: BTreeSet<EndpointId> = members
             .into_iter()
-            .filter(|member| Some(*member) != own)
+            .filter(|member| *member != shared.id)
             .collect();
-        if let Some(shared) = shared {
-            let mut state = shared.state.lock().expect("poisoned");
-            state.set_peer_group_members(self.inner.id, members.clone());
-        }
-        self.inner.members.set(members).ok();
-    }
-
-    /// Returns a watcher over the members, without this node's own id.
-    #[must_use]
-    pub fn members(&self) -> n0_watcher::Direct<BTreeSet<EndpointId>> {
-        self.inner.members.watch()
+        let mut state = shared.state.lock().expect("poisoned");
+        state.set_peer_group_members(self.inner.id, members);
     }
 
     /// Returns the path of `member`'s broadcast `name`, `<root>/<member>/<name>`.
@@ -177,20 +165,12 @@ impl PeerGroup {
     }
 
     /// Returns the convention that places members' broadcasts under the root.
-    pub(crate) fn paths(&self) -> &LivePaths {
+    pub(crate) fn paths(&self) -> &Arc<LivePaths> {
         &self.inner.paths
     }
 }
 
-/// Returns the id of the peer group with root `root`.
-pub(crate) fn peer_group_id(root: &Path) -> PeerGroupId {
-    PeerGroupId::from_bytes(blake3::derive_key(
-        "iroh-live peer group v1",
-        root.as_str().as_bytes(),
-    ))
-}
-
-/// Creates the peer group at `root`, or returns the one that exists, for [`Node::peer_group`].
+/// Creates the peer group at `root`, for [`Node::peer_group`].
 pub(crate) fn create(
     node: &Node,
     root: Path,
@@ -199,39 +179,44 @@ pub(crate) fn create(
     let shared = &node.shared;
     check_root(shared, &root)?;
     check_path(&root)?;
-    let prefix: Prefix = root.as_str().parse().map_err(|_| {
-        e!(Error::InvalidPath {
-            path: root.to_string()
-        })
-    })?;
-    let id = peer_group_id(&root);
+    let prefix: Prefix = root
+        .as_str()
+        .parse()
+        .expect("check_path accepts only valid prefixes");
     let mut state = shared.state.lock().expect("poisoned");
     if state.closed {
         return Err(e!(Error::ShutDown));
     }
-    if let Some(existing) = state.peer_groups.get(&id) {
-        if let Some(inner) = existing.group.upgrade() {
-            if inner.options != options {
-                return Err(e!(Error::PeerGroupExists { root }));
-            }
-            return Ok(PeerGroup { inner });
+    if let Some((&id, existing)) = state
+        .peer_groups
+        .iter()
+        .find(|(_, existing)| existing.root == root)
+    {
+        // Only counts the handles: an upgraded one could be the last, and
+        // its drop would take the lock this call holds.
+        if existing.group.strong_count() > 0 {
+            return Err(e!(Error::PeerGroupExists { root }));
         }
-        // The last handle is dropping and has not removed its entry yet. Its
-        // removal checks the handle, so it leaves the new peer group alone.
-        state.peer_groups.remove(&id);
+        // The last handle is dropping and has not removed its entry yet.
+        state.remove_peer_group(id);
     }
-    state.check_peer_group_root(id, &root)?;
-    let handle = state.next_id();
+    state.check_peer_group_root(&root)?;
+    let id = PeerGroupId(state.next_id());
+    let paths = Arc::new(LivePaths::with_root(prefix));
     let inner = Arc::new(PeerGroupInner {
         id,
         root: root.clone(),
-        paths: LivePaths::with_root(prefix),
+        paths: paths.clone(),
         options,
-        handle,
-        members: Watchable::new(BTreeSet::new()),
         shared: Arc::downgrade(shared),
     });
-    let entry = PeerGroupEntry::new(root.clone(), handle, inner.options.open_paths, &inner);
+    let entry = PeerGroupEntry {
+        root: root.clone(),
+        paths,
+        group: Arc::downgrade(&inner),
+        members: BTreeSet::new(),
+        open_paths: inner.options.open_paths,
+    };
     state.add_peer_group(id, entry);
     info!(%root, "peer group created");
     Ok(PeerGroup { inner })
