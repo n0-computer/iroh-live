@@ -344,6 +344,8 @@ impl Config {
         }
         // Grants are cut to the own paths only inside the domain, so own paths
         // outside it would stay open to token and public publish grants.
+        // Checked with one sample client, so a custom rule whose own paths
+        // change shape per client is not caught.
         let sample = iroh::SecretKey::from_bytes(&[1; 32]).public();
         let rule = &*self.path_ownership;
         if !rule.domain().covers(&rule.owned_paths(&sample)) {
