@@ -18,7 +18,6 @@ iroh = { workspace = true }
 iroh-gossip = { workspace = true }
 iroh-live-node = { workspace = true }
 iroh-smol-kv = { workspace = true }
-iroh-tickets = { workspace = true }
 # The chat window track, see `chat`.
 moq-json = { workspace = true }
 # TODO(upstream): `test-support` for `track::Subscriber::with_range`, which

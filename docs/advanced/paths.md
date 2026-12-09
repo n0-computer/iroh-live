@@ -68,7 +68,7 @@ that node's policy.
 # use iroh_live::{BroadcastTicket, Node, layout::LiveLayout};
 # fn f(node: Node, layout: LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
 let ticket = layout.ticket(node.id(), "hello")?;
-println!("{ticket}"); // ilv1:<endpoint id>/live/~/hello
+println!("{ticket}"); // irl:advey...
 let parsed: BroadcastTicket = ticket.to_string().parse()?;
 # Ok(())
 # }
@@ -82,14 +82,25 @@ through DNS and [pkarr](https://pkarr.org) (signed records published to a
 DHT) on the internet, and, with the default `mdns` feature, through mDNS on
 a local network. That also keeps the QR code small.
 
+The string is `irl:` and the base32 of a binary payload whose first
+field names the kind of ticket, broadcast or room, and the version of
+its fields. A newer iroh-live may write a kind or version an older one
+cannot read, which then fails with "this ticket needs a newer iroh-live,
+please upgrade". `Ticket` parses either kind. Parsing accepts either
+case, and `to_qr_string()` returns the uppercase form, which a QR code
+holds in fewer modules.
+
 A *call ticket* is a broadcast ticket for the `call` path. `irl call` prints
 one.
 
 ## Room tickets
 
 A `RoomTicket` holds a gossip topic and a list of *bootstrap members*, the
-members a new member joins through. `Room::ticket()` returns the room's ticket
-with this member listed, so share that one with the people who join.
+members a new member joins through. Its string is a ticket of the room kind,
+in the same `irl:` form as a broadcast ticket. Tickets of earlier versions,
+`ilv1:` and `room2`, are refused with a request for a new ticket.
+`Room::ticket()` returns the room's ticket with this member listed, so share
+that one with the people who join.
 
 A room ticket is a bearer secret: anyone who has it can join the room and
 read its broadcasts. Share it only with the people you invite.

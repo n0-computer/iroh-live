@@ -427,8 +427,8 @@ async fn a_pull_is_announced_under_the_name_that_was_asked_for() {
     let canonical = ticket.to_string();
     // The scheme is case-insensitive, so this is another spelling of the ticket.
     let bare = canonical
-        .strip_prefix("ilv1:")
-        .map(|rest| format!("ILV1:{rest}"))
+        .strip_prefix("irl:")
+        .map(|rest| format!("IRL:{}", rest.to_ascii_uppercase()))
         .expect("a ticket serializes with its scheme");
     assert_ne!(bare, canonical);
 

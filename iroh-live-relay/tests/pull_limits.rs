@@ -112,8 +112,8 @@ async fn spellings_of_one_ticket_share_a_pull() {
     let lower = ticket.to_string();
     // The scheme is case-insensitive, so this is another spelling of the ticket.
     let upper = lower
-        .strip_prefix("ilv1:")
-        .map(|rest| format!("ILV1:{rest}"))
+        .strip_prefix("irl:")
+        .map(|rest| format!("IRL:{}", rest.to_ascii_uppercase()))
         .expect("a ticket serializes with its scheme");
     let respelled: BroadcastTicket = upper.parse().expect("either case parses");
     assert_eq!(respelled, ticket);
