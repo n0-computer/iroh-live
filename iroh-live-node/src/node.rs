@@ -693,8 +693,8 @@ impl Node {
     /// Fails with [`Error::InvalidRelayUrl`] for a URL other than
     /// `iroh://<endpoint-id>/`, such as an `https://` one, unless the
     /// `relay-url` feature is on, with `Error::Relay` if that feature's client
-    /// cannot be set up, and with [`Error::ShutDown`] once the node has shut
-    /// down.
+    /// cannot be set up or no crypto provider is available, and with
+    /// [`Error::ShutDown`] once the node has shut down.
     ///
     /// # Panics
     ///

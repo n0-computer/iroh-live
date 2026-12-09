@@ -154,7 +154,8 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// installs rind there if nothing is installed yet. Such a process calls this
 /// before it builds a moq config, so the selected backend is installed before
 /// moq installs its fallback. With the `relay-url` feature, relay links by URL
-/// do so before they build their moq client.
+/// do so before they build their moq client, and refuse to attach when this
+/// returns `None`.
 ///
 /// # Examples
 ///

@@ -33,10 +33,7 @@ pub(super) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     let shared = &node.shared;
     // A relay that declares a hop of its own is matched by kind instead.
     let hop = node_id(&iroh::SecretKey::generate().public());
-    // The client's TLS config reads the process default, and moq installs
-    // rind there if nothing is installed. Install the selected backend first,
-    // for a node whose endpoint was not bound through `MoqPreset`.
-    crate::crypto_provider();
+    require_crypto_provider()?;
     // The same versions as an iroh dial, see `moq_transport_iroh::ALPN`.
     let mut tokio_config = moq_tokio::client::Config::default();
     tokio_config.connect.version = moq_transport_iroh::dial_versions();
@@ -69,6 +66,28 @@ pub(super) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
         inner.stop.clone(),
     );
     spawn_uplink(node, inner, uplink)
+}
+
+/// Why a relay link by URL is refused without a crypto provider.
+const NO_CRYPTO_PROVIDER: &str = "no rustls crypto provider: turn on a crypto-* feature \
+     or install a rustls crypto provider before attaching a media relay by URL";
+
+/// Installs the selected crypto backend, or fails if there is no provider.
+///
+/// The client's TLS config, and its `http://` bootstrap, read the process
+/// default, and moq installs rind there if nothing is installed. Later
+/// endpoint binds in the process would then run on rind instead of failing
+/// for want of a provider, so a node without a `crypto-*` feature and
+/// without an installed provider refuses the link. With a provider, this
+/// installs it first, for a node whose endpoint was not bound through
+/// `MoqPreset`.
+fn require_crypto_provider() -> Result<(), Error> {
+    match crate::crypto_provider() {
+        Some(_) => Ok(()),
+        None => Err(e!(Error::Relay {
+            source: Arc::new(AnyError::from_display(NO_CRYPTO_PROVIDER))
+        })),
+    }
 }
 
 /// Runs a moq-tokio relay link until its client gives up or `stop` is cancelled.
@@ -162,5 +181,33 @@ struct StopOnDrop(moq_tokio::Connecting);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         self.0.abort(SessionError::Cancel.into());
+    }
+}
+
+/// Tests of a build without a crypto backend.
+#[cfg(all(
+    test,
+    not(any(
+        feature = "crypto-ring",
+        feature = "crypto-aws-lc-rs",
+        feature = "crypto-rind"
+    ))
+))]
+mod no_backend_tests {
+    use rustls::crypto::CryptoProvider;
+
+    use super::*;
+
+    /// Without a backend and without an installed provider, a relay link by
+    /// URL is refused before moq-tokio can install rind as the default.
+    #[test]
+    fn a_url_relay_link_fails_without_a_provider() {
+        assert!(CryptoProvider::get_default().is_none());
+        let err = require_crypto_provider().expect_err("no crypto provider");
+        let Error::Relay { source, .. } = &err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(source.to_string(), NO_CRYPTO_PROVIDER);
+        assert!(CryptoProvider::get_default().is_none());
     }
 }
