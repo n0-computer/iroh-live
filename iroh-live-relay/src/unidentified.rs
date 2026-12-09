@@ -311,10 +311,7 @@ fn session_of(request: &moq_auth::Request, attached: bool) -> Result<SessionRequ
 /// Returns moq-relay's error for `rejection`: unavailable for the retryable code, forbidden otherwise.
 fn auth_error(rejection: Rejection) -> moq_relay::auth::Error {
     let reason = rejection.reason().to_owned();
-    if matches!(
-        (rejection.code(), unavailable()),
-        (moq_net::Error::Session(code), moq_net::Error::Session(unavailable)) if *code == unavailable
-    ) {
+    if *rejection.code() == unavailable() {
         moq_relay::auth::Error::Unavailable(reason)
     } else {
         moq_relay::auth::Error::Forbidden(reason)
@@ -331,10 +328,8 @@ mod tests {
     fn request(query: Option<&str>, setup: Option<&str>) -> moq_auth::Request {
         let mut request = moq_auth::Request::new("relay", moq_auth::Transport::Quic, "/");
         request.query = query.map(str::to_owned);
-        request.token = setup.map(|token| moq_auth::Token {
-            kind: moq_auth::Token::OUT_OF_BAND,
-            value: token.as_bytes().to_vec(),
-        });
+        request.token =
+            setup.map(|token| moq_auth::Token::new(moq_auth::Token::OUT_OF_BAND, token));
         request
     }
 

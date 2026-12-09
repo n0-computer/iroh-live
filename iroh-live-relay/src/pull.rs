@@ -36,6 +36,7 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{BroadcastTicket, Grant, Node, NodeConfig, PathClaim, Subscription, policy};
+use moq_net::SessionError;
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_watcher::Watcher;
@@ -761,7 +762,7 @@ impl Drop for PublisherClaim {
                     peer = %self.publisher.fmt_short(),
                     "last pull of the publisher retired, closing its session"
                 );
-                session.close(moq_net::Error::Cancel);
+                session.close(SessionError::Cancel.into());
             }
         }
     }

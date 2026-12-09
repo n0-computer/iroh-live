@@ -17,7 +17,7 @@ use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
     policy::{self, Authorization, Event, PeerRequest},
 };
-use moq_net::Prefix;
+use moq_net::{Prefix, SessionError};
 use moq_relay::cluster::Cluster;
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -91,7 +91,7 @@ impl IrohSessions {
             biased;
             () = self.shutdown.cancelled() => {
                 debug!("the relay stopped, refusing an iroh client");
-                return Err(AcceptError::from_err(moq_net::Error::Cancel));
+                return Err(AcceptError::from_err(moq_net::Error::from(SessionError::Cancel)));
             }
             admitted = self.admit(connection) => admitted?,
         };
@@ -115,7 +115,7 @@ impl IrohSessions {
             moq_transport_iroh::Transport::new(connection).map_err(AcceptError::from_err)?;
         let handshake = tokio::time::timeout(
             moq_transport_iroh::HANDSHAKE_TIMEOUT,
-            moq_net::Server::new().handshake(moq_net::time::Instant::now(), transport),
+            moq_net::Server::new().handshake(moq_net::clock::Instant::now(), transport),
         )
         .await
         .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
@@ -136,7 +136,7 @@ impl IrohSessions {
             }),
             Err(err) => {
                 info!(error = %err, "refusing an iroh client");
-                handshake.close(moq_net::Error::Unauthorized);
+                handshake.close(SessionError::Unauthorized.into());
                 return Err(AcceptError::from_err(err));
             }
         };
@@ -160,7 +160,7 @@ impl IrohSessions {
                 .is_some_and(|expires| expires <= SystemTime::now())
             {
                 return Err(policy::Rejection::new("the authorization expired")
-                    .with_code(moq_net::Error::Expired));
+                    .with_code(SessionError::Expired));
             }
             Ok((authorization, reads_ticket, decided))
         });
@@ -172,7 +172,7 @@ impl IrohSessions {
                     code = %rejection.code(),
                     "the policy rejected the iroh client",
                 );
-                handshake.close(rejection.code().clone());
+                handshake.close(rejection.code().clone().into());
                 return Err(AcceptError::from_err(rejection));
             }
         };
@@ -185,8 +185,9 @@ impl IrohSessions {
                 Some(mounted) => Some(mounted),
                 None => {
                     info!("refusing an iroh client whose ticket cannot be mounted");
-                    handshake.close(moq_net::Error::InvalidPath);
-                    return Err(AcceptError::from_err(moq_net::Error::InvalidPath));
+                    let refused = moq_net::Error::from(SessionError::ProtocolViolation);
+                    handshake.close(refused.clone());
+                    return Err(AcceptError::from_err(refused));
                 }
             },
             None => None,
@@ -209,7 +210,7 @@ impl IrohSessions {
                     Err(err) => {
                         info!(error = %err, "refusing the iroh client's pull");
                         let code = match err {
-                            crate::Error::PullDenied { .. } => moq_net::Error::Unauthorized,
+                            crate::Error::PullDenied { .. } => SessionError::Unauthorized.into(),
                             _ => moq_net::Error::TooManyRequests,
                         };
                         handshake.close(code);
@@ -246,6 +247,11 @@ impl IrohSessions {
             })
             .transpose()
             .map_err(AcceptError::from_err)?;
+        // No `requests()` here: on moq-lite-07 the session answers a token a
+        // client presents in band with AUTH_ERROR (unsupported), and grants its
+        // connection credential only what these scoped handles allow. A client
+        // with renewed tokens keeps the session and presents them on the redial
+        // that the expiry's GOAWAY asks for.
         let mut handshake = handshake;
         if let Some(serving) = serving {
             handshake = handshake.with_publisher(serving);
@@ -337,7 +343,7 @@ impl IrohSessions {
             start,
             pull_expires,
         } = end;
-        let run = moq_net::time::run(driver);
+        let run = moq_net::clock::run(driver);
         tokio::pin!(run);
         let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
         // Runs beside the driver so a slow policy never stalls the session; a
@@ -359,7 +365,7 @@ impl IrohSessions {
                     debug!(error = %err, "iroh session ended");
                     return;
                 }
-                () = self.shutdown.cancelled() => break Ending::Close(moq_net::Error::Cancel),
+                () = self.shutdown.cancelled() => break Ending::Close(SessionError::Cancel),
                 () = until(deadline) => {
                     // A client with a renewed token moves over; one without is
                     // refused when it dials again.
@@ -412,10 +418,10 @@ impl IrohSessions {
         }
         let code = match ending {
             Ending::Close(code) => code,
-            Ending::Reconnect => moq_net::Error::Cancel,
+            Ending::Reconnect => SessionError::Cancel,
         };
         // The driver keeps running, so the session can tell its peer.
-        session.abort(code);
+        session.abort(code.into());
         if tokio::time::timeout(CLOSE_GRACE, run).await.is_err() {
             warn!(grace = ?CLOSE_GRACE, "iroh session did not close in time");
         }
@@ -435,7 +441,7 @@ impl IrohSessions {
         for decided in recheck {
             let decision = self.decide(&decided.request).await;
             if let Err(rejection) = &decision
-                && matches!(rejection.code(), moq_net::Error::Timeout)
+                && matches!(rejection.code(), SessionError::Timeout)
             {
                 warn!(
                     timeout = ?DECIDE_TIMEOUT,
@@ -457,7 +463,7 @@ type Redecided = Result<Option<SystemTime>, Ending>;
 #[derive(Debug)]
 enum Ending {
     /// Closes the session with this code, which a client takes as a refusal of its token.
-    Close(moq_net::Error),
+    Close(SessionError),
     /// Sends a GOAWAY, so the client dials a new session with the same token.
     Reconnect,
 }
@@ -591,14 +597,14 @@ mod tests {
             reauthorized(&decided(&admitted), &admitted),
             Ok(None)
         ));
-        let expired = policy::Rejection::new("expired").with_code(moq_net::Error::Expired);
+        let expired = policy::Rejection::new("expired").with_code(SessionError::Expired);
         assert!(matches!(
             reauthorized(&Err(expired), &admitted),
-            Err(Ending::Close(moq_net::Error::Expired))
+            Err(Ending::Close(SessionError::Expired))
         ));
         assert!(matches!(
             reauthorized(&Err(policy::Rejection::new("gone")), &admitted),
-            Err(Ending::Close(moq_net::Error::Unauthorized))
+            Err(Ending::Close(SessionError::Unauthorized))
         ));
     }
 

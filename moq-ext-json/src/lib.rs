@@ -35,7 +35,7 @@ use std::{
 };
 
 use moq_json::snapshot;
-use moq_net::{Timestamp, time::Instant, track};
+use moq_net::{Timestamp, clock::Instant, track};
 use n0_error::stack_error;
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -281,7 +281,7 @@ impl<T: Serialize> ValueWriter<T> {
     ///
     /// # Errors
     ///
-    /// Fails with [`moq_net::Error::TimestampMismatch`] if the track has no
+    /// Fails with [`moq_net::StreamError::TimestampMismatch`] if the track has no
     /// [`timescale`](track::Info::timescale), since every update on it would.
     pub fn from_track(
         track: track::Producer,
@@ -289,7 +289,7 @@ impl<T: Serialize> ValueWriter<T> {
     ) -> Result<Self, ValueError> {
         let info = track.info().clone();
         if info.timescale.is_none() {
-            return Err(moq_net::Error::TimestampMismatch.into());
+            return Err(moq_net::Error::from(moq_net::StreamError::TimestampMismatch).into());
         }
         Ok(Self {
             shared: Arc::new(Mutex::new(Shared {
@@ -322,13 +322,13 @@ impl<T: Serialize> ValueWriter<T> {
     /// Publishes `value` at `at`, a time the caller chose.
     ///
     /// The caller owns the order: an `at` that starts a group at or before
-    /// the previous group fails with [`moq_net::Error::TimestampMismatch`]. A
+    /// the previous group fails with [`moq_net::StreamError::TimestampMismatch`]. A
     /// later [`update`](Self::update) stamps after `at`.
     ///
     /// # Errors
     ///
     /// As [`update`](Self::update), and fails with
-    /// [`moq_net::Error::TimestampMismatch`] for an `at` the track cannot
+    /// [`moq_net::StreamError::TimestampMismatch`] for an `at` the track cannot
     /// take.
     pub fn update_at(&self, value: &T, at: Timestamp) -> Result<Option<usize>, ValueError> {
         let mut shared = self.lock();

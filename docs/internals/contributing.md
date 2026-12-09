@@ -125,7 +125,7 @@ command test of `iroh-live-relay` and the doctests of `iroh-live-doc-tests`.
 Together they check:
 
 - every relative link and anchor in the repository's Markdown,
-- that every moq rev in the docs matches the root `Cargo.toml`, and that
+- that every moq version in the docs matches the root `Cargo.toml`, and that
   every Cargo feature of `iroh-live` and `iroh-live-cli` is in
   [Crates and features](../reference/features.md),
 - that every Rust block compiles,
