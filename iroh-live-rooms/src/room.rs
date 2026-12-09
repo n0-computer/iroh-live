@@ -7,7 +7,7 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{Node, PublishBuilder, Subscription, peer_group::PeerGroup};
+use iroh_live_node::{Node, PublishBuilder, Reach, Subscription, peer_group::PeerGroup};
 use moq_net::Path;
 use n0_error::e;
 use n0_watcher::{Watchable, Watcher};
@@ -180,17 +180,6 @@ impl Room {
         }
     }
 
-    /// Returns the peer group the room runs on.
-    ///
-    /// Only for tests that publish into the room past [`publish`](Self::publish),
-    /// such as a member forging another's broadcast.
-    #[cfg(feature = "test-util")]
-    #[doc(hidden)]
-    #[must_use]
-    pub fn peer_group(&self) -> &PeerGroup {
-        &self.inner.peer_group
-    }
-
     /// Returns a ticket for this room with this member as its bootstrap peer.
     #[must_use]
     pub fn ticket(&self) -> RoomTicket {
@@ -257,23 +246,25 @@ impl Room {
     /// Reads what the member itself announces on that session, so no other
     /// peer can stand in for it. Waits until [`state`](Self::state) lists
     /// `peer` and the member announces `name`, so bound the wait if the
-    /// member may never join or publish it.
+    /// member may never join or publish it. For this member's own id, reads
+    /// its own publication at once.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::Left`] once the room was left, and with
     /// [`Error::Node`] for a name that is empty or holds a `/`, if the member
-    /// cannot be dialed, or if the session ends before the member announces
-    /// `name`.
+    /// cannot be dialed, if the session ends before the member announces
+    /// `name`, or if this member does not publish `name` itself.
     pub async fn subscribe(&self, peer: EndpointId, name: &str) -> Result<Subscription, Error> {
         let path = self.path_for(peer, name)?;
         // The node grants a peer its room paths only while the room lists it.
+        // The state never lists this member, whose own read does not wait.
         let (mut state, mut done) = (self.inner.state.watch(), self.inner.done.watch());
         loop {
             if done.get() {
                 return Err(e!(Error::Left));
             }
-            if state.get().members.contains_key(&peer) {
+            if peer == self.inner.me || state.get().members.contains_key(&peer) {
                 break;
             }
             tokio::select! {
@@ -281,8 +272,8 @@ impl Room {
                 _ = done.updated() => {}
             }
         }
-        let session = self.inner.node.connect(peer).await?;
-        Ok(session.subscribe(path).await?)
+        // Under the room's root the node reads over the session with `peer`.
+        Ok(self.inner.node.subscribe(path, Reach::Direct(peer)).await?)
     }
 
     /// Sets the name other members see, or clears it.

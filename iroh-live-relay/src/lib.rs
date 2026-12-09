@@ -199,7 +199,7 @@ pub struct AuthConfig {
     /// Lets this auth server admit unidentified clients, and makes the relay private.
     ///
     /// The server alone decides unidentified clients, so --max-token-lifetime,
-    /// --max-session and the own-path rule for `live/` and `rooms/` then hold
+    /// --max-session and the path rule for `live/` and `rooms/` then hold
     /// for iroh clients only; the server must never grant publishing there.
     /// iroh clients still need a token that --auth-key or --rcan-principal
     /// verifies.
@@ -227,7 +227,7 @@ pub struct AuthConfig {
     ///
     /// A prefix covers its path and every path beneath it; `""` covers every
     /// path. Wildcards are refused, and a publish prefix may not reach
-    /// `live/` or `rooms/` own paths.
+    /// `live/` own paths or the reserved `rooms/`.
     #[arg(
         id = "auth_public_publish",
         long = "auth-public-publish",
@@ -275,7 +275,7 @@ pub struct AuthConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum OwnPaths {
-    /// No client: a token grants what it states, limited to own paths under `live/` and `rooms/`.
+    /// No client: a token grants what it states, limited to own paths under `live/`, and never `rooms/`.
     #[default]
     None,
     /// Every client, with or without a token, which lets anyone publish.

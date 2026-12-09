@@ -30,7 +30,7 @@ fn publish_counter(
     name: &str,
 ) -> Result<(Publication, AbortOnDropHandle<()>), iroh_live_rooms::Error> {
     let publication: Publication = room.publish(name)?.build()?;
-    let writer = counting_into(publication.broadcast(), 0);
+    let writer = counting_into(publication.broadcast());
     Ok((publication, writer))
 }
 
@@ -49,10 +49,8 @@ fn lists(member: EndpointId, name: &'static str) -> impl Fn(&RoomState) -> bool 
     }
 }
 
-/// Writes a counter into `broadcast`'s data track every 20 ms, from `first`.
-///
-/// A distinct `first` tells two broadcasts apart.
-fn counting_into(broadcast: &broadcast::Producer, first: u32) -> AbortOnDropHandle<()> {
+/// Writes a counter into `broadcast`'s data track every 20 ms.
+fn counting_into(broadcast: &broadcast::Producer) -> AbortOnDropHandle<()> {
     let mut track = broadcast
         .create_track(
             DATA_TRACK,
@@ -60,7 +58,7 @@ fn counting_into(broadcast: &broadcast::Producer, first: u32) -> AbortOnDropHand
         )
         .expect("data track");
     let writer = tokio::spawn(async move {
-        for counter in first.. {
+        for counter in 0u32.. {
             if track
                 .write_frame(moq_net::frame::Frame::new(
                     Timestamp::from(moq_net::clock::Instant::now()),
@@ -326,7 +324,7 @@ async fn room_broadcasts_are_private() {
     let private_path = room_a.path_for(a, "cam").expect("a path");
     // At a's own live path, outside the room.
     let public: Publication = peer_a.node.publish("public").build().expect("publish");
-    let _public_writer = counting_into(public.broadcast(), 0);
+    let _public_writer = counting_into(public.broadcast());
     wait_for_state(&room_b, "b sees a's cam", lists_cam(a)).await;
     room_b
         .subscribe(a, "cam")
@@ -793,68 +791,59 @@ async fn a_peer_group_over_rooms_fails_the_join() {
     peer.shutdown().await;
 }
 
-/// A counter offset that tells a forged broadcast's frames from the real one's.
-const FORGED: u32 = 1_000_000;
-
-/// A member cannot publish at another member's room path.
+/// A room keeps each member to its own room paths, so no member can forge another's broadcast.
 ///
-/// Each member's grant keeps it to its own room scope, so the forgery never
-/// enters c's route table, and c reads the real broadcast through it.
+/// c's grant for its session with mallory covers mallory's room paths and
+/// none of b's, so a broadcast mallory announces at b's path never enters
+/// c's route table.
 #[tokio::test]
 #[traced_test]
-async fn a_member_cannot_forge_anothers_broadcast() {
-    let (peer_b, room_b, peer_c, room_c) = two_peers_in_room().await;
+async fn a_member_may_publish_only_at_its_own_room_paths() {
+    let (peer_b, _room_b, peer_c, room_c) = two_peers_in_room().await;
     let mallory = Peer::spawn().await;
-    let room_m = mallory.join(&room_b.ticket(), "mallory").await;
-    let b = peer_b.id();
-    let path = room_b.path_for(b, "cam").expect("a path");
-    let forgery: Publication = mallory
-        .node
-        .publish_at(path.as_str())
-        .audience(room_m.peer_group().audience())
-        .build()
-        .expect("publish at b's path");
-    let _forger = counting_into(forgery.broadcast(), FORGED);
-    tokio::time::timeout(TIMEOUT, mallory.node.connect(peer_c.endpoint.addr()))
-        .await
-        .expect("timed out connecting")
-        .expect("connect");
-
-    let mut following = peer_c
-        .node
-        .origin()
-        .follow(path.as_str(), None)
-        .expect("follow the path");
-    let routed = tokio::time::timeout(Duration::from_secs(2), following.available()).await;
-    assert!(routed.is_err(), "the forgery reached c's table");
-
-    let _cam = publish_counter(&room_b, "cam").expect("publish");
-    wait_for_state(&room_c, "c sees b's cam", lists_cam(b)).await;
-    // Through the table, where a forgery would land, not the session with b.
-    let subscription = tokio::time::timeout(TIMEOUT, peer_c.node.subscribe(path, Reach::Direct(b)))
-        .await
-        .expect("timed out subscribing")
-        .expect("subscribe");
-    let mut track = subscription
-        .broadcast()
-        .track(DATA_TRACK)
-        .expect("data track")
-        .subscribe(None)
-        .await
-        .expect("subscribe to the track")
-        .ordered();
-    let mut group = tokio::time::timeout(TIMEOUT, track.next_group())
-        .await
-        .expect("timed out reading")
-        .expect("track failed")
-        .expect("track ended");
-    let frame = group.read_frame().await.expect("group").expect("a frame");
-    let value = u32::from_be_bytes(frame.payload[..].try_into().expect("4 bytes"));
-    assert!(value < FORGED, "c read the forgery");
+    // Through c, so c learns of mallory from mallory itself.
+    let _room_m = mallory.join(&room_c.ticket(), "mallory").await;
+    let (b, m) = (peer_b.id(), mallory.id());
+    wait_for_state(&room_c, "c sees mallory", |state| {
+        state.members.contains_key(&m)
+    })
+    .await;
+    let session = step(
+        "timed out connecting",
+        peer_c.node.connect(mallory.endpoint.addr()),
+    )
+    .await
+    .expect("connect");
+    let grant = session.grant();
+    let cam = |member| room_c.path_for(member, "cam").expect("a path");
+    assert!(grant.allows_publish(cam(m).as_str()), "{grant:?}");
+    assert!(!grant.allows_publish(cam(b).as_str()), "{grant:?}");
 
     mallory.shutdown().await;
     peer_b.shutdown().await;
     peer_c.shutdown().await;
+}
+
+/// A member's subscribe to itself reads its own broadcast at once, and fails without one.
+#[tokio::test]
+#[traced_test]
+async fn a_subscribe_to_this_member_reads_its_own_broadcast() {
+    let peer = Peer::spawn().await;
+    let room = peer.join(&RoomTicket::generate(), "alice").await;
+    let me = peer.id();
+    let err = step("timed out subscribing", room.subscribe(me, "cam"))
+        .await
+        .expect_err("nothing is published");
+    assert!(
+        matches!(err, Error::Node(iroh_live_node::Error::NoRoute { .. }, ..)),
+        "{err:#}"
+    );
+    let _cam = publish_counter(&room, "cam").expect("publish");
+    step("timed out subscribing", room.subscribe(me, "cam"))
+        .await
+        .expect("reads its own cam");
+
+    peer.shutdown().await;
 }
 
 /// A member whose gossip map subscription restarts keeps its members and their broadcasts.

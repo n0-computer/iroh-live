@@ -2218,7 +2218,7 @@ async fn a_relay_with_a_key_and_a_principal_takes_either() {
     chain_holder.shutdown().await;
 }
 
-/// On a private relay, a token's publish grant reaches `live/` and `rooms/` only at the holder's own paths.
+/// On a private relay, a token's publish grant reaches `live/` only at the holder's own paths, and never `rooms/`.
 ///
 /// A chain with `write` on every path and a JWT that publishes `''` publish
 /// at the holder's own paths, never at another publisher's, so a viewer of

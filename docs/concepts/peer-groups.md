@@ -89,6 +89,7 @@ who is there, and carries chat and shared values. A peer group is the
 lower layer under it: each room runs on a peer group at `rooms/<room id>`,
 and the room sets the member list from its gossip announcements.
 `Room::publish` publishes into that peer group. Do not create a peer group
-of your own under `rooms`: one that covers it fails every join with
-`PeerGroupOverlap`, and one at a room's root is the room's own, whose
-member list the room sets. See [Run a room](../guides/rooms.md).
+of your own under `rooms`: one that covers `rooms` or lies under a room's
+root fails that room's joins with `PeerGroupOverlap`, and one at a room's
+root fails them with `PeerGroupExists`. While a room is joined, its root
+is taken. See [Run a room](../guides/rooms.md).

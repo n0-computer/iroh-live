@@ -217,9 +217,13 @@ impl Rooms {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::Node`] if the peer group cannot be created, such
-    /// as when a peer group of this node covers `rooms`, and with
-    /// [`Error::Gossip`] if the gossip topic cannot be joined.
+    /// Fails with [`Error::Node`] if the peer group cannot be created: with
+    /// `PeerGroupOverlap` when a peer group of this node covers `rooms` or
+    /// lies under the room's root, with `PeerGroupExists` when the
+    /// application holds a peer group at the room's root, and with
+    /// `NotPeerGroupAudience` when a publication under the root outlived an
+    /// earlier [`Rooms`]. Fails with [`Error::Gossip`] if the gossip topic
+    /// cannot be joined.
     pub async fn join(
         &self,
         ticket: &RoomTicket,
