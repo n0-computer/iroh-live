@@ -52,11 +52,11 @@ key, see [`irl run`](../reference/cli.md#irl-run).
 
 `RemoteBroadcast::mux_source()` hands a subscribed broadcast to moq-mux's
 exporters. It needs the `record` feature, which `full` includes, and a direct
-dependency on `moq-mux` at the same rev as iroh-live's (see
+dependency on `moq-mux` at the same version as iroh-live's (see
 [Install](../getting-started/install.md#use-the-library)):
 
 ```toml
-moq-mux = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
+moq-mux = "0.22"
 ```
 
 ```rust,no_run

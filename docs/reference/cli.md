@@ -1,16 +1,18 @@
 # `irl` reference
 
-The `irl` binary is in the `iroh-live-cli` crate. It has seven commands:
-`devices`, `publish`, `watch`, `call`, `room`, `record`, and `run`.
+The `irl` binary is in the `iroh-live-cli` crate. It has nine commands:
+`devices`, `publish`, `key`, `rcan`, `watch`, `call`, `room`, `record`, and
+`run`.
 
 Every feature but `qlog` is on by default, and the Linux-only ones compile to
 nothing on macOS and Windows. The [features reference](features.md#iroh-live-cli) lists
 them. `record` and `run` never open a window.
 
-Every command reads its key from `IROH_SECRET` when it is set, so its
-tickets survive a restart, and its log filter from `RUST_LOG`. Without
-`RUST_LOG`, only errors are logged. See
-[Environment variables](#environment-variables).
+Every command that binds an endpoint reads its key from `IROH_SECRET` when
+it is set, unless `--key` names a stored key, so its tickets survive a
+restart. Every command reads its log filter from `RUST_LOG`. Logs go to
+stderr. Without `RUST_LOG`, `irl` logs its own warnings and every error, and
+`irl devices` logs nothing. See [Environment variables](#environment-variables).
 
 Every command stops on Ctrl+C, also with its window hidden. The first Ctrl+C
 leaves rooms, closes the broadcasts and then the endpoint, so peers learn at
@@ -19,12 +21,15 @@ exits anyway if the shutdown takes longer than five seconds.
 
 ## `irl devices`
 
-Lists the cameras, displays, and audio devices of this machine. Each line
-starts with the identifier that `--video`, `--audio`, and `--audio-output`
-take.
+Lists the cameras, screens, and audio devices of this machine, grouped by
+kind. Each heading names the flag that takes the identifiers below it,
+`--video`, `--audio`, or `--audio-output`, and each line starts with an
+identifier, followed by the device's name. An identifier too long for the
+column has the name on the line below it. Under each camera, its sizes and
+frame rates follow.
 
 Windows and applications are listed on macOS only. On Linux the desktop
-portal's picker comes first in the displays and windows sections, as
+portal's picker comes first in the screens and windows sections, as
 `screen:portal` and `window:portal`. The X11 displays follow it, or a note
 when they cannot be listed. The audio outputs section needs the `playback`
 feature. A build with the `rpicam` feature adds a Raspberry Pi camera section,
@@ -106,6 +111,9 @@ Transport:
 |---|---|
 | `--name <NAME>` | Broadcast name, as the ticket carries it (default: `hello`) |
 | `--relay <ENDPOINT_ID>` | Also push the broadcast to this media relay |
+| `--relay-token-file <PATH>` | Present the token in this file to `--relay`: a JWT or an rcan chain |
+| `--relay-token <TOKEN>` | Present this token to `--relay`. Prefer the file or the `IRL_RELAY_TOKEN` variable, since other users can read a command line. The variable counts only with `--relay` and without either flag |
+| `--key <NAME>` | Bind with the stored key of this name, which `irl key <NAME>` creates. A node that presents an rcan chain binds with the key the chain names |
 | `--no-serve` | Accept no incoming sessions and print no ticket. Only useful with `--relay` |
 | `--no-qr` | Do not print the QR code |
 
@@ -125,9 +133,13 @@ encoder opens. [Platform support](platforms.md) says which platform has which.
 drops. Every broadcast of the node with the `Granted` audience goes to the
 media relay. The link only publishes: it does not add the media relay's routes to this
 node's route table. The command prints the path at which viewers find the
-broadcast on the media relay. Use a media relay that keeps each publisher to its own
-paths, as [`iroh-live-relay`](relay.md) does. On one where anyone may publish anywhere, a
-viewer can be served a forgery.
+broadcast on the media relay. Use a media relay that keeps each publisher to
+its own paths, as [`iroh-live-relay`](relay.md) does: of the paths that name
+a publisher, an iroh client publishes only at its
+[own paths](relay.md#access), whatever its token grants, and a browser at
+none. On a media relay where anyone may publish anywhere, a viewer can be
+served a forgery. When a private media relay refuses the token, or the lack of one, the
+command prints why and exits with status 1.
 
 `--preview` draws the frames that go to the encoders, so it decodes nothing.
 `--video rpicam` cannot be previewed, because its frames arrive encoded. A
@@ -162,6 +174,60 @@ INFO capture frame rate requested. The device runs at the nearest rate it suppor
 `device`. Each rung logs the rate the device delivers on its
 `publishing video rendition` line.
 
+## `irl key`
+
+```text
+irl key <NAME>
+```
+
+Prints the public key of the stored key `NAME`, which is also the endpoint id
+of a node bound with it. The key lives in
+`<config dir>/iroh-live/secret_keys/<NAME>.key`, readable by this user only,
+and `irl key` creates it on first use. It is the only command that creates
+a key, so a mistyped name elsewhere fails instead of making a new key. `irl
+run` takes the same names in `secret_key_name`, and `irl publish --key`
+binds with one.
+
+## `irl rcan`
+
+`irl rcan` mints and delegates the rcan capability chains
+that a media relay's `--rcan-principal` accepts. See
+[Use tokens](../advanced/tokens.md#on-the-media-relay).
+
+```text
+irl rcan mint --key <NAME> --to <KEY> [--subscribe <PREFIX>]... [--subscribe-all] \
+  [--publish <PREFIX>]... [--all] [--pull] [--ttl <DURATION>] [--out <PATH>]
+irl rcan delegate <PATH> --key <NAME> --to <KEY> [--subscribe <PREFIX>]... [--subscribe-all] \
+  [--publish <PREFIX>]... [--pull] [--ttl <DURATION>] [--out <PATH>]
+```
+
+`mint` issues a new chain, signed with the principal's stored key
+`--key`, to the key `--to`. It needs `--subscribe`, `--subscribe-all`,
+`--publish` or `--all`, which grants both everywhere. `iroh-live-relay` keeps
+any chain's publishing to the holder's [own paths](relay.md#access) where
+paths name their owner. A prefix set cannot leave those roots out of every
+path, so there an `--all` chain publishes at the holder's own paths only; for
+more, pass `--subscribe-all` and a `--publish` for each prefix. Prefixes are absolute
+paths. An empty prefix is refused, since it would cover every path: say
+`--subscribe-all` for that. `--pull` lets the holder have a media relay pull
+tickets under its `--subscribe` prefixes, and is refused without them. In the chain,
+each prefix `P` is the resource `moq/P/`, with `read` for subscribing,
+`write` for publishing and `use` for pulling.
+
+`delegate` adds a link to the chain in `<PATH>`, a file or `-` for standard
+input, signed with the stored key its last link names. Without `--subscribe`
+or `--publish` the new link passes on the chain's whole grant, and `--pull`
+alone is refused. With them it grants exactly what they name, and the command
+refuses a grant wider than the chain's.
+
+Both print the chain as an `rcan2:` token, or write its binary form to
+`--out`, a new file readable by this user only, which they never overwrite.
+`--ttl` is how long the new link is valid (default: `1h`), such as `15m`,
+`8h` or `7d`. A media
+relay refuses a chain valid for longer than its `--max-token-lifetime`, 30
+days by default. Every command that reads a chain, `irl publish
+--relay-token-file` too, takes either form.
+
 ## `irl watch`
 
 Subscribes to a broadcast and plays it. `irl play` is an alias.
@@ -174,6 +240,7 @@ Subscribes to a broadcast and plays it. `irl play` is an alias.
 | `--no-video` | Play audio only. No window opens |
 | `--rendition <NAME>` | Play this rendition only, instead of adapting to the link |
 | `--fullscreen` | Start in fullscreen |
+| `--debug` | Show the stats overlay: link, decoding, audio and frame timing figures |
 | `--scan` | Read the ticket from a QR code held up to the camera |
 | `--scan-camera <SPEC>` | The camera `--scan` reads: `cam`, `cam:<id>`, or `rpicam` |
 | `--decoder <KIND>` | `auto` (default), `hardware` (`hw`), `software` (`sw`), or one backend: `videotoolbox`, `mediafoundation`, `mediacodec`, `nvdec`, `vaapi`, `v4l2`, `openh264` |
@@ -223,13 +290,14 @@ as the broadcast `call` and subscribe to the other's.
 | `<TICKET>` | The peer's call ticket. Omit to wait for a call |
 | `--decoder <KIND>` | As for `irl watch` |
 | `--latency <MODE>` | As for `irl watch` |
+| `--debug` | Show the stats overlay over the peer, as for `irl watch` |
 | `--scan-camera <SPEC>` | The camera the scan screen reads, as for `irl watch` |
 | `--no-qr` | Do not print the QR code |
 | `--fullscreen` | Start in fullscreen |
 
 Every capture and encoding flag of `irl publish` applies too, and describes
-what this node sends. `--decoder` and `--latency` describe how the peer's side
-plays.
+what this node sends. `--decoder`, `--latency` and `--debug` describe how the
+peer's side plays.
 
 The window starts on a waiting screen. It shows this node's ticket, a box to
 paste the peer's ticket into, and the local camera. Scanning the other side's
@@ -251,6 +319,7 @@ microphone into the room, shows the others in a grid, and has a chat panel.
 | `--display-name <NAME>` | The name the others see (default: this node's short endpoint id) |
 | `--decoder <KIND>` | As for `irl watch` |
 | `--latency <MODE>` | As for `irl watch` |
+| `--debug` | Show the stats overlay over each member's tile, as for `irl watch` |
 | `--no-qr` | Do not print the QR code |
 | `--fullscreen` | Start in fullscreen |
 
@@ -308,7 +377,8 @@ The session opens no window. A `[[recv]]` block plays audio and can record.
 
 ```toml
 # Optional. Keeps the endpoint id, and so the tickets, across runs. The key is
-# stored at <config dir>/iroh-live/secret_keys/<name>.key.
+# stored at <config dir>/iroh-live/secret_keys/<name>.key; create it with
+# `irl key studio`.
 secret_key_name = "studio"
 
 [[send]]
@@ -420,6 +490,7 @@ that `irl` writes. The media relay's variables are in the
 | Variable | Read by | Effect |
 |---|---|---|
 | `IROH_SECRET` | `irl`, `EndpointConfig::from_env()`, the examples and demos | The endpoint's secret key. Keeps the endpoint id, and so the tickets, across restarts |
+| `IRL_RELAY_TOKEN` | `irl publish --relay` | The token to present to the media relay, unless `--relay-token` or `--relay-token-file` gives one |
 | `RUST_LOG` | `irl`, `iroh-live-relay`, the examples | The log filter, see below |
 
 ### `IROH_SECRET`
@@ -443,7 +514,9 @@ key in a file with `iroh_live::load_or_create_secret_key(path)`.
 `RUST_LOG` takes a
 [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html):
 a default level, and levels per crate or module, separated by commas. Without
-it, `irl` and the examples log only errors, and the media relay logs at `info`.
+it, `irl` logs its own warnings and every error, as `error,irl=warn` does,
+`irl devices` logs nothing, the examples log only errors, and the media relay
+logs at `info`.
 
 ```sh
 RUST_LOG=info irl publish
@@ -472,7 +545,7 @@ Linux.
 
 | File | Written by | Holds |
 |---|---|---|
-| `<config dir>/iroh-live/secret_keys/<name>.key` | `irl run` with `secret_key_name` | A stored secret key, made on first use |
+| `<config dir>/iroh-live/secret_keys/<name>.key` | `irl key`, which `irl publish --key`, `irl rcan` and `irl run` with `secret_key_name` read | A stored secret key, readable by this user only |
 | `<config dir>/iroh-live/portal/screen.token`, `window.token` | `irl publish --video screen` or `window` on Linux | The desktop portal's restore token, so a later run can skip the picker |
 
 On Unix, each file is readable by its user only.

@@ -24,10 +24,11 @@ use crate::{Cli, Command, args::CaptureArgs, rendition};
 mod scan;
 
 /// Commands that are not checked: shell builtins and coreutils, downloads,
-/// toolchains and package managers, tools on a remote machine, an Android
-/// device or a Raspberry Pi, and the binaries the docs copy to a Pi.
+/// toolchains and package managers, moq-cli's `moq`, tools on a remote
+/// machine, an Android device or a Raspberry Pi, and the binaries the docs
+/// copy to a Pi.
 const UNCHECKED: &str = "cd chmod export ls mv reboot usermod \
-    apt curl git npm pacman rustup \
+    apt curl git npm pacman rustup moq \
     $ADB raspi-config rpicam-hello scp ssh ./pi-zero-demo ./publish-pi";
 
 /// The `cargo make` files whose tasks a `cargo make` command may name.
@@ -296,6 +297,8 @@ impl Context {
                 "<TICKET>" if is_room => self.room.clone(),
                 "<TICKET>" => self.ticket.clone(),
                 "<RELAY_ENDPOINT_ID>" => self.endpoint_id.clone(),
+                // A stored key's public key, as `irl key` prints it.
+                key if key.starts_with('<') && key.ends_with("_KEY>") => self.endpoint_id.clone(),
                 "<NAME>" => "720p".into(),
                 _ => word.replace("<id>", "0"),
             })

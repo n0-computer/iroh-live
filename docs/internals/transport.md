@@ -178,15 +178,15 @@ returns a `NetworkPath` summary of each open path, the selected one first.
 ## Relay links
 
 `Node::attach_relay(RelayConfig::new(url))` attaches to a media relay at an
-`iroh://` or `https://` URL. `https://` links use moq-tokio's client.
-`iroh://` links dial through the node's own endpoint, since moq-tokio has no
-iroh transport.
+`iroh://` URL, dialing it through the node's own endpoint. A node attaches to
+media relays over iroh only and refuses any other scheme with
+`Error::InvalidRelayUrl`.
 
-Both run moq-net's connect policy, `moq_net::Reconnect`. It redials with
+The link runs moq-net's connect policy, `moq_net::Reconnect`. It redials with
 jittered backoff, and on a GOAWAY it dials the replacement while the old
 session drains. The policy gives up when its first round of dials reaches no
 media relay, or when the media relay refuses tokens that have not changed
-since. An `iroh://` link then starts it again after a pause that doubles from
+since. The link then starts it again after a pause that doubles from
 1 s to 30 s, so it stays attached to a media relay that is down when it
 attaches.
 `RelayLink::status()` watches its `RelayStatus`.
@@ -197,10 +197,14 @@ knows into the node's route table. A node that only publishes through the
 media relay sets `RelayConfig::with_consume(false)`.
 
 `RelayConfig::tokens` are presented on every dial: the first in the MoQ SETUP,
-and also as `?jwt=` in the URL, since moq-lite-06 has no token field in its
-SETUP. A `jwt` already in the URL wins. `RelayLink::tokens()` returns the
-link's tokens, and `Tokens::set` replaces them for the live session and every
-later dial. A media relay that refused the old tokens is dialed again at once.
+and also as `?jwt=` in the URL, since moq-lite-06, the version a node dials,
+has no token field in its SETUP. A `jwt` already in the URL wins. `RelayLink::tokens()` returns the link's tokens, and
+`Tokens::set` replaces them for the live session and every later dial. A media
+relay that refused the old tokens is dialed again at once. A moq-lite-07
+client presents new tokens on the live session in band, on AUTH streams.
+`iroh-live-relay` takes no in-band tokens on its iroh sessions and answers
+them as unsupported, so such a client keeps its session and presents the new
+tokens on the redial the relay asks for when the old token expires.
 
 `NodeConfig::table` hands the node an existing route table instead of a new
 one. `iroh-live-relay` gives its pull node the cluster origin this way, so a
@@ -215,19 +219,25 @@ path generation.
 
 ## ALPN negotiation
 
-`moq_transport_iroh::ALPN` is the newest MoQ version this build speaks, and
-`moq_transport_iroh::alpns()` returns all of them, newest first. Mount the
-node under all of them, in that order: iroh's `Router` passes the ALPNs to
-the endpoint in the order they were registered, and TLS picks the server's
-first match. A dial offers only the newest. An ALPN this build
-does not speak fails with `UnsupportedAlpn`, which the node wraps as
-`Error::Transport`.
+`moq_transport_iroh::ALPN` is the newest MoQ version a dial offers, and
+`moq_transport_iroh::alpns()` returns every version this build speaks, newest
+first. Mount the node under all of them, in that order: iroh's `Router`
+passes the ALPNs to the endpoint in the order they were registered, and TLS
+picks the server's first match. A dial offers
+`moq_transport_iroh::dial_alpns()`: moq-lite-06 first and every older version
+after it, so it still reaches a peer built before moq-lite-06. A dial does not
+offer moq-lite-07 yet. On moq-lite-07 the dialing side closes its own session
+when it announces a broadcast outside the publish grant the peer answered its
+credential with, and a node serves every publication a peer may read, leaving
+it to the peer to take what it accepts. Accepting sessions still take
+moq-lite-07 from any client. An ALPN this build does not speak fails with
+`UnsupportedAlpn`, which the node wraps as `Error::Transport`.
 
 MoQ runs on raw QUIC, which has no request URI. So the request path and the
 token travel in the MoQ SETUP. The dialing node sets the token with moq-net's
 `Client::with_token`. The SETUP of moq-lite-06, the version iroh peers
-negotiate today, has no token field, so the token also rides the setup path
-as `?jwt=`. The accepting node reads the SETUP's token and falls back to that
+negotiate, has no token field, so the token also rides the setup path as
+`?jwt=`. The accepting node reads the SETUP's token and falls back to that
 query parameter. `SessionRequest::token` returns the result.
 
 An application that runs moq-net's client or server itself gets the same

@@ -64,9 +64,10 @@ features.
 
 ### iroh-live
 
-Only `crypto-aws-lc-rs` is on by default. `player` is the receive side,
-`publisher` the send side. A device feature turns on its side; a backend or codec feature
-turns on no side and applies to whichever side is on.
+`crypto-aws-lc-rs`, `rcan`, `mdns` and `portmapper` are on by default. `player`
+is the receive side, `publisher` the send side. A device feature turns on its
+side; a backend or codec feature turns on no side and applies to whichever side
+is on.
 
 | Feature | Enables | Implies | Platform |
 |---|---|---|---|
@@ -90,9 +91,11 @@ turns on no side and applies to whichever side is on.
 | `nvidia` | NVDEC with `player`, NVENC with `publisher` | no side | Linux |
 | `v4l2` | The V4L2 memory-to-memory H.264 codec of ARM SoCs, such as a Pi 4 | no side | Linux |
 | `rooms` | `iroh_live::rooms`, the `iroh-live-rooms` crate, and `RoomsNode` | | all |
-| `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs | | all |
-| `rcan` | `policy::RcanVerifier`, which verifies rcan capability chains | | all |
+| `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs with moq-auth, and so compiles rind in | | all |
+| `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains. On by default | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |
+| `mdns` | `Mdns` and `EndpointConfig::with_mdns`: peers on one network find each other through mDNS, without internet access. On by default. Without it, an endpoint id resolves only through pkarr and DNS | | all |
+| `portmapper` | iroh asks the local router for a port mapping over UPnP, PCP and NAT-PMP. On by default. Without it, connections rely on hole punching and iroh relays | | all |
 
 Without `player` or `publisher`, `iroh-live` is the node, tickets, layouts
 and calls, with no codec dependency. A `player`-only build has no
@@ -110,9 +113,10 @@ default on first use, before an endpoint or a moq config is built, and every
 endpoint `MoqPreset`, `MinimalPreset` and `EndpointConfig` build runs on that
 same provider. A provider the process installed before is kept and used
 instead, and a warning names it if it is not the selected backend. Two such
-installs come without the application asking: moq code that runs first
-installs rind, and rustls installs ring on the first `ClientConfig::builder()`
-when it has only its `ring` feature on, as through reqwest's `rustls-tls`.
+installs can come without the application asking: moq's own transports, as in
+a media relay built on moq-relay, install rind when they run first, and
+rustls installs ring on the first `ClientConfig::builder()` when it has only
+its `ring` feature on, as through reqwest's `rustls-tls`.
 
 iroh seals its QUIC tokens with the first TLS 1.3 suite of the provider,
 under a 32-byte key. rind lists AES-128-GCM first on CPUs with AES
@@ -122,33 +126,45 @@ first, iroh gets a copy with AES-256-GCM moved to the front, and moq keeps
 the process default.
 
 Features are additive, so a build can end up with more than one. ring wins
-over aws-lc-rs, as in iroh's own presets, and both win over rind. A build with
-none of them on uses rind, so `--no-default-features` builds what
-`crypto-rind` builds. Since `crypto-aws-lc-rs` is on by default, an app that
-asks for `crypto-rind` still runs on aws-lc-rs unless it also sets
+over aws-lc-rs, as in iroh's own presets, and both win over rind. Since
+`crypto-aws-lc-rs` is on by default, an app that asks for `crypto-ring` or
+`crypto-rind` still runs on aws-lc-rs unless it also sets
 `default-features = false`:
 
 ```toml
-iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-rind", "full"] }
+iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-ring", "rcan", "mdns", "portmapper", "full"] }
 ```
+
+`default-features = false` also turns `rcan`, `mdns` and `portmapper` off, so
+list them again, as above, if the app verifies or builds rcan chains, finds
+peers on the local network or wants port mappings.
+
+A build with none of the `crypto-*` features compiles no backend. It runs on
+the provider the application installs as rustls's process default before it
+binds an endpoint, such as one of its own. Without one, `crypto_provider`
+returns `None`, the presets set no provider, and binding the endpoint fails
+with iroh's `BindError::InvalidCryptoProvider`. Whether a bind works then
+depends on whether something installed a process default first, so an app
+that turns on no `crypto-*` feature installs its provider before it binds an
+endpoint.
 
 Any crate in the graph that depends on iroh-live, iroh-live-node or
 iroh-live-relay with default features turns aws-lc-rs back on, so a library
 should depend on them with `default-features = false` and leave the backend
-to the app. The workspace's own dependencies do so.
+to the app. The workspace's own dependencies do so, and each binary in the
+workspace names its backend: `irl` uses aws-lc-rs, the Raspberry Pi and
+Android demos use ring. Each binary names `mdns` and `portmapper` as well,
+which a library leaves to the app in the same way.
 
-moq requires rind, so it is compiled in with every backend. moq-auth's JWTs,
-the QUIC Retry tag and moq's self-signed certificates stay on rind whatever
-the feature. `crypto-rind` builds neither ring nor aws-lc-rs, and needs no C
-toolchain for TLS. `crypto-ring` and `crypto-aws-lc-rs` need a C compiler,
-for ring and for aws-lc-sys. aws-lc-sys needs CMake only for FIPS, no-asm,
-sanitizer or bindgen builds.
-
-aws-lc-rs is the default until rind's per-path QUIC keys
-(kixel-ai/rind#1278) are released, and the default then moves to
-`crypto-rind`. Until then, `crypto-rind` needs the root `Cargo.toml`'s
-`[patch.crates-io]` block for `rind` and `rind-rustls`. Without it,
-`crypto_provider` panics with a message that names the block. See [Install](../getting-started/install.md#use-the-library).
+rind is compiled in only where something asks for it: `crypto-rind`, the
+`jwt` feature, whose verifier runs on moq-auth and moq-auth on rind, and
+iroh-live-relay, which embeds moq-relay. Without them an app's graph holds
+neither rind nor moq's own QUIC stack. JWTs are for bearer tokens, the ones
+browsers and other clients without an iroh key present; between iroh nodes
+rcan chains do that job without rind. `crypto-rind` builds neither ring nor
+aws-lc-rs, and needs no C toolchain for TLS. `crypto-ring` and
+`crypto-aws-lc-rs` need a C compiler, for ring and for aws-lc-sys.
+aws-lc-sys needs CMake only for FIPS, no-asm, sanitizer or bindgen builds.
 
 iroh's `presets::N0` and `presets::Minimal` exist only with one of iroh's
 `tls-*` features, so a `crypto-rind` build does not have them. Use
@@ -170,7 +186,7 @@ VideoToolbox on macOS. See [Video codecs](codecs.md).
 ### iroh-live-cli
 
 `irl` always has `capture`, `file`, `playback`, `render`, `rooms` and
-`record`. Every other feature is on by default, so
+`record`. Every other feature but `qlog` is on by default, so
 `cargo install --path iroh-live-cli` builds every backend the platform can
 reach.
 
@@ -195,17 +211,24 @@ define them:
 | Crate | Features | Default |
 |---|---|---|
 | `moq-ext-publisher` | `capture`, `pulseaudio`, `aec`, `pipewire`, `file`, `rpicam`, `vaapi`, `nvidia`, `v4l2` | none |
-| `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2` | none |
+| `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2`, `test-util` | none |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
-| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs` |
-| `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog` | `crypto-aws-lc-rs` |
+| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`; `jwt` and `rcan`, forwarded to `moq-ext-access`; `mdns`; `portmapper` and `qlog`, forwarded to `iroh`; `test-util` | `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` |
+| `iroh-live-rooms` | `test-util` | none |
+| `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog`, `test-util` | `crypto-aws-lc-rs` |
+
+`moq-ext-access` keeps `rcan` off by default, since it does not assume a
+transport whose peers hold ed25519 keys. `iroh-live-relay` always builds the
+JWT and rcan verifiers. On `moq-ext-player`, `aec` is an alias of `playback`,
+which brings moq-audio's echo canceller; it is kept so that `aec` names the
+echo canceller on every crate that has one and `iroh-live`'s `aec` forwards
+to each.
 
 `moq-ext-publisher` and `moq-ext-player` encode and decode with no feature at
 all. They cannot open a device or draw until `capture`, `playback` or
-`render` is on. The `test-util` features of `iroh-live-node`,
-`moq-ext-player` and `iroh-live-rooms` hold test helpers and are not a public
-API.
+`render` is on. The `test-util` features hold test helpers and are not a
+public API.
 
 ### qlog
 

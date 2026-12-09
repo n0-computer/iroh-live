@@ -5,7 +5,8 @@
 //! authorization. A media relay's subscriber is the table tagged [`Link::Upstream`].
 //! Every link serves the table's local view, which hides both, so no route
 //! learned on one link is offered on another. Which link a route came from is
-//! the route's [`Source`].
+//! the node id its route reports,
+//! [`RouteInfo::peer_node`](origin::RouteInfo::peer_node).
 
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
@@ -13,7 +14,7 @@ use std::{
 };
 
 use moq_net::{
-    Identity, Path, Prefix, Prefixes, broadcast,
+    Identity, NodeId, Path, Prefix, Prefixes, broadcast,
     origin::{self, Link, RouteEvent, RouteKind},
 };
 use n0_error::e;
@@ -21,11 +22,10 @@ use n0_future::task::AbortOnDropHandle;
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{Instrument, debug, info, info_span};
 
 use crate::{
     BroadcastTicket, Error, LinkId, Node, PathClaim, Reach, ServingLink, Session, ValueReader,
-    handshake::{Hop, Source},
     node::Shared,
     publish::check_path,
     state::{LinkEntry, State},
@@ -42,8 +42,8 @@ const REASK_PAUSE: Duration = Duration::from_millis(100);
 /// moq moves the broadcast between routes of one identity without ending it.
 /// When another identity takes the path over, [`broadcast`](Self::broadcast)
 /// switches to what serves it now. moq-lite-06 names no identity on the wire,
-/// so each session mints its own: a move between a direct link and a media relay is
-/// such a switch, and readers of the old broadcast start over on the new. Cheap
+/// so each of its sessions mints its own: there a move between a direct link and a
+/// media relay is such a switch, and readers of the old broadcast start over on the new. Cheap
 /// to clone. For media, `iroh_live::media::SubscriptionExt::remote_broadcast` reads it
 /// as a `RemoteBroadcast` that adapts to the serving link.
 ///
@@ -91,7 +91,7 @@ struct SubscriptionInner {
 struct Routes {
     path: Path,
     announced: Option<origin::Routes>,
-    source: Option<Source>,
+    hop: Option<NodeId>,
 }
 
 impl Routes {
@@ -101,20 +101,37 @@ impl Routes {
         Self {
             path: path.clone(),
             announced,
-            source: None,
+            hop: None,
         }
     }
 
-    /// Returns where the route serving the path entered the node.
-    fn source(&mut self) -> Option<Source> {
+    /// Returns the hop of the link the route serving the path entered through.
+    fn hop(&mut self) -> Option<NodeId> {
         let announced = self.announced.as_mut()?;
         while let Some(event) = announced.try_next() {
             if event.announce.prefix == self.path {
-                self.source = live_route(&event).map(|announce| Source::of(&announce.route));
+                self.hop = live_route(&event).and_then(|announce| announce.route.peer_node());
             }
         }
-        self.source
+        self.hop
     }
+}
+
+/// Creates a route table and spawns its driver, which stops when the handle drops.
+///
+/// # Panics
+///
+/// Panics when called outside a Tokio runtime.
+pub(crate) fn spawn_table(config: origin::Config) -> (origin::Producer, AbortOnDropHandle<()>) {
+    let (table, driver) = origin::Producer::new(config);
+    let task = tokio::spawn(
+        async move {
+            let err = moq_net::clock::run(driver).await;
+            debug!(error = %err, "route table finished");
+        }
+        .instrument(info_span!("route_table")),
+    );
+    (table, AbortOnDropHandle::new(task))
 }
 
 /// Returns the routes `table` announces at `path` and beneath it.
@@ -125,7 +142,7 @@ fn routes_under(table: &origin::Consumer, path: &Path) -> Result<origin::Routes,
     let prefix = path
         .as_str()
         .parse::<Prefix>()
-        .map_err(|_| moq_net::Error::Unauthorized)?;
+        .map_err(|_| moq_net::StreamError::Unauthorized)?;
     Ok(table.scope("", &Prefixes::from(prefix))?.routes())
 }
 
@@ -278,8 +295,8 @@ impl Subscription {
         let link = match self.inner.pin {
             Some(link) => link,
             None => {
-                let source = self.inner.routes.lock().expect("poisoned").source()?;
-                state.link_for(source)?
+                let hop = self.inner.routes.lock().expect("poisoned").hop()?;
+                state.link_with_hop(hop)?
             }
         };
         Some((link, state.links.get(&link)?))
@@ -365,13 +382,13 @@ pub(crate) fn direct_view(table: &origin::Producer) -> origin::Consumer {
 pub(crate) async fn announced_by(
     view: &origin::Consumer,
     path: &Path,
-    from: impl Fn(Hop) -> bool,
+    from: impl Fn(NodeId) -> bool,
 ) -> Result<Identity, moq_net::Error> {
     let mut announced = routes_under(view, path)?;
     while let Some(event) = announced.next().await {
         if event.announce.prefix == *path
             && let Some(announce) = live_route(&event)
-            && Hop::of_route(Source::of(&announce.route)).is_some_and(&from)
+            && announce.route.peer_node().is_some_and(&from)
         {
             return Ok(announce.route.identity().clone());
         }
@@ -572,7 +589,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_cheaper_instance_taking_over_moves_the_subscription() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 5);
         let followed = Followed::start(&table, "cam", None).await;
         assert_eq!(followed.identity(), Some(first.identity()));
@@ -584,7 +601,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_ending_instance_hands_over_to_one_that_remains() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
         let second = route(&table, "cam", 5);
         let followed = Followed::start(&table, "cam", None).await;
@@ -597,7 +614,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_successor_that_routes_just_after_the_end_takes_over() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
         let followed = Followed::start(&table, "cam", None).await;
         // Long enough that the end is not a quick one.
@@ -612,7 +629,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_subscription_ends_once_nothing_serves_the_path() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let only = route(&table, "cam", 1);
         let followed = Followed::start(&table, "cam", None).await;
 
@@ -622,7 +639,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pinned_subscription_never_moves_to_another_instance() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 5);
         let followed = Followed::start(&table, "cam", Some(first.identity())).await;
 
@@ -635,7 +652,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pinned_subscription_stays_while_its_instance_serves() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
         let followed = Followed::start(&table, "cam", Some(first.identity())).await;
 

@@ -20,7 +20,7 @@ irl watch <TICKET>
 - `call`: place or answer a one-to-one video call.
 - `room`: join a room, publish, and watch everyone else.
 - `run`: run a multi-stream session described by a TOML file.
-- `devices`: list cameras, displays and audio devices.
+- `devices`: list cameras, screens and audio devices.
 
 `irl <command> --help` lists the options, and
 the [`irl` CLI reference](../docs/reference/cli.md) describes them all.
@@ -32,5 +32,6 @@ longer than five seconds.
 
 ## Features
 
-Every feature is on by default, and the Linux-only ones compile to nothing on
-macOS and Windows. [Cargo features](../docs/reference/features.md) lists them.
+Every feature but `qlog` is on by default, and the Linux-only ones compile to
+nothing on macOS and Windows.
+[Cargo features](../docs/reference/features.md) lists them.

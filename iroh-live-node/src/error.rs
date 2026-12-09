@@ -57,7 +57,7 @@ pub enum Error {
     /// The session ended.
     #[error("the session closed")]
     SessionClosed {
-        /// Is [`moq_net::Error::Cancel`] if either side closed it.
+        /// Is [`moq_net::SessionError::Cancel`] if either side closed it.
         #[error(source, std_err)]
         source: moq_net::Error,
     },
@@ -112,12 +112,6 @@ pub enum Error {
     InvalidRelayUrl {
         url: Box<url::Url>,
         reason: &'static str,
-    },
-    /// A relay link could not be set up.
-    #[error("the relay link failed")]
-    Relay {
-        #[error(source, std_err)]
-        source: Arc<AnyError>,
     },
     /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
     #[error("invalid broadcast ticket: {reason}")]
