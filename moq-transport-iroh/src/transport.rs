@@ -380,7 +380,7 @@ pub(crate) mod tests {
 
     pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
-    /// Returns an endpoint builder on rind, the crypto provider moq compiles in.
+    /// Returns an endpoint builder on rind, the tests' crypto provider.
     ///
     /// iroh's own presets exist only with one of its `tls-*` features, which
     /// this workspace leaves to the application.
