@@ -1,3 +1,5 @@
+| `mdns` | `Mdns` and `EndpointConfig::with_mdns`: peers on one network find each other through mDNS, without internet access. On by default. Without it, an endpoint id resolves only through pkarr and DNS | | all |
+| `portmapper` | iroh asks the local router for a port mapping over UPnP, PCP and NAT-PMP. On by default. Without it, connections rely on hole punching and iroh relays | | all |
 # Crates and features
 
 Most applications depend on `iroh-live` alone. It re-exports the node as
@@ -63,9 +65,10 @@ features.
 
 ### iroh-live
 
-`crypto-aws-lc-rs` and `rcan` are on by default. `player` is the receive side,
-`publisher` the send side. A device feature turns on its side; a backend or codec feature
-turns on no side and applies to whichever side is on.
+`crypto-aws-lc-rs`, `rcan`, `mdns` and `portmapper` are on by default. `player`
+is the receive side, `publisher` the send side. A device feature turns on its
+side; a backend or codec feature turns on no side and applies to whichever side
+is on.
 
 | Feature | Enables | Implies | Platform |
 |---|---|---|---|
@@ -128,17 +131,21 @@ over aws-lc-rs, as in iroh's own presets, and both win over rind. Since
 `default-features = false`:
 
 ```toml
-iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-ring", "rcan", "full"] }
+iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-ring", "rcan", "mdns", "portmapper", "full"] }
 ```
 
-`default-features = false` also turns `rcan` off, so list it again, as above,
-if the app verifies or builds rcan chains.
+`default-features = false` also turns `rcan`, `mdns` and `portmapper` off, so
+list them again, as above, if the app verifies or builds rcan chains, finds
+peers on the local network or wants port mappings.
 
 A build with none of the `crypto-*` features compiles no backend. It runs on
 the provider the application installs as rustls's process default before it
 binds an endpoint, such as one of its own. Without one, `crypto_provider`
 returns `None`, the presets set no provider, and binding the endpoint fails
-with iroh's `BindError::InvalidCryptoProvider`.
+with iroh's `BindError::InvalidCryptoProvider`. Whether a bind works then
+depends on whether something installed a process default first, so an app
+that turns on no `crypto-*` feature installs its provider before it binds an
+endpoint.
 
 Any crate in the graph that depends on iroh-live, iroh-live-node or
 iroh-live-relay with default features turns aws-lc-rs back on, so a library
@@ -205,7 +212,7 @@ define them:
 | `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2` | none |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
-| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs`, `rcan` |
+| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, `mdns`, and `portmapper` and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` |
 | `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog` | `crypto-aws-lc-rs` |
 
 `moq-ext-access` keeps `rcan` off by default, since it does not assume a

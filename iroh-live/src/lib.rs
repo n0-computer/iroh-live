@@ -131,6 +131,11 @@ router.shutdown().await?;
 //! and adds `RoomsNode`.
 //! Without a side the crate is the node, the layout, calls and endpoint
 //! setup.
+//!
+//! `mdns`, on by default, adds `Mdns` and finds peers on the local network
+//! without internet access. `portmapper`, on by default, asks the local router
+//! for port mappings over UPnP, PCP and NAT-PMP; without it, connections rely
+//! on hole punching and iroh relays.
 
 #![forbid(unsafe_code)]
 
@@ -196,11 +201,13 @@ pub mod media {
     pub use crate::room::RoomExt;
 }
 pub use iroh_live_node as node;
+#[cfg(feature = "mdns")]
+pub use iroh_live_node::Mdns;
 /// The moq-net this crate builds against.
 pub use iroh_live_node::moq_net;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
-    LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
+    LinkKind, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
     NodeConfig, Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session,
     Subscription, Token, UnpublishOnDrop, ValueError, ValueOpts, ValueReader, ValueWriter,
     crypto_provider, layout, load_or_create_secret_key,

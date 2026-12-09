@@ -17,8 +17,8 @@ iroh = { workspace = true }
 # handset on speakerphone has to subtract its own output from the microphone
 # or it publishes itself back. Video capture comes from Kotlin's CameraX.
 # ring as the crypto backend: iroh's own default, which cross-compiles with
-# the NDK's C compiler.
-iroh-live = { workspace = true, features = ["crypto-ring", "aec"] }
+# the NDK's C compiler. `mdns` and `portmapper` as in iroh-live's defaults.
+iroh-live = { workspace = true, features = ["crypto-ring", "aec", "mdns", "portmapper"] }
 # The EGL renderer and JNI handles.
 derive_more = { version = "2.1.1", features = ["debug"] }
 gles-yuv = { path = "../../gles-yuv" }

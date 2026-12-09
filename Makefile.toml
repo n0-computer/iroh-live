@@ -85,7 +85,7 @@ args = ["check", "--locked", "-p", "iroh-live", "--lib", "--no-default-features"
 [tasks.check-facade-subscribe-example]
 workspace = false
 command = "cargo"
-args = ["check", "--locked", "-p", "iroh-live", "--example", "subscribe_test", "--no-default-features", "--features", "player"]
+args = ["check", "--locked", "-p", "iroh-live", "--example", "subscribe_test", "--no-default-features", "--features", "player,mdns"]
 
 [tasks.check]
 description = "cargo check: all features, no-default-features, default features, relay, facade without media and each facade side"
