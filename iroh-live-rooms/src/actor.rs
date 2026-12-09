@@ -201,6 +201,9 @@ impl Actor {
         // Stopped first, so a refresh cannot write over the announcement that
         // says this member left.
         drop(announcer);
+        // Marks the room as leaving: `Rooms::join` then joins anew rather than
+        // returning this room, and further leave requests wait on `done`.
+        inbox.close();
         match exit {
             Exit::Stop => self.shut_down(false).await,
             Exit::Leave(reply) => {
