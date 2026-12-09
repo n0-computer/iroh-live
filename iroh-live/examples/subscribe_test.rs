@@ -8,7 +8,7 @@ use std::time::Duration;
 use clap::Parser;
 use iroh::EndpointId;
 use iroh_live::{
-    EndpointConfig, Mdns, Node,
+    EndpointConfig, Node,
     media::{PlayerConfig, SubscriptionExt},
     node::{Reach, RelayConfig},
 };
@@ -21,10 +21,10 @@ async fn main() -> n0_error::Result {
     let cli = Cli::parse();
 
     // The relay is the only peer, so skip mDNS.
-    let endpoint = EndpointConfig::default()
-        .with_mdns(Mdns::Off)
-        .bind()
-        .await?;
+    let config = EndpointConfig::default();
+    #[cfg(feature = "mdns")]
+    let config = config.with_mdns(iroh_live::Mdns::Off);
+    let endpoint = config.bind().await?;
     // Only dials, so it needs no router.
     let node = Node::new(endpoint.clone(), iroh_live::NodeConfig::default());
 

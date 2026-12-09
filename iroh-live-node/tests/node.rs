@@ -1304,11 +1304,19 @@ async fn a_pinned_subscribe_ignores_a_third_peer_with_an_overlapping_grant() {
 #[traced_test]
 async fn attaching_a_relay_with_an_unusable_url_fails() {
     let alice = Peer::spawn().await;
-    for url in ["ftp://relay.example/", "iroh://not-an-endpoint-id/"] {
+    // A node attaches to media relays over iroh only, by endpoint id.
+    for (url, why) in [
+        ("iroh://not-an-endpoint-id/", "endpoint id"),
+        ("https://relay.example/", "over iroh only"),
+        ("http://localhost:4443/", "over iroh only"),
+        ("moqt://relay.example/", "over iroh only"),
+        ("moql://relay.example/", "over iroh only"),
+        ("ftp://relay.example/", "over iroh only"),
+    ] {
         let config = iroh_live_node::RelayConfig::new(url.parse().expect("a URL"));
         let err = alice.node.attach_relay(config).expect_err(url);
         assert!(
-            matches!(err, Error::InvalidRelayUrl { .. }),
+            matches!(&err, Error::InvalidRelayUrl { reason, .. } if reason.contains(why)),
             "{url}: {err:#}"
         );
     }
