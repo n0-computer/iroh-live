@@ -1,8 +1,6 @@
-# The moq crates come from moq-dev/moq by git rev (`f0aaaac39`), set in
-# `[workspace.dependencies]` of the root `Cargo.toml`, and the root
-# `[patch.crates-io]` takes rind and rind-rustls from git. `Cargo.lock` pins
-# both, so the `--locked` jobs build what a local checkout builds. See
-# docs/getting-started/install.md.
+# The moq crates come from crates.io, set in `[workspace.dependencies]` of the
+# root `Cargo.toml`. `Cargo.lock` pins them, so the `--locked` jobs build what
+# a local checkout builds. See docs/getting-started/install.md.
 name: CI
 on:
   push:
@@ -121,36 +119,55 @@ jobs:
       - run: cargo check --locked -p iroh-live --tests --examples --no-default-features --features player
       - run: cargo check --locked -p iroh-live --tests --examples --no-default-features --features publisher
       # Each crypto backend alone. Its graph holds no other backend's crate,
-      # except rind, which moq always compiles in. The default features are
-      # crypto-aws-lc-rs alone until rind ships per-path QUIC keys.
+      # except rind in the relay, which moq-relay compiles in.
       - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-rind -- -D warnings
       - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-ring -- -D warnings
       - run: cargo clippy --locked -p iroh-live-node -p iroh-live -p iroh-live-relay --all-targets --no-default-features --features crypto-aws-lc-rs -- -D warnings
-      - name: No other crypto backend in each backend's graph
+      - name: No other crypto backend in each backend's graph, no rind in an app's
         run: |
           set -eu
-          # refuse <label> <crates> [cargo feature args]
+          # refuse <label> <crates> <cargo package and feature args>
           refuse() {
             label=$1 crates=$2
             shift 2
             # A failing cargo tree fails the step here, not in the grep.
-            tree=$(cargo tree --locked -p iroh-live -p iroh-live-relay "$@" \
+            tree=$(cargo tree --locked "$@" \
               --target all -e normal,build --prefix none -f '{p}')
             if grep -E "^($crates) " <<<"$tree"; then
               echo "::error::$label pulls in $crates"
               exit 1
             fi
           }
-          refuse crypto-rind 'ring|aws-lc-rs|aws-lc-sys|aws-lc-fips-sys' --no-default-features --features crypto-rind
-          refuse crypto-ring 'aws-lc-rs|aws-lc-sys|aws-lc-fips-sys' --no-default-features --features crypto-ring
-          refuse crypto-aws-lc-rs 'ring' --no-default-features --features crypto-aws-lc-rs
-          # The default features are crypto-aws-lc-rs alone.
-          refuse default 'ring'
+          both="-p iroh-live -p iroh-live-relay"
+          # rcan is a default feature, so each backend's graph keeps it.
+          refuse crypto-rind 'ring|aws-lc-rs|aws-lc-sys|aws-lc-fips-sys' $both --no-default-features --features crypto-rind,iroh-live/rcan
+          refuse crypto-ring 'aws-lc-rs|aws-lc-sys|aws-lc-fips-sys' $both --no-default-features --features crypto-ring,iroh-live/rcan
+          refuse crypto-aws-lc-rs 'ring' $both --no-default-features --features crypto-aws-lc-rs,iroh-live/rcan
+          # The default features are crypto-aws-lc-rs, rcan, mdns and portmapper.
+          refuse default 'ring' $both
+          # An app's graph holds neither rind nor moq's own QUIC stack. Only
+          # `crypto-rind` and `jwt` bring rind in, so they are not checked.
+          moq_quic='rind(-[a-z0-9-]+)?|kuic(-[a-z0-9-]+)?|moq-crypto|qmux|moq-tokio'
+          app="-p iroh-live-node -p iroh-live"
+          refuse app-default "$moq_quic" $app
+          # Without `mdns` and `portmapper`, the graph holds neither mDNS nor
+          # port mapping.
+          optional='mdns-sd|iroh-mdns-sd|portmapper|igd-next'
+          refuse app-ring "$moq_quic|$optional" $app --no-default-features --features crypto-ring,rcan
+          # The same holds with media, rooms and files on: no crate they add
+          # turns iroh's default features back on.
+          refuse app-nodefault-full "$optional" $app --no-default-features --features crypto-ring,rcan,iroh-live/full,iroh-live/rooms,iroh-live/file
+          refuse app-aws-lc-rs "$moq_quic" $app --no-default-features --features crypto-aws-lc-rs,rcan
+          refuse app-full "$moq_quic" $app --features iroh-live/full,iroh-live/rooms,iroh-live/file,iroh-live/qlog
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo nextest run --locked --profile ci --workspace
       # The workspace run is on the default aws-lc-rs, so the node's tests
-      # run again on rind, through the workspace's [patch.crates-io].
+      # run again on rind.
       - run: cargo nextest run --locked --profile ci -p iroh-live-node --no-default-features --features crypto-rind
+      # Without a backend binding fails. Every other build names one, also
+      # the workspace run, where the relay turns `crypto-rind` on, and only
+      # this test passes without one.
+      - run: cargo nextest run --locked --profile ci -p iroh-live-node --lib --no-default-features -E 'test(bind_fails_without_a_provider)'
       # The qlog test needs its feature, which the workspace run leaves off.
       - run: cargo nextest run --locked --profile ci -p iroh-live-node --features qlog --test qlog
       # nextest does not run doctests. Via iroh-live-doc-tests, this also
@@ -160,7 +177,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo make format-check
-      # Checks Markdown links and anchors, and the moq rev and feature list in docs.
+      # Checks Markdown links and anchors, and the moq version and feature list in docs.
       - run: cargo run --locked -p iroh-live-site -- check
 
   check-macos:

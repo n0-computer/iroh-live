@@ -12,6 +12,7 @@ use n0_error::{AnyError, stack_error};
 /// same failure. The node's errors sit in a [`Box`], since they are large.
 #[stack_error(derive, add_meta)]
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Error {
     /// The ticket's peer may not publish the ticket's path.
     ///
@@ -40,11 +41,14 @@ pub enum Error {
     /// The publisher did not announce the path in time.
     #[error("the publisher did not announce {path} within {timeout:?}")]
     Timeout { path: Path, timeout: Duration },
-    /// The session may not pull: it has no token that grants reading the ticket's path.
-    ///
-    /// See [`Access`](crate::pull::Access).
-    #[error("pulling a ticket through this relay needs a token that grants reading {path}")]
+    /// The session named a ticket whose path it may not read.
+    #[error("this session may not read {path}, the path of the ticket it named")]
     PullDenied { path: Path },
+    /// A session asked for a ticket whose peer does not own the ticket's path.
+    ///
+    /// A peer owns `live/<peer>/...` and `rooms/<peer>/...`.
+    #[error("{} does not own {path}", peer.fmt_short())]
+    NotOwner { path: Path, peer: EndpointId },
     /// The media relay already holds as many pulls as its limits allow.
     #[error("the relay already holds its limit of {limit} pulls")]
     PullLimit { limit: usize },
@@ -84,7 +88,10 @@ pub enum Error {
         #[error(source, std_err)]
         source: Arc<moq_auth::Error>,
     },
-    /// The media relay failed to start or stopped with an error.
+    /// The access configuration contradicts itself, or would admit nobody.
+    #[error("{message}")]
+    AccessConfig { message: String },
+    /// The moq relay failed to start or stopped with an error.
     #[error("the moq relay failed")]
     Relay {
         #[error(source, std_err)]

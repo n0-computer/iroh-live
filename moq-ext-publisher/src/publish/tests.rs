@@ -1,6 +1,6 @@
 //! The publish side's own transitions.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use moq_ext_sources::SlotState;
 
@@ -208,6 +208,335 @@ async fn a_pushed_audio_source_ends_when_its_senders_go() {
         .expect("the source is open");
     drop(sender);
     audio_becomes(&broadcast, SlotState::Ended).await;
+}
+
+/// The 48 kHz mono format of [`tone_frame`].
+const TONE_FORMAT: moq_ext_sources::AudioFormat = moq_ext_sources::AudioFormat {
+    sample_rate: 48_000,
+    layout: moq_audio::Layout::Mono,
+};
+
+/// Returns 20 ms of a 440 Hz tone in [`TONE_FORMAT`], as little-endian `f32` bytes.
+fn tone_frame() -> bytes::Bytes {
+    (0..960)
+        .flat_map(|index| {
+            let phase = index as f32 * 440.0 * std::f32::consts::TAU / 48_000.0;
+            (0.5 * phase.sin()).to_le_bytes()
+        })
+        .collect::<Vec<u8>>()
+        .into()
+}
+
+/// Pushes a [`tone_frame`] stamped `micros` into `sender`.
+fn push_tone(sender: &moq_ext_sources::FrameSender<moq_audio::Frame>, micros: u64) {
+    let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
+    sender
+        .push(moq_audio::Frame::new(timestamp, tone_frame()))
+        .expect("the source is open");
+}
+
+/// Publishes a pushed PCM source in [`TONE_FORMAT`] and waits until it runs.
+///
+/// Returns its sender, and the timings of the broadcast, taken before it starts.
+async fn publish_pushed(
+    broadcast: &LocalBroadcast,
+) -> (moq_ext_sources::FrameSender<moq_audio::Frame>, AudioTimings) {
+    let (sender, source) = AudioSource::push(TONE_FORMAT);
+    let timings = broadcast.audio_timings();
+    broadcast
+        .set_audio(source, AudioEncoding::pcm(TONE_FORMAT))
+        .expect("valid");
+    audio_becomes(broadcast, SlotState::Running).await;
+    (sender, timings)
+}
+
+/// Returns the next timing of `timings`, failing the test after [`TIMEOUT`].
+async fn next_timing(timings: &mut AudioTimings) -> AudioFrameTiming {
+    tokio::time::timeout(TIMEOUT, timings.next())
+        .await
+        .expect("a timing within the timeout")
+        .expect("the broadcast is alive")
+}
+
+/// Each pushed frame yields one timing with its timestamps, samples, format and packets.
+#[tokio::test]
+async fn audio_timings_cover_every_pushed_frame() {
+    let broadcast = LocalBroadcast::new();
+    let (sender, mut timings) = publish_pushed(&broadcast).await;
+
+    const FRAMES: u64 = 10;
+    let pushed_from = std::time::Instant::now();
+    for index in 0..FRAMES {
+        push_tone(&sender, 1_000_000 + index * 20_000);
+    }
+    let mut frames = Vec::new();
+    for _ in 0..FRAMES {
+        frames.push(next_timing(&mut timings).await);
+    }
+
+    for (index, timing) in frames.iter().enumerate() {
+        assert_eq!(
+            timing.source_timestamp.as_micros(),
+            Ok(1_000_000 + index as u128 * 20_000)
+        );
+        assert_eq!(timing.samples, 960);
+        assert_eq!(timing.format, TONE_FORMAT);
+        assert_eq!(timing.discontinuity, index == 0, "frame {index}");
+        assert_eq!(timing.dropped, 0);
+        assert!(!timing.muted);
+        let captured = timing
+            .captured_at
+            .expect("a pushed frame knows when it was pushed");
+        assert!(captured >= pushed_from);
+        assert!(captured <= timing.written_at);
+        assert!(timing.written_at <= timing.encoded_at);
+        // PCM in 20 ms packets: every 20 ms frame completes exactly one,
+        // which also shows the catalog stats are found by the track name.
+        assert_eq!(timing.packets, 1, "frame {index}");
+        assert!(timing.encoded_bytes >= 960 * 2, "frame {index}: {timing:?}");
+    }
+    for pair in frames.windows(2) {
+        assert!(pair[1].timestamp > pair[0].timestamp, "{pair:?}");
+        assert!(pair[1].written_at >= pair[0].written_at);
+    }
+    assert!(timings.try_next().is_none());
+    assert_eq!(timings.missed(), 0);
+}
+
+/// A muted frame is timed as muted, with the samples the source pushed.
+#[tokio::test]
+async fn audio_timings_mark_a_muted_frame() {
+    let broadcast = LocalBroadcast::new();
+    let (sender, mut timings) = publish_pushed(&broadcast).await;
+
+    push_tone(&sender, 1_000_000);
+    assert!(!next_timing(&mut timings).await.muted);
+    broadcast.set_audio_muted(true);
+    push_tone(&sender, 1_020_000);
+    let muted = next_timing(&mut timings).await;
+    assert!(muted.muted, "{muted:?}");
+    assert_eq!(muted.samples, 960);
+}
+
+/// Closing the broadcast ends its timings after the ones already sent.
+#[tokio::test]
+async fn audio_timings_end_when_the_broadcast_closes() {
+    let broadcast = LocalBroadcast::new();
+    let (sender, mut timings) = publish_pushed(&broadcast).await;
+
+    push_tone(&sender, 1_000_000);
+    let frames = || broadcast.stats().audio.map_or(0, |audio| audio.frames);
+    tokio::time::timeout(TIMEOUT, async {
+        while frames() < 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the frame is encoded");
+    broadcast.close();
+    tokio::time::timeout(TIMEOUT, broadcast.closed())
+        .await
+        .expect("the broadcast finishes");
+
+    // The handles are still alive, so only the close can end the stream.
+    let timing = tokio::time::timeout(TIMEOUT, timings.next())
+        .await
+        .expect("a timing within the timeout");
+    assert!(
+        timing.is_some(),
+        "the timing sent before the close comes first"
+    );
+    let end = tokio::time::timeout(TIMEOUT, timings.next())
+        .await
+        .expect("the stream ends after the close");
+    assert_eq!(end, None);
+    assert!(broadcast.audio_timings().try_next().is_none());
+}
+
+/// A generated tone is timed with rising timestamps, and a new source starts with a break.
+#[tokio::test]
+async fn audio_timings_follow_a_tone_across_sources() {
+    let broadcast = LocalBroadcast::new();
+    let mut timings = broadcast.audio_timings();
+    let tone =
+        || AudioSource::tone(440.0, moq_audio::Layout::Stereo).expect("the tone thread starts");
+    broadcast
+        .set_audio(tone(), AudioEncoding::voice())
+        .expect("valid");
+    let first = next_timing(&mut timings).await;
+    assert!(first.discontinuity, "a publication starts with a break");
+    let mut last = first;
+    let mut packets = first.packets;
+    for _ in 0..10 {
+        let timing = next_timing(&mut timings).await;
+        assert!(
+            timing.timestamp > last.timestamp,
+            "{last:?} then {timing:?}"
+        );
+        assert!(!timing.discontinuity, "{timing:?}");
+        assert_eq!(timing.samples, 960, "the tone makes 20 ms frames");
+        assert_eq!(timing.format.layout, moq_audio::Layout::Stereo);
+        assert!(timing.captured_at.is_some());
+        packets += timing.packets;
+        last = timing;
+    }
+    assert!(
+        packets >= 5,
+        "Opus published {packets} packets for 11 frames"
+    );
+
+    broadcast
+        .set_audio(tone(), AudioEncoding::voice())
+        .expect("valid");
+    tokio::time::timeout(TIMEOUT, async {
+        while !timings.next().await.expect("alive").discontinuity {}
+    })
+    .await
+    .expect("the new source starts with a break");
+}
+
+/// A stream that is never read loses old timings, and holds up neither the audio nor other streams.
+#[tokio::test]
+async fn stalled_audio_timings_do_not_hold_up_the_audio() {
+    let broadcast = LocalBroadcast::new();
+    drop(broadcast.audio_timings());
+    let (sender, mut stalled) = publish_pushed(&broadcast).await;
+    let frames = || broadcast.stats().audio.map_or(0, |audio| audio.frames);
+
+    // Pushed in batches the publication keeps up with, so it loses nothing itself.
+    const TOTAL: u64 = 600;
+    let mut live = None;
+    for batch in 0..TOTAL / 50 {
+        if batch == TOTAL / 50 - 1 {
+            // A stream taken late gets what is encoded from then on.
+            live = Some(broadcast.audio_timings());
+        }
+        for index in batch * 50..(batch + 1) * 50 {
+            push_tone(&sender, index * 20_000);
+        }
+        tokio::time::timeout(TIMEOUT, async {
+            while frames() < (batch + 1) * 50 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the audio keeps encoding while a stream stalls");
+    }
+    assert_eq!(broadcast.stats().audio.expect("audio").dropped, 0);
+
+    // The last frame's timing is the last one sent, so every stream has all of its own then.
+    let mut live = live.expect("taken");
+    let last = u128::from((TOTAL - 1) * 20_000);
+    let mut seen = 0;
+    while next_timing(&mut live).await.source_timestamp.as_micros() != Ok(last) {
+        seen += 1;
+    }
+    assert!(
+        seen >= 49,
+        "the late stream saw {seen} timings before the last"
+    );
+    assert_eq!(live.missed(), 0);
+
+    let mut kept = 0;
+    while stalled.try_next().is_some() {
+        kept += 1;
+    }
+    assert!(stalled.missed() > 0, "the stalled stream kept every timing");
+    assert_eq!(kept + stalled.missed(), TOTAL);
+}
+
+/// Publishes a ring source in [`TONE_FORMAT`] as PCM, and reads every packet of its track.
+async fn ring_pcm() -> (
+    moq_ext_sources::AudioRing,
+    LocalBroadcast,
+    moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
+) {
+    let (ring, source) = AudioSource::ring(TONE_FORMAT).expect("the drain thread starts");
+    let encoding = AudioEncoding::pcm(TONE_FORMAT);
+    let name = encoding.track_name();
+    let broadcast = LocalBroadcast::new();
+    broadcast.set_audio(source, encoding).expect("valid");
+    audio_becomes(&broadcast, SlotState::Running).await;
+    let track = broadcast
+        .consume()
+        .track(&name)
+        .expect("the track exists")
+        // Every packet, rather than skipping to the newest group.
+        .subscribe(moq_net::track::Subscription::default().with_ranges([
+            moq_net::track::Range::from(moq_net::track::Start::Live {
+                min: Some(Duration::from_secs(60)),
+                max: Some(Duration::from_secs(60)),
+            }),
+        ]))
+        .await
+        .expect("subscribed");
+    let reader = moq_mux::container::Consumer::new(
+        track,
+        moq_mux::container::legacy::Wire(moq_mux::container::Kind::Audio),
+    );
+    (ring, broadcast, reader)
+}
+
+/// Returns the PTS of every packet `reader` reads until the track ends, in microseconds.
+async fn every_pts(
+    mut reader: moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
+) -> Vec<u128> {
+    tokio::time::timeout(TIMEOUT, async {
+        let mut all = Vec::new();
+        while let Some(read) = reader.read().await.expect("readable") {
+            if let moq_mux::container::Read::Frame { frame, .. } = read {
+                all.push(frame.timestamp.as_micros().expect("scaled"));
+            }
+        }
+        all
+    })
+    .await
+    .expect("the track ends")
+}
+
+/// Pushes a 20 ms packet of silence at each of `stamps` from a plain thread, then drops the ring.
+///
+/// The packets fit in the ring together, so none is refused however late
+/// the drain runs.
+fn push_from_thread(
+    mut ring: moq_ext_sources::AudioRing,
+    stamps: impl IntoIterator<Item = u64> + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let packet = [0.0f32; 960];
+        for micros in stamps {
+            let timestamp = moq_net::Timestamp::from_micros(micros).expect("in range");
+            ring.push(&packet, timestamp).expect("room");
+        }
+    })
+}
+
+/// Packets pushed from a plain thread go out in order, and the source ends with the ring.
+#[tokio::test]
+async fn a_ring_source_publishes_its_packets_in_order() {
+    let (ring, broadcast, reader) = ring_pcm().await;
+    let pusher = push_from_thread(ring, (0..25).map(|index| index * 20_000));
+    let pts = every_pts(reader).await;
+    pusher.join().expect("the pusher");
+    audio_becomes(&broadcast, SlotState::Ended).await;
+    assert_eq!(pts.len(), 25, "every 20 ms packet went out");
+    for pair in pts.windows(2) {
+        assert_eq!(pair[1] - pair[0], 20_000, "packets stay 20 ms apart");
+    }
+}
+
+/// A jump in the pushed timestamps stays in the PTS, so later audio keeps its place.
+#[tokio::test]
+async fn a_timestamp_jump_leaves_a_gap() {
+    let (ring, _broadcast, reader) = ring_pcm().await;
+    let stamps = (0..5).chain(10..15).map(|index| index * 20_000);
+    let pusher = push_from_thread(ring, stamps);
+    let pts = every_pts(reader).await;
+    pusher.join().expect("the pusher");
+    let steps: Vec<u128> = pts.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let mut expected = vec![20_000; 9];
+    expected[4] = 120_000;
+    assert_eq!(steps, expected, "the 100 ms pause is kept");
 }
 
 /// Publishes `source` as the one rendition `rendition`, watches it, and waits until it sent frames.
@@ -655,6 +984,292 @@ async fn a_keyframe_request_survives_a_frame_the_rate_cap_drops() {
     );
 }
 
+/// Returns the next timing of `timings`, failing the test after [`TIMEOUT`].
+async fn next_video_timing(timings: &mut VideoTimings) -> VideoFrameTiming {
+    tokio::time::timeout(TIMEOUT, timings.next())
+        .await
+        .expect("a video timing within the timeout")
+        .expect("the broadcast is alive")
+}
+
+/// Publishes the 320x180 source behind `sender` as `renditions`, watches every one, and waits for a timing of each.
+///
+/// Returns the broadcast, its timings, taken before the video starts, the
+/// first timing of each rendition, the timestamp of the last frame pushed in
+/// microseconds, and the subscriptions.
+async fn timed_ladder(
+    sender: &moq_ext_sources::FrameSender<moq_video::Frame>,
+    source: VideoSource,
+    renditions: Vec<crate::VideoRendition>,
+) -> (
+    LocalBroadcast,
+    VideoTimings,
+    HashMap<String, VideoFrameTiming>,
+    u64,
+    Vec<impl Sized>,
+) {
+    let names: Vec<String> = renditions
+        .iter()
+        .map(|rendition| rendition.name.clone())
+        .collect();
+    let broadcast = LocalBroadcast::new();
+    let mut timings = broadcast.video_timings();
+    broadcast
+        .set_video(source, crate::VideoEncoding::ladder(renditions))
+        .expect("a valid encoding");
+    let clock = moq_mux::Clock::new();
+    let mut last = 0;
+    let mut push_now = || {
+        last = super::micros(clock.now()) as u64;
+        sender.push(grey(last)).expect("the source is open");
+    };
+    tokio::time::timeout(TIMEOUT, async {
+        while broadcast.stats().renditions.len() < names.len() {
+            push_now();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the renditions start");
+    let mut subscriptions = Vec::new();
+    for name in &names {
+        let track = &broadcast.stats().renditions[name].track;
+        let track = broadcast.consume().track(track).expect("the track exists");
+        subscriptions.push(track.subscribe(None));
+    }
+    let mut first = HashMap::new();
+    tokio::time::timeout(TIMEOUT, async {
+        while first.len() < names.len() {
+            push_now();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            while let Some(timing) = timings.try_next() {
+                first.entry(timing.rendition.to_string()).or_insert(timing);
+            }
+        }
+    })
+    .await
+    .expect("every rendition is timed");
+    // The frames pushed so far are encoded, and their timings read, once
+    // none came for a while.
+    while let Ok(timing) = tokio::time::timeout(Duration::from_millis(300), timings.next()).await {
+        timing.expect("the broadcast is alive");
+    }
+    (broadcast, timings, first, last, subscriptions)
+}
+
+/// Every frame a watched rendition encodes is timed once, with its timestamps, size, bytes and keyframe flag.
+///
+/// Each frame is pushed once the previous one was timed, so none is dropped,
+/// and the frames the producer asked to key are the only keyframes.
+#[tokio::test]
+async fn video_timings_cover_every_encoded_frame() {
+    let size = moq_video::Size::new(320, 180);
+    let rate = moq_video::FrameRate::new(30, 1).expect("a valid rate");
+    let (sender, source) = VideoSource::push(moq_ext_sources::VideoFormat { size, rate });
+    let (_broadcast, mut timings, first, mut last, _subscriptions) =
+        timed_ladder(&sender, source, vec![rarely_keyed("full")]).await;
+    let first = &first["full"];
+    assert!(first.discontinuity, "a publication starts with a break");
+    assert!(first.keyframe, "a fresh encoder opens with a keyframe");
+
+    let requested = [3, 9];
+    let mut frames = Vec::new();
+    let pushed_from = std::time::Instant::now();
+    for index in 0..12 {
+        if requested.contains(&index) {
+            sender.request_keyframe();
+        }
+        last += STEP;
+        sender.push(grey(last)).expect("the source is open");
+        let timing = next_video_timing(&mut timings).await;
+        assert_eq!(
+            timing.source_timestamp.as_micros(),
+            Ok(u128::from(last)),
+            "frame {index} is timed before the next is pushed"
+        );
+        frames.push(timing);
+    }
+
+    for (index, timing) in frames.iter().enumerate() {
+        assert_eq!(&*timing.rendition, "full");
+        assert_eq!(timing.size, size);
+        assert_eq!(
+            timing.keyframe,
+            requested.contains(&index),
+            "frame {index}: {timing:?}"
+        );
+        assert!(!timing.discontinuity, "frame {index}: {timing:?}");
+        assert_eq!((timing.dropped, timing.skipped), (0, 0), "frame {index}");
+        assert!(timing.encoded_bytes > 0, "frame {index}: {timing:?}");
+        // A grey picture codes to little, and nothing at 320x180 comes near a raw frame.
+        assert!(
+            timing.encoded_bytes < 320 * 180,
+            "frame {index}: {timing:?}"
+        );
+        let captured = timing
+            .captured_at
+            .expect("a pushed frame knows when it was pushed");
+        assert!(captured >= pushed_from);
+        assert!(captured <= timing.written_at);
+        assert!(timing.written_at <= timing.encoded_at);
+    }
+    for pair in frames.windows(2) {
+        assert!(pair[1].timestamp > pair[0].timestamp, "{pair:?}");
+        assert_eq!(
+            super::micros(pair[1].timestamp) - super::micros(pair[0].timestamp),
+            u128::from(STEP),
+            "the broadcast keeps the source's spacing"
+        );
+    }
+    let keyframes: Vec<_> = frames.iter().filter(|timing| timing.keyframe).collect();
+    assert!(
+        keyframes
+            .iter()
+            .all(|timing| timing.encoded_bytes > frames[1].encoded_bytes),
+        "a keyframe codes to more than a delta of the same picture"
+    );
+    assert!(timings.try_next().is_none());
+    assert_eq!(timings.missed(), 0);
+}
+
+/// Each rendition of a ladder times a picture on its own, and a capped one counts the frames it leaves out.
+#[tokio::test]
+async fn video_timings_tell_the_renditions_apart() {
+    let size = moq_video::Size::new(320, 180);
+    let rate = moq_video::FrameRate::new(30, 1).expect("a valid rate");
+    let (sender, source) = VideoSource::push(moq_ext_sources::VideoFormat { size, rate });
+    let small = moq_video::Size::new(160, 90);
+    let capped = moq_video::FrameRate::new(15, 1).expect("a valid rate");
+    let renditions = vec![
+        rarely_keyed("full"),
+        rarely_keyed("half").with_size(small).with_rate(capped),
+    ];
+    let (_broadcast, mut timings, _first, mut last, _subscriptions) =
+        timed_ladder(&sender, source, renditions).await;
+
+    // Frames STEP apart, a little over 30 fps: the half rendition keeps
+    // every other one. Each is pushed STEP after the last, and once the full
+    // rendition timed the last, so the half rendition keeps up too.
+    const FRAMES: usize = 12;
+    let mut full = Vec::new();
+    let mut half = Vec::new();
+    while full.len() < FRAMES {
+        tokio::time::sleep(Duration::from_micros(STEP)).await;
+        last += STEP;
+        sender.push(grey(last)).expect("the source is open");
+        loop {
+            let timing = next_video_timing(&mut timings).await;
+            let done = timing.source_timestamp.as_micros() == Ok(u128::from(last))
+                && &*timing.rendition == "full";
+            match &*timing.rendition {
+                "full" => full.push(timing),
+                "half" => half.push(timing),
+                other => panic!("a timing of an unknown rendition {other}"),
+            }
+            if done {
+                break;
+            }
+        }
+    }
+    // The half rendition may still be on the last frame.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Some(timing) = timings.try_next() {
+        assert_eq!(&*timing.rendition, "half");
+        half.push(timing);
+    }
+
+    assert!(full.iter().all(|timing| timing.size == size));
+    assert!(full.iter().all(|timing| timing.skipped == 0));
+    assert!(half.iter().all(|timing| timing.size == small));
+    assert!(
+        (FRAMES / 2 - 1..=FRAMES / 2 + 1).contains(&half.len()),
+        "the half rendition encoded {} of {FRAMES} frames: {half:?}",
+        half.len()
+    );
+    let accounted: u64 = half
+        .iter()
+        .map(|timing| 1 + timing.skipped + timing.dropped)
+        .sum();
+    assert!(
+        accounted.abs_diff(FRAMES as u64) <= 1,
+        "the half rendition accounts for {accounted} of {FRAMES} frames: {half:?}"
+    );
+    // Every picture the half rendition encoded, the full one did too, at the same timestamp.
+    for timing in &half {
+        assert!(
+            full.iter().any(|full| full.timestamp == timing.timestamp
+                && full.source_timestamp == timing.source_timestamp),
+            "{timing:?}"
+        );
+    }
+}
+
+/// A stream that is never read loses old timings, and holds up neither the video nor other streams.
+#[tokio::test]
+async fn stalled_video_timings_do_not_hold_up_the_video() {
+    let size = moq_video::Size::new(320, 180);
+    let rate = moq_video::FrameRate::new(30, 1).expect("a valid rate");
+    let (sender, source) = VideoSource::push(moq_ext_sources::VideoFormat { size, rate });
+    let (broadcast, mut stalled, _first, mut last, _subscriptions) =
+        timed_ladder(&sender, source, vec![rarely_keyed("full")]).await;
+    let track = broadcast.stats().renditions["full"].track.clone();
+    let frames = || {
+        broadcast
+            .stats()
+            .sent
+            .get(&track)
+            .map_or(0, |sent| sent.frames)
+    };
+
+    // More frames than the stream holds, each pushed once the last was published.
+    let clock = moq_mux::Clock::new();
+    const TOTAL: u64 = 600;
+    let mut live = None;
+    for index in 0..TOTAL {
+        if index == TOTAL - 50 {
+            // A stream taken late gets what is encoded from then on. The
+            // previous frame's timing went out right after it was published,
+            // which holds on the current-thread runtime `tokio::test` uses.
+            // On several threads the late stream could catch it too.
+            live = Some(broadcast.video_timings());
+        }
+        let before = frames();
+        // On the clock, so the source's timeline never runs ahead of the broadcast's.
+        last = (super::micros(clock.now()) as u64).max(last + 1_000);
+        sender.push(grey(last)).expect("the source is open");
+        tokio::time::timeout(TIMEOUT, async {
+            while frames() <= before {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the video keeps encoding while a stream stalls");
+    }
+
+    let mut live = live.expect("taken");
+    let mut seen = 0;
+    loop {
+        let timing = next_video_timing(&mut live).await;
+        seen += 1;
+        assert_eq!(timing.dropped, 0, "{timing:?}");
+        if timing.source_timestamp.as_micros() == Ok(u128::from(last)) {
+            break;
+        }
+    }
+    assert_eq!(
+        seen, 50,
+        "the late stream saw every frame since it was taken"
+    );
+    assert_eq!(live.missed(), 0);
+
+    let mut kept = 0;
+    while stalled.try_next().is_some() {
+        kept += 1;
+    }
+    assert!(stalled.missed() > 0, "the stalled stream kept every timing");
+    assert_eq!(kept + stalled.missed(), TOTAL);
+}
+
 /// Returns the MP4 file `data` with its video track turned into a `free` box.
 ///
 /// The box keeps its size, so every sample offset stays valid.
@@ -865,7 +1480,9 @@ async fn a_spec_publishes_its_sources() {
     // Stops the decoder before the process exits, where a hardware
     // decoder still running at exit crashes the test binary.
     broadcast.close();
-    broadcast.closed().await;
+    tokio::time::timeout(TIMEOUT, broadcast.closed())
+        .await
+        .expect("the broadcast finishes");
 }
 
 /// Returns the video specifier `spec`.

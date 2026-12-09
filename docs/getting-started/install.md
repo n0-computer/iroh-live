@@ -73,25 +73,22 @@ continues from here.
 
 ## Use the library
 
-iroh-live depends on the unreleased `main` branch of
-[moq-dev/moq](https://github.com/moq-dev/moq), pinned by git rev in the root
-`Cargo.toml`. The pinned rev is `f0aaaac39` (2026-11-30). The moq crates on
-crates.io come from moq's `release` branch, which lags `main` by weeks, and
-iroh-live uses APIs that exist only on `main`. A crate with git dependencies
-cannot be published to crates.io, so none of the iroh-live crates is there
-yet. Depend on them through git:
+iroh-live depends on the [moq-dev/moq](https://github.com/moq-dev/moq)
+crates from crates.io, at 0.22. The iroh-live crates themselves are not on
+crates.io yet, since `rcan` is still a git dependency. Depend on them through
+git:
 
 ```toml
 [dependencies]
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full"] }
 ```
 
-Cargo builds moq from the same pinned rev. A crate of yours that also uses a
-moq crate directly, such as `moq-mux`, must name the same rev, or Cargo
-builds two copies whose types do not match:
+A crate of yours that also uses a moq crate directly, such as `moq-mux`, must
+use the same minor version, or Cargo builds two copies whose types do not
+match:
 
 ```toml
-moq-mux = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39" }
+moq-mux = "0.22"
 ```
 
 `full` turns on the media stack with device capture, speaker playback, GPU
@@ -102,25 +99,14 @@ Without any of them, the crate is the node, tickets and layouts, which is
 what a media relay needs. The [features reference](../reference/features.md)
 lists every feature of every crate.
 
-`iroh-live`'s only default feature is `crypto-aws-lc-rs`, the crypto
-backend. `crypto-ring` picks ring instead. `crypto-rind` picks rind, which is
-pure Rust, and needs `default-features = false`, see the
-[features reference](../reference/features.md#crypto-backend). The default
-moves to `crypto-rind` once rind releases the per-path QUIC keys that iroh's
-multipath QUIC needs (kixel-ai/rind#1278).
-
-Until then, the root `Cargo.toml` patches `rind` and `rind-rustls` from git
-for that fix. An app on `crypto-rind` must copy its `[patch.crates-io]` block
-into its own workspace, since Cargo applies only the root workspace's
-patches. Without it the build succeeds, but the first `crypto_provider()`
-call panics with a message that names the block. `crypto-aws-lc-rs` and
-`crypto-ring` do not need the patch.
+`iroh-live`'s default features are `crypto-aws-lc-rs`, the crypto backend,
+`rcan`, `mdns` and `portmapper`. `crypto-ring` picks ring instead.
+`crypto-rind` picks rind, which is pure Rust, and needs
+`default-features = false`, see the
+[features reference](../reference/features.md#crypto-backend).
 
 The same system libraries as for `irl` are needed for `capture`, `pipewire`
 and `render`. A build without those features needs none of them.
-
-When a moq release contains the APIs iroh-live uses, crates.io versions will
-replace the git pins.
 
 ## Where to go next
 

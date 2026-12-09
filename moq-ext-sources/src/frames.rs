@@ -30,6 +30,8 @@ struct Sent {
     frame: Option<(Arc<video::Frame>, Instant)>,
     /// The keyframe requests made before the last frame sent, kept when the frame is cleared.
     keyframes: u64,
+    /// How many frames were sent so far, kept when the frame is cleared.
+    count: u64,
 }
 
 /// The producing end of a frame stream.
@@ -72,10 +74,15 @@ impl FrameSlot {
     /// Replaces the current frame with one sent at `at`, for a stream that forwards another.
     pub(crate) fn send_at(&self, frame: Arc<video::Frame>, at: Instant) {
         let keyframes = self.keyframes.load(Ordering::Relaxed);
-        self.tx.send_replace(Sent {
-            frame: Some((frame, at)),
-            keyframes,
+        let mut replaced = None;
+        self.tx.send_modify(|sent| {
+            replaced = sent.frame.replace((frame, at));
+            sent.keyframes = keyframes;
+            sent.count += 1;
         });
+        // Dropped after the write lock is released: freeing the last
+        // reference to a frame nobody read can return its buffer to a pool.
+        drop(replaced);
     }
 
     /// Asks for a keyframe at the next frame sent, which every reader reports once.
@@ -163,6 +170,13 @@ pub struct VideoFrames {
     keyframes: u64,
     /// Whether that frame is the first this handle returned after a new request.
     keyframe_requested: bool,
+    /// The number of that frame in the stream, counted from 1.
+    ///
+    /// Before the first frame, the number of the frame before the one the
+    /// handle starts at.
+    count: u64,
+    /// How many frames were replaced before this handle read them, just before that frame.
+    coalesced: u64,
     /// The demand this handle and its clones hold on their source, if any.
     demand: Option<Arc<DemandGuard>>,
 }
@@ -173,18 +187,27 @@ impl VideoFrames {
     /// Requests made before the current frame was sent are not reported.
     fn new(mut rx: watch::Receiver<Sent>) -> Self {
         rx.mark_changed();
-        let keyframes = rx.borrow().keyframes;
+        let (keyframes, count) = {
+            let sent = rx.borrow();
+            // The handle starts at the current frame, if there is one.
+            let current = u64::from(sent.frame.is_some());
+            (sent.keyframes, sent.count - current)
+        };
         Self {
             rx,
             sent_at: None,
             keyframes,
             keyframe_requested: false,
+            count,
+            coalesced: 0,
             demand: None,
         }
     }
 
-    /// Records the instant and the keyframe requests of the frame this handle returns.
-    fn returned(&mut self, at: Instant, keyframes: u64) {
+    /// Records the instant, the keyframe requests and the number of the frame this handle returns.
+    fn returned(&mut self, at: Instant, keyframes: u64, count: u64) {
+        self.coalesced = count.saturating_sub(self.count + 1);
+        self.count = count;
         self.sent_at = Some(at);
         self.keyframe_requested = keyframes > self.keyframes;
         self.keyframes = self.keyframes.max(keyframes);
@@ -220,7 +243,7 @@ impl VideoFrames {
             self.rx.changed().await.ok()?;
             let sent = self.rx.borrow_and_update().clone();
             if let Some((frame, at)) = sent.frame {
-                self.returned(at, sent.keyframes);
+                self.returned(at, sent.keyframes, sent.count);
                 return Some(frame);
             }
         }
@@ -236,22 +259,73 @@ impl VideoFrames {
             return None;
         }
         let (frame, at) = sent.frame.clone()?;
-        let keyframes = sent.keyframes;
+        let (keyframes, count) = (sent.keyframes, sent.count);
         drop(sent);
-        self.returned(at, keyframes);
+        self.returned(at, keyframes, count);
         Some(frame)
+    }
+
+    /// Waits until `at` and returns the newest frame then, with the instant it entered the stream.
+    ///
+    /// For a reader that samples the stream on a schedule of its own, such as
+    /// a sender with fixed slots. The frame comes with its own instant, the
+    /// one [`sent_at`](Self::sent_at) reports, so the two cannot belong to
+    /// different frames. A frame newer than the last this handle returned
+    /// moves the cursor, as [`next`](Self::next) does. If nothing newer was
+    /// sent, the last frame comes again, so a slow source repeats its
+    /// picture. A repeat keeps its media timestamp and its instant, so a
+    /// caller that encodes it restamps it, and can tell a repeat by its
+    /// unchanged instant. If no frame has been sent by `at`, or the source
+    /// was cleared, as on a device switch, it waits for the next frame.
+    ///
+    /// Returns `None` once the producer is gone and this handle has seen its
+    /// last frame.
+    ///
+    /// Cancellation safe.
+    pub async fn newest_at(&mut self, at: Instant) -> Option<(Arc<video::Frame>, Instant)> {
+        tokio::time::sleep_until(at.into()).await;
+        {
+            let sent = self.rx.borrow_and_update();
+            if let Some((frame, sent_at)) = sent.frame.clone() {
+                let new = sent.has_changed();
+                let (keyframes, count) = (sent.keyframes, sent.count);
+                drop(sent);
+                if !new && self.rx.has_changed().is_err() {
+                    // The producer is gone and this handle returned its last frame.
+                    return None;
+                }
+                // A repeat has the same requests and number, so this clears
+                // the flag and counts no coalesced frame.
+                self.returned(sent_at, keyframes, count);
+                return Some((frame, sent_at));
+            }
+        }
+        let frame = self.next().await?;
+        Some((frame, self.sent_at?))
     }
 
     /// Returns when the last frame this handle returned entered the stream.
     ///
-    /// That frame is the one [`next`](Self::next) or
-    /// [`try_next`](Self::try_next) returned last. For a source, that is when
-    /// the application pushed the frame or the capture thread handed it over,
-    /// before any encoder saw it. For a player, it is when the picture was
-    /// presented. Returns `None` before the first frame.
+    /// That frame is the one [`next`](Self::next), [`try_next`](Self::try_next)
+    /// or [`newest_at`](Self::newest_at) returned last. For a source, that is
+    /// when the application pushed the frame or the capture thread handed it
+    /// over, before any encoder saw it. For a player, it is when the picture
+    /// was presented. Returns `None` before the first frame.
     #[must_use]
     pub fn sent_at(&self) -> Option<Instant> {
         self.sent_at
+    }
+
+    /// Returns how many frames were replaced unread before the last frame this handle returned.
+    ///
+    /// Frames sent faster than this handle reads them coalesce, and only the
+    /// newest is returned. This counts the ones in between, since the frame
+    /// returned before. For the first frame a handle returns, it counts the
+    /// frames replaced since the frame the handle started at, or since the
+    /// handle was made if there was none.
+    #[must_use]
+    pub fn coalesced(&self) -> u64 {
+        self.coalesced
     }
 
     /// Returns whether the producer asked for a keyframe at the last frame this handle returned.
@@ -317,6 +391,40 @@ mod tests {
                 .is_err(),
             "three sends before one read are one frame",
         );
+    }
+
+    #[tokio::test]
+    async fn a_handle_counts_the_frames_that_coalesced() {
+        let slot = FrameSlot::new();
+        slot.send(frame(1));
+        let mut frames = slot.frames();
+        let mut late = slot.frames();
+        assert_eq!(frames.next().await.as_deref().map(micros), Some(1));
+        assert_eq!(
+            frames.coalesced(),
+            0,
+            "a fresh handle starts at the current frame"
+        );
+        slot.send(frame(2));
+        assert_eq!(frames.next().await.as_deref().map(micros), Some(2));
+        assert_eq!(frames.coalesced(), 0);
+        slot.send(frame(3));
+        slot.send(frame(4));
+        slot.send(frame(5));
+        assert_eq!(frames.try_next().as_deref().map(micros), Some(5));
+        assert_eq!(frames.coalesced(), 2, "frames 3 and 4 were replaced");
+        assert_eq!(late.try_next().as_deref().map(micros), Some(5));
+        assert_eq!(late.coalesced(), 4, "frames 1 to 4 were replaced unread");
+        let empty = FrameSlot::new();
+        let mut early = empty.frames();
+        empty.send(frame(1));
+        empty.send(frame(2));
+        assert_eq!(early.next().await.as_deref().map(micros), Some(2));
+        assert_eq!(early.coalesced(), 1, "frame 1 came after the handle");
+        slot.clear();
+        slot.send(frame(6));
+        assert_eq!(frames.next().await.as_deref().map(micros), Some(6));
+        assert_eq!(frames.coalesced(), 0, "a cleared slot loses no frame");
     }
 
     #[test]
@@ -432,6 +540,106 @@ mod tests {
         slot.send(frame(2));
         assert!(frames.try_next().is_some());
         assert!(!frames.keyframe_requested());
+    }
+
+    /// Sends a frame stamped with the paused clock's current instant.
+    fn send_now(slot: &FrameSlot, micros: u64) {
+        slot.send_at(frame(micros), tokio::time::Instant::now().into_std());
+    }
+
+    /// A sample takes the newest frame sent before it, with that frame's own instant.
+    #[tokio::test(start_paused = true)]
+    async fn newest_at_takes_the_newest_frame_with_its_instant() {
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        let start = tokio::time::Instant::now().into_std();
+        let ms = Duration::from_millis;
+        let sender = tokio::spawn({
+            let slot = slot.clone();
+            async move {
+                for micros in 1..=3 {
+                    tokio::time::sleep(ms(10)).await;
+                    send_now(&slot, micros);
+                }
+                slot
+            }
+        });
+        let (newest, sent_at) = frames.newest_at(start + ms(25)).await.expect("a frame");
+        assert_eq!(micros(&newest), 2);
+        assert_eq!(frames.coalesced(), 1, "frame 1 was replaced unread");
+        assert_eq!(sent_at, start + ms(20), "the instant of the frame returned");
+        assert_eq!(frames.sent_at(), Some(sent_at));
+        let slot = sender.await.expect("the sender runs");
+        let (newest, sent_at) = frames.newest_at(start + ms(40)).await.expect("a frame");
+        assert_eq!((micros(&newest), sent_at), (3, start + ms(30)));
+        let (again, sent_at) = frames.newest_at(start + ms(50)).await.expect("a frame");
+        assert_eq!(
+            (micros(&again), sent_at),
+            (3, start + ms(30)),
+            "without a newer frame, the last one comes again with its instant"
+        );
+        assert_eq!(frames.coalesced(), 0, "a repeat replaced no frame");
+        drop(slot);
+    }
+
+    /// A sample before the first frame waits for it.
+    #[tokio::test(start_paused = true)]
+    async fn newest_at_waits_for_a_first_frame() {
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        let start = tokio::time::Instant::now();
+        let _sender = tokio::spawn({
+            let slot = slot.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                send_now(&slot, 7);
+                slot
+            }
+        });
+        let (first, _) = frames.newest_at(start.into_std()).await.expect("a frame");
+        assert_eq!(micros(&first), 7);
+        assert_eq!(start.elapsed(), Duration::from_millis(40));
+    }
+
+    /// A repeated frame does not report the keyframe request of its first sample again.
+    #[tokio::test(start_paused = true)]
+    async fn newest_at_reports_a_keyframe_request_once() {
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        let now = || tokio::time::Instant::now().into_std();
+        slot.request_keyframe();
+        send_now(&slot, 1);
+        assert!(frames.newest_at(now()).await.is_some());
+        assert!(frames.keyframe_requested(), "the frame after the request");
+        let (again, _) = frames.newest_at(now()).await.expect("a repeat");
+        assert_eq!(micros(&again), 1);
+        assert!(
+            !frames.keyframe_requested(),
+            "a repeat does not carry the request again"
+        );
+    }
+
+    /// A sample returns the last frame of a closed stream once, then `None`.
+    #[tokio::test(start_paused = true)]
+    async fn newest_at_ends_with_the_stream() {
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        let now = || tokio::time::Instant::now().into_std();
+        send_now(&slot, 1);
+        assert!(frames.newest_at(now()).await.is_some());
+        send_now(&slot, 2);
+        drop(slot);
+        let (last, _) = frames.newest_at(now()).await.expect("the last frame");
+        assert_eq!(micros(&last), 2);
+        assert!(frames.newest_at(now()).await.is_none());
+
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        drop(slot);
+        assert!(
+            frames.newest_at(now()).await.is_none(),
+            "a stream with no frame"
+        );
     }
 
     #[tokio::test]

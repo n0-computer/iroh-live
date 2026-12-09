@@ -17,10 +17,9 @@ use iroh_live_node::{
     Audience, ConnectOptions, Error, Grant, Node, NodeConfig, Reach,
     policy::{Authorization, Decision, Open, PeerRequest, Policy},
 };
-use moq_ext_access::policy::{MoqCapability, RcanVerifier, Verify, encode_chain};
+use moq_ext_access::policy::{Chain, MoqCapability, RcanVerifier, Verify};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
-use rcan::{Expires, Rcan};
 
 /// Returns the key of the account whose space alice's node shares.
 fn alice_account() -> SigningKey {
@@ -36,33 +35,39 @@ fn bob_account() -> SigningKey {
 ///
 /// Peers without a token may subscribe.
 fn alice_config() -> NodeConfig {
-    let verifier = RcanVerifier::new(alice_account().verifying_key(), "spaces/alice");
+    let verifier = RcanVerifier::new(alice_account().verifying_key()).with_root(spaces_alice());
     NodeConfig::default()
         .with_policy(Verify::new(verifier).with_fallback(Open(Grant::subscribe_only())))
 }
 
+/// Returns the space alice's node shares.
+fn spaces_alice() -> moq_net::Prefix {
+    "spaces/alice".parse().expect("a prefix")
+}
+
 /// Returns a chain from alice's account through bob's to `device`, valid for `valid`.
 fn chain_to(device: &Peer, valid: Duration) -> String {
-    let capability = MoqCapability::new("spaces/alice").with_publish(moq_net::Prefixes::all());
-    let issued = Rcan::issuing_builder(
+    let capability = MoqCapability::new().with_publish(spaces_alice());
+    let now = std::time::SystemTime::now();
+    Chain::issue(
         &alice_account(),
         bob_account().verifying_key(),
-        capability.clone(),
+        &capability,
+        now + Duration::from_secs(3600),
     )
-    .sign(Expires::valid_for(Duration::from_secs(3600)));
-    let delegated = Rcan::delegating_builder(
+    .delegate(
         &bob_account(),
         device.id().as_verifying_key(),
-        alice_account().verifying_key(),
-        capability,
+        None,
+        now + valid,
     )
-    .sign(Expires::valid_for(valid));
-    encode_chain(&[issued, delegated])
+    .expect("bob holds the chain")
+    .to_token()
 }
 
 /// Connects `from` to `to` presenting `token`.
 async fn connect_with_token(from: &Peer, to: &Peer, token: String) -> Result<(), Error> {
-    let options = ConnectOptions::default().with_token(token);
+    let options = ConnectOptions::default().with_token(token.parse().expect("a token"));
     step(
         "connect",
         from.node.connect_with(to.endpoint.addr(), options),
@@ -201,7 +206,7 @@ impl<T: Policy<EndpointId>> Policy<EndpointId> for Counted<T> {
 #[traced_test]
 async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
     let decisions = Arc::new(AtomicUsize::new(0));
-    let verifier = RcanVerifier::new(alice_account().verifying_key(), "spaces/alice");
+    let verifier = RcanVerifier::new(alice_account().verifying_key()).with_root(spaces_alice());
     let alice = Peer::bare(NodeConfig::default().with_policy(Counted {
         inner: Verify::new(verifier).with_fallback(Open(Grant::subscribe_only())),
         decisions: decisions.clone(),
@@ -215,7 +220,11 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
 
     // Bob's device opens a session of its own with the chain.
     let tokened = Node::new(bob.endpoint.clone(), NodeConfig::default());
-    let options = ConnectOptions::default().with_token(chain_to(&bob, Duration::from_secs(3600)));
+    let options = ConnectOptions::default().with_token(
+        chain_to(&bob, Duration::from_secs(3600))
+            .parse()
+            .expect("a token"),
+    );
     step(
         "bob presents the chain",
         tokened.connect_with(alice.endpoint.addr(), options),

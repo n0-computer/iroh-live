@@ -115,11 +115,12 @@ router.shutdown().await?;
 //! rooms, and [`calls::Error`] from calls. Each one converts into [`Error`], so
 //! `?` works in a function that returns it.
 //!
-//! Only `crypto-aws-lc-rs` is on by default. `crypto-rind`, `crypto-ring` and
-//! `crypto-aws-lc-rs` pick the rustls backend that iroh and moq share, see
-//! [`crypto_provider`]. With more than one on, ring wins over aws-lc-rs and
-//! both over rind, so `crypto-rind` needs default features off. The default
-//! moves to `crypto-rind` once rind releases per-path QUIC keys.
+//! `crypto-aws-lc-rs`, `rcan`, `mdns` and `portmapper` are on by default.
+//! `crypto-rind`, `crypto-ring` and `crypto-aws-lc-rs` pick the rustls backend
+//! that iroh and moq share, see [`crypto_provider`]. With more than one on,
+//! ring wins over aws-lc-rs and both over rind, so `crypto-rind` needs default
+//! features off. With none on, the application installs a provider itself, or
+//! binding an endpoint fails.
 //!
 //! `player` builds the receive side of `media`, `publisher` the send side,
 //! and `media` both. Device features turn on their side: `capture`, `file`
@@ -131,6 +132,11 @@ router.shutdown().await?;
 //! and adds `RoomsNode`.
 //! Without a side the crate is the node, the layout, calls and endpoint
 //! setup.
+//!
+//! `mdns`, on by default, adds `Mdns` and finds peers on the local network
+//! without internet access. `portmapper`, on by default, asks the local router
+//! for port mappings over UPnP, PCP and NAT-PMP; without it, connections rely
+//! on hole punching and iroh relays.
 
 #![forbid(unsafe_code)]
 
@@ -159,8 +165,9 @@ pub mod media {
     };
     #[cfg(feature = "publisher")]
     pub use moq_ext_publisher::{
-        AudioEncodeStats, AudioEncoding, EncodeStats, LocalBroadcast, MediaSpec, PublishStats,
-        PublishStatus, PublishTiming, RenditionState, VideoEncoding, VideoRendition,
+        AudioEncodeStats, AudioEncoding, AudioFrameTiming, AudioTimings, EncodeStats,
+        LocalBroadcast, MediaSpec, PublishStats, PublishStatus, PublishTiming, RenditionState,
+        Timings, VideoEncoding, VideoFrameTiming, VideoRendition, VideoTimings,
     };
     #[cfg(all(target_os = "linux", feature = "pipewire", feature = "publisher"))]
     pub use moq_ext_sources::PortalGrant;
@@ -174,8 +181,8 @@ pub mod media {
     pub use moq_ext_sources::{AudioInfo, MediaFile, MediaInfo, VideoFileConfig, VideoInfo};
     #[cfg(feature = "publisher")]
     pub use moq_ext_sources::{
-        AudioSource, BouncePattern, EncodedAudio, EncodedFrame, EncodedVideo, FileEnd, FrameSender,
-        VideoSource, spec,
+        AudioRing, AudioSource, BouncePattern, EncodedAudio, EncodedFrame, EncodedVideo, FileEnd,
+        FrameSender, PushError, VideoSource, spec,
         spec::{AudioSourceSpec, OpenOptions, VideoSourceSpec},
     };
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
@@ -195,14 +202,16 @@ pub mod media {
     pub use crate::room::RoomExt;
 }
 pub use iroh_live_node as node;
+#[cfg(feature = "mdns")]
+pub use iroh_live_node::Mdns;
 /// The moq-net this crate builds against.
 pub use iroh_live_node::moq_net;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
-    LinkKind, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
+    LinkKind, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
     NodeConfig, Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session,
-    Subscription, Ticket, UnpublishOnDrop, ValueError, ValueReader, ValueWriter, crypto_provider,
-    layout, load_or_create_secret_key,
+    Subscription, Ticket, Token, UnpublishOnDrop, ValueError, ValueOpts, ValueReader, ValueWriter,
+    crypto_provider, layout, load_or_create_secret_key,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;
@@ -221,7 +230,8 @@ pub use iroh_live_rooms as rooms;
 /// `Room::publish_value` publishes one to the members, and
 /// `Room::read_values` reads it from each of them. A track next to media
 /// goes through `LocalBroadcast::value_track`, and any other through
-/// [`ValueWriter::new`] on a track of your own. The track counts
+/// [`ValueWriter::new`] in the fill of [`Node::publish_with`], or
+/// [`ValueWriter::with_opts`] for one with other [`ValueOpts`]. The track counts
 /// milliseconds, and the [`ValueWriter`] stamps each update with the time it
 /// is made. This publishes a latency in milliseconds and reads it back:
 ///

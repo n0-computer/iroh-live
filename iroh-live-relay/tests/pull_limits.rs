@@ -4,8 +4,11 @@
 //! the dial, and each test starts its pulls without yielding, so no dial
 //! fails and retires a pull while a test counts them.
 
+mod common;
+
 use std::time::Duration;
 
+use common::cluster;
 use iroh::SecretKey;
 use iroh_live::{BroadcastTicket, layout::LiveLayout};
 use iroh_live_node::test_util::endpoint;
@@ -13,18 +16,6 @@ use iroh_live_relay::{
     Error,
     pull::{Client, Limits, PullGuard, Pulls},
 };
-use moq_relay::cluster::Cluster;
-use n0_future::task::AbortOnDropHandle;
-
-/// Returns a cluster with a running driver, and nothing else.
-fn cluster() -> (Cluster, AbortOnDropHandle<()>) {
-    let (cluster, driver) =
-        Cluster::new(moq_relay::cluster::Options::new(Default::default())).expect("init cluster");
-    let task = tokio::spawn(async move {
-        driver.run().await.ok();
-    });
-    (cluster, AbortOnDropHandle::new(task))
-}
 
 /// Returns a ticket to the `cam` broadcast of an endpoint nobody runs.
 fn ticket() -> BroadcastTicket {
@@ -108,4 +99,29 @@ async fn a_client_starts_new_dials_at_a_limited_rate() {
     // Another client has its own burst.
     let _other = start(&pulls, browser(1), &third).expect("another client");
     drop(first_guard);
+}
+
+/// Spellings of one ticket share one pull, so they count once toward the limits.
+#[tokio::test]
+async fn spellings_of_one_ticket_share_a_pull() {
+    let (cluster, _driver) = cluster();
+    let mut limits = Limits::default();
+    limits.total = 1;
+    let pulls = Pulls::new(endpoint().await, cluster).with_limits(limits);
+    let ticket = ticket();
+    let lower = ticket.to_string();
+    // The scheme is case-insensitive, so this is another spelling of the ticket.
+    let upper = lower
+        .strip_prefix("irl:")
+        .map(|rest| format!("IRL:{}", rest.to_ascii_uppercase()))
+        .expect("a ticket serializes with its scheme");
+    let respelled: BroadcastTicket = upper.parse().expect("either case parses");
+    assert_eq!(respelled, ticket);
+
+    let _first = pulls
+        .start(browser(1), &lower, &ticket)
+        .expect("room for the first");
+    let _second = pulls
+        .start(browser(2), &upper, &respelled)
+        .expect("joins the pull rather than dialing again");
 }

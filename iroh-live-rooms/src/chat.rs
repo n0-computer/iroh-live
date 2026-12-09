@@ -381,7 +381,7 @@ impl Subscriber {
 
 /// Returns the current time on the chat track's millisecond scale.
 fn track_time() -> moq_net::Timestamp {
-    moq_net::Timestamp::from(moq_net::time::Instant::now())
+    moq_net::Timestamp::from(moq_net::clock::Instant::now())
 }
 
 /// Subscribes to the chat window of `broadcast`.

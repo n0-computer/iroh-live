@@ -6,13 +6,13 @@ use std::sync::{
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use moq_net::Path;
+use moq_net::{NodeId, Path};
 use n0_error::e;
 use tracing::info;
 
 use crate::{
     Direction, Error, Grant, LinkId, NetworkPath, NetworkSample, SessionRequest, Subscription,
-    handshake::Hop, link::LatestSample, node::Shared, route,
+    link::LatestSample, node::Shared, route,
 };
 
 /// A direct session with a peer.
@@ -29,7 +29,7 @@ use crate::{
 /// // Resolves through this session only, never through a media relay.
 /// let subscription = session.subscribe("live/camera").await?;
 /// # drop(subscription);
-/// session.close(moq_net::Error::Cancel);
+/// session.close(moq_net::SessionError::Cancel.into());
 /// let reason = session.closed().await;
 /// # drop(reason);
 /// # Ok(())
@@ -50,7 +50,7 @@ pub(crate) struct SessionInner {
     pub(crate) connection: Connection,
     pub(crate) moq: moq_net::Session,
     /// The identity the peer's routes are attributed to in the route table.
-    pub(crate) hop: Hop,
+    pub(crate) hop: NodeId,
     pub(crate) latest_sample: LatestSample,
     pub(crate) shared: Weak<Shared>,
     /// Set by [`Session::close`], so a connect right after it dials anew.
@@ -137,18 +137,9 @@ impl Session {
             return Err(e!(Error::ShutDown));
         };
         let view = route::direct_view(&shared.table);
-        // A hop no other link carries is taken to be the peer's own declaration.
+        // Routes the session announced carry the hop it was pinned to.
         let own = self.inner.hop;
-        let link = self.inner.link;
-        let ours = |hop: Hop| {
-            hop == own
-                || shared
-                    .state
-                    .lock()
-                    .expect("poisoned")
-                    .link_with_hop(hop)
-                    .is_none_or(|other| other == link)
-        };
+        let ours = |hop: NodeId| hop == own;
         let instance = tokio::select! {
             found = route::announced_by(&view, &path, ours) => match found {
                 Ok(instance) => instance,
@@ -278,7 +269,7 @@ impl Session {
     /// Waits until the session ends, and returns why.
     ///
     /// A close either side asked for is [`Error::SessionClosed`] with
-    /// [`moq_net::Error::Cancel`] as its source. Cancellation safe.
+    /// [`moq_net::SessionError::Cancel`] as its source. Cancellation safe.
     pub async fn closed(&self) -> Error {
         let source = self.inner.moq.closed().await;
         e!(Error::SessionClosed { source })

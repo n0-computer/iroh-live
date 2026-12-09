@@ -24,6 +24,8 @@ let audio = AudioSource::test_pattern(layout)?;
 ```
 
 `VideoSource::push` and `AudioSource::push` take frames the application makes.
+`AudioSource::ring` returns an `AudioRing` whose `push` takes PCM from an audio
+device's real-time callback: it never allocates, locks or blocks.
 `VideoSource::switchable` returns a `VideoSwitch` and the source it feeds, and
 the switch swaps or opens what feeds the source while a broadcast encodes it.
 `VideoSource::scaled` returns a source of another's frames scaled to a fixed

@@ -26,9 +26,10 @@ provider the `crypto-*` features pick (see
 [Crates and features](../reference/features.md#crypto-backend)). BBR3 estimates
 the path's bandwidth, which the player uses to pick a rendition (see
 [Adaptive rendition switching](../internals/adaptive.md#signals)).
-`EndpointConfig` also turns on mDNS, so peers on one network find each other
-without internet access. `EndpointConfig::with_mdns` changes that: `Mdns::Lookup`
-resolves peers without announcing this node, and `Mdns::Off` turns mDNS off.
+With the `mdns` feature, on by default, `EndpointConfig` also turns on mDNS,
+so peers on one network find each other without internet access.
+`EndpointConfig::with_mdns` changes that: `Mdns::Lookup` resolves peers
+without announcing this node, and `Mdns::Off` turns mDNS off.
 To set other iroh options, `EndpointConfig::apply(builder)` adds the same
 settings to your own `iroh::endpoint::Builder`. Make your own settings after
 `apply`.
@@ -76,17 +77,21 @@ and a subscription reads from the best route there.
 
 A *relay link* is a session with a media relay that the node keeps open.
 `Node::attach_relay(RelayConfig::iroh(relay_id))` creates one, and it redials
-with backoff when the session drops. It works with `iroh-live-relay` over
-iroh, and with any media relay over `https://`. The media relay's routes enter
+with backoff when the session drops. A node attaches to media relays over
+iroh only, such as `iroh-live-relay`. The media relay's routes enter
 the same table at a higher cost than a direct session, so a direct route wins
 while it exists.
 
 - The media relay sees every publication with the `Granted` audience, and
-  never a `Peers` one.
+  never a `Peers` one. A media relay that *pulls* a broadcast dials the
+  publisher as an ordinary peer, though, so never put a media relay's
+  endpoint id in a `Peers` set.
 - By default the media relay's routes join the node's route table, so the
   node can subscribe to broadcasts on it. A node that only publishes sets
   `RelayConfig::with_consume(false)`.
 - A relay link presents tokens on every dial, from `RelayConfig::tokens`.
+  An `iroh://` link reports `RelayStatus::Refused` when the media relay
+  refuses them, and keeps redialing.
 
 [iroh relays and media relays](../concepts/relays.md) explains iroh relays and media relays.
 
