@@ -104,7 +104,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 
 [[test]]
 name = "qlog"
-required-features = ["qlog", "mdns"]
+required-features = ["qlog"]
 
 [[example]]
 name = "delegated_publisher"

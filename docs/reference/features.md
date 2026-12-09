@@ -1,5 +1,3 @@
-| `mdns` | `Mdns` and `EndpointConfig::with_mdns`: peers on one network find each other through mDNS, without internet access. On by default. Without it, an endpoint id resolves only through pkarr and DNS | | all |
-| `portmapper` | iroh asks the local router for a port mapping over UPnP, PCP and NAT-PMP. On by default. Without it, connections rely on hole punching and iroh relays | | all |
 # Crates and features
 
 Most applications depend on `iroh-live` alone. It re-exports the node as
@@ -95,6 +93,8 @@ is on.
 | `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs with moq-auth, and so compiles rind in | | all |
 | `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains. On by default | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |
+| `mdns` | `Mdns` and `EndpointConfig::with_mdns`: peers on one network find each other through mDNS, without internet access. On by default. Without it, an endpoint id resolves only through pkarr and DNS | | all |
+| `portmapper` | iroh asks the local router for a port mapping over UPnP, PCP and NAT-PMP. On by default. Without it, connections rely on hole punching and iroh relays | | all |
 
 Without `player` or `publisher`, `iroh-live` is the node, tickets, layouts
 and calls, with no codec dependency. A `player`-only build has no
@@ -152,7 +152,8 @@ iroh-live-relay with default features turns aws-lc-rs back on, so a library
 should depend on them with `default-features = false` and leave the backend
 to the app. The workspace's own dependencies do so, and each binary in the
 workspace names its backend: `irl` uses aws-lc-rs, the Raspberry Pi and
-Android demos use ring.
+Android demos use ring. Each binary names `mdns` and `portmapper` as well,
+which a library leaves to the app in the same way.
 
 rind is compiled in only where something asks for it: `crypto-rind`, the
 `jwt` feature, whose verifier runs on moq-auth and moq-auth on rind, and
@@ -212,7 +213,7 @@ define them:
 | `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2` | none |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
-| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `jwt`, `rcan`, forwarded to `moq-ext-access`, `mdns`, and `portmapper` and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` |
+| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`; `jwt` and `rcan`, forwarded to `moq-ext-access`; `mdns`; `portmapper` and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` |
 | `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog` | `crypto-aws-lc-rs` |
 
 `moq-ext-access` keeps `rcan` off by default, since it does not assume a

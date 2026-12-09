@@ -154,6 +154,9 @@ jobs:
           # port mapping.
           optional='mdns-sd|iroh-mdns-sd|portmapper|igd-next'
           refuse app-ring "$moq_quic|$optional" $app --no-default-features --features crypto-ring,rcan
+          # The same holds with media, rooms and files on: no crate they add
+          # turns iroh's default features back on.
+          refuse app-nodefault-full "$optional" $app --no-default-features --features crypto-ring,rcan,iroh-live/full,iroh-live/rooms,iroh-live/file
           refuse app-aws-lc-rs "$moq_quic" $app --no-default-features --features crypto-aws-lc-rs,rcan
           refuse app-full "$moq_quic" $app --features iroh-live/full,iroh-live/rooms,iroh-live/file,iroh-live/qlog
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings

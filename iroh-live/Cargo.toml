@@ -134,4 +134,4 @@ required-features = ["file"]
 [[example]]
 name = "subscribe_test"
 path = "examples/subscribe_test.rs"
-required-features = ["player", "mdns"]
+required-features = ["player"]
