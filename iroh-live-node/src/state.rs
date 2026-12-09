@@ -1380,6 +1380,21 @@ mod tests {
             "a claim on the root lets the host publish in another member's name"
         );
         assert!(grant.publish.matches(&format!("party/{host}/{host}/cam")));
+
+        let mut state = State::default();
+        add_peer_group_at(&mut state, &format!("party/{host}/g"), &[host, member]);
+        add(&mut state, LinkId(1), direct_with(host, Grant::nothing()));
+        state
+            .claim_path(host, &path(format!("party/{host}")))
+            .expect("claimed");
+        let grant = grant_of(&state, LinkId(1));
+        assert!(
+            !grant
+                .publish
+                .matches(&format!("party/{host}/g/{member}/cam")),
+            "a claim above the root lets the host publish in another member's name"
+        );
+        assert!(grant.publish.matches(&format!("party/{host}/g/{host}/cam")));
     }
 
     #[test]
