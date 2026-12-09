@@ -19,8 +19,10 @@ use tokio_util::sync::DropGuard;
 use tracing::{info, warn};
 
 use crate::{
-    Access, Config, Error, iroh_sessions::IrohSessions, pull, relay_error, serve_embedded_file,
-    shared_port, unidentified::admit,
+    Access, Config, Error,
+    iroh_sessions::{IrohSessions, Served},
+    pull, relay_error, serve_embedded_file, shared_port,
+    unidentified::admit,
 };
 
 /// A relay with its listeners bound, ready to mount on a router and run.
@@ -135,7 +137,12 @@ impl Relay {
             }
         };
         // iroh clients are identified, so they get their own handler.
-        let sessions = IrohSessions::new(moq.cluster().clone(), pulls, access.clone());
+        let sessions = IrohSessions::new(
+            moq.cluster().clone(),
+            pulls,
+            access.clone(),
+            Served::new(&moq).map_err(relay_error)?,
+        );
         let mut relay = Self {
             moq,
             access,
@@ -238,11 +245,15 @@ impl Relay {
         ShutdownTrigger(self.moq.shutdown_trigger().clone())
     }
 
-    /// Serves unidentified clients until a drain ends, then closes the iroh sessions.
+    /// Serves unidentified clients until a drain ends, then closes any iroh session left.
     ///
-    /// With signals, the first SIGINT or SIGTERM drains the browser sessions
-    /// and a second one ends the relay at once. Dropping the future also stops
-    /// the iroh session handler, but not the router.
+    /// With signals, the first SIGINT or SIGTERM drains every session, of
+    /// unidentified and identified clients alike, and a second one ends the
+    /// relay at once. A drained session gets a GOAWAY and moq-relay's
+    /// `drain_timeout` to leave. Dropping the future stops the listeners and the accepted
+    /// connections, and the iroh session handler as a return does. The
+    /// router, with the caller's other protocols, stays the caller's to shut
+    /// down.
     ///
     /// # Errors
     ///
