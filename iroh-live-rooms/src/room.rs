@@ -1,21 +1,20 @@
-//! The room handle, and the path layout of room broadcasts.
+//! The room handle, and the paths of room broadcasts.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
     time::Instant,
 };
 
 use iroh::EndpointId;
 use iroh_gossip::TopicId;
-use iroh_live_node::{Audience, Node, Publication, Subscription, ValueWriter, layout::Layout};
-use moq_net::{Prefix, Prefixes, broadcast, track};
+use iroh_live_node::{
+    Audience, Error as NodeError, LivePaths, Node, PathConvention, PublishBuilder, Subscription,
+};
+use moq_net::Path;
 use n0_error::e;
-use n0_future::task::AbortOnDropHandle;
 use n0_watcher::{Watchable, Watcher};
-use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
-use tracing::{debug, info};
 
 use crate::{rooms::Error, ticket::RoomTicket};
 
@@ -102,8 +101,8 @@ pub enum MemberConnection {
 ///
 /// Cheap to clone. [`leave`](Self::leave) leaves the room for every clone.
 /// Dropping the last clone leaves it too, in the background: the other
-/// members are told and this member's publications are withdrawn, within
-/// seconds even if every other member is gone.
+/// members are told and this member's room broadcasts reach nobody from
+/// then on, within seconds even if every other member is gone.
 /// [`Rooms::leave_all`](crate::Rooms::leave_all) waits for such leaves, and
 /// dropping the last [`Rooms`](crate::Rooms) clone cuts them short.
 #[derive(Debug, Clone)]
@@ -158,15 +157,14 @@ pub(crate) struct Inner {
     pub(crate) node: Node,
     pub(crate) state: Watchable<RoomState>,
     /// The members' ids, which every publication into the room is offered to.
+    ///
+    /// Shared with the earlier joins of the room on the same
+    /// [`Rooms`](crate::Rooms), so a broadcast published before a leave
+    /// reaches the members of the room joined again.
     pub(crate) members: Watchable<BTreeSet<EndpointId>>,
     /// Asks the actor to leave, and hears back once it did.
     #[debug(skip)]
     pub(crate) leave: mpsc::Sender<oneshot::Sender<()>>,
-    /// This member's publications, by name.
-    #[debug(skip)]
-    pub(crate) local: Mutex<BTreeMap<String, LocalPublication>>,
-    /// Bumped whenever [`Inner::local`] changes, so the actor re-announces.
-    pub(crate) local_changed: Watchable<u64>,
     /// The name this member announces.
     pub(crate) display_name: Watchable<Option<String>>,
     /// Set once the actor has stopped.
@@ -175,13 +173,6 @@ pub(crate) struct Inner {
     #[cfg(feature = "test-util")]
     #[debug(skip)]
     pub(crate) restart_map: mpsc::Sender<oneshot::Sender<()>>,
-}
-
-/// One of this member's publications.
-pub(crate) struct LocalPublication {
-    pub(crate) publication: Publication,
-    /// Forgets the entry once the publication is withdrawn, however it goes.
-    _withdrawn: AbortOnDropHandle<()>,
 }
 
 impl Room {
@@ -210,171 +201,45 @@ impl Room {
         self.inner.state.watch()
     }
 
-    /// Publishes a broadcast into the room as `name`, to its members only, and returns it.
+    /// Publishes `name` into the room, to its members only.
     ///
-    /// The path is `rooms/<this member>/<topic>/<name>`. `B` is built from the
-    /// route table's `broadcast::Producer`: a `LocalBroadcast`, or the producer
-    /// itself. The broadcast stays announced until it closes,
-    /// [`unpublish`](Self::unpublish) takes it out, or the room is left.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`Error::InvalidName`] for an empty name or one holding a
-    /// slash, [`Error::Node`] if the name is already published or `B`
-    /// cannot be built, and [`Error::Left`] once the room was left.
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    pub fn publish<B>(&self, name: &str) -> Result<B, Error>
-    where
-        B: TryFrom<broadcast::Producer, Error: std::error::Error + Send + Sync + 'static>,
-    {
-        let path = self.local_path(name)?;
-        // `B` is built before the broadcast is announced, so no member finds
-        // it without the tracks `B` creates, such as a catalog.
-        let (publication, filled) =
-            self.inner
-                .node
-                .publish_with(path, self.audience(), |producer| {
-                    B::try_from(producer.clone())
-                })?;
-        self.add_local(name, &publication, None);
-        Ok(filled)
-    }
-
-    /// Publishes a broadcast into the room as `name` whose one track `track` holds a latest-value JSON value.
-    ///
-    /// For state the members share, such as presence, a cursor or a game:
-    /// each [`update`](ValueWriter::update) replaces the value, and a member
-    /// that subscribes late gets the current one at once. Members read it
-    /// from everyone with [`read_values`](Self::read_values), or from one
-    /// member with [`subscribe`](Self::subscribe) and
-    /// [`Subscription::value_track`]. The track exists before the broadcast
-    /// is announced, so no member misses it, and the broadcast carries no
-    /// media catalog. The last clone of the writer to drop finishes the track
-    /// and closes the broadcast, which takes `name` out of the room. Otherwise
-    /// it stays as [`publish`](Self::publish) describes.
+    /// The path is `rooms/<this member>/<topic>/<name>`, and the audience is
+    /// the room's membership as it changes. Build the broadcast with the
+    /// returned builder, such as `room.publish("cam")?.build::<LocalBroadcast>()`,
+    /// or `build_value` for a latest-value JSON track that members read with
+    /// [`read_values`](Self::read_values). The other members see `name` in
+    /// [`RoomState`] while the [`Publication`](iroh_live_node::Publication) lives, and it leaves the room
+    /// once the last handle drops. Leaving the room, or dropping its last
+    /// handle, empties the audience until the room is joined again.
     ///
     /// # Errors
     ///
-    /// As [`publish`](Self::publish).
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
+    /// Fails with [`Error::Left`] once the room was left.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # fn run(room: iroh_live_rooms::Room) -> Result<(), Box<dyn std::error::Error>> {
-    /// let presence = room.publish_value::<String>("presence", "status")?;
-    /// presence.update(&"typing".to_owned())?;
+    /// use iroh_live_node::Publication;
+    ///
+    /// // rooms/<this member>/<topic>/cam, for the members only.
+    /// let cam: Publication = room.publish("cam")?.build()?;
+    /// let presence = room.publish("presence")?.build_value::<String>("status")?;
+    /// presence.broadcast().update(&"typing".to_owned())?;
+    /// # drop(cam);
     /// # Ok(())
     /// # }
     /// ```
-    pub fn publish_value<T: Serialize>(
-        &self,
-        name: &str,
-        track: &str,
-    ) -> Result<ValueWriter<T>, Error> {
-        let path = self.local_path(name)?;
-        let (publication, writer) = self
-            .inner
-            .node
-            .publish_value(path, self.audience(), track)?;
-        self.add_local(name, &publication, Some(writer.producer().demand()));
-        Ok(writer)
-    }
-
-    /// Returns the path of this member's broadcast `name` in the room.
-    ///
-    /// Fails as [`publish`](Self::publish) does for an invalid name or a left room.
-    fn local_path(&self, name: &str) -> Result<String, Error> {
-        if name.is_empty() || name.contains('/') {
-            return Err(e!(Error::InvalidName {
-                name: name.to_owned()
-            }));
-        }
+    pub fn publish(&self, name: &str) -> Result<PublishBuilder<'_>, Error> {
         if self.inner.done.get() {
             return Err(e!(Error::Left));
         }
-        Ok(room_path(self.inner.ticket.topic_id(), self.inner.me, name))
-    }
-
-    /// Returns the audience of this member's room broadcasts, the other members.
-    fn audience(&self) -> Audience {
-        Audience::Peers(self.inner.members.clone())
-    }
-
-    /// Announces `publication` as this member's broadcast `name`, until it is withdrawn.
-    ///
-    /// With `track`, closes the broadcast once that track ends, which
-    /// withdraws it.
-    fn add_local(&self, name: &str, publication: &Publication, track: Option<track::Demand>) {
-        info!(%name, path = %publication.path(), "published into the room");
-        {
-            let mut local = self.inner.local.lock().expect("poisoned");
-            // Spawned under the lock, so the task cannot run before the entry
-            // exists.
-            let withdrawn = {
-                let inner = Arc::downgrade(&self.inner);
-                let name = name.to_owned();
-                let publication = publication.clone();
-                AbortOnDropHandle::new(tokio::spawn(async move {
-                    let ended = async {
-                        match track {
-                            // Ends with any outcome, a finish or a drop.
-                            Some(track) => drop(track.closed().await),
-                            None => std::future::pending().await,
-                        }
-                    };
-                    tokio::select! {
-                        () = publication.withdrawn() => {}
-                        () = ended => {
-                            debug!(%name, "the value track ended, closing the broadcast");
-                            publication.broadcast().close();
-                            publication.withdrawn().await;
-                        }
-                    }
-                    if let Some(inner) = inner.upgrade() {
-                        debug!(%name, "room broadcast withdrawn");
-                        inner.remove_local(&name, &publication);
-                    }
-                }))
-            };
-            local.insert(
-                name.to_owned(),
-                LocalPublication {
-                    publication: publication.clone(),
-                    _withdrawn: withdrawn,
-                },
-            );
-        }
-        self.inner.bump_local();
-    }
-
-    /// Takes `name` out of the room, if this member publishes it.
-    ///
-    /// The broadcast stays open for whoever holds it, unannounced. Returns
-    /// whether `name` was published.
-    #[must_use]
-    pub fn unpublish(&self, name: &str) -> bool {
-        let publication = self
+        Ok(self
             .inner
-            .local
-            .lock()
-            .expect("poisoned")
-            .get(name)
-            .map(|local| local.publication.clone());
-        match publication {
-            Some(publication) => {
-                // Its withdrawn task takes the name out of the announcement.
-                publication.unpublish();
-                true
-            }
-            None => false,
-        }
+            .node
+            .publish(name)
+            .paths(InRoom(self.inner.ticket.topic_id()))
+            .audience(Audience::Peers(self.inner.members.clone())))
     }
 
     /// Resolves `peer`'s broadcast `name` over the session with that member.
@@ -387,8 +252,8 @@ impl Room {
     ///
     /// Fails with [`Error::Left`] once the room was left, and with
     /// [`Error::Node`] if the member cannot be dialed, the node's policy does
-    /// not grant the member its [`RoomsLayout`] scope, or the session ends
-    /// before the member announces `name`.
+    /// not let the member publish at its [`member_paths`](crate::member_paths),
+    /// or the session ends before the member announces `name`.
     pub async fn subscribe(&self, peer: EndpointId, name: &str) -> Result<Subscription, Error> {
         if self.inner.done.get() {
             return Err(e!(Error::Left));
@@ -405,9 +270,10 @@ impl Room {
 
     /// Leaves the room for every clone of this handle.
     ///
-    /// Tells the other members and withdraws this member's publications.
-    /// Subscriptions made with [`subscribe`](Self::subscribe) stay open, so
-    /// drop them too. Returns within seconds even if every other member is
+    /// Tells the other members, and empties the audience of this member's
+    /// room broadcasts, which then reach nobody. Drop their publications to
+    /// unpublish them. Subscriptions made with [`subscribe`](Self::subscribe)
+    /// stay open, so drop them too. Returns within seconds even if every other member is
     /// gone. Idempotent. Not cancellation safe: call it again to finish.
     pub async fn leave(&self) {
         self.inner.leave().await;
@@ -418,19 +284,6 @@ impl Room {
         WeakRoom {
             inner: Arc::downgrade(&self.inner),
             joined: Arc::downgrade(&self._joined),
-        }
-    }
-}
-
-impl Drop for Inner {
-    /// Unpublishes this member's broadcasts that are still listed.
-    ///
-    /// The actor withdraws them as it stops. This covers an actor that did
-    /// not get there, such as one that panicked, so that rejoining can
-    /// publish the same names.
-    fn drop(&mut self) {
-        for local in self.local.get_mut().expect("poisoned").values() {
-            local.publication.unpublish();
         }
     }
 }
@@ -454,68 +307,62 @@ impl Inner {
         }
     }
 
-    /// Forgets the local publication `name`, if it is still `publication`.
+    /// Returns whether the room is leaving or has left.
     ///
-    /// Compared by identity: `name` may have been published anew since, and
-    /// the new publication must stay.
-    pub(crate) fn remove_local(&self, name: &str, publication: &Publication) {
-        let mut local = self.local.lock().expect("poisoned");
-        if local
-            .get(name)
-            .is_some_and(|entry| entry.publication == *publication)
-        {
-            local.remove(name);
-            drop(local);
-            self.bump_local();
-        }
-    }
-
-    /// Signals the actor that [`Inner::local`] changed.
-    pub(crate) fn bump_local(&self) {
-        self.local_changed.set(self.local_changed.get() + 1).ok();
+    /// The actor closes its inbox once it stops reading requests.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leave.is_closed() || self.done.get()
     }
 
     /// Returns the names this member publishes into the room.
+    ///
+    /// They are the node's publications under `rooms/<me>/<topic>/`.
     pub(crate) fn local_names(&self) -> BTreeSet<String> {
-        self.local
-            .lock()
-            .expect("poisoned")
-            .keys()
-            .cloned()
+        let topic = self.ticket.topic_id();
+        self.node
+            .publications()
+            .get()
+            .iter()
+            .filter_map(|path| {
+                let (in_topic, member, name) = parse_room_path(path.as_str())?;
+                (in_topic == topic && member == self.me).then(|| name.to_owned())
+            })
             .collect()
     }
 }
 
-/// The path layout of room broadcasts: `rooms/<member>/<topic>/<name>`.
+/// The first segment of every room path.
+const ROOT: &str = "rooms";
+
+/// Returns the ownership rule of room broadcasts: a member owns `rooms/<member id>`.
 ///
-/// A member publishes under the prefix `rooms/<member>`, which names it
-/// before the topic so that one prefix covers every room it is in. A node
-/// that runs rooms lets every peer publish there, as
-/// [`policy((LiveLayout::default(), RoomsLayout))`](iroh_live_node::layout::policy)
-/// does.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RoomsLayout;
-
-impl Layout<EndpointId> for RoomsLayout {
-    fn scope(&self, peer: &EndpointId) -> Prefixes {
-        Prefixes::from(publish_scope(*peer))
-    }
-
-    fn owner(&self, path: &str) -> Option<EndpointId> {
-        parse_room_path(path).map(|(_topic, member, _name)| member)
-    }
+/// A room broadcast's path is `rooms/<member>/<topic>/<name>`, which names
+/// the member before the topic, so one prefix covers every room it is in.
+/// A node that runs rooms lets every peer publish there, as `RoomsNode` in
+/// `iroh-live` does with
+/// `with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`.
+#[must_use]
+pub fn member_paths() -> LivePaths {
+    LivePaths::with_root(ROOT.parse().expect("a valid prefix"))
 }
 
-/// Returns the prefix `member` publishes room broadcasts under, `rooms/<member>`.
-fn publish_scope(member: EndpointId) -> Prefix {
-    format!("rooms/{member}")
-        .parse()
-        .expect("an endpoint id is a valid path segment")
+/// Places a name in one room, at `rooms/<publisher>/<topic>/<name>`.
+#[derive(Debug)]
+struct InRoom(TopicId);
+
+impl PathConvention for InRoom {
+    fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, NodeError> {
+        Path::new(&room_path(self.0, publisher, name)).map_err(|_| {
+            e!(NodeError::InvalidPath {
+                path: name.to_owned()
+            })
+        })
+    }
 }
 
 /// Returns the path a room broadcast lives at: `rooms/<publisher>/<topic>/<name>`.
 pub(crate) fn room_path(topic: TopicId, publisher: EndpointId, name: &str) -> String {
-    format!("rooms/{publisher}/{topic}/{name}")
+    format!("{ROOT}/{publisher}/{topic}/{name}")
 }
 
 /// Returns the topic, publisher and name of a room broadcast's path.
@@ -523,7 +370,10 @@ pub(crate) fn room_path(topic: TopicId, publisher: EndpointId, name: &str) -> St
 /// Returns `None` for any other path, and for a topic or publisher that is
 /// not spelled canonically.
 fn parse_room_path(path: &str) -> Option<(TopicId, EndpointId, &str)> {
-    let (publisher_str, rest) = path.strip_prefix("rooms/")?.split_once('/')?;
+    let (publisher_str, rest) = path
+        .strip_prefix(ROOT)?
+        .strip_prefix('/')?
+        .split_once('/')?;
     let (topic_str, name) = rest.split_once('/')?;
     let topic: TopicId = topic_str.parse().ok()?;
     let publisher: EndpointId = publisher_str.parse().ok()?;
@@ -570,56 +420,25 @@ mod tests {
         assert!(!member(MemberConnection::Disconnected { since }).is_present());
     }
 
+    /// A room path lies in its member's own paths and in no other member's.
     #[test]
     fn a_room_path_names_topic_and_publisher() {
+        use iroh_live_node::PathOwnership;
+
         let topic = TopicId::from_bytes([7; 32]);
-        let publisher = SecretKey::from_bytes(&[3; 32]).public();
-        let path = room_path(topic, publisher, "cam");
-        assert_eq!(path, format!("rooms/{publisher}/{topic}/cam"));
-        assert!(publish_scope(publisher).matches(&path));
-        assert!(!publish_scope(SecretKey::from_bytes(&[4; 32]).public()).matches(&path));
-    }
-
-    #[test]
-    fn the_rooms_layout_owns_what_it_scopes() {
-        let topic = TopicId::from_bytes([5; 32]);
-        let (member, other) = (
-            SecretKey::from_bytes(&[6; 32]).public(),
-            SecretKey::from_bytes(&[7; 32]).public(),
+        let (publisher, other) = (
+            SecretKey::from_bytes(&[3; 32]).public(),
+            SecretKey::from_bytes(&[4; 32]).public(),
         );
-        let scope = RoomsLayout.scope(&member);
-        for name in ["cam", "cam/hd"] {
-            let path = room_path(topic, member, name);
-            assert!(scope.matches(&path), "{path}");
-            assert_eq!(RoomsLayout.owner(&path), Some(member), "{path}");
-            assert!(!RoomsLayout.scope(&other).matches(&path), "{path}");
-        }
-        assert_eq!(RoomsLayout.owner(&format!("live/{member}/cam")), None);
-    }
-
-    #[test]
-    fn the_live_and_rooms_layouts_compose() {
-        use iroh_live_node::{
-            SessionRequest,
-            layout::{LiveLayout, grant, policy},
-            policy::{Event, PeerRequest, Policy},
-        };
-
-        let both = (LiveLayout::default(), RoomsLayout);
-        let (peer, other) = (
-            SecretKey::from_bytes(&[8; 32]).public(),
-            SecretKey::from_bytes(&[9; 32]).public(),
+        let path = InRoom(topic).path_for(publisher, "cam").expect("a path");
+        assert_eq!(path.as_str(), format!("rooms/{publisher}/{topic}/cam"));
+        assert!(
+            member_paths()
+                .owned_paths(&publisher)
+                .matches(path.as_str())
         );
-        let granted = grant(&both, peer);
-        assert!(granted.allows_publish(&format!("live/{peer}/cam")));
-        assert!(granted.allows_publish(&format!("rooms/{peer}/topic/cam")));
-        assert!(!granted.allows_publish(&format!("rooms/{other}/topic/cam")));
-        assert!(!granted.allows_publish(&format!("live/{other}/cam")));
-        let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-        let decided = n0_future::future::block_on(Policy::decide(&policy(both), &request))
-            .expect("admitted")
-            .grant;
-        assert_eq!(decided, granted);
+        assert!(!member_paths().owned_paths(&other).matches(path.as_str()));
+        assert_eq!(member_paths().owner_of(path.as_str()), Some(publisher));
     }
 
     #[test]

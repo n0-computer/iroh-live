@@ -32,8 +32,11 @@ pub enum Error {
         #[error(source, std_err)]
         source: moq_net::Error,
     },
-    /// The fill passed to [`Node::publish_with`](crate::Node::publish_with) failed.
+    /// The body of a publication could not be built.
     ///
+    /// The fill passed to
+    /// [`PublishBuilder::build_with`](crate::PublishBuilder::build_with)
+    /// failed, or the type [`build`](crate::PublishBuilder::build) builds.
     /// The broadcast was closed and never announced.
     #[error("failed to fill the broadcast")]
     Fill {
@@ -64,6 +67,20 @@ pub enum Error {
     /// A publication already exists at this path.
     #[error("a broadcast is already published at {path}")]
     Duplicate { path: Path },
+    /// A broadcast name is empty or holds a `/`.
+    ///
+    /// [`Node::publish`](crate::Node::publish) takes one segment, which the
+    /// node's convention places. Publish a path of several segments with
+    /// [`Node::publish_at`](crate::Node::publish_at), or a convention of your
+    /// own with [`PublishBuilder::paths`](crate::PublishBuilder::paths), once
+    /// per builder: `.paths` on a builder whose path is set already fails
+    /// with the path as the name.
+    #[error(
+        "invalid broadcast name or placement {name:?}: a name is one segment, not empty and \
+         without a `/`, and .paths places it at most once, never on a publish_at builder. \
+         Use publish_at for a path"
+    )]
+    InvalidName { name: String },
     /// The path cannot be published or subscribed.
     ///
     /// It is empty, holds a `*`, or has more segments than a path may have.
@@ -124,6 +141,15 @@ pub enum Error {
 impl From<moq_transport_iroh::Error> for Error {
     fn from(source: moq_transport_iroh::Error) -> Self {
         n0_error::e!(Self::Transport { source })
+    }
+}
+
+/// Converts a path that does not parse, so a [`PathConvention`](crate::PathConvention) can use `?`.
+impl From<moq_net::path::Error> for Error {
+    fn from(source: moq_net::path::Error) -> Self {
+        n0_error::e!(Self::Moq {
+            source: source.into()
+        })
     }
 }
 

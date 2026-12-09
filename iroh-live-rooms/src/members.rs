@@ -141,7 +141,7 @@ impl Room {
 
     /// Reads track `track` of broadcast `name` from every member that publishes it.
     ///
-    /// The counterpart of [`publish_value`](Self::publish_value): each member
+    /// The counterpart of `room.publish(name)?.build_value(track)`: each member
     /// reports its newest value, and `None` once it no longer lists `name`.
     /// A member is read through [`subscriptions`](Self::subscriptions), so
     /// one whose subscription ends while it still lists `name`, such as one

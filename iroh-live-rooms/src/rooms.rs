@@ -10,10 +10,11 @@ use std::{
 };
 
 use iroh::{
+    EndpointId,
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
-use iroh_gossip::Gossip;
+use iroh_gossip::{Gossip, TopicId};
 use iroh_live_node::Node;
 use iroh_smol_kv::ExpiryConfig;
 use n0_error::stack_error;
@@ -42,9 +43,6 @@ pub enum Error {
     /// The node failed a publication, a subscription or a dial.
     #[error(transparent)]
     Node(iroh_live_node::Error),
-    /// A broadcast name that is empty or holds a slash.
-    #[error("invalid broadcast name {name:?}")]
-    InvalidName { name: String },
     /// The room was left.
     #[error("the room was left")]
     Left,
@@ -93,6 +91,13 @@ pub struct Rooms {
     /// Owns every room's actor task: dropping the last clone aborts those
     /// still running, and an entry goes once its actor has stopped.
     joined: Arc<Mutex<Vec<JoinedRoom>>>,
+    /// The members of each room joined here, by topic, which its room broadcasts are offered to.
+    ///
+    /// Kept across a leave and the next join of the room, so a broadcast
+    /// published before the leave reaches the members again. An entry goes
+    /// once no room runs on it and no publication follows it. Taken after
+    /// `joined` when both are held.
+    members: Arc<Mutex<BTreeMap<TopicId, Watchable<BTreeSet<EndpointId>>>>>,
 }
 
 /// A room joined on a [`Rooms`], with the task running its actor.
@@ -140,6 +145,7 @@ impl Rooms {
             mounted: Arc::default(),
             warned_unmounted: Arc::default(),
             joined: Arc::default(),
+            members: Arc::default(),
         }
     }
 
@@ -189,8 +195,11 @@ impl Rooms {
     /// Joins the room `ticket` names, as `display_name` if given.
     ///
     /// Subscribes to the room's gossip topic and starts announcing this
-    /// member. If the last handle of this room dropped and the room is still
-    /// leaving, the join waits for the leave first, within seconds.
+    /// member. If the room is joined here already, returns that room, with
+    /// its display name set to `display_name`. If the room is still leaving,
+    /// because of [`Room::leave`] or because its last handle dropped, the
+    /// join waits for the leave first, within seconds, and joins anew. Room broadcasts published before an
+    /// earlier leave reach the members of the room again.
     ///
     /// # Errors
     ///
@@ -206,14 +215,31 @@ impl Rooms {
             warn!("rooms are not mounted on a router: peers cannot reach this member's gossip");
         }
         let topic = ticket.topic_id();
+        // Two rooms of one topic would write the same announcement and members.
+        let running = self
+            .joined
+            .lock()
+            .expect("poisoned")
+            .iter()
+            .filter(|room| {
+                room.running()
+                    .is_some_and(|inner| inner.ticket.topic_id() == topic && !inner.is_leaving())
+            })
+            .find_map(|room| room.room.upgrade());
+        if let Some(room) = running {
+            room.set_display_name(display_name);
+            return Ok(room);
+        }
         // The leave writes this member's announcement too. Written after the
         // new one, it would show this member as gone until the next refresh.
         let leaving: Vec<Arc<Inner>> = {
             let joined = self.joined.lock().expect("poisoned");
             joined
                 .iter()
-                .filter(|room| room.room.is_dropped())
-                .filter_map(JoinedRoom::running)
+                .filter_map(|room| {
+                    room.running()
+                        .filter(|inner| room.room.is_dropped() || inner.is_leaving())
+                })
                 .filter(|inner| inner.ticket.topic_id() == topic)
                 .collect()
         };
@@ -238,6 +264,18 @@ impl Rooms {
             },
         );
         let writer = kv.write(self.node.endpoint().secret_key().clone());
+        let members = {
+            let joined = self.joined.lock().expect("poisoned");
+            let mut members = self.members.lock().expect("poisoned");
+            members.retain(|topic, set| {
+                set.has_watchers()
+                    || joined.iter().any(|room| {
+                        room.running()
+                            .is_some_and(|inner| inner.ticket.topic_id() == *topic)
+                    })
+            });
+            members.entry(topic).or_default().clone()
+        };
 
         let (leave, inbox) = mpsc::channel(1);
         // Without `test-util` nothing keeps the sender, so the actor's
@@ -250,10 +288,8 @@ impl Rooms {
             ticket: ticket.clone(),
             node: self.node.clone(),
             state: Watchable::new(RoomState::default()),
-            members: Watchable::new(BTreeSet::new()),
+            members,
             leave,
-            local: Mutex::new(BTreeMap::new()),
-            local_changed: Watchable::new(0),
             display_name: Watchable::new(display_name),
             done: Watchable::new(false),
             #[cfg(feature = "test-util")]

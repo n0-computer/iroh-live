@@ -50,3 +50,7 @@ boost-hierarchy = 2
 
 [output.html.playground]
 runnable = false
+
+# Pages that moved keep their old URL.
+[output.html.redirect]
+"/advanced/paths.html" = "../concepts/paths.html"

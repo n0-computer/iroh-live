@@ -12,7 +12,7 @@
 use std::{collections::VecDeque, time::Duration};
 
 use iroh::EndpointId;
-use iroh_live_node::Subscription;
+use iroh_live_node::{Publication, Subscription};
 use moq_json::window;
 use moq_net::{broadcast, track};
 use n0_error::{Result, StdResultExt};
@@ -61,7 +61,7 @@ pub struct Message {
 /// keeps the room joined: the readers stop once its last handle drops.
 #[derive(Debug)]
 pub struct Chat {
-    writer: Writer,
+    writer: Publication<Writer>,
     messages: Messages,
 }
 
@@ -75,13 +75,14 @@ impl Chat {
     ///
     /// # Errors
     ///
-    /// Fails if the chat broadcast cannot be published.
+    /// Fails with [`Error::Left`](crate::Error::Left) once the room was left,
+    /// and if the chat broadcast cannot be published.
     ///
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
     pub fn new(room: &Room) -> Result<Self> {
-        let writer: Writer = room.publish(NAME)?;
+        let writer: Publication<Writer> = room.publish(NAME)?.build()?;
         let (tx, rx) = mpsc::channel(RECV_QUEUE);
         let weak = room.downgrade();
         let follow = room.for_each_member(NAME, move |from| {
@@ -102,7 +103,7 @@ impl Chat {
     /// Other members' copies come back through [`recv`](Self::recv), this
     /// member's own do not.
     pub fn send(&self, text: impl Into<String>) {
-        self.writer.send(text);
+        self.writer.broadcast().send(text);
     }
 
     /// Returns the next received message, if one is waiting.
@@ -117,12 +118,12 @@ impl Chat {
         self.messages.recv().await
     }
 
-    /// Parts the chat into its writer and its received messages.
+    /// Parts the chat into this member's chat publication and its received messages.
     ///
-    /// Dropping the writer withdraws this member's chat, and dropping the
-    /// messages stops the readers.
-    #[must_use]
-    pub fn split(self) -> (Writer, Messages) {
+    /// Send through `publication.broadcast()`. Dropping the publication
+    /// withdraws this member's chat, and dropping the messages stops the
+    /// readers.
+    pub fn split(self) -> (Publication<Writer>, Messages) {
         (self.writer, self.messages)
     }
 }
@@ -152,8 +153,8 @@ impl Messages {
 
 /// This member's chat broadcast, and the task that writes and expires it.
 ///
-/// Built by `room.publish::<Writer>(NAME)`, which creates the track before
-/// the room announces the broadcast, or taken from [`Chat::split`].
+/// Built by `room.publish(NAME)?.build::<Writer>()`, which creates the track
+/// before the room announces the broadcast, or taken from [`Chat::split`].
 #[derive(Debug)]
 pub struct Writer {
     tx: mpsc::Sender<String>,

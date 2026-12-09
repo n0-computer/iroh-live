@@ -213,7 +213,7 @@ impl Subscription {
 
     /// Returns a reader of the latest-value JSON track `name` of the broadcast.
     ///
-    /// The publisher writes it with [`Node::publish_value`] or a
+    /// The publisher writes it with [`PublishBuilder::build_value`](crate::PublishBuilder::build_value) or a
     /// [`ValueWriter`](crate::ValueWriter) of its own. Each value carries the
     /// time it was published in [`Timed::at`]. The reader skips to the newest
     /// value with [`latest`](ValueReader::latest), and a late reader gets the

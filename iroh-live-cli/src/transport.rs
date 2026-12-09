@@ -4,8 +4,8 @@ use std::{ops::Deref, sync::Arc, time::Duration};
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Mdns, Node, RelayConfig, RelayLink, RelayStatus, Subscription,
-    layout::LiveLayout,
+    BroadcastTicket, EndpointConfig, Mdns, Node, NodeConfig, RelayConfig, RelayLink, RelayStatus,
+    Subscription,
     media::{RemoteBroadcast, SubscriptionExt},
     node::Refusal,
 };
@@ -119,7 +119,10 @@ pub(crate) async fn bind_node_with(config: EndpointConfig, inbound: Inbound) -> 
         Inbound::Refuse => Mdns::Lookup,
     };
     let endpoint = config.with_mdns(mdns).bind().await?;
-    let node = Node::new(endpoint.clone(), LiveLayout::default().config());
+    let node = Node::new(
+        endpoint.clone(),
+        NodeConfig::default().with_publish_own_paths(),
+    );
     let router = Router::builder(endpoint);
     let router = match inbound {
         Inbound::Accept => node.mount(router),
@@ -222,9 +225,7 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
 /// Prints the ticket unless `--no-serve` is set, and attaches the media relay if one
 /// was named.
 pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
-    let ticket = LiveLayout::default()
-        .ticket(node.id(), &args.name)?
-        .to_string();
+    let ticket = node.ticket_for(node.id(), &args.name)?.to_string();
     match (args.no_serve, args.relay) {
         (true, Some(_)) => {
             println!("not serving: subscribers reach this broadcast through the media relay")
@@ -261,10 +262,7 @@ fn attach_relay(
         config = config.with_token(token);
     }
     let link = node.attach_relay(config)?;
-    let path = LiveLayout::default()
-        .ticket(node.id(), name)?
-        .path()
-        .clone();
+    let path = node.ticket_for(node.id(), name)?.path().clone();
     info!(relay = %relay.fmt_short(), %path, "pushing to media relay");
     println!("pushing to media relay {relay}: viewers find the broadcast there at {path}");
     Ok(link)

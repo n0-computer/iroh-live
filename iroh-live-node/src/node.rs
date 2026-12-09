@@ -1,8 +1,7 @@
 //! The node: one route table, its publications, and its links.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    convert::Infallible,
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -15,25 +14,23 @@ use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
-use moq_ext_json::ValueWriter;
-use moq_net::{Path, broadcast, origin};
+use moq_net::{Path, origin};
 use n0_error::{AnyError, e};
 use n0_future::{Stream, StreamExt, stream, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
-use serde::Serialize;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, trace, warn};
 
 use crate::{
-    Audience, BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, Publication,
-    RelayConfig, RelayLink, Session, Subscription,
+    BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, LivePaths, PathConvention,
+    PathOwnership, PublishBuilder, RelayConfig, RelayLink, Session, Subscription,
     actor::{Actor, ActorMessage},
     admission,
     handshake::SessionParts,
-    layout::Layout,
+    paths::NodePaths,
     policy::{self, Authorization, DynPolicy, Policy},
-    publish, reauth, relay, route,
+    reauth, relay, route,
     state::State,
 };
 
@@ -99,12 +96,19 @@ pub struct NodeConfig {
     /// under the hop derived from the endpoint id.
     #[debug("{}", table.is_some())]
     pub table: Option<origin::Producer>,
-    /// The path layout that names the peer owning a path, for [`Node::claim_path`].
+    /// The convention that names this node's broadcasts.
     ///
-    /// `None` uses the generic rule: a path is a peer's when exactly one of
-    /// its segments is the peer's endpoint id.
-    #[debug("{}", layout.is_some())]
-    pub layout: Option<Arc<dyn Layout<EndpointId>>>,
+    /// The node's paths for `name` and its peers' follow it, and so do ticket
+    /// claims, see [`Node::claim_path`]. The default is
+    /// [`LivePaths::default()`], which is `live/<id>/<name>`.
+    #[debug("{paths:?}")]
+    pub paths: Arc<dyn NodePaths>,
+    /// Whether peers may publish into this node at the paths they own.
+    ///
+    /// With it, and no [`policy`](Self::policy), the node admits every peer
+    /// with [`PublishOwnPaths`](policy::PublishOwnPaths) over its
+    /// convention. An explicit policy wins.
+    pub publish_own_paths: bool,
 }
 
 impl Default for NodeConfig {
@@ -113,13 +117,18 @@ impl Default for NodeConfig {
             policy: None,
             decide_timeout: DECIDE_TIMEOUT,
             table: None,
-            layout: None,
+            paths: Arc::new(LivePaths::default()),
+            publish_own_paths: false,
         }
     }
 }
 
 impl NodeConfig {
     /// Returns this configuration with `policy` deciding who may hold a session.
+    ///
+    /// It replaces the policy that
+    /// [`with_publish_own_paths`](Self::with_publish_own_paths) sets up, and
+    /// leaves the ticket claims to the convention.
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -144,12 +153,41 @@ impl NodeConfig {
         self
     }
 
-    /// Returns this configuration with `layout` naming the peer that owns a path.
+    /// Names this node's broadcasts with `paths`.
     ///
-    /// See [`layout`](Self::layout).
+    /// Ticket claims follow its ownership rule too. A convention that names
+    /// no owner, such as a token space, cannot be the node's convention:
+    /// publish at its paths one by one instead. A pair places names with its
+    /// first convention and owns what either part owns, so pairing the
+    /// convention with a [`Reserved`](crate::Reserved) rule keeps ticket
+    /// claims out of an area.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use iroh_live_node::{LivePaths, NodeConfig, Reserved};
+    ///
+    /// let config = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?));
+    /// // The live paths, and no ticket claims under `studio`.
+    /// let reserved =
+    ///     NodeConfig::default().with_paths((LivePaths::default(), Reserved("studio".parse()?)));
+    /// # drop((config, reserved));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
-    pub fn with_layout(mut self, layout: impl Layout<EndpointId>) -> Self {
-        self.layout = Some(Arc::new(layout));
+    pub fn with_paths(mut self, paths: impl PathConvention + PathOwnership<EndpointId>) -> Self {
+        self.paths = Arc::new(paths);
+        self
+    }
+
+    /// Lets every peer publish into this node at the paths it owns.
+    ///
+    /// Those are the paths of the node's convention, `live/<peer id>/...` by
+    /// default. A one-to-one call needs it, since the other side publishes its half into this node.
+    /// See [`publish_own_paths`](Self::publish_own_paths).
+    #[must_use]
+    pub fn with_publish_own_paths(mut self) -> Self {
+        self.publish_own_paths = true;
         self
     }
 }
@@ -165,14 +203,15 @@ impl NodeConfig {
 ///
 /// ```no_run
 /// use iroh::{Endpoint, protocol::Router};
-/// use iroh_live_node::{Audience, MinimalPreset, Node, NodeConfig};
+/// use iroh_live_node::{MinimalPreset, Node, NodeConfig, Publication};
 ///
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// let endpoint = Endpoint::bind(MinimalPreset).await?;
 /// let node = Node::new(endpoint.clone(), NodeConfig::default());
 /// let _router = node.mount(Router::builder(endpoint)).spawn();
 ///
-/// let publication = node.publish("demo/camera", Audience::Granted)?;
+/// // Published at live/<this node's id>/camera while `publication` lives.
+/// let publication: Publication = node.publish("camera").build()?;
 /// // write tracks into the broadcast in the route table:
 /// let _track = publication
 ///     .broadcast()
@@ -199,7 +238,8 @@ pub(crate) struct Shared {
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
     pub(crate) reauth_notify: Notify,
-    pub(crate) layout: Option<Arc<dyn Layout<EndpointId>>>,
+    /// The convention that names this node's broadcasts, and decides ticket claims.
+    pub(crate) paths: Arc<dyn NodePaths>,
     pub(crate) table: origin::Producer,
     /// The node's publications and links.
     ///
@@ -251,9 +291,17 @@ impl Node {
                 (table, Some(task))
             }
         };
-        let policy = config
-            .policy
-            .unwrap_or_else(|| Arc::new(policy::Open(Grant::subscribe_only())));
+        let policy: Arc<dyn DynPolicy<EndpointId>> = match (config.policy, config.publish_own_paths)
+        {
+            (Some(policy), publish_own_paths) => {
+                if publish_own_paths {
+                    warn!("the node's policy replaces the one that with_publish_own_paths sets up");
+                }
+                policy
+            }
+            (None, true) => Arc::new(policy::PublishOwnPaths(config.paths.clone())),
+            (None, false) => Arc::new(policy::Open(Grant::subscribe_only())),
+        };
         let (actor_tx, actor_rx) = mpsc::channel(ACTOR_INBOX);
         let shared = Arc::new(Shared {
             endpoint,
@@ -262,7 +310,7 @@ impl Node {
             decide_timeout: config.decide_timeout,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
-            layout: config.layout,
+            paths: config.paths,
             table,
             state: Mutex::new(State::default()),
             sessions: Watchable::new(Vec::new()),
@@ -377,122 +425,110 @@ impl Node {
         &self.shared.endpoint
     }
 
-    /// Creates a broadcast at `path` in the route table, for `audience`.
+    /// Publishes `name` where this node's convention puts it, by default to every session granted to read it.
     ///
-    /// Fill it through [`Publication::broadcast`]. moq's limits on a grant
-    /// bound how many publications one peer can see, as
-    /// [`moq_ext_access::visible_paths`] describes.
+    /// The convention is [`NodeConfig::paths`], `live/<this node's id>/<name>`
+    /// unless [`NodeConfig::with_paths`] set another. The builder places the
+    /// name elsewhere with [`paths`](PublishBuilder::paths), narrows the audience with
+    /// [`to_peers`](PublishBuilder::to_peers), and publishes with
+    /// [`build`](PublishBuilder::build) and its siblings. The returned
+    /// [`Publication`](crate::Publication) keeps the broadcast published while it lives.
     ///
     /// A link sees a path through a grant prefix, which covers every path
     /// beneath it. A publication beneath another with a narrower audience
     /// therefore hides the upper one from every link outside its own
     /// audience, media relays included when the lower one is
-    /// [`Audience::Peers`]. The node logs a warning when that happens.
+    /// [`Audience::Peers`](crate::Audience::Peers). The node logs a warning when that happens.
     /// Publish a private broadcast beside a public one, not beneath it.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`Error::Duplicate`] if another publication has the path,
-    /// [`Error::Moq`] if `path` does not parse, [`Error::InvalidPath`] for an
-    /// empty path or one with a `*` segment, and [`Error::ShutDown`] once the
-    /// node has shut down.
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    pub fn publish(
-        &self,
-        path: impl TryInto<Path, Error: Into<moq_net::Error>>,
-        audience: Audience,
-    ) -> Result<Publication, Error> {
-        let path = crate::error::to_path(path)?;
-        self.warn_if_unreachable(&path);
-        let (publication, ()) =
-            publish::publish(&self.shared, path, audience, |_| Ok::<_, Infallible>(()))?;
-        Ok(publication)
-    }
-
-    /// Publishes as [`publish`](Self::publish) does, filling the broadcast before it is announced.
-    ///
-    /// `fill` runs once, before anyone can see the broadcast, and its result
-    /// comes back with the publication. Create the tracks a reader needs
-    /// first there, such as a catalog. It runs before the node takes its
-    /// lock, so it may call back into the node. If the path turns out to be
-    /// taken, the broadcast is closed and what `fill` returned is dropped.
-    ///
-    /// # Errors
-    ///
-    /// As [`publish`](Self::publish), and [`Error::Fill`] if `fill` fails,
-    /// which closes the broadcast. `fill` may fail with any error that boxes
-    /// into a `std::error::Error`, an `anyhow::Error` included.
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    pub fn publish_with<T, E>(
-        &self,
-        path: impl TryInto<Path, Error: Into<moq_net::Error>>,
-        audience: Audience,
-        fill: impl FnOnce(&broadcast::Producer) -> Result<T, E>,
-    ) -> Result<(Publication, T), Error>
-    where
-        E: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        let path = crate::error::to_path(path)?;
-        self.warn_if_unreachable(&path);
-        publish::publish(&self.shared, path, audience, fill)
-    }
-
-    /// Publishes a broadcast at `path` whose one track `name` holds a latest-value JSON track.
-    ///
-    /// For state such as a setting, a status or a result: each
-    /// [`update`](ValueWriter::update) replaces the value, and a reader that
-    /// subscribes late gets the current one at once. The track counts
-    /// milliseconds, and the [`ValueWriter`] stamps each update with the time
-    /// it is made; [`update_at`](ValueWriter::update_at) takes a time of the
-    /// caller's choice instead. The last clone of the writer to drop finishes
-    /// the track. The track exists before the broadcast is announced, so no
-    /// reader misses it. Readers open it with [`Subscription::value_track`].
-    /// To put the track next to others, call [`ValueWriter::new`] in
-    /// [`publish_with`](Self::publish_with)'s fill, or
-    /// [`ValueWriter::with_opts`] to give it other options.
-    ///
-    /// # Errors
-    ///
-    /// As [`publish_with`](Self::publish_with).
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
+    /// moq's limits on a grant bound how many publications one peer can see,
+    /// as [`moq_ext_access::visible_paths`] describes.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # fn run(node: iroh_live_node::Node) -> Result<(), Box<dyn std::error::Error>> {
-    /// use iroh_live_node::Audience;
+    /// use iroh_live_node::Publication;
     ///
-    /// let (_publication, latency) =
-    ///     node.publish_value::<u64>("live/control", Audience::Granted, "latency")?;
-    /// latency.update(&150)?;
+    /// // Published at live/<this node's id>/studio while `studio` lives.
+    /// let studio: Publication = node.publish("studio").build()?;
+    /// let _track = studio
+    ///     .broadcast()
+    ///     .create_track("video", None)
+    ///     .ok_or("the track exists")?;
+    /// println!("{}", studio.ticket());
     /// # Ok(())
     /// # }
     /// ```
-    pub fn publish_value<T: Serialize>(
+    pub fn publish(&self, name: &str) -> PublishBuilder<'_> {
+        PublishBuilder::named(self, name)
+    }
+
+    /// Publishes at exactly `path`, such as a shared space that a token grants.
+    ///
+    /// The path names no publisher, so the builder takes no
+    /// [`paths`](PublishBuilder::paths). Otherwise it is [`publish`](Self::publish).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # fn run(node: iroh_live_node::Node) -> Result<(), Box<dyn std::error::Error>> {
+    /// use iroh_live_node::Publication;
+    ///
+    /// let cam: Publication = node.publish_at("spaces/alice/bob/cam").build()?;
+    /// # drop(cam);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn publish_at(
         &self,
         path: impl TryInto<Path, Error: Into<moq_net::Error>>,
-        audience: Audience,
-        name: &str,
-    ) -> Result<(Publication, ValueWriter<T>), Error> {
-        self.publish_with(path, audience, |broadcast| {
-            ValueWriter::new(broadcast, name)
-        })
+    ) -> PublishBuilder<'_> {
+        PublishBuilder::at(self, crate::error::to_path(path))
+    }
+
+    /// Returns the ticket of `peer`'s broadcast `name` under this node's convention.
+    ///
+    /// Does not check that anything is published there. For this node's own
+    /// broadcast, [`Publication::ticket`](crate::Publication::ticket) returns the same.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
+    /// `/`, and if the convention makes no path of it.
+    pub fn ticket_for(&self, peer: EndpointId, name: &str) -> Result<BroadcastTicket, Error> {
+        crate::publish::check_name(name)?;
+        let path = self.shared.paths.path_for(peer, name)?;
+        Ok(BroadcastTicket::at(peer, path))
+    }
+
+    /// Returns the convention that names this node's broadcasts.
+    ///
+    /// See [`NodeConfig::paths`]. As a [`PathOwnership`] rule it also names
+    /// the peer a path of the convention belongs to.
+    #[must_use]
+    pub fn paths(&self) -> &dyn NodePaths {
+        &*self.shared.paths
+    }
+
+    /// Returns the paths this node publishes, as they change.
+    ///
+    /// For a service that follows the publications of others in the same
+    /// process, such as one that lists them.
+    #[must_use]
+    pub fn publications(&self) -> n0_watcher::Direct<BTreeSet<Path>> {
+        self.shared
+            .state
+            .lock()
+            .expect("poisoned")
+            .published
+            .watch()
     }
 
     /// Warns once if no peer can connect to the node to read `path`.
     ///
     /// Forgetting to mount the node fails silently otherwise: dialers get an
     /// ALPN error, and the publisher logs nothing.
-    fn warn_if_unreachable(&self, path: &Path) {
+    pub(crate) fn warn_if_unreachable(&self, path: &Path) {
         if self.shared.mounted.load(Ordering::Relaxed)
             || !self.tasks.relays.lock().expect("poisoned").is_empty()
             || self.shared.warned_unreachable.swap(true, Ordering::Relaxed)
@@ -757,5 +793,146 @@ impl Shared {
             .await
             .map_err(|_| e!(Error::ShutDown))?;
         reply_rx.await.map_err(|_| e!(Error::ShutDown))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::SecretKey;
+    use moq_net::Path;
+    use n0_tracing_test::traced_test;
+
+    use super::*;
+    use crate::{
+        Publication, Reserved, SessionRequest, policy::PeerRequest, test_util::StagePaths,
+    };
+
+    fn id() -> EndpointId {
+        SecretKey::generate().public()
+    }
+
+    fn path(text: &str) -> Path {
+        Path::new(text).expect("a path")
+    }
+
+    /// Returns the grant `node`'s policy gives `peer` when it connects.
+    fn decided(node: &Node, peer: EndpointId) -> Option<Grant> {
+        let request = PeerRequest::new(peer, SessionRequest::default(), policy::Event::Connect);
+        n0_future::future::block_on(DynPolicy::decide(&*node.shared.policy, &request))
+            .ok()
+            .map(|authorization| authorization.grant)
+    }
+
+    async fn spawn_node(config: NodeConfig) -> Node {
+        Node::new(crate::test_util::endpoint().await, config)
+    }
+
+    /// `with_paths` moves publish, `ticket_for` and the claims, and the generic rule keeps the rest.
+    #[tokio::test]
+    async fn with_paths_moves_publish_tickets_and_claims() {
+        let node = spawn_node(NodeConfig::default().with_paths(StagePaths)).await;
+        let (peer, other) = (id(), id());
+        let cam: Publication = node.publish("cam").build().expect("publish");
+        assert_eq!(cam.path().as_str(), format!("stage/{}/cam", node.id()));
+        let own = node
+            .ticket_for(peer, "cam")
+            .expect("a ticket")
+            .path()
+            .clone();
+        assert_eq!(own.as_str(), format!("stage/{peer}/cam"));
+
+        node.claim_path(peer, &own).expect("its own stage path");
+        let err = node
+            .claim_path(other, &own)
+            .expect_err("another peer's stage path");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        // Outside the convention's domain, one segment is the peer's id.
+        node.claim_path(peer, &path(&format!("live/{peer}/cam")))
+            .expect("the generic rule");
+        node.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn publish_own_paths_opens_the_convention_and_nothing_else() {
+        let config = NodeConfig::default()
+            .with_paths(StagePaths)
+            .with_publish_own_paths();
+        let node = spawn_node(config).await;
+        let (peer, other) = (id(), id());
+
+        let grant = decided(&node, peer).expect("admitted");
+        assert!(grant.allows_publish(&format!("stage/{peer}/cam")));
+        assert!(!grant.allows_publish(&format!("stage/{other}/cam")));
+        assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
+        assert!(grant.allows_subscribe("anything"));
+        node.shutdown().await;
+
+        let closed = spawn_node(NodeConfig::default()).await;
+        let grant = decided(&closed, peer).expect("admitted");
+        assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
+        closed.shutdown().await;
+    }
+
+    #[tokio::test]
+    #[traced_test]
+    async fn an_explicit_policy_wins_over_publish_own_paths() {
+        let config = NodeConfig::default()
+            .with_publish_own_paths()
+            .with_policy(policy::Open(Grant::nothing()));
+        let node = spawn_node(config).await;
+        let peer = id();
+        let grant = decided(&node, peer).expect("admitted");
+        assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
+        assert!(logs_contain("with_publish_own_paths"));
+        node.shutdown().await;
+    }
+
+    /// A path the convention names follows it, and any other path the generic rule.
+    #[tokio::test]
+    async fn the_convention_decides_its_paths_and_the_generic_rule_the_rest() {
+        let (alice, bob) = (id(), id());
+        let node = spawn_node(NodeConfig::default()).await;
+
+        let live = path(&format!("live/{bob}/{alice}/cam"));
+        node.claim_path(bob, &live)
+            .expect("the live paths name bob, though a segment is alice's id");
+        let err = node
+            .claim_path(alice, &live)
+            .expect_err("the live paths name bob");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+
+        for inside in [format!("live/{bob}"), format!("live/x/{bob}/cam")] {
+            let err = node
+                .claim_path(bob, &path(&inside))
+                .expect_err("inside the live domain, the live paths name no owner");
+            assert!(matches!(err, Error::NotOwner { .. }), "{inside}: {err:#}");
+        }
+
+        let other = path(&format!("other/{bob}/cam"));
+        node.claim_path(bob, &other)
+            .expect("one segment is bob's id");
+        let err = node
+            .claim_path(alice, &other)
+            .expect_err("the generic rule names bob");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        node.shutdown().await;
+    }
+
+    /// A [`Reserved`] rule paired with the convention keeps ticket claims out of its area.
+    #[tokio::test]
+    async fn a_reserved_area_takes_no_claims() {
+        let fleet = Reserved("fleet".parse().expect("a prefix"));
+        let node =
+            spawn_node(NodeConfig::default().with_paths((LivePaths::default(), fleet))).await;
+        let peer = id();
+        let err = node
+            .claim_path(peer, &path(&format!("fleet/{peer}/cam")))
+            .expect_err("nobody owns the reserved area");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        node.claim_path(peer, &path(&format!("live/{peer}/cam")))
+            .expect("the live paths still name the peer");
+        let cam: Publication = node.publish("cam").build().expect("publish");
+        assert_eq!(cam.path().as_str(), format!("live/{}/cam", node.id()));
+        node.shutdown().await;
     }
 }

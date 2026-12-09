@@ -11,8 +11,8 @@
 //! bearer tokens (JWTs); identified clients present bearer tokens or
 //! key-bound rcan chains. `--auth-open` makes it *open*: no tokens are
 //! verified, every session reads everything, identified clients publish only
-//! at their own paths ([`relay_policy`]) and unidentified ones only under
-//! `anon/`.
+//! at their own paths ([`Config::path_ownership`]) and unidentified ones
+//! only under `anon/`.
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`].
@@ -123,7 +123,7 @@ mod watched;
 pub use self::{
     access::{Access, AccessMode},
     error::Error,
-    paths::relay_policy,
+    paths::{Ownership, default_path_ownership},
     pull::Limits as PullLimits,
     relay::{Relay, ShutdownTrigger, bind_endpoint},
 };
@@ -163,6 +163,17 @@ pub struct Config {
     /// Bounds the pulls the media relay holds and starts.
     #[arg(skip)]
     pub pull_limits: PullLimits,
+
+    /// Which iroh client owns which path: its own paths, where paths name their publisher.
+    ///
+    /// The open policy and `--auth-own-paths` let a client publish at the
+    /// paths this rule gives it. Inside the rule's domain every grant is cut
+    /// to its holder's own paths, no public publish prefix may reach it, and
+    /// a ticket is served and pulled only for the peer the rule names as its
+    /// path's owner. The default is [`default_path_ownership`]. Set only in
+    /// code.
+    #[arg(skip = default_path_ownership())]
+    pub path_ownership: Ownership,
 }
 
 /// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags.

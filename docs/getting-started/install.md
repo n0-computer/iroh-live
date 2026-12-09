@@ -95,7 +95,7 @@ moq-mux = "0.22"
 rendering, recording, PipeWire and PulseAudio. It does not include media
 files: add `file` when you need it. `media` is `player` and `publisher`
 together, and an app that only subscribes and decodes takes `player` alone.
-Without any of them, the crate is the node, tickets and layouts, which is
+Without any of them, the crate is the node, tickets and paths, which is
 what a media relay needs. The [features reference](../reference/features.md)
 lists every feature of every crate.
 

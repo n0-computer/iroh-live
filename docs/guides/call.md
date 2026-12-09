@@ -12,15 +12,17 @@ irl call <TICKET>    # on the other machine
 ```
 
 ```rust,no_run
-# use iroh_live::{Node, calls::Calls, layout::LiveLayout, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
-# async fn run(node: &Node, layout: &LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
-// `broadcast` is this side, which only the peer in a call reads.
-let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(node, layout)?;
+# use iroh_live::{Node, calls::Calls, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
+# async fn run(node: &Node) -> Result<(), Box<dyn std::error::Error>> {
+// The node needs NodeConfig::with_publish_own_paths(): the peer publishes
+// its side into it. `calls.side()` is this side, which only the peer in a
+// call reads.
+let calls: Calls<LocalBroadcast> = Calls::new(node)?;
 println!("call me: {}", calls.ticket());
 let peer = calls.next_ring().await.ok_or("the call service ended")?;
 let call = calls.answer(peer).await?;
 let player = call.subscription().remote_broadcast().play(PlayerConfig::default())?;
-# drop((broadcast, player));
+# drop(player);
 # Ok(())
 # }
 ```
@@ -38,7 +40,11 @@ call. Every capture flag of `irl publish` applies to what this side sends.
 ## From Rust
 
 `Calls::new` publishes this side at `live/<endpoint id>/call`, visible to
-nobody. `Calls::call(peer)` rings the peer and waits until it answers, with no
+nobody, and keeps it published while the service lives. `calls.side()`
+returns it. The peer publishes its side into this node, so the node needs
+`NodeConfig::with_publish_own_paths()`. Without it, `call` and `answer` fail
+with `calls::Error::NotGranted`, whose message names that setting. Both nodes
+have to use the same path convention. `Calls::call(peer)` rings the peer and waits until it answers, with no
 time limit, so bound it with a timeout. Two peers that ring each other at once
 get one `Call` on each side.
 
@@ -51,22 +57,20 @@ use std::time::Duration;
 
 use iroh::protocol::Router;
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Node,
+    BroadcastTicket, EndpointConfig, Node, NodeConfig,
     calls::Calls,
-    layout::LiveLayout,
     media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let layout = LiveLayout::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), layout.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default().with_publish_own_paths());
     // The peer dials in to read our side.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
-    let (calls, broadcast): (Calls, LocalBroadcast) = Calls::new(&node, &layout)?;
-    broadcast.set_media(MediaSpec::test()).await?;
+    let calls: Calls<LocalBroadcast> = Calls::new(&node)?;
+    calls.side().set_media(MediaSpec::test()).await?;
 
     let call = match std::env::args().nth(1) {
         Some(ticket) => {
@@ -111,8 +115,8 @@ peer, which ends the peer's read. The broadcast keeps running for the next
 call.
 
 Each node's policy must let the other publish its `call` path, as
-`LiveLayout::config()` does. A filter on it, such as a contact list, keeps
-strangers from ringing, see
+`NodeConfig::with_publish_own_paths()` does. A filter on its policy, such as
+a contact list, keeps strangers from ringing, see
 [Control access](../advanced/control-access.md#contacts-only).
 
 ## Where to go next

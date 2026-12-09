@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use iroh_live::{
-    EndpointConfig, RoomsNode,
+    EndpointConfig, Publication, RoomsNode,
     media::LocalBroadcast,
     rooms::{Room, RoomTicket, Rooms, chat},
 };
@@ -40,7 +40,7 @@ pub(crate) fn run(args: RoomArgs, rt: &tokio::runtime::Runtime) -> Result {
 /// This node's membership in the room, handed to the window.
 struct Joined {
     node: SharedNode,
-    broadcast: LocalBroadcast,
+    broadcast: Publication<LocalBroadcast>,
     /// The speaker every participant plays on, and what the microphone cancels.
     speaker: Option<Speaker>,
     room: Room,
@@ -80,8 +80,8 @@ async fn join(
         .unwrap_or_else(|| node.endpoint().id().fmt_short().to_string());
     let room = rooms.join(&ticket, Some(display_name.clone())).await?;
 
-    let broadcast: LocalBroadcast = room.publish(BROADCAST_NAME)?;
-    source::configure(&broadcast, &args.capture, speaker.as_ref()).await?;
+    let broadcast: Publication<LocalBroadcast> = room.publish(BROADCAST_NAME)?.build()?;
+    source::configure(broadcast.broadcast(), &args.capture, speaker.as_ref()).await?;
     let chat = chat::Chat::new(&room)?;
 
     let ticket = room.ticket().to_string();
@@ -108,6 +108,7 @@ mod window {
     use eframe::egui;
     use iroh::EndpointId;
     use iroh_live::{
+        Publication,
         media::{Player, RemoteBroadcast, RoomExt, VideoSource},
         rooms::{Room, RoomState},
     };
@@ -149,7 +150,7 @@ mod window {
         } = joined;
         let teardown = Teardown::new(node.clone())
             .with_room(room.clone())
-            .with_broadcast(broadcast.clone());
+            .with_publication(broadcast.clone());
         crate::ui::run_window("irl room", fullscreen, teardown.clone(), move |cc| {
             let (chat_writer, messages) = chat.split();
             let (chat_rx, chat_forward) = forward_chat(messages, cc.egui_ctx.clone());
@@ -172,7 +173,11 @@ mod window {
                 preview: VideoView::new(
                     &cc.egui_ctx,
                     "room-preview",
-                    broadcast.video_source().as_ref().map(VideoSource::frames),
+                    broadcast
+                        .broadcast()
+                        .video_source()
+                        .as_ref()
+                        .map(VideoSource::frames),
                     cc.wgpu_render_state.as_ref(),
                 ),
                 speaker,
@@ -196,7 +201,7 @@ mod window {
         /// Hands the chat messages over and wakes the window for each.
         _chat_forward: AbortOnDropHandle<()>,
         /// This member's chat broadcast.
-        chat_writer: chat::Writer,
+        chat_writer: Publication<chat::Writer>,
         /// Wakes the window when the room changes.
         _wake: AbortOnDropHandle<()>,
         /// The room's ticket, shown in the top bar.
@@ -537,7 +542,7 @@ mod window {
                 return;
             }
             self.chat.input.clear();
-            self.chat_writer.send(text.clone());
+            self.chat_writer.broadcast().send(text.clone());
             self.chat.push(self.display_name.clone(), text);
         }
     }

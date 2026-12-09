@@ -8,12 +8,12 @@ rules as its media.
 ## In short
 
 ```rust,no_run
-# use iroh_live::{Audience, Node};
-# fn run(node: &Node, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+# use iroh_live::Node;
+# fn run(node: &Node) -> Result<(), Box<dyn std::error::Error>> {
 // A latest-value JSON track. A late reader gets the newest value at once.
-let (publication, latency) = node.publish_value::<u64>(path, Audience::Granted, "latency")?;
-latency.update(&120)?;
-# drop(publication);
+let latency = node.publish("control").build_value::<u64>("latency")?;
+latency.broadcast().update(&120)?;
+# drop(latency);
 # Ok(())
 # }
 ```
@@ -29,24 +29,21 @@ use std::time::Duration;
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    Audience, EndpointConfig, Node, Reach,
-    layout::LiveLayout,
+    EndpointConfig, Node, NodeConfig, Publication, Reach,
     moq_net::{Timescale, Timestamp, frame::Frame, clock::Instant, track},
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let layout = LiveLayout::default();
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), layout.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default().with_publish_own_paths());
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     match std::env::args().nth(1) {
         None => {
             let me = node.id();
             println!("read with: {me}");
-            let path = layout.path(me, "control")?;
-            let publication = node.publish(path, Audience::Granted)?;
+            let publication: Publication = node.publish("control").build()?;
             let mut control = publication
                 .broadcast()
                 .create_track(
@@ -62,8 +59,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(id) => {
             let peer: EndpointId = id.parse()?;
-            let path = layout.path(peer, "control")?;
-            let subscription = node.subscribe(path, Reach::Direct(peer)).await?;
+            let ticket = node.ticket_for(peer, "control")?;
+            let subscription = node.subscribe(ticket.path(), Reach::Direct(peer)).await?;
             let mut control = subscription
                 .broadcast()
                 .track("control")?
@@ -98,12 +95,12 @@ each group when a reader should never wait for old ones.
 ## Latest-value state
 
 Some state needs only its newest value, such as a setting or a status.
-`Node::publish_value` publishes a latest-value JSON track of any `serde`
+`PublishBuilder::build_value` publishes a latest-value JSON track of any `serde`
 type, and `Subscription::value_track` reads it. `latest()` skips to the
 newest value, and a late reader gets the current one at once. The reader
 follows the subscription, so it reads on after the publisher restarts.
 
-The `ValueWriter` that `publish_value` returns stamps each update with the
+The `ValueWriter` that `build_value` builds stamps each update with the
 time it is made, in milliseconds, and `update_at` takes a time of your
 choice. The stamp does not reach a remote reader: moq-lite 06 drops frame
 timestamps, so a reader's `at` only orders the values. Put a time in the
@@ -111,15 +108,14 @@ value itself when the reader needs one. Clones of the writer share the
 track, and the last one to drop finishes it:
 
 ```rust,no_run
-use iroh_live::{Audience, Node, Publication, Subscription, ValueReader};
+use iroh_live::{Node, Publication, Subscription, ValueReader, ValueWriter};
 
-fn publish_latency(node: &Node, path: &str) -> Result<Publication, Box<dyn std::error::Error>> {
-    let (publication, latency) =
-        node.publish_value::<u64>(path, Audience::Granted, "latency")?;
-    latency.update(&150)?;
-    latency.update(&120)?;
-    // The track finishes when `latency` drops here, and the broadcast is
-    // unpublished when `publication` drops.
+fn publish_latency(node: &Node) -> Result<Publication<ValueWriter<u64>>, Box<dyn std::error::Error>> {
+    let publication = node.publish("control").build_value::<u64>("latency")?;
+    publication.broadcast().update(&150)?;
+    publication.broadcast().update(&120)?;
+    // Published while the returned handle lives. Its last clone to drop
+    // unpublishes the broadcast and finishes the track.
     Ok(publication)
 }
 
@@ -138,23 +134,23 @@ returns an `n0_error::Result`.
 
 `LocalBroadcast::value_track` puts such a track next to the video and audio,
 and also returns a `ValueWriter`. Create it in the fill closure of
-`Node::publish_with`, so it exists before anyone can ask for it. In that
-closure, `ValueWriter::new(broadcast, name)` makes a value track without
+`PublishBuilder::build_with`, so it exists before anyone can ask for it. In
+that closure, `ValueWriter::new(broadcast, name)` makes a value track without
 media, for several value tracks in one broadcast. `ValueWriter::with_opts`
 takes a `ValueOpts` as well, which sets the track's priority, compression
 and refresh, and the snapshot codec options. With `with_deltas(false)`, each
 update starts a group of its own, so a reader never waits for a newer value
 behind a lost packet. `ValueWriter::from_track` wraps a timed track made
 elsewhere. In a room,
-`Room::publish_value` publishes the track to the members and
+`room.publish(name)?.build_value(track)` publishes the track to the members and
 `Room::read_values` reads it from each of them, as [Rooms](../guides/rooms.md)
 describes. `iroh_live::json` re-exports moq-json for other typed JSON
 tracks.
 
 ## Without the media crates
 
-`LiveLayout` and the media crates are conveniences over `Node`. A program
-with its own path layout or access rules, or with no media at all, uses
+The media crates are conveniences over `Node`. A program
+with its own paths or access rules, or with no media at all, uses
 `Node` from `iroh_live::node` (the `iroh-live-node` crate). It gets the same
 sessions, route table and relay links.
 
