@@ -50,10 +50,15 @@ narrows it for one broadcast:
 - `Audience::Granted`, the default, reaches every session whose grant covers
   the path, attached media relays included.
 - `Audience::Peers(set)` reaches only the peers in the set, and never a
-  media relay. The builder's `.to_peers(peers)` sets one, and calls and rooms
-  use one they keep changing. Do not put a media relay's endpoint
-  id in the set: a media relay that pulls the broadcast dials the publisher
-  as an ordinary peer, and then serves it to every session it admits.
+  media relay. The builder's `.to_peers(peers)` sets one, and calls and
+  rooms use one they keep changing. An iroh-live media relay pulls as a
+  forwarder, which never sees a `Peers` publication. Still, do not put a
+  media relay's endpoint id in the set: another relay may dial the
+  publisher as an ordinary peer, and then serve the broadcast to every
+  session it admits.
+- `Audience::PeerGroup`, from `.to_peer_group(&group)`, reaches the members
+  of a peer group, and never a media relay. Peer groups are experimental,
+  see [Peer groups](peer-groups.md).
 
 When a set, a grant or a publication changes, the node updates every session
 at once. A peer that loses a path stops reading it.
@@ -80,7 +85,8 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   authentic unless a token signs it.
 - A peer that may publish only under its own id cannot pose as another
   publisher. The ownership rules keep peers to their *own paths*, the paths
-  that name its endpoint id: `live/<id>/...` and `rooms/<id>/...`.
+  that name its endpoint id: `live/<id>/...` and `rooms/<id>/...`. A peer
+  group keeps each member to `<root>/<member id>/...`.
 - A relay link sees every `Granted` publication, and may forward it to anyone
   the media relay admits. Attach only media relays that keep each publisher
   to its own paths. `iroh-live-relay` admits anyone when it is open, and

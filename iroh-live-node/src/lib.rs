@@ -113,6 +113,7 @@ mod handshake;
 mod link;
 mod node;
 mod paths;
+pub mod peer_group;
 pub mod policy;
 mod preset;
 mod publish;

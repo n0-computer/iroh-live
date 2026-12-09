@@ -1179,10 +1179,14 @@ async fn a_changed_audience_retracts_and_grants_live() {
 
     // The audience can change wholesale, too.
     let mut carol_reading = reading(&for_carol.broadcast()).await;
-    publication.set_audience(Audience::peers([]));
+    publication
+        .set_audience(Audience::peers([]))
+        .expect("outside any peer group");
     let err = reset(&mut carol_reading).await;
     assert!(unauthorized(&err), "carol's read ended with {err:#}");
-    publication.set_audience(Audience::Granted);
+    publication
+        .set_audience(Audience::Granted)
+        .expect("outside any peer group");
     let again = step(
         "bob subscribes once the audience is granted",
         bob.node

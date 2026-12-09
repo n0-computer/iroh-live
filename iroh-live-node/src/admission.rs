@@ -18,7 +18,7 @@ use crate::{
     handshake::{SessionParts, authorize_direct, node_id, subscriber},
     node::Shared,
     policy::{Authorization, Event, PeerRequest, Rejection},
-    state::served,
+    state::{SessionKind, served},
     transport::{self, HANDSHAKE_TIMEOUT},
 };
 
@@ -40,6 +40,14 @@ pub struct ConnectOptions {
     ///
     /// `None` keeps moq's default of one.
     pub cost: Option<u64>,
+    /// Whether to dial as a forwarder, which carries what it reads on to others.
+    ///
+    /// The SETUP path then names [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE),
+    /// and the peer offers on the session only its `Granted` publications,
+    /// never a `Peers` or `PeerGroup` one. A forwarder session is separate
+    /// from the plain session with the same peer. A media relay that pulls
+    /// a broadcast dials this way.
+    pub forwarder: bool,
     /// iroh's options for the QUIC dial.
     ///
     /// Set a transport config here to dial with another
@@ -77,6 +85,15 @@ impl ConnectOptions {
         self
     }
 
+    /// Returns these options dialing as a forwarder or not.
+    ///
+    /// See [`forwarder`](Self::forwarder).
+    #[must_use]
+    pub fn with_forwarder(mut self, forwarder: bool) -> Self {
+        self.forwarder = forwarder;
+        self
+    }
+
     /// Returns these options with iroh's `quic` options for the dial.
     #[must_use]
     pub fn with_quic(mut self, quic: iroh::endpoint::ConnectOptions) -> Self {
@@ -86,6 +103,10 @@ impl ConnectOptions {
 }
 
 /// Admits one incoming connection if the policy does, for the protocol handler.
+///
+/// A peer that sends [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE) in
+/// its SETUP path opens a forwarder session. An older peer never sends it,
+/// and opens a plain one.
 pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Result<(), Error> {
     if shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
@@ -107,7 +128,11 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         }
     };
     let request = SessionRequest::from_handshake(&handshake);
-    debug!(peer = %peer.fmt_short(), path = request.path(), "session requested");
+    let kind = match request.is_forwarder() {
+        true => SessionKind::ForwarderAccepted,
+        false => SessionKind::Plain,
+    };
+    debug!(peer = %peer.fmt_short(), path = request.path(), ?kind, "session requested");
     let decided = tokio::select! {
         decided = authorize(shared, peer, &request, Direction::Accepted) => decided,
         _ = shared.shutdown.cancelled() => {
@@ -134,7 +159,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     }
     info!(peer = %peer.fmt_short(), grant = ?authorization.grant, "admitting session");
     let auth = handshake.auth();
-    authorize_direct(shared, &auth, peer, &authorization.grant);
+    authorize_direct(shared, &auth, peer, kind, &authorization.grant);
     let handshake = handshake
         .with_publisher(served(&shared.table))
         .with_peer_node(node_id(&peer))
@@ -149,6 +174,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         .map_err(|source| e!(Error::Moq { source }))?;
     let parts = SessionParts {
         peer,
+        kind,
         connection,
         direction: Direction::Accepted,
         authorization,

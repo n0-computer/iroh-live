@@ -29,6 +29,7 @@ use tracing::{Instrument, debug, debug_span, info};
 use crate::{
     BroadcastTicket, Error, Node, PathConvention,
     node::Shared,
+    peer_group::PeerGroup,
     state::{PublicationEntry, State},
 };
 
@@ -135,6 +136,18 @@ impl<'a> PublishBuilder<'a> {
     /// not put a relay's endpoint id in the set, see [`Audience::Peers`].
     pub fn to_peers(self, peers: impl IntoIterator<Item = EndpointId>) -> Self {
         self.audience(Audience::peers(peers))
+    }
+
+    /// Publishes into a peer group, at `<root>/<this node's id>/<name>` and to its members only.
+    ///
+    /// The audience follows the peer group's member list. On a
+    /// [`publish_at`](Node::publish_at) builder only the audience changes, and
+    /// the path has to lie under the peer group's root.
+    pub fn to_peer_group(mut self, peer_group: &PeerGroup) -> Self {
+        if let Place::Named { paths, .. } = &mut self.place {
+            *paths = Some(Arc::new(peer_group.paths().clone()));
+        }
+        self.audience(peer_group.audience())
     }
 
     /// Shows the broadcast to `audience`, such as a set the caller keeps changing.
@@ -285,7 +298,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), Error> {
 ///     .create_track("video", None)
 ///     .ok_or("the track exists")?;
 /// // Narrow it to one peer, who then holds the only route to it.
-/// publication.set_audience(Audience::peers([peer]));
+/// publication.set_audience(Audience::peers([peer]))?;
 /// println!("{}", publication.ticket());
 /// # Ok(())
 /// # }
@@ -428,17 +441,28 @@ impl<B> Publication<B> {
     /// see it loses the path, and what it reads there ends with
     /// [`moq_net::StreamError::Unauthorized`]. Does nothing once withdrawn.
     ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::NotPeerGroupAudience`] when the path and the
+    /// audience do not match: a path under a peer group's root takes only
+    /// that peer group's audience, and a peer group's audience only a path
+    /// under its root. The audience then stays as it was.
+    ///
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    pub fn set_audience(&self, audience: Audience) {
+    pub fn set_audience(&self, audience: Audience) -> Result<(), Error> {
         let core = &self.inner.core;
         let Some(shared) = core.shared.upgrade() else {
-            return;
+            return Ok(());
         };
         let mut state = shared.state.lock().expect("poisoned");
+        let Some(entry) = state.publications.get(&core.id) else {
+            return Ok(());
+        };
+        check_peer_group_audience(&state, &entry.path, &audience)?;
         let Some(entry) = state.publications.get_mut(&core.id) else {
-            return;
+            return Ok(());
         };
         entry.audience_generation += 1;
         entry.peers_task = peers_task(
@@ -448,7 +472,9 @@ impl<B> Publication<B> {
             &entry.path,
             &core.shared,
         );
-        state.set_audience(core.id, AudienceKind::from(&audience));
+        let audience = state.audience_kind(&audience);
+        state.set_audience(core.id, audience);
+        Ok(())
     }
 
     /// Withdraws the publication from every link and from the route table.
@@ -516,8 +542,9 @@ impl WeakPublication {
 
 /// Returns a task that re-authorizes the node's links as a `Peers` set changes.
 ///
-/// `None` for any other audience. Holds the node weakly, since the task lives
-/// in the state it updates. `generation` is the publication's audience
+/// `None` for any other audience. A `PeerGroup` audience follows the member
+/// list in the node's registry, which needs no task. Holds the node weakly,
+/// since the task lives in the state it updates. `generation` is the publication's audience
 /// generation the task was started for.
 fn peers_task(
     audience: &Audience,
@@ -607,6 +634,10 @@ where
     if let Err(err) = free_path(&mut state, &path) {
         return refuse(err);
     }
+    // Checked under the lock, so a peer group created meanwhile counts.
+    if let Err(err) = check_peer_group_audience(&state, &path, &audience) {
+        return refuse(err);
+    }
     let broadcast = publication.broadcast().clone();
     let id = state.next_id();
     let closed_task = unpublish_when_closed(broadcast.consume(), weak.clone(), id, path.clone());
@@ -615,12 +646,13 @@ where
     // A grant's prefix covers its subtree, so a link that sees a parent path
     // would otherwise see a hidden child's announcement until its grant
     // narrows. A grant that names a path not announced yet shows nothing.
+    let audience_kind = state.audience_kind(&audience);
     state.add_publication(
         id,
         PublicationEntry {
             path: path.clone(),
             publication,
-            audience: AudienceKind::from(&audience),
+            audience: audience_kind,
             peers_task: peers_task(&audience, id, 0, &path, &weak),
             audience_generation: 0,
             _closed_task: AbortOnDropHandle::new(closed_task),
@@ -707,6 +739,32 @@ fn unpublish_when_closed(
             info!(%path, "broadcast ended, unpublished");
         }
     })
+}
+
+/// Refuses a publication whose path and peer group audience do not match.
+///
+/// A path under a peer group's root needs the peer group's audience, and a
+/// peer group's audience needs a path under the root of a peer group that
+/// exists.
+fn check_peer_group_audience(state: &State, path: &Path, audience: &Audience) -> Result<(), Error> {
+    let under = state
+        .peer_groups
+        .iter()
+        .find(|(_, peer_group)| path.has_prefix(&peer_group.root));
+    let fits = match (under, audience) {
+        (None, Audience::PeerGroup(_)) => false,
+        (None, _) => true,
+        (Some((id, _)), audience) => {
+            matches!(audience, Audience::PeerGroup(audience) if audience == id)
+        }
+    };
+    match fits {
+        true => Ok(()),
+        false => Err(e!(Error::NotPeerGroupAudience {
+            path: path.clone(),
+            root: under.map(|(_, peer_group)| peer_group.root.clone())
+        })),
+    }
 }
 
 /// Refuses a path that is empty or that is no grant prefix.
@@ -984,7 +1042,9 @@ mod tests {
             .build()
             .expect("publish");
         let new = BTreeSet::from([kept]);
-        publication.set_audience(Audience::peers(new.clone()));
+        publication
+            .set_audience(Audience::peers(new.clone()))
+            .expect("outside any peer group");
 
         let id = publication.inner.core.id;
         {

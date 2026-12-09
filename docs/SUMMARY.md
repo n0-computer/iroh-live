@@ -26,6 +26,7 @@
 - [iroh relays and media relays](concepts/relays.md)
 - [Paths and tickets](concepts/paths.md)
 - [Access control](concepts/access.md)
+- [Peer groups](concepts/peer-groups.md)
 
 # Hosted preview
 

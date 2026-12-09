@@ -35,7 +35,9 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{BroadcastTicket, Grant, Node, NodeConfig, PathClaim, Subscription, policy};
+use iroh_live_node::{
+    BroadcastTicket, ConnectOptions, Grant, Node, NodeConfig, PathClaim, Subscription, policy,
+};
 use moq_net::SessionError;
 use moq_relay::cluster::Cluster;
 use n0_error::e;
@@ -592,12 +594,20 @@ impl Shared {
         // A publisher that never announces the path to us would keep the
         // subscription waiting forever.
         tokio::time::timeout(SUBSCRIBE_TIMEOUT, async {
-            let session = self.node.connect(ticket.peer()).await.map_err(|source| {
-                e!(Error::Connect {
-                    peer: ticket.peer(),
-                    source: Box::new(source)
-                })
-            })?;
+            // A forwarder session: the publisher offers it only what may be
+            // carried on to others, never a `Peers` publication, even one
+            // whose set names this relay.
+            let options = ConnectOptions::default().with_forwarder(true);
+            let session = self
+                .node
+                .connect_with(ticket.peer(), options)
+                .await
+                .map_err(|source| {
+                    e!(Error::Connect {
+                        peer: ticket.peer(),
+                        source: Box::new(source)
+                    })
+                })?;
             session.subscribe(ticket.path()).await.map_err(|source| {
                 e!(Error::Subscribe {
                     path: ticket.path().clone(),

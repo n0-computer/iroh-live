@@ -29,6 +29,7 @@ use crate::{
     admission,
     handshake::SessionParts,
     paths::NodePaths,
+    peer_group::{PeerGroup, PeerGroupOptions},
     policy::{self, Authorization, DynPolicy, Policy},
     reauth, relay, route,
     state::State,
@@ -675,6 +676,10 @@ impl Node {
     /// returned as it is, and the options go unused. A token then reaches
     /// the peer only if you close that session first.
     ///
+    /// With [`ConnectOptions::forwarder`], the session is a forwarder session,
+    /// separate from the plain session that [`connect`](Self::connect)
+    /// returns.
+    ///
     /// # Errors
     ///
     /// As [`connect`](Self::connect).
@@ -697,6 +702,33 @@ impl Node {
             .await
             .map_err(|_| e!(Error::ShutDown))?;
         reply_rx.await.map_err(|_| e!(Error::ShutDown))?
+    }
+
+    /// Creates the peer group whose paths lie under `root`, or returns the one that exists.
+    ///
+    /// Each member may read everything under the root and publish under
+    /// `<root>/<its id>/`. [`PeerGroupOptions::with_open_paths`] lets members
+    /// publish anywhere under the root. The peer group's
+    /// [`audience`](PeerGroup::audience) admits the members. A call with the
+    /// options of the peer group that exists returns it. Peer groups are
+    /// experimental: see [`PeerGroup`].
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::PeerGroupOverlap`] when `root` covers or lies under
+    /// another peer group's root, [`Error::PeerGroupExists`] when a peer group
+    /// exists at `root` with other options, [`Error::ReservedPath`] for the
+    /// empty root and a root that overlaps the node's own path convention,
+    /// [`Error::NotPeerGroupAudience`] when a publication with another
+    /// audience already exists under `root`, [`Error::InvalidPath`] or
+    /// [`Error::Moq`] for a root that cannot be published, and
+    /// [`Error::ShutDown`] once the node has shut down.
+    pub fn peer_group(
+        &self,
+        root: impl TryInto<Path, Error: Into<moq_net::Error>>,
+        options: PeerGroupOptions,
+    ) -> Result<PeerGroup, Error> {
+        crate::peer_group::create(self, crate::error::to_path(root)?, options)
     }
 
     /// Returns the open direct sessions, dialed and accepted, as they change.
