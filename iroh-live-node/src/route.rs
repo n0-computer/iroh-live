@@ -735,7 +735,7 @@ mod tests {
 
     #[tokio::test]
     async fn broadcasts_yields_the_current_one_then_each_takeover_and_ends() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 5);
         let path = Path::new("cam").expect("a path");
         let consumer = table.consume();
@@ -771,7 +771,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscription_kept_open_waits_through_a_gap() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
         let followed = Followed::start(&table, "cam", None, true).await;
 
@@ -789,7 +789,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscription_kept_open_ends_with_the_node() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
         let followed = Followed::start(&table, "cam", None, true).await;
 
@@ -825,7 +825,7 @@ mod tests {
 
     #[tokio::test]
     async fn keeps_open_reports_the_option_until_the_subscription_closes() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
 
         let open = subscription(&table, "cam", None, true).await;
@@ -844,7 +844,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pinned_subscription_kept_open_still_ends_with_its_instance() {
-        let table = moq_tokio::origin::spawn();
+        let (table, _driver) = spawn_table(origin::Config::default());
         let first = route(&table, "cam", 1);
         let followed = Followed::start(&table, "cam", Some(first.identity()), true).await;
 
