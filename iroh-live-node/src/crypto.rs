@@ -138,7 +138,8 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// WebTransport and media relay configs read the process default when they are
 /// built, and moq installs rind there if nothing is installed yet. Call this
 /// before building a moq config by hand, so the selected backend is
-/// installed before moq installs its fallback.
+/// installed before moq installs its fallback. With the `relay-url` feature,
+/// relay links by URL do so before they build their moq client.
 ///
 /// # Examples
 ///

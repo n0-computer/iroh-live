@@ -92,7 +92,7 @@ turns on no side and applies to whichever side is on.
 | `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs | | all |
 | `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains. On by default | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |
-| `relay-url` | Relay links by `https://`, `http://`, `moqt://` or `moql://` URL, to media relays without an iroh front door. Compiles in moq-tokio with its own QUIC stack and crypto library | | all |
+| `relay-url` | Relay links by `https://`, `http://`, `moqt://` or `moql://` URL, to media relays without an iroh front door. Compiles in moq-tokio with its own QUIC stack, kuic, and the rind crypto library. Keep `http://` to local development: such a link pins a certificate fingerprint it fetches over plain HTTP and can fall back to a cleartext WebSocket, so anyone on the path can read or capture a token it carries | | all |
 
 Without `player` or `publisher`, `iroh-live` is the node, tickets, layouts
 and calls, with no codec dependency. A `player`-only build has no

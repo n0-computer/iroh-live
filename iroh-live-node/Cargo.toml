@@ -72,7 +72,7 @@ jwt = ["moq-ext-access/jwt"]
 rcan = ["moq-ext-access/rcan"]
 # Attaches to media relays by `https://`, `http://`, `moqt://` or `moql://`
 # URL as well as over iroh. Off by default: it compiles in moq-tokio, with
-# its own QUIC stack and crypto library.
+# its own QUIC stack, kuic, and the rind crypto library.
 relay-url = ["dep:moq-tokio"]
 # Helpers for tests that run nodes in one process, in `test_util`.
 test-util = []

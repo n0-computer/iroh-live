@@ -185,6 +185,9 @@ refuses any other scheme with `Error::InvalidRelayUrl`. With it, `https://`,
 the same connect policy itself and brings its own QUIC stack, kuic, and the
 rind crypto library. Such a link reports no `RelayStatus::Refused`: moq-tokio
 gives up on tokens the media relay refused, and the link ends `Detached`.
+Keep `http://` to local development: moq-tokio pins a certificate fingerprint
+it fetches over plain HTTP, and its WebSocket fallback for such a URL is
+cleartext, so anyone on the path can read or capture a token the link carries.
 
 An `iroh://` link runs moq-net's connect policy, `moq_net::Reconnect`. It
 redials with jittered backoff, and on a GOAWAY it dials the replacement while

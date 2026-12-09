@@ -61,7 +61,10 @@ pub struct RelayConfig {
     ///
     /// Attaching fails with [`Error::InvalidRelayUrl`] for any other scheme.
     /// The `relay-url` feature adds `https://host/<path>`, `http://`,
-    /// `moqt://` and `moql://` media relays.
+    /// `moqt://` and `moql://` media relays. Keep `http://` to local
+    /// development: such a link pins a certificate fingerprint it fetches
+    /// over plain HTTP and may fall back to a cleartext WebSocket, so anyone
+    /// on the path can read or capture a token it carries.
     ///
     /// The path and query are the ones the session requests, such as a
     /// ticket the media relay pulls. A `jwt` in the query is the connection
@@ -74,6 +77,8 @@ pub struct RelayConfig {
     /// since the SETUP of moq-lite-06, the newest version a node dials with,
     /// has no token field. Replace them on a
     /// live link through [`RelayLink::tokens`], before the old ones expire.
+    /// An `http://` link, with the `relay-url` feature, exposes them to
+    /// anyone on the path, see [`url`](Self::url).
     pub tokens: Vec<Token>,
     /// Whether the media relay's routes enter the node's route table.
     ///
@@ -241,10 +246,11 @@ impl RelayLink {
 
     /// Returns the tokens the link presents, seeded from [`RelayConfig::tokens`].
     ///
-    /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial
-    /// and redials at once after a refusal. Set new ones before the old ones
-    /// expire, so the reconnect iroh-live-relay asks for at expiry presents
-    /// them without a refusal.
+    /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial,
+    /// and an `iroh://` link redials at once after a refusal. A link by URL
+    /// has ended by then, see [`RelayStatus::Refused`]. Set new ones before
+    /// the old ones expire, so the reconnect iroh-live-relay asks for at
+    /// expiry presents them without a refusal.
     #[must_use]
     pub fn tokens(&self) -> auth::Tokens {
         self.inner.tokens.clone()
