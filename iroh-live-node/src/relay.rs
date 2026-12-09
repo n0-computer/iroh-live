@@ -20,7 +20,7 @@ use std::{
 
 use iroh::EndpointId;
 use moq_net::{
-    Reconnect, SessionError, auth,
+    NodeId, Reconnect, SessionError, auth,
     auth::Token,
     origin::{self, Link},
     reconnect::{self, Action, Attempt, Verdict},
@@ -337,7 +337,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
         return Err(e!(Error::ShutDown));
     }
     #[cfg(feature = "relay-url")]
-    if url_uplink::is_url_relay(&config.url) {
+    if is_url_relay(&config.url) {
         return url_uplink::attach(node, config);
     }
     let relay = iroh_relay(&config.url)?;
@@ -345,59 +345,21 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     let subscriber = config
         .consume
         .then(|| shared.table.clone().with_link(Link::Upstream));
-    let stop = CancellationToken::new();
     // The authorization every session of the link shares.
     let tokens = auth::Tokens::new(config.tokens.clone());
     let latest_sample = LatestSample::default();
-    let link = register(
-        shared,
-        LinkEntry {
-            role: LinkRole::Relay {
-                consume: config.consume,
-            },
-            hop,
-            auth: tokens.handle(),
-            latest_sample: latest_sample.clone(),
-        },
-    )?;
-    let url = redacted(&config.url);
-    info!(%url, consume = config.consume, "attaching relay");
-    let status = Watchable::new(RelayStatus::Connecting);
-    let span = info_span!("relay", %url, %link);
+    let inner = register(node, &config, hop, tokens.clone(), latest_sample.clone())?;
     let parts = LinkParts {
         shared: shared.clone(),
         config,
-        tokens: tokens.clone(),
+        tokens,
         subscriber,
-        link,
+        link: inner.link,
         latest_sample,
-        status: status.clone(),
+        status: inner.status.clone(),
     };
-    let task = tokio::spawn(iroh_uplink(parts, relay, stop.clone()).instrument(span));
-    node.tasks.insert_relay(
-        link,
-        RelayTask {
-            task: AbortOnDropHandle::new(task),
-            status: status.clone(),
-        },
-    );
-    // A shutdown that ran between the check above and the insert found no
-    // task to stop, so stop it here instead.
-    if shared.shutdown.is_cancelled() {
-        node.tasks.detach_relays();
-        return Err(e!(Error::ShutDown));
-    }
-    Ok(RelayLink {
-        inner: Arc::new(RelayInner {
-            link,
-            url,
-            status,
-            tokens,
-            stop,
-            shared: Arc::downgrade(shared),
-            tasks: Arc::downgrade(&node.tasks),
-        }),
-    })
+    let uplink = iroh_uplink(parts, relay, inner.stop.clone());
+    spawn_uplink(node, inner, uplink)
 }
 
 /// Returns `url` without its user info, query and fragment, which may hold a credential, for logs.
@@ -430,6 +392,11 @@ const UNSUPPORTED: &str =
 const UNSUPPORTED: &str =
     "unsupported scheme: use iroh://<endpoint-id>, https://, http://, moqt:// or moql://";
 
+/// Returns whether `url` names a media relay by URL, which the `relay-url` feature dials.
+fn is_url_relay(url: &Url) -> bool {
+    matches!(url.scheme(), "https" | "http" | "moqt" | "moql")
+}
+
 /// Returns the endpoint id an `iroh://` media relay URL names.
 ///
 /// Fails for any other scheme. Without the `relay-url` feature a node
@@ -441,7 +408,7 @@ fn iroh_relay(url: &Url) -> Result<EndpointId, Error> {
             .and_then(|host| host.parse::<EndpointId>().ok())
             .ok_or_else(|| invalid_url(url, "the host is not an endpoint id")),
         #[cfg(not(feature = "relay-url"))]
-        "https" | "http" | "moqt" | "moql" => Err(invalid_url(
+        _ if is_url_relay(url) => Err(invalid_url(
             url,
             "unsupported scheme, a node attaches to media relays over iroh only: \
              use iroh://<endpoint-id>, or enable the relay-url feature",
@@ -450,17 +417,76 @@ fn iroh_relay(url: &Url) -> Result<EndpointId, Error> {
     }
 }
 
-/// Registers a relay link in the node's state, and returns its id.
+/// Registers a relay link in the node's state, and returns what its handles share.
 ///
-/// Fails if the node closed meanwhile.
-fn register(shared: &Shared, entry: LinkEntry) -> Result<LinkId, Error> {
-    let mut state = shared.state.lock().expect("poisoned");
-    if state.closed {
+/// `tokens` are the tokens the link's sessions present, whose handle is the
+/// authorization they share, and `latest_sample` is where the link's monitor
+/// reports. Fails if the node closed meanwhile. The link has no task until
+/// [`spawn_uplink`] gets one, so the caller calls that next.
+fn register(
+    node: &Node,
+    config: &RelayConfig,
+    hop: NodeId,
+    tokens: auth::Tokens,
+    latest_sample: LatestSample,
+) -> Result<RelayInner, Error> {
+    let shared = &node.shared;
+    let entry = LinkEntry {
+        role: LinkRole::Relay {
+            consume: config.consume,
+        },
+        hop,
+        auth: tokens.handle(),
+        latest_sample,
+    };
+    let link = {
+        let mut state = shared.state.lock().expect("poisoned");
+        if state.closed {
+            return Err(e!(Error::ShutDown));
+        }
+        let link = LinkId(state.next_id());
+        state.add_link(link, entry);
+        link
+    };
+    let url = redacted(&config.url);
+    info!(%url, consume = config.consume, "attaching relay");
+    Ok(RelayInner {
+        link,
+        url,
+        status: Watchable::new(RelayStatus::Connecting),
+        tokens,
+        stop: CancellationToken::new(),
+        shared: Arc::downgrade(shared),
+        tasks: Arc::downgrade(&node.tasks),
+    })
+}
+
+/// Spawns `uplink` as the task of the link [`register`] returned, and returns the link's handle.
+///
+/// Fails, and stops the task, if the node shut down meanwhile.
+fn spawn_uplink(
+    node: &Node,
+    inner: RelayInner,
+    uplink: impl Future<Output = ()> + Send + 'static,
+) -> Result<RelayLink, Error> {
+    let span = info_span!("relay", url = %inner.url, link = %inner.link);
+    let task = tokio::spawn(uplink.instrument(span));
+    node.tasks.insert_relay(
+        inner.link,
+        RelayTask {
+            task: AbortOnDropHandle::new(task),
+            status: inner.status.clone(),
+        },
+    );
+    // A shutdown that ran between the check in `attach` and the insert found
+    // no task to stop, so stop it here instead.
+    if node.shared.shutdown.is_cancelled() {
+        node.tasks.detach_relays();
         return Err(e!(Error::ShutDown));
     }
-    let link = LinkId(state.next_id());
-    state.add_link(link, entry);
-    Ok(link)
+    Ok(RelayLink {
+        inner: Arc::new(inner),
+    })
 }
 
 /// What a relay link's uplink task owns.

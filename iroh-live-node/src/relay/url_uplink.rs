@@ -13,30 +13,22 @@ use n0_error::{AnyError, e};
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::Watchable;
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument, debug, info, info_span, warn};
-use url::Url;
+use tracing::{debug, info, warn};
 
-use super::{
-    RELAY_COST, RelayConfig, RelayInner, RelayLink, RelayStatus, RelayTask, redacted, register,
-};
+use super::{RELAY_COST, RelayConfig, RelayLink, RelayStatus, register, spawn_uplink};
 use crate::{
     Error, LinkId, Node,
     handshake::node_id,
     link::{self, LatestSample},
     node::Shared,
-    state::{LinkEntry, LinkRole, served},
+    state::served,
 };
-
-/// Returns whether `url` names a media relay this module dials.
-pub(super) fn is_url_relay(url: &Url) -> bool {
-    matches!(url.scheme(), "https" | "http" | "moqt" | "moql")
-}
 
 /// Attaches `node` to the media relay at `config.url` through moq-tokio's client.
 ///
-/// Mirrors the parent module's `attach`. A moq-tokio connection starts
-/// dialing at once and keeps its own tokens across redials. The tokens'
-/// handle is the authorization every session of the link shares.
+/// A moq-tokio connection starts dialing at once and keeps its own tokens
+/// across redials. The tokens' handle is the authorization every session of
+/// the link shares.
 pub(super) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Error> {
     let shared = &node.shared;
     // A relay that declares a hop of its own is matched by kind instead.
@@ -63,58 +55,20 @@ pub(super) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
         client = client.with_subscriber(shared.table.clone().with_link(Link::Upstream));
     }
     let connection = client.connect(config.url.clone());
-    let tokens = connection.tokens();
     let latest_sample = LatestSample::default();
-    let link = register(
-        shared,
-        LinkEntry {
-            role: LinkRole::Relay {
-                consume: config.consume,
-            },
-            hop,
-            auth: tokens.handle(),
-            latest_sample: latest_sample.clone(),
-        },
-    )
-    .inspect_err(|_| connection.abort(SessionError::Cancel.into()))?;
-    let url = redacted(&config.url);
-    info!(%url, consume = config.consume, "attaching relay");
-    let stop = CancellationToken::new();
-    let status = Watchable::new(RelayStatus::Connecting);
-    let span = info_span!("relay", %url, %link);
-    let run = tokio_uplink(
+    let tokens = connection.tokens();
+    // The connection dials already, so stop it if the node closed meanwhile.
+    let inner = register(node, &config, hop, tokens, latest_sample.clone())
+        .inspect_err(|_| connection.abort(SessionError::Cancel.into()))?;
+    let uplink = tokio_uplink(
         shared.clone(),
         connection,
-        link,
+        inner.link,
         latest_sample,
-        status.clone(),
-        stop.clone(),
+        inner.status.clone(),
+        inner.stop.clone(),
     );
-    let task = tokio::spawn(run.instrument(span));
-    node.tasks.insert_relay(
-        link,
-        RelayTask {
-            task: AbortOnDropHandle::new(task),
-            status: status.clone(),
-        },
-    );
-    // A shutdown that ran between the caller's check and the insert found
-    // no task to stop, so stop it here instead.
-    if shared.shutdown.is_cancelled() {
-        node.tasks.detach_relays();
-        return Err(e!(Error::ShutDown));
-    }
-    Ok(RelayLink {
-        inner: Arc::new(RelayInner {
-            link,
-            url,
-            status,
-            tokens,
-            stop,
-            shared: Arc::downgrade(shared),
-            tasks: Arc::downgrade(&node.tasks),
-        }),
-    })
+    spawn_uplink(node, inner, uplink)
 }
 
 /// Runs a moq-tokio relay link until its client gives up or `stop` is cancelled.
