@@ -45,11 +45,7 @@ impl fmt::Debug for RoomTicket {
 
 impl RoomTicket {
     /// Creates a ticket for the room with `secret`, bootstrapping from `bootstrap`.
-    ///
-    /// The secret admits anyone who holds it, so draw it at random, as
-    /// [`generate`](Self::generate) does, and never from a passphrase.
-    #[must_use]
-    pub fn new(secret: [u8; 32], bootstrap: impl IntoIterator<Item = EndpointId>) -> Self {
+    fn new(secret: [u8; 32], bootstrap: impl IntoIterator<Item = EndpointId>) -> Self {
         Self {
             secret,
             bootstrap: bootstrap.into_iter().collect(),
@@ -65,7 +61,8 @@ impl RoomTicket {
     /// Returns the public room id, the path segment of the room's root.
     #[must_use]
     pub fn room_id(&self) -> RoomId {
-        RoomId(blake3::derive_key(ROOM_ID_CONTEXT, &self.secret))
+        let key = blake3::derive_key(ROOM_ID_CONTEXT, &self.secret);
+        RoomId(key[..16].try_into().expect("16 of 32 bytes"))
     }
 
     /// Returns the peers a joiner contacts first.
@@ -91,9 +88,10 @@ impl RoomTicket {
 /// The public id of a room, derived from its ticket's secret.
 ///
 /// It names the room's root, `rooms/<room id>`, and reveals neither the
-/// secret nor the gossip topic. Its string form is 64 lowercase hex digits.
+/// secret nor the gossip topic. Its string form is 32 lowercase hex digits,
+/// half the length of an endpoint id's, so a room id never parses as one.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RoomId([u8; 32]);
+pub struct RoomId([u8; 16]);
 
 impl RoomId {
     /// Returns the root of the room's broadcasts, `rooms/<room id>`.
@@ -103,12 +101,6 @@ impl RoomId {
     #[must_use]
     pub fn root(&self) -> Path {
         Path::new(&format!("{ROOMS_ROOT}/{self}")).expect("a room id is a valid path segment")
-    }
-
-    /// Returns the id's bytes.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
     }
 }
 
@@ -205,15 +197,23 @@ mod tests {
         let (a, b) = (RoomTicket::new(secret, []), RoomTicket::new(secret, [peer]));
         assert_eq!(a.topic_id(), b.topic_id());
         assert_eq!(a.room_id(), b.room_id());
-        assert_ne!(a.room_id().as_bytes(), a.topic_id().as_bytes());
         assert_ne!(a.room_id(), RoomTicket::new([4; 32], []).room_id());
         let id = a.room_id().to_string();
-        assert_eq!(id.len(), 64);
-        assert!(!id.contains(&a.topic_id().to_string()));
+        assert_eq!(id.len(), 32);
+        assert!(!a.topic_id().to_string().contains(&id));
         assert!(!format!("{a:?}").contains(&format!("{:?}", a.secret)));
         let root = a.room_id().root();
         assert_eq!(root.as_str(), format!("rooms/{id}"));
         assert!(!root.as_str().contains(&a.topic_id().to_string()));
+    }
+
+    /// A room id never parses as an endpoint id, so no path segment under a room root is mistaken for one.
+    #[test]
+    fn a_room_id_is_no_endpoint_id() {
+        for _ in 0..64 {
+            let id = RoomTicket::generate().room_id().to_string();
+            assert!(id.parse::<EndpointId>().is_err(), "{id}");
+        }
     }
 
     /// A ticket of the earlier `room2` kind fails with a kind error, not a room that cannot talk.
