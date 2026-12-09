@@ -2,8 +2,8 @@
 //!
 //! - Every moq version that a Markdown file names matches the one that the
 //!   root `Cargo.toml` uses.
-//! - Every Cargo feature of `iroh-live` and `iroh-live-cli` appears in
-//!   `docs/reference/features.md`.
+//! - Every Cargo feature of each crate that `docs/reference/features.md`
+//!   links to in its crate table appears in it.
 //!
 //! The Rust samples compile as doctests of `doc-tests`, and the CLI flags
 //! are checked by a unit test in `iroh-live-cli`, since clap is the source
@@ -74,12 +74,15 @@ fn check_moq_version(root: &Path) -> Result<Vec<String>> {
 }
 
 /// Returns a problem for every Cargo feature missing from the feature reference.
+///
+/// The crates are the ones the reference's crate table links to.
 fn check_features(root: &Path) -> Result<Vec<String>> {
     let doc = fs::read_to_string(root.join("docs/reference/features.md"))?;
+    let link = Regex::new(r"\]\(\.\./\.\./([a-z0-9-]+)\)").unwrap();
     let mut errors = Vec::new();
-    for krate in ["iroh-live", "iroh-live-cli"] {
+    for krate in link.captures_iter(&doc).map(|c| c[1].to_string()) {
         let manifest: toml::Table =
-            fs::read_to_string(root.join(krate).join("Cargo.toml"))?.parse()?;
+            fs::read_to_string(root.join(&krate).join("Cargo.toml"))?.parse()?;
         let features = manifest.get("features").and_then(|f| f.as_table());
         for feature in features.into_iter().flat_map(|f| f.keys()) {
             if feature != "default" && !doc.contains(&format!("`{feature}`")) {

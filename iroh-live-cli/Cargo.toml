@@ -75,16 +75,16 @@ eframe = { workspace = true, features = ["wayland", "x11"] }
 # `irl watch` are most of the CLI and need them, so the dependencies ask for
 # them directly. Playback uses the same audio stacks as capture.
 #
-# Every feature is on by default, so a plain `cargo build` or `cargo install`
-# gets each backend its platform can reach. Cargo features cannot depend on
-# the target, so the crates below gate the code and its dependencies on
-# `target_os` instead: off Linux, `pipewire`, `rpicam`, `vaapi`, `nvidia` and
-# `v4l2` compile to nothing, and macOS and Windows get their capture and codec
-# frameworks (AVFoundation, ScreenCaptureKit, VideoToolbox, Media Foundation,
-# WGC, WASAPI) without a feature. On Linux, the build needs libpipewire and
-# libclang for `pipewire` and `pulseaudio`; the GPU codecs bring their
-# bindings and load their drivers at runtime, so a host without a GPU still
-# builds and runs.
+# Every feature but `qlog` is on by default, so a plain `cargo build` or
+# `cargo install` gets each backend its platform can reach. Cargo features
+# cannot depend on the target, so the crates below gate the code and its
+# dependencies on `target_os` instead: off Linux, `pipewire`, `rpicam`,
+# `vaapi`, `nvidia` and `v4l2` compile to nothing, and macOS and Windows get
+# their capture and codec frameworks (AVFoundation, ScreenCaptureKit,
+# VideoToolbox, Media Foundation, WGC, WASAPI) without a feature. On Linux,
+# the build needs libpipewire and libclang for `pipewire` and `pulseaudio`;
+# the GPU codecs bring their bindings and load their drivers at runtime, so a
+# host without a GPU still builds and runs.
 #
 # Not here: moq-video's `vpx`, which needs libvpx on the build host, and
 # MediaCodec, which only the Android demo uses, since `irl` has no Android

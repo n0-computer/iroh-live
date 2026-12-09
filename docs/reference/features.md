@@ -177,7 +177,7 @@ VideoToolbox on macOS. See [Video codecs](codecs.md).
 ### iroh-live-cli
 
 `irl` always has `capture`, `file`, `playback`, `render`, `rooms` and
-`record`. Every other feature is on by default, so
+`record`. Every other feature but `qlog` is on by default, so
 `cargo install --path iroh-live-cli` builds every backend the platform can
 reach.
 
@@ -215,8 +215,8 @@ JWT and rcan verifiers.
 `moq-ext-publisher` and `moq-ext-player` encode and decode with no feature at
 all. They cannot open a device or draw until `capture`, `playback` or
 `render` is on. The `test-util` features of `iroh-live-node`,
-`moq-ext-player` and `iroh-live-rooms` hold test helpers and are not a public
-API.
+`moq-ext-player`, `iroh-live-rooms` and `iroh-live-relay` hold test helpers
+and are not a public API.
 
 ### qlog
 
