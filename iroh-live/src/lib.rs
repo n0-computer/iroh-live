@@ -115,10 +115,12 @@ router.shutdown().await?;
 //! rooms, and [`calls::Error`] from calls. Each one converts into [`Error`], so
 //! `?` works in a function that returns it.
 //!
-//! Only `crypto-aws-lc-rs` is on by default. `crypto-rind`, `crypto-ring` and
-//! `crypto-aws-lc-rs` pick the rustls backend that iroh and moq share, see
-//! [`crypto_provider`]. With more than one on, ring wins over aws-lc-rs and
-//! both over rind, so `crypto-rind` needs default features off.
+//! `crypto-aws-lc-rs`, `rcan`, `mdns` and `portmapper` are on by default.
+//! `crypto-rind`, `crypto-ring` and `crypto-aws-lc-rs` pick the rustls backend
+//! that iroh and moq share, see [`crypto_provider`]. With more than one on,
+//! ring wins over aws-lc-rs and both over rind, so `crypto-rind` needs default
+//! features off. With none on, the application installs a provider itself, or
+//! binding an endpoint fails.
 //!
 //! `player` builds the receive side of `media`, `publisher` the send side,
 //! and `media` both. Device features turn on their side: `capture`, `file`
@@ -130,6 +132,11 @@ router.shutdown().await?;
 //! and adds `RoomsNode`.
 //! Without a side the crate is the node, paths, calls and endpoint
 //! setup.
+//!
+//! `mdns`, on by default, adds `Mdns` and finds peers on the local network
+//! without internet access. `portmapper`, on by default, asks the local router
+//! for port mappings over UPnP, PCP and NAT-PMP; without it, connections rely
+//! on hole punching and iroh relays.
 
 #![forbid(unsafe_code)]
 
@@ -195,15 +202,17 @@ pub mod media {
     pub use crate::room::RoomExt;
 }
 pub use iroh_live_node as node;
+#[cfg(feature = "mdns")]
+pub use iroh_live_node::Mdns;
 /// The moq-net this crate builds against.
 pub use iroh_live_node::moq_net;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
-    LinkKind, LivePaths, Mdns, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind,
-    NetworkSample, Node, NodeConfig, NodePaths, PathConvention, PathOwnership, Publication,
-    PublishBuilder, Reach, RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session,
-    Subscription, Token, ValueError, ValueOpts, ValueReader, ValueWriter, WeakPublication,
-    crypto_provider, load_or_create_secret_key, policy,
+    LinkKind, LivePaths, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample,
+    Node, NodeConfig, NodePaths, PathConvention, PathOwnership, Publication, PublishBuilder, Reach,
+    RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session, Subscription, Token,
+    ValueError, ValueOpts, ValueReader, ValueWriter, WeakPublication, crypto_provider,
+    load_or_create_secret_key, policy,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;

@@ -1,8 +1,8 @@
 //! Tickets that name a broadcast by its publisher and its path.
 //!
 //! A ticket holds no socket addresses. Subscribers look them up from the
-//! endpoint id over pkarr and mDNS, which keeps the ticket short enough for a
-//! QR code on a small screen.
+//! endpoint id over pkarr and, with the `mdns` feature, mDNS, which keeps the
+//! ticket short enough for a QR code on a small screen.
 
 use std::{fmt, str::FromStr};
 

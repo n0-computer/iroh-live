@@ -20,7 +20,6 @@ moq-ext-adaptive = { workspace = true }
 moq-ext-publisher = { workspace = true, optional = true }
 moq-ext-sources = { workspace = true }
 moq-mux = { workspace = true }
-kio = { workspace = true }
 moq-net = { workspace = true }
 # The software H.264 fallback. The workspace takes moq-video without defaults,
 # which would drop it.
@@ -57,7 +56,10 @@ nvidia = ["moq-video/nvidia"]
 v4l2 = ["moq-video/v4l2"]
 # Intel and AMD hardware H.264 decoding.
 vaapi = ["moq-video/vaapi"]
-# `playback::Engine::canceller`, the echo canceller a microphone takes.
+# `playback::Engine::canceller`, the echo canceller a microphone takes. An
+# alias of `playback` here: moq-audio has no `aec` feature of its own, and its
+# canceller comes with `playback`. Kept so that `aec` names the echo canceller
+# on every crate that has one and the facade's `aec` forwards to each of them.
 aec = ["playback"]
 # Helpers for tests that switch a published source, in `test_util`.
 test-util = ["dep:moq-ext-publisher", "tokio/macros", "tokio/rt"]
