@@ -63,10 +63,10 @@ features.
 
 ### iroh-live
 
-`crypto-aws-lc-rs`, `rcan`, `mdns` and `portmapper` are on by default. `player`
-is the receive side, `publisher` the send side. A device feature turns on its
-side; a backend or codec feature turns on no side and applies to whichever side
-is on.
+`crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` and `openh264` are on by
+default. `player` is the receive side, `publisher` the send side. A device
+feature turns on its side; a backend or codec feature turns on no side and
+applies to whichever side is on.
 
 | Feature | Enables | Implies | Platform |
 |---|---|---|---|
@@ -89,6 +89,7 @@ is on.
 | `vaapi` | VA-API decode with `player`, encode with `publisher`, Intel and AMD | no side | Linux |
 | `nvidia` | NVDEC with `player`, NVENC with `publisher` | no side | Linux |
 | `v4l2` | The V4L2 memory-to-memory H.264 codec of ARM SoCs, such as a Pi 4 | no side | Linux |
+| `openh264` | OpenH264, the software H.264 codec that automatic selection falls back to: decode with `player`, encode with `publisher`. On by default. Without it, a host without a hardware H.264 codec can neither play nor publish H.264. Compiles OpenH264's C++ and assembly sources | no side | all |
 | `rooms` | `iroh_live::rooms`, the `iroh-live-rooms` crate, and `RoomsNode` | | all |
 | `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs with moq-auth, and so compiles rind in | | all |
 | `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains. On by default | | all |
@@ -98,8 +99,8 @@ is on.
 
 Without `player` or `publisher`, `iroh-live` is the node, tickets, layouts
 and calls, with no codec dependency. A `player`-only build has no
-`moq-ext-publisher`; it still builds OpenH264's encoder, since moq-video
-vendors OpenH264 as one library.
+`moq-ext-publisher`; with `openh264` it still builds OpenH264's encoder,
+since moq-video vendors OpenH264 as one library.
 
 `player` decodes without a speaker; `playback` adds the speaker.
 
@@ -131,12 +132,13 @@ over aws-lc-rs, as in iroh's own presets, and both win over rind. Since
 `default-features = false`:
 
 ```toml
-iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-ring", "rcan", "mdns", "portmapper", "full"] }
+iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-ring", "rcan", "mdns", "portmapper", "openh264", "full"] }
 ```
 
-`default-features = false` also turns `rcan`, `mdns` and `portmapper` off, so
-list them again, as above, if the app verifies or builds rcan chains, finds
-peers on the local network or wants port mappings.
+`default-features = false` also turns `rcan`, `mdns`, `portmapper` and
+`openh264` off, so list them again, as above, if the app verifies or builds
+rcan chains, finds peers on the local network, wants port mappings or
+encodes and decodes H.264 where the host has no hardware codec.
 
 A build with none of the `crypto-*` features compiles no backend. It runs on
 the provider the application installs as rustls's process default before it
@@ -152,8 +154,8 @@ iroh-live-relay with default features turns aws-lc-rs back on, so a library
 should depend on them with `default-features = false` and leave the backend
 to the app. The workspace's own dependencies do so, and each binary in the
 workspace names its backend: `irl` uses aws-lc-rs, the Raspberry Pi and
-Android demos use ring. Each binary names `mdns` and `portmapper` as well,
-which a library leaves to the app in the same way.
+Android demos use ring. Each binary names `mdns`, `portmapper` and
+`openh264` as well, which a library leaves to the app in the same way.
 
 rind is compiled in only where something asks for it: `crypto-rind`, the
 `jwt` feature, whose verifier runs on moq-auth and moq-auth on rind, and
@@ -178,14 +180,15 @@ Windows get their capture and codec frameworks without a feature. Android's
 MediaCodec needs moq-video's `mediacodec` feature, see
 [Use iroh-live on Android](../advanced/android.md).
 
-H.265 and AV1 have no software decoder, and H.265 has no software encoder.
-They need a hardware backend, such as `vaapi` or `nvidia` on Linux or
-VideoToolbox on macOS. See [Video codecs](codecs.md).
+H.265 and AV1 have no software decoder, and H.265 has no software encoder;
+without `openh264`, H.264 has neither. They need a hardware backend, such as
+`vaapi` or `nvidia` on Linux or VideoToolbox on macOS. See [Video
+codecs](codecs.md).
 
 ### iroh-live-cli
 
-`irl` always has `capture`, `file`, `playback`, `render`, `rooms` and
-`record`. Every other feature but `qlog` is on by default, so
+`irl` always has `capture`, `file`, `playback`, `render`, `rooms`,
+`record` and `openh264`. Every other feature but `qlog` is on by default, so
 `cargo install --path iroh-live-cli` builds every backend the platform can
 reach.
 
@@ -209,8 +212,8 @@ define them:
 
 | Crate | Features | Default |
 |---|---|---|
-| `moq-ext-publisher` | `capture`, `pulseaudio`, `aec`, `pipewire`, `file`, `rpicam`, `vaapi`, `nvidia`, `v4l2` | none |
-| `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2`, `test-util` | none |
+| `moq-ext-publisher` | `capture`, `pulseaudio`, `aec`, `pipewire`, `file`, `rpicam`, `vaapi`, `nvidia`, `v4l2`, `openh264` | `openh264` |
+| `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2`, `openh264`, `test-util` | `openh264` |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
 | `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`; `jwt` and `rcan`, forwarded to `moq-ext-access`; `mdns`; `portmapper` and `qlog`, forwarded to `iroh`; `test-util` | `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` |
@@ -224,9 +227,12 @@ which brings moq-audio's echo canceller; it is kept so that `aec` names the
 echo canceller on every crate that has one and `iroh-live`'s `aec` forwards
 to each.
 
-`moq-ext-publisher` and `moq-ext-player` encode and decode with no feature at
-all. They cannot open a device or draw until `capture`, `playback` or
-`render` is on. The `test-util` features hold test helpers and are not a
+`moq-ext-publisher` and `moq-ext-player` encode and decode H.264 with their
+default features, in software where no hardware codec opens. Without `openh264`
+they need a hardware backend for it. They cannot open a device or draw until
+`capture`, `playback` or `render` is on. `moq-ext-sources` decodes MP4 files
+with whichever backends the build has, so its `file` feature does not turn
+OpenH264 on by itself. The `test-util` features hold test helpers and are not a
 public API.
 
 ### qlog

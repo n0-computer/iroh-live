@@ -94,8 +94,8 @@ impl VideoEncoding {
                     rendition.name
                 )));
             }
-            // OpenH264 is the one encoder every build carries, and it only
-            // encodes H.264. A software-only H.265 rendition can never open.
+            // OpenH264, the one software encoder, encodes only H.264. A
+            // software-only H.265 rendition can never open.
             if rendition.config.codec == moq_video::encode::Codec::H265
                 && rendition.config.backend == moq_video::encode::Backend::Software
             {

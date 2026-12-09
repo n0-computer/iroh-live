@@ -25,9 +25,9 @@ dirs = "7"
 eframe = { workspace = true, features = ["clipboard", "default_fonts", "wgpu"] }
 iroh = { workspace = true }
 # `rcan` for `irl rcan`: capability chains and their verifier. aws-lc-rs is
-# the crypto backend, and `mdns` and `portmapper` are on, as in iroh-live's
-# defaults.
-iroh-live = { workspace = true, features = ["crypto-aws-lc-rs", "capture", "file", "playback", "render", "rooms", "record", "rcan", "mdns", "portmapper"] }
+# the crypto backend, and `mdns`, `portmapper` and `openh264` are on, as in
+# iroh-live's defaults.
+iroh-live = { workspace = true, features = ["crypto-aws-lc-rs", "capture", "file", "playback", "render", "rooms", "record", "rcan", "mdns", "portmapper", "openh264"] }
 # Parses `--ttl` and prints expiries.
 humantime = "2.3"
 moq-net = { workspace = true }

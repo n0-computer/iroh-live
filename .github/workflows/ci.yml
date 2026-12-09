@@ -143,19 +143,21 @@ jobs:
           refuse crypto-rind 'ring|aws-lc-rs|aws-lc-sys|aws-lc-fips-sys' $both --no-default-features --features crypto-rind,iroh-live/rcan
           refuse crypto-ring 'aws-lc-rs|aws-lc-sys|aws-lc-fips-sys' $both --no-default-features --features crypto-ring,iroh-live/rcan
           refuse crypto-aws-lc-rs 'ring' $both --no-default-features --features crypto-aws-lc-rs,iroh-live/rcan
-          # The default features are crypto-aws-lc-rs, rcan, mdns and portmapper.
+          # The default features are crypto-aws-lc-rs, rcan, mdns, portmapper
+          # and openh264.
           refuse default 'ring' $both
           # An app's graph holds neither rind nor moq's own QUIC stack. Only
           # `crypto-rind` and `jwt` bring rind in, so they are not checked.
           moq_quic='rind(-[a-z0-9-]+)?|kuic(-[a-z0-9-]+)?|moq-crypto|qmux|moq-tokio'
           app="-p iroh-live-node -p iroh-live"
           refuse app-default "$moq_quic" $app
-          # Without `mdns` and `portmapper`, the graph holds neither mDNS nor
-          # port mapping.
-          optional='mdns-sd|iroh-mdns-sd|portmapper|igd-next'
+          # Without `mdns`, `portmapper` and `openh264`, the graph holds no
+          # mDNS, port mapping or OpenH264.
+          optional='mdns-sd|iroh-mdns-sd|portmapper|igd-next|openh264|openh264-sys2|nasm-rs'
           refuse app-ring "$moq_quic|$optional" $app --no-default-features --features crypto-ring,rcan
           # The same holds with media, rooms and files on: no crate they add
-          # turns iroh's default features back on.
+          # turns iroh's default features or OpenH264 back on, and `file`
+          # decodes with whichever backends the build has.
           refuse app-nodefault-full "$optional" $app --no-default-features --features crypto-ring,rcan,iroh-live/full,iroh-live/rooms,iroh-live/file
           refuse app-aws-lc-rs "$moq_quic" $app --no-default-features --features crypto-aws-lc-rs,rcan
           refuse app-full "$moq_quic" $app --features iroh-live/full,iroh-live/rooms,iroh-live/file,iroh-live/qlog

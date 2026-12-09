@@ -114,7 +114,8 @@ router.shutdown().await?;
 //! rooms, and [`calls::Error`] from calls. Each one converts into [`Error`], so
 //! `?` works in a function that returns it.
 //!
-//! `crypto-aws-lc-rs`, `rcan`, `mdns` and `portmapper` are on by default.
+//! `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` and `openh264` are on by
+//! default.
 //! `crypto-rind`, `crypto-ring` and `crypto-aws-lc-rs` pick the rustls backend
 //! that iroh and moq share, see [`crypto_provider`]. With more than one on,
 //! ring wins over aws-lc-rs and both over rind, so `crypto-rind` needs default
@@ -124,9 +125,9 @@ router.shutdown().await?;
 //! `player` builds the receive side of `media`, `publisher` the send side,
 //! and `media` both. Device features turn on their side: `capture`, `file`
 //! and `rpicam` imply `publisher`, `playback`, `render` and `record` imply
-//! `player`. `pipewire`, `pulseaudio` and the hardware codecs apply to
-//! whichever side is on; `pipewire` with `publisher` also builds device
-//! capture.
+//! `player`. `pipewire`, `pulseaudio`, the hardware codecs and `openh264`
+//! apply to whichever side is on; `pipewire` with `publisher` also builds
+//! device capture.
 //! `full` is the usual app set, and `rooms` re-exports `iroh-live-rooms`
 //! and adds `RoomsNode`.
 //! Without a side the crate is the node, the layout, calls and endpoint
@@ -135,7 +136,10 @@ router.shutdown().await?;
 //! `mdns`, on by default, adds `Mdns` and finds peers on the local network
 //! without internet access. `portmapper`, on by default, asks the local router
 //! for port mappings over UPnP, PCP and NAT-PMP; without it, connections rely
-//! on hole punching and iroh relays.
+//! on hole punching and iroh relays. `openh264`, on by default, builds the
+//! OpenH264 software codec that H.264 falls back to where no hardware codec
+//! opens; without it, a host without hardware H.264 can neither play nor
+//! publish H.264.
 
 #![forbid(unsafe_code)]
 

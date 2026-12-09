@@ -38,8 +38,9 @@ tracing = "0.1.44"
 [dev-dependencies]
 # The shared test endpoint, node and wait helpers.
 iroh-live-node = { workspace = true, features = ["test-util"] }
-# The source-switch helpers that the in-process switch tests use too.
-moq-ext-player = { workspace = true, features = ["test-util"] }
+# The source-switch helpers that the in-process switch tests use too, and
+# OpenH264, since the tests encode and decode in software.
+moq-ext-player = { workspace = true, features = ["test-util", "openh264"] }
 # The examples.
 clap = { version = "4.6.10", features = ["derive"] }
 n0-tracing-test = "0.3.0"
@@ -58,8 +59,9 @@ workspace = true
 
 [features]
 # aws-lc-rs, see iroh-live-node's features. `rcan`, `mdns` and `portmapper` are
-# on by default, as in iroh-live-node.
-default = ["crypto-aws-lc-rs", "rcan", "mdns", "portmapper"]
+# on by default, as in iroh-live-node, and `openh264`, which builds nothing
+# without `player` or `publisher`.
+default = ["crypto-aws-lc-rs", "rcan", "mdns", "portmapper", "openh264"]
 # The rustls backend iroh and moq share, see `crypto_provider`. With more than
 # one on, ring wins over aws-lc-rs, and both over rind, so `crypto-rind` needs
 # default features off.
@@ -97,6 +99,10 @@ pulseaudio = ["moq-ext-player?/pulseaudio", "moq-ext-publisher?/pulseaudio"]
 vaapi = ["moq-ext-player?/vaapi", "moq-ext-publisher?/vaapi"]
 nvidia = ["moq-ext-player?/nvidia", "moq-ext-publisher?/nvidia"]
 v4l2 = ["moq-ext-player?/v4l2", "moq-ext-publisher?/v4l2"]
+# OpenH264, the software H.264 codec that automatic selection falls back to:
+# decode with `player`, encode with `publisher`. On by default. Without it, a
+# host without hardware H.264 can neither play nor publish H.264.
+openh264 = ["moq-ext-player?/openh264", "moq-ext-publisher?/openh264"]
 # Token verifiers in `node::policy`. `rcan` is on by default.
 jwt = ["iroh-live-node/jwt"]
 rcan = ["iroh-live-node/rcan"]

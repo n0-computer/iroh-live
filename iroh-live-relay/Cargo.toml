@@ -76,8 +76,8 @@ iroh-live-node = { workspace = true, features = ["test-util"] }
 # The `pull` module, which the tests drive without a relay.
 iroh-live-relay = { path = ".", default-features = false, features = ["test-util"] }
 iroh = { workspace = true }
-# The tests publish and play real media through the relay.
-iroh-live = { workspace = true, features = ["media", "rooms"] }
+# The tests publish and play real media through the relay, in software.
+iroh-live = { workspace = true, features = ["media", "rooms", "openh264"] }
 n0-watcher = "1.0.1"
 data-encoding = "2.11.1"
 serial_test = "4"
