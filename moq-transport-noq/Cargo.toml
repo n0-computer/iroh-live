@@ -1,0 +1,49 @@
+[package]
+name = "moq-transport-noq"
+version = "0.1.0"
+edition = "2024"
+description = "MoQ sessions over noq connections: dial, accept and moq-net's poll transport"
+authors = ["Franz Heinzmann <frando@n0.computer>"]
+repository = "https://github.com/n0-computer/iroh-live"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[features]
+# aws-lc-rs is the default backend, as in iroh-live-node.
+default = ["crypto-aws-lc-rs"]
+# The rustls crypto backend of `client_config` and `server_config`. Features
+# are additive: with more than one on, ring wins over aws-lc-rs, as in noq and
+# iroh, and both over rind, so `crypto-rind` takes effect only with default
+# features off. With none on, `client_config` uses the provider the process
+# installs and fails without one. `server_config` needs ring or aws-lc-rs,
+# whose retry-token key noq builds its server config with.
+crypto-rind = ["dep:rind-rustls"]
+crypto-ring = ["noq/ring", "rustls/ring"]
+crypto-aws-lc-rs = ["noq/aws-lc-rs", "rustls/aws-lc-rs"]
+# `client_config_with_platform_verifier`: trusts the operating system's roots.
+platform-verifier = ["dep:rustls-platform-verifier"]
+# noq's tokio runtime, for `noq::Endpoint::client` and `noq::Endpoint::server`.
+runtime-tokio = ["noq/runtime-tokio"]
+
+[dependencies]
+bytes = "1"
+kio = { workspace = true }
+moq-net = { workspace = true }
+n0-error = "1.0.3"
+# `rustls` reads the negotiated ALPN; every other noq feature is opt-in above.
+noq = { version = "1.6.0", default-features = false, features = ["rustls"] }
+rind-rustls = { version = "0.23.5", optional = true }
+rustls = { version = "0.23.46", default-features = false, features = ["std"] }
+rustls-platform-verifier = { version = "0.7.1", optional = true }
+tracing = "0.1.44"
+
+[dev-dependencies]
+noq = { version = "1.6.0", default-features = false, features = ["rustls", "runtime-tokio"] }
+# The tests' self-signed certificate. ring only generates the key pair, the
+# TLS backend stays the one the crate's features select.
+rcgen = { version = "0.14.10", default-features = false, features = ["ring"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+url = "2.5.9"
