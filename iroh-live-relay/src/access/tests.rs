@@ -55,7 +55,7 @@ fn principal() -> String {
 /// Returns the message of the access error `args` fail with.
 fn refused(args: &[&str]) -> String {
     match load(args) {
-        Err(Error::AccessConfig { message, .. }) => message,
+        Err(Error::InvalidConfig { message, .. }) => message,
         Err(other) => panic!("not an access error: {other:#}"),
         Ok(access) => panic!("accepted as {:?}", access.mode),
     }
@@ -409,7 +409,7 @@ fn a_public_area_is_named_and_a_wide_one_warns() {
         owned.warnings
     );
     for list in ["demo,", ",demo", "demo,,talks"] {
-        let Err(Error::AccessConfig { message, .. }) = area(list) else {
+        let Err(Error::InvalidConfig { message, .. }) = area(list) else {
             panic!("{list:?} accepted");
         };
         assert!(message.contains("empty prefix"), "{message}");
@@ -580,7 +580,7 @@ fn the_relays_own_id_is_no_principal() {
     let relay = iroh::SecretKey::generate().public();
     let config = parse(&["--rcan-principal", &relay.to_string()]);
     match Access::load(&config, relay) {
-        Err(Error::AccessConfig { message, .. }) => {
+        Err(Error::InvalidConfig { message, .. }) => {
             assert!(message.contains("own endpoint id"), "{message}");
         }
         Err(other) => panic!("not an access error: {other:#}"),
@@ -600,6 +600,103 @@ fn a_principal_listed_twice_is_refused() {
         &format!("{key}@spaces/b"),
     ]);
     assert!(message.contains("more than once"), "{message}");
+}
+
+/// Returns the warnings of a relay with `args` and the `[moq]` table `moq`.
+fn warnings_with_moq(args: &[&str], moq: &str) -> Vec<String> {
+    let mut config = parse(args);
+    config.moq = toml::from_str(moq).expect("moq settings");
+    Access::load(&config, iroh::SecretKey::generate().public())
+        .expect("valid access")
+        .warnings
+}
+
+#[test]
+fn an_internal_listener_beyond_loopback_warns() {
+    let warns = |listen: &str| {
+        warnings_with_moq(
+            &["--auth-open"],
+            &format!("[internal]\nlisten = \"{listen}\"\n"),
+        )
+        .iter()
+        .any(|warning| warning.contains("internal listener"))
+    };
+    assert!(warns("0.0.0.0:9100"));
+    // A private network address warns too: the listener takes requests from anyone who reaches it.
+    assert!(warns("10.0.0.5:9100"));
+    assert!(!warns("127.0.0.1:9100"));
+}
+
+/// Reports whether a relay with `args` and the `[moq]` table `moq` warns with a line that holds `needle`.
+fn warns_with_moq(args: &[&str], moq: &str, needle: &str) -> bool {
+    warnings_with_moq(args, moq)
+        .iter()
+        .any(|warning| warning.contains(needle))
+}
+
+/// Cluster peers publish at any path past the access settings, so an open relay warns too.
+#[test]
+fn cluster_peers_warn_on_any_relay() {
+    let keys = KeysFile::new();
+    let peers = "[cluster]\nconnect = [\"https://peer.example\"]\n";
+    assert!(warns_with_moq(
+        &["--auth-key", keys.arg()],
+        peers,
+        "cluster peers"
+    ));
+    assert!(!warns_with_moq(
+        &["--auth-key", keys.arg()],
+        "",
+        "cluster peers"
+    ));
+    assert!(warns_with_moq(&["--auth-open"], peers, "cluster peers"));
+}
+
+/// Pinning the cluster peers' certificates warns that a renewal needs a new pin.
+#[test]
+fn a_pinned_peer_certificate_warns() {
+    let pinned = "[connect.tls]\nfingerprint = [\"00ff\"]\n";
+    assert!(warns_with_moq(&["--auth-open"], pinned, "fingerprint"));
+    assert!(!warns_with_moq(&["--auth-open"], "", "fingerprint"));
+}
+
+/// Stats under a public subscribe prefix, or on an open relay, warn that anyone reads every session's path.
+#[test]
+fn stats_in_the_public_area_warn() {
+    let stats = |prefix: &str| format!("[stats]\nenabled = true\nprefix = \"{prefix}\"\n");
+    let public = ["--auth-public-subscribe", "demo"];
+    assert!(warns_with_moq(&public, &stats("demo/stats"), "[moq.stats]"));
+    assert!(!warns_with_moq(&public, &stats(".stats"), "[moq.stats]"));
+    assert!(warns_with_moq(
+        &["--auth-open"],
+        &stats(".stats"),
+        "[moq.stats]"
+    ));
+    let everything = ["--auth-public-subscribe", ""];
+    assert!(warns_with_moq(&everything, &stats(".stats"), "[moq.stats]"));
+}
+
+#[test]
+fn plain_http_next_to_a_certificate_warns_that_the_viewer_cannot_pin_it() {
+    let keys = KeysFile::new();
+    let tls = ["--tls-cert", "c.pem", "--tls-key", "k.pem"];
+    let http_warning = |extra: &[&str]| {
+        let args: Vec<&str> = ["--auth-key", keys.arg()]
+            .iter()
+            .chain(&tls)
+            .chain(extra)
+            .copied()
+            .collect();
+        load(&args)
+            .expect("private")
+            .warnings
+            .into_iter()
+            .find(|warning| warning.contains("plain HTTP"))
+    };
+    assert_eq!(http_warning(&[]), None);
+    let warning = http_warning(&["--http-bind", "[::]:80"]).expect("a warning");
+    assert!(!warning.contains("pass --tls-cert"), "{warning}");
+    assert!(warning.contains("https://"), "{warning}");
 }
 
 /// A live session whose token expired keeps the public area at most, and a new one with that token is refused.

@@ -129,11 +129,20 @@ The browser connection needs a certificate the browser trusts, or a page
 served over plain `http://` that pins the self-signed one. Plain HTTP also
 carries the page and its certificate pin, so on a private media relay a
 browser's token is only as safe as the network. The media relay warns about
-this when the viewer listens beyond loopback. A page on `https://` cannot
-pin the certificate, and browsers refuse the self-signed one. The media
-relay cannot load a certificate of your own yet. Until it can, serve the
-viewer to people on a network you control over `http://`, as the media relay
-does by default.
+this when the viewer listens beyond loopback.
+
+On the internet, give the media relay a certificate for its host name, such
+as one from Let's Encrypt:
+
+```sh
+iroh-live-relay --bind '[::]:443' --auth-key keys.jwk \
+  --tls-cert /etc/letsencrypt/live/relay.example.com/fullchain.pem \
+  --tls-key /etc/letsencrypt/live/relay.example.com/privkey.pem
+```
+
+The viewer is then at `https://relay.example.com/`, and WebTransport on UDP
+443 presents the same certificate. The media relay reads both files again
+when they change, so a renewal needs no restart. Open UDP and TCP 443.
 
 ## Checklist
 

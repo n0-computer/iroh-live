@@ -88,9 +88,9 @@ pub enum Error {
         #[error(source, std_err)]
         source: Arc<moq_auth::Error>,
     },
-    /// The access configuration contradicts itself, or would admit nobody.
+    /// The settings contradict each other, or would admit nobody.
     #[error("{message}")]
-    AccessConfig { message: String },
+    InvalidConfig { message: String },
     /// The `--config` file could not be read, or holds an unknown key or an invalid value.
     #[error("config file {}: {message}", path.display())]
     ConfigFile { path: PathBuf, message: String },
