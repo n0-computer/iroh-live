@@ -9,8 +9,8 @@ for a viewer. The crate re-exports the node as `iroh_live::node`, moq-net as
 `iroh_live::moq_net`, the media crates as `iroh_live::media`, and the rooms
 crate as `iroh_live::rooms`.
 
-The crate builds against moq's unreleased `main` branch, pinned by git rev, so
-it is not on crates.io. Depend on it through git:
+The crate still has a git dependency (`rcan`), so it is not on crates.io.
+Depend on it through git:
 
 ```toml
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["full"] }
@@ -78,5 +78,6 @@ both sides as complete programs, with their imports.
 - The [guides](../docs/SUMMARY.md) cover calls, rooms, custom paths,
   media relays, recording, access control and data tracks.
 - [Cargo features](../docs/reference/features.md) lists this crate's
-  features. None is on by default.
+  features. `crypto-aws-lc-rs`, `rcan`, `mdns` and `portmapper` are on by
+  default.
 - The crate docs list the main types and which futures are cancellation safe.

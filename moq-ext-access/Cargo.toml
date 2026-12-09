@@ -22,8 +22,8 @@ n0-error = "1.0.3"
 n0-future = "0.3.2"
 n0-watcher = "1.0.1"
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"], optional = true }
-# Capability chains in rcan's version-1 token format.
-rcan = { version = "0.4.1", optional = true }
+# Capability chains in rcan's delegation format version 2.
+rcan = { workspace = true, optional = true }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
 url = "2.5.9"
 

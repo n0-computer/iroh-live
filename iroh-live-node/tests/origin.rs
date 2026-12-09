@@ -7,7 +7,9 @@ mod common;
 
 use std::{num::NonZeroU64, time::Duration};
 
-use common::{TIMEOUT, TestBroadcast, announcement, endpoint, read_counter, step, subscription};
+use common::{
+    TIMEOUT, TestBroadcast, announcement, endpoint, origin, read_counter, step, subscription,
+};
 use iroh::{
     Endpoint, EndpointAddr,
     endpoint::Connection,
@@ -20,15 +22,8 @@ use moq_net::{
 use n0_future::task::AbortOnDropHandle;
 use tokio::sync::mpsc;
 
-/// Creates an origin with hop `hop`, its driver spawned.
-fn origin(hop: u64) -> origin::Producer {
-    moq_tokio::origin::spawn_config(origin::Config::new(
-        NonZeroU64::new(hop).expect("a non-zero hop"),
-    ))
-}
-
-fn now() -> moq_net::time::Instant {
-    moq_net::time::Instant::now()
+fn now() -> moq_net::clock::Instant {
+    moq_net::clock::Instant::now()
 }
 
 /// A protocol handler that hands every accepted connection to the test.
@@ -104,7 +99,7 @@ struct Session {
 impl Session {
     fn new(session: moq_net::Session, driver: moq_net::Driver) -> Self {
         let task = tokio::spawn(async move {
-            moq_net::time::run(driver).await;
+            moq_net::clock::run(driver).await;
         });
         Self {
             session,
@@ -346,8 +341,7 @@ async fn two_sessions_see_different_publications_of_one_origin() {
     assert!(
         matches!(
             err,
-            moq_net::Error::Unauthorized
-                | moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
+            moq_net::Error::Stream(moq_net::StreamError::Unauthorized)
         ),
         "bob's read ended with {err:?}"
     );
@@ -409,7 +403,7 @@ async fn a_route_table_fails_over_between_links() {
                     .expect("dial relay");
                 let (session, driver) = moq_net::Client::new()
                     .with_subscriber(table.clone().with_link(Link::Upstream))
-                    .with_peer_node(NonZeroU64::new(RELAY_HOP).expect("a hop"))
+                    .with_peer_node(NonZeroU64::new(RELAY_HOP).expect("a hop").into())
                     .with_cost(RELAY_COST)
                     .connect(now(), transport)
                     .await

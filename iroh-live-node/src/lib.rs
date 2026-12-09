@@ -41,7 +41,8 @@
 //! - [`RelayLink`]: a media relay the node stays attached to.
 //! - [`MoqPreset`]: iroh's N0 preset with BBR3, to bind the node's endpoint
 //!   with. [`Congestion`] names the controllers to compare it against.
-//!   [`EndpointConfig`] binds an endpoint with it, a secret key and mDNS.
+//!   [`EndpointConfig`] binds an endpoint with it, a secret key and, with
+//!   the `mdns` feature, mDNS.
 //! - [`crypto_provider`]: the rustls crypto provider iroh and moq share,
 //!   picked by the `crypto-*` features. [`MinimalPreset`] sets only it.
 //! - [`layout::LiveLayout`]: the `<root>/<peer>/<name>` path convention, with
@@ -60,7 +61,7 @@
 //! audience admits it, within its [`Grant`]. The node re-authorizes every
 //! session when a publication or an audience changes, so a peer taken out of
 //! an audience loses the path at once, and what it read there ends with
-//! [`moq_net::Error::Unauthorized`].
+//! [`moq_net::StreamError::Unauthorized`].
 //!
 //! A [`policy`] decides who may hold a session and with which grant, on accept
 //! and on dial (see [`NodeConfig::policy`]). The node asks it again when an
@@ -126,25 +127,29 @@ mod value;
 
 pub use moq_ext_access::{Direction, LinkKind};
 pub use moq_ext_adaptive::NetworkSample;
-pub use moq_ext_json::{ValueError, ValueWriter};
+pub use moq_ext_json::{ValueError, ValueOpts, ValueWriter};
 /// Typed JSON tracks, as [`Node::publish_value`] and [`Subscription::value_track`] use them.
 pub use moq_json as json;
 /// The moq-net this crate builds against.
 pub use moq_net;
+/// A token to present to a peer or a media relay: a JWT or an rcan chain.
+pub use moq_net::auth::Token;
 use moq_transport_iroh as transport;
 pub use moq_transport_iroh::{ALPN, HANDSHAKE_TIMEOUT, alpns};
 
+#[cfg(feature = "mdns")]
+pub use self::endpoint::Mdns;
 pub use self::{
     admission::{ConnectOptions, Grant, SessionRequest},
     claim::PathClaim,
     crypto::{MinimalPreset, crypto_provider},
-    endpoint::{EndpointConfig, EndpointError, Mdns, load_or_create_secret_key},
+    endpoint::{EndpointConfig, EndpointError, load_or_create_secret_key},
     error::Error,
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},
     node::{DECIDE_TIMEOUT, Node, NodeConfig, Reach},
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, UnpublishOnDrop},
-    relay::{RelayConfig, RelayLink, RelayStatus},
+    relay::{Refusal, RelayConfig, RelayLink, RelayStatus},
     route::Subscription,
     session::Session,
     ticket::BroadcastTicket,

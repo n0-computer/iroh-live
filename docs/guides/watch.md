@@ -42,10 +42,10 @@ In Rust, a ticket parses into a `BroadcastTicket`, and
 
 ## Watch in a window
 
-`irl watch` opens a window with a stats overlay, and `--fullscreen` fills
-the screen. In Rust, `Player::video_frames()` returns the decoded frames,
-and [Draw video frames](../advanced/render.md) draws them with wgpu or
-egui.
+`irl watch` opens a window that plays the broadcast, `--fullscreen` fills
+the screen, and `--debug` adds a stats overlay. In Rust,
+`Player::video_frames()` returns the decoded frames, and
+[Draw video frames](../advanced/render.md) draws them with wgpu or egui.
 
 ## Watch in a browser
 
@@ -53,7 +53,7 @@ A browser watches through a media relay. To try it locally, run one and
 open `http://localhost:4443/?name=<TICKET>`:
 
 ```sh
-cargo run -p iroh-live-relay -- --open-pulls
+cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
 ```
 
 [Watch in a browser](browsers.md) covers a media relay that others can

@@ -51,9 +51,12 @@ Either way, many viewers share one upstream session to the publisher.
 
 A media relay reads the media it forwards. Send a broadcast to one only if
 you trust whoever runs it, and only if it keeps each publisher to its own
-paths. By default the `iroh-live-relay` server lets anyone read every
-broadcast on it, so read [Run a media relay](../guides/run-relay.md) before
-you expose one.
+paths. The `iroh-live-relay` server needs an access setting to start. With
+`--auth-open` it is *open*: anyone who reaches it reads every broadcast on
+it. Any other `--auth-*` or `--rcan-*` flag makes it *private*. A session with a valid token, a JWT or, for iroh clients, an rcan
+capability chain, then gets what the token grants. A session without one
+gets the public prefixes, or nothing. Read
+[Run a media relay](../guides/run-relay.md) before you expose one.
 
 ## Where to go next
 
