@@ -262,13 +262,11 @@ fn an_anonymous_client_with_public_own_paths_reads_nothing() {
         n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
             .expect("an anonymous publisher is admitted")
             .grant;
-    for own in [
-        format!("live/{peer}/cam"),
-        format!("rooms/{peer}/topic/cam"),
-    ] {
-        assert!(grant.allows_publish(&own), "{own}");
-        assert!(!grant.allows_subscribe(&own), "{own}");
-    }
+    let own = format!("live/{peer}/cam");
+    assert!(grant.allows_publish(&own), "{own}");
+    assert!(!grant.allows_subscribe(&own), "{own}");
+    // Room broadcasts never go to a relay, so no room path is anyone's own.
+    assert!(!grant.allows_publish(&format!("rooms/{peer}/topic/cam")));
     for foreign in [
         format!("live/{other}/cam"),
         format!("rooms/{other}/topic/cam"),

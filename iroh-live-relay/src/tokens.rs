@@ -247,7 +247,7 @@ mod tests {
         assert!(!granted(&tokens(&[team.public()], false)).allows_publish(&own));
         let grant = granted(&tokens(&[team.public()], true));
         assert!(grant.allows_publish(&own));
-        assert!(grant.allows_publish(&format!("rooms/{}/topic/cam", device.public())));
+        assert!(!grant.allows_publish(&format!("rooms/{}/topic/cam", device.public())));
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
     }
 

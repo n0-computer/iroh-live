@@ -383,7 +383,7 @@ impl Pulls {
     /// Creates the pulls of a media relay that pull only what `ownership` names its owner's.
     ///
     /// A pull claims a ticket's path only for the peer that `ownership`
-    /// names its owner, and the pull node's claims follow the same rule, as
+    /// names its owner, as
     /// [`Config::path_ownership`](crate::Config::path_ownership) sets it.
     ///
     /// # Panics
@@ -395,10 +395,12 @@ impl Pulls {
         cluster: Cluster,
         ownership: Ownership,
     ) -> Self {
+        // The pull node claims a path for its publisher by the default
+        // convention, or else by one id segment. A pull checks `ownership`
+        // itself before it claims, see `PublisherClaim::new`.
         let config = NodeConfig::default()
             .with_policy(policy::Open(Grant::nothing()))
-            .with_table(cluster.origin.clone())
-            .with_path_ownership(ownership.clone());
+            .with_table(cluster.origin.clone());
         Self {
             shared: Shared {
                 ownership,
@@ -849,20 +851,17 @@ mod tests {
     }
 
     #[test]
-    fn owner_accepts_only_canonical_live_and_rooms_paths() {
+    fn owner_accepts_only_canonical_live_paths() {
         let ownership = paths::default_path_ownership();
         let owner = |path: &Path| ownership.owner_of(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[4; 32]).public();
         assert_eq!(owner(&path(&format!("live/{peer}/cam"))), Some(peer));
         assert_eq!(owner(&path(&format!("live/{peer}/cam/hd"))), Some(peer));
-        let topic = iroh_live_rooms::RoomTicket::generate().topic_id();
-        assert_eq!(
-            owner(&path(&format!("rooms/{peer}/{topic}/cam"))),
-            Some(peer)
-        );
-        assert_eq!(owner(&path(&format!("rooms/{peer}/{topic}"))), None);
-        assert_eq!(owner(&path(&format!("rooms/{peer}/topic/cam"))), None);
+        // Room broadcasts never go to a relay, so no peer owns a room path here.
+        let room = iroh_live::rooms::RoomTicket::generate().room_id();
+        assert_eq!(owner(&path(&format!("rooms/{room}/{peer}/cam"))), None);
+        assert_eq!(owner(&path(&format!("rooms/{peer}/{room}/cam"))), None);
         assert_eq!(owner(&path("fleet/robot/cam")), None);
         assert_eq!(owner(&path(&format!("live/{peer}"))), None);
         assert_eq!(owner(&path(&format!("other/{peer}/cam"))), None);

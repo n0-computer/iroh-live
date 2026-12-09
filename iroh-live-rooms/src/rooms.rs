@@ -14,7 +14,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_gossip::Gossip;
-use iroh_live_node::Node;
+use iroh_live_node::{Node, peer_group::PeerGroupOptions};
 use iroh_smol_kv::ExpiryConfig;
 use n0_error::stack_error;
 use n0_future::{join_all, task::AbortOnDropHandle};
@@ -35,6 +35,7 @@ pub const ALPN: &[u8] = iroh_gossip::ALPN;
 
 /// An error from a room or the room service.
 #[stack_error(derive, add_meta, from_sources)]
+#[non_exhaustive]
 pub enum Error {
     /// The room's gossip topic could not be joined.
     #[error(transparent)]
@@ -187,11 +188,14 @@ impl Rooms {
     ///
     /// Subscribes to the room's gossip topic and starts announcing this
     /// member. If the last handle of this room dropped and the room is still
-    /// leaving, the join waits for the leave first, within seconds.
+    /// leaving, the join waits for the leave first, within seconds. The room
+    /// runs on a peer group at `rooms/<room id>`.
     ///
     /// # Errors
     ///
-    /// Fails if the gossip topic cannot be joined.
+    /// Fails with [`Error::Node`] if the peer group cannot be created, such
+    /// as when a peer group of this node covers `rooms`, and with
+    /// [`Error::Gossip`] if the gossip topic cannot be joined.
     pub async fn join(
         &self,
         ticket: &RoomTicket,
@@ -218,7 +222,11 @@ impl Rooms {
             debug!(topic = %topic.fmt_short(), "waiting for the dropped room to leave");
             join_all(leaving.iter().map(|room| room.leave())).await;
         }
+        let room_id = ticket.room_id();
         let me = self.node.endpoint().id();
+        let peer_group = self
+            .node
+            .peer_group(room_id.root(), PeerGroupOptions::default())?;
         let gossip_topic = self
             .gossip
             .subscribe(topic, ticket.bootstrap().to_vec())
@@ -247,7 +255,7 @@ impl Rooms {
             ticket: ticket.clone(),
             node: self.node.clone(),
             state: Watchable::new(RoomState::default()),
-            members: Watchable::new(BTreeSet::new()),
+            peer_group,
             leave,
             display_name: Watchable::new(display_name),
             done: Watchable::new(false),
@@ -263,14 +271,14 @@ impl Rooms {
             resync: None,
             rooms_closing: self.closing.clone(),
         };
-        let span = info_span!("room", topic = %topic.fmt_short(), me = %me.fmt_short());
+        let span = info_span!("room", room = %room_id, me = %me.fmt_short());
         // Not aborted with the last handle, but with the last `Rooms` clone:
         // the actor leaves and stops by itself, within seconds.
         let (joined, dropped) = oneshot::channel();
         let actor = AbortOnDropHandle::new(tokio::spawn(
             actor.run(inbox, dropped, restarts).instrument(span),
         ));
-        info!(topic = %topic.fmt_short(), "joined room");
+        info!(room = %room_id, "joined room");
         let room = Room {
             inner,
             _joined: Arc::new(Joined { _dropped: joined }),

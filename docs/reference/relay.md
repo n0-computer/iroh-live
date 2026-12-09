@@ -76,9 +76,10 @@ use one. A *bearer* credential, a JWT, works for whoever holds it, and
 either kind of client can present one.
 
 *Own paths* are the paths that name a client's endpoint id:
-`live/<id>/...` and `rooms/<id>/...` by default, as
-`default_path_ownership()` gives them; an embedder sets another rule in
-`Config::path_ownership`. Only iroh clients have an endpoint id. A node
+`live/<id>/...` by default, as `default_path_ownership()` gives them; an
+embedder sets another rule in `Config::path_ownership`. The default rule
+also reserves `rooms/`: room broadcasts go to the members of a room only,
+never to a media relay, so nobody owns a path there. Only iroh clients have an endpoint id. A node
 whose convention is not `live/` publishes its named broadcasts here only
 where a token, a public prefix or the relay's rule grants their paths.
 A viewer takes a broadcast under `live/` or `rooms/` for the publisher its
@@ -148,8 +149,8 @@ each other:
 - No access setting at all.
 - `--auth-open` with any setting of a private media relay.
 
-- A public publish prefix that reaches `live/<id>/...` or `rooms/<id>/...`,
-  such as `live`, `rooms/<id>` or `""`. Viewers could not tell an anonymous
+- A public publish prefix that reaches `live/<id>/...` or `rooms/`,
+  such as `live`, `rooms` or `""`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for
   read-only access.
 - An empty prefix next to others in a public prefix list, such as the
@@ -301,7 +302,7 @@ Whether it reads the pulled broadcast is decided at the ticket's path. So a
 token for `live/<id>/cam` lets it read that ticket and nothing else.
 
 The media relay serves only a ticket whose path is its peer's own, such as
-`live/<peer>/<name>` or `rooms/<peer>/<topic>/<name>`. It refuses a session
+`live/<peer>/<name>`. It refuses a session
 that names any other ticket with `NotOwner`, whether it would pull the ticket
 or read what was pushed there, since a viewer takes what it reads for the
 ticket peer's broadcast. The media relay logs that reason. An iroh client

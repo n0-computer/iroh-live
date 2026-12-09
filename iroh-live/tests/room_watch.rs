@@ -10,22 +10,19 @@ use iroh_live::{
         LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoFrames, VideoRendition,
         VideoSource, video,
     },
-    rooms::{Room, RoomPaths, RoomTicket, Rooms},
+    rooms::{Room, RoomTicket, Rooms},
 };
 use iroh_live_node::{
-    Grant, NodeConfig, PathOwnership,
-    policy::{self, PeerRequest},
+    NodeConfig,
     test_util::{TIMEOUT, TestNode, step},
 };
 use moq_net::SessionError;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher as _;
 
-/// A node with rooms, which lets its peers publish under their room scope.
+/// A node with rooms, on the default config: each room's peer group grants its members.
 async fn spawn() -> (TestNode, Rooms) {
-    let config = NodeConfig::default().with_policy(policy::from_fn(|request: &PeerRequest| {
-        Ok(Grant::publish_under(RoomPaths::all().owned_paths(request.peer())).into())
-    }));
+    let config = NodeConfig::default();
     let mut rooms = None;
     let test = TestNode::spawn_with(config, |node, router| {
         rooms.insert(Rooms::new(node)).mount(router)
