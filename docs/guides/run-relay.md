@@ -97,7 +97,9 @@ this when the viewer listens beyond loopback. A page on `https://` cannot
 pin the certificate, and browsers refuse the self-signed one. The media
 relay cannot load a certificate of your own yet. Until it can, serve the
 viewer to people on a network you control over `http://`, as the media relay
-does by default.
+does by default. A plain `http://` page from another machine has no
+WebTransport, since it is not a secure context, so only a browser on the
+media relay's own machine can watch from such a page.
 
 ## Checklist
 
@@ -110,8 +112,9 @@ Before you expose a media relay:
   and `rooms/`.
 - Keep the private JWK, principal keys and the iroh secret key private, and
   back up the iroh key.
-- Issue short-lived tokens and device links, hours rather than days. Tokens
-  must expire within `--max-token-lifetime`, 30 days by default.
+- Issue short-lived tokens and device links, hours rather than days, and
+  give viewers links with `#jwt=`, not `?jwt=`. Tokens must expire within
+  `--max-token-lifetime`, 30 days by default.
 - Keep principal keys apart from node keys, on the operator's machine.
 - Calls and rooms publish to a set of peers, and never reach a media relay.
   Only broadcasts with the `Granted` audience do. Do not put a media relay's
