@@ -89,7 +89,7 @@ turns on no side and applies to whichever side is on.
 | `nvidia` | NVDEC with `player`, NVENC with `publisher` | no side | Linux |
 | `v4l2` | The V4L2 memory-to-memory H.264 codec of ARM SoCs, such as a Pi 4 | no side | Linux |
 | `rooms` | `iroh_live::rooms`, the `iroh-live-rooms` crate, and `RoomsNode` | | all |
-| `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs | | all |
+| `jwt` | `policy::JwtVerifier`, which verifies moq-relay's JWTs with moq-auth, and so compiles rind in | | all |
 | `rcan` | `policy::RcanVerifier` and `policy::Chain`, which verify and build rcan capability chains. On by default | | all |
 | `qlog` | A qlog trace of every QUIC connection, written into the directory `QLOGDIR` names. Without `QLOGDIR`, nothing is written | | all |
 
@@ -109,9 +109,10 @@ default on first use, before an endpoint or a moq config is built, and every
 endpoint `MoqPreset`, `MinimalPreset` and `EndpointConfig` build runs on that
 same provider. A provider the process installed before is kept and used
 instead, and a warning names it if it is not the selected backend. Two such
-installs come without the application asking: moq code that runs first
-installs rind, and rustls installs ring on the first `ClientConfig::builder()`
-when it has only its `ring` feature on, as through reqwest's `rustls-tls`.
+installs can come without the application asking: moq's own transports, as in
+a media relay built on moq-relay, install rind when they run first, and
+rustls installs ring on the first `ClientConfig::builder()` when it has only
+its `ring` feature on, as through reqwest's `rustls-tls`.
 
 iroh seals its QUIC tokens with the first TLS 1.3 suite of the provider,
 under a 32-byte key. rind lists AES-128-GCM first on CPUs with AES
@@ -121,36 +122,43 @@ first, iroh gets a copy with AES-256-GCM moved to the front, and moq keeps
 the process default.
 
 Features are additive, so a build can end up with more than one. ring wins
-over aws-lc-rs, as in iroh's own presets, and both win over rind. A build with
-none of them on uses rind, so `--no-default-features` builds what
-`crypto-rind` builds. Since `crypto-aws-lc-rs` is on by default, an app that
-asks for `crypto-rind` still runs on aws-lc-rs unless it also sets
+over aws-lc-rs, as in iroh's own presets, and both win over rind. Since
+`crypto-aws-lc-rs` is on by default, an app that asks for `crypto-ring` or
+`crypto-rind` still runs on aws-lc-rs unless it also sets
 `default-features = false`:
 
 ```toml
-iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-rind", "rcan", "full"] }
+iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-ring", "rcan", "full"] }
 ```
 
 `default-features = false` also turns `rcan` off, so list it again, as above,
 if the app verifies or builds rcan chains.
 
+A build with none of the `crypto-*` features compiles no backend. It runs on
+the provider the application installs as rustls's process default before it
+binds an endpoint, such as one of its own. Without one, `crypto_provider`
+returns `None`, the presets set no provider, and binding the endpoint fails
+with iroh's `BindError::InvalidCryptoProvider`. Whether a bind works then
+depends on whether something installed a process default first, so an app
+that turns on no `crypto-*` feature installs its provider before it binds an
+endpoint.
+
 Any crate in the graph that depends on iroh-live, iroh-live-node or
 iroh-live-relay with default features turns aws-lc-rs back on, so a library
 should depend on them with `default-features = false` and leave the backend
-to the app. The workspace's own dependencies do so.
+to the app. The workspace's own dependencies do so, and each binary in the
+workspace names its backend: `irl` uses aws-lc-rs, the Raspberry Pi and
+Android demos use ring.
 
-moq requires rind, so it is compiled in with every backend. moq-auth's JWTs,
-the QUIC Retry tag and moq's self-signed certificates stay on rind whatever
-the feature. `crypto-rind` builds neither ring nor aws-lc-rs, and needs no C
-toolchain for TLS. `crypto-ring` and `crypto-aws-lc-rs` need a C compiler,
-for ring and for aws-lc-sys. aws-lc-sys needs CMake only for FIPS, no-asm,
-sanitizer or bindgen builds.
-
-aws-lc-rs is the default until rind's per-path QUIC keys
-(kixel-ai/rind#1278) are released, and the default then moves to
-`crypto-rind`. Until then, `crypto-rind` needs the root `Cargo.toml`'s
-`[patch.crates-io]` block for `rind` and `rind-rustls`. Without it,
-`crypto_provider` panics with a message that names the block. See [Install](../getting-started/install.md#use-the-library).
+rind is compiled in only where something asks for it: `crypto-rind`, the
+`jwt` feature, whose verifier runs on moq-auth and moq-auth on rind, and
+iroh-live-relay, which embeds moq-relay. Without them an app's graph holds
+neither rind nor moq's own QUIC stack. JWTs are for bearer tokens, the ones
+browsers and other clients without an iroh key present; between iroh nodes
+rcan chains do that job without rind. `crypto-rind` builds neither ring nor
+aws-lc-rs, and needs no C toolchain for TLS. `crypto-ring` and
+`crypto-aws-lc-rs` need a C compiler, for ring and for aws-lc-sys.
+aws-lc-sys needs CMake only for FIPS, no-asm, sanitizer or bindgen builds.
 
 iroh's `presets::N0` and `presets::Minimal` exist only with one of iroh's
 `tls-*` features, so a `crypto-rind` build does not have them. Use

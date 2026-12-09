@@ -126,8 +126,9 @@ pick the rustls crypto provider that iroh and moq's transports share.
 `crypto_provider()` installs it as rustls's process default and returns it,
 and `MoqPreset`, `MinimalPreset` and `EndpointConfig` hand it to iroh. With
 more than one feature on, ring wins over aws-lc-rs, and both over rind, so
-`crypto-rind` needs default features off. The default moves to
-`crypto-rind` once rind releases per-path QUIC keys (kixel-ai/rind#1278).
+`crypto-rind` needs default features off. With none on, the node runs on the
+provider the application installs, and binding an endpoint fails without
+one.
 
 ## Examples
 

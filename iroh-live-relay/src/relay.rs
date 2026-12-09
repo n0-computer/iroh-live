@@ -327,7 +327,8 @@ mod tests {
     /// moq-relay's TLS, through moq-tokio, runs on the provider the node installs.
     #[test]
     fn moq_tokio_uses_the_node_crypto_provider() {
-        let provider = iroh_live_node::crypto_provider();
+        let provider = iroh_live_node::crypto_provider()
+            .expect("the relay builds the node with a crypto backend");
         assert!(Arc::ptr_eq(&provider, &moq_tokio::crypto::provider()));
     }
 }

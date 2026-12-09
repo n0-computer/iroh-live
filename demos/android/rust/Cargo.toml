@@ -16,7 +16,9 @@ iroh = { workspace = true }
 # `aec` implies `capture` for the microphone and `playback` for the speaker: a
 # handset on speakerphone has to subtract its own output from the microphone
 # or it publishes itself back. Video capture comes from Kotlin's CameraX.
-iroh-live = { workspace = true, features = ["aec"] }
+# ring as the crypto backend: iroh's own default, which cross-compiles with
+# the NDK's C compiler.
+iroh-live = { workspace = true, features = ["crypto-ring", "aec"] }
 # The EGL renderer and JNI handles.
 derive_more = { version = "2.1.1", features = ["debug"] }
 gles-yuv = { path = "../../gles-yuv" }
