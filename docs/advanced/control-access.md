@@ -1,7 +1,8 @@
 # Control access
 
-Check the defaults first: a node built with `LiveLayout::config()` lets every
-peer read, and publish only under its own id. Each section below is a recipe
+Check the defaults first: a node built with `NodeConfig::default()` lets every
+peer read, and publish nothing. `with_publish_own_paths()` lets each peer
+publish under its own id too. Each section below is a recipe
 for a different policy. [Access control](../concepts/access.md) explains the
 model.
 
@@ -13,11 +14,10 @@ The types are in `iroh_live::node::policy`, and its
 ```rust,no_run
 # use std::collections::BTreeSet;
 # use iroh::EndpointId;
-# use iroh_live::{NodeConfig, layout::LiveLayout, node::policy::Policy};
+# use iroh_live::{NodeConfig, LivePaths, policy::{Policy, PublishOwnPaths}};
 # fn run(contacts: BTreeSet<EndpointId>) {
-// Admits only contacts, each with the live layout's grant.
-let policy = LiveLayout::default()
-    .policy()
+// Admits only contacts, each with the grant of its own live paths.
+let policy = PublishOwnPaths(LivePaths::default())
     .filter(move |request| contacts.contains(request.peer()));
 let config = NodeConfig::default().with_policy(policy);
 # drop(config);
@@ -38,16 +38,25 @@ fn open_lan() -> NodeConfig {
 
 ## Live broadcasts, rooms and your own paths
 
-`LiveLayout::config()` lets each peer publish under `live/<endpoint id>/`. A node
-that also runs rooms takes the union of both layouts,
-`layout::config((LiveLayout::default(), RoomsLayout))`. A layout of your own
-implements the `Layout` trait, and
+`NodeConfig::default().with_publish_own_paths()` lets each peer publish under
+`live/<endpoint id>/`. A node that also runs rooms adds the room paths,
+`NodeConfig::default().with_path_ownership(RoomPaths::all()).with_publish_own_paths()`.
+`with_publish_own_paths()` sets the policy `PublishOwnPaths(rule)`, where the
+rule is the node's convention together with every rule added with
+`with_path_ownership`. `PublishOwnPaths` admits every peer to read
+everything and publish at the paths the rule gives it. A rule of your own
+implements the `PathOwnership` trait: its domain, the paths each peer owns,
+and the owner of a path.
 [Publish at your own path](custom-paths.md) has a complete program with one.
+
+A filtered policy, as below, replaces the one `with_publish_own_paths()` sets
+up. Ticket claims keep following the node's convention, so only the policy is
+custom.
 
 ## Contacts only
 
 A filter narrows a policy. This node admits only its contacts, each with the
-live layout's grant. The node does not know what the filter reads, so tell it
+grant of its own live paths. The node does not know what the filter reads, so tell it
 when the list changes with `Node::reauthorize(peer)` or
 `Node::reauthorize_all()`:
 
@@ -55,14 +64,13 @@ when the list changes with `Node::reauthorize(peer)` or
 use std::collections::BTreeSet;
 
 use iroh::{Endpoint, EndpointId};
-use iroh_live::{Node, NodeConfig, layout::LiveLayout, node::policy::Policy};
+use iroh_live::{Node, NodeConfig, LivePaths, policy::{Policy, PublishOwnPaths}};
 use n0_watcher::Watchable;
 
 fn contacts_only(endpoint: Endpoint) -> (Node, Watchable<BTreeSet<EndpointId>>) {
     let contacts = Watchable::new(BTreeSet::new());
     let known = contacts.clone();
-    let policy = LiveLayout::default()
-        .policy()
+    let policy = PublishOwnPaths(LivePaths::default())
         .filter(move |request| known.get().contains(request.peer()));
     let node = Node::new(endpoint, NodeConfig::default().with_policy(policy));
     (node, contacts)

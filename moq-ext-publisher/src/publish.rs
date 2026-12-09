@@ -890,7 +890,7 @@ impl LocalBroadcast {
     /// caller's choice instead. The last clone of the writer to drop finishes
     /// the track. A reader that asks for the track before it exists does not
     /// find it, so create it before the broadcast is announced, for example
-    /// in the fill of `iroh_live_node::Node::publish_with`.
+    /// in the fill of `iroh_live_node::PublishBuilder::build_with`.
     ///
     /// # Errors
     ///

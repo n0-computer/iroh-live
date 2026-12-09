@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::cluster;
 use iroh::SecretKey;
-use iroh_live::{BroadcastTicket, layout::LiveLayout};
+use iroh_live::{BroadcastTicket, LivePaths};
 use iroh_live_node::test_util::endpoint;
 use iroh_live_relay::{
     Error,
@@ -19,8 +19,8 @@ use iroh_live_relay::{
 
 /// Returns a ticket to the `cam` broadcast of an endpoint nobody runs.
 fn ticket() -> BroadcastTicket {
-    LiveLayout::default()
-        .ticket(SecretKey::generate().public(), "cam")
+    LivePaths::default()
+        .ticket_for(SecretKey::generate().public(), "cam")
         .expect("a ticket")
 }
 

@@ -11,9 +11,10 @@ page](https://doc.moq.dev/concept/layer/iroh) upstream.
 
 ## Paths
 
-`iroh-live-node` has no path layout of its own. `Node::publish` takes a full
-path, and the crates above bring their layouts, as
-[Paths, layouts and tickets](../advanced/paths.md) describes. A broadcast has
+`Node::publish(name)` places a name with the node's convention, `LivePaths`
+unless `NodeConfig::with_paths` sets another, and `Node::publish_at(path)`
+takes a full path. Rooms bring their own convention, as
+[Paths and tickets](../concepts/paths.md) describes. A broadcast has
 the same path over every link, which lets the route table hold several routes
 to it.
 
@@ -57,8 +58,9 @@ grants that keep each peer to its own paths.
 A direct session's routes enter the table only within the session's grant.
 The node's policy decides the grant for each peer. The default policy grants
 `Grant::subscribe_only()`: a peer may read anything and publish nothing.
-`LiveLayout::config()` lets a peer publish under `live/<peer>/`, and the
-rooms layout adds `rooms/<peer>/`.
+`NodeConfig::with_publish_own_paths()` lets a peer publish under
+`live/<peer>/`, and `with_path_ownership(RoomPaths::all())` adds
+`rooms/<peer>/`.
 
 The table is shared by everything on the node, and answers a ticket without
 dialing. A peer whose grant let it announce another publisher's path could
@@ -73,28 +75,29 @@ media relay, or both.
 
 ## Publications and audiences
 
-`Node::publish(path, audience)` creates a broadcast at `path` in the route
-table. It returns a `Publication`, whose `broadcast()` is the producer to
-fill. moq-net creates every broadcast inside an origin, and the route table is
+`Node::publish(name)` and `Node::publish_at(path)` return a `PublishBuilder`,
+whose terminals create a broadcast in the route table and return a
+`Publication`. Its `broadcast()` is what the broadcast was built into, the
+producer itself or a `LocalBroadcast` on it. moq-net creates every broadcast inside an origin, and the route table is
 the only one. So peers read the broadcast itself, with nothing copied in
 between.
 
-`Node::publish_with` fills the broadcast before it is announced, so no reader
+Every terminal fills the broadcast before it is announced, so no reader
 finds it without its first tracks. The fill runs before the node takes its
-lock, so it may fail or call back into the node without harm. Two callers
-use it:
+lock, so it may fail or call back into the node without harm:
 
-- `LiveLayout::publish` builds a `LocalBroadcast` in it.
-- `Node::publish_value` publishes one latest-value JSON track through a
+- `build` builds the body, such as a `LocalBroadcast`, from the producer.
+- `build_with` runs a closure of the caller's.
+- `build_value` publishes one latest-value JSON track through a
   `ValueWriter`, which stamps each update. `Subscription::value_track` reads
   such a track on the other side with a `ValueReader`, which reopens the
   track on each broadcast the subscription follows and ends only when the
   subscription closes.
 
-A publication stays until `unpublish`, until its broadcast closes, or until
-the node shuts down. Dropping its handles does not withdraw it. A publication
-that belongs to a task goes through `Publication::unpublish_on_drop`, whose
-guard unpublishes it when the task ends or is aborted.
+A publication stays while any clone of its handle lives, until `unpublish`,
+until its broadcast closes, or until the node shuts down. The node's registry
+holds no handle, so the last one to drop unpublishes it. A service that
+follows a publication without owning it holds a `WeakPublication`.
 
 moq enforces who sees a publication, through its per-session authorization.
 Every session enforces it locally, on every protocol version, as client and
@@ -345,10 +348,10 @@ as a path that does not parse.
 
 `iroh-live` holds `Calls`, `RoomsNode` (with the `rooms` feature), the
 extension traits below and the re-exports. It is the only crate that joins
-the media crates to the node. `LiveLayout` and `EndpointConfig` live in
+the media crates to the node. `LivePaths` and `EndpointConfig` live in
 `iroh-live-node`, so a service without media, such as `iroh-live-relay`, uses
 them without the facade. [Nodes, sessions and routes](../advanced/nodes.md)
-and [Paths, layouts and tickets](../advanced/paths.md) describe how an
+and [Paths and tickets](../concepts/paths.md) describe how an
 application uses it.
 
 `subscription.remote_broadcast()`, from the extension trait

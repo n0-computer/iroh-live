@@ -5,11 +5,11 @@ These docs use each term below in one meaning only.
 | Term | Meaning |
 |---|---|
 | Access mode | Whether a media relay is *open*, verifying no tokens, or *private*, admitting token holders and its public area. See [Access](relay.md#access) |
-| Audience | Who sees one publication: every granted session (`Audience::Granted`), or a set of peers (`Audience::Peers`). See [Access control](../concepts/access.md#audience) |
+| Audience | Who sees one publication: every granted session (`Audience::Granted`, the default), or a set of peers (`Audience::Peers`, or `.to_peers(..)` on the publish builder). See [Access control](../concepts/access.md#audience) |
 | Authorization | A grant plus an optional expiry: what a policy returns for one session (`Authorization`) |
 | Bootstrap member | A member listed in a room ticket, through which a new member joins the room |
 | Broadcast | A named set of tracks that one node publishes, such as a camera's video and audio. See [Broadcasts](../advanced/broadcasts.md) |
-| Call ticket | A broadcast ticket for a peer's `call` path, as `irl call` prints it. See [Paths, layouts and tickets](../advanced/paths.md#broadcast-tickets) |
+| Call ticket | A broadcast ticket for a peer's `call` path, as `irl call` prints it. See [Paths and tickets](../concepts/paths.md#broadcast-tickets) |
 | Capability chain | An rcan chain: links from a principal to the key that holds it, each the same grant or a narrower one. A token for iroh clients. See [Use tokens](../advanced/tokens.md#delegate-with-rcan) |
 | Catalog | The track that describes a broadcast's other tracks: codec, size, bitrate |
 | Claim | A path, and every path beneath it, that `Node::subscribe_ticket` lets a ticket's publisher publish, while the subscription lives. See [Access control](../concepts/access.md) |
@@ -21,20 +21,21 @@ These docs use each term below in one meaning only.
 | Instance | One announcement of a broadcast by its publisher. It can reach a node over several routes, and a subscription moves between them. See [Nodes, sessions and routes](../advanced/nodes.md#switching-routes) |
 | iroh relay | A server of iroh's that forwards encrypted QUIC packets between two endpoints that cannot reach each other directly. iroh uses one by itself when hole punching fails. It cannot read the media. See [iroh relays and media relays](../concepts/relays.md) |
 | Ladder | The renditions of one source |
-| Layout | A rule for paths: where each peer publishes, and which peer owns a path. `LiveLayout` and `RoomsLayout` are layouts. See [Paths, layouts and tickets](../advanced/paths.md) |
 | Media relay | A MoQ server that receives a broadcast once and forwards it to many viewers, browsers included. `iroh-live-relay` is iroh-live's, and moq-relay is another. It reads the media it forwards. See [iroh relays and media relays](../concepts/relays.md) |
 | Member | A node in a room. Not "participant". See [Calls and rooms](../guides/calls-and-rooms.md#rooms) |
 | MoQ | Media over QUIC, the publish and subscribe protocol iroh-live speaks |
 | Node | The iroh-live state on one endpoint: route table, publications, sessions, policy |
-| Own paths | The paths that name a peer's endpoint id, `live/<id>/...` and `rooms/<id>/...`, where the layouts let it publish |
+| Own paths | The paths a peer owns by a path ownership rule, `live/<id>/...` and `rooms/<id>/...` by default, where `with_publish_own_paths()` lets it publish |
 | Path | The name of a broadcast, such as `live/<endpoint id>/hello` |
+| Path convention | Where a publisher's broadcast `name` goes (`PathConvention`). A node names its broadcasts with one, `LivePaths` (`live/<id>/<name>`) unless `NodeConfig::with_paths` sets another. See [Paths and tickets](../concepts/paths.md) |
+| Path ownership | A rule for which peer owns a path, and which paths each peer owns (`PathOwnership`). Ticket claims and `with_publish_own_paths()` follow it. See [Paths and tickets](../concepts/paths.md) |
 | Pattern | A path with wildcards, `*` for one segment and `**` for the rest, as moq-auth writes token claims. iroh-live reads `foo/**` as the prefix `foo`, and refuses a claim with any other wildcard. Grants take prefixes |
 | Player | Decodes a subscribed broadcast, picks a rendition, and keeps audio and video in step |
 | Policy | What decides which peers may connect, and with which grant. See [Access control](../concepts/access.md) |
 | Prefix | A path that covers itself and every path beneath it, as a grant names what a peer may read or publish. The empty prefix covers every path |
 | Principal | A key whose capability chains a verifier trusts, such as a team key that a media relay names with `--rcan-principal` |
 | Public area | The `--auth-public-*` prefixes of a private media relay, which sessions without a token get |
-| Publication | A broadcast that a node publishes at a path, with its audience |
+| Publication | A broadcast that a node publishes at a path, with its audience, and the handle that `Node::publish` returns (`Publication<B>`). It stays published while a clone of the handle lives. See [Paths and tickets](../concepts/paths.md#the-handle) |
 | Pull | A media relay fetching a broadcast from its publisher, because a session named its ticket |
 | Reach | Where `Node::subscribe` looks for a path it has no route to: the publisher, the attached media relays, or both. See [Nodes, sessions and routes](../advanced/nodes.md#reach) |
 | Relay link | A node's open session with a media relay, from `Node::attach_relay` |
@@ -45,6 +46,6 @@ These docs use each term below in one meaning only.
 | Serving link | The session or relay link that serves a subscription now, from `Subscription::serving_link()` |
 | Session | A MoQ connection with one peer: another node, or a media relay that dialed in to pull. See [Nodes, sessions and routes](../advanced/nodes.md#sessions) |
 | Simulcast | Encoding one source as several renditions at once, which makes a ladder |
-| Ticket | A string that names a broadcast (`BroadcastTicket`) or a room (`RoomTicket`). A call ticket is a broadcast ticket. See [Paths, layouts and tickets](../advanced/paths.md#broadcast-tickets) |
+| Ticket | A string that names a broadcast (`BroadcastTicket`) or a room (`RoomTicket`). A call ticket is a broadcast ticket. See [Paths and tickets](../concepts/paths.md#broadcast-tickets) |
 | Track | One stream inside a broadcast: a rendition, the audio, or data |
 | Viewer | A person or program that watches a broadcast. "Subscriber" is the node-level role, and "reader" reads a data track |

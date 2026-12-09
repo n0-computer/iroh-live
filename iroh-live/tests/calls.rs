@@ -6,21 +6,19 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, NodeConfig, Reach,
+    Audience, LivePaths, NodeConfig, PathConvention, Publication, Reach,
     calls::{Call, Calls, Error, HangUpReason},
-    layout::LiveLayout,
-    node::policy::Policy,
+    policy::{Policy, PublishOwnPaths},
 };
 use iroh_live_node::test_util::{TestNode, eventually, step};
 use moq_net::{SessionError, broadcast};
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher as _};
 
-/// A [`TestNode`] on the default layout, with its call service.
+/// A [`TestNode`] on the default live paths, with its call service.
 struct Peer {
     test: TestNode,
-    calls: Calls,
-    _side: broadcast::Producer,
+    calls: Calls<broadcast::Producer>,
 }
 
 impl std::ops::Deref for Peer {
@@ -34,24 +32,20 @@ impl std::ops::Deref for Peer {
 impl Peer {
     /// Starts a mounted node with its call service.
     async fn start() -> Self {
-        Self::start_with(LiveLayout::default().config()).await
+        Self::start_with(iroh_live::NodeConfig::default().with_publish_own_paths()).await
     }
 
     /// Starts a mounted node with `config` and its call service.
     async fn start_with(config: NodeConfig) -> Self {
         let test = TestNode::spawn(config).await;
-        let (calls, side) = Calls::new(&test.node, &LiveLayout::default()).expect("calls");
-        Self {
-            test,
-            calls,
-            _side: side,
-        }
+        let calls = Calls::new(&test.node).expect("calls");
+        Self { test, calls }
     }
 }
 
-/// Starts a mounted node on the default layout, with no call service.
+/// Starts a mounted node on the default live paths, with no call service.
 async fn raw() -> TestNode {
-    TestNode::spawn(LiveLayout::default().config()).await
+    TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await
 }
 
 /// Places a call from `a` to `b`, which answers once it rings.
@@ -97,6 +91,53 @@ async fn a_call_rings_answers_and_hangs_up() {
         step("hang-up", call_b.ended()).await,
         HangUpReason::Withdrawn
     );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A node on the default config lets no peer publish into it, so it cannot read a callee's side.
+#[tokio::test]
+#[traced_test]
+async fn a_default_config_node_refuses_a_call_side() {
+    let (a, b) = (
+        Peer::start_with(NodeConfig::default()).await,
+        Peer::start().await,
+    );
+
+    let err = step("the call fails", a.calls.call(b.id()))
+        .await
+        .expect_err("b may not publish into a");
+    assert!(
+        matches!(err, Error::NotGranted { peer, .. } if peer == b.id()),
+        "{err:#}"
+    );
+    assert!(err.to_string().contains("with_publish_own_paths"), "{err}");
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Two nodes on another root place their call sides there, and connect a call.
+#[tokio::test]
+#[traced_test]
+async fn a_call_connects_on_another_root() {
+    let config = || {
+        NodeConfig::default()
+            .with_paths(LivePaths::with_root("fleet".parse().expect("a prefix")))
+            .with_publish_own_paths()
+    };
+    let (a, b) = (
+        Peer::start_with(config()).await,
+        Peer::start_with(config()).await,
+    );
+    assert_eq!(
+        b.calls.ticket().path().as_str(),
+        format!("fleet/{}/call", b.id())
+    );
+    let (call_a, call_b) = connect(&a, &b).await;
+    assert_eq!(call_a.peer(), b.id());
+    assert_eq!(call_b.peer(), a.id());
 
     a.shutdown().await;
     b.shutdown().await;
@@ -233,7 +274,7 @@ async fn a_cancelled_call_withdraws_the_ring() {
 #[tokio::test]
 #[traced_test]
 async fn calls_interoperate_with_a_raw_path_caller() {
-    let layout = LiveLayout::default();
+    let live_paths = LivePaths::default();
     let b = Peer::start().await;
     let test = raw().await;
     let raw = &test.node;
@@ -242,11 +283,10 @@ async fn calls_interoperate_with_a_raw_path_caller() {
     step("dial", raw.connect(b.node.endpoint().addr()))
         .await
         .expect("dial b");
-    let path = layout.path(raw.id(), "call").expect("a call path");
-    let side = raw
-        .publish_with(path, Audience::Peers(ringing), |producer| {
-            Ok::<_, std::convert::Infallible>(producer.clone())
-        })
+    let side: Publication = raw
+        .publish("call")
+        .audience(Audience::Peers(ringing))
+        .build()
         .expect("publish the raw side");
 
     eventually("b rings", || b.calls.ringing().get().contains(&raw.id())).await;
@@ -256,7 +296,7 @@ async fn calls_interoperate_with_a_raw_path_caller() {
     assert_eq!(call.peer(), raw.id());
 
     // The raw side reads b's side once b rang it back.
-    let path = layout.path(b.id(), "call").expect("a path");
+    let path = live_paths.path_for(b.id(), "call").expect("a path");
     step("raw subscribes", raw.subscribe(path, Reach::Direct(b.id())))
         .await
         .expect("raw subscribe");
@@ -269,7 +309,7 @@ async fn calls_interoperate_with_a_raw_path_caller() {
 #[tokio::test]
 #[traced_test]
 async fn calls_interoperate_with_a_raw_path_callee() {
-    let layout = LiveLayout::default();
+    let live_paths = LivePaths::default();
     let a = Peer::start().await;
     let test = raw().await;
     let raw = &test.node;
@@ -279,7 +319,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
     let placed = tokio::spawn(async move { calls.call(peer).await });
 
     // The raw side sees a's side appear, publishes its own, and reads a's.
-    let a_side = layout.path(a.id(), "call").expect("a path");
+    let a_side = live_paths.path_for(a.id(), "call").expect("a path");
     let mut announced = raw.origin().announced();
     step("ring", async {
         while let Some(event) = announced.next().await {
@@ -291,11 +331,10 @@ async fn calls_interoperate_with_a_raw_path_callee() {
         }
     })
     .await;
-    let path = layout.path(raw.id(), "call").expect("a call path");
-    let (_publication, _side) = raw
-        .publish_with(path, Audience::peers([a.id()]), |producer| {
-            Ok::<_, std::convert::Infallible>(producer.clone())
-        })
+    let _side: Publication = raw
+        .publish("call")
+        .to_peers([a.id()])
+        .build()
         .expect("publish the raw side");
     step(
         "raw subscribes",
@@ -312,7 +351,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
 }
 
 /// Waits until `calls` lists `peer` as ringing if `ringing`, or no longer does if not.
-async fn rings(calls: &Calls, peer: EndpointId, ringing: bool) {
+async fn rings(calls: &Calls<broadcast::Producer>, peer: EndpointId, ringing: bool) {
     let mut watch = calls.ringing();
     step("the ring turns", async {
         while watch.get().contains(&peer) != ringing {
@@ -329,8 +368,7 @@ async fn a_contacts_only_callee_refuses_strangers_and_drops_removed_contacts() {
     let (alice, carol) = (Peer::start().await, Peer::start().await);
     let contacts = Watchable::new(BTreeSet::from([alice.id()]));
     let known = contacts.clone();
-    let policy = LiveLayout::default()
-        .policy()
+    let policy = PublishOwnPaths(LivePaths::default())
         .filter(move |request| known.get().contains(request.peer()));
     let bob = Peer::start_with(NodeConfig::default().with_policy(policy)).await;
 
@@ -450,9 +488,10 @@ async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
     assert_eq!(ticket.peer(), b.id());
     assert_eq!(
         ticket.path(),
-        &LiveLayout::default()
-            .path(b.id(), iroh_live::calls::CALL)
-            .expect("a path")
+        b.node
+            .ticket_for(b.id(), iroh_live::calls::CALL)
+            .expect("a ticket")
+            .path()
     );
 
     a.calls.ring(ticket.peer());

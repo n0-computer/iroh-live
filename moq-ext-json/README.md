@@ -24,8 +24,8 @@ latency.update(&160)?;
 # }
 ```
 
-`iroh_live_node::Node::publish_value` and
-`moq_ext_publisher::LocalBroadcast::value_track` return a `ValueWriter`, and
+`iroh_live_node::PublishBuilder::build_value` and
+`moq_ext_publisher::LocalBroadcast::value_track` build a `ValueWriter`, and
 the `iroh-live` facade re-exports it. Readers use `moq_json::snapshot::Consumer`
 as before.
 

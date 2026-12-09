@@ -16,7 +16,7 @@ use std::{
 
 use iroh::protocol::AcceptError;
 use iroh_live::{
-    layout::LiveLayout,
+    LivePaths, PathConvention,
     media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
 };
 use iroh_live_node::{
@@ -72,16 +72,22 @@ async fn announced_at(origin: &origin::Producer, path: &str) -> moq_net::broadca
 
 /// Returns the default layout's path of `peer`'s broadcast `name`.
 fn live_path(peer: iroh::EndpointId, name: &str) -> String {
-    LiveLayout::default()
-        .path(peer, name)
+    LivePaths::default()
+        .path_for(peer, name)
         .expect("a valid broadcast name")
         .to_string()
 }
 
 /// Publishes a generated video broadcast as `name` on `node`.
-fn publish_video(node: &iroh_live::Node, name: &str) -> iroh_live::media::LocalBroadcast {
-    let broadcast: iroh_live::media::LocalBroadcast =
-        LiveLayout::default().publish(node, name).expect("publish");
+///
+/// The broadcast stays published while the returned publication lives.
+fn publish_video(
+    node: &iroh_live::Node,
+    name: &str,
+) -> iroh_live::Publication<iroh_live::media::LocalBroadcast> {
+    let publication: iroh_live::Publication<iroh_live::media::LocalBroadcast> =
+        node.publish(name).build().expect("publish");
+    let broadcast = publication.broadcast();
     let source = VideoSource::test_pattern(
         video::Size::new(320, 240),
         video::FrameRate::new(30, 1).expect("a valid rate"),
@@ -90,7 +96,7 @@ fn publish_video(node: &iroh_live::Node, name: &str) -> iroh_live::media::LocalB
     broadcast
         .set_video(source, VideoEncoding::single(VideoRendition::new("video")))
         .expect("set video");
-    broadcast
+    publication
 }
 
 /// Reads the first frame of the latest group on `track`.
@@ -241,7 +247,8 @@ async fn publish_into(relay: &TestRelay, end: End) -> (String, Box<dyn std::any:
             )
         }
         End::Iroh => {
-            let node = TestNode::spawn(LiveLayout::default().config()).await;
+            let node =
+                TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
             let broadcast = publish_video(&node.node, "relay-test");
             let session = step("timeout", node.node.connect(relay.iroh_id))
                 .await
@@ -363,13 +370,13 @@ async fn start_publisher(
     name: &str,
 ) -> (
     TestNode,
-    iroh_live::media::LocalBroadcast,
+    iroh_live::Publication<iroh_live::media::LocalBroadcast>,
     iroh_live::BroadcastTicket,
 ) {
-    let node = TestNode::spawn(LiveLayout::default().config()).await;
+    let node = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
     let broadcast = publish_video(&node.node, name);
-    let ticket = LiveLayout::default()
-        .ticket(node.id(), name)
+    let ticket = LivePaths::default()
+        .ticket_for(node.id(), name)
         .expect("a valid broadcast name");
     (node, broadcast, ticket)
 }
@@ -753,8 +760,8 @@ async fn a_relay_served_subscription_carries_link_samples() {
 
     let (_viewer_endpoint, viewer) = relay_node().await;
     let link = attached(&viewer, &relay).await;
-    let ticket = LiveLayout::default()
-        .ticket(publisher.id(), "studio")
+    let ticket = LivePaths::default()
+        .ticket_for(publisher.id(), "studio")
         .expect("a valid broadcast name");
     let subscription = step(
         "subscribe timeout",
@@ -816,14 +823,14 @@ async fn a_relay_gets_public_publications_only() {
     // sees a `Peers` publication, even one that names it.
     let members = Watchable::new(BTreeSet::from([relay.iroh_id]));
     let public = node
-        .publish(live_path(node.id(), "public"), Audience::Granted)
+        .publish_at(live_path(node.id(), "public"))
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _public = counter(public.broadcast(), 0);
     let peers = node
-        .publish(
-            live_path(node.id(), "peers"),
-            Audience::Peers(members.clone()),
-        )
+        .publish_at(live_path(node.id(), "peers"))
+        .audience(Audience::Peers(members.clone()))
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _peers = counter(peers.broadcast(), 0);
 
@@ -888,9 +895,10 @@ async fn losing_the_direct_session_moves_a_subscription_to_the_relay() {
         node: alice,
         router: _alice_router,
         ..
-    } = TestNode::spawn(LiveLayout::default().config()).await;
+    } = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
     let publication = alice
-        .publish(live_path(alice.id(), "cam"), Audience::Granted)
+        .publish_at(live_path(alice.id(), "cam"))
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _writer = counter(publication.broadcast(), 0);
     let _alice_link = attached(&alice, &relay).await;
@@ -974,9 +982,10 @@ async fn a_relay_cannot_splice_a_forgery_into_a_direct_subscription() {
         endpoint: alice_endpoint,
         node: alice,
         router: _alice_router,
-    } = TestNode::spawn(LiveLayout::default().config()).await;
+    } = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
     let publication = alice
-        .publish(live_path(alice.id(), "cam"), Audience::Granted)
+        .publish_at(live_path(alice.id(), "cam"))
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _writer = counter(publication.broadcast(), 0);
 
@@ -1050,22 +1059,24 @@ async fn the_shipped_relay_refuses_forged_paths() {
     let alice = iroh::SecretKey::generate().public();
     let (mallory_endpoint, mallory) = relay_node().await;
     let own = mallory
-        .publish(
-            LiveLayout::default()
-                .path(mallory.id(), "cam")
+        .publish_at(
+            LivePaths::default()
+                .path_for(mallory.id(), "cam")
                 .expect("a path"),
-            Audience::Granted,
         )
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _own = counter(own.broadcast(), 0);
     let forged_path = format!("live/{alice}/cam");
     let room_path = format!("rooms/{alice}/topic/cam");
     let forged = mallory
-        .publish(forged_path.as_str(), Audience::Granted)
+        .publish_at(forged_path.as_str())
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish at alice's path");
     let _forged = counter(forged.broadcast(), 0);
     let room_forged = mallory
-        .publish(room_path.as_str(), Audience::Granted)
+        .publish_at(room_path.as_str())
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish at alice's room path");
     let _room_forged = counter(room_forged.broadcast(), 0);
     let _link = attached(&mallory, &relay).await;
@@ -1206,8 +1217,8 @@ async fn a_publisher_session_outlives_all_but_its_last_pull() {
     let relay = TestRelay::open().start().await;
     let (publisher, first_broadcast, first) = start_publisher("first").await;
     let second_broadcast = publish_video(&publisher.node, "second");
-    let second = LiveLayout::default()
-        .ticket(publisher.id(), "second")
+    let second = LivePaths::default()
+        .ticket_for(publisher.id(), "second")
         .expect("a valid broadcast name");
     let (first_name, second_name) = (first.to_string(), second.to_string());
 
@@ -1379,7 +1390,8 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
         .join(&room_a.ticket(), Some("bob".into()))
         .await
         .expect("join");
-    let cam: moq_net::broadcast::Producer = room_b.publish("cam").expect("publish");
+    let cam: iroh_live_node::Publication = room_b.publish("cam").build().expect("publish");
+    let cam = cam.broadcast().clone();
     let _writer = counter(&cam, 0);
     let subscription = step("subscribe timeout", room_a.subscribe(bob.node.id(), "cam"))
         .await
@@ -1405,7 +1417,8 @@ async fn an_iroh_url_presents_the_token_in_its_query() {
 
     let (_endpoint, holder) = relay_node().await;
     let granted = holder
-        .publish("tokens/cam", Audience::Granted)
+        .publish_at("tokens/cam")
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _granted = counter(granted.broadcast(), 0);
     let url = format!(
@@ -1430,16 +1443,17 @@ async fn an_iroh_client_with_a_valid_token_publishes_where_it_allows() {
 
     let (_endpoint, holder) = relay_node().await;
     let granted = holder
-        .publish("tokens/cam", Audience::Granted)
+        .publish_at("tokens/cam")
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _granted = counter(granted.broadcast(), 0);
     let own = holder
-        .publish(
-            LiveLayout::default()
-                .path(holder.id(), "cam")
+        .publish_at(
+            LivePaths::default()
+                .path_for(holder.id(), "cam")
                 .expect("a path"),
-            Audience::Granted,
         )
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _own = counter(own.broadcast(), 0);
     let _link = attach_with_token(
@@ -1463,12 +1477,12 @@ async fn an_iroh_client_with_a_bad_token_is_refused() {
     let relay = TestRelay::shipped().keys(&signing_keys()).start().await;
     let (_endpoint, forger) = relay_node().await;
     let own = forger
-        .publish(
-            LiveLayout::default()
-                .path(forger.id(), "cam")
+        .publish_at(
+            LivePaths::default()
+                .path_for(forger.id(), "cam")
                 .expect("a path"),
-            Audience::Granted,
         )
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _own = counter(own.broadcast(), 0);
     // Signed by a key the relay does not hold.
@@ -1706,7 +1720,8 @@ async fn an_iroh_clients_session_closes_when_its_token_expires() {
 
     let (_endpoint, holder) = relay_node().await;
     let cam = holder
-        .publish("tokens/cam", Audience::Granted)
+        .publish_at("tokens/cam")
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _cam = counter(cam.broadcast(), 0);
     let mut updates = relay.cluster.origin.consume().announced();
@@ -1731,7 +1746,8 @@ async fn a_relay_link_presents_a_fresh_token_when_it_redials() {
 
     let (_endpoint, holder) = relay_node().await;
     let cam = holder
-        .publish("tokens/cam", Audience::Granted)
+        .publish_at("tokens/cam")
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _cam = counter(cam.broadcast(), 0);
     let mut updates = relay.cluster.origin.consume().announced();
@@ -1802,12 +1818,12 @@ async fn a_relay_link_waits_for_a_relay_that_is_down_at_attach() {
     let secret_key = iroh::SecretKey::generate();
     let (_endpoint, holder) = relay_node().await;
     let cam = holder
-        .publish(
-            LiveLayout::default()
-                .path(holder.id(), "cam")
+        .publish_at(
+            LivePaths::default()
+                .path_for(holder.id(), "cam")
                 .expect("a path"),
-            Audience::Granted,
         )
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let _cam = counter(cam.broadcast(), 0);
     let link = holder
@@ -1980,10 +1996,12 @@ fn delegated_chain(
 /// Publishes a counter at `node`'s own path `live/<id>/<name>` and returns the path.
 fn publish_own(node: &iroh_live::Node, name: &str) -> (String, Box<dyn std::any::Any>) {
     let publication = node
-        .publish(
-            LiveLayout::default().path(node.id(), name).expect("a path"),
-            Audience::Granted,
+        .publish_at(
+            LivePaths::default()
+                .path_for(node.id(), name)
+                .expect("a path"),
         )
+        .build::<moq_net::broadcast::Producer>()
         .expect("publish");
     let path = publication.path().to_string();
     let counter = counter(publication.broadcast(), 0);

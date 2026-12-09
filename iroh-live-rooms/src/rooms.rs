@@ -42,9 +42,6 @@ pub enum Error {
     /// The node failed a publication, a subscription or a dial.
     #[error(transparent)]
     Node(iroh_live_node::Error),
-    /// A broadcast name that is empty or holds a slash.
-    #[error("invalid broadcast name {name:?}")]
-    InvalidName { name: String },
     /// The room was left.
     #[error("the room was left")]
     Left,
@@ -252,8 +249,6 @@ impl Rooms {
             state: Watchable::new(RoomState::default()),
             members: Watchable::new(BTreeSet::new()),
             leave,
-            local: Mutex::new(BTreeMap::new()),
-            local_changed: Watchable::new(0),
             display_name: Watchable::new(display_name),
             done: Watchable::new(false),
             #[cfg(feature = "test-util")]

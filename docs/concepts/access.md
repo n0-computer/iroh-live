@@ -5,15 +5,25 @@ endpoint id. *Admission*: may the peer hold a session with this node?
 *Authorization*: what may it read from this node, and what may it publish
 into it?
 
-## You may need nothing
+## What goes into `NodeConfig`
 
-The defaults are safe for the common cases:
+Most programs need no setting at all. `NodeConfig::default()` lets every peer
+read everything and publish nothing into the node, and
+`Node::subscribe_ticket` lets a ticket's publisher publish its one path while
+the subscription lives.
 
-| Setup | Every peer may |
+| You | Put into `NodeConfig` |
 |---|---|
-| `NodeConfig::default()` | Read everything, and publish nothing |
-| `LiveLayout::config()` | Read everything, and publish under `live/<its id>/` |
-| A ticket on any node | `Node::subscribe_ticket` also lets the ticket's publisher publish that one path, while the subscription lives |
+| publish, or watch tickets | nothing |
+| push to a media relay, or hand out relay tickets | nothing |
+| make or answer one-to-one calls | `with_publish_own_paths()`, since the other side publishes into this node |
+| run rooms | nothing: `RoomsNode` sets it up, as `with_path_ownership(RoomPaths::all()).with_publish_own_paths()` |
+| name broadcasts with a convention of your own | `with_paths(convention)` |
+| admit only some peers, or ask a person | `with_policy(..)`, such as `PublishOwnPaths(rule).filter(..)` |
+
+`with_publish_own_paths()` lets each peer publish at the paths it owns: under
+`live/<its id>/` with the default convention, and under the paths of every
+rule added with `with_path_ownership`. An explicit `with_policy` replaces it.
 
 "Read everything" means every publication with the default audience. A
 broadcast that should reach only some peers uses an audience, below.
@@ -23,13 +33,12 @@ broadcast that should reach only some peers uses an audience, below.
 A *policy* decides each peer when a session opens, and again when the
 application asks or the decision expires. It returns a *grant*, two sets of
 path prefixes: what the peer may read, and what it may publish. A rejection
-closes the session. Policies compose: a layout's policy, a filter such as a
+closes the session. Policies compose: `PublishOwnPaths`, a filter such as a
 contact list, a queue that asks a person, or a token verifier.
 
 ```rust,ignore
-// Admits only contacts, each with the layout's grant.
-let policy = LiveLayout::default()
-    .policy()
+// Admits only contacts, each with the grant of its own live paths.
+let policy = PublishOwnPaths(LivePaths::default())
     .filter(move |request| contacts.get().contains(request.peer()));
 ```
 
@@ -41,7 +50,8 @@ narrows it for one broadcast:
 - `Audience::Granted`, the default, reaches every session whose grant covers
   the path, attached media relays included.
 - `Audience::Peers(set)` reaches only the peers in the set, and never a
-  media relay. Calls and rooms use it. Do not put a media relay's endpoint
+  media relay. The builder's `.to_peers(peers)` sets one, and calls and rooms
+  use one they keep changing. Do not put a media relay's endpoint
   id in the set: a media relay that pulls the broadcast dials the publisher
   as an ordinary peer, and then serves it to every session it admits.
 
@@ -69,8 +79,8 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
 - The transport proves each peer's endpoint id. Nothing else a peer sends is
   authentic unless a token signs it.
 - A peer that may publish only under its own id cannot pose as another
-  publisher. The layouts keep peers to their *own paths*, the paths that
-  name its endpoint id: `live/<id>/...` and `rooms/<id>/...`.
+  publisher. The ownership rules keep peers to their *own paths*, the paths
+  that name its endpoint id: `live/<id>/...` and `rooms/<id>/...`.
 - A relay link sees every `Granted` publication, and may forward it to anyone
   the media relay admits. Attach only media relays that keep each publisher
   to its own paths. `iroh-live-relay` admits anyone when it is open, and
@@ -83,6 +93,8 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
 
 ## Where to go next
 
+- [Paths and tickets](paths.md) explains conventions, ownership and the
+  publication handle.
 - [Control access](../advanced/control-access.md) has recipes: an open LAN,
   contacts only, asking the user, and tokens.
 - The [`policy` API docs](https://iroh.live/api/iroh_live_node/policy/index.html) list the policies, events, limits and

@@ -1,22 +1,28 @@
-//! One-to-one calls over a layout's call path.
+//! One-to-one calls over the node's `call` path.
 //!
-//! [`Calls`] publishes this node's side of its calls at `<root>/<its id>/call`
+//! [`Calls`] publishes this node's side of its calls as [`CALL`] under the
+//! node's convention, `live/<its id>/call` by default,
 //! and offers it to nobody until [`ring`](Calls::ring) adds a peer to its
 //! audience. A peer learns it is called when that path appears in its route
 //! table, and answers by ringing back and subscribing to the caller's side.
 //! Two peers that ring each other at once resolve into one [`Call`] on each
 //! side.
 //!
+//! Both peers have to name their broadcasts with the same convention, since
+//! each finds the other's side under its own.
+//!
 //! A peer that was hung up on rings again only once it withdraws its side and
 //! offers it anew. Publishing the side again without a withdrawal in between
 //! is no new offer, since the route table lists the path throughout.
 //!
 //! ```no_run
-//! use iroh_live::{Node, calls::Calls, layout::LiveLayout};
+//! use iroh_live::{Node, calls::Calls};
 //! use moq_net::broadcast;
 //!
 //! # async fn run(node: Node, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
-//! let (calls, _side): (Calls, broadcast::Producer) = Calls::new(&node, &LiveLayout::default())?;
+//! // The node needs NodeConfig::with_publish_own_paths(), since the peer
+//! // publishes its side into it.
+//! let calls: Calls<broadcast::Producer> = Calls::new(&node)?;
 //!
 //! // Place a call: ring, wait for the peer to answer, subscribe.
 //! let call = tokio::time::timeout(std::time::Duration::from_secs(30), calls.call(peer)).await??;
@@ -42,16 +48,16 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{Audience, BroadcastTicket, Node, Publication, Reach, Session, Subscription};
-use moq_net::{announce::Event, broadcast};
+use iroh_live_node::{
+    Audience, BroadcastTicket, Node, Publication, Reach, Session, Subscription, WeakPublication,
+};
+use moq_net::{Path, announce::Event, broadcast};
 use n0_error::{e, stack_error};
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::{Watchable, Watcher};
 use tokio::select;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
-
-use crate::layout::LiveLayout;
 
 /// The broadcast name of a call side, as `irl call` and the Android demo use it.
 pub const CALL: &str = "call";
@@ -67,6 +73,7 @@ pub enum HangUpReason {
 
 /// An error from [`Calls`].
 #[stack_error(derive, add_meta, from_sources)]
+#[non_exhaustive]
 pub enum Error {
     /// The peer is not calling this node.
     #[error("{peer} is not ringing")]
@@ -77,6 +84,16 @@ pub enum Error {
     /// The peer's session ended before it offered its side of the call.
     #[error("{peer} did not answer")]
     NotAnswered { peer: EndpointId },
+    /// This node does not let the peer publish its side into it.
+    ///
+    /// The node needs [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths),
+    /// or a policy that lets the peer publish at `path`.
+    #[error(
+        "this node does not let {} publish its call side at {path}. \
+         Build the node with NodeConfig::with_publish_own_paths()",
+        peer.fmt_short()
+    )]
+    NotGranted { peer: EndpointId, path: Path },
     /// The node failed.
     #[error(transparent)]
     Node(iroh_live_node::Error),
@@ -115,9 +132,6 @@ impl CallState {
 /// The shared state behind every clone of [`Calls`] and every [`Call`].
 struct Inner {
     node: Node,
-    layout: LiveLayout,
-    /// The ticket a peer calls this node with.
-    ticket: BroadcastTicket,
     /// Who this node's side is offered to.
     audience: Watchable<BTreeSet<EndpointId>>,
     /// The peers that ring, as [`CallState::ringing`] derives them.
@@ -179,48 +193,57 @@ impl Inner {
     }
 }
 
-/// The call service of a node.
+/// The call service of a node, with this node's side of every call.
 ///
-/// Cheap to clone. See the [module](self) for the protocol.
+/// The side is published while any clone of the service lives. Cheap to
+/// clone. See the [module](self) for the protocol.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// # async fn run(node: iroh_live::Node, peer: iroh::EndpointId)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// use iroh_live::{calls::Calls, layout::LiveLayout};
+/// use iroh_live::calls::Calls;
 /// use moq_net::broadcast;
 ///
-/// let (calls, side): (Calls, broadcast::Producer) = Calls::new(&node, &LiveLayout::default())?;
+/// let calls: Calls<broadcast::Producer> = Calls::new(&node)?;
 /// let call = calls.call(peer).await?;
-/// // Fill `side` with tracks and read the peer's side from the call.
-/// # drop((call, side));
+/// // Fill `calls.side()` with tracks and read the peer's side from the call.
+/// # drop(call);
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Clone, derive_more::Debug)]
+#[derive(derive_more::Debug)]
 #[debug("Calls({})", inner.node.id().fmt_short())]
-pub struct Calls {
+pub struct Calls<B> {
     inner: Arc<Inner>,
+    side: Publication<B>,
 }
 
-impl Calls {
-    /// Publishes this node's call side at `<root>/<its id>/call` and starts the service.
+impl<B> Clone for Calls<B> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            side: self.side.clone(),
+        }
+    }
+}
+
+impl<B> Calls<B> {
+    /// Publishes this node's side as [`CALL`] under its convention, and starts the service.
     ///
-    /// Returns the service with the side, which is visible to nobody until a
-    /// peer is rung. One side serves every call in turn, so a camera and a
-    /// preview keep running between calls. `B` is built from the route
-    /// table's `broadcast::Producer` before the path is announced: a
-    /// `LocalBroadcast`, or the producer itself.
+    /// The side is visible to nobody until a peer is rung. One side serves
+    /// every call in turn, so a camera and a preview keep running between
+    /// calls. `B` is built from the route table's `broadcast::Producer`
+    /// before the path is announced: a `LocalBroadcast`, or the producer
+    /// itself. Dropping the last clone of the service unpublishes the side,
+    /// which ends every call, and [`closed`](Self::closed) resolves.
     ///
-    /// For a `LocalBroadcast`, dropping the side ends every call and
-    /// [`closed`](Self::closed) resolves. A bare producer has to be closed by
-    /// the application.
-    ///
-    /// Each node's policy has to let the other publish at
-    /// `<root>/<peer id>/call`, as [`LiveLayout::policy`] does. Otherwise
-    /// [`call`](Self::call) and [`answer`](Self::answer) fail with
-    /// [`NotGranted`](iroh_live_node::Error::NotGranted).
+    /// Each node has to let the other publish its side into it, as
+    /// [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths)
+    /// does. Otherwise [`call`](Self::call) and [`answer`](Self::answer)
+    /// fail with [`Error::NotGranted`]. Both nodes have to use the same
+    /// convention.
     ///
     /// # Errors
     ///
@@ -230,32 +253,34 @@ impl Calls {
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    pub fn new<B>(node: &Node, layout: &LiveLayout) -> Result<(Self, B), Error>
+    pub fn new(node: &Node) -> Result<Self, Error>
     where
         B: TryFrom<broadcast::Producer, Error: std::error::Error + Send + Sync + 'static>,
     {
-        let local_id = node.id();
-        let path = layout.path(local_id, CALL)?;
-        let ticket = BroadcastTicket::at(local_id, path.clone());
         let audience = Watchable::new(BTreeSet::new());
-        let (publication, side) =
-            node.publish_with(path, Audience::Peers(audience.clone()), |producer| {
-                B::try_from(producer.clone())
-            })?;
+        let side: Publication<B> = node
+            .publish(CALL)
+            .audience(Audience::Peers(audience.clone()))
+            .build()?;
         let inner = Arc::new(Inner {
             node: node.clone(),
-            layout: layout.clone(),
-            ticket,
             audience,
             ringing: Watchable::new(BTreeSet::new()),
             closed: CancellationToken::new(),
             state: Mutex::new(CallState::default()),
             task: OnceLock::new(),
         });
-        let task = tokio::spawn(watch_rings(Arc::downgrade(&inner), publication));
+        // Holds the side weakly, so the service ends when its last handle drops.
+        let task = tokio::spawn(watch_rings(Arc::downgrade(&inner), side.downgrade()));
         inner.task.set(AbortOnDropHandle::new(task)).ok();
-        info!(id = %local_id.fmt_short(), "calls started");
-        Ok((Self { inner }, side))
+        info!(id = %node.id().fmt_short(), path = %side.path(), "calls started");
+        Ok(Self { inner, side })
+    }
+
+    /// Returns this node's side of every call, to fill with tracks.
+    #[must_use]
+    pub fn side(&self) -> &B {
+        self.side.broadcast()
     }
 
     /// Rings `peer`: offers it this node's side, and dials it if no session exists.
@@ -337,11 +362,11 @@ impl Calls {
 
     /// Returns the ticket a peer calls this node with.
     ///
-    /// It names this node's side, `<root>/<its id>/call`. A peer passes its
-    /// [`peer`](BroadcastTicket::peer) to [`call`](Self::call).
+    /// It names this node's side, [`CALL`] under its convention. A peer passes
+    /// its [`peer`](BroadcastTicket::peer) to [`call`](Self::call).
     #[must_use]
     pub fn ticket(&self) -> BroadcastTicket {
-        self.inner.ticket.clone()
+        self.side.ticket()
     }
 
     /// Waits until a peer rings, and returns the first that does.
@@ -391,7 +416,7 @@ impl Calls {
 
     /// Subscribes to the side of `peer`, which it offers once it answers.
     async fn subscribe(&self, mut pending: Pending, peer: EndpointId) -> Result<Call, Error> {
-        let path = self.inner.layout.path(peer, CALL)?;
+        let path = self.inner.node.ticket_for(peer, CALL)?.path().clone();
         let subscription = self
             .inner
             .node
@@ -399,6 +424,9 @@ impl Calls {
             .await
             .map_err(|err| match err {
                 iroh_live_node::Error::NotAnnounced { .. } => e!(Error::NotAnswered { peer }),
+                iroh_live_node::Error::NotGranted { path, peer, .. } => {
+                    e!(Error::NotGranted { peer, path })
+                }
                 err => Error::from(err),
             })?;
         let mut state = self.inner.lock();
@@ -508,19 +536,19 @@ impl Drop for Call {
 
 /// Follows the route table for rings, until the node or the call side ends.
 ///
-/// Holds the service weakly, so dropping every handle stops it.
-async fn watch_rings(inner: Weak<Inner>, publication: Publication) {
+/// Holds the service and the side weakly, so dropping every handle stops it.
+async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
     let Some(strong) = inner.upgrade() else {
         return;
     };
     let node = strong.node.clone();
-    let layout = strong.layout.clone();
     drop(strong);
+    let paths = node.paths();
     let local_id = node.id();
     let mut announced = node.origin().announced();
     let node_closed = node.closed();
     tokio::pin!(node_closed);
-    let withdrawn = publication.withdrawn();
+    let withdrawn = side.withdrawn();
     tokio::pin!(withdrawn);
     loop {
         let event = select! {
@@ -539,9 +567,13 @@ async fn watch_rings(inner: Weak<Inner>, publication: Publication) {
             Event::Absent(announce) => (announce, false),
             _ => continue,
         };
-        let Some((peer, CALL)) = layout.parse(&announce.prefix) else {
+        // A peer's side is the path the convention names for it and `CALL`.
+        let Some(peer) = paths.owner_of(announce.prefix.as_str()) else {
             continue;
         };
+        if paths.path_for(peer, CALL).ok().as_ref() != Some(&announce.prefix) {
+            continue;
+        }
         if peer == local_id {
             continue;
         }

@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use iroh::{Endpoint, SecretKey, protocol::Router};
 use iroh_live_node::{
-    Audience, ConnectOptions, Grant, MoqPreset, Node, NodeConfig, Reach,
+    ConnectOptions, Grant, MoqPreset, Node, NodeConfig, Publication, Reach,
     moq_net::Prefix,
     policy::{Chain, MoqCapability, Open, RcanVerifier, Verify},
 };
@@ -63,7 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = to_device.to_token().parse()?;
 
     // The device publishes in alice's space and dials alice with the chain.
-    let publication = device.publish("spaces/alice/bob/cam", Audience::Granted)?;
+    let publication: Publication = device.publish_at("spaces/alice/bob/cam").build()?;
     let session = device
         .connect_with(
             alice_endpoint.addr(),

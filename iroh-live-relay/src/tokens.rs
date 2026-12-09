@@ -7,7 +7,7 @@ use moq_ext_access::policy::{
     Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier,
 };
 
-use crate::{Config, OwnPaths, paths::own_paths, watched::KeyFile};
+use crate::{Config, OwnPaths, paths::Ownership, watched::KeyFile};
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
@@ -20,6 +20,8 @@ pub(crate) struct IrohTokens {
     keys: Option<KeyFile>,
     /// Whether a token also grants the client's own paths (`--auth-own-paths everyone`).
     own_paths: bool,
+    /// The rule that names each client's own paths, from `Config::path_ownership`.
+    ownership: Ownership,
     principals: Vec<RcanVerifier>,
     max_lifetime: Duration,
     /// Whether this verifier decides pulls rather than sessions.
@@ -39,6 +41,7 @@ impl IrohTokens {
             keys,
             // `everyone` gets them without a token, so with one too.
             own_paths: config.auth.own_paths == OwnPaths::Everyone,
+            ownership: config.path_ownership.clone(),
             principals,
             max_lifetime: config.auth.max_token_lifetime,
             pulls: false,
@@ -142,7 +145,7 @@ impl TokenVerifier<EndpointId> for IrohTokens {
             authorization
                 .grant
                 .publish
-                .extend(own_paths(*request.peer()).iter().cloned());
+                .extend(self.ownership.owned_paths(request.peer()).iter().cloned());
         }
         Ok(authorization)
     }

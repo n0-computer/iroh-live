@@ -13,8 +13,7 @@ use common::{
 };
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, NodeConfig, Reach, Session,
-    layout::Layout,
+    Audience, Direction, Error, Grant, NodeConfig, PathOwnership, Reach, Session,
     policy::{self, PeerRequest, Rejection},
 };
 use moq_net::{Path, Prefix, Prefixes};
@@ -157,7 +156,6 @@ async fn a_forged_path_is_refused() {
 
     for forged in [
         bob.path("cam"),
-        format!("live/{}/{}/cam", alice.id(), bob.id()),
         "live/someone/cam".to_string(),
         format!(
             "live/{}/cam",
@@ -165,7 +163,6 @@ async fn a_forged_path_is_refused() {
                 .encode(alice.id().as_bytes())
                 .to_ascii_lowercase()
         ),
-        format!("live/{}/{}", alice.id(), alice.id()),
     ] {
         let path = Path::new(&forged).expect("path");
         let err = bob
@@ -173,6 +170,15 @@ async fn a_forged_path_is_refused() {
             .claim_path(alice.id(), &path)
             .expect_err("alice does not own it");
         assert!(matches!(err, Error::NotOwner { .. }), "{forged}: {err:#}");
+    }
+    // The live paths give alice everything under `live/<alice>`, whatever ids
+    // the rest of the path holds.
+    for own in [
+        format!("live/{}/{}/cam", alice.id(), bob.id()),
+        format!("live/{}/{}", alice.id(), alice.id()),
+    ] {
+        let path = Path::new(&own).expect("path");
+        bob.node.claim_path(alice.id(), &path).expect(&own);
     }
 
     alice.shutdown().await;
@@ -421,12 +427,16 @@ async fn claims_are_capped_by_bytes_and_repeats_are_free() {
     bob.shutdown().await;
 }
 
-/// A layout in which one peer owns `fleet/cam` and nothing else.
+/// A rule in which one peer owns `fleet/cam` and nothing else.
 #[derive(Debug)]
 struct Fleet(EndpointId);
 
-impl Layout<EndpointId> for Fleet {
-    fn scope(&self, peer: &EndpointId) -> Prefixes {
+impl PathOwnership<EndpointId> for Fleet {
+    fn domain(&self) -> Prefixes {
+        Prefixes::from("fleet".parse::<Prefix>().expect("a prefix"))
+    }
+
+    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
         if *peer == self.0 {
             Prefixes::from("fleet/cam".parse::<Prefix>().expect("a prefix"))
         } else {
@@ -434,30 +444,36 @@ impl Layout<EndpointId> for Fleet {
         }
     }
 
-    fn owner(&self, path: &str) -> Option<EndpointId> {
+    fn owner_of(&self, path: &str) -> Option<EndpointId> {
         (path == "fleet/cam").then_some(self.0)
     }
 }
 
 #[tokio::test]
 #[traced_test]
-async fn a_layout_replaces_the_generic_owner_rule() {
+async fn an_added_rule_decides_the_paths_it_covers() {
     let alice = Peer::spawn().await;
     let bob = Peer::bare(
         NodeConfig::default()
             .with_policy(policy::Open(Grant::nothing()))
-            .with_layout(Fleet(alice.id())),
+            .with_path_ownership(Fleet(alice.id())),
     )
     .await;
 
     bob.node
         .claim_path(alice.id(), &Path::new("fleet/cam").expect("path"))
-        .expect("the layout names alice the owner");
+        .expect("the rule names alice the owner");
     let err = bob
         .node
-        .claim_path(alice.id(), &path_of(&alice, "cam"))
-        .expect_err("the generic rule no longer applies");
+        .claim_path(
+            iroh::SecretKey::generate().public(),
+            &Path::new("fleet/cam").expect("path"),
+        )
+        .expect_err("the rule names alice the owner");
     assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+    bob.node
+        .claim_path(alice.id(), &path_of(&alice, "cam"))
+        .expect("the live paths still name alice");
 
     alice.shutdown().await;
     bob.shutdown().await;

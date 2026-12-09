@@ -119,8 +119,12 @@ impl Relay {
             .http
             .ok_or_else(|| relay_error(anyhow::anyhow!("the HTTP listener is not bound")))?;
 
-        let pulls =
-            pull::Pulls::new(endpoint, moq.cluster().clone()).with_limits(config.pull_limits);
+        let pulls = pull::Pulls::new_with_ownership(
+            endpoint,
+            moq.cluster().clone(),
+            config.path_ownership.clone(),
+        )
+        .with_limits(config.pull_limits);
         // Without an auth server, `admit` decides every browser session.
         let admissions = moq.admissions().filter(|_| !access.auth_server);
         let admit_task = match admissions {

@@ -1,12 +1,12 @@
 use clap::Parser;
 use iroh_live_node::{
     SessionRequest,
-    policy::{Event, PeerRequest},
+    policy::{Event, PeerRequest, PublishOwnPaths},
 };
 use moq_net::SessionError;
 
 use super::*;
-use crate::relay_policy;
+use crate::default_path_ownership;
 
 #[derive(Parser)]
 struct Cli {
@@ -133,12 +133,12 @@ fn a_relay_that_admits_no_reader_is_refused() {
 fn a_custom_iroh_policy_needs_a_private_relay() {
     let err = load(&["--auth-open"])
         .expect("open")
-        .set_iroh_policy(relay_policy())
+        .set_iroh_policy(PublishOwnPaths(default_path_ownership()))
         .expect_err("browsers would read everything");
     assert!(err.to_string().contains("private relay"), "{err}");
     load(&["--auth-public-subscribe", "demo"])
         .expect("private")
-        .set_iroh_policy(relay_policy())
+        .set_iroh_policy(PublishOwnPaths(default_path_ownership()))
         .expect("a private relay");
 }
 
@@ -245,6 +245,39 @@ fn a_private_relay_never_takes_a_credential_for_none() {
     let rejection =
         iroh_client(&chains, SessionRequest::default().with_token("a.b.c")).expect_err("no key");
     assert!(rejection.reason().contains("no JWTs"), "{rejection}");
+}
+
+/// `--auth-own-paths everyone` adds publishing at a client's own paths, and no reading.
+#[test]
+fn an_anonymous_client_with_public_own_paths_reads_nothing() {
+    let key = principal();
+    let access =
+        load(&["--rcan-principal", &key, "--auth-own-paths", "everyone"]).expect("private");
+    let (peer, other) = (
+        iroh::SecretKey::generate().public(),
+        iroh::SecretKey::generate().public(),
+    );
+    let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
+    let grant =
+        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+            .expect("an anonymous publisher is admitted")
+            .grant;
+    for own in [
+        format!("live/{peer}/cam"),
+        format!("rooms/{peer}/topic/cam"),
+    ] {
+        assert!(grant.allows_publish(&own), "{own}");
+        assert!(!grant.allows_subscribe(&own), "{own}");
+    }
+    for foreign in [
+        format!("live/{other}/cam"),
+        format!("rooms/{other}/topic/cam"),
+        "demo/cam".to_owned(),
+    ] {
+        assert!(!grant.allows_publish(&foreign), "{foreign}");
+        assert!(!grant.allows_subscribe(&foreign), "{foreign}");
+    }
+    assert!(grant.subscribe.is_empty(), "{:?}", grant.subscribe);
 }
 
 #[test]
@@ -512,6 +545,26 @@ fn the_relays_own_id_is_no_principal() {
         Ok(_) => panic!("accepted the relay's own id as a principal"),
     }
     Access::load(&config, iroh::SecretKey::generate().public()).expect("another relay");
+}
+
+#[test]
+fn a_public_publish_prefix_may_not_reach_the_rules_domain() {
+    let mut config = parse(&[
+        "--auth-public-publish",
+        "studio",
+        "--auth-public-subscribe",
+        "demo",
+    ]);
+    config.path_ownership = Arc::new(iroh_live_node::LivePaths::with_root(
+        "studio".parse().expect("a prefix"),
+    ));
+    let message = match Access::load(&config, iroh::SecretKey::generate().public()) {
+        Err(Error::AccessConfig { message, .. }) => message,
+        Err(other) => panic!("not an access error: {other:#}"),
+        Ok(_) => panic!("accepted a public prefix in the rule's domain"),
+    };
+    assert!(message.contains("studio/"), "{message}");
+    assert!(!message.contains("live/"), "{message}");
 }
 
 /// A live session whose token expired keeps the public area at most, and a new one with that token is refused.

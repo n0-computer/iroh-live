@@ -6,29 +6,19 @@ use std::time::Duration;
 
 use common::cluster;
 use iroh::SecretKey;
-use iroh_live::{BroadcastTicket, layout::LiveLayout};
-use iroh_live_node::{
-    Audience,
-    test_util::{TestNode, endpoint, step},
-};
+use iroh_live::{BroadcastTicket, LivePaths, PathConvention, Publication};
+use iroh_live_node::test_util::{TestNode, endpoint, step};
 use iroh_live_relay::pull::{self, Client, Pulls};
 use moq_net::Path;
 use moq_relay::cluster::Cluster;
 use serial_test::serial;
 
-/// Starts a node that serves `live/<its id>/<name>`.
-async fn publisher(name: &str) -> TestNode {
-    let publisher = TestNode::spawn(LiveLayout::default().config()).await;
-    let path = LiveLayout::default()
-        .path(publisher.id(), name)
-        .expect("a path");
-    let publication = publisher
-        .node
-        .publish(path, Audience::Granted)
-        .expect("publish");
-    // The broadcast has to stay open for as long as the test runs.
-    std::mem::forget(publication.broadcast().clone());
-    publisher
+/// Starts a node that serves `live/<its id>/<name>` while the returned publication lives.
+async fn publisher(name: &str) -> (TestNode, Publication) {
+    let publisher =
+        TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    let publication = publisher.node.publish(name).build().expect("publish");
+    (publisher, publication)
 }
 
 /// Returns whether `cluster` routes `name` within half a second.
@@ -51,10 +41,10 @@ async fn routed(cluster: &Cluster, name: &str) -> bool {
 #[serial]
 async fn a_pull_of_another_peers_path_is_refused() {
     let (cluster, _driver) = cluster();
-    let victim = publisher("cam").await;
+    let (victim, _victim_cam) = publisher("cam").await;
     let mallory = SecretKey::generate().public();
-    let victim_path = LiveLayout::default()
-        .path(victim.node.id(), "cam")
+    let victim_path = LivePaths::default()
+        .path_for(victim.node.id(), "cam")
         .expect("a path");
     let forged = BroadcastTicket::at(mallory, victim_path.clone());
     let requested = forged.to_string();
@@ -72,22 +62,44 @@ async fn a_pull_of_another_peers_path_is_refused() {
     victim.shutdown().await;
 }
 
-/// A path outside `live/` and `rooms/` has no owner the relay can verify.
+/// A path outside the publisher's own `live/` and room paths is refused, even one that names it.
+///
+/// The publisher serves each path, so only the ownership check stops the
+/// pull. Under a read-only public area such as `demo`, a pull of
+/// `demo/<publisher>/x` would otherwise let the publisher announce there.
 #[tokio::test]
 #[serial]
-async fn a_path_in_a_custom_scheme_is_refused() {
+async fn a_path_outside_the_publishers_own_paths_is_refused() {
     let (cluster, _driver) = cluster();
-    let publisher = publisher("cam").await;
-    let custom = Path::new("fleet/robot/cam").expect("a path");
-    let ticket = BroadcastTicket::at(publisher.node.id(), custom);
-
-    let pulls = Pulls::new(endpoint().await, cluster);
-    let result = step(
-        "no timeout",
-        pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),
-    )
-    .await;
-    assert!(result.is_err(), "the relay cannot verify the owner");
+    let publisher =
+        TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    let id = publisher.node.id();
+    let pulls = Pulls::new(endpoint().await, cluster.clone());
+    for path in [
+        "fleet/robot/cam".to_owned(),
+        format!("demo/{id}/x"),
+        format!("fleet/{id}/cam"),
+        format!("live/{id}"),
+    ] {
+        let path = Path::new(&path).expect("a path");
+        let _served = publisher
+            .node
+            .publish_at(path.clone())
+            .build::<moq_net::broadcast::Producer>()
+            .expect("publish");
+        let ticket = BroadcastTicket::at(id, path.clone());
+        let err = step(
+            "no timeout",
+            pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),
+        )
+        .await
+        .expect_err("the relay pulls only the publisher's own paths");
+        assert!(
+            format!("{err:#}").contains("does not own"),
+            "{path}: {err:#}"
+        );
+        assert!(!routed(&cluster, path.as_str()).await, "{path}");
+    }
 
     publisher.shutdown().await;
 }
@@ -97,9 +109,9 @@ async fn a_path_in_a_custom_scheme_is_refused() {
 #[serial]
 async fn a_ticket_with_reserved_characters_mounts_once() {
     let (cluster, _driver) = cluster();
-    let publisher = publisher("100%").await;
-    let path = LiveLayout::default()
-        .path(publisher.node.id(), "100%")
+    let (publisher, _cam) = publisher("100%").await;
+    let path = LivePaths::default()
+        .path_for(publisher.node.id(), "100%")
         .expect("a path");
     let ticket = BroadcastTicket::at(publisher.node.id(), path.clone());
     let raw = ticket.to_string();

@@ -191,7 +191,8 @@ async fn admit_one(
     let forbidden = moq_relay::auth::Error::Forbidden;
     let request = &admission.request;
     let attached = admission.attached();
-    let requested = requested_ticket(&request.path).map_err(|err| forbidden(err.to_string()))?;
+    let requested = requested_ticket(&request.path, access.path_ownership())
+        .map_err(|err| forbidden(err.to_string()))?;
     let session = session_of(request, attached).map_err(forbidden)?;
     // A ticket's session is decided at the ticket's broadcast path.
     let decided_at = match &requested {

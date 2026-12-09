@@ -125,7 +125,7 @@ impl IrohSessions {
         let path = session.path().to_owned();
         // A named ticket, with the request at its path that decides whether
         // the session reads and pulls it.
-        let requested = match requested_ticket(handshake.path()) {
+        let requested = match requested_ticket(handshake.path(), self.access.path_ownership()) {
             Ok(requested) => requested.map(|(name, ticket)| {
                 let at_ticket = PeerRequest::new(
                     peer,
@@ -222,7 +222,8 @@ impl IrohSessions {
         };
         let grant = &authorization.grant;
         // Under the owned roots the client publishes only at its own paths.
-        let own_publish = paths::own_publish(&grant.publish, "", Some(peer));
+        let own_publish =
+            paths::own_publish(self.access.path_ownership(), &grant.publish, "", Some(peer));
         // moq refuses an empty scope, so an empty half gets no origin.
         let publish = (!own_publish.is_empty())
             .then(|| self.cluster.origin.scope("", &own_publish))
