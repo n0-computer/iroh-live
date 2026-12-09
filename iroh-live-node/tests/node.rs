@@ -1293,33 +1293,27 @@ async fn a_pinned_subscribe_ignores_a_third_peer_with_an_overlapping_grant() {
 #[traced_test]
 async fn attaching_a_relay_with_an_unusable_url_fails() {
     let alice = Peer::spawn().await;
-    for url in ["ftp://relay.example/", "iroh://not-an-endpoint-id/"] {
-        let config = iroh_live_node::RelayConfig::new(url.parse().expect("a URL"));
-        let err = alice.node.attach_relay(config).expect_err(url);
-        assert!(
-            matches!(err, Error::InvalidRelayUrl { .. }),
-            "{url}: {err:#}"
-        );
-    }
-    for url in [
-        "https://relay.example/",
-        "http://localhost:4443/",
-        "moqt://relay.example/",
-        "moql://relay.example/",
+    // Without the `relay-url` feature a node attaches to media relays over
+    // iroh only, by endpoint id. With it, a URL relay link dials and detaches.
+    let url_relay = (!cfg!(feature = "relay-url")).then_some("relay-url feature");
+    for (url, why) in [
+        ("iroh://not-an-endpoint-id/", Some("endpoint id")),
+        ("https://relay.example/", url_relay),
+        ("http://localhost:4443/", url_relay),
+        ("moqt://relay.example/", url_relay),
+        ("moql://relay.example/", url_relay),
+        ("ftp://relay.example/", Some("scheme")),
     ] {
         let config = iroh_live_node::RelayConfig::new(url.parse().expect("a URL"));
-        // Without the `relay-url` feature a node attaches to media relays over iroh only.
-        #[cfg(not(feature = "relay-url"))]
-        {
-            let err = alice.node.attach_relay(config).expect_err(url);
-            assert!(
-                matches!(err, Error::InvalidRelayUrl { reason, .. } if reason.contains("relay-url feature")),
-                "{url}: {err:#}"
-            );
-        }
-        // With it, the link dials the URL, and detaches again.
-        #[cfg(feature = "relay-url")]
-        alice.node.attach_relay(config).expect(url).detach().await;
+        let Some(why) = why else {
+            alice.node.attach_relay(config).expect(url).detach().await;
+            continue;
+        };
+        let err = alice.node.attach_relay(config).expect_err(url);
+        assert!(
+            matches!(&err, Error::InvalidRelayUrl { reason, .. } if reason.contains(why)),
+            "{url}: {err:#}"
+        );
     }
     alice.shutdown().await;
 }

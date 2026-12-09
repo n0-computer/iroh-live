@@ -4,9 +4,9 @@
 //! [`Link::Upstream`], so a route from a media relay is never offered to another
 //! link. A node attaches to media relays over iroh only: [`iroh_uplink`] dials
 //! the media relay through the node's own endpoint and drives moq's connect
-//! policy, [`Reconnect`]. With the `relay-url` feature, the `url_uplink` module
-//! attaches to media relays by `https://`, `http://`, `moqt://` and `moql://`
-//! URL through moq-tokio's client.
+//! policy, [`Reconnect`]. With the `relay-url` feature, the `url_uplink`
+//! module also attaches to media relays by `https://`, `http://`, `moqt://`
+//! and `moql://` URL through moq-tokio's client.
 
 #[cfg(feature = "relay-url")]
 mod url_uplink;
@@ -217,8 +217,9 @@ struct RelayInner {
     status: Watchable<RelayStatus>,
     #[debug(skip)]
     tokens: auth::Tokens,
+    /// Stops the link's task when cancelled.
     #[debug(skip)]
-    uplink: Uplink,
+    stop: CancellationToken,
     #[debug(skip)]
     shared: Weak<Shared>,
     #[debug(skip)]
@@ -255,11 +256,7 @@ impl RelayLink {
     /// Idempotent. Cancellation safe: the link's task finishes the close.
     pub async fn detach(&self) {
         info!(url = %self.inner.url, "detaching relay");
-        self.inner.uplink.stop();
-        #[cfg(feature = "relay-url")]
-        if let Uplink::Tokio(connection) = &self.inner.uplink {
-            url_uplink::closed(&connection.monitor()).await;
-        }
+        self.inner.stop.cancel();
         if let Some(tasks) = self.inner.tasks.upgrade()
             && let Some(relay) = tasks.remove_relay(self.inner.link)
         {
@@ -288,7 +285,7 @@ impl Tasks {
     /// Keeps a relay link's task running until the link detaches.
     fn insert_relay(&self, link: LinkId, task: RelayTask) {
         let mut relays = self.relays.lock().expect("poisoned");
-        // Drop the handles of links whose client gave up.
+        // Drop the handles of links whose task ended.
         relays.retain(|_, relay| !relay.task.is_finished());
         relays.insert(link, task);
     }
@@ -339,25 +336,18 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     if shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
     }
+    #[cfg(feature = "relay-url")]
+    if url_uplink::is_url_relay(&config.url) {
+        return url_uplink::attach(node, config);
+    }
+    let relay = iroh_relay(&config.url)?;
+    let hop = node_id(&relay);
     let subscriber = config
         .consume
         .then(|| shared.table.clone().with_link(Link::Upstream));
-    let (uplink, tokens, hop) = match iroh_relay(&config.url) {
-        Ok(relay) => {
-            let uplink = Uplink::Iroh {
-                relay,
-                stop: CancellationToken::new(),
-            };
-            // The authorization every session of the link shares.
-            let tokens = auth::Tokens::new(config.tokens.clone());
-            (uplink, tokens, node_id(&relay))
-        }
-        #[cfg(feature = "relay-url")]
-        Err(_) if url_uplink::is_url_relay(&config.url) => {
-            url_uplink::uplink(shared, &config, subscriber.clone())?
-        }
-        Err(err) => return Err(err),
-    };
+    let stop = CancellationToken::new();
+    // The authorization every session of the link shares.
+    let tokens = auth::Tokens::new(config.tokens.clone());
     let latest_sample = LatestSample::default();
     let link = register(
         shared,
@@ -369,23 +359,21 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
             auth: tokens.handle(),
             latest_sample: latest_sample.clone(),
         },
-    )
-    .inspect_err(|_| uplink.stop())?;
+    )?;
     let url = redacted(&config.url);
     info!(%url, consume = config.consume, "attaching relay");
     let status = Watchable::new(RelayStatus::Connecting);
-    let task = spawn_uplink(
-        &uplink,
-        LinkParts {
-            shared: shared.clone(),
-            config,
-            tokens: tokens.clone(),
-            subscriber,
-            link,
-            latest_sample,
-            status: status.clone(),
-        },
-    );
+    let span = info_span!("relay", %url, %link);
+    let parts = LinkParts {
+        shared: shared.clone(),
+        config,
+        tokens: tokens.clone(),
+        subscriber,
+        link,
+        latest_sample,
+        status: status.clone(),
+    };
+    let task = tokio::spawn(iroh_uplink(parts, relay, stop.clone()).instrument(span));
     node.tasks.insert_relay(
         link,
         RelayTask {
@@ -405,7 +393,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
             url,
             status,
             tokens,
-            uplink,
+            stop,
             shared: Arc::downgrade(shared),
             tasks: Arc::downgrade(&node.tasks),
         }),
@@ -433,23 +421,14 @@ fn invalid_url(url: &Url, reason: &'static str) -> Error {
     })
 }
 
-/// Why [`iroh_relay`] refuses an `https://`, `http://`, `moqt://` or `moql://` URL.
-#[cfg(not(feature = "relay-url"))]
-const URL_RELAY: &str = "unsupported scheme, a node attaches to media relays over iroh only, \
-    use iroh://<endpoint-id> or enable the relay-url feature";
-/// Why [`iroh_relay`] refuses an `https://`, `http://`, `moqt://` or `moql://` URL.
-///
-/// [`attach`] dials those itself, so only a GOAWAY gets here.
-#[cfg(feature = "relay-url")]
-const URL_RELAY: &str = "a GOAWAY moved an iroh link to another scheme";
-
-/// Why [`iroh_relay`] refuses a URL of any other scheme.
+/// Why [`iroh_relay`] refuses a URL of a scheme no relay link dials.
 #[cfg(not(feature = "relay-url"))]
 const UNSUPPORTED: &str =
-    "unsupported scheme, a node attaches to media relays over iroh only, use iroh://<endpoint-id>";
-/// Why [`iroh_relay`] refuses a URL of any other scheme.
+    "unsupported scheme, a node attaches to media relays over iroh only: use iroh://<endpoint-id>";
+/// Why [`iroh_relay`] refuses a URL of a scheme no relay link dials.
 #[cfg(feature = "relay-url")]
-const UNSUPPORTED: &str = "unsupported scheme, use iroh:// or https://";
+const UNSUPPORTED: &str =
+    "unsupported scheme: use iroh://<endpoint-id>, https://, http://, moqt:// or moql://";
 
 /// Returns the endpoint id an `iroh://` media relay URL names.
 ///
@@ -461,7 +440,12 @@ fn iroh_relay(url: &Url) -> Result<EndpointId, Error> {
             .host_str()
             .and_then(|host| host.parse::<EndpointId>().ok())
             .ok_or_else(|| invalid_url(url, "the host is not an endpoint id")),
-        "https" | "http" | "moqt" | "moql" => Err(invalid_url(url, URL_RELAY)),
+        #[cfg(not(feature = "relay-url"))]
+        "https" | "http" | "moqt" | "moql" => Err(invalid_url(
+            url,
+            "unsupported scheme, a node attaches to media relays over iroh only: \
+             use iroh://<endpoint-id>, or enable the relay-url feature",
+        )),
         _ => Err(invalid_url(url, UNSUPPORTED)),
     }
 }
@@ -490,51 +474,6 @@ struct LinkParts {
     link: LinkId,
     latest_sample: LatestSample,
     status: Watchable<RelayStatus>,
-}
-
-/// Spawns the task that runs a relay link's uplink.
-fn spawn_uplink(uplink: &Uplink, parts: LinkParts) -> tokio::task::JoinHandle<()> {
-    let span = info_span!("relay", url = %redacted(&parts.config.url), link = %parts.link);
-    match uplink {
-        Uplink::Iroh { relay, stop } => {
-            tokio::spawn(iroh_uplink(parts, *relay, stop.clone()).instrument(span))
-        }
-        #[cfg(feature = "relay-url")]
-        Uplink::Tokio(connection) => {
-            let run = url_uplink::tokio_uplink(
-                parts.shared,
-                moq_tokio::Connecting::clone(connection),
-                parts.link,
-                parts.latest_sample,
-                parts.status,
-            );
-            tokio::spawn(run.instrument(span))
-        }
-    }
-}
-
-/// How a relay link reaches its media relay.
-enum Uplink {
-    /// A moq-tokio client connection, which redials itself once its first
-    /// session is established.
-    #[cfg(feature = "relay-url")]
-    Tokio(Box<moq_tokio::Connecting>),
-    /// An iroh dial loop to the media relay with endpoint id `relay`, stopped by cancelling `stop`.
-    Iroh {
-        relay: EndpointId,
-        stop: CancellationToken,
-    },
-}
-
-impl Uplink {
-    /// Stops redialing, and closes the session if one is up.
-    fn stop(&self) {
-        match self {
-            Self::Iroh { stop, .. } => stop.cancel(),
-            #[cfg(feature = "relay-url")]
-            Self::Tokio(connection) => connection.abort(moq_net::SessionError::Cancel.into()),
-        }
-    }
 }
 
 /// The first pause before redialing a media relay.
@@ -829,8 +768,15 @@ async fn dial_relay(
     attempt: Attempt<Url>,
 ) -> Result<Dialed, (LinkFailure, Verdict)> {
     let unusable = |err: Error| (LinkFailure::Dial(err), Verdict::Unusable);
-    // A GOAWAY may name a URL of another scheme.
-    let relay = iroh_relay(attempt.target()).map_err(unusable)?;
+    let target = attempt.target();
+    // A GOAWAY may name a URL of another scheme, which a node cannot dial.
+    if target.scheme() != "iroh" {
+        return Err(unusable(invalid_url(
+            target,
+            "the media relay redirected the link to a URL the node cannot follow",
+        )));
+    }
+    let relay = iroh_relay(target).map_err(unusable)?;
     let transport = transport::Transport::connect(&endpoint, relay)
         .await
         .map_err(|err| (LinkFailure::Dial(err.into()), Verdict::Retry))?;
@@ -910,23 +856,23 @@ mod tests {
 
     #[test]
     fn a_url_relay_is_refused() {
-        // With the feature, `attach` dials these itself, and only a GOAWAY
-        // reaches `iroh_relay` with one.
-        let expected = if cfg!(feature = "relay-url") {
-            "another scheme"
-        } else {
-            "relay-url feature"
-        };
         for other in [
             "https://relay.example/",
             "http://relay.example/",
             "moqt://relay.example/",
             "moql://relay.example/",
+            "ftp://relay.example/",
         ] {
             let url: Url = other.parse().expect("url");
             let err = iroh_relay(&url).expect_err(other);
+            // Without the feature, the reason for a URL relay names it.
+            let off = !cfg!(feature = "relay-url");
+            let url_relay = !other.starts_with("ftp");
             assert!(
-                matches!(err, Error::InvalidRelayUrl { reason, .. } if reason.contains(expected)),
+                matches!(&err, Error::InvalidRelayUrl { reason, .. }
+                    if reason.contains("scheme")
+                        && (!off || reason.contains("over iroh only"))
+                        && (!off || !url_relay || reason.contains("relay-url feature"))),
                 "{err:#}"
             );
         }
@@ -964,16 +910,6 @@ mod tests {
         let err = iroh_relay(&url).expect_err("no endpoint id");
         assert!(
             matches!(err, Error::InvalidRelayUrl { reason, .. } if reason.contains("endpoint id")),
-            "{err:#}"
-        );
-    }
-
-    #[test]
-    fn an_unsupported_scheme_is_invalid() {
-        let url: Url = "ftp://relay.example/".parse().expect("url");
-        let err = iroh_relay(&url).expect_err("unsupported");
-        assert!(
-            matches!(err, Error::InvalidRelayUrl { reason, .. } if reason.contains("scheme")),
             "{err:#}"
         );
     }

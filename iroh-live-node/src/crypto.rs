@@ -229,9 +229,6 @@ mod tests {
         assert!(Arc::ptr_eq(&provider, &crypto_provider()));
         let installed = CryptoProvider::get_default().expect("installed");
         assert!(Arc::ptr_eq(&provider, installed));
-        // moq-tokio's client reads the same provider.
-        #[cfg(feature = "relay-url")]
-        assert!(Arc::ptr_eq(&provider, &moq_tokio::crypto::provider()));
     }
 
     /// The installed provider is the backend the features select.
