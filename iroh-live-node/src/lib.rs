@@ -41,7 +41,8 @@
 //! - [`RelayLink`]: a media relay the node stays attached to.
 //! - [`MoqPreset`]: iroh's N0 preset with BBR3, to bind the node's endpoint
 //!   with. [`Congestion`] names the controllers to compare it against.
-//!   [`EndpointConfig`] binds an endpoint with it, a secret key and mDNS.
+//!   [`EndpointConfig`] binds an endpoint with it, a secret key and, with
+//!   the `mdns` feature, mDNS.
 //! - [`crypto_provider`]: the rustls crypto provider iroh and moq share,
 //!   picked by the `crypto-*` features. [`MinimalPreset`] sets only it.
 //! - [`layout::LiveLayout`]: the `<root>/<peer>/<name>` path convention, with
@@ -136,11 +137,13 @@ pub use moq_net::auth::Token;
 use moq_transport_iroh as transport;
 pub use moq_transport_iroh::{ALPN, HANDSHAKE_TIMEOUT, alpns};
 
+#[cfg(feature = "mdns")]
+pub use self::endpoint::Mdns;
 pub use self::{
     admission::{ConnectOptions, Grant, SessionRequest},
     claim::PathClaim,
     crypto::{MinimalPreset, crypto_provider},
-    endpoint::{EndpointConfig, EndpointError, Mdns, load_or_create_secret_key},
+    endpoint::{EndpointConfig, EndpointError, load_or_create_secret_key},
     error::Error,
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},
     node::{DECIDE_TIMEOUT, Node, NodeConfig, Reach},

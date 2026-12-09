@@ -113,12 +113,6 @@ pub enum Error {
         url: Box<url::Url>,
         reason: &'static str,
     },
-    /// A relay link could not be set up.
-    #[error("the relay link failed")]
-    Relay {
-        #[error(source, std_err)]
-        source: Arc<AnyError>,
-    },
     /// A string is not a [`Ticket`](crate::Ticket), or not of the kind asked for.
     #[error("invalid ticket: {reason}")]
     InvalidTicket { reason: &'static str },

@@ -100,8 +100,9 @@ what a media relay needs. The [features reference](../reference/features.md)
 lists every feature of every crate.
 
 `iroh-live`'s default features are `crypto-aws-lc-rs`, the crypto backend,
-and `rcan`. `crypto-ring` picks ring instead. `crypto-rind` picks rind, which
-is pure Rust, and needs `default-features = false`, see the
+`rcan`, `mdns` and `portmapper`. `crypto-ring` picks ring instead.
+`crypto-rind` picks rind, which is pure Rust, and needs
+`default-features = false`, see the
 [features reference](../reference/features.md#crypto-backend).
 
 The same system libraries as for `irl` are needed for `capture`, `pipewire`

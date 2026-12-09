@@ -1,8 +1,8 @@
 //! Tickets: the strings that name a broadcast to watch or a room to join.
 //!
 //! A ticket holds no socket addresses. Subscribers look them up from the
-//! endpoint id over pkarr and mDNS, which keeps the ticket short enough for a
-//! QR code on a small screen.
+//! endpoint id over pkarr and, with the `mdns` feature, mDNS, which keeps the
+//! ticket short enough for a QR code on a small screen.
 
 use std::{fmt, hash::Hash, str::FromStr};
 

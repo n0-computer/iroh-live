@@ -254,3 +254,11 @@ pub(crate) async fn dial_refused(dial: Result<Session, Error>) {
         Err(err) => assert!(matches!(err, Error::Refused { .. }), "{err:#}"),
     }
 }
+
+/// Returns an origin with routes attributed to `hop`, its driver spawned on the runtime.
+pub(crate) fn origin(hop: u64) -> moq_net::origin::Producer {
+    let hop = std::num::NonZeroU64::new(hop).expect("a non-zero hop");
+    let (origin, driver) = moq_net::origin::Producer::new(moq_net::origin::Config::new(hop));
+    tokio::spawn(moq_net::clock::run(driver));
+    origin
+}
