@@ -67,6 +67,7 @@
 - [The node and its transport](internals/transport.md)
 - [Authorization and audiences, explained](internals/auth-explained.md)
 - [Peer-to-peer and the media relay](internals/p2p-relay.md)
+- [Peer groups and per-site forwarding](internals/peer-groups.md)
 - [Publishing](internals/publish.md)
 - [Subscribing](internals/subscribe.md)
 - [Adaptive rendition switching](internals/adaptive.md)

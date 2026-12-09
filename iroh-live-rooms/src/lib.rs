@@ -31,7 +31,11 @@
 //! audience, and a member that leaves loses the paths. The [`RoomId`] is
 //! derived from the ticket's secret and reveals neither the secret nor the
 //! gossip topic. [`Room::subscribe`] reads each member over the session with
-//! that member, so no other peer can stand in for it.
+//! that member, so no other peer can stand in for it. With
+//! [`JoinOptions::with_forwarding`], members behind one network egress pull
+//! each remote broadcast across the uplink once, and another member of this
+//! node's site may then serve a broadcast. A member that forwards can pass on
+//! a forged broadcast of another member.
 //!
 //! A room ticket is a bearer secret. Anyone who holds it can join the room,
 //! read every member's broadcasts and publish into the room. Share it only
@@ -93,6 +97,6 @@ mod ticket;
 pub use self::{
     members::{MemberSubscriptions, MemberValue, MemberValues},
     room::{MemberConnection, Room, RoomMember, RoomState},
-    rooms::{ALPN, Error, Rooms},
+    rooms::{ALPN, Error, JoinOptions, Rooms},
     ticket::{RoomId, RoomTicket},
 };

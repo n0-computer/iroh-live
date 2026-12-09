@@ -29,7 +29,7 @@ use tracing::{Instrument, debug, debug_span, info};
 use crate::{
     BroadcastTicket, Error, Node, PathConvention,
     node::Shared,
-    peer_group::PeerGroup,
+    peer_group::{PeerGroup, is_hint_path},
     state::{PublicationEntry, State},
 };
 
@@ -216,10 +216,13 @@ impl<'a> PublishBuilder<'a> {
             }
         };
         node.warn_if_unreachable(&path);
-        let (core, body) = publish(&node.shared, path, self.audience, fill)?;
-        Ok(Publication {
-            inner: Arc::new(Owned { core, body }),
-        })
+        publish_owned(
+            &node.shared,
+            path,
+            self.audience,
+            Publisher::Application,
+            fill,
+        )
     }
 
     /// Publishes a broadcast whose one track `track` holds a latest value.
@@ -601,6 +604,15 @@ fn apply_peers(state: &mut State, id: u64, generation: u64, peers: BTreeSet<Endp
     true
 }
 
+/// Who publishes: the application, or a peer group of this node for itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Publisher {
+    /// The application, which keeps to the peer groups' rules.
+    Application,
+    /// A peer group, which publishes its member's hint in its reserved subtree.
+    PeerGroup,
+}
+
 /// Publishes a broadcast at `path`, for the [`PublishBuilder`] terminals.
 ///
 /// Creates the broadcast and runs `fill` before taking the node's lock, so a
@@ -611,6 +623,7 @@ fn publish<T, E>(
     shared: &Arc<Shared>,
     path: Path,
     audience: Audience,
+    publisher: Publisher,
     fill: impl FnOnce(&broadcast::Producer) -> Result<T, E>,
 ) -> Result<(Arc<Core>, T), Error>
 where
@@ -635,7 +648,9 @@ where
         return refuse(err);
     }
     // Checked under the lock, so a peer group created meanwhile counts.
-    if let Err(err) = check_peer_group_audience(&state, &path, &audience) {
+    if publisher == Publisher::Application
+        && let Err(err) = check_peer_group_audience(&state, &path, &audience)
+    {
         return refuse(err);
     }
     let broadcast = publication.broadcast().clone();
@@ -676,6 +691,26 @@ where
         published_at: Instant::now(),
     });
     Ok((core, filled))
+}
+
+/// Publishes at `path` for `audience`, into an owning [`Publication`].
+///
+/// As [`PublishBuilder::build_with`], for the node's own tasks, which hold
+/// the shared state but no [`Node`].
+pub(crate) fn publish_owned<T, E>(
+    shared: &Arc<Shared>,
+    path: Path,
+    audience: Audience,
+    publisher: Publisher,
+    fill: impl FnOnce(&broadcast::Producer) -> Result<T, E>,
+) -> Result<Publication<T>, Error>
+where
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let (core, body) = publish(shared, path, audience, publisher, fill)?;
+    Ok(Publication {
+        inner: Arc::new(Owned { core, body }),
+    })
 }
 
 /// Routes `path` in the node's table, hidden, and runs `fill` on its broadcast.
@@ -745,7 +780,8 @@ fn unpublish_when_closed(
 ///
 /// A path under a peer group's root needs the peer group's audience, and a
 /// peer group's audience needs a path under the root of a peer group that
-/// exists.
+/// exists. The hint subtree, `<root>/.hint`, is refused whatever the
+/// audience.
 fn check_peer_group_audience(state: &State, path: &Path, audience: &Audience) -> Result<(), Error> {
     let under = state
         .peer_groups
@@ -754,6 +790,12 @@ fn check_peer_group_audience(state: &State, path: &Path, audience: &Audience) ->
     let fits = match (under, audience) {
         (None, Audience::PeerGroup(_)) => false,
         (None, _) => true,
+        (Some((_, peer_group)), _) if is_hint_path(&peer_group.root, path) => {
+            return Err(e!(Error::ReservedPath {
+                path: path.clone(),
+                reason: "a peer group's hints live under <root>/.hint"
+            }));
+        }
         (Some((id, _)), audience) => {
             matches!(audience, Audience::PeerGroup(audience) if audience == id)
         }

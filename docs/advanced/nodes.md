@@ -65,8 +65,10 @@ peer dials it. Each session carries the peer's announcements into the node's
 publish. In the other direction, the session offers the peer the node's own
 publications that the peer may see.
 
-A node never forwards. It offers a peer only its own publications, never a
-route it learned from another link.
+A node does not forward. It offers a peer only its own publications, never a
+route it learned from another link. The one exception is the experimental
+[per-site forwarding](../internals/peer-groups.md) between the members of a
+peer group.
 
 ## Routes and relay links
 

@@ -12,8 +12,10 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
-# Peer group ids.
+# Peer group ids, site ids and the ingress pick of a peer group.
 blake3 = "1.8.7"
+# The signed hints a peer group's members read.
+bytes = "1"
 derive_more = { version = "2.1.1", features = ["display", "debug", "from"] }
 data-encoding = "2.11.1"
 iroh = { workspace = true }
@@ -38,6 +40,8 @@ n0-watcher = "1.0.1"
 # CUBIC and NewReno a `Congestion` names.
 noq-proto = { workspace = true }
 percent-encoding = "2.3.2"
+# The binary payload of a group member's signed hint.
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 # The rind provider for `crypto-rind`, built here to reorder its suites.
 # rind-rustls seals multipath QUIC's packets per path from 0.23.5 on.
 rind-rustls = { version = "0.23.5", optional = true }
@@ -88,7 +92,6 @@ test-util = []
 qlog = ["iroh/qlog"]
 
 [dev-dependencies]
-bytes = "1"
 derive_more = { version = "2.1.1", features = ["deref"] }
 data-encoding = "2.11.1"
 # Issues the keys and capability chains of the delegated-publisher tests.

@@ -598,10 +598,13 @@ for a path the peer does not own fails with `NotOwner`.
 
 ## What isn't there yet
 
-**Transit.** No node forwards. Every link serves the node's own
-publications only, never a route learned from another link. That is what
-lets the publish half act as a naming rule, and what keeps a `Peers`
-publication at the first hop. Transit would need a rule for which paths a node may forward,
+**Transit.** Outside a peer group, no node forwards. Every link serves the
+node's own publications only, never a route learned from another link.
+That is what lets the publish half act as a naming rule, and what keeps a
+`Peers` publication at the first hop. The experimental
+[peer groups](peer-groups.md) forward `PeerGroup` publications between the
+members of one site, on sessions that declare themselves forwarders, and
+never a `Peers` one. General transit would need a rule for which paths a node may forward,
 and something to carry an audience beyond the first hop. Options include
 rcan capabilities to serve a path to a set, and end-to-end encryption.
 
@@ -626,7 +629,7 @@ Which type to use for each goal:
 | give rights that end at a set time | return an `Authorization` with `expires` |
 | show a broadcast to every granted session, media relays included | `Audience::Granted` |
 | show a broadcast to a few peers, and never to a media relay | `Audience::Peers(watchable)` |
-| show a broadcast to a peer group's members | `.to_peer_group(&group)`, experimental |
+| show a broadcast to a peer group's members, and let them forward per site | `.to_peer_group(&group)`, experimental |
 | change who sees a broadcast | update the `Peers` set, or `Publication::set_audience` |
 | play a ticket under any policy | `Node::subscribe_ticket` |
 | present a token when dialing | `ConnectOptions::token`, or `RelayConfig::tokens` for a media relay |

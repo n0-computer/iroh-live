@@ -11,7 +11,7 @@ use std::{
 
 use bytes::Bytes;
 use iroh::EndpointId;
-use iroh_live_node::Session;
+use iroh_live_node::{Error as NodeError, Session, peer_group::HintError};
 use iroh_smol_kv::{Filter, SignedValue, Subscribe, SubscribeItem, SubscribeMode, WriteScope};
 use n0_future::{StreamExt, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
@@ -23,6 +23,11 @@ use crate::room::{Inner, MemberConnection, RoomMember, RoomState};
 
 /// The key a member's announcement is stored under in the room's gossip map.
 pub(crate) const ANNOUNCEMENT_KEY: &[u8] = b"s";
+
+/// The key a member's peer group hint is stored under in the room's gossip map.
+///
+/// Only a member with forwarding on writes one.
+pub(crate) const HINT_KEY: &[u8] = b"t";
 
 /// How long a member's announcement lives in the gossip map without renewal.
 ///
@@ -86,6 +91,8 @@ pub(crate) struct Actor {
     pub(crate) writer: WriteScope,
     /// The other members, as their announcements last said.
     pub(crate) members: BTreeMap<EndpointId, RoomMember>,
+    /// The last hint each author wrote, kept to apply once its author is a member.
+    pub(crate) hints: BTreeMap<EndpointId, Bytes>,
     /// The peers the node has a direct session with.
     pub(crate) sessions: BTreeSet<EndpointId>,
     /// The members the replay after a resubscription has shown so far.
@@ -121,6 +128,14 @@ impl Actor {
             announce(
                 self.writer.clone(),
                 desired.watch(),
+                self.rooms_closing.clone(),
+            )
+            .in_current_span(),
+        ));
+        let hint_writer = AbortOnDropHandle::new(tokio::spawn(
+            write_hints(
+                self.writer.clone(),
+                self.inner.peer_group.local_hint(),
                 self.rooms_closing.clone(),
             )
             .in_current_span(),
@@ -195,6 +210,7 @@ impl Actor {
         // Stopped first, so a refresh cannot write over the announcement that
         // says this member left.
         drop(announcer);
+        drop(hint_writer);
         match exit {
             Exit::Stop => self.shut_down(false).await,
             Exit::Leave(reply) => {
@@ -274,10 +290,14 @@ impl Actor {
         match item {
             SubscribeItem::Entry(entry) => self.apply_entry(entry),
             SubscribeItem::Expired((peer, key, _timestamp)) => {
+                if key == HINT_KEY {
+                    self.hints.remove(&peer);
+                }
                 if peer != self.inner.me
                     && key == ANNOUNCEMENT_KEY
                     && self.members.remove(&peer).is_some()
                 {
+                    self.hints.remove(&peer);
                     info!(
                         peer = %peer.fmt_short(),
                         horizon = ?STATE_HORIZON,
@@ -292,6 +312,7 @@ impl Actor {
                 if let Some(seen) = self.resync.take() {
                     let before = self.members.len();
                     self.members.retain(|peer, _| seen.contains(peer));
+                    self.hints.retain(|peer, _| seen.contains(peer));
                     if self.members.len() != before {
                         info!(
                             gone = before - self.members.len(),
@@ -304,9 +325,17 @@ impl Actor {
         }
     }
 
-    /// Applies a member's announcement to the membership.
+    /// Applies a member's announcement to the membership, or its hint to the peer group.
     fn apply_entry(&mut self, (peer, key, value): (EndpointId, Bytes, SignedValue)) {
-        if peer == self.inner.me || key != ANNOUNCEMENT_KEY {
+        if peer == self.inner.me {
+            return;
+        }
+        if key == HINT_KEY {
+            self.hints.insert(peer, value.value.clone());
+            self.apply_hint(peer);
+            return;
+        }
+        if key != ANNOUNCEMENT_KEY {
             return;
         }
         let Ok(announcement) = postcard::from_bytes::<Announcement>(&value.value) else {
@@ -318,6 +347,7 @@ impl Actor {
             return;
         };
         if announcement.left {
+            self.hints.remove(&peer);
             if self.members.remove(&peer).is_some() {
                 info!(peer = %peer.fmt_short(), "member left the room");
                 self.publish_state();
@@ -367,9 +397,46 @@ impl Actor {
                         connection,
                     },
                 );
+                // The hint may have arrived before the announcement.
+                self.publish_state();
+                self.apply_hint(peer);
+                return;
             }
         }
         self.publish_state();
+    }
+
+    /// Hands the last hint `author` wrote to the peer group.
+    ///
+    /// The peer group refuses a hint of a signer that is not a member yet,
+    /// so the hint stays kept and is applied again once its author joins.
+    fn apply_hint(&mut self, author: EndpointId) {
+        let Some(hint) = self.hints.get(&author) else {
+            return;
+        };
+        match self.inner.peer_group.apply_hint(hint) {
+            Ok(signer) if signer == author => {
+                trace!(member = %author.fmt_short(), "hint applied");
+            }
+            // A hint is signed, so another member's hint does no harm. Still,
+            // a member writes only its own.
+            Ok(signer) => {
+                debug!(
+                    author = %author.fmt_short(),
+                    signer = %signer.fmt_short(),
+                    "a member wrote another member's hint, ignoring the entry",
+                );
+                self.hints.remove(&author);
+            }
+            Err(NodeError::InvalidHint {
+                reason: HintError::NotMember | HintError::Stale,
+                ..
+            }) => {}
+            Err(err) => {
+                debug!(author = %author.fmt_short(), error = %err, "hint refused");
+                self.hints.remove(&author);
+            }
+        }
     }
 
     /// Updates each member's connection from the node's open sessions.
@@ -431,6 +498,32 @@ async fn announce(
                 }
             }
             _ = refresh.tick() => trace!("renewing the announcement"),
+        }
+    }
+}
+
+/// Writes each new hint of this node's peer group under [`HINT_KEY`].
+///
+/// The peer group signs a new hint every 30 seconds, which renews the entry
+/// too. It signs none while forwarding is off, and then nothing is written.
+async fn write_hints(
+    writer: WriteScope,
+    mut hint: n0_watcher::Direct<Bytes>,
+    rooms_closing: Arc<AtomicBool>,
+) {
+    loop {
+        let current = hint.get();
+        if !current.is_empty()
+            && let Err(err) = writer.put(HINT_KEY, current).await
+        {
+            if rooms_closing.load(Ordering::Relaxed) {
+                debug!(error = %err, "could not write the hint while the rooms shut down");
+            } else {
+                warn!(error = %err, "failed to write the hint");
+            }
+        }
+        if hint.updated().await.is_err() {
+            return;
         }
     }
 }

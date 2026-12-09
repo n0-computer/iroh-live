@@ -799,3 +799,41 @@ async fn a_path_that_is_no_literal_cannot_be_claimed() {
     alice.shutdown().await;
     bob.shutdown().await;
 }
+
+/// A dotted path stays out of a remote default listing, and a subscribe by name still reads it.
+///
+/// The node announces it to every session its grant admits. The dot hides it
+/// from a listing on the reading side only, so it is no access control.
+#[tokio::test]
+#[traced_test]
+async fn a_dotted_path_is_left_out_of_a_listing_and_read_by_name() {
+    let alice = Peer::spawn().await;
+    let bob =
+        Peer::bare(NodeConfig::default().with_policy(policy::Open(Grant::everything()))).await;
+    let cam = publish(&alice.node, "app/cam", Audience::Granted).expect("publish");
+    let config = publish(&alice.node, "app/.config", Audience::Granted).expect("publish");
+    let mut listing = bob.node.origin().announced();
+
+    step(
+        "bob reads the listed path",
+        bob.node.subscribe(cam.path(), Reach::Direct(alice.id())),
+    )
+    .await
+    .expect("subscribe");
+    announced(&mut listing, "app/cam").await;
+    stays_pending(
+        "a default listing leaves the dotted path out",
+        Duration::from_millis(500),
+        announced(&mut listing, "app/.config"),
+    )
+    .await;
+    step(
+        "bob reads the dotted path by name",
+        bob.node.subscribe(config.path(), Reach::Direct(alice.id())),
+    )
+    .await
+    .expect("a subscribe by name reaches a dotted path");
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
