@@ -93,12 +93,30 @@ fn finish_client(
 /// Fails with [`Error::NoCryptoProvider`] if there is no provider, and with
 /// [`Error::Tls`] if the provider cannot run TLS 1.3 or QUIC's initial suite.
 pub fn client_config(roots: impl Into<Arc<RootCertStore>>) -> Result<noq::ClientConfig, Error> {
-    client_config_with_alpns(roots.into(), &crate::dial_alpns())
+    client_config_with_alpns(roots, &crate::dial_alpns())
 }
 
-/// Returns a client config that trusts `roots` and offers `alpns`.
-pub(crate) fn client_config_with_alpns(
-    roots: Arc<RootCertStore>,
+/// Returns a noq client config that trusts `roots` and offers `alpns`, first
+/// choice first.
+///
+/// For a client that dials only some MoQ versions, such as moq-lite-07
+/// alone, which [`client_config`] does not offer. A connection on an ALPN
+/// outside [`alpns`](crate::alpns) is refused by
+/// [`Transport::new`](crate::Transport::new).
+///
+/// ```no_run
+/// # fn run(roots: noq::rustls::RootCertStore) -> Result<(), moq_transport_noq::Error> {
+/// let config = moq_transport_noq::client_config_with_alpns(roots, &[b"moq-lite-07"])?;
+/// # drop(config);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Fails as [`client_config`] does.
+pub fn client_config_with_alpns(
+    roots: impl Into<Arc<RootCertStore>>,
     alpns: &[&[u8]],
 ) -> Result<noq::ClientConfig, Error> {
     finish_client(client_builder()?.with_root_certificates(roots), alpns)
@@ -147,9 +165,18 @@ pub fn server_config(
     server_config_with_alpns(cert_chain, key, &crate::alpns())
 }
 
-/// Returns a server config that presents `cert_chain` and accepts `alpns`.
+/// Returns a noq server config that presents `cert_chain` and accepts
+/// `alpns`, first choice first.
+///
+/// For a server that accepts only some MoQ versions. TLS picks the first of
+/// `alpns` that the client offers. Needs ring or aws-lc-rs, as
+/// [`server_config`] does.
+///
+/// # Errors
+///
+/// Fails as [`server_config`] does.
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-pub(crate) fn server_config_with_alpns(
+pub fn server_config_with_alpns(
     cert_chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
     alpns: &[&[u8]],

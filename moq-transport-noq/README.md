@@ -21,6 +21,14 @@ internet, or a server that accepts MoQ clients on a UDP port.
 - `client_config`, `server_config`: noq configs that offer the MoQ ALPNs.
   noq negotiates ALPN in its TLS config rather than per dial, so a client
   offers `dial_alpns()` and a server accepts `alpns()` through these.
+  `client_config_with_alpns` and `server_config_with_alpns` offer the ALPNs
+  you pass instead, such as `moq-lite-07` alone. Each config takes the QUIC
+  transport config you set on it with noq's `transport_config`.
+- `Transport::with_app_datagrams`: keeps the datagrams a filter picks from
+  moq-net and returns their reader, `AppDatagrams`, for an application that
+  sends datagrams of its own on the connection beside a MoQ version with
+  datagram tracks. `Transport::connection` returns the noq connection to send
+  them on.
 - `ALPN`, `alpns()`, `dial_alpns()`, `HANDSHAKE_TIMEOUT`: the protocol
   identifiers, newest MoQ version first, and the bound on a session's setup.
 

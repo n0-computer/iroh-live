@@ -40,6 +40,7 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod datagram;
 mod error;
 mod group;
 mod stream;
@@ -53,9 +54,10 @@ pub use noq;
 #[cfg(feature = "platform-verifier")]
 pub use self::config::client_config_with_platform_verifier;
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-pub use self::config::server_config;
+pub use self::config::{server_config, server_config_with_alpns};
 pub use self::{
-    config::client_config,
+    config::{client_config, client_config_with_alpns},
+    datagram::AppDatagrams,
     error::{Error, TransportError},
     group::SendGroup,
     stream::{RecvStream, SendStream},
