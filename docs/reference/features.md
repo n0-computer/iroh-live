@@ -185,7 +185,7 @@ VideoToolbox on macOS. See [Video codecs](codecs.md).
 ### iroh-live-cli
 
 `irl` always has `capture`, `file`, `playback`, `render`, `rooms` and
-`record`. Every other feature is on by default, so
+`record`. Every other feature but `qlog` is on by default, so
 `cargo install --path iroh-live-cli` builds every backend the platform can
 reach.
 
@@ -210,21 +210,24 @@ define them:
 | Crate | Features | Default |
 |---|---|---|
 | `moq-ext-publisher` | `capture`, `pulseaudio`, `aec`, `pipewire`, `file`, `rpicam`, `vaapi`, `nvidia`, `v4l2` | none |
-| `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2` | none |
+| `moq-ext-player` | `playback`, `render`, `record`, `aec`, `pipewire`, `pulseaudio`, `vaapi`, `nvidia`, `v4l2`, `test-util` | none |
 | `moq-ext-sources` | `pattern`, `file`, `capture`, `pulseaudio`, `aec`, `pipewire`, `rpicam`, `serde` | `pattern` |
 | `moq-ext-access` | `jwt`, `rcan` | none |
-| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`; `jwt` and `rcan`, forwarded to `moq-ext-access`; `mdns`; `portmapper` and `qlog`, forwarded to `iroh` | `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` |
-| `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog` | `crypto-aws-lc-rs` |
+| `iroh-live-node` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`; `jwt` and `rcan`, forwarded to `moq-ext-access`; `mdns`; `portmapper` and `qlog`, forwarded to `iroh`; `test-util` | `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` |
+| `iroh-live-rooms` | `test-util` | none |
+| `iroh-live-relay` | `crypto-rind`, `crypto-ring`, `crypto-aws-lc-rs`, `qlog`, `test-util` | `crypto-aws-lc-rs` |
 
 `moq-ext-access` keeps `rcan` off by default, since it does not assume a
 transport whose peers hold ed25519 keys. `iroh-live-relay` always builds the
-JWT and rcan verifiers.
+JWT and rcan verifiers. On `moq-ext-player`, `aec` is an alias of `playback`,
+which brings moq-audio's echo canceller; it is kept so that `aec` names the
+echo canceller on every crate that has one and `iroh-live`'s `aec` forwards
+to each.
 
 `moq-ext-publisher` and `moq-ext-player` encode and decode with no feature at
 all. They cannot open a device or draw until `capture`, `playback` or
-`render` is on. The `test-util` features of `iroh-live-node`,
-`moq-ext-player` and `iroh-live-rooms` hold test helpers and are not a public
-API.
+`render` is on. The `test-util` features hold test helpers and are not a
+public API.
 
 ### qlog
 
