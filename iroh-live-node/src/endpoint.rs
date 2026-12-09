@@ -74,10 +74,11 @@ impl EndpointConfig {
 
     /// Applies this config to `builder` and returns it.
     ///
-    /// This sets [`MoqPreset`], the key and mDNS, for a caller that builds
-    /// its own endpoint. The preset sets the iroh relay mode, the address lookups
-    /// and the QUIC transport config with BBR3, so make your own settings
-    /// after this call, not before. For another congestion controller, set
+    /// This sets [`MoqPreset`], the key and, with the `mdns` feature, mDNS,
+    /// for a caller that builds its own endpoint. The preset sets the iroh
+    /// relay mode, the address lookups and the QUIC transport config with
+    /// BBR3, so make your own settings after this call, not before. For
+    /// another congestion controller, set
     /// `transport_config(Congestion::Cubic.transport_config())` afterwards
     /// (see [`Congestion`](crate::Congestion)).
     ///
