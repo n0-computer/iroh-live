@@ -23,7 +23,11 @@ moq-ext-access = { workspace = true, features = ["jwt", "rcan"] }
 iroh = { workspace = true }
 # The node that pulls tickets, the endpoint setup, and the `live/` paths with
 # the grant that keeps a peer to its own paths.
-iroh-live-node = { workspace = true }
+# `crypto-rind` is the fallback backend: moq-relay compiles rind in either
+# way, and it is the last pick, behind ring and aws-lc-rs. `mdns` because
+# `bind_endpoint` announces the relay on the local network, and `portmapper`
+# as in the node's defaults.
+iroh-live-node = { workspace = true, features = ["crypto-rind", "mdns", "portmapper"] }
 # Plain MoQ over iroh for the relay's own sessions: dial, accept, ALPNs.
 moq-transport-iroh = { workspace = true }
 # `anyhow` for the errors of moq-relay, which returns anyhow errors.
@@ -54,6 +58,7 @@ default = ["crypto-aws-lc-rs"]
 # The rustls backend for iroh, moq-relay's listeners and its clients, see
 # `iroh_live_node::crypto_provider`. With more than one on, ring wins over
 # aws-lc-rs, and both over rind, so `crypto-rind` needs default features off.
+# rind is on in every build, see the dependency on iroh-live-node.
 crypto-rind = ["iroh-live-node/crypto-rind"]
 crypto-ring = ["iroh-live-node/crypto-ring"]
 crypto-aws-lc-rs = ["iroh-live-node/crypto-aws-lc-rs"]

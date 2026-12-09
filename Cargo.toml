@@ -32,7 +32,9 @@ lto = "thin"
 
 [workspace.dependencies]
 # External
-iroh = { version = "1.6.0", default-features = false, features = ["metrics", "portmapper", "fast-apple-datapath"] }
+# Port mapping is iroh-live-node's `portmapper` feature, so an app without it
+# leaves iroh's portmapper out.
+iroh = { version = "1.6.0", default-features = false, features = ["metrics", "fast-apple-datapath"] }
 iroh-gossip = "0.103.0"
 noq-proto = { version = "1.6", default-features = false }
 iroh-tickets = "1.0.0"

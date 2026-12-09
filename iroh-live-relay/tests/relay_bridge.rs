@@ -1423,41 +1423,7 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
     drop(link);
 }
 
-/// A relay link over QUIC, through moq-tokio, publishes one node's broadcast to another.
-///
-/// Both nodes dial `http://`, which pins the relay's self-signed certificate.
-/// `https://` and `moqt://` take the same moq-tokio path, but verify against
-/// the system's roots, which a test certificate is not in.
-#[tokio::test]
-async fn a_relay_link_over_quic_carries_a_broadcast() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let relay = TestRelay::open().http().start().await;
-
-    let (_publisher_endpoint, publisher) = relay_node().await;
-    let _publisher_link = connected(
-        &publisher,
-        RelayConfig::new(relay.http_url()).with_consume(false),
-    )
-    .await;
-    let _broadcast = publish_video(&publisher, "studio");
-    let path = live_path(publisher.id(), "studio");
-    routed(&relay.cluster.origin.consume(), &path).await;
-
-    let (_viewer_endpoint, viewer) = relay_node().await;
-    let link = connected(&viewer, RelayConfig::new(relay.http_url())).await;
-    let subscription = step("subscribe timeout", viewer.subscribe(path, Reach::Relays))
-        .await
-        .expect("subscribe through the relay");
-    first_frame(&subscription.broadcast(), "catalog.json").await;
-    let serving = subscription.serving_link().expect("a serving link");
-    assert_eq!(serving.kind, LinkKind::Relay);
-    assert_eq!(serving.id, link.id());
-
-    viewer.shutdown().await;
-    publisher.shutdown().await;
-}
-
-/// A token in an `iroh://` URL's query is presented, as it is on an https link.
+/// A token in an `iroh://` URL's query is presented as the connection credential.
 #[tokio::test]
 async fn an_iroh_url_presents_the_token_in_its_query() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -1857,44 +1823,6 @@ async fn a_renewed_token_moves_an_iroh_link_without_a_refusal() {
             .any(|status| matches!(status, RelayStatus::Refused(_))),
         "a renewed token's link reported a refusal: {seen:?}"
     );
-    holder.shutdown().await;
-}
-
-/// An https relay link presents the tokens set on it, so its route outlives the first token.
-#[tokio::test]
-async fn an_https_relay_link_presents_a_fresh_token() {
-    let _ = tracing_subscriber::fmt::try_init();
-    let keys = signing_keys();
-    let relay = TestRelay::shipped().keys(&keys).http().start().await;
-
-    let (_endpoint, holder) = relay_node().await;
-    let cam = holder
-        .publish_at("tokens/cam")
-        .build::<moq_net::broadcast::Producer>()
-        .expect("publish");
-    let _cam = counter(cam.broadcast(), 0);
-    let first = jwt(
-        &keys,
-        expiring_at(
-            claims(&["tokens"], &[""]),
-            SystemTime::now() + Duration::from_secs(5),
-        ),
-    );
-    let link = connected(
-        &holder,
-        RelayConfig::new(relay.http_url()).with_token(first.parse().expect("not empty")),
-    )
-    .await;
-    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-    let fresh = jwt(&keys, claims(&["tokens"], &[""]))
-        .parse()
-        .expect("not empty");
-    link.tokens().set(vec![fresh]);
-    // Past the first token's expiry, the relay still routes the broadcast.
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-    assert_eq!(link.status().get(), RelayStatus::Connected);
-
     holder.shutdown().await;
 }
 

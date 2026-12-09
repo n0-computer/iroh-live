@@ -3573,7 +3573,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ctor",
- "data-encoding",
  "derive_more",
  "iroh",
  "iroh-live-node",
@@ -3635,7 +3634,6 @@ dependencies = [
  "libc",
  "moq-ext-egui",
  "moq-ext-sources",
- "moq-json",
  "moq-mux",
  "moq-net",
  "n0-error",
@@ -3700,7 +3698,6 @@ dependencies = [
  "moq-ext-json",
  "moq-json",
  "moq-net",
- "moq-tokio",
  "moq-transport-iroh",
  "n0-error",
  "n0-future",
@@ -4970,7 +4967,6 @@ version = "0.1.0"
 dependencies = [
  "derive_more",
  "hang",
- "kio",
  "moq-audio",
  "moq-ext-adaptive",
  "moq-ext-player",
