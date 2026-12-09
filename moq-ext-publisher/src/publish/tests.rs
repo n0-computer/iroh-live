@@ -445,13 +445,13 @@ async fn stalled_audio_timings_do_not_hold_up_the_audio() {
     assert_eq!(kept + stalled.missed(), TOTAL);
 }
 
-/// Publishes a ring source in [`TONE_FORMAT`] as PCM, and reads every packet of its track.
-async fn ring_pcm() -> (
-    moq_ext_sources::AudioRing,
+/// Publishes `source` in [`TONE_FORMAT`] as PCM, and reads every packet of its track.
+async fn publish_pcm(
+    source: AudioSource,
+) -> (
     LocalBroadcast,
     moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
 ) {
-    let (ring, source) = AudioSource::ring(TONE_FORMAT).expect("the drain thread starts");
     let encoding = AudioEncoding::pcm(TONE_FORMAT);
     let name = encoding.track_name();
     let broadcast = LocalBroadcast::new();
@@ -474,6 +474,17 @@ async fn ring_pcm() -> (
         track,
         moq_mux::container::legacy::Wire(moq_mux::container::Kind::Audio),
     );
+    (broadcast, reader)
+}
+
+/// Publishes a ring source in [`TONE_FORMAT`] as PCM, and reads every packet of its track.
+async fn ring_pcm() -> (
+    moq_ext_sources::AudioRing,
+    LocalBroadcast,
+    moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
+) {
+    let (ring, source) = AudioSource::ring(TONE_FORMAT).expect("the drain thread starts");
+    let (broadcast, reader) = publish_pcm(source).await;
     (ring, broadcast, reader)
 }
 
@@ -537,6 +548,83 @@ async fn a_timestamp_jump_leaves_a_gap() {
     let mut expected = vec![20_000; 9];
     expected[4] = 120_000;
     assert_eq!(steps, expected, "the 100 ms pause is kept");
+}
+
+/// Publishes a pushed source in [`TONE_FORMAT`] as PCM, and reads every packet of its track.
+async fn pushed_pcm() -> (
+    moq_ext_sources::FrameSender<moq_audio::Frame>,
+    LocalBroadcast,
+    moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
+) {
+    let (sender, source) = AudioSource::push(TONE_FORMAT);
+    let (broadcast, reader) = publish_pcm(source).await;
+    (sender, broadcast, reader)
+}
+
+/// Returns `frames` of PCM silence stamped `micros`.
+fn silence(micros: u64, frames: usize) -> moq_audio::Frame {
+    moq_audio::Frame::new(
+        moq_net::Timestamp::from_micros(micros).expect("in range"),
+        bytes::Bytes::from(vec![0u8; frames * 4]),
+    )
+}
+
+/// Returns the PTS of the next packet `reader` reads, in microseconds.
+async fn next_pts(
+    reader: &mut moq_mux::container::Consumer<moq_mux::container::legacy::Wire>,
+) -> u128 {
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if let moq_mux::container::Read::Frame { frame, .. } =
+                reader.read().await.expect("readable").expect("open")
+            {
+                return frame.timestamp.as_micros().expect("scaled");
+            }
+        }
+    })
+    .await
+    .expect("a packet")
+}
+
+/// A publish that falls behind its pushed source resumes at the timestamp
+/// of the first frame after the loss, so the lost time stays in the PTS
+/// rather than being squeezed out of the sample count.
+#[tokio::test]
+async fn a_pushed_source_resumes_at_its_timestamp_after_a_lag() {
+    let (sender, broadcast, mut reader) = pushed_pcm().await;
+    sender.push(silence(0, 960)).expect("open");
+    let first = next_pts(&mut reader).await;
+    // 600 ms in 2 ms frames, more than the fan-out holds, all pushed before
+    // the publish task runs again.
+    for index in 0..300 {
+        sender
+            .push(silence(20_000 + index * 2_000, 96))
+            .expect("open");
+    }
+    let next = next_pts(&mut reader).await;
+    let lost = broadcast.stats().audio.expect("audio stats").dropped;
+    assert!(lost > 0, "the publish never fell behind");
+    // Each lost frame is 2 ms the PTS skips.
+    assert_eq!(next - first, 20_000 + u128::from(lost) * 2_000);
+}
+
+/// A pushed source whose timeline breaks, as when an application pushes
+/// another device into it, continues at the broadcast clock rather than
+/// where the sample count of the old timeline ends.
+#[tokio::test]
+async fn a_pushed_source_resumes_at_the_clock_after_its_timeline_breaks() {
+    let (sender, _broadcast, mut reader) = pushed_pcm().await;
+    sender.push(silence(10_000_000, 960)).expect("open");
+    let first = next_pts(&mut reader).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Back to zero: another timeline.
+    sender.push(silence(0, 960)).expect("open");
+    let next = next_pts(&mut reader).await;
+    assert!(
+        next - first >= 400_000,
+        "resumed {} ms after the first packet",
+        (next - first) / 1000
+    );
 }
 
 /// Publishes `source` as the one rendition `rendition`, watches it, and waits until it sent frames.

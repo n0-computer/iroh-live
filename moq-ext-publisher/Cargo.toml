@@ -30,6 +30,9 @@ moq-net = { workspace = true }
 moq-video = { workspace = true, features = ["openh264"] }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
+# Slips single frames of a microphone's audio to keep it on the host clock.
+# The version moq-audio resamples with.
+rubato = { version = "5.1", default-features = false }
 serde = "1.0.229"
 tokio = { version = "1.54.1", features = ["sync", "time"] }
 tokio-util = "0.7.20"

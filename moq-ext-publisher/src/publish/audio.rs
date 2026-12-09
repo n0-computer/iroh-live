@@ -23,6 +23,9 @@ use super::{
 };
 use crate::{AudioFrameTiming, stats::AudioEncodeStats};
 
+#[cfg(any(feature = "capture", test))]
+mod drift;
+
 /// Publishes `source` encoded as `encoding` until it ends or the slot stops.
 pub(super) async fn run(
     mut job: Job,
@@ -154,6 +157,8 @@ async fn pcm(
             Err(broadcast::error::RecvError::Lagged(missed)) => {
                 debug!(missed, "the audio publish fell behind its source");
                 stats.update(|stats| stats.dropped += missed);
+                // The sample count no longer follows the source's timestamps.
+                encoder.reanchor();
                 dropped += missed;
                 continue;
             }
@@ -167,9 +172,15 @@ async fn pcm(
         }
         let source_timestamp = frame.timestamp;
         frame.timestamp = source_clock.map(source_timestamp, None);
+        let broke = source_clock.broke();
+        if broke {
+            // A new timeline starts at this frame's timestamp, not where the
+            // sample count of the old one ends.
+            encoder.reanchor();
+        }
         // Taken for every frame, so a timing reports what happened since the
         // frame before it, timed or not.
-        let starts_over = std::mem::take(&mut discontinuity) | source_clock.broke();
+        let starts_over = std::mem::take(&mut discontinuity) | broke;
         let lost = std::mem::take(&mut dropped);
         write(job, stats, &mut encoder, frame, || FrameNote {
             source_timestamp,
@@ -274,8 +285,9 @@ fn sent(job: &Job, track: &str) -> (u64, u64) {
 /// The capture producer owns the device. Its future is not `Send` on macOS,
 /// so it runs on a thread of its own, and this task reads one consumer of it.
 // TODO: go back to moq-audio's `publish_capture` once it takes a mute hook.
-// This loop exists only for the mute, and lacks the drift correction, the
-// demand gating, the level and the bandwidth reservation that one has.
+// This loop exists only for the mute, and lacks the demand gating, the level
+// and the bandwidth reservation that one has. It follows the device's clock
+// with a copy of that one's drift correction.
 #[cfg(feature = "capture")]
 async fn microphone(
     job: &Job,
@@ -327,6 +339,11 @@ async fn microphone(
 }
 
 /// Encodes the buffers of a microphone's capture until it fails or the slot stops.
+///
+/// The device counts samples on its own clock, so a [`ClockFollower`]
+/// slips frames to keep each buffer at its capture time.
+///
+/// [`ClockFollower`]: drift::ClockFollower
 #[cfg(feature = "capture")]
 async fn capture_loop(
     job: &Job,
@@ -337,11 +354,13 @@ async fn capture_loop(
 ) -> Result<(), Error> {
     let input = capture.input().clone();
     let rate = input.sample_rate;
+    let channels = input.layout.channels() as usize;
     let format = AudioFormat {
         sample_rate: rate,
         layout: input.layout,
     };
     let mut encoder = start_encoder(job, input, encoding)?;
+    let mut follower = drift::ClockFollower::new(rate, channels)?;
     info!(track = %encoder.track_name(), rate, "publishing microphone");
     // The first buffer of a publication follows nothing it published.
     let mut discontinuity = true;
@@ -356,20 +375,30 @@ async fn capture_loop(
         if buffer.gap {
             // Samples went missing, so the sample count no longer follows the clock.
             encoder.reanchor();
+            follower.reanchor();
             discontinuity = true;
         }
         if buffer.data.is_empty() {
             continue;
         }
-        let mut data = Vec::with_capacity(size_of_val(&*buffer.data));
-        for sample in buffer.data.iter() {
+        let captured = captured_at(&job.clock, buffer.captured);
+        let Some(followed) = follower.follow(captured, &buffer.data)? else {
+            // The published audio already covers this buffer's time.
+            continue;
+        };
+        if followed.reanchor {
+            debug!("the microphone's capture stamps jumped, re-anchoring its audio");
+            encoder.reanchor();
+            discontinuity = true;
+        }
+        let mut data = Vec::with_capacity(size_of_val(&*followed.samples));
+        for sample in &followed.samples {
             data.extend_from_slice(&sample.to_le_bytes());
         }
-        let timestamp = captured_at(&job.clock, buffer.captured);
-        let frame = moq_audio::Frame::new(timestamp, data.into());
+        let frame = moq_audio::Frame::new(followed.timestamp, data.into());
         let starts_over = std::mem::take(&mut discontinuity);
         write(job, stats, &mut encoder, frame, || FrameNote {
-            source_timestamp: timestamp,
+            source_timestamp: captured,
             // A capture instant is at most a device buffer before now, so std's clock holds it.
             captured_at: Some(buffer.captured.into_std()),
             format,
