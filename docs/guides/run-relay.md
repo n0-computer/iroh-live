@@ -110,9 +110,6 @@ relay cannot load a certificate of your own yet. Until it can:
   latency under loss than WebTransport. A proxy on another machine needs
   `--websocket on`, since the media relay otherwise refuses tokens from
   there.
-- Or let publishers attach a relay link over `https://` to a moq-relay that
-  has a real certificate, and send browsers there. A moq-relay cannot pull
-  tickets over iroh.
 
 ## Checklist
 

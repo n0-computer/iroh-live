@@ -79,8 +79,8 @@ publisher's policy and the publication's audience decide who may read it.
 
 The ticket holds no network addresses. iroh finds them from the endpoint id:
 through DNS and [pkarr](https://pkarr.org) (signed records published to a
-DHT) on the internet, and through mDNS on a local network. That also keeps
-the QR code small.
+DHT) on the internet, and, with the default `mdns` feature, through mDNS on
+a local network. That also keeps the QR code small.
 
 A *call ticket* is a broadcast ticket for the `call` path. `irl call` prints
 one.
