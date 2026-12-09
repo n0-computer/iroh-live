@@ -95,11 +95,21 @@ carries the page and its certificate pin, so on a private media relay a
 browser's token is only as safe as the network. The media relay warns about
 this when the viewer listens beyond loopback. A page on `https://` cannot
 pin the certificate, and browsers refuse the self-signed one. The media
-relay cannot load a certificate of your own yet. Until it can, serve the
-viewer to people on a network you control over `http://`, as the media relay
-does by default. A plain `http://` page from another machine has no
-WebTransport, since it is not a secure context, so only a browser on the
-media relay's own machine can watch from such a page.
+relay cannot load a certificate of your own yet. Until it can:
+
+- Serve the viewer to people on a network you control over `http://`, as the
+  media relay does by default. A plain `http://` page from another machine
+  has no WebTransport, since it is not a secure context, so it falls back
+  to `ws://`, where the media relay refuses a token: such a viewer reads the
+  public area only, and with a token connects from the media relay's own
+  machine only.
+- Or put a TLS proxy with a real certificate in front of the HTTP port, and
+  bind that port to loopback with `--http-bind 127.0.0.1:8080`, which keeps
+  the WebSocket fallback on. Browsers load the page over `https://` and
+  connect over `wss://` through the proxy, token included, with more
+  latency under loss than WebTransport. A proxy on another machine needs
+  `--websocket on`, since the media relay otherwise refuses tokens from
+  there.
 
 ## Checklist
 

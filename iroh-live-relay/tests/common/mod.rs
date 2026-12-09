@@ -27,7 +27,7 @@ use iroh_live_node::{
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{
-    Access, Config, OwnPaths, Relay,
+    Access, Config, OwnPaths, Relay, WebSocketFallback,
     pull::{Client, Limits, Pulls},
 };
 use moq_auth::{Algorithm, Claims, Key, KeySet};
@@ -119,6 +119,21 @@ impl TestRelay {
             .parse()
             .expect("valid url")
     }
+
+    /// Returns the URL a browser without WebTransport dials, on the HTTP port QUIC shares.
+    ///
+    /// Only a relay started with [`websocket`](TestRelayBuilder::websocket)
+    /// serves it, since the test relays bind beyond loopback.
+    pub(crate) fn ws_url(&self) -> url::Url {
+        format!("ws://localhost:{}", self.noq_addr.port())
+            .parse()
+            .expect("valid url")
+    }
+
+    /// Returns the URLs a browser dials: over WebTransport, and over the WebSocket fallback.
+    pub(crate) fn browser_urls(&self) -> [url::Url; 2] {
+        [self.url(), self.ws_url()]
+    }
 }
 
 impl TestRelayBuilder {
@@ -151,6 +166,12 @@ impl TestRelayBuilder {
     /// Binds the relay's iroh endpoint with `secret_key`.
     pub(crate) fn secret_key(mut self, secret_key: iroh::SecretKey) -> Self {
         self.secret_key = Some(secret_key);
+        self
+    }
+
+    /// Serves the WebSocket fallback, as `--websocket on` does.
+    pub(crate) fn websocket(mut self) -> Self {
+        self.iroh_live_config().websocket = WebSocketFallback::On;
         self
     }
 
@@ -445,11 +466,20 @@ pub(crate) async fn browser_publishing(
     path: &str,
     token: &str,
 ) -> Box<dyn std::any::Any> {
+    browser_publishing_at(relay.url(), path, token).await
+}
+
+/// Publishes `path` as a browser that dials `url` with `token`, and returns what keeps it published.
+pub(crate) async fn browser_publishing_at(
+    url: url::Url,
+    path: &str,
+    token: &str,
+) -> Box<dyn std::any::Any> {
     let browser = moq_tokio::origin::spawn();
     let route = browser
         .route(path, origin::RouteOptions::default())
         .expect("broadcast");
-    let mut url = relay.url();
+    let mut url = url;
     url.query_pairs_mut().append_pair("jwt", token);
     let connection = noq_client().with_publisher(browser.consume()).connect(url);
     let session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;

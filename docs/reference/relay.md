@@ -25,7 +25,7 @@ warning: access is open: anyone who reaches the relay reads every broadcast on i
 http port: 4443
 iroh-live relay listening at http://localhost:4443
   WebTransport on UDP 4443; the page above connects to it for you
-  needs a browser with WebTransport: Chromium, or Firefox 153+
+  browsers without WebTransport fall back to WebSocket on TCP 4443
 ```
 
 The first SIGINT or SIGTERM drains the sessions of unidentified clients, and a second one ends
@@ -47,6 +47,7 @@ the media relay at once.
 | `--max-session <DURATION>` | `24h` | Bounds how long a session admitted with a token lasts |
 | `--max-token-lifetime <DURATION>` | `30d` | Refuses JWTs and chains that stay valid for longer, from when they are presented. `never` accepts any lifetime, and tokens that never expire |
 | `--open-pulls` | off | Lets any session that may read a ticket's path make the media relay pull it, see [Pulls](#pulls) |
+| `--websocket <WHEN>` | `auto` | Serves the WebSocket fallback for browsers without WebTransport: `auto`, `on` or `off`, see [The WebSocket fallback](#the-websocket-fallback) |
 | `-h`, `--help` | | Prints the flags |
 
 The prefix flags take a comma-separated list, such as `anon,demo`. A prefix
@@ -57,6 +58,45 @@ with the `--auth-public-*` flags, as in moq-relay. Every `--auth-*` and
 duration flags and `--auth-own-paths none`.
 
 TLS certificates are self-signed and generated at startup. There is no ACME.
+
+The HTTP port serves the web viewer to a plain GET or HEAD of `/` or of one
+of its files, and moq-relay's routes otherwise: `/certificate.sha256`,
+`/health`, `/announced`, `/fetch`, and the WebSocket fallback on every other
+path, for browsers without WebTransport.
+
+### The WebSocket fallback
+
+Browsers without WebTransport, and networks that block UDP, reach the media
+relay over a WebSocket on the HTTP port instead, with the same access rules.
+That port speaks plain HTTP, so the session is `ws://`, and a browser's
+token and media cross the network in clear, unless a TLS proxy in front of
+the port turns it into `wss://`.
+
+A private media relay refuses a token on a WebSocket session whose peer is
+not on loopback, so a token is never accepted in clear. A TLS proxy on the
+same machine reaches the media relay from loopback, so its `wss://`
+sessions keep their tokens. A session from another machine without a token
+reads the public area, which anyone may read anyway. The bundled viewer
+never sends a token over `ws://` to another machine.
+
+`--websocket auto`, the default, serves the fallback on an open media relay,
+and on a private one if its HTTP listener is on loopback, such as
+`--http-bind 127.0.0.1:8080` behind a TLS proxy on the same machine, or if
+it has a public area to read. A private media relay without a public area
+that listens beyond loopback serves no fallback, since no session from
+another machine could use it. `--websocket on` serves it anyway and accepts
+tokens on it from any peer, for a TLS proxy on another machine, and warns
+at startup unless the listener is on loopback, since without such a proxy
+tokens cross the network in clear. `--websocket off` never serves it.
+
+An `--auth-url` server decides WebSocket sessions itself. moq-relay sends
+it the transport and the peer's address, so it can refuse a token over
+`ws://` the same way.
+
+The relay checks no `Origin` on a WebSocket upgrade, as it checks none on a
+WebTransport session: any page a browser opens may connect to a media relay
+it reaches. An open media relay is meant for a network where that is fine,
+so bind it to loopback on a shared machine.
 
 ## Access
 
@@ -353,7 +393,7 @@ unidentified client like a browser, and dials the QUIC port directly:
 | Port | Protocol | Carries |
 |---|---|---|
 | 4443 | UDP | QUIC with TLS: WebTransport over HTTP/3 for browsers, and moq over raw QUIC for native clients |
-| 4443 | TCP | The web viewer, `/certificate.sha256` and moq-relay's HTTP routes, over plain HTTP |
+| 4443 | TCP | The web viewer, `/certificate.sha256`, moq-relay's HTTP routes and the WebSocket fallback for browsers, over plain HTTP |
 | chosen by iroh | UDP | The media relay's iroh endpoint, for nodes |
 
 The iroh endpoint also announces itself over mDNS, so a node on the same LAN

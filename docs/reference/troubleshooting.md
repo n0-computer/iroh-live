@@ -108,9 +108,15 @@ self-signed certificate, which only works from an `http:` page. See
 
 ### The browser connects, then fails with a 404 on `ws://`
 
-The browser has no usable WebTransport and fell back to WebSocket, which the
-media relay does not serve. Use Chromium, or Firefox 153 or newer. Safari does not
-work.
+The browser has no usable WebTransport and fell back to WebSocket, which a
+private media relay without a public area does not serve when it listens
+beyond loopback, since a `ws://` session would carry the token in clear. Use
+Chromium, or Firefox 153 or newer, or put a TLS proxy in front of the HTTP
+port, see [Run a media relay](../guides/run-relay.md). If the browser
+connects but the media relay refuses its session with "crossed the network
+in clear", the page sent its token over `ws://` from another machine: open
+it over `https://`. See
+[The WebSocket fallback](relay.md#the-websocket-fallback).
 
 ### The media relay exits with "no access setting"
 

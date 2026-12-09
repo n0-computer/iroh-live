@@ -25,6 +25,7 @@ use tracing::{Instrument, debug, info, info_span};
 
 use crate::{
     Access,
+    access::is_loopback,
     admission::{HeldPull, requested_ticket},
     pull::{self, Pulls},
     watched::unavailable,
@@ -193,6 +194,9 @@ async fn admit_one(
     let attached = admission.attached();
     let requested = requested_ticket(&request.path).map_err(|err| forbidden(err.to_string()))?;
     let session = session_of(request, attached).map_err(forbidden)?;
+    if session.presents_credential() {
+        check_cleartext_token(request, access.cleartext_tokens).map_err(forbidden)?;
+    }
     // A ticket's session is decided at the ticket's broadcast path.
     let decided_at = match &requested {
         Some((_, ticket)) => format!("/{}", ticket.path()),
@@ -306,6 +310,30 @@ fn session_of(request: &moq_auth::Request, attached: bool) -> Result<SessionRequ
         _ => request.path.clone(),
     };
     Ok(SessionRequest::from_setup(&target, token))
+}
+
+/// Refuses a credential that a WebSocket session from another machine presents, unless `anywhere`.
+///
+/// The HTTP port speaks plain HTTP, so such a session's `ws://` URL or SETUP
+/// carried the token across the network in clear. A TLS proxy on the same
+/// machine reaches the relay from loopback, so its `wss://` sessions pass.
+/// `--websocket on` sets `anywhere`, for a TLS proxy on another machine.
+///
+/// # Errors
+///
+/// Fails for a WebSocket session whose peer is not on loopback, or unknown.
+fn check_cleartext_token(request: &moq_auth::Request, anywhere: bool) -> Result<(), String> {
+    let local = request
+        .remote
+        .is_some_and(|remote| is_loopback(remote.ip()));
+    if request.transport != moq_auth::Transport::WebSocket || anywhere || local {
+        return Ok(());
+    }
+    Err(
+        "a token over ws:// from another machine crossed the network in clear; \
+         open the page over https"
+            .to_owned(),
+    )
 }
 
 /// Returns moq-relay's error for `rejection`: unavailable for the retryable code, forbidden otherwise.
@@ -466,5 +494,32 @@ mod tests {
         access
             .decide_unidentified(&forged, "/", Event::Connect)
             .expect_err("a token that does not verify");
+    }
+    /// A token on a WebSocket session from another machine crossed the network in clear, so it is refused unless `--websocket on` takes it.
+    #[test]
+    fn a_websocket_token_from_another_machine_is_refused() {
+        let session = |transport, remote: &str| {
+            let mut request = moq_auth::Request::new("relay", transport, "/demo");
+            request.remote = Some(remote.parse().expect("an address"));
+            request
+        };
+        let ws = moq_auth::Transport::WebSocket;
+        let quic = moq_auth::Transport::Quic;
+        for remote in ["127.0.0.1:5000", "[::1]:5000", "[::ffff:127.0.0.1]:5000"] {
+            check_cleartext_token(&session(ws, remote), false).expect(remote);
+        }
+        for remote in [
+            "192.168.1.10:5000",
+            "[fd00::1]:5000",
+            "[::ffff:192.168.1.10]:5000",
+        ] {
+            let err = check_cleartext_token(&session(ws, remote), false).expect_err(remote);
+            assert!(err.contains("in clear"), "{err}");
+            check_cleartext_token(&session(ws, remote), true).expect("--websocket on");
+            check_cleartext_token(&session(quic, remote), false).expect("WebTransport");
+        }
+        let mut unknown = session(ws, "127.0.0.1:5000");
+        unknown.remote = None;
+        check_cleartext_token(&unknown, false).expect_err("no peer address");
     }
 }

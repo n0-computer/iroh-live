@@ -53,9 +53,12 @@ https://relay.example/?name=<TICKET>#jwt=<TOKEN>
 The viewer removes the token from the address bar and sends it only to the
 media relay that served the page. It does not send a token from a plain
 `http://` page on another machine, since such a page has no WebTransport,
-and its WebSocket fallback would carry the token in clear. Browsers present
-JWTs only: rcan chains are for iroh clients. See
-[Run a media relay](run-relay.md) and
+and its WebSocket fallback would carry the token in clear. Opened without a
+token, such a page reads a public area over the fallback. Behind a TLS
+proxy the page is `https://`, and the viewer connects over the WebSocket
+fallback as `wss://`, since the browser does not trust the media relay's
+self-signed WebTransport certificate there. Browsers present JWTs only:
+rcan chains are for iroh clients. See [Run a media relay](run-relay.md) and
 [Use tokens](../advanced/tokens.md#on-the-media-relay).
 
 ## Push instead of pull
@@ -85,13 +88,20 @@ browser has no endpoint id.
 
 ## Browser support
 
-The viewer needs WebTransport. Chromium works, and Firefox needs version 153
-or newer. Safari does not work. Earlier Firefox versions allow only two
-concurrent streams that the server opens
+The viewer prefers WebTransport, which Chromium and Firefox 153 or newer
+offer. Other browsers, and networks that block UDP, fall back to WebSocket
+on the same HTTP port, which carries the same session over TCP with more
+latency under loss. Earlier Firefox versions allow only two concurrent
+streams that the server opens
 ([bug 2046262](https://bugzilla.mozilla.org/show_bug.cgi?id=2046262)), so
-`@moq/net` refuses them and falls back to WebSocket, which this media relay
-does not serve. The connection then fails with a 404 on
-`ws://localhost:4443/<name>`.
+`@moq/net` uses WebSocket there too.
+
+The fallback is plain `ws://` unless a TLS proxy fronts the HTTP port. A
+private media relay refuses a token on it from another machine, so there a
+browser without WebTransport reads only the public area, and a private
+media relay without a public area that listens beyond loopback serves no
+fallback. See
+[The WebSocket fallback](../reference/relay.md#the-websocket-fallback).
 
 ## The web client
 
