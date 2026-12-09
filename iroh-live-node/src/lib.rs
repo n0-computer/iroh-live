@@ -74,7 +74,8 @@
 //!
 //! [`Node::subscribe_ticket`] claims a [`BroadcastTicket`]'s path for its peer
 //! with [`Node::claim_path`], which widens the peer's grant to exactly that
-//! path while the subscription lives. The peer has to own the path (see
+//! path while the subscription lives, unless the path meets a
+//! [`peer_group`]'s root. The peer has to own the path (see
 //! [`NodeConfig::paths`]), so a claim never overlaps another peer's paths.
 //!
 //! The grants also keep one publisher from taking over another's readers. moq
@@ -113,6 +114,7 @@ mod handshake;
 mod link;
 mod node;
 mod paths;
+pub mod peer_group;
 pub mod policy;
 mod preset;
 mod publish;

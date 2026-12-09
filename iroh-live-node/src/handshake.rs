@@ -3,14 +3,17 @@
 use std::sync::Arc;
 
 use iroh::{EndpointAddr, EndpointId, endpoint::Connection};
-use moq_ext_access::Viewer;
 use moq_net::{NodeId, SessionError, auth, origin};
 use n0_error::e;
 use tracing::{info, warn};
 
 use crate::{
-    ConnectOptions, Direction, Error, Grant, SessionRequest, admission::authorize, node::Shared,
-    policy::Authorization, state::served, transport,
+    ConnectOptions, Direction, Error, SessionRequest,
+    admission::authorize,
+    node::Shared,
+    policy::Authorization,
+    state::{Authorized, served},
+    transport,
 };
 
 /// Returns the moq node id a link's session with the node `id` is pinned to, which attributes its routes to the link.
@@ -29,21 +32,25 @@ pub(crate) fn node_id(id: &EndpointId) -> NodeId {
     NodeId::new(value.max(1)).expect("at least one")
 }
 
-/// Authorizes `auth` for what a direct session with `peer` may see now.
+/// Authorizes `auth` for what a direct session with `peer` may see now, under `authorization`.
 ///
 /// Called before the session starts, so its first announcements already keep
 /// to the grant. The node re-authorizes it as its publications change.
+/// `forwarder` tells a session the peer dialed as a forwarder.
 pub(crate) fn authorize_direct(
     shared: &Shared,
     auth: &auth::Handle,
     peer: EndpointId,
-    grant: &Grant,
+    forwarder: bool,
+    authorization: &Authorization,
 ) {
-    let view = shared
-        .state
-        .lock()
-        .expect("poisoned")
-        .link_view(Viewer::Direct(&peer), grant);
+    let authorized = Authorized::new(authorization.clone());
+    let view =
+        shared
+            .state
+            .lock()
+            .expect("poisoned")
+            .direct_grant(&peer, forwarder, Some(&authorized));
     auth.authorize(&view);
 }
 
@@ -59,6 +66,8 @@ pub(crate) fn subscriber(shared: &Shared) -> origin::Producer {
 /// Everything a session needs to run, produced by a dial or an admission.
 pub(crate) struct SessionParts {
     pub(crate) peer: EndpointId,
+    /// Whether the peer dialed the session as a forwarder.
+    pub(crate) forwarder: bool,
     pub(crate) connection: Connection,
     pub(crate) direction: Direction,
     /// What the policy decided for the session before the handshake.
@@ -95,10 +104,11 @@ pub(crate) async fn dial_session(
             .await?;
     let connection = transport.connection().clone();
     let auth = auth::Handle::new();
-    authorize_direct(&shared, &auth, peer_id, &authorization.grant);
+    authorize_direct(&shared, &auth, peer_id, false, &authorization);
     let (moq, driver) = client_handshake(
         transport,
         &options,
+        shared.forwarder,
         peer_id,
         &served(&shared.table),
         Some(subscriber(&shared)),
@@ -113,6 +123,7 @@ pub(crate) async fn dial_session(
     })?;
     Ok(SessionParts {
         peer: peer_id,
+        forwarder: false,
         connection,
         direction: Direction::Dialed,
         authorization,
@@ -127,12 +138,15 @@ pub(crate) async fn dial_session(
 /// Completes the MoQ handshake as the client, over a transport this node dialed.
 ///
 /// Offers `publish` to the peer within what `auth` authorizes and, if given,
-/// writes what the peer announces to `subscriber`. Fails with
+/// writes what the peer announces to `subscriber`. As a `forwarder`, the
+/// SETUP path carries [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE).
+/// Fails with
 /// [`moq_net::Error::Timeout`] after [`transport::HANDSHAKE_TIMEOUT`], as the
 /// accepting side does.
 pub(crate) async fn client_handshake(
     transport: transport::Transport,
     options: &ConnectOptions,
+    forwarder: bool,
     peer: EndpointId,
     publish: &origin::Consumer,
     subscriber: Option<origin::Producer>,
@@ -157,10 +171,13 @@ pub(crate) async fn client_handshake(
     }
     // The SETUP of moq-lite-06, the newest version a node dials with, has no
     // token field, so the token also rides the setup path.
-    if options.path.is_some() || options.token.is_some() {
+    if options.path.is_some() || options.token.is_some() || forwarder {
         let target = moq_ext_access::token::setup_url(
             options.path.as_deref().unwrap_or_default(),
             options.token.as_ref().map(auth::Token::as_str),
+            forwarder
+                .then_some(moq_ext_access::FORWARDER_ROLE)
+                .as_slice(),
         );
         match url::Url::parse(&format!("moqt://iroh{target}")) {
             Ok(url) => client = client.with_url(url),

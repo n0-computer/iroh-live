@@ -384,9 +384,13 @@ impl Pulls {
     /// Panics when called outside a Tokio runtime.
     #[must_use]
     pub fn new(endpoint: iroh::Endpoint, cluster: Cluster, ownership: Ownership) -> Self {
-        // The pull node's claims follow `ownership` too, next to the live
-        // paths that place nothing here, so a rule of another root still pulls.
+        // A forwarder: a publisher offers the pull node only what may be
+        // carried on to others, never a `Peers` publication, even one whose
+        // set names this relay. Its claims follow `ownership` too, next to
+        // the live paths that place nothing here, so a rule of another root
+        // still pulls.
         let config = NodeConfig::default()
+            .with_forwarder()
             .with_policy(policy::Open(Grant::nothing()))
             .with_table(cluster.origin.clone())
             .with_paths((LivePaths::default(), ownership.clone()));

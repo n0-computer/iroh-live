@@ -416,6 +416,7 @@ impl Actor {
     fn add_link(&mut self, parts: SessionParts) -> (Session, moq_net::Driver) {
         let SessionParts {
             peer,
+            forwarder,
             connection,
             direction,
             authorization,
@@ -452,6 +453,7 @@ impl Actor {
             LinkEntry {
                 role: LinkRole::Direct {
                     peer,
+                    forwarder,
                     authorized: (!stale).then(|| Authorized::new(authorization.clone())),
                 },
                 hop,

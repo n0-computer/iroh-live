@@ -14,19 +14,25 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, Weak},
     time::SystemTime,
 };
 
 use iroh::EndpointId;
-use moq_ext_access::Viewer;
+use moq_ext_access::{PeerGroupId, Viewer};
 use moq_net::{NodeId, Path, Prefix, Prefixes, auth, origin};
+use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::Watchable;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::{
-    Grant, LinkId, LinkKind, link::LatestSample, policy::Authorization, publish::AudienceKind,
+    Error, Grant, LinkId, LinkKind, LivePaths, PathOwnership,
+    link::LatestSample,
+    peer_group::PeerGroupInner,
+    policy::Authorization,
+    publish::{Audience, AudienceKind},
 };
 
 /// The node's publications and links.
@@ -47,6 +53,33 @@ pub(crate) struct State {
     /// carry rights from before the call, so it registers with nothing and
     /// is decided again.
     pub(crate) reauthorized: u64,
+    /// The node's peer groups, by id.
+    pub(crate) peer_groups: BTreeMap<PeerGroupId, PeerGroupEntry>,
+}
+
+/// One peer group, as the grants read it.
+#[derive(derive_more::Debug)]
+pub(crate) struct PeerGroupEntry {
+    pub(crate) root: Path,
+    /// Places a member's paths under the root: `<root>/<member>`.
+    pub(crate) paths: Arc<LivePaths>,
+    /// Counts the live handles, so `Node::peer_group` refuses a root whose peer group lives.
+    #[debug(skip)]
+    pub(crate) group: Weak<PeerGroupInner>,
+    pub(crate) members: BTreeSet<EndpointId>,
+    /// Whether every member may publish anywhere under the root.
+    pub(crate) open_paths: bool,
+}
+
+impl PeerGroupEntry {
+    /// Returns what `peer` may publish under the root: its own paths, all of it, or nothing.
+    fn publish_of(&self, peer: &EndpointId) -> Prefixes {
+        match (self.members.contains(peer), self.open_paths) {
+            (false, _) => Prefixes::new(),
+            (true, true) => self.paths.domain(),
+            (true, false) => self.paths.owned_paths(peer),
+        }
+    }
 }
 
 /// A direct session's authorization, as the node applies it.
@@ -76,14 +109,6 @@ impl Authorized {
             lapsed,
             expires,
             authorization,
-        }
-    }
-
-    /// Returns the grant the session takes now: nothing once the authorization lapsed.
-    fn grant(&self) -> Grant {
-        match self.lapsed {
-            true => Grant::nothing(),
-            false => self.authorization.grant.clone(),
         }
     }
 }
@@ -155,6 +180,8 @@ pub(crate) enum LinkRole {
     /// A direct session with `peer`, which takes its rights from the policy.
     Direct {
         peer: EndpointId,
+        /// Whether the peer dialed the session as a forwarder, which sees `Granted` publications only.
+        forwarder: bool,
         /// What the policy decided for the session.
         ///
         /// `None` for a session that may do nothing: after a rejection, while
@@ -399,10 +426,41 @@ impl State {
         let Some(link) = self.links.get(&id) else {
             return Grant::nothing();
         };
-        let base = link
-            .authorized()
-            .map_or_else(Grant::nothing, Authorized::grant);
+        let base = match (link.peer(), admitted(link.authorized())) {
+            (Some(peer), Some(base)) => self.member_grant(peer, base),
+            _ => Grant::nothing(),
+        };
         self.effective_grant(link.peer(), &base)
+    }
+
+    /// Returns `base` as the peer groups shape it for `peer`.
+    ///
+    /// Under a peer group's root the peer group decides alone, whatever
+    /// `base` grants there: a member may publish under `<root>/<peer>`, or
+    /// anywhere under the root with open paths, and anyone else nothing. A
+    /// member may also read everything under the root. A prefix of `base`
+    /// above a root, such as the empty one, stays whole, since a grant cannot
+    /// leave a subtree out.
+    fn member_grant(&self, peer: &EndpointId, mut base: Grant) -> Grant {
+        for peer_group in self.peer_groups.values() {
+            let root = peer_group.paths.domain();
+            let own = peer_group.publish_of(peer);
+            let mut publish: Prefixes = std::mem::take(&mut base.publish)
+                .into_iter()
+                .flat_map(|prefix| match root.matches(prefix.as_str()) {
+                    true => Prefixes::from(prefix).intersect(&own),
+                    // TODO(upstream): a moq grant that carried excluded
+                    // prefixes could leave the root out of a prefix above it.
+                    false => Prefixes::from(prefix),
+                })
+                .collect();
+            publish.extend(own);
+            base.publish = publish;
+            if peer_group.members.contains(peer) {
+                base.subscribe.extend(root);
+            }
+        }
+        base
     }
 
     /// Adds one claim on `path` for `peer`, and widens the peer's links to it.
@@ -446,7 +504,9 @@ impl State {
     /// Returns `base` widened by the claimed paths of `peer` it does not cover yet.
     ///
     /// A claimed path that `base` already lets the peer publish adds nothing,
-    /// but stays recorded, so it takes effect if the base narrows.
+    /// but stays recorded, so it takes effect if the base narrows. So does a
+    /// claimed path at, under or above a peer group's root, where the peer
+    /// group decides alone.
     pub(crate) fn effective_grant(&self, peer: Option<&EndpointId>, base: &Grant) -> Grant {
         let Some(paths) = peer.and_then(|peer| self.claims.get(peer)) else {
             return base.clone();
@@ -454,6 +514,7 @@ impl State {
         paths
             .keys()
             .filter(|path| !base.allows_publish(path.as_str()))
+            .filter(|path| self.peer_group_overlapping(path).is_none())
             .fold(base.clone(), |grant, path| {
                 grant
                     .with_publish_prefix(path.as_str())
@@ -507,23 +568,44 @@ impl State {
     /// authorization, or with a lapsed one, may do nothing. A standby session
     /// may announce nothing (see [`Self::is_standby`]). The grant carries the
     /// authorization's expiry.
-    fn link_grant(&self, id: LinkId, link: &LinkEntry) -> auth::Grant {
+    pub(crate) fn link_grant(&self, id: LinkId, link: &LinkEntry) -> auth::Grant {
         match &link.role {
             LinkRole::Relay { .. } => self.link_view(Viewer::Relay, &Grant::everything()),
-            LinkRole::Direct { peer, authorized } => {
-                let base = authorized
-                    .as_ref()
-                    .map_or_else(Grant::nothing, Authorized::grant);
-                let mut grant = self.link_view(Viewer::Direct(peer), &base);
+            LinkRole::Direct {
+                peer,
+                forwarder,
+                authorized,
+            } => {
+                let mut grant = self.direct_grant(peer, *forwarder, authorized.as_ref());
                 if self.is_standby(id, peer) {
                     grant.publish = Default::default();
                 }
-                grant.expires = authorized
-                    .as_ref()
-                    .and_then(|authorized| authorized.expires);
                 grant
             }
         }
+    }
+
+    /// Returns the moq grant of a direct session with `peer`, before standby.
+    ///
+    /// The peer groups shape what `authorized` grants, and a missing or
+    /// lapsed authorization grants nothing. A session the peer dialed as a
+    /// forwarder sees `Granted` publications only. The grant carries the
+    /// authorization's expiry.
+    pub(crate) fn direct_grant(
+        &self,
+        peer: &EndpointId,
+        forwarder: bool,
+        authorized: Option<&Authorized>,
+    ) -> auth::Grant {
+        let base =
+            admitted(authorized).map_or_else(Grant::nothing, |base| self.member_grant(peer, base));
+        let viewer = match forwarder {
+            true => Viewer::Forwarder(peer),
+            false => Viewer::Direct(peer),
+        };
+        let mut grant = self.link_view(viewer, &base);
+        grant.expires = authorized.and_then(|authorized| authorized.expires);
+        grant
     }
 
     /// Returns the moq grant of a link, from the publications it may see.
@@ -534,13 +616,15 @@ impl State {
     /// forwards.
     pub(crate) fn link_view(&self, viewer: Viewer<'_, EndpointId>, base: &Grant) -> auth::Grant {
         let peer = match viewer {
-            Viewer::Direct(peer) => Some(peer),
-            Viewer::Relay => None,
+            Viewer::Direct(peer) | Viewer::Forwarder(peer) => Some(peer),
+            // A media relay. A new viewer kind needs its own arm here, or it
+            // publishes everything.
+            _ => None,
         };
         let base = &self.effective_grant(peer, base);
-        let publish = match viewer {
-            Viewer::Direct(_) => base.publish.clone(),
-            Viewer::Relay => Prefixes::all(),
+        let publish = match peer {
+            Some(_) => base.publish.clone(),
+            None => Prefixes::all(),
         };
         let subscribe = moq_ext_access::visible_paths(
             self.publications
@@ -553,6 +637,120 @@ impl State {
         grant.publish = publish;
         grant.subscribe = subscribe;
         grant
+    }
+
+    /// Fails if a new peer group at `root` would overlap another peer group or a publication.
+    ///
+    /// A peer group's root may neither cover nor lie under another peer
+    /// group's root, and no publication may exist under it yet: one there
+    /// is for another audience, or for a peer group that ended, which must
+    /// not reach the new one's members.
+    pub(crate) fn check_peer_group_root(&self, root: &Path) -> Result<(), Error> {
+        if let Some(other) = self.peer_group_overlapping(root) {
+            return Err(e!(Error::PeerGroupOverlap {
+                root: root.clone(),
+                other: other.root.clone()
+            }));
+        }
+        if let Some(publication) = self
+            .publications
+            .values()
+            .find(|publication| publication.path.has_prefix(root))
+        {
+            return Err(e!(Error::NotPeerGroupAudience {
+                path: publication.path.clone(),
+                root: Some(root.clone())
+            }));
+        }
+        Ok(())
+    }
+
+    /// Returns the peer group whose root covers `path` or lies under it, if any.
+    fn peer_group_overlapping(&self, path: &Path) -> Option<&PeerGroupEntry> {
+        self.peer_groups.values().find(|peer_group| {
+            path.has_prefix(&peer_group.root) || peer_group.root.has_prefix(path)
+        })
+    }
+
+    /// Reports whether `path` lies under a peer group's root.
+    pub(crate) fn in_peer_group(&self, path: &Path) -> bool {
+        self.peer_groups
+            .values()
+            .any(|peer_group| path.has_prefix(&peer_group.root))
+    }
+
+    /// Returns `audience` as of now, with a peer group's members from the registry.
+    ///
+    /// A peer group that does not exist has no members.
+    pub(crate) fn audience_kind(&self, audience: &Audience) -> AudienceKind {
+        AudienceKind::of(audience, |id| self.peer_group_members(id))
+    }
+
+    /// Returns the members of peer group `id`, or none if it does not exist.
+    fn peer_group_members(&self, id: &PeerGroupId) -> BTreeSet<EndpointId> {
+        self.peer_groups
+            .get(id)
+            .map(|peer_group| peer_group.members.clone())
+            .unwrap_or_default()
+    }
+
+    /// Sets the audience of each publication for peer group `id` to its current members.
+    fn refresh_peer_group_audiences(&mut self, id: PeerGroupId) {
+        let members = self.peer_group_members(&id);
+        for entry in self.publications.values_mut() {
+            if let AudienceKind::PeerGroup(peer_group, current) = &mut entry.audience
+                && *peer_group == id
+            {
+                current.clone_from(&members);
+            }
+        }
+    }
+
+    /// Adds peer group `id`, and re-authorizes every link, whose grants it shapes under its root.
+    pub(crate) fn add_peer_group(&mut self, id: PeerGroupId, peer_group: PeerGroupEntry) {
+        self.peer_groups.insert(id, peer_group);
+        self.authorize_all();
+    }
+
+    /// Removes peer group `id`, and re-authorizes every link.
+    ///
+    /// Its publications stay, and reach nobody from now on.
+    pub(crate) fn remove_peer_group(&mut self, id: PeerGroupId) {
+        let Some(peer_group) = self.peer_groups.remove(&id) else {
+            return;
+        };
+        let orphaned = self
+            .publications
+            .values()
+            .filter(|entry| matches!(entry.audience, AudienceKind::PeerGroup(of, _) if of == id))
+            .count();
+        match orphaned {
+            0 => info!(root = %peer_group.root, "peer group ended"),
+            _ => warn!(
+                root = %peer_group.root,
+                orphaned,
+                "peer group ended while publications for it live, which now reach nobody"
+            ),
+        }
+        self.refresh_peer_group_audiences(id);
+        self.authorize_all();
+    }
+
+    /// Replaces the member list of peer group `id`, and re-authorizes every link.
+    pub(crate) fn set_peer_group_members(
+        &mut self,
+        id: PeerGroupId,
+        members: BTreeSet<EndpointId>,
+    ) {
+        let Some(peer_group) = self.peer_groups.get_mut(&id) else {
+            return;
+        };
+        if peer_group.members == members {
+            return;
+        }
+        peer_group.members = members;
+        self.refresh_peer_group_audiences(id);
+        self.authorize_all();
     }
 
     /// Returns the link whose peer carries `hop`, if any.
@@ -577,6 +775,13 @@ pub(crate) fn served(table: &origin::Producer) -> origin::Consumer {
     table.consume().local()
 }
 
+/// Returns the grant of an admitted session: `None` without an authorization or once it lapsed.
+fn admitted(authorized: Option<&Authorized>) -> Option<Grant> {
+    authorized
+        .filter(|authorized| !authorized.lapsed)
+        .map(|authorized| authorized.authorization.grant.clone())
+}
+
 /// Reports whether `path` lies strictly beneath `upper`.
 fn beneath(path: &Path, upper: &Path) -> bool {
     path != upper
@@ -589,13 +794,20 @@ fn beneath(path: &Path, upper: &Path) -> bool {
 /// Reports whether a publication for `lower` beneath one for `upper` hides
 /// the upper one from a link that `upper` admits.
 ///
-/// A media relay sees only `Granted` publications, so a `Peers` one beneath a
-/// `Granted` one always hides it from media relays.
+/// A media relay sees only `Granted` publications, so a `Peers` or
+/// `PeerGroup` one beneath a `Granted` one always hides it from media relays.
+/// Beneath a `Peers` or `PeerGroup` one, it hides the upper one from the
+/// peers that the upper one admits and the lower one does not.
 fn hides(lower: &AudienceKind, upper: &AudienceKind) -> bool {
-    match (lower, upper) {
-        (AudienceKind::Granted, _) => false,
-        (AudienceKind::Peers(_), AudienceKind::Granted) => true,
-        (AudienceKind::Peers(lower), AudienceKind::Peers(upper)) => !upper.is_subset(lower),
+    let lower = match lower {
+        AudienceKind::Granted => return false,
+        AudienceKind::Peers(lower) | AudienceKind::PeerGroup(_, lower) => lower,
+        // An audience this node does not know may admit anyone, so assume it hides.
+        _ => return true,
+    };
+    match upper {
+        AudienceKind::Peers(upper) | AudienceKind::PeerGroup(_, upper) => !upper.is_subset(lower),
+        _ => true,
     }
 }
 
@@ -684,9 +896,19 @@ mod tests {
             hop: node_id(&peer),
             ..link(LinkRole::Direct {
                 peer,
+                forwarder: false,
                 authorized: Some(Authorized::new(grant.into())),
             })
         }
+    }
+
+    /// Returns a session that `peer` dialed as a forwarder, whose session holds `grant`.
+    fn forwarder(peer: EndpointId, grant: Grant) -> LinkEntry {
+        let mut link = direct_with(peer, grant);
+        if let LinkRole::Direct { forwarder, .. } = &mut link.role {
+            *forwarder = true;
+        }
+        link
     }
 
     /// Returns a relay link whose routes enter the table.
@@ -1002,6 +1224,269 @@ mod tests {
             grant: Grant::everything(),
             expires: Some(SystemTime::now() - std::time::Duration::from_secs(1)),
         };
-        assert_eq!(Authorized::new(expired).grant(), Grant::nothing());
+        assert!(admitted(Some(&Authorized::new(expired))).is_none());
+    }
+
+    /// The id of the peer group the peer group tests use.
+    const PEER_GROUP: PeerGroupId = PeerGroupId(9);
+
+    /// Adds peer group [`PEER_GROUP`] at `party`, with `members`.
+    fn add_peer_group(state: &mut State, members: &[EndpointId]) {
+        add_peer_group_at(state, "party", members);
+    }
+
+    /// Adds peer group [`PEER_GROUP`] at `root`, with `members`.
+    fn add_peer_group_at(state: &mut State, root: &str, members: &[EndpointId]) {
+        state.add_peer_group(
+            PEER_GROUP,
+            PeerGroupEntry {
+                root: Path::new(root).expect("a path"),
+                paths: Arc::new(LivePaths::with_root(root.parse().expect("a prefix"))),
+                group: Weak::new(),
+                members: members.iter().copied().collect(),
+                open_paths: false,
+            },
+        );
+    }
+
+    /// Returns a grant that lets a peer publish under each of `prefixes`.
+    fn publish_under(prefixes: &[&str]) -> Grant {
+        let mut grant = Grant::nothing();
+        grant.publish = prefixes
+            .iter()
+            .map(|prefix| prefix.parse::<Prefix>().expect("a prefix"))
+            .collect();
+        grant
+    }
+
+    #[test]
+    fn a_member_publishes_only_its_own_paths_by_default() {
+        let mut state = State::default();
+        let (peer, other) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        add_peer_group(&mut state, &[peer, other]);
+        add(&mut state, LinkId(1), direct_with(peer, Grant::nothing()));
+        let grant = |state: &State| grant_of(state, LinkId(1));
+        assert!(grant(&state).publish.matches(&format!("party/{peer}/cam")));
+        assert!(
+            !grant(&state).publish.matches(&format!("party/{other}/cam")),
+            "another member's path"
+        );
+        assert!(
+            !grant(&state).publish.matches("party/cam"),
+            "a path outside every member's subtree"
+        );
+        assert_eq!(
+            state.session_grant(LinkId(1)).publish,
+            grant(&state).publish,
+            "the session reports the grant its link applies"
+        );
+
+        state
+            .peer_groups
+            .get_mut(&PEER_GROUP)
+            .expect("the peer group")
+            .open_paths = true;
+        state.authorize_all();
+        assert!(
+            grant(&state).publish.matches(&format!("party/{other}/cam")),
+            "with open paths"
+        );
+    }
+
+    /// Under a peer group's root, the peer group decides alone what each peer may publish.
+    #[test]
+    fn a_peer_group_root_keeps_each_peer_to_its_own_paths_whatever_the_policy_grants() {
+        let mut state = State::default();
+        let (member, other, outsider) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        add_peer_group(&mut state, &[member, other]);
+        let policy = publish_under(&["party", "elsewhere"]);
+        add(&mut state, LinkId(1), direct_with(member, policy.clone()));
+        add(&mut state, LinkId(2), direct_with(outsider, policy));
+        let member_grant = grant_of(&state, LinkId(1));
+        assert!(member_grant.publish.matches(&format!("party/{member}/cam")));
+        assert!(
+            !member_grant.publish.matches(&format!("party/{other}/cam")),
+            "the policy's grant on the root does not reach another member's paths"
+        );
+        assert!(!member_grant.publish.matches("party/cam"));
+        assert!(
+            member_grant.publish.matches("elsewhere/cam"),
+            "beside the root"
+        );
+        let outsider_grant = grant_of(&state, LinkId(2));
+        assert!(
+            !outsider_grant
+                .publish
+                .matches(&format!("party/{outsider}/cam")),
+            "a peer outside the peer group publishes nothing under its root"
+        );
+        assert!(outsider_grant.publish.matches("elsewhere/cam"));
+        assert_eq!(
+            state.session_grant(LinkId(2)).publish,
+            outsider_grant.publish,
+            "the session reports the grant its link applies"
+        );
+    }
+
+    /// A ticket claim widens nothing at, under or above a peer group's root.
+    #[test]
+    fn a_claim_never_widens_a_grant_under_a_peer_group_root() {
+        let (host, member, outsider) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let path = |path: String| Path::new(&path).expect("a path");
+
+        let mut state = State::default();
+        add_peer_group(&mut state, &[member]);
+        add(
+            &mut state,
+            LinkId(1),
+            direct_with(outsider, Grant::nothing()),
+        );
+        let cam = path(format!("party/{outsider}/cam"));
+        state.claim_path(outsider, &cam).expect("claimed");
+        assert!(
+            !grant_of(&state, LinkId(1)).publish.matches(cam.as_str()),
+            "a claim lets a peer outside the peer group publish under its root"
+        );
+        assert_eq!(
+            state.session_grant(LinkId(1)).publish,
+            grant_of(&state, LinkId(1)).publish
+        );
+        state.remove_peer_group(PEER_GROUP);
+        assert!(
+            grant_of(&state, LinkId(1)).publish.matches(cam.as_str()),
+            "the claim stays recorded and applies once the peer group ends"
+        );
+
+        let mut state = State::default();
+        add_peer_group_at(&mut state, &format!("party/{host}"), &[host, member]);
+        add(&mut state, LinkId(1), direct_with(host, Grant::nothing()));
+        state
+            .claim_path(host, &path(format!("party/{host}")))
+            .expect("claimed");
+        let grant = grant_of(&state, LinkId(1));
+        assert!(
+            !grant.publish.matches(&format!("party/{host}/{member}/cam")),
+            "a claim on the root lets the host publish in another member's name"
+        );
+        assert!(grant.publish.matches(&format!("party/{host}/{host}/cam")));
+
+        let mut state = State::default();
+        add_peer_group_at(&mut state, &format!("party/{host}/g"), &[host, member]);
+        add(&mut state, LinkId(1), direct_with(host, Grant::nothing()));
+        state
+            .claim_path(host, &path(format!("party/{host}")))
+            .expect("claimed");
+        let grant = grant_of(&state, LinkId(1));
+        assert!(
+            !grant
+                .publish
+                .matches(&format!("party/{host}/g/{member}/cam")),
+            "a claim above the root lets the host publish in another member's name"
+        );
+        assert!(grant.publish.matches(&format!("party/{host}/g/{host}/cam")));
+    }
+
+    #[test]
+    fn a_peer_group_never_widens_a_rejected_or_lapsed_session() {
+        let mut state = State::default();
+        let peer = SecretKey::generate().public();
+        add_peer_group(&mut state, &[peer]);
+        add(&mut state, LinkId(1), direct_with(peer, Grant::nothing()));
+        state.decided(LinkId(1), None);
+        let path = format!("party/{peer}/cam");
+        assert!(!grant_of(&state, LinkId(1)).publish.matches(&path));
+        assert!(!state.session_grant(LinkId(1)).publish.matches(&path));
+    }
+
+    #[tokio::test]
+    async fn a_peer_group_publication_follows_the_member_list() {
+        let table = Table::new();
+        let mut state = State::default();
+        let peer = SecretKey::generate().public();
+        add_peer_group(&mut state, &[]);
+        add(
+            &mut state,
+            LinkId(1),
+            direct_with(peer, Grant::everything()),
+        );
+        let audience = state.audience_kind(&Audience::PeerGroup(PEER_GROUP));
+        state.add_publication(10, table.publication("party/me/cam", audience));
+        let sees = |state: &State| grant_of(state, LinkId(1)).subscribe.matches("party/me/cam");
+        assert!(!sees(&state), "not a member yet");
+        state.set_peer_group_members(PEER_GROUP, BTreeSet::from([peer]));
+        assert!(sees(&state), "a member");
+        state.remove_peer_group(PEER_GROUP);
+        assert!(!sees(&state), "the peer group ended");
+        assert!(
+            state
+                .check_peer_group_root(&Path::new("party").expect("a path"))
+                .is_err(),
+            "a new peer group at the root would adopt the old one's publication"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forwarder_session_lists_granted_publications_only() {
+        let table = Table::new();
+        let mut state = State::default();
+        let peer = SecretKey::generate().public();
+        add_peer_group(&mut state, &[peer]);
+        add(&mut state, LinkId(1), forwarder(peer, Grant::everything()));
+        let members = BTreeSet::from([peer]);
+        state.add_publication(
+            10,
+            table.publication(
+                "party/me/cam",
+                AudienceKind::PeerGroup(PEER_GROUP, members.clone()),
+            ),
+        );
+        state.add_publication(
+            11,
+            table.publication("private", AudienceKind::Peers(members)),
+        );
+        state.add_publication(12, table.publication("public", AudienceKind::Granted));
+        let grant = grant_of(&state, LinkId(1));
+        assert!(!grant.subscribe.matches("party/me/cam"));
+        assert!(!grant.subscribe.matches("private"));
+        assert!(grant.subscribe.matches("public"));
+        assert_eq!(
+            state.session_grant(LinkId(1)).publish,
+            grant.publish,
+            "the session reports the grant its link applies"
+        );
+    }
+
+    /// A forwarder session and a plain one with the same peer share one announcing session.
+    ///
+    /// Both sides then agree on which session carries announcements, and a
+    /// path the peer announces arrives once.
+    #[test]
+    fn a_forwarder_session_and_a_plain_one_with_a_peer_announce_through_one() {
+        let mut state = State::default();
+        let peer = SecretKey::generate().public();
+        add(&mut state, LinkId(1), forwarder(peer, Grant::everything()));
+        add(
+            &mut state,
+            LinkId(2),
+            direct_with(peer, Grant::everything()),
+        );
+        assert!(grant_of(&state, LinkId(1)).publish.matches("live/cam"));
+        assert!(
+            grant_of(&state, LinkId(2)).publish.is_empty(),
+            "the newer session is a standby"
+        );
+        state.remove_link(LinkId(1));
+        assert!(grant_of(&state, LinkId(2)).publish.matches("live/cam"));
     }
 }

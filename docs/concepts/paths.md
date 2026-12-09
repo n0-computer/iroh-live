@@ -56,8 +56,10 @@ runs rooms lets each peer publish there with
 ## Placing a broadcast
 
 Besides `node.publish(name)`, the builder's `.paths(convention)` places a
-name with another convention, and `node.publish_at(path)` publishes at exactly
-`path`. A name is one segment, so `node.publish("live/studio")` fails with
+name with another convention, `.to_peer_group(&group)` puts it at
+`<root>/<endpoint id>/<name>` under a [peer group](peer-groups.md)'s root for
+its members only, and `node.publish_at(path)` publishes at exactly `path`. A
+name is one segment, so `node.publish("live/studio")` fails with
 `Error::InvalidName`. [Publish at your own path](../advanced/custom-paths.md)
 shows each form, and a convention of your own.
 
@@ -65,8 +67,9 @@ shows each form, and a convention of your own.
 
 By default every session whose grant covers the path sees the broadcast,
 attached media relays included. `.to_peers(peers)` shows it to those peers
-only, and never to a media relay. `.audience(Audience::Peers(set))` takes a set
-the caller keeps changing, as calls and rooms do.
+only, and never to a media relay. `.to_peer_group(&group)` shows it to a
+peer group's members. `.audience(Audience::Peers(set))` takes a set the
+caller keeps changing, as calls and rooms do.
 [Access control](access.md#audience) explains the audiences.
 
 ## The handle

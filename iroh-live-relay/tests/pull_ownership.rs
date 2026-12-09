@@ -14,6 +14,7 @@ use iroh_live_relay::{
 };
 use moq_net::Path;
 use moq_relay::cluster::Cluster;
+use n0_watcher::Watcher;
 use serial_test::serial;
 
 /// Starts a node that serves `live/<its id>/<name>` while the returned publication lives.
@@ -130,6 +131,32 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
     assert!(routed(&cluster, path.as_str()).await, "at its own path");
 
     drop(guard);
+    publisher.shutdown().await;
+}
+
+/// A pull dials the publisher as a forwarder, which a publisher offers only its `Granted` publications.
+#[tokio::test]
+#[serial]
+async fn a_pull_dials_the_publisher_as_a_forwarder() {
+    let (cluster, _driver) = cluster();
+    let (publisher, cam) = publisher("cam").await;
+    let relay = endpoint().await;
+    let ticket = BroadcastTicket::at(publisher.node.id(), cam.path().clone());
+
+    let pulls = Pulls::new(relay.clone(), cluster, default_path_ownership());
+    let _guard = step(
+        "no timeout",
+        pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),
+    )
+    .await
+    .expect("pull");
+    let sessions = publisher.node.sessions().get();
+    let session = sessions
+        .iter()
+        .find(|session| session.peer() == relay.id())
+        .expect("the relay's session");
+    assert!(session.request().is_forwarder());
+
     publisher.shutdown().await;
 }
 
