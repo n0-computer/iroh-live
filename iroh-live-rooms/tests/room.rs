@@ -612,7 +612,10 @@ async fn joining_a_joined_room_returns_it() {
 /// A join right after [`Room::leave`] returns joins anew, rather than returning the room that left.
 ///
 /// The leave returns once the room is done, but its actor task ends a moment
-/// later, on another worker thread. Several rounds make that window likely.
+/// later, on another worker thread. Several rounds make that window likely,
+/// not certain: the actor marks the room done and ends without an await in
+/// between, so only a multi-thread runtime opens the window and nothing short
+/// of a hook inside the actor holds it open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[traced_test]
 async fn a_join_right_after_a_leave_joins_anew() {
