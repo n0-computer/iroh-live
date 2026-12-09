@@ -2,11 +2,11 @@
 
 mod common;
 
-use std::{num::NonZeroU64, time::Duration};
+use std::time::Duration;
 
 use common::{
-    Peer, TIMEOUT, TestBroadcast, announced, eventually, publish, read_counter, stays_pending,
-    step, subscription,
+    Peer, TIMEOUT, TestBroadcast, announced, eventually, origin, publish, read_counter,
+    stays_pending, step, subscription,
 };
 use iroh_live_node::{Audience, ConnectOptions, Direction, Error, Reach};
 use moq_net::{
@@ -533,13 +533,6 @@ async fn a_moq_lite_07_client_sees_only_the_nodes_own_publications() {
     alice.shutdown().await;
     bob.shutdown().await;
     carol.shutdown().await;
-}
-
-/// Returns an origin that runs on its own, with routes attributed to `hop`.
-fn origin(hop: u64) -> origin::Producer {
-    moq_tokio::origin::spawn_config(origin::Config::new(
-        NonZeroU64::new(hop).expect("a non-zero hop"),
-    ))
 }
 
 /// A MoQ session and the task that drives it.
