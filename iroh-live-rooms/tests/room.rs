@@ -14,7 +14,7 @@ use std::{
 
 use common::{Peer, TIMEOUT, two_peers_in_room, wait_for_state};
 use iroh::EndpointId;
-use iroh_live_node::{Publication, Reach, test_util::step};
+use iroh_live_node::{Publication, Reach, peer_group::PeerGroupOptions, test_util::step};
 use iroh_live_rooms::{Error, MemberConnection, Room, RoomState, RoomTicket, chat::Chat};
 use moq_net::{SessionError, Timestamp, announce, broadcast, track};
 use n0_future::task::AbortOnDropHandle;
@@ -337,15 +337,8 @@ async fn room_broadcasts_are_private() {
     .await
     .expect("timed out")
     .expect("the public broadcast is there for anyone");
-    let private = tokio::time::timeout(
-        Duration::from_secs(3),
-        outsider
-            .node
-            .subscribe(private_path.as_str(), Reach::Direct(a)),
-    )
-    .await;
     assert!(
-        !matches!(private, Ok(Ok(_))),
+        refused(&outsider, private_path.as_str(), a).await,
         "a peer outside the room resolved a room broadcast"
     );
 
@@ -354,25 +347,31 @@ async fn room_broadcasts_are_private() {
     peer_b.shutdown().await;
 }
 
-/// Reports whether `peer` fails to resolve `path` from `publisher` within three seconds.
+/// Reports whether `publisher` keeps `path` from `peer` for three seconds.
+///
+/// Only a timeout counts: the publisher withholds the announcement, while an
+/// error would come from `peer`'s own node.
 async fn refused(peer: &Peer, path: &str, publisher: EndpointId) -> bool {
     let subscribe = peer.node.subscribe(path, Reach::Direct(publisher));
-    !matches!(
-        tokio::time::timeout(Duration::from_secs(3), subscribe).await,
-        Ok(Ok(_))
-    )
+    tokio::time::timeout(Duration::from_secs(3), subscribe)
+        .await
+        .is_err()
 }
 
 /// A member in two rooms shows each room's broadcast to that room's members only.
 ///
-/// Each room is its own peer group, so the separation rests on each
-/// publication's audience and on each peer group's member grants.
+/// Bob and Carol let every peer publish anything, so their own nodes pass
+/// both paths on, and only the audience of each of Alice's publications
+/// keeps the other room's member out.
 #[tokio::test]
 #[traced_test]
 async fn a_member_in_two_rooms_is_visible_per_topic() {
-    let (peer_a, room_x, peer_b, room_bx) = two_peers_in_room().await;
+    let peer_a = Peer::spawn().await;
+    let room_x = peer_a.join(&RoomTicket::generate(), "alice").await;
+    let peer_b = Peer::spawn_open().await;
+    let room_bx = peer_b.join(&room_x.ticket(), "bob").await;
     let room_y = peer_a.join(&RoomTicket::generate(), "alice").await;
-    let peer_c = Peer::spawn().await;
+    let peer_c = Peer::spawn_open().await;
     let room_cy = peer_c.join(&room_y.ticket(), "carol").await;
     let _cam_x = publish_counter(&room_x, "cam").expect("publish");
     let _cam_y = publish_counter(&room_y, "cam").expect("publish");
@@ -461,7 +460,7 @@ async fn a_room_publication_lands_at_the_room_path() {
     let (cam, _writer) = publish_counter(&room_a, "cam").expect("publish");
     assert_eq!(
         cam.path().as_str(),
-        format!("rooms/{}/{a}/cam", room_a.id())
+        format!("rooms/{}/{a}/cam", room_a.ticket().room_id())
     );
     assert_eq!(cam.path(), &room_a.path_for(a, "cam").expect("a path"));
     wait_for_state(&room_b, "b sees a's cam", lists_cam(a)).await;
@@ -633,6 +632,86 @@ async fn a_rejoin_waits_for_the_dropped_room_to_leave() {
     peer_b.shutdown().await;
 }
 
+/// Joining a room this node is in returns that room, so dropping either handle keeps it joined.
+///
+/// Two rooms of one ticket would share the room's peer group, and the one
+/// that leaves would empty its member list under the other.
+#[tokio::test]
+#[traced_test]
+async fn joining_a_joined_room_returns_it() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let (a, b) = (peer_a.id(), peer_b.id());
+    wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
+
+    let again = peer_a.join(&room_b.ticket(), "ada").await;
+    drop(room_a);
+    let _cam = publish_counter(&again, "cam").expect("publish");
+    wait_for_state(&room_b, "b sees ada's cam", |state| {
+        state.members.get(&a).is_some_and(|member| {
+            member.display_name.as_deref() == Some("ada") && member.broadcasts.contains("cam")
+        })
+    })
+    .await;
+    step("timed out subscribing", room_b.subscribe(a, "cam"))
+        .await
+        .expect("b still reads a's room broadcast");
+    assert!(
+        again.state().get().members.contains_key(&b),
+        "a still lists b"
+    );
+
+    peer_a.shutdown().await;
+    peer_b.shutdown().await;
+}
+
+/// Subscribing to a peer the room does not list yet waits until it joins and publishes.
+#[tokio::test]
+#[traced_test]
+async fn a_subscribe_waits_for_the_member_to_join() {
+    let peer_a = Peer::spawn().await;
+    let room_a = peer_a.join(&RoomTicket::generate(), "alice").await;
+    let peer_b = Peer::spawn().await;
+    let pending = tokio::spawn({
+        let (room_a, b) = (room_a.clone(), peer_b.id());
+        async move { room_a.subscribe(b, "cam").await }
+    });
+    tokio::task::yield_now().await;
+
+    let room_b = peer_b.join(&room_a.ticket(), "bob").await;
+    let _cam = publish_counter(&room_b, "cam").expect("publish");
+    step("timed out subscribing", pending)
+        .await
+        .expect("the task")
+        .expect("a subscribes once b is in the room");
+
+    peer_a.shutdown().await;
+    peer_b.shutdown().await;
+}
+
+/// A peer group of the node that covers `rooms` fails the join, since the room's own would lie under it.
+#[tokio::test]
+#[traced_test]
+async fn a_peer_group_over_rooms_fails_the_join() {
+    let peer = Peer::spawn().await;
+    let _group = peer
+        .node
+        .peer_group("rooms", PeerGroupOptions::default())
+        .expect("a peer group");
+    let err = peer
+        .rooms
+        .join(&RoomTicket::generate(), None)
+        .await
+        .expect_err("a join under the peer group");
+    assert!(
+        matches!(
+            err,
+            Error::Node(iroh_live_node::Error::PeerGroupOverlap { .. }, ..)
+        ),
+        "{err:#}"
+    );
+    peer.shutdown().await;
+}
+
 /// A counter offset that tells a forged broadcast's frames from the real one's.
 const FORGED: u32 = 1_000_000;
 
@@ -648,10 +727,17 @@ async fn a_member_cannot_forge_anothers_broadcast() {
     let room_m = mallory.join(&room_b.ticket(), "mallory").await;
     let b = peer_b.id();
     let path = room_b.path_for(b, "cam").expect("a path");
+    let group = mallory
+        .node
+        .peer_group(
+            room_m.ticket().room_id().root(),
+            PeerGroupOptions::default(),
+        )
+        .expect("the room's peer group");
     let forgery: Publication = mallory
         .node
         .publish_at(path.as_str())
-        .audience(room_m.audience())
+        .audience(group.audience())
         .build()
         .expect("publish at b's path");
     let _forger = counting_into(forgery.broadcast(), FORGED);

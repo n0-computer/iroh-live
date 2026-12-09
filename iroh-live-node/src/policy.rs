@@ -4,7 +4,10 @@
 //! iroh [`EndpointId`]. Set a node's policy with
 //! [`NodeConfig::with_policy`](crate::NodeConfig::with_policy). The node asks
 //! it when it accepts a session, after the peer's MoQ SETUP, and before it
-//! dials a peer. It decides each session on its own.
+//! dials a peer. It decides each session on its own. The node's
+//! [peer groups](crate::peer_group) add their members' paths to the grant
+//! of every session the policy admits, so reject a session to keep a member
+//! out.
 //!
 //! To decide in the application, as a person who answers a call does, use a
 //! [`Queue`] and answer each [`Pending`] it yields. Raise

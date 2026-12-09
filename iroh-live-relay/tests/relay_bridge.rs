@@ -1395,19 +1395,6 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
     let cam: iroh_live_node::Publication = room_b.publish("cam").build().expect("publish");
     let cam = cam.broadcast().clone();
     let _writer = counter(&cam, 0);
-    // A room reads only its members, so Alice waits until she lists Bob's cam.
-    let mut state = room_a.state();
-    step("alice lists bob's cam", async {
-        while !state
-            .get()
-            .members
-            .get(&bob.node.id())
-            .is_some_and(|member| member.broadcasts.contains("cam"))
-        {
-            state.updated().await.expect("the room is there");
-        }
-    })
-    .await;
     let subscription = step("subscribe timeout", room_a.subscribe(bob.node.id(), "cam"))
         .await
         .expect("subscribe");

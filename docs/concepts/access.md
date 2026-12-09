@@ -42,6 +42,12 @@ let policy = PublishOwnPaths(LivePaths::default())
     .filter(move |request| contacts.get().contains(request.peer()));
 ```
 
+The node's [peer groups](peer-groups.md) add to what the policy grants. A
+member reads under its peer group's root and publishes at its own paths
+there on any session the policy admits, whatever the grant says, and so a
+node that runs rooms lets each room member publish into that room. To keep
+a member out, reject its session.
+
 ## Audience
 
 The grant is an upper limit for every path. A publication's *audience*

@@ -1,4 +1,4 @@
-//! The room handle, and the paths of room broadcasts.
+//! The room handle and the room state it watches.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -7,16 +7,13 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{Audience, Node, PublishBuilder, Subscription, peer_group::PeerGroup};
+use iroh_live_node::{Node, PublishBuilder, Subscription, peer_group::PeerGroup};
 use moq_net::Path;
 use n0_error::e;
 use n0_watcher::{Watchable, Watcher};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{
-    rooms::Error,
-    ticket::{RoomId, RoomTicket},
-};
+use crate::{rooms::Error, ticket::RoomTicket};
 
 /// Who is in a room, and what each member publishes into it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -136,11 +133,6 @@ impl WeakRoom {
         })
     }
 
-    /// Returns whether every handle dropped, so the room leaves or has left.
-    pub(crate) fn is_dropped(&self) -> bool {
-        self.joined.strong_count() == 0
-    }
-
     /// Returns the room's shared state while its actor runs, including while it leaves.
     pub(crate) fn inner(&self) -> Option<Arc<Inner>> {
         self.inner.upgrade()
@@ -158,7 +150,7 @@ pub(crate) struct Inner {
     pub(crate) state: Watchable<RoomState>,
     /// The peer group the room runs on, whose members are the room's members.
     ///
-    /// The room ends its peer group when the last handle drops, and its
+    /// The actor empties its member list as it stops, so the room's
     /// publications then reach nobody.
     pub(crate) peer_group: PeerGroup,
     /// Asks the actor to leave, and hears back once it did.
@@ -198,23 +190,6 @@ impl Room {
     #[must_use]
     pub fn state(&self) -> n0_watcher::Direct<RoomState> {
         self.inner.state.watch()
-    }
-
-    /// Returns the room's public id, the path segment of its root.
-    #[must_use]
-    pub fn id(&self) -> RoomId {
-        self.inner.ticket.room_id()
-    }
-
-    /// Returns the audience of the room's members, for a publication under the room's root.
-    ///
-    /// The room runs on a peer group at `rooms/<room id>`, and this is that
-    /// peer group's audience. It follows the room's membership, which the
-    /// room alone sets. [`publish`](Self::publish) uses it, and so may a
-    /// publication at a path from [`path_for`](Self::path_for).
-    #[must_use]
-    pub fn audience(&self) -> Audience {
-        self.inner.peer_group.audience()
     }
 
     /// Returns the path of `member`'s broadcast `name`: `rooms/<room id>/<member>/<name>`.
@@ -261,22 +236,32 @@ impl Room {
     /// Resolves `peer`'s broadcast `name` over the session with that member.
     ///
     /// Reads what the member itself announces on that session, so no other
-    /// peer can stand in for it. Waits until the member announces `name`, so
-    /// bound the wait if the member may never publish it.
+    /// peer can stand in for it. Waits until [`state`](Self::state) lists
+    /// `peer` and the member announces `name`, so bound the wait if the
+    /// member may never join or publish it.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::Left`] once the room was left, and with
     /// [`Error::Node`] for a name that is empty or holds a `/`, if the member
     /// cannot be dialed, or if the session ends before the member announces
-    /// `name`. A peer that [`state`](Self::state) does not list yet is not a
-    /// member to this node, and the node then refuses its room paths with
-    /// [`NotGranted`](iroh_live_node::Error::NotGranted).
+    /// `name`.
     pub async fn subscribe(&self, peer: EndpointId, name: &str) -> Result<Subscription, Error> {
-        if self.inner.done.get() {
-            return Err(e!(Error::Left));
-        }
         let path = self.path_for(peer, name)?;
+        // The node grants a peer its room paths only while the room lists it.
+        let (mut state, mut done) = (self.inner.state.watch(), self.inner.done.watch());
+        loop {
+            if done.get() {
+                return Err(e!(Error::Left));
+            }
+            if state.get().members.contains_key(&peer) {
+                break;
+            }
+            tokio::select! {
+                _ = state.updated() => {}
+                _ = done.updated() => {}
+            }
+        }
         let session = self.inner.node.connect(peer).await?;
         Ok(session.subscribe(path).await?)
     }
@@ -290,9 +275,10 @@ impl Room {
     ///
     /// Tells the other members, and empties the audience of this member's
     /// room broadcasts, which then reach nobody. Drop their publications to
-    /// unpublish them. Subscriptions made with [`subscribe`](Self::subscribe)
-    /// stay open, so drop them too. Returns within seconds even if every other member is
-    /// gone. Idempotent. Not cancellation safe: call it again to finish.
+    /// unpublish them. The members lose their grants on this node, so the
+    /// subscriptions made with [`subscribe`](Self::subscribe) end too.
+    /// Returns within seconds even if every other member is gone.
+    /// Idempotent. Not cancellation safe: call it again to finish.
     pub async fn leave(&self) {
         self.inner.leave().await;
     }
@@ -303,17 +289,6 @@ impl Room {
             inner: Arc::downgrade(&self.inner),
             joined: Arc::downgrade(&self._joined),
         }
-    }
-}
-
-impl Drop for Inner {
-    /// Empties the audience of this member's room broadcasts.
-    ///
-    /// The actor empties it as it stops. This covers an actor that did not
-    /// get there, such as one that panicked. The publications stay while
-    /// their handles live, and reach nobody.
-    fn drop(&mut self) {
-        self.peer_group.set_members([]);
     }
 }
 
