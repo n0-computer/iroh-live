@@ -5,6 +5,7 @@ use std::{
     future::Future,
     net::SocketAddr,
     pin::Pin,
+    sync::Arc,
     task::{Poll, ready},
     time::Duration,
 };
@@ -22,7 +23,10 @@ use noq::{
 };
 use tracing::{debug, warn};
 
-use crate::{Error, RecvStream, SendGroup, SendStream, TransportError};
+use crate::{
+    AppDatagrams, Error, RecvStream, SendGroup, SendStream, TransportError,
+    datagram::{Reader, Router},
+};
 
 /// moq-net's poll transport over one noq connection.
 ///
@@ -59,6 +63,9 @@ pub struct Transport {
     open_uni: OpSlot<Result<noq::SendStream, ConnectionError>>,
     open_bi: OpSlot<Result<NoqBi, ConnectionError>>,
     recv_datagram: OpSlot<Result<Bytes, ConnectionError>>,
+    /// Splits the datagrams with the application, once
+    /// [`with_app_datagrams`](Self::with_app_datagrams) was called.
+    router: Option<Arc<Router>>,
     closed: OpSlot<ConnectionError>,
     wire: Wire,
 }
@@ -126,6 +133,7 @@ impl Transport {
             open_uni: OpSlot::default(),
             open_bi: OpSlot::default(),
             recv_datagram: OpSlot::default(),
+            router: None,
             closed: OpSlot::default(),
             wire: Wire::new(),
         })
@@ -198,9 +206,40 @@ impl Transport {
     }
 
     /// Returns the noq connection the transport runs over.
+    ///
+    /// Clone it to keep it past the transport's hand-over to moq-net, for its
+    /// statistics, datagrams of the application's own or a close with an
+    /// application's code.
     #[must_use]
     pub fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// Keeps the datagrams for which `is_app` holds from moq-net and returns
+    /// their reader.
+    ///
+    /// moq-net reads every datagram of a session whose MoQ version has
+    /// datagrams, and drops those it cannot parse, so an application that
+    /// sends its own datagrams on the connection reads them here. `is_app`
+    /// sees each datagram once, typically its first byte. Call it once: the
+    /// readers of two calls would take each other's datagrams.
+    ///
+    /// ```no_run
+    /// # fn run(transport: moq_transport_noq::Transport) {
+    /// // moq-lite's datagrams start with type 0, so a first byte of 0x21 is free.
+    /// let (transport, results) =
+    ///     transport.with_app_datagrams(|datagram| datagram.first() == Some(&0x21));
+    /// # drop((transport, results));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_app_datagrams(
+        mut self,
+        is_app: impl Fn(&[u8]) -> bool + Send + Sync + 'static,
+    ) -> (Self, AppDatagrams) {
+        let router = Arc::new(Router::new(self.connection.clone(), Box::new(is_app)));
+        self.router = Some(router.clone());
+        (self, AppDatagrams::new(router))
     }
 
     /// Starts an operation on a clone of the connection.
@@ -282,6 +321,11 @@ impl poll::Session for Transport {
     }
 
     fn poll_recv_datagram(&self, waiter: &Waiter) -> Poll<Result<Bytes, TransportError>> {
+        if let Some(router) = &self.router {
+            return router
+                .poll_recv(Reader::Moq, &mut waiter.context())
+                .map_err(Into::into);
+        }
         let start = self.start(|conn| async move { conn.read_datagram().await });
         poll_op(&self.recv_datagram, waiter, start).map_err(Into::into)
     }
@@ -662,6 +706,68 @@ pub(crate) mod tests {
             .await
             .expect("receive");
         assert_eq!(datagram, Bytes::from_static(b"tick"));
+    }
+
+    /// Returns a transport pair whose server keeps datagrams starting with
+    /// `0x21` from moq-net, and the reader of those.
+    async fn pair_with_app_datagrams() -> (Transport, Transport, AppDatagrams, [Endpoint; 2]) {
+        let (client, server, endpoints) = pair().await;
+        let (server, app) = server.with_app_datagrams(|datagram| datagram.first() == Some(&0x21));
+        (client, server, app, endpoints)
+    }
+
+    /// Sends each of `payloads` as a datagram from `transport`.
+    fn send_datagrams(transport: &Transport, payloads: &[&'static [u8]]) {
+        for payload in payloads {
+            transport
+                .send_datagram(Bytes::from_static(payload), SendOptions::default())
+                .expect("send");
+        }
+    }
+
+    /// The application reads past a moq-net datagram, which waits for moq-net.
+    #[tokio::test]
+    async fn app_datagrams_skip_moq_net() {
+        let (client, server, app, _endpoints) = pair_with_app_datagrams().await;
+        send_datagrams(&client, &[b"\x00moq", b"\x21app"]);
+        let datagram = timely("app datagram", app.recv()).await.expect("receive");
+        assert_eq!(datagram, Bytes::from_static(b"\x21app"));
+        let datagram = timely("moq datagram", server.recv_datagram())
+            .await
+            .expect("receive");
+        assert_eq!(datagram, Bytes::from_static(b"\x00moq"));
+    }
+
+    /// moq-net reads past an application datagram, which waits for the application.
+    #[tokio::test]
+    async fn moq_net_skips_app_datagrams() {
+        let (client, server, app, _endpoints) = pair_with_app_datagrams().await;
+        send_datagrams(&client, &[b"\x21app", b"\x00moq"]);
+        let datagram = timely("moq datagram", server.recv_datagram())
+            .await
+            .expect("receive");
+        assert_eq!(datagram, Bytes::from_static(b"\x00moq"));
+        let datagram = timely("app datagram", app.recv()).await.expect("receive");
+        assert_eq!(datagram, Bytes::from_static(b"\x21app"));
+    }
+
+    /// A pending application read wakes for a datagram moq-net reads off the
+    /// connection and queues for it.
+    #[tokio::test]
+    async fn a_queued_app_datagram_wakes_the_app() {
+        let (client, server, app, _endpoints) = pair_with_app_datagrams().await;
+        let app_read = tokio::spawn(async move { app.recv().await });
+        tokio::task::yield_now().await;
+        send_datagrams(&client, &[b"\x21app", b"\x00moq"]);
+        let datagram = timely("moq datagram", server.recv_datagram())
+            .await
+            .expect("receive");
+        assert_eq!(datagram, Bytes::from_static(b"\x00moq"));
+        let datagram = timely("app datagram", app_read)
+            .await
+            .expect("join")
+            .expect("receive");
+        assert_eq!(datagram, Bytes::from_static(b"\x21app"));
     }
 
     #[tokio::test]
