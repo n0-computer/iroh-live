@@ -15,7 +15,7 @@ subscription, and `Subscription::closed` asks the table again for any other.
 The application picks the paths, or uses `layout::LiveLayout`, which puts a
 peer's broadcasts at `<root>/<peer>/<name>`. Nothing here knows about media: a
 broadcast holds whatever tracks you write. `EndpointConfig` binds an endpoint
-with `MoqPreset`, a secret key and mDNS.
+with `MoqPreset`, a secret key and, with the default `mdns` feature, mDNS.
 
 Use it for peer-to-peer MoQ with many sessions, media relays, admission and per-peer
 visibility. For a single plain MoQ session without a route table, use
@@ -128,8 +128,9 @@ pick the rustls crypto provider that iroh and moq's transports share.
 `crypto_provider()` installs it as rustls's process default and returns it,
 and `MoqPreset`, `MinimalPreset` and `EndpointConfig` hand it to iroh. With
 more than one feature on, ring wins over aws-lc-rs, and both over rind, so
-`crypto-rind` needs default features off. The default moves to
-`crypto-rind` once rind releases per-path QUIC keys (kixel-ai/rind#1278).
+`crypto-rind` needs default features off. With none on, the node runs on the
+provider the application installs, and binding an endpoint fails without
+one.
 
 ## Examples
 
@@ -140,7 +141,11 @@ account's space on an rcan capability chain. Run it with
 ## Features
 
 `jwt` and `rcan` add the token verifiers to `policy`, and `rcan` is on by
-default. `qlog` writes a qlog
-trace of every connection into the directory `QLOGDIR` names.
+default. `mdns`, on by default, adds `Mdns` and `EndpointConfig::with_mdns`
+and the mDNS lookup `EndpointConfig` sets up; without it, peers on a network
+without internet access do not find each other. `portmapper`, on by default,
+asks the local router for port mappings over UPnP, PCP and NAT-PMP; without
+it, a connection relies on hole punching and iroh relays. `qlog` writes a
+qlog trace of every connection into the directory `QLOGDIR` names.
 [Cargo features](../docs/reference/features.md) lists them, and says how
 much disk the traces take.

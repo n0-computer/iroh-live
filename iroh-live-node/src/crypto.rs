@@ -15,17 +15,19 @@ enum Backend {
 }
 
 impl Backend {
-    /// Returns the backend the enabled features select.
+    /// Returns the backend the enabled features select, if any is on.
     ///
     /// ring wins over aws-lc-rs, as in iroh's own presets, so an endpoint
     /// bound with iroh's `presets::N0` runs on the same backend.
-    const fn selected() -> Self {
+    const fn selected() -> Option<Self> {
         if cfg!(feature = "crypto-ring") {
-            Self::Ring
+            Some(Self::Ring)
         } else if cfg!(feature = "crypto-aws-lc-rs") {
-            Self::AwsLcRs
+            Some(Self::AwsLcRs)
+        } else if cfg!(feature = "crypto-rind") {
+            Some(Self::Rind)
         } else {
-            Self::Rind
+            None
         }
     }
 
@@ -64,13 +66,18 @@ impl Backend {
             Self::AwsLcRs => rustls::crypto::aws_lc_rs::default_provider()
                 .install_default()
                 .is_ok(),
-            // rind, which moq installs by itself if nothing is installed, with
-            // a suite first that iroh's token key can use.
-            _ => {
+            // rind, with a suite first that iroh's token key can use.
+            #[cfg(feature = "crypto-rind")]
+            Self::Rind => {
                 let mut provider = rind_rustls::default_provider();
                 token_key_suite_first(&mut provider);
                 provider.install_default().is_ok()
             }
+            #[allow(
+                unreachable_patterns,
+                reason = "reachable only for a backend whose feature is off, which `selected` never returns"
+            )]
+            _ => false,
         }
     }
 }
@@ -113,15 +120,22 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// default, or `crypto-rind`. Features are additive, so more than one can be
 /// on in a build. The first of ring, aws-lc-rs and rind that is on wins, in
 /// that order, which is the order iroh's own presets prefer, so `crypto-rind`
-/// takes effect only with default features off. rind is also what a build
-/// gets with none of them on, since this crate compiles it in either way.
+/// takes effect only with default features off.
 ///
 /// The first call installs the backend as rustls's process default. If the
 /// process installed a provider before, that one stays and is returned
 /// instead, so an application that installs its own provider first runs
-/// iroh-live on it. Every call returns the same `Arc`. Two installs happen
-/// without the application asking for them: moq code that runs first, such
-/// as a hand-built moq client or media relay config, installs rind, and rustls's
+/// iroh-live on it. Every call that returns a provider returns the same
+/// `Arc`. With no `crypto-*` feature on, this returns the provider the
+/// process installed, and `None` if it installed none. The presets then set
+/// no provider, and binding the endpoint fails with iroh's
+/// `BindError::InvalidCryptoProvider`. An application that turns on no
+/// `crypto-*` feature installs its provider before it binds an endpoint, as
+/// otherwise binding depends on whether something else installed one first.
+///
+/// Two installs can happen without the application asking for them: in a
+/// process that also runs moq's own transports, such as a media relay on
+/// moq-relay, moq installs rind when its code runs first, and rustls's
 /// `ClientConfig::builder()` installs ring when rustls has only its `ring`
 /// feature on, as through reqwest's `rustls-tls`. The first call logs a
 /// warning when the provider it finds is not the selected backend.
@@ -134,12 +148,13 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// default, and moq keeps the process default.
 ///
 /// [`MoqPreset`](crate::MoqPreset), [`MinimalPreset`] and
-/// [`EndpointConfig`](crate::EndpointConfig) hand it to iroh. moq's QUIC,
-/// WebTransport and media relay configs read the process default when they are
-/// built, and moq installs rind there if nothing is installed yet. Call this
-/// before building a moq config by hand, so the selected backend is
-/// installed before moq installs its fallback. With the `relay-url` feature,
-/// relay links by URL do so before they build their moq client.
+/// [`EndpointConfig`](crate::EndpointConfig) hand it to iroh. In a process
+/// that also runs moq's own transports, their QUIC, WebTransport and media
+/// relay configs read the process default when they are built, and moq
+/// installs rind there if nothing is installed yet. Such a process calls this
+/// before it builds a moq config, so the selected backend is installed before
+/// moq installs its fallback. With the `relay-url` feature, relay links by URL
+/// do so before they build their moq client.
 ///
 /// # Examples
 ///
@@ -149,35 +164,42 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// # #[cfg(feature = "crypto-ring")]
 /// # {
 /// let _ = rustls::crypto::ring::default_provider().install_default();
-/// let provider = iroh_live_node::crypto_provider();
+/// let provider = iroh_live_node::crypto_provider().expect("a provider");
 /// assert!(std::sync::Arc::ptr_eq(
 ///     &provider,
 ///     rustls::crypto::CryptoProvider::get_default().unwrap()
 /// ));
 /// # }
 /// ```
-pub fn crypto_provider() -> Arc<CryptoProvider> {
+pub fn crypto_provider() -> Option<Arc<CryptoProvider>> {
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    PROVIDER
+    // Without a backend and without an installed provider there is nothing
+    // to hand iroh. Nothing is cached then, so a provider the process
+    // installs later is picked up.
+    let selected = Backend::selected();
+    if selected.is_none() && PROVIDER.get().is_none() && CryptoProvider::get_default().is_none() {
+        return None;
+    }
+    let provider = PROVIDER
         .get_or_init(|| {
-            let selected = Backend::selected();
-            let installed = selected.install();
+            let installed = selected.is_some_and(Backend::install);
             let provider = CryptoProvider::get_default()
                 .expect("a crypto provider is installed")
                 .clone();
             let backend = Backend::of(&provider);
-            if installed {
-                info!(
+            match selected {
+                Some(selected) if installed => info!(
                     backend = selected.name(),
                     "installed the rustls crypto provider"
-                );
-            } else if backend != Some(selected) {
-                warn!(
+                ),
+                Some(selected) if backend != Some(selected) => warn!(
                     selected = selected.name(),
                     installed = backend.map_or("unknown", Backend::name),
                     "another rustls crypto provider was installed first, \
                      iroh and moq run on it instead of the selected backend"
-                );
+                ),
+                // The selected backend, or no backend and the process default.
+                _ => {}
             }
             // A provider installed first, such as rind's default that moq
             // installs, may list a suite first that iroh's token key cannot
@@ -194,7 +216,8 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
             }
             provider
         })
-        .clone()
+        .clone();
+    Some(provider)
 }
 
 /// An iroh preset that sets only the crypto provider.
@@ -202,7 +225,7 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
 /// It stands in for iroh's `presets::Minimal`, which exists only with one of
 /// iroh's `tls-*` features and picks its provider by those, not by this
 /// crate's. Use it for an endpoint without iroh relays or address lookups, as in
-/// tests. It sets [`crypto_provider`].
+/// tests. It sets [`crypto_provider`], or no provider if that returns `None`.
 ///
 /// ```no_run
 /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -216,18 +239,61 @@ pub struct MinimalPreset;
 
 impl Preset for MinimalPreset {
     fn apply(self, builder: Builder) -> Builder {
-        builder.crypto_provider(crypto_provider())
+        match crypto_provider() {
+            Some(provider) => builder.crypto_provider(provider),
+            None => builder,
+        }
     }
 }
 
-#[cfg(test)]
+/// Tests of a build without a backend.
+#[cfg(all(
+    test,
+    not(any(
+        feature = "crypto-ring",
+        feature = "crypto-aws-lc-rs",
+        feature = "crypto-rind"
+    ))
+))]
+mod no_backend_tests {
+    use super::*;
+
+    /// Without a backend and without an installed provider, binding fails
+    /// with iroh's own error.
+    #[tokio::test]
+    async fn bind_fails_without_a_provider() {
+        assert!(CryptoProvider::get_default().is_none());
+        assert!(crypto_provider().is_none());
+        let err = iroh::Endpoint::bind(MinimalPreset)
+            .await
+            .expect_err("no crypto provider");
+        assert!(
+            matches!(err, iroh::endpoint::BindError::InvalidCryptoProvider { .. }),
+            "{err:?}"
+        );
+    }
+}
+
+#[cfg(all(
+    test,
+    any(
+        feature = "crypto-ring",
+        feature = "crypto-aws-lc-rs",
+        feature = "crypto-rind"
+    )
+))]
 mod tests {
     use super::*;
 
+    /// Returns the provider, which every build with a backend has.
+    fn provider() -> Arc<CryptoProvider> {
+        crypto_provider().expect("a backend feature is on")
+    }
+
     #[test]
     fn the_provider_is_the_process_default() {
-        let provider = crypto_provider();
-        assert!(Arc::ptr_eq(&provider, &crypto_provider()));
+        let provider = provider();
+        assert!(Arc::ptr_eq(&provider, &self::provider()));
         let installed = CryptoProvider::get_default().expect("installed");
         assert!(Arc::ptr_eq(&provider, installed));
     }
@@ -235,8 +301,7 @@ mod tests {
     /// The installed provider is the backend the features select.
     #[test]
     fn the_provider_is_the_selected_backend() {
-        let provider = crypto_provider();
-        assert_eq!(Backend::of(&provider), Some(Backend::selected()));
+        assert_eq!(Backend::of(&provider()), Backend::selected());
     }
 
     /// Returns the provider's first TLS 1.3 suite, whose AEAD iroh's token
@@ -253,7 +318,7 @@ mod tests {
     /// its QUIC tokens with, and AES-128-GCM stays for Initial packets.
     #[test]
     fn the_first_tls13_suite_takes_a_32_byte_key() {
-        let provider = crypto_provider();
+        let provider = provider();
         assert_eq!(first_tls13(&provider).aead_alg.key_len(), TOKEN_KEY_LEN);
         assert!(
             provider
@@ -264,6 +329,7 @@ mod tests {
     }
 
     /// rind's AES-first order gains AES-256-GCM in front and keeps every suite.
+    #[cfg(feature = "crypto-rind")]
     #[test]
     fn rind_lists_aes_256_gcm_first() {
         let mut provider = CryptoProvider {

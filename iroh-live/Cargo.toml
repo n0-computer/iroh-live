@@ -9,7 +9,6 @@ license = "MIT OR Apache-2.0"
 readme = "README.md"
 
 [dependencies]
-data-encoding = "2.11.1"
 derive_more = { version = "2.1.1", features = ["debug"] }
 iroh = { workspace = true }
 iroh-live-node = { workspace = true }
@@ -58,8 +57,9 @@ patchbay = "0.8.0"
 workspace = true
 
 [features]
-# aws-lc-rs, see iroh-live-node's features. `rcan` is on by default, as in iroh-live-node.
-default = ["crypto-aws-lc-rs", "rcan"]
+# aws-lc-rs, see iroh-live-node's features. `rcan`, `mdns` and `portmapper` are
+# on by default, as in iroh-live-node.
+default = ["crypto-aws-lc-rs", "rcan", "mdns", "portmapper"]
 # The rustls backend iroh and moq share, see `crypto_provider`. With more than
 # one on, ring wins over aws-lc-rs, and both over rind, so `crypto-rind` needs
 # default features off.
@@ -105,6 +105,13 @@ rcan = ["iroh-live-node/rcan"]
 relay-url = ["iroh-live-node/relay-url"]
 # qlog traces of every connection, into `QLOGDIR` if set.
 qlog = ["iroh-live-node/qlog"]
+# `Mdns` and `EndpointConfig::with_mdns`, local-network discovery. On by
+# default. Without it, peers on a network without internet access cannot
+# resolve each other's endpoint ids.
+mdns = ["iroh-live-node/mdns"]
+# Port mappings over UPnP, PCP and NAT-PMP. On by default. Without it, a
+# connection relies on hole punching and iroh relays.
+portmapper = ["iroh-live-node/portmapper"]
 # `iroh_live::rooms`, and `media::RoomExt` together with `player`.
 rooms = ["dep:iroh-live-rooms"]
 
