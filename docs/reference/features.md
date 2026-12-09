@@ -217,7 +217,9 @@ define them:
 
 `moq-ext-access` keeps `rcan` off by default, since it does not assume a
 transport whose peers hold ed25519 keys. `iroh-live-relay` always builds the
-JWT and rcan verifiers.
+JWT and rcan verifiers. On `moq-ext-player`, `aec` is an alias of `playback`,
+which brings moq-audio's echo canceller; it is kept so that `aec` means the
+same on every crate and `iroh-live`'s `aec` forwards to each.
 
 `moq-ext-publisher` and `moq-ext-player` encode and decode with no feature at
 all. They cannot open a device or draw until `capture`, `playback` or

@@ -44,6 +44,19 @@ workspace = false
 command = "cargo"
 args = ["check", "--locked", "--workspace", "--all-targets"]
 
+# The node and the facade alone without default features: no crypto backend,
+# no mDNS and no port mapping. The workspace-wide check above cannot see this
+# build, since the other members turn those features back on.
+[tasks.check-node-no-default]
+workspace = false
+command = "cargo"
+args = ["check", "--locked", "-p", "iroh-live-node", "--all-targets", "--no-default-features"]
+
+[tasks.check-facade-no-default]
+workspace = false
+command = "cargo"
+args = ["check", "--locked", "-p", "iroh-live", "--all-targets", "--no-default-features"]
+
 # Workspace builds unify features, and the CLI turns `media` on. These build
 # the relay, and the facade without `media`, on their own.
 [tasks.check-relay]
@@ -88,12 +101,14 @@ command = "cargo"
 args = ["check", "--locked", "-p", "iroh-live", "--example", "subscribe_test", "--no-default-features", "--features", "player,mdns"]
 
 [tasks.check]
-description = "cargo check: all features, no-default-features, default features, relay, facade without media and each facade side"
+description = "cargo check: all features, no-default-features, default features, the node and the facade without default features, relay, facade without media and each facade side"
 workspace = false
 dependencies = [
     "check-all-features",
     "check-no-default",
     "check-default-features",
+    "check-node-no-default",
+    "check-facade-no-default",
     "check-relay",
     "check-facade-no-media",
     "check-facade-player",
@@ -125,12 +140,14 @@ workspace = false
 dependencies = ["clippy-all-features", "clippy-no-default", "clippy-default-features"]
 
 [tasks.check-all]
-description = "Full pre-commit check: cargo check (11 configs), clippy -D warnings (3 configs), fmt"
+description = "Full pre-commit check: cargo check (13 configs), clippy -D warnings (3 configs), fmt"
 workspace = false
 dependencies = [
     "check-all-features",
     "check-no-default",
     "check-default-features",
+    "check-node-no-default",
+    "check-facade-no-default",
     "check-relay",
     "check-facade-no-media",
     "check-facade-player",
