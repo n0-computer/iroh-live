@@ -321,6 +321,13 @@ impl Inner {
         }
     }
 
+    /// Returns whether the room is leaving or has left.
+    ///
+    /// The actor closes its inbox once it stops reading requests.
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leave.is_closed() || self.done.get()
+    }
+
     /// Returns the names this member publishes into the room.
     ///
     /// They are the node's publications under `rooms/<room id>/<me>/`.

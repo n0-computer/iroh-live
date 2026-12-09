@@ -6,7 +6,10 @@
 //! reads everything under the root, and publishes under
 //! `<root>/<member id>/`. Under the root the peer group decides alone what a
 //! peer may publish, whatever the node's policy grants there; a policy grant
-//! above the root still reaches beneath it.
+//! above the root still reaches beneath it. Such a grant lets a peer route
+//! another member's path into [`Node::origin`]; a read of that member's path
+//! through [`Node::subscribe`] or a session never resolves the route, but
+//! waits while it lasts.
 //!
 //! A peer group is not a MoQ group, the run of frames in a track.
 //!
@@ -89,7 +92,6 @@ pub(crate) struct PeerGroupInner {
     root: Path,
     /// Places a member's broadcasts at `<root>/<member>/<name>`.
     paths: Arc<LivePaths>,
-    options: PeerGroupOptions,
     #[debug(skip)]
     shared: Weak<Shared>,
 }
@@ -117,12 +119,6 @@ impl PeerGroup {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.inner.root
-    }
-
-    /// Returns the options the peer group was created with.
-    #[must_use]
-    pub fn options(&self) -> &PeerGroupOptions {
-        &self.inner.options
     }
 
     /// Replaces the member list. Ignores this node's own id.
@@ -207,7 +203,6 @@ pub(crate) fn create(
         id,
         root: root.clone(),
         paths: paths.clone(),
-        options,
         shared: Arc::downgrade(shared),
     });
     let entry = PeerGroupEntry {
@@ -215,7 +210,7 @@ pub(crate) fn create(
         paths,
         group: Arc::downgrade(&inner),
         members: BTreeSet::new(),
-        open_paths: inner.options.open_paths,
+        open_paths: options.open_paths,
     };
     state.add_peer_group(id, entry);
     info!(%root, "peer group created");
@@ -238,8 +233,7 @@ fn check_root(shared: &Shared, root: &Path) -> Result<(), Error> {
     if root.is_empty() {
         return refuse("a peer group at the empty root would cover every path");
     }
-    let domain = shared.paths.domain();
-    if domain.iter().any(|area| area.overlaps(root.as_str())) {
+    if shared.paths.domain().overlaps(root.as_str()) {
         return refuse("the node's path convention places broadcasts there");
     }
     Ok(())

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use iroh::EndpointId;
 use moq_net::{Prefix, Prefixes, auth};
+use n0_future::future::poll_once;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -294,6 +295,59 @@ async fn a_forging_member_never_answers_a_read_of_another_member() {
     )
     .await
     .expect("subscribe");
+    assert_eq!(read.session().map(|session| session.peer()), Some(bob.id()));
+    for node in [alice, bob, carol] {
+        node.shutdown().await;
+    }
+}
+
+/// A read of a member's path never resolves another member's forgery, even where a policy grant above the root lets it into the table.
+///
+/// The table routes the forgery, which came first, so the read waits until it goes.
+#[tokio::test]
+#[traced_test]
+async fn a_read_of_a_member_never_resolves_a_forged_route() {
+    let (alice, bob, carol) = (open_node().await, open_node().await, open_node().await);
+    let groups = peer_groups(&[&alice, &bob, &carol]);
+    let path = groups[2].path_for(bob.id(), "cam").expect("a path");
+    let forged: Publication = carol
+        .node
+        .publish_at(&path)
+        .to_peer_group(&groups[2])
+        .build()
+        .expect("carol publishes at bob's path");
+    step(
+        "alice's table routes carol's forgery",
+        alice.node.subscribe(&path, Reach::Direct(carol.id())),
+    )
+    .await
+    .expect("subscribe");
+    let err = step(
+        "alice reads the path from relays",
+        alice.node.subscribe(&path, Reach::Relays),
+    )
+    .await
+    .expect_err("no media relay carries a peer group's broadcast");
+    assert!(matches!(err, Error::NoRoute { .. }), "{err:#}");
+
+    let _cam: Publication = bob
+        .node
+        .publish("cam")
+        .to_peer_group(&groups[1])
+        .build()
+        .expect("publish");
+    let read = {
+        let read = alice.node.subscribe(&path, Reach::Both(bob.id()));
+        let mut read = std::pin::pin!(read);
+        assert!(
+            poll_once(&mut read).await.is_none(),
+            "the read resolves the table's route, carol's forgery"
+        );
+        drop(forged);
+        step("alice reads bob's broadcast", read)
+            .await
+            .expect("subscribe")
+    };
     assert_eq!(read.session().map(|session| session.peer()), Some(bob.id()));
     for node in [alice, bob, carol] {
         node.shutdown().await;

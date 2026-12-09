@@ -246,9 +246,8 @@ impl Rooms {
             else {
                 continue;
             };
-            // The actor closes its inbox once it starts to leave.
             match entry.room.upgrade() {
-                Some(room) if !inner.leave.is_closed() => {
+                Some(room) if !inner.is_leaving() => {
                     debug!(topic = %topic.fmt_short(), "the room is joined already");
                     room.set_display_name(display_name);
                     return Ok(room);

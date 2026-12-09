@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, debug_span, info};
 
 use crate::{
-    BroadcastTicket, Error, Node, PathConvention,
+    BroadcastTicket, Error, LivePaths, Node, PathConvention,
     node::Shared,
     peer_group::PeerGroup,
     state::{PublicationEntry, State},
@@ -141,10 +141,8 @@ impl<'a> PublishBuilder<'a> {
     /// [`publish_at`](Node::publish_at) builder only the audience changes, and
     /// the path has to lie under the peer group's root.
     pub fn to_peer_group(mut self, peer_group: &PeerGroup) -> Self {
-        if let Place::Named(name) = &self.place {
-            let id = self.node.id();
-            let path = check_name(name).and_then(|()| peer_group.paths().path_for(id, name));
-            self.place = Place::At(path);
+        if let Place::Named(_) = self.place {
+            self = self.paths(LivePaths::clone(peer_group.paths()));
         }
         self.audience(peer_group.audience())
     }

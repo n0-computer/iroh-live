@@ -633,6 +633,27 @@ async fn leaving_a_room_joined_twice_leaves_both_handles() {
     peer.shutdown().await;
 }
 
+/// A join right after [`Room::leave`] returns joins anew, rather than returning the room that left.
+///
+/// The leave returns once the room is done, but its actor task ends a moment
+/// later, on another worker thread. Several rounds make that window likely.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[traced_test]
+async fn a_join_right_after_a_leave_joins_anew() {
+    let peer = Peer::spawn().await;
+    let ticket = RoomTicket::generate();
+    let mut room = peer.join(&ticket, "alice").await;
+    for round in 0..20 {
+        room.leave().await;
+        room = peer.join(&ticket, "alice").await;
+        let Ok((publication, _writer)) = publish_counter(&room, "cam") else {
+            panic!("round {round}: the join returned the room that left");
+        };
+        drop(publication);
+    }
+    peer.shutdown().await;
+}
+
 /// Dropping the last room handle leaves the room, which the others see at once.
 ///
 /// Without the leave, b would list a until its lease ran out, minutes later.

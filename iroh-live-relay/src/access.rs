@@ -342,6 +342,16 @@ impl Config {
                 owned_roots(&*self.path_ownership, "and"),
             )));
         }
+        // Grants are cut to the own paths only inside the domain, so own paths
+        // outside it would stay open to token and public publish grants.
+        let sample = iroh::SecretKey::from_bytes(&[1; 32]).public();
+        let rule = &*self.path_ownership;
+        if !rule.domain().covers(&rule.owned_paths(&sample)) {
+            return Err(config_error(
+                "the path ownership rule gives clients own paths outside its domain; its domain \
+                 must cover every client's own paths",
+            ));
+        }
         if auth.max_token_lifetime.is_zero() {
             return Err(config_error(
                 "--max-token-lifetime must be longer than zero; it bounds how long a token stays valid",

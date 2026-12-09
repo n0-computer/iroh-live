@@ -76,8 +76,9 @@ pub enum Error {
     /// per builder: `.paths` on a builder whose path is set already fails
     /// with the path as the name.
     #[error(
-        "invalid broadcast name {name:?}: a name is one segment, not empty and without a `/`, \
-         placed once. Use publish_at for a path, or .paths for another convention"
+        "invalid broadcast name or placement {name:?}: a name is one segment, not empty and \
+         without a `/`, and .paths places it at most once, never on a publish_at builder. \
+         Use publish_at for a path"
     )]
     InvalidName { name: String },
     /// The path cannot be published or subscribed.

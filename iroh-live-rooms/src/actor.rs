@@ -198,7 +198,8 @@ impl Actor {
                 }
             }
         };
-        // Tells a join of this room that the room is going, so it waits.
+        // Marks the room as leaving: `Rooms::join` then joins anew rather than
+        // returning this room, and further leave requests wait on `done`.
         drop(inbox);
         // Stopped first, so a refresh cannot write over the announcement that
         // says this member left.

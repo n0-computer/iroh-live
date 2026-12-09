@@ -28,7 +28,7 @@ use crate::{
     BroadcastTicket, Error, LinkId, Node, PathClaim, Reach, ServingLink, Session, ValueReader,
     node::Shared,
     publish::check_path,
-    state::{LinkEntry, State},
+    state::{LinkEntry, State, served},
 };
 
 /// The pause before asking the table again once a broadcast ended.
@@ -419,17 +419,28 @@ pub(crate) async fn subscribe(
         return Err(e!(Error::ShutDown));
     }
     // Under a peer group's root a member's broadcast comes from the member
-    // alone, never from a route another peer announced at its path.
-    if let Reach::Direct(peer) | Reach::Both(peer) = reach
-        && peer != node.shared.id
-        && node
-            .shared
-            .state
-            .lock()
-            .expect("poisoned")
-            .in_peer_group(&path)
+    // alone, never from a route another peer or a media relay announced at
+    // its path.
+    if node
+        .shared
+        .state
+        .lock()
+        .expect("poisoned")
+        .in_peer_group(&path)
     {
-        return node.connect(peer).await?.subscribe(&path).await;
+        return match reach {
+            Reach::Direct(peer) | Reach::Both(peer) if peer != node.shared.id => {
+                node.connect(peer).await?.subscribe(&path).await
+            }
+            // This node's own publication, or nothing.
+            _ => {
+                let local = served(&node.shared.table);
+                match local.request(&path, None).await {
+                    Ok(broadcast) => Ok(subscription(&node.shared, path, local, broadcast)),
+                    Err(_) => Err(e!(Error::NoRoute { path })),
+                }
+            }
+        };
     }
     let table = node.shared.table.consume();
     // A route the table already knows answers at once.
