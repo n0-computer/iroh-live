@@ -113,15 +113,6 @@ impl TestRelay {
         keys.to_file(file.path()).expect("writes the keys");
     }
 
-    /// Returns the URL that pins the relay's certificate through its fingerprint.
-    ///
-    /// Only a relay started with [`http`](TestRelayBuilder::http) serves the fingerprint.
-    pub(crate) fn http_url(&self) -> url::Url {
-        format!("http://localhost:{}", self.noq_addr.port())
-            .parse()
-            .expect("valid url")
-    }
-
     /// Returns the WebTransport URL a browser would dial.
     pub(crate) fn url(&self) -> url::Url {
         format!("https://localhost:{}", self.noq_addr.port())
@@ -152,10 +143,6 @@ impl TestRelayBuilder {
     }
 
     /// Binds QUIC and the web listener to one free port, which serves HTTP.
-    ///
-    /// A client dials it as [`http_url`](TestRelay::http_url): moq-tokio
-    /// fetches the certificate's fingerprint there and pins the self-signed
-    /// certificate.
     pub(crate) fn http(mut self) -> Self {
         self.http = true;
         self
