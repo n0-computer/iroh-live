@@ -13,6 +13,7 @@ use n0_error::{AnyError, stack_error};
 /// dial each get the same failure.
 #[stack_error(derive, add_meta)]
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum Error {
     /// The QUIC connection could not be set up.
     ///
@@ -115,7 +116,7 @@ pub enum Error {
     },
     /// A relay link by URL could not be set up.
     #[cfg(feature = "relay-url")]
-    #[error("the relay link failed")]
+    #[error("the media relay client could not be set up")]
     Relay {
         #[error(source, std_err)]
         source: Arc<AnyError>,
