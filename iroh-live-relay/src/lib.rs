@@ -188,10 +188,10 @@ pub struct AuthConfig {
     /// Lets this auth server admit unidentified clients, and makes the relay private.
     ///
     /// The server alone decides unidentified clients, so --max-token-lifetime,
-    /// --max-session and the own-path rule for `live/` and `rooms/` then hold
-    /// for iroh clients only; the server must never grant publishing there.
-    /// iroh clients still need a token that --auth-key or --rcan-principal
-    /// verifies.
+    /// --max-session, the refusal of tokens in a ticket's path and the
+    /// own-path rule for `live/` and `rooms/` then hold for iroh clients only;
+    /// the server must never grant publishing there. iroh clients still need
+    /// a token that --auth-key or --rcan-principal verifies.
     #[arg(
         id = "auth_url",
         long = "auth-url",

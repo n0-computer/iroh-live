@@ -152,6 +152,73 @@ When the media relay refuses the token, the link reports
 expired one, and keeps redialing with backoff. Set a fresh token to get back
 in.
 
+## Tokens in a ticket
+
+A `BroadcastTicket` can name a media relay and carry a token for its viewers.
+`Node::subscribe_ticket` then attaches a link to that media relay, presents
+the token, and reads the broadcast there. The link detaches when the
+subscription drops, and a refused or expired token fails the subscribe with
+`Error::RelayRefused`:
+
+```rust,no_run
+# use iroh::EndpointId;
+# use iroh_live::{BroadcastTicket, Node, Token};
+# async fn run(node: Node, ticket: BroadcastTicket, relay: EndpointId, token: Token)
+# -> Result<(), Box<dyn std::error::Error>> {
+// The publisher's side: share this string.
+let shared = ticket.with_relay(relay).with_token(token)?.to_string();
+// The viewer's side.
+let subscription = node.subscribe_ticket(&shared.parse()?).await?;
+# drop(subscription);
+# Ok(())
+# }
+```
+
+A viewer trusts the media relay a ticket names with the broadcast itself:
+nothing signs a broadcast end to end, so that relay decides what the viewer
+sees at the ticket's path, and it learns the viewer's endpoint id. Open a
+ticket with a relay only from someone you trust to pick the relay, or read
+from the publisher with `BroadcastTicket::at(ticket.peer(),
+ticket.path().clone())`, which drops the relay and the token.
+
+Anyone who has such a ticket can present its token, so give the token a
+short lifetime and only the right to read that one path. A JWT that only
+reads lets the media relay serve what the publisher pushed. A chain with
+`use`, or any token that reads on a media relay with `--open-pulls`,
+can also make the media relay pull. An rcan chain names the key that
+presents it, so a ticket with a chain works for one viewer only. `Debug`
+shows only the token's length, and `ticket.without_token()` gives a
+ticket to log or to put in a browser link. `irl publish --relay <ID>
+--viewer-token-file <PATH>` prints such a ticket.
+
+A ticket without a media relay can carry a token too. `subscribe_ticket` then
+presents it to the publisher when it dials, and a publisher that verifies no
+tokens ignores it. A publisher that admits only viewers with a token uses
+`Verify` with the `Closed` fallback, and a viewer without one fails with
+`Error::Refused`:
+
+```rust,ignore
+use iroh_live::node::{NodeConfig, policy::{Closed, RcanVerifier, Verify}};
+
+let verifier = RcanVerifier::new(account.public().as_verifying_key());
+let config = NodeConfig::default().with_policy(Verify::new(verifier).with_fallback(Closed));
+// Share `publication.ticket().with_token(token)`, with a chain to the viewer.
+```
+
+A session presents only the token it opened with, so the ticket's token
+opens a session of the subscription's own. It brings in only the ticket's
+broadcast, offers the publisher none of the viewer's publications, and
+closes when the subscription drops. Whoever shared the ticket chose its
+token, so it never changes the viewer's other sessions with the publisher,
+and `Node::connect` never returns that session. If the viewer's route table
+already serves the path, the subscription reads it there and the token goes
+unused. A token the application presents itself with
+`ConnectOptions::with_token` is different: once the publisher accepted it,
+that session replaces the ones the node dialed without a token or with
+another one. To renew a token before it expires, connect again with the new
+one. Only a connect while a dial with another token is still in flight fails,
+with `Error::TokenConflict`.
+
 ## On the media relay
 
 A media relay with `--auth-key` or `--rcan-principal` is private.

@@ -179,12 +179,26 @@ impl Subscribed {
     }
 }
 
+/// Returns the progress line for watching `ticket`, without the ticket's token.
+///
+/// The token is the viewer's credential, and output is often captured.
+fn connecting(ticket: &BroadcastTicket) -> String {
+    let shown = ticket.without_token();
+    match ticket.relay() {
+        Some(relay) => format!(
+            "connecting to {shown} through media relay {} ...",
+            relay.fmt_short()
+        ),
+        None => format!("connecting to {shown} ..."),
+    }
+}
+
 /// Subscribes to `ticket`, printing progress.
 ///
 /// Prints a notice if the broadcast takes long to appear. Returns once a route
 /// is found, before the catalog arrives.
 pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<Subscribed> {
-    println!("connecting to {ticket} ...");
+    println!("{}", connecting(ticket));
     let mut subscribing = std::pin::pin!(async {
         let subscription = node.subscribe_ticket(ticket).await?;
         n0_error::Ok(Subscribed::open(subscription))
@@ -219,23 +233,30 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
 
 /// Advertises this node's broadcast and returns its ticket.
 ///
-/// Prints the ticket unless `--no-serve` is set, and attaches the media relay if one
-/// was named.
+/// Prints the ticket unless nothing can reach the broadcast, and attaches the
+/// media relay if one was named. The ticket then names the media relay, and
+/// the viewer token if one was given.
 pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
-    let ticket = LiveLayout::default()
-        .ticket(node.id(), &args.name)?
-        .to_string();
+    let mut ticket = LiveLayout::default().ticket(node.id(), &args.name)?;
+    if let Some(relay) = args.relay {
+        ticket = ticket.with_relay(relay);
+    }
+    if let Some(token) = args.viewer_token()? {
+        ticket = ticket.with_token(token)?;
+    }
     match (args.no_serve, args.relay) {
-        (true, Some(_)) => {
-            println!("not serving: subscribers reach this broadcast through the media relay")
-        }
         (true, None) => warn!(
             "--no-serve without --relay: nothing can reach this broadcast, since \
              this node neither accepts subscribers nor pushes to a media relay"
         ),
-        (false, _) => {
+        (no_serve, relay) => {
+            if no_serve {
+                println!("not serving: viewers reach this broadcast through the media relay");
+            } else if relay.is_some() {
+                println!("viewers of this ticket watch through the media relay");
+            }
             println!("publishing at {ticket}");
-            print_qr(&ticket, args.no_qr);
+            print_qr(&ticket.to_qr_string(), args.no_qr);
         }
     }
 
@@ -243,7 +264,7 @@ pub(crate) fn advertise(node: &Node, args: &TransportArgs) -> Result<String> {
         let link = attach_relay(node, relay, &args.name, args.relay_token()?)?;
         exit_on_refusal(link, relay);
     }
-    Ok(ticket)
+    Ok(ticket.to_string())
 }
 
 /// Attaches to `relay`, presenting `token` if set, and redialing it if the session drops.
@@ -302,9 +323,34 @@ fn exit_on_refusal(link: RelayLink, relay: EndpointId) {
 
 /// Prints a QR code of `ticket`, unless `no_qr` suppresses it.
 ///
-/// A failure is only logged.
+/// The code holds the uppercase form, which QR's alphanumeric mode packs
+/// into fewer modules, and which parses as the lowercase form does. A
+/// failure is only logged.
 pub(crate) fn print_qr(ticket: &str, no_qr: bool) {
-    if !no_qr && let Err(err) = qr2term::print_qr(ticket) {
+    if !no_qr && let Err(err) = qr2term::print_qr(ticket.to_ascii_uppercase()) {
         warn!(error = %err, "could not print the QR code");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_progress_line_leaves_out_the_tickets_token() {
+        let peer = iroh::SecretKey::generate().public();
+        let direct = LiveLayout::default()
+            .ticket(peer, "cam")
+            .expect("a ticket")
+            .with_token("a.signed.jwt".parse().expect("a token"))
+            .expect("a short token");
+        let relayed = direct
+            .clone()
+            .with_relay(iroh::SecretKey::generate().public());
+        for ticket in [direct, relayed] {
+            let line = connecting(&ticket);
+            assert!(!line.contains(&ticket.to_string()), "{line}");
+            assert!(line.contains(&ticket.without_token().to_string()), "{line}");
+        }
     }
 }

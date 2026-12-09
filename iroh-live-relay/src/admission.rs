@@ -287,8 +287,10 @@ fn raw_name(path: &str) -> &str {
 ///
 /// # Errors
 ///
-/// Fails with [`Error::NotOwner`] for a ticket whose peer does not own its
-/// path, which would let one peer's broadcast pass for another's.
+/// Fails with [`Error::TokenInPath`] for a ticket that holds a token, since
+/// a path shows up in logs, and with [`Error::NotOwner`] for a ticket whose
+/// peer does not own its path, which would let one peer's broadcast pass for
+/// another's.
 pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTicket)>, Error> {
     let raw = raw_name(path);
     let (name, ticket) = match raw.parse::<BroadcastTicket>() {
@@ -303,6 +305,9 @@ pub(crate) fn requested_ticket(path: &str) -> Result<Option<(String, BroadcastTi
             (name, ticket)
         }
     };
+    if ticket.token().is_some() {
+        return Err(e!(Error::TokenInPath));
+    }
     if !paths::owns(&ticket) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
@@ -424,16 +429,16 @@ mod tests {
 
     /// A browser cannot publish at the name a pull is read under.
     ///
-    /// Pulls are read at the ticket's spelling, which always has a `/` between
-    /// the endpoint id and the name.
+    /// Pulls are read at the ticket's spelling, which is outside `anon/`.
     #[test]
     fn a_browser_cannot_publish_at_a_pulled_name() {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         let path = LiveLayout::default().path(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, path);
         let full = ticket.to_string();
-        let bare = full.strip_prefix("ilv1:").expect("a ticket prefix");
+        let bare = full.strip_prefix("irl:").expect("a ticket prefix");
         assert!(!a_browser_may_publish(&full));
+        assert!(!a_browser_may_publish(&full.to_ascii_uppercase()));
         assert!(!a_browser_may_publish(bare));
     }
 

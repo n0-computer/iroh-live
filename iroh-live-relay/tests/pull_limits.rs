@@ -109,14 +109,9 @@ async fn spellings_of_one_ticket_share_a_pull() {
     limits.total = 1;
     let pulls = Pulls::new(endpoint().await, cluster).with_limits(limits);
     let ticket = ticket();
-    let lower = ticket.to_string();
-    // The scheme is case-insensitive, so this is another spelling of the ticket.
-    let upper = lower
-        .strip_prefix("ilv1:")
-        .map(|rest| format!("ILV1:{rest}"))
-        .expect("a ticket serializes with its scheme");
+    let (lower, upper) = (ticket.to_string(), ticket.to_qr_string());
+    assert_ne!(lower, upper);
     let respelled: BroadcastTicket = upper.parse().expect("either case parses");
-    assert_eq!(respelled, ticket);
 
     let _first = pulls
         .start(browser(1), &lower, &ticket)

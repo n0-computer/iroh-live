@@ -17,7 +17,9 @@
 //!
 //! A [`BroadcastTicket`] names a peer and the path it publishes at, whatever
 //! the layout. [`Node::subscribe_ticket`] grants the ticket's publisher that
-//! one path while the subscription lives, so a viewer needs no layout.
+//! one path while the subscription lives, so a viewer needs no layout. A
+//! ticket may also name a media relay to watch through, with a [`Token`] for
+//! the viewer to present there.
 #![cfg_attr(
     all(feature = "player", feature = "publisher"),
     doc = r#"
@@ -78,6 +80,7 @@ router.shutdown().await?;
 //!   [`Node::mount`].
 //! - [`layout::LiveLayout`]: the `<root>/<peer>/<name>` path convention.
 //! - [`BroadcastTicket`]: a publisher's endpoint id and the path of a broadcast.
+//! - [`Ticket`]: any ticket string, a broadcast or a room to join.
 //! - [`calls::Calls`]: one-to-one calls.
 #![cfg_attr(
     feature = "rooms",
@@ -209,7 +212,7 @@ pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node,
     NodeConfig, Publication, Reach, RelayConfig, RelayLink, RelayStatus, ServingLink, Session,
-    Subscription, Token, UnpublishOnDrop, ValueError, ValueOpts, ValueReader, ValueWriter,
+    Subscription, Ticket, Token, UnpublishOnDrop, ValueError, ValueOpts, ValueReader, ValueWriter,
     crypto_provider, layout, load_or_create_secret_key,
 };
 #[cfg(feature = "rooms")]

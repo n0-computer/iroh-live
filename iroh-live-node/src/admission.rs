@@ -53,10 +53,6 @@ pub struct ConnectOptions {
 
 impl ConnectOptions {
     /// Returns these options with `token` presented to the peer.
-    ///
-    /// The token reaches the peer only on a new session: a connect that joins
-    /// a live session or a dial in flight keeps that session's token (see
-    /// [`Node::connect_with`](crate::Node::connect_with)).
     #[must_use]
     pub fn with_token(mut self, token: Token) -> Self {
         self.token = Some(token);
@@ -154,6 +150,8 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         authorization,
         reauthorized,
         request,
+        presented: None,
+        ticket_origin: None,
         moq,
         driver,
         auth,

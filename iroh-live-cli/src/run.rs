@@ -196,7 +196,6 @@ async fn run_streams(node: &Node, config: &RunConfig) -> Result {
     for (recv, result) in n0_future::join_all(setups).await {
         match result {
             Ok((receiver, recording)) => {
-                println!("[recv] {}: subscribed to {}", recv.name, recv.ticket);
                 if let (Some(recording), Some(path)) = (recording, &recv.record) {
                     let path = path.display().to_string();
                     println!("[recv] {}: recording to {path}", recv.name);
@@ -277,10 +276,16 @@ async fn setup_recv(
     let ticket: BroadcastTicket = config.ticket.parse().map_err(|err| {
         anyerr!(
             "invalid ticket: {err}; it should be the string `irl publish` \
-             printed, starting with `ilv1:`"
+             printed, starting with `irl:`"
         )
     })?;
     let sub = transport::subscribe(node, &ticket).await?;
+    // The ticket's token is the viewer's credential, kept out of the output.
+    println!(
+        "[recv] {}: subscribed to {}",
+        config.name,
+        ticket.without_token()
+    );
     let catalog = crate::playback::catalog(&sub.broadcast).await?;
 
     let recording = match &config.record {
@@ -389,7 +394,7 @@ mod tests {
             r#"
             [[recv]]
             name = "friend"
-            ticket = "ilv1:abc/hello"
+            ticket = "irl:abc"
             "#,
         )
         .expect("only `name` and `ticket` are required");

@@ -142,6 +142,36 @@ impl Grant {
 pub mod token {
     use moq_net::setup::Token;
 
+    /// The prefix of an rcan capability chain's token, before the base32 of its binary form.
+    ///
+    /// It is named after rcan's format version 2. A ticket can so store a
+    /// chain in its binary form without the `rcan` feature.
+    pub const RCAN_CHAIN_PREFIX: &str = "rcan2:";
+
+    /// The most bytes the binary form of an rcan chain may take.
+    ///
+    /// Eight links of at most 2 KiB each, the `rcan` feature's `MAX_LINKS`
+    /// and `MAX_LINK_BYTES`, each with its postcard length.
+    pub const MAX_CHAIN_BYTES: usize = 1 + 8 * (2 + 2 * 1024);
+
+    /// Returns the token form of an rcan chain's binary form: [`RCAN_CHAIN_PREFIX`] and its lowercase, unpadded base32.
+    #[must_use]
+    pub fn chain_token(bytes: &[u8]) -> String {
+        let encoded = data_encoding::BASE32_NOPAD
+            .encode(bytes)
+            .to_ascii_lowercase();
+        format!("{RCAN_CHAIN_PREFIX}{encoded}")
+    }
+
+    /// Returns the binary form an rcan chain token spells, in either case, or `None` for a token that is no chain.
+    #[must_use]
+    pub fn chain_bytes(token: &str) -> Option<Vec<u8>> {
+        let encoded = token.strip_prefix(RCAN_CHAIN_PREFIX)?;
+        data_encoding::BASE32_NOPAD_NOCASE
+            .decode(encoded.as_bytes())
+            .ok()
+    }
+
     /// Returns `token` as the MoQ SETUP carries it.
     #[must_use]
     pub fn setup_token(token: &str) -> Token {
