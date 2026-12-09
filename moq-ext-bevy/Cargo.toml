@@ -28,12 +28,6 @@ manual_let_else = "warn"
 allow_attributes_without_reason = "warn"
 mod_module_files = "deny"
 
-# Cargo applies only the root workspace's patches, so this one repeats the
-# patches of the repository's root Cargo.toml. Keep the two in step.
-[patch.crates-io]
-rind = { git = "https://github.com/Frando/rind", rev = "554655499c1a66e1b672b4e930272996e038d598" }
-rind-rustls = { git = "https://github.com/Frando/rind", rev = "554655499c1a66e1b672b4e930272996e038d598" }
-
 # Bevy's usual dev profile: the game code builds fast, its dependencies run
 # optimized, so a debug build still plays and decodes video in real time.
 [profile.dev]
@@ -57,9 +51,9 @@ bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_
 # `VideoTexture::from_player` and `Volume`, behind the `player` feature.
 moq-ext-player = { path = "../moq-ext-player", default-features = false, optional = true }
 moq-ext-sources = { path = "../moq-ext-sources", default-features = false }
-# The GPU renderer. The rev matches the root workspace's pin, and its wgpu is
+# The GPU renderer. The version matches the root workspace's, and its wgpu is
 # the one Bevy renders with, so the renderer draws on Bevy's own device.
-moq-video = { git = "https://github.com/moq-dev/moq", rev = "f0aaaac39", default-features = false, features = ["render"] }
+moq-video = { version = "0.22.0", default-features = false, features = ["render"] }
 tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
 tracing = "0.1.44"
 wgpu = { version = "30", default-features = false }
@@ -70,8 +64,9 @@ wgpu = { version = "30", default-features = false }
 bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui"] }
 clap = { version = "4.6.7", features = ["derive"] }
 iroh = { version = "1.5.0", default-features = false }
-# rind as the rustls backend, the one iroh-live moves to once rind is released.
-iroh-live = { path = "../iroh-live", default-features = false, features = ["crypto-rind", "player", "publisher", "capture", "playback", "aec", "rooms", "pipewire", "vaapi"] }
+# The example binds an endpoint, so it names the crypto backend, mDNS and port
+# mapping, as the repository's binaries do.
+iroh-live = { path = "../iroh-live", default-features = false, features = ["crypto-aws-lc-rs", "mdns", "portmapper", "player", "publisher", "capture", "playback", "aec", "rooms", "pipewire", "vaapi"] }
 n0-error = "1.0.3"
 n0-future = "0.3.2"
 n0-watcher = "1.0.1"
