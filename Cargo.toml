@@ -5,6 +5,7 @@ members = [
     "iroh-live-relay",
     "iroh-live-node",
     "moq-transport-iroh",
+    "moq-transport-noq",
     "moq-ext-access",
     "moq-ext-adaptive",
     "iroh-live-rooms",
@@ -70,6 +71,8 @@ iroh-live = { path = "iroh-live", default-features = false }
 # Without a `crypto-*` feature, so the application's choice is the only one.
 iroh-live-node = { path = "iroh-live-node", default-features = false }
 moq-transport-iroh = { path = "moq-transport-iroh" }
+# Without a `crypto-*` feature, so the application's choice is the only one.
+moq-transport-noq = { path = "moq-transport-noq", default-features = false }
 moq-ext-access = { path = "moq-ext-access" }
 moq-ext-adaptive = { path = "moq-ext-adaptive" }
 iroh-live-rooms = { path = "iroh-live-rooms" }

@@ -31,6 +31,7 @@ moq-ext-sources = { workspace = true, features = ["pattern"] }
 moq-mux = { workspace = true }
 moq-net = { workspace = true }
 moq-transport-iroh = { workspace = true }
+moq-transport-noq = { workspace = true, features = ["crypto-aws-lc-rs", "runtime-tokio"] }
 moq-video = { workspace = true }
 n0-watcher = "1.0.1"
 tokio = { version = "1.54.1", features = ["full"] }
