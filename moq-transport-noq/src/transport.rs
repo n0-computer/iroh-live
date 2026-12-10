@@ -342,7 +342,16 @@ impl poll::Session for Transport {
         Address::Setup
     }
 
+    /// Closes the connection, unless it is closed already.
+    ///
+    /// noq's close replaces how a closed connection ended, the peer's code
+    /// and reason included, with a local close, so a session that closes
+    /// its transport once the peer has would hide the peer's reason from
+    /// every other holder of the connection.
     fn close(&self, code: u32, reason: &str) {
+        if self.connection.close_reason().is_some() {
+            return;
+        }
         debug!(
             peer = ?peer(&self.connection),
             code,
@@ -779,6 +788,20 @@ pub(crate) mod tests {
         let local = timely("local close", client.closed()).await;
         assert_eq!(local.close_kind(), CloseKind::Closed);
         assert_eq!(local.session_error(), None);
+    }
+
+    /// A close after the peer's keeps the peer's code and reason on the connection.
+    #[tokio::test]
+    async fn a_close_after_the_peers_keeps_the_peers_reason() {
+        let (client, server, _endpoints) = pair().await;
+        client.close(42, "bye");
+        timely("remote close", server.closed()).await;
+        server.close(7, "late");
+        let reason = server.connection().close_reason();
+        assert!(
+            matches!(&reason, Some(noq::ConnectionError::ApplicationClosed(close)) if close.reason == "bye"),
+            "{reason:?}"
+        );
     }
 
     #[tokio::test]
