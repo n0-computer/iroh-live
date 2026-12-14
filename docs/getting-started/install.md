@@ -88,7 +88,7 @@ take it from the same git rev, or Cargo builds two copies whose types do not
 match:
 
 ```toml
-moq-mux = { git = "https://github.com/moq-dev/moq", rev = "88326a033d" }
+moq-mux = { git = "https://github.com/moq-dev/moq", rev = "333b92575f" }
 ```
 
 `full` turns on the media stack with device capture, speaker playback, GPU

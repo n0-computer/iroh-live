@@ -108,6 +108,7 @@ impl Relay {
         relay_config.web.http.listen = Some(http_bind);
         // The viewer serves every path, so the WebSocket fallback is off.
         relay_config.web.ws = false;
+        relay_config.drain_timeout = Some(config.drain_timeout.into());
         let mut moq = moq_relay::Relay::load(relay_config)
             .await
             .map_err(relay_error)?;
@@ -135,7 +136,12 @@ impl Relay {
             }
         };
         // iroh clients are identified, so they get their own handler.
-        let sessions = IrohSessions::new(moq.cluster().clone(), pulls, access.clone());
+        let sessions = IrohSessions::new(
+            moq.cluster().clone(),
+            moq.auth().clone(),
+            pulls,
+            access.clone(),
+        );
         let mut relay = Self {
             moq,
             access,
@@ -238,10 +244,10 @@ impl Relay {
         ShutdownTrigger(self.moq.shutdown_trigger().clone())
     }
 
-    /// Serves unidentified clients until a drain ends, then closes the iroh sessions.
+    /// Serves every session until a drain ends.
     ///
-    /// With signals, the first SIGINT or SIGTERM drains the browser sessions
-    /// and a second one ends the relay at once. Dropping the future also stops
+    /// With signals, the first SIGINT or SIGTERM drains the sessions of iroh
+    /// and unidentified clients alike, and a second one ends the relay at once. Dropping the future also stops
     /// the iroh session handler, but not the router.
     ///
     /// # Errors
