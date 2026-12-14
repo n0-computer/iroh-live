@@ -52,60 +52,28 @@ pub(crate) fn lock(stream: &SharedStream) -> MutexGuard<'_, noq::SendStream> {
 /// A send group, from [`send_group`](poll::Session::send_group) on a
 /// [`Transport`](crate::Transport).
 ///
-/// moq-net opens one send group per subscription and ranks its streams in two
-/// levels: a higher-priority group preempts every lower one, groups of equal
-/// priority share the bytes, and inside a group streams go in their own order,
-/// the newest group of a track first. Streams outside every group, the control
-/// streams, go before all of them. kuic schedules exactly that, with
-/// deficit round robin between groups.
-///
-/// noq has one level instead: an `i32` urgency per stream,
-/// higher first. Streams of one urgency are sent round robin while they are
-/// incremental in the sense of RFC 9218, which every send stream here is, so
-/// they share the bytes. The two levels are packed into the urgency:
+/// moq-net opens one send group per subscription. A higher-priority group
+/// preempts every lower one, groups of equal priority share the bytes, and
+/// streams inside a group go in their own order. noq has a single `i32`
+/// urgency per stream, higher first, and sends the incremental streams of one
+/// urgency round robin, so the two levels are packed into the urgency:
 ///
 /// ```text
 /// ungrouped:  2^29 + priority                          above every group
 /// grouped:    group priority * 16 + (15 - tier)
 /// ```
 ///
-/// A stream's tier is its dense rank inside its group: the streams with the
-/// highest order in the group are tier 0, the next distinct order tier 1, up
-/// to tier 15, which the rest share. So the streams heading equal-priority
-/// groups share one urgency and split the bytes, a group's older streams wait
-/// for its head, and a higher-priority group outranks every tier of a lower
-/// one. A stream joining, leaving or moving reranks its group.
+/// A stream's tier is its dense rank by order inside its group, up to 15. So
+/// the heads of equal-priority groups share one urgency, a group's older
+/// streams wait for its head, and a higher-priority group outranks every tier
+/// of a lower one.
 ///
-/// A new urgency does not reach data the stream already has queued right away.
-/// noq's `set_priority` only stores the value: a stream with queued data
-/// keeps its place in noq's send queue, at the urgency it was queued with,
-/// until its next turn. So a lowered urgency applies after one more turn at
-/// the old one. A raised one, from
-/// [`set_priority`](poll::SendGroup::set_priority) on the group, from a stream
-/// moving up its group's order or from the stream behind a departing head,
-/// applies only once that turn comes at the old urgency. While anything above
-/// the old urgency has data queued, as it does on a link held at its cap, that
-/// may never happen. A stream that joins is queued at its urgency from its
-/// first write, so a new subscription is not affected.
+/// noq applies a new urgency to data a stream already queued only at the
+/// stream's next turn, so a raised urgency waits while anything above the old
+/// one has data queued. A new stream is queued at its urgency from its first
+/// write.
 ///
-/// It departs from kuic in one more way: fairness is per stream and per
-/// turn, not per group and per byte, and only between streams of one tier. Two
-/// streams of one group that tie at its head take two turns to another group's
-/// one, and a turn is up to one packet whatever the stream has queued. When the
-/// head of a group has nothing queued, the next stream of that group waits
-/// behind the heads of the other groups rather than taking the idle head's
-/// turn. For live media that holds back a group's backlog first, as the
-/// newest-first order asks anyway.
-///
-/// Every send stream of this crate sets RFC 9218's incremental flag with
-/// noq's `SendStream::set_incremental`, so the sharing holds even when
-/// the transport config calls noq's deprecated `send_fairness(false)`. That
-/// makes streams non-incremental by default, and noq would then send streams
-/// of one urgency lowest stream ID first, the older of two equal-priority
-/// groups before the newer.
-///
-/// Clones share the group. It lives as long as a handle or a member stream
-/// does.
+/// Clones share the group, which lives as long as a handle or a member stream.
 #[derive(Clone)]
 pub struct SendGroup {
     state: Arc<Mutex<GroupState>>,
@@ -119,32 +87,6 @@ impl std::fmt::Debug for SendGroup {
             .field("members", &state.members.len())
             .finish()
     }
-}
-
-#[derive(Debug)]
-struct GroupState {
-    priority: i64,
-    /// The id the next member gets.
-    next: u64,
-    members: Vec<Member>,
-}
-
-#[derive(Debug)]
-struct Member {
-    id: u64,
-    /// The stream's order inside the group: higher goes first.
-    order: i64,
-    stream: SharedStream,
-    /// The urgency last set on the stream, so a rerank touches only the
-    /// streams whose urgency moved.
-    urgency: Option<i32>,
-}
-
-/// A stream's place in a group, which it leaves on drop.
-#[derive(Debug)]
-pub(crate) struct Membership {
-    group: SendGroup,
-    id: u64,
 }
 
 impl SendGroup {
@@ -198,34 +140,12 @@ impl poll::SendGroup for SendGroup {
     }
 }
 
-impl Membership {
-    /// Returns the group the stream is in.
-    pub(crate) fn group(&self) -> &SendGroup {
-        &self.group
-    }
-
-    /// Moves the stream to `order` inside its group.
-    pub(crate) fn set_order(&self, order: i64) {
-        let mut state = self.group.lock();
-        let Some(member) = state.members.iter_mut().find(|m| m.id == self.id) else {
-            return;
-        };
-        if member.order != order {
-            member.order = order;
-            state.rerank();
-        }
-    }
-}
-
-impl Drop for Membership {
-    /// Leaves the group, promoting the streams behind this one.
-    ///
-    /// Whatever the stream still has queued keeps the urgency it had.
-    fn drop(&mut self) {
-        let mut state = self.group.lock();
-        state.members.retain(|m| m.id != self.id);
-        state.rerank();
-    }
+#[derive(Debug)]
+struct GroupState {
+    priority: i64,
+    /// The id the next member gets.
+    next: u64,
+    members: Vec<Member>,
 }
 
 impl GroupState {
@@ -259,6 +179,54 @@ impl GroupState {
             moved,
             "reranked send group"
         );
+    }
+}
+
+#[derive(Debug)]
+struct Member {
+    id: u64,
+    /// The stream's order inside the group: higher goes first.
+    order: i64,
+    stream: SharedStream,
+    /// The urgency last set on the stream, so a rerank touches only the
+    /// streams whose urgency moved.
+    urgency: Option<i32>,
+}
+
+/// A stream's place in a group, which it leaves on drop.
+#[derive(Debug)]
+pub(crate) struct Membership {
+    group: SendGroup,
+    id: u64,
+}
+
+impl Membership {
+    /// Returns the group the stream is in.
+    pub(crate) fn group(&self) -> &SendGroup {
+        &self.group
+    }
+
+    /// Moves the stream to `order` inside its group.
+    pub(crate) fn set_order(&self, order: i64) {
+        let mut state = self.group.lock();
+        let Some(member) = state.members.iter_mut().find(|m| m.id == self.id) else {
+            return;
+        };
+        if member.order != order {
+            member.order = order;
+            state.rerank();
+        }
+    }
+}
+
+impl Drop for Membership {
+    /// Leaves the group, promoting the streams behind this one.
+    ///
+    /// Whatever the stream still has queued keeps the urgency it had.
+    fn drop(&mut self) {
+        let mut state = self.group.lock();
+        state.members.retain(|m| m.id != self.id);
+        state.rerank();
     }
 }
 

@@ -24,30 +24,16 @@ use crate::{ALPN, Error, RecvStream, SendGroup, SendStream, TransportError};
 
 /// moq-net's poll transport over one iroh connection.
 ///
-/// Implements [`moq_net::transport::poll::Session`] on iroh's QUIC connection
-/// and streams directly. The request path and token travel in the MoQ SETUP,
-/// since raw QUIC has no request URI.
-///
-/// What it can and cannot back:
-///
-/// - [`send_group`](poll::Session::send_group) returns a [`SendGroup`]. iroh
-///   schedules streams by an urgency alone, so a group's priority and each
-///   stream's order in it are packed into the urgency; see [`SendGroup`] for
-///   the mapping and where it departs from kuic's.
-/// - [`wire`](poll::Session::wire) holds the UDP byte counts and the bytes
-///   declared lost, refreshed from the connection statistics whenever moq-net
-///   reads [`metrics`](poll::Session::metrics). iroh reports neither the time
-///   sends waited on congestion control nor flow-control stalls, so those
-///   counters stay zero.
-/// - [`probe`](poll::Session::probe) is `None`: iroh's congestion controller
-///   takes no probe target.
-/// - [`receive_window`](poll::Session::receive_window) is `None`: iroh does not
-///   report the receive windows in force. moq-net then never pauses a stream.
+/// [`send_group`](poll::Session::send_group) returns a [`SendGroup`], which
+/// packs moq-net's priorities into noq's stream urgency. The metrics are those
+/// of the selected path. iroh reports no time spent waiting on congestion or
+/// flow control, so those [`wire`](poll::Session::wire) counters stay zero,
+/// and [`probe`](poll::Session::probe) and
+/// [`receive_window`](poll::Session::receive_window) are `None`.
 pub struct Transport {
     connection: Connection,
-    // One slot per operation that may wait. iroh's futures for them borrow
-    // the connection, so each slot stores one built from a clone of it, which
-    // every task polling the operation shares.
+    // iroh's futures for these operations borrow the connection, so each slot
+    // holds one built on a clone and shared by every task polling it.
     accept_uni: OpSlot<Result<endpoint::RecvStream, ConnectionError>>,
     accept_bi: OpSlot<Result<IrohBi, ConnectionError>>,
     open_uni: OpSlot<Result<endpoint::SendStream, ConnectionError>>,
@@ -63,30 +49,13 @@ type IrohBi = (endpoint::SendStream, endpoint::RecvStream);
 impl Transport {
     /// Wraps an incoming or outgoing `connection` that negotiated a MoQ ALPN.
     ///
-    /// Hand the transport to [`moq_net::Server::handshake`] for an
-    /// accepted connection, or to [`moq_net::Client::connect`] for a dialed
-    /// one. To dial with iroh's connect options, such as another QUIC
-    /// transport config for this one connection while the endpoint keeps its
-    /// own for every other, connect through iroh and wrap the result:
-    ///
-    /// ```no_run
-    /// # async fn run(endpoint: iroh::Endpoint, peer: iroh::EndpointId, config: iroh::endpoint::QuicTransportConfig) -> Result<(), Box<dyn std::error::Error>> {
-    /// use iroh::endpoint::ConnectOptions;
-    /// use moq_transport_iroh::{ALPN, Transport};
-    ///
-    /// let options = ConnectOptions::new().with_transport_config(config);
-    /// let connection = endpoint.connect_with_opts(peer, ALPN, options).await?.await?;
-    /// let transport = Transport::new(connection)?;
-    /// # drop(transport);
-    /// # Ok(())
-    /// # }
-    /// ```
+    /// Hand it to [`moq_net::Server::handshake`] for an accepted connection, or
+    /// to [`moq_net::Client::connect`] for a dialed one.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated an
-    /// ALPN this build does not speak, which happens when a handler is mounted
-    /// under an ALPN outside [`alpns`](crate::alpns).
+    /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated none
+    /// of [`alpns`](crate::alpns).
     pub fn new(connection: Connection) -> Result<Self, Error> {
         let alpn = String::from_utf8_lossy(connection.alpn()).into_owned();
         let peer = connection.remote_id().fmt_short();
@@ -108,17 +77,12 @@ impl Transport {
         })
     }
 
-    /// Dials `peer` and returns the MoQ transport over the connection.
+    /// Dials `peer`, offering [`dial_alpns`](crate::dial_alpns) newest first.
     ///
-    /// Offers [`dial_alpns`](crate::dial_alpns), [`ALPN`] first. TLS picks the
-    /// first of the server's ALPNs that the client offers, and iroh's
-    /// [`Router`](iroh::protocol::Router) lists them in the order they were
-    /// mounted, newest first for a handler mounted under [`alpns`](crate::alpns).
-    /// So a dial settles on the newest version both sides offer, and still
-    /// reaches a peer whose newest version is older. Hand the transport to
-    /// [`moq_net::Client::connect`].
-    ///
-    /// Dropping the future abandons the dial.
+    /// iroh's [`Router`](iroh::protocol::Router) lists a handler's ALPNs in the
+    /// order they were mounted, so against a handler mounted under
+    /// [`alpns`](crate::alpns) a dial settles on the newest version both sides
+    /// offer. Dropping the future abandons the dial.
     ///
     /// ```no_run
     /// # async fn run(endpoint: iroh::Endpoint, peer: iroh::EndpointId) -> Result<(), moq_transport_iroh::Error> {
@@ -133,8 +97,7 @@ impl Transport {
     /// # Errors
     ///
     /// Fails with [`Error::Connect`] if the dial fails, or with
-    /// [`Error::UnsupportedAlpn`] if the peer negotiates an ALPN this build
-    /// does not speak.
+    /// [`Error::UnsupportedAlpn`] if the peer negotiates no MoQ ALPN.
     pub async fn connect(
         endpoint: &Endpoint,
         peer: impl Into<EndpointAddr>,
@@ -142,10 +105,8 @@ impl Transport {
         Self::connect_with_opts(endpoint, peer, ConnectOptions::new()).await
     }
 
-    /// Dials `peer` with iroh's connect `options` and returns the MoQ transport.
-    ///
-    /// Offers the ALPNs as [`connect`](Self::connect) does, and replaces any
-    /// additional ALPNs `options` names.
+    /// Dials `peer` with iroh's connect `options`, offering the ALPNs
+    /// [`connect`](Self::connect) does in place of any `options` names.
     ///
     /// # Errors
     ///
@@ -315,19 +276,14 @@ impl poll::Session for Transport {
 /// A stored operation future.
 type OpFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// An operation in flight, or `None` when idle, which every task polling it shares.
+/// An operation in flight, shared by every task polling it, or `None` when idle.
 type OpSlot<T> = Bridge<Option<OpFuture<T>>>;
 
-/// Polls the operation in `slot`, starting it first if the slot is idle.
+/// Polls the operation in `slot`, starting it if the slot is idle.
 ///
-/// Clears the slot once the operation resolves. The caller whose poll sees it
-/// resolve takes the output, so a stream it yields is never lost, and the next
-/// caller starts a new operation.
-fn poll_op<T>(
-    slot: &OpSlot<T>,
-    waiter: &Waiter,
-    start: impl FnOnce() -> OpFuture<T>,
-) -> Poll<T> {
+/// The poll that sees the operation resolve takes its output and clears the
+/// slot, so a stream it yields is never lost.
+fn poll_op<T>(slot: &OpSlot<T>, waiter: &Waiter, start: impl FnOnce() -> OpFuture<T>) -> Poll<T> {
     slot.poll(waiter, |slot, cx| {
         let op = slot.get_or_insert_with(start);
         let output = ready!(op.as_mut().poll(cx));
@@ -672,8 +628,7 @@ mod tests {
     /// A version that carries a SETUP token hands the client's token to the server.
     #[tokio::test]
     async fn the_setup_carries_the_token() {
-        let (client, server, _endpoints) =
-            pair_with(Some(b"moqt-22"), vec![b"moqt-22"]).await;
+        let (client, server, _endpoints) = pair_with(Some(b"moqt-22"), vec![b"moqt-22"]).await;
         assert_eq!(client.protocol(), Some("moqt-22"));
         let token = moq_net::setup::Token {
             kind: moq_net::setup::Token::OUT_OF_BAND,

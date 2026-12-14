@@ -1,8 +1,4 @@
 //! noq client and server configs that offer the MoQ ALPNs.
-//!
-//! noq negotiates ALPN in its TLS config rather than per dial, so these are
-//! where the ALPNs of [`Transport::connect`](crate::Transport::connect) and
-//! of an accepting endpoint come from.
 
 use std::sync::Arc;
 
@@ -57,7 +53,7 @@ fn provider() -> Result<Arc<CryptoProvider>, Error> {
 }
 
 /// Returns `alpns` as rustls takes them.
-fn owned(alpns: &[&[u8]]) -> Vec<Vec<u8>> {
+fn to_vecs(alpns: &[&[u8]]) -> Vec<Vec<u8>> {
     alpns.iter().map(|alpn| alpn.to_vec()).collect()
 }
 
@@ -74,7 +70,7 @@ fn finish_client(
     alpns: &[&[u8]],
 ) -> Result<noq::ClientConfig, Error> {
     let mut tls = builder.with_no_client_auth();
-    tls.alpn_protocols = owned(alpns);
+    tls.alpn_protocols = to_vecs(alpns);
     let quic = QuicClientConfig::try_from(tls).map_err(Error::tls)?;
     Ok(noq::ClientConfig::new(Arc::new(quic)))
 }
@@ -82,11 +78,8 @@ fn finish_client(
 /// Returns a noq client config that trusts `roots` and offers
 /// [`dial_alpns`](crate::dial_alpns), [`ALPN`](crate::ALPN) first.
 ///
-/// Set it as the endpoint's default client config for
-/// [`Transport::connect`](crate::Transport::connect), or pass it to
-/// [`Transport::connect_with`](crate::Transport::connect_with). It runs on the
-/// backend the `crypto-*` features select, or on the provider the process
-/// installed if none is on.
+/// It runs on the backend the `crypto-*` features select, or on the provider
+/// the process installed if none is on.
 ///
 /// # Errors
 ///
@@ -99,10 +92,8 @@ pub fn client_config(roots: impl Into<Arc<RootCertStore>>) -> Result<noq::Client
 /// Returns a noq client config that trusts `roots` and offers `alpns`, first
 /// choice first.
 ///
-/// For a client that dials only some MoQ versions, such as moq-lite-07
-/// alone, which [`client_config`] does not offer. A connection on an ALPN
-/// outside [`alpns`](crate::alpns) is refused by
-/// [`Transport::new`](crate::Transport::new).
+/// [`Transport::new`](crate::Transport::new) refuses a connection on an ALPN
+/// outside [`alpns`](crate::alpns).
 ///
 /// ```no_run
 /// # fn run(roots: noq::rustls::RootCertStore) -> Result<(), moq_transport_noq::Error> {
@@ -125,9 +116,8 @@ pub fn client_config_with_alpns(
 /// Returns a noq client config that trusts the operating system's roots and
 /// offers [`dial_alpns`](crate::dial_alpns), [`ALPN`](crate::ALPN) first.
 ///
-/// For dialing a server whose certificate a public authority issued, such as
-/// a MoQ relay on the internet. Runs on the provider
-/// [`client_config`] runs on.
+/// For a server whose certificate a public authority issued, such as a MoQ
+/// relay on the internet.
 ///
 /// # Errors
 ///
@@ -146,12 +136,9 @@ pub fn client_config_with_platform_verifier() -> Result<noq::ClientConfig, Error
 /// Returns a noq server config that presents `cert_chain` and accepts every
 /// ALPN in [`alpns`](crate::alpns), newest first.
 ///
-/// `key` is the private key of the chain's first certificate. Pass the config
-/// to `noq::Endpoint::server`, and wrap each accepted connection with
-/// [`Transport::new`](crate::Transport::new). It needs the ring or aws-lc-rs
-/// backend, since noq derives its retry tokens with one of them; on rind
-/// alone, build the server config with `noq::ServerConfig::new` and a token
-/// key of your own.
+/// `key` is the private key of the chain's first certificate. noq derives its
+/// retry tokens with ring or aws-lc-rs, so on rind alone build the config with
+/// `noq::ServerConfig::new` and a token key of your own.
 ///
 /// # Errors
 ///
@@ -168,9 +155,7 @@ pub fn server_config(
 /// Returns a noq server config that presents `cert_chain` and accepts
 /// `alpns`, first choice first.
 ///
-/// For a server that accepts only some MoQ versions. TLS picks the first of
-/// `alpns` that the client offers. Needs ring or aws-lc-rs, as
-/// [`server_config`] does.
+/// TLS picks the first of `alpns` that the client offers.
 ///
 /// # Errors
 ///
@@ -187,7 +172,7 @@ pub fn server_config_with_alpns(
         .with_no_client_auth()
         .with_single_cert(cert_chain, key)
         .map_err(Error::tls)?;
-    tls.alpn_protocols = owned(alpns);
+    tls.alpn_protocols = to_vecs(alpns);
     let quic = QuicServerConfig::try_from(tls).map_err(Error::tls)?;
     Ok(noq::ServerConfig::with_crypto(Arc::new(quic)))
 }

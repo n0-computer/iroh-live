@@ -14,10 +14,9 @@ use tracing::trace;
 
 use crate::transport::OpFuture;
 
-/// How many datagrams wait for a reader that is not reading, per reader.
+/// The datagrams queued per reader before the oldest is dropped.
 ///
-/// One second of 5 ms audio chunks with room to spare. Past it the oldest is
-/// dropped, as noq drops from its own receive buffer.
+/// One second of 5 ms audio chunks, with room to spare.
 const QUEUE_CAPACITY: usize = 256;
 
 /// Decides which datagrams the application reads instead of moq-net.
@@ -45,13 +44,6 @@ pub(crate) struct Router {
     queues: Mutex<[Queue; 2]>,
     /// Each reader's pending read of the connection.
     reads: [Mutex<Read>; 2],
-}
-
-/// The datagrams read for one reader, and the waker of its pending poll.
-#[derive(Default)]
-struct Queue {
-    datagrams: VecDeque<Bytes>,
-    waker: Option<Waker>,
 }
 
 impl Router {
@@ -142,17 +134,21 @@ impl fmt::Debug for Router {
     }
 }
 
+/// The datagrams read for one reader, and the waker of its pending poll.
+#[derive(Default)]
+struct Queue {
+    datagrams: VecDeque<Bytes>,
+    waker: Option<Waker>,
+}
+
 /// The datagrams a [`Transport`](crate::Transport) keeps from moq-net, from
 /// [`Transport::with_app_datagrams`](crate::Transport::with_app_datagrams).
 ///
-/// Reading here does not depend on moq-net's session being polled: a datagram
-/// arrives as soon as noq has it, whether this reader or moq-net reads it off
-/// the connection. Send datagrams of your own with
-/// [`Connection::send_datagram`] on the transport's
-/// [`connection`](crate::Transport::connection).
-///
-/// Up to 256 datagrams wait while it is not read, then the oldest is dropped.
-/// It holds the connection open as long as it lives.
+/// A datagram arrives as soon as noq has it, whether or not moq-net's session
+/// is polled. Send your own with [`Connection::send_datagram`] on
+/// [`Transport::connection`](crate::Transport::connection). Up to 256 wait
+/// unread before the oldest is dropped, and the reader holds the connection
+/// open.
 #[derive(Debug)]
 pub struct AppDatagrams {
     router: Arc<Router>,

@@ -14,9 +14,6 @@ use noq::{
 #[derive(Clone)]
 pub enum Error {
     /// The peer could not be dialed, or the handshake failed.
-    ///
-    /// The source sits in an [`Arc`] so that the callers waiting on one dial
-    /// can share the failure.
     #[error("failed to connect to the peer")]
     Connect {
         #[error(source, std_err)]
@@ -25,8 +22,7 @@ pub enum Error {
     /// The peer negotiated an ALPN this build does not speak.
     #[error("the peer negotiated an ALPN this build does not speak: {alpn}")]
     UnsupportedAlpn { alpn: String },
-    /// No `crypto-*` feature is on and the process installed no rustls
-    /// crypto provider, so there is nothing to build a TLS config with.
+    /// No `crypto-*` feature is on and the process installed no rustls provider.
     #[error("no rustls crypto provider: turn on a crypto feature or install one")]
     NoCryptoProvider,
     /// The TLS config could not be built from the given certificates or keys.
@@ -40,8 +36,8 @@ pub enum Error {
 impl Error {
     /// Returns a [`Connect`](Self::Connect) error for a dial that failed with `source`.
     ///
-    /// For a caller that dials on its own endpoint before it hands the
-    /// connection to [`Transport::new`](crate::Transport::new).
+    /// For a caller that dials itself and hands the connection to
+    /// [`Transport::new`](crate::Transport::new).
     pub fn connect(source: impl std::error::Error + Send + Sync + 'static) -> Self {
         n0_error::e!(Self::Connect {
             source: Arc::new(AnyError::from_std(source))

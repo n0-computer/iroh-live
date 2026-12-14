@@ -28,8 +28,8 @@ mod error;
 mod transport;
 
 pub use moq_transport_noq::{
-    ALPN, HANDSHAKE_TIMEOUT, RecvStream, SendGroup, SendStream, TransportError, alpns,
-    dial_alpns, dial_versions,
+    ALPN, HANDSHAKE_TIMEOUT, RecvStream, SendGroup, SendStream, TransportError, alpns, dial_alpns,
+    dial_versions,
 };
 
 pub use self::{error::Error, transport::Transport};

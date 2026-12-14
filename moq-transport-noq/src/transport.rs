@@ -28,74 +28,46 @@ use crate::{
     datagram::{Reader, Router},
 };
 
+/// How long a connection may take to open its MoQ session, dialed or accepted.
+///
+/// Without a bound, a peer that never sends its setup holds a task for as long
+/// as the connection lives.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The halves of a bidirectional stream as noq hands them out.
+type NoqBi = (noq::SendStream, noq::RecvStream);
+
 /// moq-net's poll transport over one noq connection.
 ///
-/// Implements [`moq_net::transport::poll::Session`] on noq's QUIC connection
-/// and streams directly. The request path and token travel in the MoQ SETUP,
-/// since raw QUIC has no request URI.
-///
-/// What it can and cannot back:
-///
-/// - [`send_group`](poll::Session::send_group) returns a [`SendGroup`]. noq
-///   schedules streams by an urgency alone, so a group's priority and each
-///   stream's order in it are packed into the urgency; see [`SendGroup`] for
-///   the mapping and where it departs from kuic's.
-/// - [`wire`](poll::Session::wire) holds the UDP byte counts and the bytes
-///   declared lost, refreshed from the connection statistics whenever moq-net
-///   reads [`metrics`](poll::Session::metrics). noq reports neither the time
-///   sends waited on congestion control nor flow-control stalls, so those
-///   counters stay zero. The round trip and congestion window are those of the
-///   connection's first path, the only one unless both ends negotiated
-///   multipath.
-/// - [`probe`](poll::Session::probe) is `None`: noq's congestion controller
-///   takes no probe target.
-/// - [`receive_window`](poll::Session::receive_window) is `None`: noq does not
-///   report the receive windows in force. moq-net then never pauses a stream.
+/// [`send_group`](poll::Session::send_group) returns a [`SendGroup`], which
+/// packs moq-net's priorities into noq's stream urgency. The metrics are those
+/// of the connection's first path. noq reports no time spent waiting on
+/// congestion or flow control, so those [`wire`](poll::Session::wire)
+/// counters stay zero, and [`probe`](poll::Session::probe) and
+/// [`receive_window`](poll::Session::receive_window) are `None`.
 pub struct Transport {
     connection: Connection,
     /// The negotiated ALPN, one of [`moq_net::ALPNS`].
     alpn: String,
-    // One slot per operation that may wait. noq's futures for them borrow
-    // the connection, so each slot stores one built from a clone of it, which
-    // every task polling the operation shares.
+    // noq's futures for these operations borrow the connection, so each slot
+    // holds one built on a clone and shared by every task polling it.
     accept_uni: OpSlot<Result<noq::RecvStream, ConnectionError>>,
     accept_bi: OpSlot<Result<NoqBi, ConnectionError>>,
     open_uni: OpSlot<Result<noq::SendStream, ConnectionError>>,
     open_bi: OpSlot<Result<NoqBi, ConnectionError>>,
     recv_datagram: OpSlot<Result<Bytes, ConnectionError>>,
-    /// Splits the datagrams with the application, once
-    /// [`with_app_datagrams`](Self::with_app_datagrams) was called.
+    /// Splits datagrams with the application, once
+    /// [`with_app_datagrams`](Self::with_app_datagrams) is called.
     router: Option<Arc<Router>>,
     closed: OpSlot<ConnectionError>,
     wire: Wire,
 }
 
-/// The halves of a bidirectional stream as noq hands them out.
-type NoqBi = (noq::SendStream, noq::RecvStream);
-
-/// Returns the ALPN `connection` negotiated, empty if it negotiated none.
-fn negotiated_alpn(connection: &Connection) -> String {
-    connection
-        .handshake_data()
-        .and_then(|data| data.downcast::<HandshakeData>().ok())
-        .and_then(|data| data.protocol)
-        .map(|alpn| String::from_utf8_lossy(&alpn).into_owned())
-        .unwrap_or_default()
-}
-
-/// Returns the peer's address on `connection`'s first path, for logs.
-fn peer(connection: &Connection) -> Option<SocketAddr> {
-    connection.path(PathId::ZERO)?.remote_address().ok()
-}
-
 impl Transport {
     /// Wraps an incoming or outgoing `connection` that negotiated a MoQ ALPN.
     ///
-    /// Hand the transport to [`moq_net::Server::handshake`] for an accepted
-    /// connection, or to [`moq_net::Client::connect`] for a dialed one. The
-    /// connection must run on noq's rustls crypto, which every config of
-    /// [`client_config`](crate::client_config) and
-    /// [`server_config`](crate::server_config) does.
+    /// The connection runs on noq's rustls crypto, as the configs of
+    /// [`client_config`](crate::client_config) do.
     ///
     /// ```no_run
     /// # async fn run(endpoint: noq::Endpoint) -> Result<(), Box<dyn std::error::Error>> {
@@ -114,9 +86,8 @@ impl Transport {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated an
-    /// ALPN this build does not speak, or none, which happens when an endpoint
-    /// is configured with ALPNs outside [`alpns`](crate::alpns).
+    /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated none
+    /// of [`alpns`](crate::alpns).
     pub fn new(connection: Connection) -> Result<Self, Error> {
         let alpn = negotiated_alpn(&connection);
         let peer = peer(&connection);
@@ -139,19 +110,12 @@ impl Transport {
         })
     }
 
-    /// Dials `addr` with the endpoint's default client config and returns the
-    /// MoQ transport over the connection.
+    /// Dials `addr` with the endpoint's default client config.
     ///
-    /// noq offers the ALPNs of its client config, so set one from
-    /// [`client_config`](crate::client_config) as the endpoint's default first.
-    /// That offers [`dial_alpns`](crate::dial_alpns), [`ALPN`](crate::ALPN)
-    /// first, and TLS picks the first of the server's ALPNs that the client
-    /// offers, so with a server on [`server_config`](crate::server_config) a
-    /// dial settles on the newest version both sides offer. `server_name` is
-    /// the name the server's certificate must carry. Hand the transport to
-    /// [`moq_net::Client::connect`].
-    ///
-    /// Dropping the future abandons the dial.
+    /// noq offers the ALPNs of the client config, so set one from
+    /// [`client_config`](crate::client_config) first. `server_name` is the name
+    /// the server's certificate must carry. Dropping the future abandons the
+    /// dial.
     ///
     /// ```no_run
     /// # async fn run(roots: noq::rustls::RootCertStore, addr: std::net::SocketAddr) -> Result<(), Box<dyn std::error::Error>> {
@@ -171,8 +135,7 @@ impl Transport {
     /// # Errors
     ///
     /// Fails with [`Error::Connect`] if the dial fails, or with
-    /// [`Error::UnsupportedAlpn`] if the peer negotiates an ALPN this build
-    /// does not speak, or none.
+    /// [`Error::UnsupportedAlpn`] if the peer negotiates no MoQ ALPN.
     pub async fn connect(
         endpoint: &Endpoint,
         addr: SocketAddr,
@@ -184,11 +147,7 @@ impl Transport {
         Self::new(connecting.await.map_err(Error::connect)?)
     }
 
-    /// Dials `addr` with the client `config` and returns the MoQ transport.
-    ///
-    /// The same as [`connect`](Self::connect), for a dial that keeps the
-    /// endpoint's default client config, such as one with another QUIC
-    /// transport config for this one connection.
+    /// Dials `addr` with the client `config` instead of the endpoint's default.
     ///
     /// # Errors
     ///
@@ -207,21 +166,16 @@ impl Transport {
 
     /// Returns the noq connection the transport runs over.
     ///
-    /// Clone it to keep it past the transport's hand-over to moq-net, for its
-    /// statistics, datagrams of the application's own or a close with an
-    /// application's code.
+    /// Clone it to keep the connection past the hand-over to moq-net.
     #[must_use]
     pub fn connection(&self) -> &Connection {
         &self.connection
     }
 
-    /// Keeps the datagrams for which `is_app` holds from moq-net and returns
-    /// their reader.
+    /// Keeps the datagrams `is_app` picks from moq-net and returns their reader.
     ///
-    /// moq-net reads every datagram of a session whose MoQ version has
-    /// datagrams, and drops those it cannot parse, so an application that
-    /// sends its own datagrams on the connection reads them here. `is_app`
-    /// sees each datagram once, typically its first byte. Call it once: the
+    /// moq-net drops the datagrams it cannot parse, so an application that
+    /// sends its own on the connection reads them here. Call it once, since the
     /// readers of two calls would take each other's datagrams.
     ///
     /// ```no_run
@@ -344,10 +298,8 @@ impl poll::Session for Transport {
 
     /// Closes the connection, unless it is closed already.
     ///
-    /// noq's close replaces how a closed connection ended, the peer's code
-    /// and reason included, with a local close, so a session that closes
-    /// its transport once the peer has would hide the peer's reason from
-    /// every other holder of the connection.
+    /// A close replaces how a closed connection ended, the peer's code and
+    /// reason included, for every other holder of the connection.
     fn close(&self, code: u32, reason: &str) {
         if self.connection.close_reason().is_some() {
             return;
@@ -379,6 +331,21 @@ impl poll::Session for Transport {
     fn wire(&self) -> Option<Wire> {
         Some(self.wire.clone())
     }
+}
+
+/// Returns the ALPN `connection` negotiated, empty if it negotiated none.
+fn negotiated_alpn(connection: &Connection) -> String {
+    connection
+        .handshake_data()
+        .and_then(|data| data.downcast::<HandshakeData>().ok())
+        .and_then(|data| data.protocol)
+        .map(|alpn| String::from_utf8_lossy(&alpn).into_owned())
+        .unwrap_or_default()
+}
+
+/// Returns the peer's address on `connection`'s first path, for logs.
+fn peer(connection: &Connection) -> Option<SocketAddr> {
+    connection.path(PathId::ZERO)?.remote_address().ok()
 }
 
 /// A connection's statistics and one path's, as moq-net reads them.
@@ -429,14 +396,13 @@ impl moq_net::transport::Metrics for Metrics {
 /// A stored operation future.
 pub(crate) type OpFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-/// An operation in flight, or `None` when idle, which every task polling it shares.
+/// An operation in flight, shared by every task polling it, or `None` when idle.
 pub(crate) type OpSlot<T> = Bridge<Option<OpFuture<T>>>;
 
-/// Polls the operation in `slot`, starting it first if the slot is idle.
+/// Polls the operation in `slot`, starting it if the slot is idle.
 ///
-/// Clears the slot once the operation resolves. The caller whose poll sees it
-/// resolve takes the output, so a stream it yields is never lost, and the next
-/// caller starts a new operation.
+/// The poll that sees the operation resolve takes its output and clears the
+/// slot, so a stream it yields is never lost.
 pub(crate) fn poll_op<T>(
     slot: &OpSlot<T>,
     waiter: &Waiter,
@@ -553,7 +519,7 @@ pub(crate) mod tests {
     }
 
     /// Returns a pair like [`pair`] whose endpoints use `transport`.
-    pub(crate) async fn pair_configured(
+    pub(crate) async fn pair_with_config(
         transport: TransportConfig,
     ) -> (Transport, Transport, [Endpoint; 2]) {
         pair_with(&crate::dial_alpns(), &crate::alpns(), Some(transport)).await
@@ -612,7 +578,6 @@ pub(crate) mod tests {
         assert_eq!(server.protocol(), client.protocol());
     }
 
-    /// A connection on an ALPN outside MoQ's is refused on both ends.
     #[tokio::test]
     async fn transports_refuse_a_foreign_alpn() {
         let other = b"other".as_slice();
@@ -643,12 +608,10 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A dial offering MoQ to a server that speaks no MoQ fails in the TLS handshake.
     #[tokio::test]
     async fn a_dial_to_a_server_without_moq_fails() {
         let (client_config, server_config) = configs(&crate::dial_alpns(), &[b"other"], None);
         let [client, server] = endpoints(server_config);
-        // noq runs the server's side of the handshake once it accepts.
         let incoming = async { server.accept().await.expect("incoming").await };
         let (dialed, accepted) = timely("connect", async {
             tokio::join!(
@@ -743,7 +706,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The application reads past a moq-net datagram, which waits for moq-net.
     #[tokio::test]
     async fn app_datagrams_skip_moq_net() {
         let (client, server, app, _endpoints) = pair_with_app_datagrams().await;
@@ -756,7 +718,6 @@ pub(crate) mod tests {
         assert_eq!(datagram, Bytes::from_static(b"\x00moq"));
     }
 
-    /// moq-net reads past an application datagram, which waits for the application.
     #[tokio::test]
     async fn moq_net_skips_app_datagrams() {
         let (client, server, app, _endpoints) = pair_with_app_datagrams().await;
@@ -769,8 +730,6 @@ pub(crate) mod tests {
         assert_eq!(datagram, Bytes::from_static(b"\x21app"));
     }
 
-    /// A pending application read wakes for a datagram moq-net reads off the
-    /// connection and queues for it.
     #[tokio::test]
     async fn a_queued_app_datagram_wakes_the_app() {
         let (client, server, app, _endpoints) = pair_with_app_datagrams().await;
@@ -799,7 +758,6 @@ pub(crate) mod tests {
         assert_eq!(local.session_error(), None);
     }
 
-    /// A close after the peer's keeps the peer's code and reason on the connection.
     #[tokio::test]
     async fn a_close_after_the_peers_keeps_the_peers_reason() {
         let (client, server, _endpoints) = pair().await;
@@ -835,7 +793,6 @@ pub(crate) mod tests {
         assert_eq!(err.stream_error(), Some(9));
     }
 
-    /// A writer that goes away mid-stream resets it, so the peer never reads it as complete.
     #[tokio::test]
     async fn dropping_an_unfinished_stream_resets_it() {
         let (client, server, _endpoints) = pair().await;
@@ -899,7 +856,6 @@ pub(crate) mod tests {
         session
     }
 
-    /// The request path travels in the SETUP, since raw QUIC has no request URI.
     #[tokio::test]
     async fn the_setup_carries_the_request_path() {
         let (client, server, _endpoints) = pair().await;
@@ -915,8 +871,7 @@ pub(crate) mod tests {
         let _session = admit(request).await;
     }
 
-    /// The MoQ roles do not follow the QUIC ones: the side that accepted the
-    /// connection can run the MoQ client and the side that dialed the server.
+    /// The side that accepted the connection runs the MoQ client.
     #[tokio::test]
     async fn the_handshake_runs_either_way() {
         let (dialed, accepted, _endpoints) = pair().await;
@@ -930,7 +885,6 @@ pub(crate) mod tests {
         let _session = admit(request).await;
     }
 
-    /// A version that carries a SETUP token hands the client's token to the server.
     #[tokio::test]
     async fn the_setup_carries_the_token() {
         let (client, server, _endpoints) = pair_with(&[b"moqt-22"], &[b"moqt-22"], None).await;
@@ -951,7 +905,6 @@ pub(crate) mod tests {
         origin
     }
 
-    /// A frame the dialing side publishes reaches a subscriber on the accepting side.
     #[tokio::test]
     async fn a_published_frame_reaches_the_subscriber() {
         let (client, server, _endpoints) = pair().await;

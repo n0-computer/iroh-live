@@ -20,31 +20,26 @@ use crate::{
 
 /// The sending half of a stream.
 pub struct SendStream {
-    /// Shared with the stream's send group, which sets its urgency.
+    /// Shared with the send group setting its urgency.
     stream: SharedStream,
     /// The priority moq-net gave the stream: its order inside its group, or
     /// its rank among the ungrouped streams.
     priority: i64,
     /// The stream's send group, or `None` while it is ungrouped.
     membership: Option<Membership>,
-    /// Whether the stream has ended.
-    ///
-    /// Set by [`finish`](poll::SendStream::finish) and
-    /// [`reset`](poll::SendStream::reset).
-    ended: bool,
+    /// Whether a finish or a reset ended the stream.
+    is_ended: bool,
     /// The peer's acknowledgement of the FIN, or its STOP_SENDING.
     ///
-    /// noq's `stopped` future owns what it watches, so it is stored here and
-    /// polled through a shared borrow while writes go on.
+    /// noq's `stopped` future owns the stream it watches, so it is kept here.
     closed: OpSlot<Result<Option<VarInt>, StoppedError>>,
 }
 
 impl SendStream {
     /// Wraps a noq `stream` for moq-net, scheduled by `options`.
     pub fn new(stream: noq::SendStream, options: SendOptions<'_, SendGroup>) -> Self {
-        // RFC 9218 incremental: streams of one urgency share the bytes round
-        // robin even when the transport config makes streams non-incremental
-        // by default.
+        // Streams of one urgency share the bytes round robin only while they
+        // are incremental, which a transport config can turn off by default.
         stream.set_incremental(true).ok();
         let stream = Arc::new(Mutex::new(stream));
         let membership = options
@@ -54,7 +49,7 @@ impl SendStream {
             stream,
             priority: options.priority,
             membership,
-            ended: false,
+            is_ended: false,
             closed: OpSlot::default(),
         };
         if stream.membership.is_none() {
@@ -77,7 +72,7 @@ impl fmt::Debug for SendStream {
             .field("id", &group::lock(&self.stream).id())
             .field("priority", &self.priority)
             .field("grouped", &self.membership.is_some())
-            .field("ended", &self.ended)
+            .field("is_ended", &self.is_ended)
             .finish_non_exhaustive()
     }
 }
@@ -85,9 +80,9 @@ impl fmt::Debug for SendStream {
 impl poll::SendStream for SendStream {
     type Error = TransportError;
     type Group = SendGroup;
-    /// noq does not report which bytes the peer acknowledged, so
-    /// [`poll_acked`](poll::SendStream::poll_acked) keeps its default, which
-    /// is ready as soon as the stream took the bytes.
+    /// noq reports no acknowledged offset, so
+    /// [`poll_acked`](poll::SendStream::poll_acked) is ready once the stream
+    /// takes the bytes.
     type Offset = ();
 
     fn offset(&self) -> Self::Offset {}
@@ -126,21 +121,19 @@ impl poll::SendStream for SendStream {
     }
 
     fn finish(&mut self) -> Result<(), TransportError> {
-        self.ended = true;
+        self.is_ended = true;
         group::lock(&self.stream).finish().map_err(Into::into)
     }
 
     fn reset(&mut self, code: u32) {
-        self.ended = true;
+        self.is_ended = true;
         group::lock(&self.stream).reset(code.into()).ok();
     }
 
-    /// Resets the stream without delivering anything first.
+    /// Resets the stream at once.
     ///
-    /// The offset is `()`, so there is nothing to deliver up to. moq-net asks
-    /// for this only on sessions whose
-    /// [`reliable_reset`](poll::Session::reliable_reset) is true, which noq's
-    /// is not, so a plain reset is what the caller expects.
+    /// moq-net asks for a delivery offset only when
+    /// [`reliable_reset`](poll::Session::reliable_reset) is true, which it is not here.
     fn reset_at(&mut self, _offset: &(), code: u32) {
         self.reset(code);
     }
@@ -159,14 +152,12 @@ impl poll::SendStream for SendStream {
 }
 
 impl Drop for SendStream {
-    /// Leaves the send group, then resets a stream that was neither finished
-    /// nor reset.
+    /// Leaves the send group and resets a stream that has not ended.
     ///
-    /// noq finishes a dropped stream, so a writer that went away would read
-    /// as a complete stream to the peer. moq-net asks for a reset instead.
+    /// noq finishes a dropped stream, which the peer would read as complete.
     fn drop(&mut self) {
         self.membership = None;
-        if !self.ended {
+        if !self.is_ended {
             group::lock(&self.stream).reset(VarInt::from_u32(0)).ok();
         }
     }
@@ -175,12 +166,7 @@ impl Drop for SendStream {
 /// The receiving half of a stream.
 ///
 /// moq-net reads it through [`poll::Buffered`], since noq returns flow
-/// control credit as it reads. Dropping it stops the stream with code 0, as
-/// noq does.
-///
-/// It keeps the default [`poll_reset`](poll::Chunks::poll_reset), which never
-/// completes. noq's `received_reset` leaves its waker registered with the
-/// stream, which a later read to the end then trips over in noq's drop check.
+/// control credit as it reads. Dropping it stops the stream with code 0.
 pub struct RecvStream {
     stream: noq::RecvStream,
 }
@@ -200,6 +186,9 @@ impl fmt::Debug for RecvStream {
     }
 }
 
+// The default `poll_reset` never completes. noq's `received_reset` would leave
+// its waker with the stream, which a later read to the end trips over in
+// noq's drop check.
 impl poll::Chunks for RecvStream {
     type Error = TransportError;
 
@@ -211,9 +200,8 @@ impl poll::Chunks for RecvStream {
         if max == 0 {
             return Poll::Ready(Ok(Some(Bytes::new())));
         }
-        // A read future that is dropped while pending reads nothing, and the
-        // waker it registered stays with the stream, so a fresh one per poll
-        // is enough.
+        // A read dropped while pending reads nothing and leaves its waker with
+        // the stream, so a fresh one per poll is enough.
         let read = pin!(self.stream.read_chunk(max));
         read.poll(&mut waiter.context()).map_err(Into::into)
     }
@@ -237,7 +225,7 @@ mod tests {
     use super::{RecvStream, SendStream};
     use crate::{
         group,
-        transport::tests::{TIMEOUT, pair, pair_configured},
+        transport::tests::{TIMEOUT, pair, pair_with_config},
     };
 
     /// Returns the urgency noq schedules `send` at.
@@ -255,12 +243,9 @@ mod tests {
         config
     }
 
-    /// Every send stream sets RFC 9218's incremental flag, opened or
-    /// accepted, grouped or not, even when the transport config makes streams
-    /// non-incremental by default.
     #[tokio::test]
     async fn send_streams_are_incremental_without_send_fairness() {
-        let (client, server, _endpoints) = pair_configured(unfair()).await;
+        let (client, server, _endpoints) = pair_with_config(unfair()).await;
         let ungrouped = client.open_uni(SendOptions::default()).await.expect("open");
         let group = client.send_group(0).expect("a send group");
         let grouped = client
@@ -294,8 +279,6 @@ mod tests {
         }
     }
 
-    /// An ungrouped stream opens at its option's priority, above every group,
-    /// and a priority past the ungrouped range saturates.
     #[tokio::test]
     async fn ungrouped_priorities_reach_noq_and_saturate() {
         let (client, _server, _endpoints) = pair().await;
@@ -323,13 +306,6 @@ mod tests {
         assert!(urgency(&send) > urgency(&grouped), "ungrouped goes first");
     }
 
-    /// The heads of equal-priority groups tie, a group's older streams rank
-    /// below every head, and a higher group outranks them all.
-    ///
-    /// It reads the urgency stored on each stream, so it checks the group's
-    /// bookkeeping, not noq's scheduling: a raised urgency reaches data
-    /// already queued only at the stream's next turn, which this does not
-    /// exercise.
     #[tokio::test]
     async fn groups_rank_their_streams_in_tiers() {
         let (client, _server, _endpoints) = pair().await;
@@ -380,11 +356,6 @@ mod tests {
         );
     }
 
-    /// Two equal-priority groups share the link, whatever their streams' orders.
-    ///
-    /// The first group's stream has the higher order, as a newer group sequence
-    /// would. Ranked by order alone it would drain before the second sent a
-    /// byte, so the second must be well along when the first completes.
     #[tokio::test]
     async fn equal_priority_groups_progress_together() {
         let streams = progress_of_the_lagging_stream(true).await;
@@ -394,10 +365,6 @@ mod tests {
         );
     }
 
-    /// The same two streams outside any group, ranked by order alone, do not
-    /// share: the lower one waits for the higher. This keeps the test above
-    /// honest, since a loopback link with small windows would let any two
-    /// streams interleave.
     #[tokio::test]
     async fn ungrouped_streams_drain_in_order() {
         let streams = progress_of_the_lagging_stream(false).await;
@@ -431,7 +398,7 @@ mod tests {
             .stream_receive_window(VarInt::from_u32(window))
             .receive_window(VarInt::from_u32(2 * window))
             .send_window(2 * window as u64);
-        let (client, server, _endpoints) = pair_configured(config).await;
+        let (client, server, _endpoints) = pair_with_config(config).await;
         let groups = [7, 7].map(|priority| client.send_group(priority).expect("a send group"));
         let mut sends = Vec::new();
         for (tag, (group, order)) in groups.iter().zip([1000, 0]).enumerate() {
