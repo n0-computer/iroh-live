@@ -43,7 +43,11 @@ pub enum Reach {
     /// Dials the publisher and waits for it to announce the path.
     ///
     /// A media relay route that is in the table, or arrives during the dial, also
-    /// resolves the path.
+    /// resolves the path, and a subscription moves to such a route once the
+    /// direct one goes. moq trusts a relay route by the identity it claims,
+    /// which proves nothing about the publisher: use
+    /// [`Session::subscribe`](crate::Session::subscribe) to read only what the
+    /// peer itself announces.
     Direct(EndpointId),
     /// Waits for an attached media relay to route the path.
     Relays,
