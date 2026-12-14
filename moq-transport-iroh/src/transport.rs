@@ -54,12 +54,12 @@ impl Transport {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated none
-    /// of [`alpns`](crate::alpns).
+    /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated an
+    /// ALPN other than [`ALPN`].
     pub fn new(connection: Connection) -> Result<Self, Error> {
         let alpn = String::from_utf8_lossy(connection.alpn()).into_owned();
         let peer = connection.remote_id().fmt_short();
-        if !moq_net::ALPNS.contains(&alpn.as_str()) {
+        if alpn.as_bytes() != ALPN {
             // Only a handler mounted under a wrong ALPN gets here.
             warn!(%alpn, %peer, "unsupported ALPN");
             return Err(e!(Error::UnsupportedAlpn { alpn }));
@@ -77,12 +77,7 @@ impl Transport {
         })
     }
 
-    /// Dials `peer`, offering [`dial_alpns`](crate::dial_alpns) newest first.
-    ///
-    /// iroh's [`Router`](iroh::protocol::Router) lists a handler's ALPNs in the
-    /// order they were mounted, so against a handler mounted under
-    /// [`alpns`](crate::alpns) a dial settles on the newest version both sides
-    /// offer. Dropping the future abandons the dial.
+    /// Dials `peer` on [`ALPN`]. Dropping the future abandons the dial.
     ///
     /// ```no_run
     /// # async fn run(endpoint: iroh::Endpoint, peer: iroh::EndpointId) -> Result<(), moq_transport_iroh::Error> {
@@ -97,7 +92,7 @@ impl Transport {
     /// # Errors
     ///
     /// Fails with [`Error::Connect`] if the dial fails, or with
-    /// [`Error::UnsupportedAlpn`] if the peer negotiates no MoQ ALPN.
+    /// [`Error::UnsupportedAlpn`] if the peer negotiates another ALPN.
     pub async fn connect(
         endpoint: &Endpoint,
         peer: impl Into<EndpointAddr>,
@@ -105,8 +100,7 @@ impl Transport {
         Self::connect_with_opts(endpoint, peer, ConnectOptions::new()).await
     }
 
-    /// Dials `peer` with iroh's connect `options`, offering the ALPNs
-    /// [`connect`](Self::connect) does in place of any `options` names.
+    /// Dials `peer` with iroh's connect `options`, on [`ALPN`] alone.
     ///
     /// # Errors
     ///
@@ -116,13 +110,8 @@ impl Transport {
         peer: impl Into<EndpointAddr>,
         options: ConnectOptions,
     ) -> Result<Self, Error> {
-        let older = crate::dial_alpns()
-            .into_iter()
-            .skip(1)
-            .map(<[u8]>::to_vec)
-            .collect();
         let connection = endpoint
-            .connect_with_opts(peer, ALPN, options.with_additional_alpns(older))
+            .connect_with_opts(peer, ALPN, options.with_additional_alpns(Vec::new()))
             .await
             .map_err(Error::connect)?
             .await
@@ -319,17 +308,11 @@ mod tests {
         Endpoint::builder(presets::Empty).crypto_provider(PROVIDER.clone())
     }
 
-    /// Returns a dialed and an accepted transport, and the endpoints that drive them.
-    ///
-    /// The accepting endpoint speaks only `server_alpns`. With `client_alpn`
-    /// the client connects with that ALPN instead of through [`Transport::connect`].
-    async fn pair_with(
-        client_alpn: Option<&[u8]>,
-        server_alpns: Vec<&[u8]>,
-    ) -> (Transport, Transport, [Endpoint; 2]) {
+    /// Returns a dialed and an accepted transport on [`ALPN`], and the endpoints that drive them.
+    async fn pair() -> (Transport, Transport, [Endpoint; 2]) {
         let client = builder().bind().await.expect("bind client");
         let server = builder()
-            .alpns(server_alpns.into_iter().map(<[u8]>::to_vec).collect())
+            .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
             .expect("bind server");
@@ -342,30 +325,12 @@ mod tests {
                 .expect("handshake");
             Transport::new(connection).expect("a MoQ ALPN")
         };
-        let outgoing = async {
-            match client_alpn {
-                Some(alpn) => Transport::new(
-                    client
-                        .connect(server.addr(), alpn)
-                        .await
-                        .map_err(Error::connect)?,
-                ),
-                None => Transport::connect(&client, server.addr()).await,
-            }
-        };
+        let outgoing = Transport::connect(&client, server.addr());
         let (dialed, accepted) =
             tokio::time::timeout(TIMEOUT, async { tokio::join!(outgoing, incoming) })
                 .await
                 .expect("connect in time");
         (dialed.expect("dial"), accepted, [client, server])
-    }
-
-    /// Returns a dialed and an accepted transport, the server speaking every MoQ ALPN.
-    ///
-    /// The server lists its ALPNs newest first, as a handler mounted under
-    /// [`alpns`](crate::alpns) on iroh's `Router` does.
-    async fn pair() -> (Transport, Transport, [Endpoint; 2]) {
-        pair_with(None, crate::alpns()).await
     }
 
     /// Runs `fut` to completion, failing the test after [`TIMEOUT`].
@@ -397,15 +362,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_server_accepts_moq_lite_07() {
-        let newest = moq_net::ALPNS[0].as_bytes();
-        let (client, server, _endpoints) = pair_with(Some(newest), crate::alpns()).await;
-        assert_eq!(client.protocol(), Some(moq_net::ALPNS[0]));
-        assert_eq!(server.protocol(), client.protocol());
-    }
-
-    #[tokio::test]
-    async fn dial_negotiates_the_dial_alpn() {
+    async fn dial_negotiates_moq_lite_07() {
         let (client, server, _endpoints) = pair().await;
         assert_eq!(client.protocol(), std::str::from_utf8(ALPN).ok());
         assert_eq!(server.protocol(), client.protocol());
@@ -413,19 +370,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dial_reaches_a_peer_on_an_older_alpn() {
-        let previous = b"moq-lite-05".as_slice();
-        assert!(crate::dial_alpns().contains(&previous));
-        let (client, server, _endpoints) = pair_with(None, vec![previous]).await;
-        assert_eq!(client.protocol(), Some("moq-lite-05"));
-        assert_eq!(server.protocol(), client.protocol());
-    }
-
-    #[tokio::test]
-    async fn accept_refuses_a_foreign_alpn() {
+    async fn accept_refuses_an_older_moq_version() {
         let client = builder().bind().await.expect("bind");
         let server = builder()
-            .alpns(vec![b"other".to_vec()])
+            .alpns(vec![b"moq-lite-06".to_vec()])
             .bind()
             .await
             .expect("bind");
@@ -438,13 +386,13 @@ mod tests {
                 .expect("handshake")
         };
         let (dialed, accepted) = timely("connect", async {
-            tokio::join!(client.connect(server.addr(), b"other"), incoming)
+            tokio::join!(client.connect(server.addr(), b"moq-lite-06"), incoming)
         })
         .await;
         let _client = dialed.expect("connect");
         assert!(matches!(
             Transport::new(accepted),
-            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "other"
+            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "moq-lite-06"
         ));
     }
 
@@ -618,18 +566,17 @@ mod tests {
     #[tokio::test]
     async fn the_setup_carries_the_request_path() {
         let (client, server, _endpoints) = pair().await;
-        let url = url::Url::parse("moqt://iroh/room?jwt=abc").expect("url");
+        let url = url::Url::parse("moqt://iroh/room?ticket=abc").expect("url");
         let (_session, request) =
             handshake(client, server, moq_net::Client::new().with_url(url)).await;
-        assert_eq!(request.path(), "/room?jwt=abc");
+        assert_eq!(request.path(), "/room?ticket=abc");
         let (_session, _driver) = timely("admit", request.ok()).await.expect("admit");
     }
 
-    /// A version that carries a SETUP token hands the client's token to the server.
+    /// The SETUP hands the client's token to the server.
     #[tokio::test]
     async fn the_setup_carries_the_token() {
-        let (client, server, _endpoints) = pair_with(Some(b"moqt-22"), vec![b"moqt-22"]).await;
-        assert_eq!(client.protocol(), Some("moqt-22"));
+        let (client, server, _endpoints) = pair().await;
         let token = moq_net::setup::Token {
             kind: moq_net::setup::Token::OUT_OF_BAND,
             value: b"letmein".to_vec(),

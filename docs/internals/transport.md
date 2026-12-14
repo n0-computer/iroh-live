@@ -47,10 +47,20 @@ means no link: the path is the node's own publication, or no route is
 announced yet. A media relay that declares a hop of its own is matched to
 its relay link only while exactly one relay link feeds the table.
 
-`Session::subscribe` resolves a path over one session only, and follows only
-the instance that session announced. Rooms read each member this way. Both
-rest on hops, which a peer declares itself. So they are only as strong as
-grants that keep each peer to its own paths.
+`Session::subscribe` reads a path over one session only. moq-lite-07
+identities are claimed text, so any peer or relay granted a path can announce
+it under another publisher's identity, and the table ranks such a route like
+any other. `Session::subscribe` therefore never reads through the table, and
+sends every request straight to the session's peer. A route at the path only
+prompts it to ask the peer for the broadcast's track listing over the session.
+It returns once the peer answers, and otherwise asks again on the next route
+change, or after a second while a route covers the path, so another link
+announcing the path first cannot end the wait. The subscription never moves to
+another link and ends with the session. Rooms and ticket pulls read the named peer this way.
+
+`Node::subscribe` with `Reach::Direct` reads through the table instead, so once
+the direct session goes it moves to a relay route of the same identity. That
+route is trusted by its identity claim alone.
 
 ## What a peer may announce
 
@@ -124,8 +134,8 @@ locally. Audiences bound peers, not the node.
 the peer exists, it returns that one, and concurrent dials share one. Two
 peers that dial each other at the same moment keep both sessions.
 
-`Node::mount` adds the node to the application's `RouterBuilder` under every
-ALPN in `alpns()`. A node that is never mounted refuses every incoming
+`Node::mount` adds the node to the application's `RouterBuilder` under
+`ALPN`, moq-lite-07. A node that is never mounted refuses every incoming
 connection. `Node::sessions()` watches the open sessions, and
 `Node::accepted()` yields each accepted one once.
 
@@ -196,14 +206,13 @@ Publications with the `Granted` audience go to the media relay.
 knows into the node's route table. A node that only publishes through the
 media relay sets `RelayConfig::with_consume(false)`.
 
-`RelayConfig::tokens` are presented on every dial: the first in the MoQ SETUP,
-and also as `?jwt=` in the URL, since moq-lite-06, the version a node dials,
-has no token field in its SETUP. A `jwt` already in the URL wins. `RelayLink::tokens()` returns the link's tokens, and
-`Tokens::set` replaces them for the live session and every later dial. A media
-relay that refused the old tokens is dialed again at once. A moq-lite-07
-client presents new tokens on the live session in band, on AUTH streams.
+`RelayConfig::tokens` are presented on every dial, the first in the MoQ SETUP
+as the connection credential. A `jwt` already in the URL wins.
+`RelayLink::tokens()` returns the link's tokens, and `Tokens::set` replaces them for the live session and every later dial. A media
+relay that refused the old tokens is dialed again at once. The link presents
+new tokens on the live session in band, on AUTH streams.
 `iroh-live-relay` takes no in-band tokens on its iroh sessions and answers
-them as unsupported, so such a client keeps its session and presents the new
+them as unsupported, so the link keeps its session and presents the new
 tokens on the redial the relay asks for when the old token expires.
 
 `NodeConfig::table` hands the node an existing route table instead of a new
@@ -219,26 +228,27 @@ path generation.
 
 ## ALPN negotiation
 
-`moq_transport_iroh::ALPN` is the newest MoQ version a dial offers, and
-`moq_transport_iroh::alpns()` returns every version this build speaks, newest
-first. Mount the node under all of them, in that order: iroh's `Router`
-passes the ALPNs to the endpoint in the order they were registered, and TLS
-picks the server's first match. A dial offers
-`moq_transport_iroh::dial_alpns()`: moq-lite-06 first and every older version
-after it, so it still reaches a peer built before moq-lite-06. A dial does not
-offer moq-lite-07 yet. On moq-lite-07 the dialing side closes its own session
-when it announces a broadcast outside the publish grant the peer answered its
-credential with, and a node serves every publication a peer may read, leaving
-it to the peer to take what it accepts. Accepting sessions still take
-moq-lite-07 from any client. An ALPN this build does not speak fails with
-`UnsupportedAlpn`, which the node wraps as `Error::Transport`.
+iroh peers speak one MoQ version, moq-lite-07, under `moq_transport_iroh::ALPN`.
+A node and the media relay mount their handlers under it, a dial offers only
+it, and `Transport::new` refuses any other ALPN with `UnsupportedAlpn`, which
+the node wraps as `Error::Transport`. A peer on moq-lite-06 or older cannot
+connect. `moq_transport_iroh::versions()` names the version for a moq-net
+`Client` that dials another way.
+
+On moq-lite-07 the peer answers the dialing side's connection credential with
+the grant it earned, and moq-net holds what the dialing side publishes to that
+grant. Published from a `Link::Local` handle, a broadcast outside the grant
+closes the session. A node serves every publication a peer may read and leaves
+it to the peer to take what it accepts, so it serves each session from its
+table tagged with the session's link, `Link::Peer` for a direct session and
+`Link::Upstream` for a relay link. moq-net then leaves such a broadcast off the
+session.
 
 MoQ runs on raw QUIC, which has no request URI. So the request path and the
 token travel in the MoQ SETUP. The dialing node sets the token with moq-net's
-`Client::with_token`. The SETUP of moq-lite-06, the version iroh peers
-negotiate, has no token field, so the token also rides the setup path as
-`?jwt=`. The accepting node reads the SETUP's token and falls back to that
-query parameter. `SessionRequest::token` returns the result.
+`Client::with_token`, and the accepting node reads it as
+`SessionRequest::token`. That falls back to a `?jwt=` query in the setup path,
+where clients outside iroh on older versions put the token.
 
 An application that runs moq-net's client or server itself gets the same
 negotiation from `moq_transport_iroh::Transport`. `Transport::connect` dials a
@@ -340,7 +350,7 @@ as a path that does not parse.
   paths. `iroh-live-node` re-exports them for endpoint ids.
 - `iroh-live/src/network.rs`: hands the serving link's sample to the player.
 - `moq-transport-iroh/src/`: the poll transport on iroh connections.
-- `moq-transport-noq/src/`: ALPNs, streams, `SendGroup` and the poll
+- `moq-transport-noq/src/`: the ALPN, streams, `SendGroup` and the poll
   transport on plain noq connections.
 
 ## The facade

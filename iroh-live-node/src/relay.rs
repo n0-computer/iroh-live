@@ -63,10 +63,8 @@ pub struct RelayConfig {
     pub url: Url,
     /// The tokens the node presents to the media relay, the first as the connection credential.
     ///
-    /// Every dial presents them, in the MoQ SETUP and as `?jwt=` in the URL,
-    /// since the SETUP of moq-lite-06, the newest version a node dials with,
-    /// has no token field. Replace them on a
-    /// live link through [`RelayLink::tokens`], before the old ones expire.
+    /// Every dial presents the first in the MoQ SETUP. Replace them on a live
+    /// link through [`RelayLink::tokens`], before the old ones expire.
     pub tokens: Vec<Token>,
     /// Whether the media relay's routes enter the node's route table.
     ///
@@ -462,16 +460,19 @@ const REDIAL_MAX: Duration = Duration::from_secs(30);
 /// Returns moq's connect policy for an iroh relay link.
 ///
 /// The link redials forever with backoff from [`REDIAL_MIN`] to
-/// [`REDIAL_MAX`]. A GOAWAY that names no new address redials the relay at
-/// once while the drained session serves. A session drained before
-/// [`STABLE_SESSION`] serves until the relay closes it, so a relay that
-/// drains every session is not dialed in a loop.
+/// [`REDIAL_MAX`]. A GOAWAY that names no new address redials the relay
+/// while the drained session serves, with the link's current tokens. The
+/// relay sends one when a token expires or a session reaches its longest
+/// allowed life, however young the session is, so the redial never waits for
+/// the relay to close the drained session. A session drained before
+/// [`STABLE_SESSION`] counts as a failed attempt, so a relay that drains
+/// every session is redialed with growing backoff, not in a loop.
 fn policy_config() -> reconnect::Config {
     let mut config = reconnect::Config::default();
     config.backoff.initial = REDIAL_MIN;
     config.backoff.max = Some(REDIAL_MAX);
     config.backoff.healthy = STABLE_SESSION;
-    config.restart = reconnect::Restart::Handoff;
+    config.restart = reconnect::Restart::Redial;
     config
 }
 
@@ -493,8 +494,10 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
         status,
     } = parts;
     let mut client = moq_net::Client::new()
-        .with_publisher(served(&shared.table))
+        .with_publisher(served(&shared.table, Link::Upstream))
         .with_peer_node(node_id(&relay))
+        // Without an older version on offer, the token rides the SETUP alone.
+        .with_versions(transport::versions())
         .with_cost(RELAY_COST);
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
@@ -925,13 +928,13 @@ mod tests {
     }
 
     #[test]
-    fn the_iroh_policy_redials_forever_and_hands_off_after_a_goaway() {
+    fn the_iroh_policy_redials_forever_and_at_once_after_a_goaway() {
         let config = policy_config();
         assert_eq!(config.backoff.timeout, None, "gives up after a while");
         assert_eq!(config.backoff.initial, REDIAL_MIN);
         assert_eq!(config.backoff.max, Some(REDIAL_MAX));
         assert_eq!(config.backoff.healthy, STABLE_SESSION);
-        assert_eq!(config.restart, reconnect::Restart::Handoff);
+        assert_eq!(config.restart, reconnect::Restart::Redial);
         assert!(!config.once);
     }
 }

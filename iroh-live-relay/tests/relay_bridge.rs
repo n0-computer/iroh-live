@@ -877,9 +877,10 @@ async fn shutdown_detaches_relay_links() {
     .await;
 }
 
-/// A subscription ends with its direct session, and asking again finds the relay.
+/// A subscription moves to the relay when its direct session ends, and reads on.
 ///
-/// It does not move over on its own, since a relay route cannot vouch for the publisher.
+/// moq-lite-07 carries the publisher's identity across the relay, so the relay's
+/// route serves the broadcast the subscription holds.
 #[tokio::test]
 async fn losing_the_direct_session_moves_a_subscription_to_the_relay() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -910,22 +911,22 @@ async fn losing_the_direct_session_moves_a_subscription_to_the_relay() {
         .session()
         .expect("served directly")
         .close(SessionError::Cancel.into());
-    step("the subscription outlived its direct session", async {
-        while let Ok(Some(_)) = reader.recv_group().await {}
+    step("the relay serves the subscription", async {
+        while subscription.serving_link().map(|link| link.kind) != Some(LinkKind::Relay) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     })
     .await;
-
-    let again = step(
-        "subscribe timeout",
-        bob.subscribe(publication.path(), Reach::Relays),
-    )
-    .await
-    .expect("subscribe through the relay");
-    subscribed(&again.broadcast()).await;
-    assert_eq!(
-        again.serving_link().map(|link| link.kind),
-        Some(LinkKind::Relay),
-        "not served by the relay"
+    let before = subscription.broadcast();
+    step("the subscription reads on", async {
+        for _ in 0..3 {
+            reader.recv_group().await.expect("read").expect("a group");
+        }
+    })
+    .await;
+    assert!(
+        !before.is_closed(),
+        "the broadcast ended with the direct session"
     );
 
     bob.shutdown().await;
@@ -1029,6 +1030,108 @@ async fn a_relay_cannot_splice_a_forgery_into_a_direct_subscription() {
     })
     .await;
     assert!(read.is_ok(), "the subscription outlived its direct session");
+
+    bob.shutdown().await;
+    alice.shutdown().await;
+}
+
+/// A relay route copying a peer's identity never feeds a subscription over the session.
+///
+/// Mallory publishes at Alice's path through the relay under Alice's identity
+/// at a later epoch, which moq ranks above Alice's own route. Bob's session
+/// with Alice still resolves the path, reads only Alice, and ends with the
+/// session rather than moving to the relay.
+#[tokio::test]
+async fn a_session_subscription_never_reads_a_relay_copying_the_identity() {
+    const FORGED: u64 = 1_000_000;
+
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::open().start().await;
+    let TestNode {
+        endpoint: alice_endpoint,
+        node: alice,
+        router: _alice_router,
+    } = TestNode::spawn(LiveLayout::default().config()).await;
+    let publication = alice
+        .publish(live_path(alice.id(), "cam"), Audience::Granted)
+        .expect("publish");
+    let _writer = counter(publication.broadcast(), 0);
+    let _alice_link = attached(&alice, &relay).await;
+    let path = publication.path().as_str();
+    let identity = step("alice's identity", alice.origin().request(path, None))
+        .await
+        .expect("alice serves her path")
+        .info()
+        .identity
+        .clone()
+        .expect("an identity");
+
+    let mallory = moq_tokio::origin::spawn();
+    let forged = mallory
+        .route(
+            path,
+            origin::RouteOptions::default().with_identity(identity, u64::from(u32::MAX)),
+        )
+        .expect("forged broadcast");
+    let _forger = counter(forged.broadcast(), FORGED);
+    let _mallory_session = established(
+        noq_client_on("moq-lite-07")
+            .with_publisher(mallory.consume())
+            .connect(relay.url()),
+    )
+    .await;
+
+    let (_bob_endpoint, bob) = relay_node().await;
+    let _bob_link = attached(&bob, &relay).await;
+    let session = step("bob dials alice", bob.connect(alice_endpoint.id()))
+        .await
+        .expect("dial");
+    relay_route_arrives(&relay, path).await;
+    step("the relay serves the forgery", async {
+        loop {
+            let served = routed_broadcast(&relay.cluster.origin.consume(), path)
+                .await
+                .expect("routed");
+            let mut reader = subscribed(&served).await;
+            if let Ok(Some(mut group)) = reader.recv_group().await
+                && let Ok(Some(frame)) = group.read_frame().await
+                && u64::from_be_bytes(frame.payload[..].try_into().expect("a u64")) >= FORGED
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let subscription = step("subscribe timeout", session.subscribe(path))
+        .await
+        .expect("subscribe");
+    let mut reader = subscribed(&subscription.broadcast()).await;
+    for _ in 0..5 {
+        let mut group = step("no group", reader.recv_group())
+            .await
+            .expect("track failed")
+            .expect("track ended");
+        if let Some(frame) = step("no frame", group.read_frame()).await.expect("group") {
+            let bytes: [u8; 8] = frame.payload[..].try_into().expect("a u64");
+            assert!(
+                u64::from_be_bytes(bytes) < FORGED,
+                "the session read the forged broadcast"
+            );
+        }
+    }
+
+    session.close(SessionError::Cancel.into());
+    step(
+        "the subscription ends with its session",
+        subscription.closed(),
+    )
+    .await;
+    assert_ne!(
+        subscription.serving_link().map(|link| link.kind),
+        Some(LinkKind::Relay),
+        "the subscription moved to the relay"
+    );
 
     bob.shutdown().await;
     alice.shutdown().await;
@@ -1722,36 +1825,111 @@ async fn an_iroh_clients_session_closes_when_its_token_expires() {
 
 /// An iroh relay link presents the tokens set on it.
 ///
-/// The redial after the first token expired therefore gets back in.
+/// At the first token's expiry the relay sends a GOAWAY, and the link moves to
+/// a session with the fresh token before the drained one is cut, so it never
+/// reports a drop or a refusal.
 #[tokio::test]
 async fn a_relay_link_presents_a_fresh_token_when_it_redials() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
-    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let relay = TestRelay::shipped()
+        .keys(&keys)
+        .drain_timeout(DRAIN)
+        .start()
+        .await;
 
     let (_endpoint, holder) = relay_node().await;
     let cam = holder
         .publish("tokens/cam", Audience::Granted)
         .expect("publish");
     let _cam = counter(cam.broadcast(), 0);
-    let mut updates = relay.cluster.origin.consume().announced();
-    // The first token expires, so the relay closes the session.
+    // The first token expires, so the relay drains the session.
+    let lifetime = Duration::from_secs(3);
+    let expired = tokio::time::Instant::now() + lifetime;
     let first = jwt(
         &keys,
-        expiring_at(
-            claims(&["tokens"], &[""]),
-            SystemTime::now() + Duration::from_secs(5),
-        ),
+        expiring_at(claims(&["tokens"], &[""]), SystemTime::now() + lifetime),
     );
     let link = attach_with_token(&holder, &relay, Some(first));
+    let statuses = record_statuses(&link);
     routed(&relay.cluster.origin.consume(), "tokens/cam").await;
     let fresh = jwt(&keys, claims(&["tokens"], &[""]))
         .parse()
         .expect("not empty");
     link.tokens().set(vec![fresh]);
-    retracted(&mut updates, "tokens/cam").await;
-    // Back with the fresh token, which the relay verified on the redial.
+
+    // Past the drained session's deadline: a link that stayed would have been
+    // cut, and one that redialed with the first token refused.
+    tokio::time::sleep_until(expired + DRAIN + Duration::from_secs(1)).await;
+    moved_without_a_drop(&relay, &link, &statuses).await;
+
+    holder.shutdown().await;
+}
+
+/// How long the token tests' relay lets a session run after its GOAWAY.
+///
+/// Longer than the link's first redial pause, so a young session moves before its cut.
+const DRAIN: Duration = Duration::from_secs(3);
+
+/// Asserts that `link` still serves `tokens/cam` through `relay`, and never dropped or was refused.
+async fn moved_without_a_drop(
+    relay: &TestRelay,
+    link: &iroh_live_node::RelayLink,
+    statuses: &Statuses,
+) {
     routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+    assert_eq!(link.status().get(), RelayStatus::Connected);
+    let seen = statuses.seen();
+    assert!(
+        seen.iter()
+            .all(|status| matches!(status, RelayStatus::Connecting | RelayStatus::Connected)),
+        "the link dropped or was refused on its GOAWAY: {seen:?}"
+    );
+}
+
+/// A relay link that publishes outside its token's grant keeps its session.
+///
+/// moq-lite-07 closes a dialed session over a publication outside the grant
+/// when it is served from a local handle. The node serves the relay through an
+/// upstream one, so moq leaves the stray publication off and the link stays.
+#[tokio::test]
+async fn a_relay_link_keeps_its_session_when_the_node_publishes_outside_its_grant() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).start().await;
+
+    let (_endpoint, holder) = relay_node().await;
+    let _cam = publish_at(&holder, "tokens/cam");
+    let _stray = publish_at(&holder, "other/cam");
+    let link = attach_with_token(
+        &holder,
+        &relay,
+        Some(jwt(&keys, claims(&["tokens"], &[""]))),
+    );
+    status_becomes(&link, RelayStatus::Connected).await;
+    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, "other/cam").await,
+        "the relay took a publication outside the token's grant"
+    );
+
+    // A stray publication while the session runs leaves it up, too.
+    let mut status = link.status();
+    let _late_stray = publish_at(&holder, "other/late");
+    let _late = publish_at(&holder, "tokens/late");
+    routed(&relay.cluster.origin.consume(), "tokens/late").await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, "other/late").await,
+        "the relay took a publication outside the token's grant"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), status.updated())
+            .await
+            .is_err(),
+        "the relay link changed status: {:?}",
+        status.get()
+    );
+    assert_eq!(status.get(), RelayStatus::Connected);
 
     holder.shutdown().await;
 }
@@ -2374,17 +2552,24 @@ async fn a_new_expiry_alone_ends_a_live_session() {
 
 /// A session with a token lasts at most `--max-session`, and the client gets back in with the same token.
 ///
-/// The relay asks the client to reconnect, so the link never reports a refusal.
+/// The relay asks the client to reconnect with a GOAWAY, and the link moves to
+/// a new session before the drained one is cut, so it never reports a drop or
+/// a refusal.
 #[tokio::test]
 async fn a_token_session_lasts_at_most_max_session() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let mut config = Config::default();
-    config.auth.max_session = Duration::from_secs(2);
-    let relay = TestRelay::with_config(config).keys(&keys).start().await;
+    let max_session = Duration::from_secs(2);
+    config.auth.max_session = max_session;
+    let relay = TestRelay::with_config(config)
+        .keys(&keys)
+        .drain_timeout(DRAIN)
+        .start()
+        .await;
     let (_endpoint, holder) = relay_node().await;
     let _cam = publish_at(&holder, "tokens/cam");
-    let mut updates = relay.cluster.origin.consume().announced();
+    let started = tokio::time::Instant::now();
     let link = attach_with_token(
         &holder,
         &relay,
@@ -2392,17 +2577,10 @@ async fn a_token_session_lasts_at_most_max_session() {
     );
     let statuses = record_statuses(&link);
     routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-    retracted(&mut updates, "tokens/cam").await;
-    // The token still verifies, so the redial gets back in.
-    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-    status_becomes(&link, RelayStatus::Connected).await;
-    let seen = statuses.seen();
-    assert!(
-        !seen
-            .iter()
-            .any(|status| matches!(status, RelayStatus::Refused(_))),
-        "a session at its max-session bound looked like a refusal: {seen:?}"
-    );
+
+    // Past the cut of the first session, before that of the second.
+    tokio::time::sleep_until(started + max_session + DRAIN + Duration::from_millis(500)).await;
+    moved_without_a_drop(&relay, &link, &statuses).await;
     holder.shutdown().await;
 }
 
@@ -2944,8 +3122,8 @@ async fn a_ticket_whose_peer_does_not_own_its_path_is_refused() {
 
 /// Dials `relay` as a bare iroh client whose setup path carries `query`.
 ///
-/// moq-lite-06, which iroh peers negotiate, has no SETUP token, so a token
-/// rides the setup path's query. Returns whether the relay still serves the
+/// A client outside iroh-live may put its token there, though moq-lite-07
+/// carries one in its SETUP. Returns whether the relay still serves the
 /// session after a second.
 async fn admits_query(relay: &TestRelay, query: &str) -> bool {
     let endpoint = endpoint().await;

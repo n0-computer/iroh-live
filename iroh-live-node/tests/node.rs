@@ -909,6 +909,46 @@ async fn a_grant_bounds_what_a_peer_publishes() {
     bob.shutdown().await;
 }
 
+/// A node that dials and then publishes outside the grant it was given keeps its session.
+///
+/// moq-lite-07 closes a dialed session over a publication outside the grant
+/// when it is served from a local handle. The node serves its peers through a
+/// peer handle, so moq leaves the stray publication off and the session stays.
+#[tokio::test]
+#[traced_test]
+async fn a_dialer_publishing_outside_its_grant_keeps_its_session() {
+    let alice = Peer::spawn().await;
+    let bob = Peer::spawn().await;
+    let cam = publish(&bob.node, bob.path("cam"), Audience::Granted).expect("publish");
+    let session = step("bob dials alice", bob.node.connect(alice.endpoint.addr()))
+        .await
+        .expect("connect");
+    let with_bob = step("alice sees bob", session_with(&alice.node, bob.id())).await;
+    let subscription = step("alice subscribes", with_bob.subscribe(cam.path()))
+        .await
+        .expect("subscribe");
+    read_counter(&subscription.broadcast()).await;
+
+    let _stray = publish(&bob.node, "elsewhere/cam", Audience::Granted).expect("publish");
+    stays_pending(
+        "bob's stray publication closed his session",
+        QUIET,
+        session.closed(),
+    )
+    .await;
+    stays_pending(
+        "bob's broadcast outside his grant reached alice's table",
+        Duration::from_millis(100),
+        announced(&mut alice.node.origin().announced(), "elsewhere/cam"),
+    )
+    .await;
+    read_counter(&subscription.broadcast()).await;
+    assert!(!subscription.broadcast().is_closed());
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
 /// A dial's policy grant holds from the session's start, and widens when the policy is asked again.
 #[tokio::test]
 #[traced_test]
@@ -1253,10 +1293,12 @@ async fn a_peer_reads_the_publishers_own_broadcast() {
     bob.shutdown().await;
 }
 
-/// With overlapping grants, a path only carol publishes is not resolved through bob's session.
+/// With overlapping grants, bob's session never resolves a path only carol publishes.
+///
+/// Carol's route covers the path, but bob does not answer for it over his session.
 #[tokio::test]
 #[traced_test]
-async fn a_pinned_subscribe_ignores_a_third_peer_with_an_overlapping_grant() {
+async fn a_session_never_reads_a_third_peer_with_an_overlapping_grant() {
     let alice =
         Peer::with_config(NodeConfig::default().with_policy(policy::Open(Grant::everything())))
             .await;

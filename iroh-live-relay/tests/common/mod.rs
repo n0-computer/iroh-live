@@ -256,10 +256,8 @@ pub(crate) async fn start_open(
     let noq_addr = relay.quic_addr().expect("a quic listener");
     // moq-tokio's server has no iroh backend, so iroh clients come in
     // through a handler.
-    let mut router = iroh::protocol::Router::builder(endpoint);
-    for alpn in moq_transport_iroh::alpns() {
-        router = router.accept(alpn, OpenSessions(cluster.clone()));
-    }
+    let router = iroh::protocol::Router::builder(endpoint)
+        .accept(moq_transport_iroh::ALPN, OpenSessions(cluster.clone()));
     let ready = relay.ready();
     let relay_task = AbortOnDropHandle::new(tokio::spawn(async move {
         relay.run().await.expect("relay failed");
@@ -334,12 +332,17 @@ impl iroh::protocol::ProtocolHandler for OpenSessions {
 
 /// Builds a noq client that trusts the relay's self-signed certificate.
 pub(crate) fn noq_client() -> moq_tokio::Client {
+    // A moq-lite-07 client never sends a broadcast outside its grant. The tests
+    // publish some on purpose to see the relay refuse them, so they dial
+    // moq-lite-06, which the relay still serves for clients outside iroh.
+    noq_client_on("moq-lite-06")
+}
+
+/// Builds a noq client on `version` that trusts the relay's self-signed certificate.
+pub(crate) fn noq_client_on(version: &str) -> moq_tokio::Client {
     let mut connect = moq_tokio::connect::Config::default();
     connect.tls.insecure = Some(true);
-    // On moq-lite-07 a client closes its own session over a broadcast outside
-    // its grant. The tests publish some on purpose to see the relay refuse
-    // them, so they dial the versions a node dials, moq-lite-06 and older.
-    connect.version = moq_transport_iroh::dial_versions();
+    connect.version = vec![version.parse().expect("a known version")];
     connect
         .init(moq_tokio::quic::Config::default())
         .expect("init client")

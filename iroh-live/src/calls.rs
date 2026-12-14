@@ -43,7 +43,10 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{Audience, BroadcastTicket, Node, Publication, Reach, Session, Subscription};
-use moq_net::{announce::Event, broadcast};
+use moq_net::{
+    broadcast,
+    origin::{RouteEvent, RouteKind},
+};
 use n0_error::{e, stack_error};
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::{Watchable, Watcher};
@@ -85,7 +88,7 @@ pub enum Error {
 /// What the call service keeps under one lock.
 #[derive(Debug, Default)]
 struct CallState {
-    /// Peers whose side is in the route table.
+    /// Peers whose side is in the route table, served.
     visible: BTreeSet<EndpointId>,
     /// Calls being placed.
     pending: BTreeSet<EndpointId>,
@@ -517,14 +520,16 @@ async fn watch_rings(inner: Weak<Inner>, publication: Publication) {
     let layout = strong.layout.clone();
     drop(strong);
     let local_id = node.id();
-    let mut announced = node.origin().announced();
+    // A route that no session reaches stays in the table, unavailable, so a
+    // side counts only while a route serves it.
+    let mut routes = node.origin().routes();
     let node_closed = node.closed();
     tokio::pin!(node_closed);
     let withdrawn = publication.withdrawn();
     tokio::pin!(withdrawn);
     loop {
         let event = select! {
-            event = announced.next() => match event {
+            event = routes.next() => match event {
                 Some(event) => event,
                 None => break,
             },
@@ -534,9 +539,10 @@ async fn watch_rings(inner: Weak<Inner>, publication: Publication) {
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        let (announce, present) = match &event {
-            Event::Present(announce) => (announce, true),
-            Event::Absent(announce) => (announce, false),
+        let RouteEvent { kind, announce, .. } = &event;
+        let present = match kind {
+            RouteKind::Start | RouteKind::Update | RouteKind::Restart => announce.route.available(),
+            RouteKind::End | RouteKind::Offline => false,
             _ => continue,
         };
         let Some((peer, CALL)) = layout.parse(&announce.prefix) else {
@@ -546,11 +552,11 @@ async fn watch_rings(inner: Weak<Inner>, publication: Publication) {
             continue;
         }
         let mut state = inner.lock();
-        if present {
-            state.visible.insert(peer);
-            state.ended.remove(&peer);
-        } else {
-            state.visible.remove(&peer);
+        let changed = match present {
+            true => state.visible.insert(peer),
+            false => state.visible.remove(&peer),
+        };
+        if changed {
             state.ended.remove(&peer);
         }
         inner.update_ringing(&state);

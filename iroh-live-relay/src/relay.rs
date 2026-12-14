@@ -190,7 +190,7 @@ impl Relay {
         self.http_addr
     }
 
-    /// Mounts the relay's iroh session handler on `router` under the moq ALPNs.
+    /// Mounts the relay's iroh session handler on `router` under moq-lite-07's ALPN.
     ///
     /// `router` must belong to the endpoint the relay was bound with; the
     /// caller owns it. Once the relay drops, the handler closes its sessions

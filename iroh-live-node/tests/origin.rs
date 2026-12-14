@@ -48,10 +48,8 @@ impl Server {
     async fn spawn() -> Self {
         let endpoint = endpoint().await;
         let (tx, incoming) = mpsc::channel(4);
-        let mut router = Router::builder(endpoint.clone());
-        for alpn in iroh_live_node::alpns() {
-            router = router.accept(alpn, Forward(tx.clone()));
-        }
+        let router =
+            Router::builder(endpoint.clone()).accept(iroh_live_node::ALPN, Forward(tx.clone()));
         Self {
             endpoint,
             incoming,
@@ -354,12 +352,10 @@ async fn two_sessions_see_different_publications_of_one_origin() {
 
 /// A route table serves the cheaper of two routes, and hands out the other when it dies.
 ///
-/// Both sessions announce straight into the table, tagged as links. They speak
-/// moq-lite-06, which names no identity on the wire, so each session mints its
-/// own for the path: the two routes are two identities of the one source. A
-/// subscription never moves between identities. Following the path hands out
-/// the relay's broadcast once the direct route goes, and it continues the
-/// source.
+/// Both sessions announce straight into the table, tagged as links. moq-lite-07
+/// carries the publisher's identity across the relay, so the two routes are
+/// routes of one identity, and the broadcast a reader holds moves to the
+/// relay's route once the direct one goes.
 #[tokio::test]
 #[n0_tracing_test::traced_test]
 async fn a_route_table_fails_over_between_links() {
@@ -372,15 +368,16 @@ async fn a_route_table_fails_over_between_links() {
     let published = origin(PUBLISHER_HOP);
     let _route = publish(&published, "live/p/cam");
 
-    // The relay pulls from the publisher and offers everything it learned.
+    // The relay pulls from the publisher and offers everything it learned, as
+    // a proxying origin does.
     let mut relay = Server::spawn().await;
-    let relayed = origin(RELAY_HOP);
+    let relayed = proxy_origin(RELAY_HOP);
     let (_relay_up, _publisher_side) = step("relay pulls from the publisher", async {
         tokio::join!(
             dial(
                 &relay.endpoint,
                 publisher.endpoint.addr(),
-                relayed.clone(),
+                relayed.clone().with_link(Link::Peer),
                 None
             ),
             publisher.accept(published.consume(), None, None),
@@ -393,8 +390,8 @@ async fn a_route_table_fails_over_between_links() {
     let node = endpoint().await;
     let table = origin(NODE_HOP);
     let relay_addr = relay.endpoint.addr();
-    // The client's driver has to run inside the join: from moq-lite-05 on the
-    // SETUP a server waits for is written by the driver, not by `connect`.
+    // The client's driver has to run inside the join: the SETUP a server
+    // waits for is written by the driver, not by `connect`.
     let (_relay_link, _relay_side) = step("relay handshake", async {
         tokio::join!(
             async {
@@ -453,16 +450,10 @@ async fn a_route_table_fails_over_between_links() {
         last = next_counter(&mut subscriber).await;
     }
 
-    // The direct link goes, and with it the direct route's identity. The
-    // follower hands out the relay's, which continues the source, well past
-    // anything the direct session still had in flight.
+    // The direct link goes. The subscriber reads on through the relay, well
+    // past anything the direct session still had in flight.
     drop(direct_link);
     drop(direct_server);
-    let relayed = step("the relay's identity takes over", following.available())
-        .await
-        .expect("resolve failed")
-        .expect("the relay serves the path");
-    let mut subscriber = subscribe(&relayed).await;
     step("the relay continues the source", async {
         loop {
             if next_counter(&mut subscriber).await > last + 50 {
@@ -472,8 +463,8 @@ async fn a_route_table_fails_over_between_links() {
     })
     .await;
     assert!(
-        !relayed.is_closed(),
-        "the relay's broadcast ended with the direct link"
+        !direct.is_closed(),
+        "the broadcast ended with the direct link"
     );
 }
 
@@ -505,4 +496,13 @@ async fn next_counter(subscriber: &mut moq_net::track::Subscriber) -> u64 {
             return u64::from_be_bytes(frame.payload[..].try_into().expect("u64"));
         }
     }
+}
+
+/// Returns an origin like [`origin`] that forwards the routes it learns, as a media relay's does.
+fn proxy_origin(hop: u64) -> origin::Producer {
+    let mut config = origin::Config::new(NonZeroU64::new(hop).expect("a non-zero hop"));
+    config.proxy = true;
+    let (origin, driver) = origin::Producer::new(config);
+    tokio::spawn(moq_net::clock::run(driver));
+    origin
 }

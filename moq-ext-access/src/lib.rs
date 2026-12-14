@@ -137,8 +137,9 @@ impl Grant {
 
 /// The wire convention for the token a dialing peer presents.
 ///
-/// The SETUP of moq-lite-06 and older has no token field, so a token also
-/// rides the `jwt` query of the setup path.
+/// moq-lite-07 carries the token in its SETUP. Older versions have no token
+/// field there, so their clients put it in the `jwt` query of the setup path,
+/// which [`SessionRequest`] still reads.
 pub mod token {
     use moq_net::setup::Token;
 
@@ -151,22 +152,16 @@ pub mod token {
         }
     }
 
-    /// Returns the setup target for `path`, with `token` in its `jwt` query.
+    /// Returns the setup target for `path`.
     ///
     /// `path` is a URL path, without its query. Escapes it already holds stay
     /// as they are. Characters a URL path cannot hold, such as a space or
     /// `?`, are percent-encoded.
     #[must_use]
-    pub fn setup_url(path: &str, token: Option<&str>) -> String {
+    pub fn setup_url(path: &str) -> String {
         let mut url = url::Url::parse("moqt://setup/").expect("a valid URL");
         url.set_path(&format!("/{}", path.trim_start_matches('/')));
-        if let Some(token) = token {
-            url.query_pairs_mut().append_pair("jwt", token);
-        }
-        match url.query() {
-            Some(query) => format!("{}?{query}", url.path()),
-            None => url.path().to_owned(),
-        }
+        url.path().to_owned()
     }
 }
 
@@ -563,29 +558,23 @@ mod tests {
     }
 
     #[test]
-    fn a_token_rides_the_setup_path() {
-        let target = token::setup_url("", Some("a+b"));
-        assert_eq!(target, "/?jwt=a%2Bb");
-        assert_eq!(SessionRequest::new(&target).token(), Some("a+b"));
+    fn a_token_in_the_setup_query_is_read() {
+        assert_eq!(SessionRequest::new("/?jwt=a%2Bb").token(), Some("a+b"));
         assert_eq!(token::setup_token("a+b").value, b"a+b");
     }
 
     #[test]
-    fn a_setup_url_joins_path_and_token() {
-        assert_eq!(token::setup_url("", None), "/");
-        assert_eq!(token::setup_url("studio/cam", None), "/studio/cam");
-        assert_eq!(token::setup_url("/studio", None), "/studio");
-        assert_eq!(token::setup_url("studio", Some("abc")), "/studio?jwt=abc");
-        let request = SessionRequest::new(&token::setup_url("studio", Some("abc")));
-        assert_eq!(request.path(), "studio");
-        assert_eq!(request.token(), Some("abc"));
+    fn a_setup_url_is_the_path() {
+        assert_eq!(token::setup_url(""), "/");
+        assert_eq!(token::setup_url("studio/cam"), "/studio/cam");
+        assert_eq!(token::setup_url("/studio"), "/studio");
     }
 
     #[test]
     fn a_setup_url_encodes_what_a_path_cannot_hold() {
-        assert_eq!(token::setup_url("my cam?x#y", None), "/my%20cam%3Fx%23y");
+        assert_eq!(token::setup_url("my cam?x#y"), "/my%20cam%3Fx%23y");
         // An escape the path already holds is not encoded twice.
-        assert_eq!(token::setup_url("my%20cam", None), "/my%20cam");
+        assert_eq!(token::setup_url("my%20cam"), "/my%20cam");
     }
 
     #[test]

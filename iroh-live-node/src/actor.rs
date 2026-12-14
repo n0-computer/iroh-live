@@ -437,7 +437,6 @@ impl Actor {
                 request,
                 connection,
                 moq,
-                hop,
                 latest_sample: latest_sample.clone(),
                 shared: Arc::downgrade(&self.shared),
                 closing: Default::default(),

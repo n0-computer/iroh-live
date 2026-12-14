@@ -237,14 +237,10 @@ both halves empty. The node serves only its own publications, so the
 subscribe half never lists a route it learned from another link.
 
 A node can hold several sessions with one peer, after a simultaneous dial or
-a dial that races the peer's own. Only the oldest of them announces into the
-route table. The others get an empty publish half until the oldest closes, and
-then the next oldest takes over the peer's routes. moq-lite-06 announcements
-carry no instance, so two sessions announcing the same paths would look to moq
-like the peer replacing its broadcasts, and track requests in flight on the
-first session would fail as unroutable. Every session still gets the full
-subscribe half, so the peer reads this node's publications over any of them
-(`State::is_standby` in `iroh-live-node/src/state.rs`).
+a dial that races the peer's own. Each gets the peer's full grant. moq-lite-07
+announcements carry the publisher's identity, so two sessions announcing the
+same paths give moq two routes to one broadcast, and it moves readers between
+them without ending it.
 
 The node recomputes the view of every link whenever one of its inputs
 changes:
@@ -316,10 +312,11 @@ enters Alice's route table. For a node that also runs rooms, use
 
 Two more rules keep impersonation out:
 
-- An instance id is a random string. It reaches only the links whose view
-  lists the publication, so a peer cannot claim an instance it never saw.
-- `Session::subscribe` and `Room::subscribe` read over the session with the
-  named peer, and check that the peer's grant lets it publish the path.
+- `Session::subscribe` and `Room::subscribe` send every request over the
+  session with the named peer, never through the route table, and check that
+  the peer's grant lets it publish the path. An identity is claimed text that
+  anyone granted a path can copy, so the table alone cannot tell the peer's
+  broadcast from a copy.
 
 ### Ticket claims
 
@@ -422,10 +419,10 @@ so a chain may carry grants for other services alongside.
 
 ### How a token travels
 
-`ConnectOptions::token` sends the token twice. It goes in the MoQ SETUP as an
-out-of-band token, and also as `?jwt=` in the setup path. The second copy is
-there because moq-lite-06, the newest version iroh peers dial with, has no
-token field in its SETUP.
+`ConnectOptions::token` goes in the MoQ SETUP of moq-lite-07, the only version
+iroh peers speak, as an out-of-band token. Clients outside iroh on older
+versions, which have no token field in their SETUP, put it in the setup path
+as `?jwt=` or `?token=` instead.
 `SessionRequest::token` reads the SETUP token first, then the `jwt` query
 parameter, then `token`. A SETUP token counts only if it is out-of-band and
 valid UTF-8. A session presents one token, so a SETUP token and a query token
