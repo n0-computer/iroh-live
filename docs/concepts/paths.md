@@ -30,7 +30,7 @@ let node = Node::new(endpoint, NodeConfig::default());
 let publication: Publication<LocalBroadcast> = node.publish("hello").build()?;
 
 // Every broadcast of this node under fleet/ instead of live/.
-let fleet = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?));
+let fleet = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?))?;
 # drop((publication, fleet));
 # Ok(())
 # }

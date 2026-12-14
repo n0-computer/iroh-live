@@ -540,6 +540,9 @@ impl State {
     /// A media relay may publish everything, and sees `Granted` publications.
     pub(crate) fn link_grant(&self, link: &LinkEntry) -> auth::Grant {
         match &link.role {
+            // TODO(upstream): a moq grant that carried excluded prefixes
+            // could keep the peer-group roots and this node's own paths out
+            // of what a relay may announce here.
             LinkRole::Relay { .. } => self.moq_grant(Viewer::Relay, &Grant::everything()),
             LinkRole::Direct {
                 peer,

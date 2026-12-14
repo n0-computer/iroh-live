@@ -175,9 +175,11 @@ async fn a_root_that_overlaps_the_nodes_convention_is_refused() {
     node.shutdown().await;
 
     let fleet = TestNode::spawn(
-        NodeConfig::default().with_paths(crate::LivePaths::with_root(
-            "fleet/eu".parse().expect("a prefix"),
-        )),
+        NodeConfig::default()
+            .with_paths(crate::LivePaths::with_root(
+                "fleet/eu".parse().expect("a prefix"),
+            ))
+            .expect("a valid convention"),
     )
     .await;
     for root in ["fleet", "fleet/eu"] {

@@ -432,6 +432,7 @@ async fn a_pull_is_announced_under_the_name_that_was_asked_for() {
     assert_ne!(bare, canonical);
 
     let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
         .with_limits(lingering());
 
     let guard = step("pull timeout", pulls.pull(Client::Unknown, &bare, &ticket))
@@ -457,8 +458,9 @@ async fn pull_retires_an_unwatched_session() {
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls =
-        Pulls::new(pull_ep, relay.cluster.clone(), default_paths()).with_limits(lingering());
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
+        .with_limits(lingering());
 
     let guard = step(
         "pull timeout",
@@ -511,6 +513,7 @@ async fn a_pull_survives_the_publisher_republishing() {
     let local_name = ticket.to_string();
 
     let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
         .with_limits(lingering());
     let guard = step(
         "pull timeout",
@@ -1324,8 +1327,9 @@ async fn a_publisher_session_outlives_all_but_its_last_pull() {
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls =
-        Pulls::new(pull_ep, relay.cluster.clone(), default_paths()).with_limits(lingering());
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
+        .with_limits(lingering());
     let first_guard = step(
         "pull timeout",
         pulls.pull(Client::Unknown, &first_name, &first),
@@ -1403,6 +1407,7 @@ async fn a_pull_keeps_the_publishers_other_broadcasts_out() {
     let cluster = relay.cluster.origin.consume();
     let mut announced = cluster.announced();
     let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
         .with_limits(lingering());
     let guard = step(
         "pull timeout",

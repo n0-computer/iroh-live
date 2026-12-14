@@ -670,6 +670,7 @@ fn forgeable() -> NodeConfig {
         .expect("a prefix");
     NodeConfig::default()
         .with_paths(LivePaths::with_root("elsewhere".parse().expect("a prefix")))
+        .expect("a valid convention")
         .with_policy(policy::Open(live))
 }
 

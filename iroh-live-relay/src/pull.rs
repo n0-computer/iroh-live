@@ -36,10 +36,10 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, Grant, LivePaths, Node, NodeConfig, PathClaim, PathOwnership, Subscription,
-    policy,
+    BroadcastTicket, Grant, LivePaths, Node, NodeConfig, PathClaim, PathConvention, PathOwnership,
+    Subscription, policy,
 };
-use moq_net::SessionError;
+use moq_net::{Path, Prefix, Prefixes, SessionError};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_watcher::Watcher;
@@ -240,7 +240,7 @@ pub fn mounted(cluster: &Cluster, requested: &str, ticket: &BroadcastTicket) -> 
 ///     pull::{Client, Pulls, mounted},
 /// };
 ///
-/// let pulls = Pulls::new(endpoint, cluster.clone(), default_paths());
+/// let pulls = Pulls::new(endpoint, cluster.clone(), default_paths())?;
 /// if let Ok(ticket) = requested.parse::<BroadcastTicket>() {
 ///     // Hold the guard while the session that asked runs.
 ///     let _guard = pulls.pull(Client::Unknown, requested, &ticket).await?;
@@ -255,6 +255,39 @@ pub struct Pulls {
     /// The task of each pull: its dial, and then its hold.
     #[debug(skip)]
     tasks: Arc<Mutex<JoinSet<()>>>,
+}
+
+/// The pull node's convention: the relay's ownership rule, with the live paths to name broadcasts.
+///
+/// The pull node publishes nothing by name, so only the rule matters. It
+/// decides the ticket claims alone, without a convention of its own that
+/// might overlap the rule, so a rule of another root pulls as the default
+/// one does.
+#[derive(Debug)]
+struct PullPaths(Arc<dyn PathOwnership<EndpointId>>);
+
+impl PathConvention for PullPaths {
+    fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, iroh_live_node::Error> {
+        LivePaths::default().path_for(publisher, name)
+    }
+}
+
+impl PathOwnership<EndpointId> for PullPaths {
+    fn domain(&self) -> Prefixes {
+        self.0.domain()
+    }
+
+    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
+        self.0.owned_paths(peer)
+    }
+
+    fn owner_of(&self, path: &str) -> Option<EndpointId> {
+        self.0.owner_of(path)
+    }
+
+    fn overlapping_parts(&self) -> Option<(Prefix, Prefix)> {
+        self.0.overlapping_parts()
+    }
 }
 
 /// What the pull tasks share: all of [`Pulls`] but its tasks.
@@ -385,26 +418,34 @@ impl Pulls {
     /// A pull claims a ticket's path only for the peer `paths` names its
     /// owner, see [`Config::paths`](crate::Config::paths).
     ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::AccessConfig`] when `paths` fails
+    /// [`check_rule`](moq_ext_access::check_rule), as the relay's config
+    /// check does.
+    ///
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    #[must_use]
     pub fn new(
         endpoint: iroh::Endpoint,
         cluster: Cluster,
         paths: Arc<dyn PathOwnership<EndpointId>>,
-    ) -> Self {
+    ) -> Result<Self, Error> {
         // A forwarder: a publisher offers the pull node only what may be
         // carried on to others, never a `Peers` publication, even one whose
-        // set names this relay. Its claims follow `paths` too, next to
-        // the live paths that place nothing here, so a rule of another root
-        // still pulls.
+        // set names this relay. Its claims follow `paths` alone.
         let config = NodeConfig::default()
             .with_forwarder()
             .with_policy(policy::Open(Grant::nothing()))
             .with_table(cluster.origin.clone())
-            .with_paths((LivePaths::default(), paths.clone()));
-        Self {
+            .with_paths(PullPaths(paths.clone()))
+            .map_err(|err| {
+                e!(Error::AccessConfig {
+                    message: format!("the pull node's ownership rule: {err}"),
+                })
+            })?;
+        Ok(Self {
             shared: Shared {
                 paths,
                 node: Node::new(endpoint, config),
@@ -414,7 +455,7 @@ impl Pulls {
                 clients: Arc::new(Mutex::new(HashMap::new())),
             },
             tasks: Arc::new(Mutex::new(JoinSet::new())),
-        }
+        })
     }
 
     /// Sets the bounds on pulls, which default to [`Limits::default`].

@@ -99,6 +99,10 @@ impl Default for LivePaths {
 impl LivePaths {
     /// Creates the convention under `root`, which may have several segments.
     ///
+    /// A path holds a peer's id and a name beneath the root, so
+    /// [`NodeConfig::with_paths`](crate::NodeConfig::with_paths) refuses a
+    /// root with more than two segments fewer than a path may have.
+    ///
     /// # Examples
     ///
     /// ```

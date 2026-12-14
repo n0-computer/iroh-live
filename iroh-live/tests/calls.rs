@@ -44,6 +44,7 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
     let config = || {
         NodeConfig::default()
             .with_paths(Versioned(LivePaths::default()))
+            .unwrap()
             .with_publish_own_paths()
     };
     let (a, b) = (
@@ -196,6 +197,7 @@ async fn a_call_connects_on_another_root() {
     let config = || {
         NodeConfig::default()
             .with_paths(LivePaths::with_root("fleet".parse().expect("a prefix")))
+            .expect("a valid convention")
             .with_publish_own_paths()
     };
     let (a, b) = (

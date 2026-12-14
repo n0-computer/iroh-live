@@ -73,6 +73,14 @@ pub struct RelayConfig {
     /// [`Granted`](crate::Audience::Granted), since a relay link's grant
     /// covers every path: publish to [`Peers`](crate::Audience::Peers) to
     /// keep a publication off it.
+    ///
+    /// The node trusts a consumed media relay with the paths it announces:
+    /// the ownership clamp does not reach a relay link, since a relay carries
+    /// every peer's broadcasts and nothing tells the node who published one.
+    /// A route the relay brings at `live/<peer>/...` reads as that peer's,
+    /// so consume only relays that apply the node's ownership rule to every
+    /// publisher. Under a peer group's root [`Node::subscribe`] reads members
+    /// directly and never takes a relay's route.
     pub consume: bool,
 }
 

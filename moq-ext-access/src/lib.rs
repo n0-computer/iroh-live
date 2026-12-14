@@ -10,6 +10,8 @@
 //! - [`policy`]: who may hold a session, and with which [`Grant`].
 //! - [`PathOwnership`]: a rule for which peer owns a path, and which paths each
 //!   peer owns.
+//! - [`check_rule`]: checks an ownership rule before a node or media relay
+//!   takes it.
 //! - [`clamp_publish`]: cuts a publish grant to a peer's own paths inside a
 //!   rule's domain.
 //!
@@ -515,7 +517,8 @@ pub enum Viewer<'a, P: PeerId> {
 /// one, and the paths a peer owns lie inside them. Outside them the rule
 /// says nothing, and other rules decide.
 ///
-/// A pair `(A, B)` is the union of two rules.
+/// A pair `(A, B)` is the union of two rules, whose domains must not
+/// overlap: [`check_rule`] refuses a pair that overlaps.
 pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
     /// Returns the prefixes this rule governs.
     fn domain(&self) -> Prefixes;
@@ -525,6 +528,14 @@ pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
 
     /// Returns the peer that owns `path`, or `None` for a path no peer owns or outside this rule.
     fn owner_of(&self, path: &str) -> Option<P>;
+
+    /// Returns two overlapping domain prefixes of the rules a composed rule joins, if any.
+    ///
+    /// A pair's two rules may disagree on who owns a path where their
+    /// domains overlap. A rule that joins no others returns `None`, the default.
+    fn overlapping_parts(&self) -> Option<(Prefix, Prefix)> {
+        None
+    }
 }
 
 impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
@@ -538,6 +549,10 @@ impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
 
     fn owner_of(&self, path: &str) -> Option<P> {
         (**self).owner_of(path)
+    }
+
+    fn overlapping_parts(&self) -> Option<(Prefix, Prefix)> {
+        (**self).overlapping_parts()
     }
 }
 
@@ -557,6 +572,80 @@ impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (
     fn owner_of(&self, path: &str) -> Option<P> {
         self.0.owner_of(path).or_else(|| self.1.owner_of(path))
     }
+
+    fn overlapping_parts(&self) -> Option<(Prefix, Prefix)> {
+        let (first, second) = (self.0.domain(), self.1.domain());
+        let crossing = first.iter().find_map(|a| {
+            second
+                .iter()
+                .find(|b| a.overlaps(b.as_str()))
+                .map(|b| (a.clone(), b.clone()))
+        });
+        crossing
+            .or_else(|| self.0.overlapping_parts())
+            .or_else(|| self.1.overlapping_parts())
+    }
+}
+
+/// Why [`check_rule`] refuses an ownership rule.
+#[stack_error(derive, add_meta)]
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum RuleError {
+    /// The rule gives a peer own paths outside its domain, where the clamp does not reach.
+    #[error(
+        "the ownership rule gives peers own paths outside its domain; its domain must cover every peer's own paths"
+    )]
+    OwnPathsOutsideDomain,
+    /// Two rules of a pair govern overlapping domains, where they may disagree on who owns a path.
+    #[error(
+        "the ownership rule pairs rules whose domains {first} and {second} overlap; keep the domains of a pair apart"
+    )]
+    OverlappingParts {
+        /// A domain prefix of one rule.
+        first: Prefix,
+        /// A domain prefix of the other rule, which overlaps `first`.
+        second: Prefix,
+    },
+}
+
+/// Checks that `rule` can serve as an ownership rule, as a node or media relay does at construction.
+///
+/// The rule's domain must cover the own paths it gives `sample`, a peer
+/// that stands for every peer, since the clamp cuts grants only inside the
+/// domain. A rule whose own paths change shape from peer to peer is not
+/// caught. The parts of a pair must govern domains that do not overlap.
+///
+/// # Errors
+///
+/// Fails with [`RuleError::OwnPathsOutsideDomain`] and
+/// [`RuleError::OverlappingParts`] for the two cases.
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_access::{Reserved, RuleError, check_rule};
+///
+/// let apart = (Reserved("live".parse()?), Reserved("rooms".parse()?));
+/// assert!(check_rule(&apart, &"alice".to_owned()).is_ok());
+/// let overlapping = (Reserved("live".parse()?), Reserved("live/eu".parse()?));
+/// assert!(matches!(
+///     check_rule(&overlapping, &"alice".to_owned()),
+///     Err(RuleError::OverlappingParts { .. })
+/// ));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn check_rule<P: PeerId>(
+    rule: &(impl PathOwnership<P> + ?Sized),
+    sample: &P,
+) -> Result<(), RuleError> {
+    if !rule.domain().covers(&rule.owned_paths(sample)) {
+        return Err(n0_error::e!(RuleError::OwnPathsOutsideDomain));
+    }
+    if let Some((first, second)) = rule.overlapping_parts() {
+        return Err(n0_error::e!(RuleError::OverlappingParts { first, second }));
+    }
+    Ok(())
 }
 
 /// A rule for an area that no peer owns, such as paths a service keeps for itself.

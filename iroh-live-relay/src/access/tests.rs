@@ -520,6 +520,18 @@ fn the_rules_domain_must_cover_its_own_paths() {
         .expect("the default rule");
 }
 
+/// A pair whose rules govern overlapping domains may disagree on who owns a path there.
+#[test]
+fn a_rule_may_not_pair_overlapping_domains() {
+    let mut config = parse(&["--auth-open"]);
+    let eu = iroh_live_node::LivePaths::with_root("live/eu".parse().expect("a prefix"));
+    config.paths = Arc::new((iroh_live_node::LivePaths::default(), eu));
+    let Err(Error::AccessConfig { message, .. }) = config.validate() else {
+        panic!("accepted a pair of overlapping rules");
+    };
+    assert!(message.contains("overlap"), "{message}");
+}
+
 /// A live session whose token expired keeps the public area at most, and a new one with that token is refused.
 #[test]
 fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {

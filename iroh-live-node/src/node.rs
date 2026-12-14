@@ -100,11 +100,9 @@ pub struct NodeConfig {
     /// under the hop derived from the endpoint id.
     #[debug("{}", table.is_some())]
     pub table: Option<origin::Producer>,
-    /// The convention that names this node's broadcasts, `live/<id>/<name>` by default.
-    ///
-    /// It is also the node's ownership rule, see [`with_paths`](Self::with_paths).
+    /// The convention that names this node's broadcasts, set by [`with_paths`](Self::with_paths).
     #[debug("{paths:?}")]
-    pub paths: Arc<dyn PathConvention>,
+    paths: Arc<dyn PathConvention>,
     /// Whether every peer the policy admits may also publish into this node at the paths it owns.
     pub publish_own_paths: bool,
     /// Whether this node carries what it reads on to others, as a media relay's pull node does.
@@ -175,17 +173,43 @@ impl NodeConfig {
     /// ```
     /// use iroh_live_node::{LivePaths, NodeConfig, Reserved};
     ///
-    /// let config = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?));
+    /// let config = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?))?;
     /// // The live paths, and no peer publishes under `studio`.
     /// let reserved =
-    ///     NodeConfig::default().with_paths((LivePaths::default(), Reserved("studio".parse()?)));
+    ///     NodeConfig::default().with_paths((LivePaths::default(), Reserved("studio".parse()?)))?;
     /// # drop((config, reserved));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    #[must_use]
-    pub fn with_paths(mut self, paths: impl PathConvention) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::InvalidConvention`] when the convention gives a
+    /// peer own paths outside its domain, where the ownership clamp would not
+    /// reach, or pairs rules whose domains overlap, as
+    /// [`check_rule`](moq_ext_access::check_rule) checks, and with
+    /// [`Error::InvalidPath`] when it places no name for a peer, such as
+    /// under a root that leaves no room for an id and a name.
+    pub fn with_paths(mut self, paths: impl PathConvention) -> Result<Self, Error> {
+        // Any id stands for every peer, as the media relay checks its rule.
+        let sample = iroh::SecretKey::from_bytes(&[1; 32]).public();
+        // Checked first: the own paths of a convention that places no name
+        // may not form a prefix either.
+        paths.path_for(sample, "name")?;
+        moq_ext_access::check_rule(&paths, &sample)
+            .map_err(|source| e!(Error::InvalidConvention { source }))?;
         self.paths = Arc::new(paths);
-        self
+        Ok(self)
+    }
+
+    /// Returns the convention that names this node's broadcasts.
+    ///
+    /// The node's paths for `name` and its peers' follow it, and as the
+    /// node's ownership rule it cuts every grant, see
+    /// [`with_paths`](Self::with_paths). The default is
+    /// [`LivePaths::default()`], which is `live/<id>/<name>`.
+    #[must_use]
+    pub fn paths(&self) -> &dyn PathConvention {
+        &*self.paths
     }
 
     /// Lets every peer the policy admits publish into this node at the paths it owns.
@@ -825,7 +849,8 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use moq_net::Path;
+    use moq_ext_access::PathOwnership;
+    use moq_net::{Path, Prefixes};
 
     use super::*;
     use crate::{
@@ -853,9 +878,66 @@ mod tests {
         Node::new(crate::test_util::endpoint().await, config)
     }
 
+    /// [`StagePaths`] with an empty domain, so the clamp would keep every grant whole.
+    #[derive(Debug)]
+    struct NoDomain;
+
+    impl PathConvention for NoDomain {
+        fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
+            StagePaths.path_for(publisher, name)
+        }
+    }
+
+    impl PathOwnership<EndpointId> for NoDomain {
+        fn domain(&self) -> Prefixes {
+            Prefixes::new()
+        }
+
+        fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
+            StagePaths.owned_paths(peer)
+        }
+
+        fn owner_of(&self, path: &str) -> Option<EndpointId> {
+            StagePaths.owner_of(path)
+        }
+    }
+
+    #[test]
+    fn a_convention_whose_domain_misses_own_paths_is_refused() {
+        let err = NodeConfig::default()
+            .with_paths(NoDomain)
+            .expect_err("own paths outside the domain");
+        assert!(matches!(err, Error::InvalidConvention { .. }), "{err:#}");
+    }
+
+    /// A pair whose rules govern overlapping domains may disagree on who owns a path.
+    #[test]
+    fn a_pair_of_overlapping_rules_is_refused() {
+        let eu = LivePaths::with_root("live/eu".parse().expect("a prefix"));
+        let err = NodeConfig::default()
+            .with_paths((LivePaths::default(), eu))
+            .expect_err("live and live/eu overlap");
+        assert!(matches!(err, Error::InvalidConvention { .. }), "{err:#}");
+    }
+
     /// Returns a root of `depth` segments.
     fn root_of_depth(depth: usize) -> String {
         vec!["x"; depth].join("/")
+    }
+
+    /// A root takes at most two segments fewer than a path: one for the id, one for the name.
+    #[test]
+    fn a_root_without_room_for_an_id_and_a_name_is_refused() {
+        let paths = |depth| LivePaths::with_root(root_of_depth(depth).parse().expect("a prefix"));
+        NodeConfig::default()
+            .with_paths(paths(Path::MAX_PARTS - 2))
+            .expect("room for an id and a name");
+        for depth in [Path::MAX_PARTS - 1, Path::MAX_PARTS] {
+            let err = NodeConfig::default()
+                .with_paths(paths(depth))
+                .expect_err("no room for an id and a name");
+            assert!(matches!(err, Error::InvalidPath { .. }), "{err:#}");
+        }
     }
 
     /// A peer group root needs room for a member's id and a name too.
@@ -874,7 +956,12 @@ mod tests {
 
     #[tokio::test]
     async fn with_paths_moves_publish_tickets_and_claims() {
-        let node = spawn_node(NodeConfig::default().with_paths(StagePaths)).await;
+        let node = spawn_node(
+            NodeConfig::default()
+                .with_paths(StagePaths)
+                .expect("a valid convention"),
+        )
+        .await;
         let (peer, other) = (id(), id());
         let cam: Publication = node.publish("cam").build().expect("publish");
         assert_eq!(cam.path().as_str(), format!("stage/{}/cam", node.id()));
@@ -901,6 +988,7 @@ mod tests {
     async fn publish_own_paths_opens_the_convention_and_nothing_else() {
         let config = NodeConfig::default()
             .with_paths(StagePaths)
+            .expect("a valid convention")
             .with_publish_own_paths();
         let node = spawn_node(config).await;
         let (peer, other) = (id(), id());
@@ -966,8 +1054,12 @@ mod tests {
     #[tokio::test]
     async fn a_reserved_area_takes_no_claims() {
         let fleet = Reserved("fleet".parse().expect("a prefix"));
-        let node =
-            spawn_node(NodeConfig::default().with_paths((LivePaths::default(), fleet))).await;
+        let node = spawn_node(
+            NodeConfig::default()
+                .with_paths((LivePaths::default(), fleet))
+                .expect("a valid convention"),
+        )
+        .await;
         let peer = id();
         let err = node
             .claim_path(peer, &path(&format!("fleet/{peer}/cam")))

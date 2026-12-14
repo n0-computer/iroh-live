@@ -88,7 +88,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // publish(name), calls and ticket_for use stage/<id>/<name>, and peers may
     // publish into this node at their own stage paths.
     let config = NodeConfig::default()
-        .with_paths(StagePaths)
+        .with_paths(StagePaths)?
         .with_publish_own_paths();
     let node = Node::new(endpoint.clone(), config);
     let router = node.mount(Router::builder(endpoint)).spawn();

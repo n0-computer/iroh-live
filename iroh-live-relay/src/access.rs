@@ -341,16 +341,13 @@ impl Config {
             )));
         }
         // Grants are cut to the own paths only inside the domain, so own paths
-        // outside it would stay open to token and public publish grants.
-        // Checked with one sample client, so a custom rule whose own paths
-        // change shape per client is not caught.
+        // outside it would stay open to token and public publish grants, and
+        // the parts of a pair must not disagree on who owns a path. Checked
+        // with one sample client, so a custom rule whose own paths change
+        // shape per client is not caught.
         let sample = iroh::SecretKey::from_bytes(&[1; 32]).public();
-        let rule = &*self.paths;
-        if !rule.domain().covers(&rule.owned_paths(&sample)) {
-            return Err(config_error(
-                "the path ownership rule gives clients own paths outside its domain; its domain \
-                 must cover every client's own paths",
-            ));
+        if let Err(err) = moq_ext_access::check_rule(&*self.paths, &sample) {
+            return Err(config_error(err.to_string()));
         }
         if auth.max_token_lifetime.is_zero() {
             return Err(config_error(
