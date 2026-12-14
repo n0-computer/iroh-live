@@ -561,6 +561,7 @@ key file and the token verifier.
   reduced to the dialed path. That keeps it out of `live/` and `rooms/`,
   whose paths name an iroh publisher. On a private media relay its JWT is
   verified with `--auth-key`, and without one it gets the public prefixes.
+  With `--auth-url`, moq-relay's own auth decides unidentified clients.
 - An unidentified client cannot present an rcan chain. A chain's last link must name the
   key that presents it, and only iroh's handshake proves which key a client
   holds. A browser reaches the media relay over WebTransport, with no client

@@ -13,7 +13,7 @@ cargo run -p iroh-live-relay -- [FLAGS]
 The media relay needs an access setting to start: `--auth-open`, or a
 setting of a private relay such as `--auth-key`, `--rcan-principal` or
 `--auth-public-subscribe`. Without one it exits with an error that names
-them, as moq-relay does without an auth setting.
+them, as moq-relay does without `--auth-url` or `--auth-public`.
 
 On start, the media relay prints its endpoint id, its access mode, any
 warnings about it, and the addresses it listens at:
@@ -40,6 +40,7 @@ second signal ends the media relay at once.
 | `--auth-open` | off | Opens the media relay: anyone who reaches it reads every broadcast, see [Open](#open) |
 | `--auth-key <PATH>` | none | Verifies JWTs from both kinds of client with the keys in this file, a JWK or a JWK set as `moq auth` writes them |
 | `--rcan-principal <KEY>` | none | Accepts rcan capability chains that this key issued, from iroh clients. Repeatable |
+| `--auth-url <URL>` | none | Asks this auth server about every unidentified client's session, as moq-relay does |
 | `--auth-public-publish <PREFIX>` | none | Lets sessions without a token publish under these prefixes |
 | `--auth-public-subscribe <PREFIX>` | none | Lets sessions without a token subscribe under these prefixes |
 | `--auth-own-paths <WHO>` | `none` | Lets these iroh clients also publish at their own paths: `none` or `everyone`, see [Private](#private) |
@@ -51,7 +52,8 @@ second signal ends the media relay at once.
 
 The prefix flags take a comma-separated list, such as `anon,demo`. A prefix
 covers its path and every path beneath it, and the empty prefix `""` covers
-every path. A wildcard such as `anon/**` is refused. Every `--auth-*` and
+every path. A wildcard such as `anon/**` is refused. `--auth-url` conflicts
+with the `--auth-public-*` flags, as in moq-relay. Every `--auth-*` and
 `--rcan-*` flag makes the media relay private, except `--auth-open`, the
 duration flags and `--auth-own-paths none`.
 
@@ -151,7 +153,7 @@ each other:
   trailing comma of `--auth-public-subscribe demo,`. The empty prefix covers
   every path, so pass it alone, as `''`, if that is meant.
 - A private media relay that would admit no reader: no key, no principal, no
-  public subscribe prefix.
+  public subscribe prefix and no `--auth-url`.
 - A `--max-session` under a second, or a zero `--max-token-lifetime`.
 - An `--rcan-principal` that is the media relay's own endpoint id. Its
   secret key sits in the relay's data directory, so anyone who reads that
@@ -159,9 +161,15 @@ each other:
 
 ### Which verifier decides a token
 
-An unidentified client's JWT is verified with the keys of `--auth-key`, the
-same keys an iroh client's JWT is. An unidentified client cannot present an
-rcan chain, since it has no key to bind one to. An iroh client's
+An unidentified client's JWT is verified with the keys of `--auth-key`, the same keys an
+iroh client's JWT is, or goes to the server of `--auth-url`, which decides
+unidentified clients only. With `--auth-url` the server alone decides an unidentified client: the
+media relay's own rules, `--max-token-lifetime`, `--max-session`, the refusal
+of a chain, and the limit on
+publishing under `live/` and `rooms/`, then hold for iroh clients only, so
+the server must keep unidentified clients out of those paths itself, and the
+media relay warns about it at every start. An unidentified client cannot
+present an rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first
 of the client's `RelayConfig::tokens`, and a chain needs an `iroh://` relay
@@ -278,9 +286,12 @@ JWT claims cannot tell reading from pulling, so a JWT never pulls without
 lets a JWT that reads the ticket's path pull it.
 
 A media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
-A session that names a ticket but may not pull it still reads the ticket's
-path, if it may read there. It then gets what the publisher pushed, and waits
-for a publisher that has not pushed yet.
+With `--auth-url`, unidentified clients pull nothing, and the media relay
+neither mounts a ticket for them nor checks who owns its path: the server
+decides the path they dialed as it is. A session that names a ticket but
+may not pull it still reads the ticket's path, if it may read there. It then
+gets what the publisher pushed, and waits for a publisher that has not pushed
+yet.
 
 An iroh client that names a ticket gets two decisions. Its own rights, what
 it may publish, are decided at the path it dialed, the ticket's string.

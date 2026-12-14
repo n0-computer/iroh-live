@@ -48,6 +48,8 @@ const FILE_CHECK: Duration = Duration::from_secs(1);
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
+    /// Whether the `--auth-url` server decides unidentified clients.
+    pub(crate) auth_server: bool,
     /// What a session without a credential gets.
     pub(crate) anonymous: Anonymous,
     /// Decides iroh clients unless the relay got another policy.
@@ -171,6 +173,7 @@ impl Access {
         let (summary, warnings) = config.describe(mode);
         Ok(Self {
             mode,
+            auth_server: config.auth.url.is_some(),
             anonymous,
             iroh: Arc::new(RwLock::new(default_iroh.clone())),
             default_iroh,
@@ -257,6 +260,7 @@ impl Config {
     fn has_private_setting(&self) -> bool {
         let auth = &self.auth;
         auth.key.is_some()
+            || auth.url.is_some()
             || auth.own_paths != OwnPaths::None
             || !auth.public_publish.is_empty()
             || !auth.public_subscribe.is_empty()
@@ -339,7 +343,8 @@ impl Config {
                 "--max-session must be at least a second; it bounds how long a token session lasts",
             ));
         }
-        let admits_a_reader = self.verifies_tokens() || !auth.public_subscribe.is_empty();
+        let admits_a_reader =
+            self.verifies_tokens() || auth.url.is_some() || !auth.public_subscribe.is_empty();
         if self.mode() == AccessMode::Private && !admits_a_reader {
             return Err(config_error(
                 "this relay would refuse every reader; add --auth-key <PATH>, \
@@ -390,9 +395,28 @@ impl Config {
                     owned_roots("or"),
                 ));
             }
+            if auth.url.is_some() {
+                // TODO(upstream): a grant filter on moq-relay's auth, to limit
+                // the server's grants to own paths.
+                warnings.push(format!(
+                    "--auth-url: the auth server's grants reach unidentified clients as they \
+                     are, so the relay cannot keep them out of iroh publishers' own paths \
+                     under {}; the server must never grant them publishing there",
+                    owned_roots("or"),
+                ));
+            }
+            if auth.url.is_some() && !self.verifies_tokens() {
+                warnings.push(
+                    "--auth-url decides unidentified clients only, so identified (iroh) clients \
+                     without a public prefix are refused; add --auth-key <PATH> or \
+                     --rcan-principal <KEY> to admit them"
+                        .to_owned(),
+                );
+            }
             let http = self.http_bind.unwrap_or(self.bind);
             // Browsers still load the page and the pin over this listener.
-            let unidentified_admitted = auth.key.is_some() || !auth.public_subscribe.is_empty();
+            let unidentified_admitted =
+                auth.url.is_some() || auth.key.is_some() || !auth.public_subscribe.is_empty();
             if unidentified_admitted && !http.ip().is_loopback() {
                 warnings.push(format!(
                     "the web viewer on {http} is plain HTTP, and so is the certificate pin it \

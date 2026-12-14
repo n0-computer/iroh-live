@@ -189,6 +189,21 @@ pub struct AuthConfig {
     #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
     pub key: Option<PathBuf>,
 
+    /// Lets this auth server admit unidentified clients, and makes the relay private.
+    ///
+    /// The server alone decides unidentified clients, so --max-token-lifetime,
+    /// --max-session and the own-path rule for `live/` and `rooms/` then hold
+    /// for iroh clients only; the server must never grant publishing there.
+    /// iroh clients still need a token that --auth-key or --rcan-principal
+    /// verifies.
+    #[arg(
+        id = "auth_url",
+        long = "auth-url",
+        value_name = "URL",
+        conflicts_with_all = ["auth_public_publish", "auth_public_subscribe"]
+    )]
+    pub url: Option<url::Url>,
+
     /// Lets iroh clients also publish at their own paths, `live/<id>/...` and `rooms/<id>/...`.
     ///
     /// Any value but `none` makes the relay private.
@@ -455,7 +470,17 @@ mod tests {
     }
 
     #[test]
-    fn a_key_and_public_prefixes_combine() {
+    fn a_key_and_another_auth_source_combine_but_a_url_and_prefixes_conflict() {
+        parse(&["--auth-key", "k", "--auth-url", "https://auth.example"]).expect("key and url");
         parse(&["--auth-key", "k", "--auth-public-subscribe", "anon"]).expect("key and prefixes");
+        assert!(
+            parse(&[
+                "--auth-url",
+                "https://auth.example",
+                "--auth-public-subscribe",
+                "anon"
+            ])
+            .is_err()
+        );
     }
 }
