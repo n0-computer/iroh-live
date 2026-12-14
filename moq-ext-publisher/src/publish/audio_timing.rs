@@ -17,8 +17,10 @@ use super::timings::Timings;
 pub struct AudioFrameTiming {
     /// The timestamp the source gave the frame, on the source's own clock.
     ///
-    /// A microphone stamps its frames on the broadcast clock, so for a
-    /// microphone this equals [`timestamp`](Self::timestamp).
+    /// A microphone stamps its frames on the broadcast clock, and the
+    /// publication slips samples until [`timestamp`](Self::timestamp) follows
+    /// these stamps, so for a microphone the two differ by the drift between
+    /// the device's clock and the host's that it has not yet corrected.
     pub source_timestamp: moq_net::Timestamp,
     /// The timestamp the frame was handed to the encoder with, on the broadcast clock.
     ///

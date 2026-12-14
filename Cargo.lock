@@ -5020,6 +5020,7 @@ dependencies = [
  "moq-video",
  "n0-error",
  "n0-future",
+ "rubato",
  "serde",
  "tokio",
  "tokio-util",

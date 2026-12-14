@@ -171,7 +171,10 @@ from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once.
 The broadcast keeps those options, so a later microphone switch shares the
 canceller without options of its own. A PCM source fans out to
 every broadcast through a buffer of 100 frames. A broadcast that falls
-further behind loses the oldest frames and counts them in its stats.
+further behind loses the oldest frames and counts them in its stats, and
+starts its audio timeline again at the next frame's timestamp, so the lost
+time stays in the timestamps. A source whose timeline breaks starts it again
+too.
 
 `set_audio_muted(true)` belongs to the broadcast, not to a source. Every
 audio task reads the flag per frame. A raw source's samples, a microphone's
@@ -180,13 +183,19 @@ open, and a voice encoding sends next to nothing. A pre-encoded source's
 frames are dropped. The flag holds across `set_audio` and `set_media`, and
 `PublishStatus::audio_muted` reports it.
 
-To support the mute, a microphone goes through the same encode loop as any
-PCM source, not through moq-audio's capture publication. That loop has no
-drift correction: the audio timestamps follow the sample count, so a
-microphone whose clock runs 100 ppm off the host's moves about 0.36 s an
-hour against the video, until a capture gap anchors it again. It also
-encodes while nobody subscribes. The microphone goes back to the capture
-publication once moq-audio can mute it.
+To support the mute, a microphone goes through an encode loop of its own,
+not through moq-audio's capture publication. A device counts samples on its
+own clock, typically 10 to 200 ppm off the host's, and the encoder stamps by
+sample count, so uncorrected a microphone 100 ppm off moves 6 ms a minute and
+0.36 s an hour against the video. The loop corrects this as moq-audio's
+capture publication does: once a second it compares the earliest capture
+stamp with the timestamp its sample gets, and a critically damped control
+loop with a 10 s time constant steers the rate by up to 2000 ppm. It slips
+single crossfaded frames with rubato's `Slip` to follow that rate. Stamps
+more than 100 ms behind for a whole second, as after a suspended host,
+start the timeline again, and stamps more than 100 ms ahead drop input
+until they catch up. The loop still encodes while nobody subscribes. The
+microphone goes back to the capture publication once moq-audio can mute it.
 
 Video has no mute yet. `clear_video` ends the rendition tracks, and players
 subscribe again on the next set, so a "camera off" button clears the video
