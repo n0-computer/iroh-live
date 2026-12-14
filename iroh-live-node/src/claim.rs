@@ -65,7 +65,7 @@ impl Node {
     ///
     /// A claim on a path of this node's own id is a no-op. A claim on a
     /// path the peer owns is recorded even while the peer's grant (see
-    /// [`grant_for`](Self::grant_for)) already lets it
+    /// [`policy_grant_for`](Self::policy_grant_for)) already lets it
     /// publish there: it widens nothing then, and keeps the path if a
     /// re-decide narrows the grant. A path the peer does not own but its
     /// grant covers after the ownership clamp is a no-op claim.

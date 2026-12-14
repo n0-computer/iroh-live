@@ -374,14 +374,15 @@ impl Node {
 
     /// Returns the grant the policy gave the newest session with `peer` that holds one.
     ///
-    /// The node decides each session on its own, so two sessions with one
-    /// peer may hold different grants. [`Session::grant`] reads the session
-    /// grant of one session, after ticket claims and the ownership clamp. An
-    /// expired grant stays here until the policy decides again, while
-    /// [`Session::grant`] already grants nothing. Returns `None` once the peer
+    /// This is the policy's decision as it is, not what the session may do:
+    /// [`Session::grant`] reads that, after ticket claims and the ownership
+    /// clamp, so base access checks on it. An expired grant stays here until
+    /// the policy decides again, while [`Session::grant`] already grants
+    /// nothing. The node decides each session on its own, so two sessions
+    /// with one peer may hold different grants. Returns `None` once the peer
     /// has no session, or none that holds a grant.
     #[must_use]
-    pub fn grant_for(&self, peer: EndpointId) -> Option<Grant> {
+    pub fn policy_grant_for(&self, peer: EndpointId) -> Option<Grant> {
         self.shared
             .state
             .lock()

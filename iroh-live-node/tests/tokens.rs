@@ -79,10 +79,10 @@ async fn connect_with_token(from: &Peer, to: &Peer, token: String) -> Result<(),
 /// Waits until `node` stores an authorization for `peer`, and returns it.
 async fn admitted(node: &Peer, peer: &Peer) -> Grant {
     eventually("the session registers", || {
-        node.node.grant_for(peer.id()).is_some()
+        node.node.policy_grant_for(peer.id()).is_some()
     })
     .await;
-    node.node.grant_for(peer.id()).expect("an authorization")
+    node.node.policy_grant_for(peer.id()).expect("an authorization")
 }
 
 #[tokio::test]
@@ -131,7 +131,7 @@ async fn a_chain_presented_by_another_device_is_refused() {
         Err(err) => assert!(matches!(err, Error::Refused { .. }), "{err:#}"),
         Ok(()) => {
             eventually("alice drops mallory", || {
-                alice.node.grant_for(mallory.id()).is_none()
+                alice.node.policy_grant_for(mallory.id()).is_none()
                     && alice
                         .node
                         .sessions()
@@ -163,7 +163,7 @@ async fn an_expired_delegation_narrows_the_device_to_the_fallback() {
     );
 
     eventually("the grant narrows to the fallback", || {
-        alice.node.grant_for(bob.id()) == Some(Grant::subscribe_only())
+        alice.node.policy_grant_for(bob.id()) == Some(Grant::subscribe_only())
     })
     .await;
     assert!(

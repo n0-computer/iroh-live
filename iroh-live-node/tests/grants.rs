@@ -39,14 +39,14 @@ async fn switchable(current: Arc<Mutex<Option<Grant>>>) -> Peer {
 /// Returns the grant `node`'s policy gave the peer of `session`, without its claims.
 fn policy_grant(node: &Peer, session: &Session) -> Grant {
     node.node
-        .grant_for(session.peer())
+        .policy_grant_for(session.peer())
         .unwrap_or_else(Grant::nothing)
 }
 
 /// Waits until `node` holds `grant` as the policy grant of `peer`.
 async fn until_granted(node: &Peer, peer: EndpointId, grant: &Grant) {
     eventually("the policy grant changes", || {
-        node.node.grant_for(peer).as_ref() == Some(grant)
+        node.node.policy_grant_for(peer).as_ref() == Some(grant)
     })
     .await;
 }

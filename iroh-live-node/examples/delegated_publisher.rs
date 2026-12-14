@@ -21,6 +21,7 @@ use iroh_live_node::{
     moq_net::Prefix,
     policy::{Chain, MoqCapability, Open, RcanVerifier, Verify},
 };
+use n0_watcher::Watcher;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -74,15 +75,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Alice's node admitted the device with the chain's capability. It may
     // take a moment for the session to register on alice's side.
-    let authorization = loop {
-        if let Some(authorization) = alice.grant_for(device.id()) {
-            break authorization;
+    // The session grant is the policy's, cut to the node's ownership rule.
+    let grant = loop {
+        let decided = alice.policy_grant_for(device.id()).is_some();
+        if let Some(session) = alice
+            .sessions()
+            .get()
+            .into_iter()
+            .find(|session| decided && session.peer() == device.id())
+        {
+            break session.grant();
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     println!(
         "alice lets the device publish {:?} until {:?}",
-        authorization.publish, authorization.expires
+        grant.publish, grant.expires
     );
 
     // Alice reads the device's broadcast over the session it opened.
