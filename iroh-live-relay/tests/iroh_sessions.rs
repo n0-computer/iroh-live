@@ -9,7 +9,7 @@ use std::{
 };
 
 use iroh_live_node::test_util::{endpoint, step};
-use iroh_live_relay::{Access, Config, Relay};
+use iroh_live_relay::{Access, Config, Relay, ShutdownTrigger};
 use moq_auth::{Algorithm, Claims, Key, KeySet};
 use moq_ext_access::{
     Grant,
@@ -29,13 +29,21 @@ struct Running {
     relay_id: iroh::EndpointId,
     cluster: moq_relay::cluster::Cluster,
     access: Access,
-    _running: JoinHandle<Result<(), iroh_live_relay::Error>>,
-    _router: iroh::protocol::Router,
+    trigger: ShutdownTrigger,
+    running: JoinHandle<Result<(), iroh_live_relay::Error>>,
+    router: iroh::protocol::Router,
     /// The JWT key file of a private relay.
-    _keys_file: Option<tempfile::NamedTempFile>,
+    keys_file: Option<tempfile::NamedTempFile>,
 }
 
 impl Running {
+    /// Starts an open relay.
+    async fn open() -> Self {
+        let mut config = Config::default();
+        config.auth.open = true;
+        Self::start(config, None).await
+    }
+
     /// Starts a private relay that verifies JWTs with `keys`, with `--max-session` at `max_session`.
     async fn private(keys: &KeySet, max_session: Duration) -> Self {
         let file = tempfile::Builder::new()
@@ -72,6 +80,7 @@ impl Running {
         let relay_id = relay.endpoint_id();
         let cluster = relay.cluster().clone();
         let access = relay.access().clone();
+        let trigger = relay.shutdown_trigger();
         let router = relay
             .mount(iroh::protocol::Router::builder(relay_endpoint))
             .spawn();
@@ -80,9 +89,10 @@ impl Running {
             relay_id,
             cluster,
             access,
-            _running: running,
-            _router: router,
-            _keys_file: keys_file,
+            trigger,
+            running,
+            router,
+            keys_file,
         }
     }
 
@@ -92,6 +102,17 @@ impl Running {
             available(&self.cluster.origin, path, step_timeout()).await,
             "the relay does not route {path}"
         );
+    }
+
+    /// Waits for the relay to stop, and returns how long that took from `since`.
+    async fn stopped(self, since: Instant) -> Duration {
+        step("the relay to stop", self.running)
+            .await
+            .expect("the relay task")
+            .expect("the relay drains cleanly");
+        let took = since.elapsed();
+        self.router.shutdown().await.ok();
+        took
     }
 }
 
@@ -237,6 +258,96 @@ fn ended_at_the_deadline(took: Duration) {
         took < DRAIN_TIMEOUT + Duration::from_secs(4),
         "ended long after the deadline, after {took:?}"
     );
+}
+
+/// A drain sends a live iroh session a GOAWAY, and the relay returns once the client left.
+#[tokio::test]
+async fn an_iroh_session_gets_a_goaway_when_the_relay_drains() {
+    let relay = Running::open().await;
+    let client = endpoint().await;
+    let path = format!("live/{}/drain", client.id());
+    let raw = RawClient::connect(&client, relay.relay_id, &path, None).await;
+    relay.routed(&path).await;
+
+    let since = Instant::now();
+    relay.trigger.start();
+    raw.goaway().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !relay.running.is_finished(),
+        "the relay stopped before the iroh client left"
+    );
+    raw.session.abort(SessionError::Cancel.into());
+    let took = relay.stopped(since).await;
+    assert!(took < Duration::from_secs(5), "the drain took {took:?}");
+}
+
+/// A key removed during the drain closes the sessions of its tokens at once.
+#[tokio::test]
+async fn a_draining_iroh_session_closes_when_its_key_is_removed() {
+    let keys = signing_keys();
+    let relay = Running::private(&keys, Duration::from_secs(3600)).await;
+    let client = endpoint().await;
+    let token = token(&keys, Duration::from_secs(3600));
+    let raw = RawClient::connect(&client, relay.relay_id, "studio/revoked", Some(token)).await;
+    relay.routed("studio/revoked").await;
+
+    let since = Instant::now();
+    relay.trigger.start();
+    raw.goaway().await;
+    signing_keys()
+        .to_file(relay.keys_file.as_ref().expect("a key file").path())
+        .expect("writes the keys");
+    let err = step("the session to close", raw.session.closed()).await;
+    assert!(unauthorized(&err), "closed with {err:?}");
+    let took = relay.stopped(since).await;
+    assert!(took < Duration::from_secs(6), "the drain took {took:?}");
+}
+
+/// An iroh client that ignores the GOAWAY is closed at the drain's deadline, and the relay then returns.
+#[tokio::test]
+async fn a_drain_closes_an_iroh_session_that_ignores_its_goaway() {
+    let relay = Running::open().await;
+    let client = endpoint().await;
+    let path = format!("live/{}/stubborn", client.id());
+    let raw = RawClient::connect(&client, relay.relay_id, &path, None).await;
+    relay.routed(&path).await;
+
+    let since = Instant::now();
+    relay.trigger.start();
+    raw.goaway().await;
+    let err = step("the session to close", raw.session.closed()).await;
+    assert!(cut_by_drain(&err), "closed with {err:?}");
+    ended_at_the_deadline(since.elapsed());
+    let took = relay.stopped(since).await;
+    ended_at_the_deadline(took);
+}
+
+/// An iroh session that arrives during the drain gets a GOAWAY too, and is closed at the drain's deadline.
+#[tokio::test]
+async fn an_iroh_session_that_arrives_during_the_drain_is_cut_at_its_deadline() {
+    let relay = Running::open().await;
+    let client = endpoint().await;
+    let path = format!("live/{}/stubborn", client.id());
+    let stubborn = RawClient::connect(&client, relay.relay_id, &path, None).await;
+    relay.routed(&path).await;
+
+    let since = Instant::now();
+    relay.trigger.start();
+    stubborn.goaway().await;
+
+    let late_client = endpoint().await;
+    let late_path = format!("live/{}/late", late_client.id());
+    let late = RawClient::connect(&late_client, relay.relay_id, &late_path, None).await;
+    late.goaway().await;
+
+    let err = step("the late session to close", late.session.closed()).await;
+    assert!(cut_by_drain(&err), "closed with {err:?}");
+    ended_at_the_deadline(since.elapsed());
+    let err = step("the stubborn session to close", stubborn.session.closed()).await;
+    assert!(cut_by_drain(&err), "closed with {err:?}");
+    let took = relay.stopped(since).await;
+    ended_at_the_deadline(took);
 }
 
 /// A session whose token expires, and which ignores the GOAWAY, is closed at the drain's deadline.
