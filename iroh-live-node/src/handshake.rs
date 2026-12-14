@@ -100,7 +100,7 @@ pub(crate) async fn dial_session(
         transport,
         &options,
         peer_id,
-        &served(&shared.table),
+        &served(&shared.table, origin::Link::Peer),
         Some(subscriber(&shared)),
         auth.clone(),
     )
@@ -155,28 +155,18 @@ pub(crate) async fn client_handshake(
     {
         client = client.with_token(token);
     }
-    // The SETUP of moq-lite-06, the newest version a node dials with, has no
-    // token field, so the token also rides the setup path.
-    if options.path.is_some() || options.token.is_some() {
-        let target = moq_ext_access::token::setup_url(
-            options.path.as_deref().unwrap_or_default(),
-            options.token.as_ref().map(auth::Token::as_str),
-        );
+    if let Some(path) = &options.path {
+        let target = moq_ext_access::token::setup_url(path);
         match url::Url::parse(&format!("moqt://iroh{target}")) {
             Ok(url) => client = client.with_url(url),
             Err(err) => {
-                // Logged without the query, which holds the token.
-                let path = target
-                    .split_once('?')
-                    .map_or(target.as_str(), |(path, _)| path);
-                warn!(error = %err, %path, "setup target is no valid URL, requesting the root")
+                warn!(error = %err, path = %target, "setup target is no valid URL, requesting the root")
             }
         }
     }
-    // moq-lite-06 starts without a round trip, but moq-lite-07 waits for the
-    // peer's SETUP and its answer to the connection credential. A peer that never sends it
-    // would hold the dial, and every connect queued behind it, until the
-    // connection closes.
+    // The handshake waits for the peer's SETUP and its answer to the connection
+    // credential. A peer that never sends it would hold the dial, and every
+    // connect queued behind it, until the connection closes.
     tokio::time::timeout(
         transport::HANDSHAKE_TIMEOUT,
         client.connect(moq_net::clock::Instant::now(), transport),

@@ -47,7 +47,7 @@ type NoqBi = (noq::SendStream, noq::RecvStream);
 /// [`receive_window`](poll::Session::receive_window) are `None`.
 pub struct Transport {
     connection: Connection,
-    /// The negotiated ALPN, one of [`moq_net::ALPNS`].
+    /// The negotiated ALPN, always [`ALPN`](crate::ALPN).
     alpn: String,
     // noq's futures for these operations borrow the connection, so each slot
     // holds one built on a clone and shared by every task polling it.
@@ -86,12 +86,12 @@ impl Transport {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated none
-    /// of [`alpns`](crate::alpns).
+    /// Fails with [`Error::UnsupportedAlpn`] if the connection negotiated an
+    /// ALPN other than [`ALPN`](crate::ALPN).
     pub fn new(connection: Connection) -> Result<Self, Error> {
         let alpn = negotiated_alpn(&connection);
         let peer = peer(&connection);
-        if !moq_net::ALPNS.contains(&alpn.as_str()) {
+        if alpn.as_bytes() != crate::ALPN {
             warn!(%alpn, ?peer, "unsupported ALPN");
             return Err(e!(Error::UnsupportedAlpn { alpn }));
         }
@@ -135,7 +135,7 @@ impl Transport {
     /// # Errors
     ///
     /// Fails with [`Error::Connect`] if the dial fails, or with
-    /// [`Error::UnsupportedAlpn`] if the peer negotiates no MoQ ALPN.
+    /// [`Error::UnsupportedAlpn`] if the peer negotiates another ALPN.
     pub async fn connect(
         endpoint: &Endpoint,
         addr: SocketAddr,
@@ -512,17 +512,16 @@ pub(crate) mod tests {
         (dialed.expect("dial"), accepted, [client, server])
     }
 
-    /// Returns a dialed and an accepted transport, the client offering
-    /// [`dial_alpns`](crate::dial_alpns) and the server every MoQ ALPN.
+    /// Returns a dialed and an accepted transport on [`ALPN`].
     pub(crate) async fn pair() -> (Transport, Transport, [Endpoint; 2]) {
-        pair_with(&crate::dial_alpns(), &crate::alpns(), None).await
+        pair_with(&[ALPN], &[ALPN], None).await
     }
 
     /// Returns a pair like [`pair`] whose endpoints use `transport`.
     pub(crate) async fn pair_with_config(
         transport: TransportConfig,
     ) -> (Transport, Transport, [Endpoint; 2]) {
-        pair_with(&crate::dial_alpns(), &crate::alpns(), Some(transport)).await
+        pair_with(&[ALPN], &[ALPN], Some(transport)).await
     }
 
     /// Runs `fut` to completion, failing the test after [`TIMEOUT`].
@@ -554,15 +553,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_server_accepts_moq_lite_07() {
-        let newest = moq_net::ALPNS[0].as_bytes();
-        let (client, server, _endpoints) = pair_with(&[newest], &crate::alpns(), None).await;
-        assert_eq!(client.protocol(), Some(moq_net::ALPNS[0]));
-        assert_eq!(server.protocol(), client.protocol());
-    }
-
-    #[tokio::test]
-    async fn dial_negotiates_the_dial_alpn() {
+    async fn dial_negotiates_moq_lite_07() {
         let (client, server, _endpoints) = pair().await;
         assert_eq!(client.protocol(), std::str::from_utf8(ALPN).ok());
         assert_eq!(server.protocol(), client.protocol());
@@ -570,17 +561,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn dial_reaches_a_peer_on_an_older_alpn() {
-        let previous = b"moq-lite-05".as_slice();
-        assert!(crate::dial_alpns().contains(&previous));
-        let (client, server, _endpoints) = pair_with(&crate::dial_alpns(), &[previous], None).await;
-        assert_eq!(client.protocol(), Some("moq-lite-05"));
-        assert_eq!(server.protocol(), client.protocol());
-    }
-
-    #[tokio::test]
-    async fn transports_refuse_a_foreign_alpn() {
-        let other = b"other".as_slice();
+    async fn transports_refuse_an_older_moq_version() {
+        let other = b"moq-lite-06".as_slice();
         let (client_config, server_config) = configs(&[other], &[other], None);
         let [client, server] = endpoints(server_config);
         let incoming = async {
@@ -600,17 +582,17 @@ pub(crate) mod tests {
         .await;
         assert!(matches!(
             dialed,
-            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "other"
+            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "moq-lite-06"
         ));
         assert!(matches!(
             Transport::new(accepted),
-            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "other"
+            Err(Error::UnsupportedAlpn { alpn, .. }) if alpn == "moq-lite-06"
         ));
     }
 
     #[tokio::test]
     async fn a_dial_to_a_server_without_moq_fails() {
-        let (client_config, server_config) = configs(&crate::dial_alpns(), &[b"other"], None);
+        let (client_config, server_config) = configs(&[ALPN], &[b"other"], None);
         let [client, server] = endpoints(server_config);
         let incoming = async { server.accept().await.expect("incoming").await };
         let (dialed, accepted) = timely("connect", async {
@@ -859,7 +841,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_setup_carries_the_request_path() {
         let (client, server, _endpoints) = pair().await;
-        let url = url::Url::parse("moqt://noq/room?jwt=abc").expect("url");
+        let url = url::Url::parse("moqt://noq/room?ticket=abc").expect("url");
         let (_session, request) = handshake(
             client,
             server,
@@ -867,7 +849,7 @@ pub(crate) mod tests {
             moq_net::Server::new(),
         )
         .await;
-        assert_eq!(request.path(), "/room?jwt=abc");
+        assert_eq!(request.path(), "/room?ticket=abc");
         let _session = admit(request).await;
     }
 
@@ -887,8 +869,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_setup_carries_the_token() {
-        let (client, server, _endpoints) = pair_with(&[b"moqt-22"], &[b"moqt-22"], None).await;
-        assert_eq!(client.protocol(), Some("moqt-22"));
+        let (client, server, _endpoints) = pair().await;
         let token = moq_net::setup::Token {
             kind: moq_net::setup::Token::OUT_OF_BAND,
             value: b"letmein".to_vec(),

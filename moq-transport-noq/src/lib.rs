@@ -3,8 +3,9 @@
 //! [`Transport`] implements moq-net's poll transport on a plain
 //! [noq](https://docs.rs/noq) connection, for peers that dial a socket
 //! address. noq negotiates ALPN in its TLS config, so [`client_config`] and
-//! `server_config` build configs that offer the MoQ ALPNs. [`SendGroup`] packs
-//! moq-net's priorities into noq's stream urgency.
+//! `server_config` build configs that offer [`ALPN`], moq-lite-07, the only
+//! MoQ version the transport speaks. [`SendGroup`] packs moq-net's
+//! priorities into noq's stream urgency.
 //!
 //! Raw QUIC has no request URI, so the request path and any token travel in
 //! the MoQ SETUP.
@@ -40,10 +41,10 @@ pub use noq;
 #[cfg(feature = "platform-verifier")]
 pub use self::config::client_config_with_platform_verifier;
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-pub use self::config::{server_config, server_config_with_alpns};
+pub use self::config::server_config;
 pub use self::{
-    alpn::{ALPN, alpns, dial_alpns, dial_versions},
-    config::{client_config, client_config_with_alpns},
+    alpn::{ALPN, versions},
+    config::client_config,
     datagram::AppDatagrams,
     error::{Error, TransportError},
     group::SendGroup,

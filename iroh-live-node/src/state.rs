@@ -548,12 +548,15 @@ impl State {
     }
 }
 
-/// Returns what every link of the node serves its peer: the table's local view.
+/// Returns what a link of the node serves its peer: the table's local view, tagged `link`.
 ///
 /// It hides every route the node learned from a peer or a media relay, so the node
-/// never carries traffic between two of its links.
-pub(crate) fn served(table: &origin::Producer) -> origin::Consumer {
-    table.consume().local()
+/// never carries traffic between two of its links. A link's grant decides what the
+/// peer sees, and the peer's own grant may be narrower. moq-lite-07 then leaves a
+/// broadcast outside the peer's grant off a dialed session, which it would close
+/// over one published from a [`Link::Local`](origin::Link::Local) handle.
+pub(crate) fn served(table: &origin::Producer, link: origin::Link) -> origin::Consumer {
+    table.clone().with_link(link).consume().local()
 }
 
 /// Reports whether `path` lies strictly beneath `upper`.

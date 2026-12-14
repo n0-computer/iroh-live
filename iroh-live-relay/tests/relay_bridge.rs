@@ -2944,8 +2944,8 @@ async fn a_ticket_whose_peer_does_not_own_its_path_is_refused() {
 
 /// Dials `relay` as a bare iroh client whose setup path carries `query`.
 ///
-/// moq-lite-06, which iroh peers negotiate, has no SETUP token, so a token
-/// rides the setup path's query. Returns whether the relay still serves the
+/// A client outside iroh-live may put its token there, though moq-lite-07
+/// carries one in its SETUP. Returns whether the relay still serves the
 /// session after a second.
 async fn admits_query(relay: &TestRelay, query: &str) -> bool {
     let endpoint = endpoint().await;

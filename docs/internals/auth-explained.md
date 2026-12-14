@@ -422,10 +422,10 @@ so a chain may carry grants for other services alongside.
 
 ### How a token travels
 
-`ConnectOptions::token` sends the token twice. It goes in the MoQ SETUP as an
-out-of-band token, and also as `?jwt=` in the setup path. The second copy is
-there because moq-lite-06, the newest version iroh peers dial with, has no
-token field in its SETUP.
+`ConnectOptions::token` goes in the MoQ SETUP of moq-lite-07, the only version
+iroh peers speak, as an out-of-band token. Clients outside iroh on older
+versions, which have no token field in their SETUP, put it in the setup path
+as `?jwt=` or `?token=` instead.
 `SessionRequest::token` reads the SETUP token first, then the `jwt` query
 parameter, then `token`. A SETUP token counts only if it is out-of-band and
 valid UTF-8. A session presents one token, so a SETUP token and a query token

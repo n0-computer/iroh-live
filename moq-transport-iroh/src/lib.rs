@@ -2,8 +2,9 @@
 //!
 //! [`Transport`] implements moq-net's poll transport on an iroh connection:
 //! [`Transport::connect`] dials a peer and [`Transport::new`] wraps an open
-//! connection, and both check the negotiated ALPN. Streams, send groups and
-//! ALPNs are those of `moq-transport-noq`, since iroh runs on noq.
+//! connection, and both check that it negotiated [`ALPN`], moq-lite-07, the only
+//! MoQ version the transport speaks. Streams, send groups and the ALPN are
+//! those of `moq-transport-noq`, since iroh runs on noq.
 //!
 //! Raw QUIC has no request URI, so the request path and any token travel in
 //! the MoQ SETUP.
@@ -28,8 +29,7 @@ mod error;
 mod transport;
 
 pub use moq_transport_noq::{
-    ALPN, HANDSHAKE_TIMEOUT, RecvStream, SendGroup, SendStream, TransportError, alpns, dial_alpns,
-    dial_versions,
+    ALPN, HANDSHAKE_TIMEOUT, RecvStream, SendGroup, SendStream, TransportError, versions,
 };
 
 pub use self::{error::Error, transport::Transport};

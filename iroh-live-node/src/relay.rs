@@ -63,10 +63,8 @@ pub struct RelayConfig {
     pub url: Url,
     /// The tokens the node presents to the media relay, the first as the connection credential.
     ///
-    /// Every dial presents them, in the MoQ SETUP and as `?jwt=` in the URL,
-    /// since the SETUP of moq-lite-06, the newest version a node dials with,
-    /// has no token field. Replace them on a
-    /// live link through [`RelayLink::tokens`], before the old ones expire.
+    /// Every dial presents the first in the MoQ SETUP. Replace them on a live
+    /// link through [`RelayLink::tokens`], before the old ones expire.
     pub tokens: Vec<Token>,
     /// Whether the media relay's routes enter the node's route table.
     ///
@@ -493,8 +491,10 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
         status,
     } = parts;
     let mut client = moq_net::Client::new()
-        .with_publisher(served(&shared.table))
+        .with_publisher(served(&shared.table, Link::Upstream))
         .with_peer_node(node_id(&relay))
+        // Without an older version on offer, the token rides the SETUP alone.
+        .with_versions(transport::versions())
         .with_cost(RELAY_COST);
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);

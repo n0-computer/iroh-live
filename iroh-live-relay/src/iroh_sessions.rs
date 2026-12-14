@@ -75,12 +75,9 @@ impl IrohSessions {
         self.shutdown.clone().drop_guard()
     }
 
-    /// Mounts this handler on `router` under every ALPN in [`moq_transport_iroh::alpns`].
-    pub(crate) fn mount(self, mut router: RouterBuilder) -> RouterBuilder {
-        for alpn in moq_transport_iroh::alpns() {
-            router = router.accept(alpn, self.clone());
-        }
-        router
+    /// Mounts this handler on `router` under [`moq_transport_iroh::ALPN`], moq-lite-07.
+    pub(crate) fn mount(self, router: RouterBuilder) -> RouterBuilder {
+        router.accept(moq_transport_iroh::ALPN, self)
     }
 
     /// Runs one session until it closes or the media relay shuts down.

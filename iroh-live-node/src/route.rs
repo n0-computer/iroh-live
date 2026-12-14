@@ -1,8 +1,8 @@
 //! The route table, and the subscriptions that resolve paths in it.
 //!
 //! Every link announces straight into the node's route table. A session's
-//! subscriber is the table tagged [`Link::Peer`], gated by the session's
-//! authorization. A media relay's subscriber is the table tagged [`Link::Upstream`].
+//! subscriber is the table tagged [`Link::Peer`](origin::Link::Peer), gated by the session's
+//! authorization. A media relay's subscriber is the table tagged [`Link::Upstream`](origin::Link::Upstream).
 //! Every link serves the table's local view, which hides both, so no route
 //! learned on one link is offered on another. Which link a route came from is
 //! the node id its route reports,
@@ -15,7 +15,7 @@ use std::{
 
 use moq_net::{
     Identity, NodeId, Path, Prefix, Prefixes, broadcast,
-    origin::{self, Link, RouteEvent, RouteKind},
+    origin::{self, RouteEvent, RouteKind},
 };
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
@@ -41,10 +41,9 @@ const REASK_PAUSE: Duration = Duration::from_millis(100);
 ///
 /// moq moves the broadcast between routes of one identity without ending it.
 /// When another identity takes the path over, [`broadcast`](Self::broadcast)
-/// switches to what serves it now. moq-lite-06 names no identity on the wire,
-/// so each of its sessions mints its own: there a move between a direct link and a
-/// media relay is such a switch, and readers of the old broadcast start over on the new. Cheap
-/// to clone. For media, `iroh_live::media::SubscriptionExt::remote_broadcast` reads it
+/// switches to what serves it now. moq-lite-07 carries the publisher's identity
+/// across media relays, so a move between a direct link and a media relay keeps
+/// the broadcast. Cheap to clone. For media, `iroh_live::media::SubscriptionExt::remote_broadcast` reads it
 /// as a `RemoteBroadcast` that adapts to the serving link.
 ///
 /// # Examples
@@ -371,11 +370,6 @@ pub(crate) async fn subscribe_ticket(
     let claim = node.claim_path(peer, path)?;
     let subscription = node.subscribe(path.clone(), Reach::Both(peer)).await?;
     Ok(subscription.holding(claim))
-}
-
-/// Returns the route table as direct sessions fill it, without media relays' routes.
-pub(crate) fn direct_view(table: &origin::Producer) -> origin::Consumer {
-    table.clone().with_link(Link::Upstream).consume()
 }
 
 /// Waits for a route to `path` that entered from a hop `from` accepts, and returns its identity.

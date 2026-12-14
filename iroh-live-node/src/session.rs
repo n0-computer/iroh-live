@@ -105,18 +105,15 @@ impl Session {
         &self.inner.request
     }
 
-    /// Resolves `path` through this session's peer, and not through a media relay.
+    /// Resolves `path` as this session's peer announced it.
     ///
     /// Waits for the peer to announce the path, then pins the subscription to
     /// the stream the peer announced: moq may move it to another route of
-    /// that stream, but never to another stream at the path.
+    /// that stream, such as a media relay's once the session ends, but never
+    /// to another stream at the path.
     ///
-    /// The session is told from other links by the hop its routes carry: the
-    /// one derived from the peer's id, or, for a peer that declares a hop of
-    /// its own (as moq-relay does), one no other link carries. This node
-    /// cannot read the declaration on a session it dialed, so the guarantee
-    /// is only as strong as the grants: a peer whose grant lets it publish
-    /// the path could declare this peer's hop and be resolved here.
+    /// The session is told from other links by the node id this node pinned
+    /// its peer to, which every route the session lands carries.
     ///
     /// # Errors
     ///
@@ -136,7 +133,7 @@ impl Session {
         let Some(shared) = self.inner.shared.upgrade() else {
             return Err(e!(Error::ShutDown));
         };
-        let view = route::direct_view(&shared.table);
+        let view = shared.table.consume();
         // Routes the session announced carry the hop it was pinned to.
         let own = self.inner.hop;
         let ours = |hop: NodeId| hop == own;

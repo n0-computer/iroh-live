@@ -4,15 +4,9 @@ mod common;
 
 use std::time::Duration;
 
-use common::{
-    Peer, TIMEOUT, TestBroadcast, announced, eventually, origin, publish, read_counter,
-    stays_pending, step, subscription,
-};
-use iroh_live_node::{Audience, ConnectOptions, Direction, Error, Reach};
-use moq_net::{
-    SessionError, broadcast,
-    origin::{self, RouteOptions},
-};
+use common::{Peer, TIMEOUT, announced, origin, publish, read_counter, stays_pending, step};
+use iroh_live_node::{Audience, Direction, Error, Reach};
+use moq_net::SessionError;
 use n0_future::StreamExt;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
@@ -355,122 +349,10 @@ async fn a_simultaneous_dial_leaves_both_sides_a_usable_session() {
     eprintln!("{collided} of {} sides saw two sessions", PAIRS * 2);
 }
 
-/// A second session with a peer serves the peer's broadcasts only once the first ends.
-///
-/// Both sessions of a simultaneous dial announce the peer's broadcasts, and
-/// moq-lite-06 tells the two announcements of one path apart as two
-/// instances. Had the second route ranked first, moq would take it for the
-/// peer replacing the broadcast and fail the track requests in flight on the
-/// first session as unroutable, which is how the simultaneous dial test
-/// failed. The second session here is dialed by hand, costs less than the
-/// first, and publishes a broadcast of its own, so a reader can tell which
-/// session serves it.
-#[tokio::test]
-#[traced_test]
-async fn a_second_session_with_a_peer_takes_over_its_routes_only_once_the_first_ends() {
-    const SECOND_FIRST: u64 = 1_000_000;
-    let alice = Peer::spawn().await;
-    let bob = Peer::spawn().await;
-    let path = alice.path("cam");
-    let _alice_cam = publish(&alice.node, &path, Audience::Granted).expect("publish");
-    let _bob_cam = publish(&bob.node, bob.path("cam"), Audience::Granted).expect("publish");
-
-    let expensive = ConnectOptions::default().with_cost(100);
-    let first = step(
-        "dial",
-        alice.node.connect_with(bob.endpoint.addr(), expensive),
-    )
-    .await
-    .expect("alice's dial failed");
-    // Bob subscribing before he lists the session would dial a second one.
-    eventually("bob lists the session", || sessions_with(&bob, &alice) == 1).await;
-    let subscribed = step(
-        "bob subscribes to alice",
-        bob.node.subscribe(path.clone(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("bob's subscribe failed");
-    let held = subscribed.broadcast();
-    let counter = read_counter(&held).await;
-    assert!(
-        counter < SECOND_FIRST,
-        "read {counter} from the first session"
-    );
-
-    // A second session from alice's endpoint, announcing a broadcast of its
-    // own at the same path, which tells the two sessions' broadcasts apart.
-    let second_origin = origin(7);
-    let second_route = second_origin
-        .route(path.as_str(), RouteOptions::default())
-        .expect("route");
-    let _second_cam = TestBroadcast::writing(second_route.broadcast().clone(), SECOND_FIRST);
-    let seen_by_second = origin(8);
-    let _second = step(
-        "second session",
-        dial(
-            &alice.endpoint,
-            bob.endpoint.addr(),
-            second_origin.consume(),
-            seen_by_second.clone(),
-        ),
-    )
-    .await;
-    // Bob's announcement over the second session shows that bob runs it.
-    step(
-        "bob announces over the second session",
-        seen_by_second
-            .consume()
-            .request(bob.path("cam").as_str(), None),
-    )
-    .await
-    .expect("bob's broadcast never came over the second session");
-    // Long enough for bob to take in alice's announcement too, many times over.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let with_alice = sessions_with(&bob, &alice);
-    assert_eq!(with_alice, 2, "bob has {with_alice} sessions with alice");
-
-    let counter = read_counter(&held).await;
-    assert!(
-        counter < SECOND_FIRST,
-        "the held broadcast read {counter} from the second session"
-    );
-    let counter = read_counter(&subscribed.broadcast()).await;
-    assert!(
-        counter < SECOND_FIRST,
-        "the subscription read {counter} from the second session"
-    );
-
-    first.close(SessionError::Cancel.into());
-    step("the second session takes over", async {
-        loop {
-            if let Some(counter) = try_read_counter(&subscribed.broadcast()).await
-                && counter >= SECOND_FIRST
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-
-    alice.shutdown().await;
-    bob.shutdown().await;
-}
-
-/// Returns how many sessions `node` lists with `peer`.
-fn sessions_with(node: &Peer, peer: &Peer) -> usize {
-    node.node
-        .sessions()
-        .get()
-        .into_iter()
-        .filter(|session| session.peer() == peer.id())
-        .count()
-}
-
 /// How long a test waits to see that something does not happen.
 const QUIET: Duration = Duration::from_secs(2);
 
-/// A moq-lite-07 client that dials a node sees the node's own publications, never a peer's.
+/// A client that dials a node sees the node's own publications, never a peer's.
 ///
 /// moq-lite-07 carries routes learned from other peers only from an origin that
 /// proxies. The node's route table does not, and every session is served the
@@ -478,7 +360,7 @@ const QUIET: Duration = Duration::from_secs(2);
 /// bob reads from alice reaches bob's table but not the client.
 #[tokio::test]
 #[traced_test]
-async fn a_moq_lite_07_client_sees_only_the_nodes_own_publications() {
+async fn a_client_sees_only_the_nodes_own_publications() {
     let alice = Peer::spawn().await;
     let bob = Peer::spawn().await;
     let carol = Peer::spawn().await;
@@ -497,13 +379,11 @@ async fn a_moq_lite_07_client_sees_only_the_nodes_own_publications() {
     .expect("bob's subscribe failed");
     read_counter(&subscribed.broadcast()).await;
 
-    let newest = moq_net::ALPNS[0];
-    assert_eq!(newest, "moq-lite-07");
     let connection = step(
         "carol dials bob",
         carol
             .endpoint
-            .connect(bob.endpoint.addr(), newest.as_bytes()),
+            .connect(bob.endpoint.addr(), iroh_live_node::ALPN),
     )
     .await
     .expect("carol's dial failed");
@@ -533,60 +413,4 @@ async fn a_moq_lite_07_client_sees_only_the_nodes_own_publications() {
     alice.shutdown().await;
     bob.shutdown().await;
     carol.shutdown().await;
-}
-
-/// A MoQ session and the task that drives it.
-struct RawSession {
-    _session: moq_net::Session,
-    _driver: n0_future::task::AbortOnDropHandle<()>,
-}
-
-/// Dials `peer` from `endpoint` outside any node.
-///
-/// The session publishes `publisher` and writes what the peer announces to
-/// `subscriber`.
-async fn dial(
-    endpoint: &iroh::Endpoint,
-    peer: iroh::EndpointAddr,
-    publisher: origin::Consumer,
-    subscriber: origin::Producer,
-) -> RawSession {
-    let transport = moq_transport_iroh::Transport::connect(endpoint, peer)
-        .await
-        .expect("dial failed");
-    let (session, driver) = moq_net::Client::new()
-        .with_publisher(publisher)
-        .with_subscriber(subscriber)
-        .connect(moq_net::clock::Instant::now(), transport)
-        .await
-        .expect("handshake failed");
-    let driver = tokio::spawn(async move {
-        moq_net::clock::run(driver).await;
-    });
-    RawSession {
-        _session: session,
-        _driver: n0_future::task::AbortOnDropHandle::new(driver),
-    }
-}
-
-/// Reads one frame of the test track, or returns `None` if that fails.
-async fn try_read_counter(broadcast: &broadcast::Consumer) -> Option<u64> {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        let mut subscriber = broadcast
-            .track("video")
-            .ok()?
-            .subscribe(subscription())
-            .await
-            .ok()?;
-        loop {
-            let mut group = subscriber.recv_group().await.ok()??;
-            if let Some(frame) = group.read_frame().await.ok()? {
-                let bytes: [u8; 8] = frame.payload[..].try_into().ok()?;
-                return Some(u64::from_be_bytes(bytes));
-            }
-        }
-    })
-    .await
-    .ok()
-    .flatten()
 }

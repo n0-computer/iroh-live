@@ -291,22 +291,19 @@ impl Node {
         }
     }
 
-    /// Mounts the node on `router` under every ALPN in [`alpns`](crate::alpns).
+    /// Mounts the node on `router` under [`ALPN`](crate::ALPN), moq-lite-07.
     ///
     /// Without a router, or an accept loop that hands connections to the
     /// node, the endpoint refuses every incoming connection.
     #[must_use]
-    pub fn mount(&self, mut router: RouterBuilder) -> RouterBuilder {
+    pub fn mount(&self, router: RouterBuilder) -> RouterBuilder {
         debug_assert_eq!(
             router.endpoint().id(),
             self.shared.id,
             "the router runs on another endpoint"
         );
         self.shared.mounted.store(true, Ordering::Relaxed);
-        for alpn in crate::alpns() {
-            router = router.accept(alpn, self.clone());
-        }
-        router
+        router.accept(crate::ALPN, self.clone())
     }
 
     /// Returns the endpoint id of the node.

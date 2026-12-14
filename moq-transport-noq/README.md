@@ -10,9 +10,10 @@ groups.
   `Transport::connect` dials with the endpoint's default client config,
   `Transport::connect_with` with another, and `Transport::new` wraps an open
   connection. All check the negotiated ALPN.
-- `client_config`, `server_config` and their `_with_alpns` variants: noq
-  negotiates ALPN in its TLS config, so these build configs that offer the
-  MoQ ALPNs.
+- `client_config` and `server_config`: noq negotiates ALPN in its TLS
+  config, so these build configs that offer `ALPN`, moq-lite-07, the only MoQ
+  version the transport speaks. `versions()` names it for a client that dials
+  another way.
 - `Transport::with_app_datagrams`: hands the datagrams a filter picks to the
   application instead of moq-net.
 - `SendGroup`: packs moq-net's group priority and stream order into noq's

@@ -1,4 +1,4 @@
-//! noq client and server configs that offer the MoQ ALPNs.
+//! noq client and server configs that offer the MoQ ALPN.
 
 use std::sync::Arc;
 
@@ -83,8 +83,7 @@ fn finish_client(
     Ok(noq::ClientConfig::new(Arc::new(quic)))
 }
 
-/// Returns a noq client config that trusts `roots` and offers
-/// [`dial_alpns`](crate::dial_alpns), [`ALPN`](crate::ALPN) first.
+/// Returns a noq client config that trusts `roots` and offers [`ALPN`](crate::ALPN).
 ///
 /// It runs on the backend the `crypto-*` features select, or on the provider
 /// the process installed if none is on.
@@ -94,27 +93,12 @@ fn finish_client(
 /// Fails with [`Error::NoCryptoProvider`] if there is no provider, and with
 /// [`Error::Tls`] if the provider cannot run TLS 1.3 or QUIC's initial suite.
 pub fn client_config(roots: impl Into<Arc<RootCertStore>>) -> Result<noq::ClientConfig, Error> {
-    client_config_with_alpns(roots, &crate::dial_alpns())
+    client_config_with_alpns(roots, &[crate::ALPN])
 }
 
 /// Returns a noq client config that trusts `roots` and offers `alpns`, first
 /// choice first.
-///
-/// [`Transport::new`](crate::Transport::new) refuses a connection on an ALPN
-/// outside [`alpns`](crate::alpns).
-///
-/// ```no_run
-/// # fn run(roots: noq::rustls::RootCertStore) -> Result<(), moq_transport_noq::Error> {
-/// let config = moq_transport_noq::client_config_with_alpns(roots, &[b"moq-lite-07"])?;
-/// # drop(config);
-/// # Ok(())
-/// # }
-/// ```
-///
-/// # Errors
-///
-/// Fails as [`client_config`] does.
-pub fn client_config_with_alpns(
+pub(crate) fn client_config_with_alpns(
     roots: impl Into<Arc<RootCertStore>>,
     alpns: &[&[u8]],
 ) -> Result<noq::ClientConfig, Error> {
@@ -122,7 +106,7 @@ pub fn client_config_with_alpns(
 }
 
 /// Returns a noq client config that trusts the operating system's roots and
-/// offers [`dial_alpns`](crate::dial_alpns), [`ALPN`](crate::ALPN) first.
+/// offers [`ALPN`](crate::ALPN).
 ///
 /// For a server whose certificate a public authority issued, such as a MoQ
 /// relay on the internet.
@@ -138,11 +122,11 @@ pub fn client_config_with_platform_verifier() -> Result<noq::ClientConfig, Error
     let builder = client_builder()?
         .with_platform_verifier()
         .map_err(Error::tls)?;
-    finish_client(builder, &crate::dial_alpns())
+    finish_client(builder, &[crate::ALPN])
 }
 
-/// Returns a noq server config that presents `cert_chain` and accepts every
-/// ALPN in [`alpns`](crate::alpns), newest first.
+/// Returns a noq server config that presents `cert_chain` and accepts
+/// [`ALPN`](crate::ALPN).
 ///
 /// `key` is the private key of the chain's first certificate. noq derives its
 /// retry tokens with ring or aws-lc-rs, so on rind alone build the config with
@@ -157,19 +141,15 @@ pub fn server_config(
     cert_chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> Result<noq::ServerConfig, Error> {
-    server_config_with_alpns(cert_chain, key, &crate::alpns())
+    server_config_with_alpns(cert_chain, key, &[crate::ALPN])
 }
 
 /// Returns a noq server config that presents `cert_chain` and accepts
 /// `alpns`, first choice first.
 ///
 /// TLS picks the first of `alpns` that the client offers.
-///
-/// # Errors
-///
-/// Fails as [`server_config`] does.
 #[cfg(any(feature = "crypto-ring", feature = "crypto-aws-lc-rs"))]
-pub fn server_config_with_alpns(
+pub(crate) fn server_config_with_alpns(
     cert_chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
     alpns: &[&[u8]],

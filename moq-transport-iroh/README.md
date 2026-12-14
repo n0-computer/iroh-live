@@ -24,7 +24,7 @@ let (session, driver) = moq_net::Client::new()
 # }
 ```
 
-iroh runs on noq, so the streams, `SendGroup`, `ALPN`, `alpns()` and
+iroh runs on noq, so the streams, `SendGroup`, `ALPN`, `versions()` and
 `HANDSHAKE_TIMEOUT` are those of [`moq-transport-noq`](../moq-transport-noq).
 `SendGroup` packs moq-net's group priority and stream order into noq's stream
 urgency, as `docs/internals/transport.md` describes. See

@@ -9,7 +9,7 @@ use iroh::{EndpointId, endpoint::Connection};
 pub use moq_ext_access::Grant;
 /// What a peer asked for when it opened a session.
 pub use moq_ext_access::SessionRequest;
-use moq_net::{SessionError, auth::Token};
+use moq_net::{SessionError, auth::Token, origin};
 use n0_error::e;
 use tracing::{debug, info};
 
@@ -26,7 +26,7 @@ use crate::{
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct ConnectOptions {
-    /// A token to present, sent in the MoQ SETUP and as `?jwt=` in the setup path.
+    /// A token to present in the MoQ SETUP.
     ///
     /// The accepting node reads it as [`SessionRequest::token`]. Its `Debug`
     /// shows only its length.
@@ -136,7 +136,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     let auth = handshake.auth();
     authorize_direct(shared, &auth, peer, &authorization.grant);
     let handshake = handshake
-        .with_publisher(served(&shared.table))
+        .with_publisher(served(&shared.table, origin::Link::Peer))
         .with_peer_node(node_id(&peer))
         .with_subscriber(subscriber(shared));
     let (moq, driver) = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake.ok())

@@ -114,8 +114,7 @@ serves the subscription now, and `Session::sample()` reads a session's link
 directly. `Session::moq()` gives the moq-net session itself, with its raw
 statistics. `Node::accepted()` yields each accepted session once.
 `NetworkSample` comes from `moq-ext-adaptive`, `ValueWriter` from
-`moq-ext-json`, and `alpns()`, `ALPN` and
-`HANDSHAKE_TIMEOUT` from `moq-transport-iroh`. This crate re-exports them.
+`moq-ext-json`, and `ALPN` and `HANDSHAKE_TIMEOUT` from `moq-transport-iroh`. This crate re-exports them.
 `MoqPreset` is iroh's N0 preset with BBR3 congestion control, so the send-rate
 estimate moq-net gives subscribers tracks the link. `Congestion` names BBR3,
 CUBIC and NewReno, for a dial that compares controllers through
