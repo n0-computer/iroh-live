@@ -877,9 +877,10 @@ async fn shutdown_detaches_relay_links() {
     .await;
 }
 
-/// A subscription ends with its direct session, and asking again finds the relay.
+/// A subscription moves to the relay when its direct session ends, and reads on.
 ///
-/// It does not move over on its own, since a relay route cannot vouch for the publisher.
+/// moq-lite-07 carries the publisher's identity across the relay, so the relay's
+/// route serves the broadcast the subscription holds.
 #[tokio::test]
 async fn losing_the_direct_session_moves_a_subscription_to_the_relay() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -910,22 +911,22 @@ async fn losing_the_direct_session_moves_a_subscription_to_the_relay() {
         .session()
         .expect("served directly")
         .close(SessionError::Cancel.into());
-    step("the subscription outlived its direct session", async {
-        while let Ok(Some(_)) = reader.recv_group().await {}
+    step("the relay serves the subscription", async {
+        while subscription.serving_link().map(|link| link.kind) != Some(LinkKind::Relay) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     })
     .await;
-
-    let again = step(
-        "subscribe timeout",
-        bob.subscribe(publication.path(), Reach::Relays),
-    )
-    .await
-    .expect("subscribe through the relay");
-    subscribed(&again.broadcast()).await;
-    assert_eq!(
-        again.serving_link().map(|link| link.kind),
-        Some(LinkKind::Relay),
-        "not served by the relay"
+    let before = subscription.broadcast();
+    step("the subscription reads on", async {
+        for _ in 0..3 {
+            reader.recv_group().await.expect("read").expect("a group");
+        }
+    })
+    .await;
+    assert!(
+        !before.is_closed(),
+        "the broadcast ended with the direct session"
     );
 
     bob.shutdown().await;
