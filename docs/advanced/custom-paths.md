@@ -30,6 +30,7 @@ let shared: Publication<LocalBroadcast> = node
 | Form | Path | For |
 |---|---|---|
 | `node.publish(name)` | the node's convention, `live/<id>/<name>` by default | most programs |
+| `group.publish(name)` | `<root>/<id>/<name>` under the peer group's root | a [peer group](../concepts/peer-groups.md), for its members only |
 | `node.publish_at(path)` | exactly `path` | a path that names no publisher, such as a token space, or one of another convention, such as a room's |
 
 `publish(name)` takes one segment. A name that is empty or holds a `/` fails

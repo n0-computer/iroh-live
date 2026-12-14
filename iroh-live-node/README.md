@@ -49,8 +49,9 @@ let consumer = subscription.broadcast();
 
 ## Who sees what
 
-A publication's `Audience` says who sees it: `Granted`, or a watched set of
-`Peers`. A session's `Grant` says what the peer may subscribe to and publish,
+A publication's `Audience` says who sees it: `Granted`, a watched set of
+`Peers`, or the members of a peer group, a member list on a path root
+(`Node::peer_group`). A session's `Grant` says what the peer may subscribe to and publish,
 as moq-auth's path prefixes. `Audience` and `Grant` come from
 [`moq-ext-access`](../moq-ext-access). The node's policy
 (`NodeConfig::with_policy`) gives each peer its grant, and without one a peer
@@ -58,7 +59,7 @@ may read anything and publish nothing. `iroh-live`, for example, lets a peer
 publish under `live/<endpoint id>/` only, so no peer can stand in for another.
 
 moq enforces it on each live session: the node authorizes every session, dialed
-or accepted, for exactly the publications whose audience admits its peer, and
+or accepted, for exactly the publications whose audience includes its peer, and
 authorizes it again whenever a publication or an audience changes. A peer taken
 out of an audience loses the path at once, and what it read there ends with
 `Unauthorized`. Every link serves only the node's own publications, never a

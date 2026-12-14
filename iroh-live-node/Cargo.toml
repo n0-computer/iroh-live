@@ -36,6 +36,8 @@ n0-watcher = "1.0.1"
 # CUBIC and NewReno a `Congestion` names.
 noq-proto = { workspace = true }
 percent-encoding = "2.3.2"
+# Peer group ids, random so no two nodes or lifetimes share one.
+rand = "0.10"
 # The rind provider for `crypto-rind`, built here to reorder its suites.
 # rind-rustls seals multipath QUIC's packets per path from 0.23.5 on.
 rind-rustls = { version = "0.23.5", optional = true }
