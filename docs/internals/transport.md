@@ -50,12 +50,13 @@ its relay link only while exactly one relay link feeds the table.
 `Session::subscribe` reads a path over one session only. moq-lite-07
 identities are claimed text, so any peer or relay granted a path can announce
 it under another publisher's identity, and the table ranks such a route like
-any other. `Session::subscribe` therefore never reads through the table: it
-waits until some route covers the path, as a signal that it is announced, and
-then sends every request straight to the session's peer. If the route seen
-was another link's, the peer may not serve the path, and its tracks fail with
-`NotFound`. The subscription never moves to another link and ends with the
-session. Rooms and ticket pulls read the named peer this way.
+any other. `Session::subscribe` therefore never reads through the table, and
+sends every request straight to the session's peer. A route at the path only
+prompts it to ask the peer for the broadcast's track listing over the session.
+It returns once the peer answers, and otherwise asks again on the next route
+change, or after a second while a route covers the path, so another link
+announcing the path first cannot end the wait. The subscription never moves to
+another link and ends with the session. Rooms and ticket pulls read the named peer this way.
 
 `Node::subscribe` with `Reach::Direct` reads through the table instead, so once
 the direct session goes it moves to a relay route of the same identity. That

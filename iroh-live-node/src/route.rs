@@ -37,6 +37,9 @@ use crate::{
 /// announce only once the first ends, needs a moment to enter the table.
 const REASK_PAUSE: Duration = Duration::from_millis(100);
 
+/// How long [`served_over`] waits on a probe, and between probes while a route covers the path.
+const REPROBE_PAUSE: Duration = Duration::from_secs(1);
+
 /// A path resolved in a route table.
 ///
 /// moq moves the broadcast between routes of one identity without ending it.
@@ -380,18 +383,63 @@ pub(crate) async fn subscribe_ticket(
     Ok(subscription.holding(claim))
 }
 
-/// Waits until a live route covers exactly `path` in `view`.
+/// Waits until `session`'s peer serves `path`, and returns the broadcast read over the session.
 ///
-/// Only a readiness signal: the table hands out the selected route alone,
-/// so the route seen may be another link's.
-pub(crate) async fn announced(view: &origin::Consumer, path: &Path) -> Result<(), moq_net::Error> {
-    let mut announced = routes_under(view, path)?;
-    while let Some(event) = announced.next().await {
-        if event.announce.prefix == *path && live_route(&event).is_some() {
-            return Ok(());
+/// A route at the path in `view` is only a hint, since any link granted the
+/// path can announce it. Only a track listing the peer answers over the
+/// session shows that the peer serves it. Until then this probes again on
+/// each route change at the path, and every [`REPROBE_PAUSE`] while a route
+/// covers it: a better-ranked route can hide the peer's own. Fails with
+/// [`moq_net::Error::Closed`] once the route table closes.
+pub(crate) async fn served_over(
+    session: &moq_net::Session,
+    view: &origin::Consumer,
+    path: &Path,
+) -> Result<broadcast::Consumer, moq_net::Error> {
+    let mut routes = routes_under(view, path)?;
+    let mut covered = false;
+    loop {
+        tokio::select! {
+            event = routes.next() => {
+                let event = event.ok_or(moq_net::Error::Closed)?;
+                if event.announce.prefix != *path {
+                    continue;
+                }
+                covered = live_route(&event).is_some();
+                if !covered {
+                    continue;
+                }
+            }
+            _ = tokio::time::sleep(REPROBE_PAUSE), if covered => {}
         }
+        let broadcast = session.consume_broadcast(path.clone())?;
+        if peer_serves(&broadcast).await? {
+            return Ok(broadcast);
+        }
+        debug!(%path, "a route covers the path, but the session's peer does not serve it yet");
     }
-    Err(moq_net::Error::Closed)
+}
+
+/// Reports whether the peer behind `broadcast` answers its track listing.
+///
+/// A refusal or no answer within [`REPROBE_PAUSE`] reads as not served, and a
+/// peer that cannot list tracks as serving it.
+async fn peer_serves(broadcast: &broadcast::Consumer) -> Result<bool, moq_net::Error> {
+    let mut tracks = broadcast.tracks()?;
+    match tokio::time::timeout(REPROBE_PAUSE, tracks.next()).await {
+        Ok(Ok(Some(_))) => Ok(true),
+        Ok(Ok(None)) | Err(_) => Ok(false),
+        // The peer does not publish the path, or does not serve it to this
+        // node under the current grants, which a reauthorize may change.
+        Ok(Err(moq_net::Error::Stream(
+            moq_net::StreamError::NotFound | moq_net::StreamError::Unauthorized,
+        ))) => Ok(false),
+        // A peer that cannot list the broadcast, such as a media relay whose
+        // copy comes from a moq-lite-06 publisher, gives no signal: the route
+        // is all there is to go on, and reads still go to the peer alone.
+        Ok(Err(moq_net::Error::Stream(moq_net::StreamError::NotSupported))) => Ok(true),
+        Ok(Err(err)) => Err(err),
+    }
 }
 
 /// Returns the route an event leaves covering the prefix, or `None` once no route does.

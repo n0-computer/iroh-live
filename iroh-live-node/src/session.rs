@@ -105,20 +105,20 @@ impl Session {
 
     /// Reads `path` from this session's peer, and from nobody else.
     ///
-    /// Waits until a route covers the path, then sends every request for the
+    /// Waits until the peer serves the path, then sends every request for the
     /// broadcast over this session. moq-lite-07 identities are claimed text,
     /// so the route table cannot tell the peer's broadcast from another
-    /// link's that copies its identity; reading over the session can. The
-    /// wait is only a signal that the path is announced: when another link's
-    /// route is the one seen, the peer may not serve the path, and its tracks
-    /// then fail with `NotFound`. The subscription never moves to another
+    /// link's that copies its identity; reading over the session can. A route
+    /// at the path only prompts the wait to ask the peer, which must answer a
+    /// track listing over the session, so another link announcing the path
+    /// first does not end the wait. The subscription never moves to another
     /// link, and ends when the session does.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::NotGranted`] if the session's grant does not let
     /// the peer publish the path, [`Error::NotAnnounced`] if the session ends
-    /// before a route covers the path, [`Error::Unresolved`] if the route
+    /// before the peer serves the path, [`Error::Unresolved`] if the route
     /// table or the session refuses the path, and [`Error::ShutDown`] once the
     /// node is gone.
     pub async fn subscribe(
@@ -135,20 +135,16 @@ impl Session {
         };
         let view = shared.table.consume();
         drop(shared);
-        tokio::select! {
-            found = route::announced(&view, &path) => match found {
-                Ok(()) => {}
-                Err(moq_net::Error::Closed) => return Err(e!(Error::NotAnnounced { path })),
+        let broadcast = tokio::select! {
+            served = route::served_over(&self.inner.moq, &view, &path) => match served {
+                Ok(broadcast) => broadcast,
+                Err(_) if self.inner.connection.close_reason().is_some() => {
+                    return Err(e!(Error::NotAnnounced { path }));
+                }
+                Err(moq_net::Error::Closed) => return Err(e!(Error::ShutDown)),
                 Err(source) => return Err(e!(Error::Unresolved { path, source })),
             },
             _ = self.inner.moq.closed() => return Err(e!(Error::NotAnnounced { path })),
-        }
-        let broadcast = match self.inner.moq.consume_broadcast(path.clone()) {
-            Ok(broadcast) => broadcast,
-            Err(_) if self.inner.connection.close_reason().is_some() => {
-                return Err(e!(Error::NotAnnounced { path }));
-            }
-            Err(source) => return Err(e!(Error::Unresolved { path, source })),
         };
         debug!(%path, link = %self.inner.link, "reading the path over the session");
         Ok(Subscription::new(

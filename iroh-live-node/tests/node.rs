@@ -1253,10 +1253,9 @@ async fn a_peer_reads_the_publishers_own_broadcast() {
     bob.shutdown().await;
 }
 
-/// With overlapping grants, bob's session never reads a path only carol publishes.
+/// With overlapping grants, bob's session never resolves a path only carol publishes.
 ///
-/// The path is announced, so the subscribe resolves, but every read goes to
-/// bob, who does not serve it.
+/// Carol's route covers the path, but bob does not answer for it over his session.
 #[tokio::test]
 #[traced_test]
 async fn a_session_never_reads_a_third_peer_with_an_overlapping_grant() {
@@ -1280,24 +1279,12 @@ async fn a_session_never_reads_a_third_peer_with_an_overlapping_grant() {
         .await
         .expect("carol's session resolves her own path");
     read_counter(&subscription.broadcast()).await;
-    let through_bob = step("bob's session", with_bob.subscribe(publication.path()))
-        .await
-        .expect("the path is announced");
-    let read = tokio::time::timeout(QUIET, async {
-        let mut track = through_bob
-            .broadcast()
-            .track("video")
-            .ok()?
-            .subscribe(common::subscription())
-            .await
-            .ok()?;
-        track.recv_group().await.ok()?
-    })
+    stays_pending(
+        "bob's session resolved a path only carol publishes",
+        QUIET,
+        with_bob.subscribe(publication.path()),
+    )
     .await;
-    assert!(
-        !matches!(read, Ok(Some(_))),
-        "bob's session read a path only carol publishes"
-    );
 
     alice.shutdown().await;
     bob.shutdown().await;

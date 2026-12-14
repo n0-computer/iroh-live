@@ -591,6 +591,77 @@ async fn a_session_never_reads_a_peer_copying_its_peers_identity() {
     carol.shutdown().await;
 }
 
+/// An impostor announcing the path first does not end the wait for the peer.
+///
+/// Carol announces alice's path before alice publishes it. Bob's subscribe
+/// over his session with alice waits on, and once alice publishes, reads her.
+#[tokio::test]
+#[traced_test]
+async fn a_session_waits_for_its_peer_past_an_impostor_that_announced_first() {
+    const FORGED: u64 = 1_000_000;
+    let alice = Peer::spawn().await;
+    let bob =
+        Peer::with_config(NodeConfig::default().with_policy(policy::Open(Grant::everything())))
+            .await;
+    let carol = Peer::spawn().await;
+    let path = alice.path("cam");
+
+    let forger = origin(9);
+    let forged = forger
+        .route(path.as_str(), RouteOptions::default())
+        .expect("route");
+    let _forged = TestBroadcast::writing(forged.broadcast().clone(), FORGED);
+    let _carol = step(
+        "carol dials bob",
+        dial(
+            &carol.endpoint,
+            bob.endpoint.addr(),
+            forger.consume(),
+            origin(10),
+        ),
+    )
+    .await;
+    step("bob's table routes the forgery", async {
+        while bob
+            .node
+            .origin()
+            .request(path.as_str(), None)
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    let with_alice = step("bob dials alice", bob.node.connect(alice.endpoint.addr()))
+        .await
+        .expect("bob's dial failed");
+    let subscribing = {
+        let (session, path) = (with_alice.clone(), path.clone());
+        tokio::spawn(async move { session.subscribe(path.as_str()).await })
+    };
+    tokio::time::sleep(QUIET).await;
+    assert!(
+        !subscribing.is_finished(),
+        "the subscribe ended on carol's route"
+    );
+
+    let _alice_cam = publish(&alice.node, &path, Audience::Granted).expect("publish");
+    let subscription = step("bob's subscribe resolves", subscribing)
+        .await
+        .expect("the subscribe task panicked")
+        .expect("the subscribe failed");
+    for _ in 0..3 {
+        let counter = read_counter(&subscription.broadcast()).await;
+        assert!(counter < FORGED, "the session read the forgery: {counter}");
+    }
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
 /// Returns how many sessions `node` lists with `peer`.
 fn sessions_with(node: &Peer, peer: &Peer) -> usize {
     node.node
