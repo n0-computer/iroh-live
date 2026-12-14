@@ -67,12 +67,13 @@ mdns = ["dep:iroh-mdns-sd"]
 portmapper = ["iroh/portmapper"]
 # The rustls crypto backend for iroh's QUIC and TLS and for moq's transports
 # (see `crypto_provider`). Features are additive: with more than one on,
-# ring wins over aws-lc-rs, as in iroh, and both over rind, so `crypto-rind`
-# takes effect only with default features off. With none on, a build uses
+# aws-lc-rs wins over ring, as in iroh, and both over rind, so `crypto-ring`
+# and `crypto-rind` take effect only with default features off. aws-lc-rs
+# and ring offer post-quantum key exchange first. With none on, a build uses
 # the provider the process installs, and binding an endpoint fails without
 # one.
 crypto-rind = ["dep:rind-rustls"]
-crypto-ring = ["iroh/tls-ring", "rustls/ring"]
+crypto-ring = ["iroh/tls-ring-ml-kem", "noq-proto/ring-ml-kem", "rustls/ring"]
 crypto-aws-lc-rs = ["iroh/tls-aws-lc-rs", "rustls/aws-lc-rs"]
 # Re-exports the JWT verifier as `policy::JwtVerifier`.
 jwt = ["moq-ext-access/jwt"]

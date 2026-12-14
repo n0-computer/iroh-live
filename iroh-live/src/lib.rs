@@ -118,8 +118,8 @@ router.shutdown().await?;
 //! default.
 //! `crypto-rind`, `crypto-ring` and `crypto-aws-lc-rs` pick the rustls backend
 //! that iroh and moq share, see [`crypto_provider`]. With more than one on,
-//! ring wins over aws-lc-rs and both over rind, so `crypto-rind` needs default
-//! features off. With none on, the application installs a provider itself, or
+//! aws-lc-rs wins over ring and both over rind, so `crypto-ring` and
+//! `crypto-rind` need default features off. With none on, the application installs a provider itself, or
 //! binding an endpoint fails.
 //!
 //! `player` builds the receive side of `media`, `publisher` the send side,

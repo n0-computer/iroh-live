@@ -9,21 +9,18 @@ use tracing::{info, warn};
 /// The crypto backends, in the order the selection prefers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Backend {
-    Ring,
     AwsLcRs,
+    Ring,
     Rind,
 }
 
 impl Backend {
-    /// Returns the backend the enabled features select, if any is on.
-    ///
-    /// ring wins over aws-lc-rs, as in iroh's own presets, so an endpoint
-    /// bound with iroh's `presets::N0` runs on the same backend.
+    /// Returns the backend the enabled features select: aws-lc-rs, then ring, then rind.
     const fn selected() -> Option<Self> {
-        if cfg!(feature = "crypto-ring") {
-            Some(Self::Ring)
-        } else if cfg!(feature = "crypto-aws-lc-rs") {
+        if cfg!(feature = "crypto-aws-lc-rs") {
             Some(Self::AwsLcRs)
+        } else if cfg!(feature = "crypto-ring") {
+            Some(Self::Ring)
         } else if cfg!(feature = "crypto-rind") {
             Some(Self::Rind)
         } else {
@@ -58,14 +55,12 @@ impl Backend {
     /// Returns whether this call installed it.
     fn install(self) -> bool {
         match self {
-            #[cfg(feature = "crypto-ring")]
-            Self::Ring => rustls::crypto::ring::default_provider()
-                .install_default()
-                .is_ok(),
             #[cfg(feature = "crypto-aws-lc-rs")]
             Self::AwsLcRs => rustls::crypto::aws_lc_rs::default_provider()
                 .install_default()
                 .is_ok(),
+            #[cfg(feature = "crypto-ring")]
+            Self::Ring => ring_provider().install_default().is_ok(),
             // rind, with a suite first that iroh's token key can use.
             #[cfg(feature = "crypto-rind")]
             Self::Rind => {
@@ -80,6 +75,15 @@ impl Backend {
             _ => false,
         }
     }
+}
+
+/// Returns ring's provider with the post-quantum X25519MLKEM768 group first, as iroh's.
+#[cfg(feature = "crypto-ring")]
+fn ring_provider() -> CryptoProvider {
+    let ring = rustls::crypto::ring::default_provider();
+    let mut kx_groups = vec![noq_proto::crypto::rustls::X25519MLKEM768];
+    kx_groups.extend(ring.kx_groups);
+    CryptoProvider { kx_groups, ..ring }
 }
 
 /// The key length iroh hands the AEAD that seals its QUIC tokens.
@@ -116,11 +120,12 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 
 /// Returns the rustls crypto provider for iroh's and moq's TLS.
 ///
-/// A cargo feature picks the backend: `crypto-ring`, `crypto-aws-lc-rs`, the
-/// default, or `crypto-rind`. Features are additive, so more than one can be
-/// on in a build. The first of ring, aws-lc-rs and rind that is on wins, in
-/// that order, which is the order iroh's own presets prefer, so `crypto-rind`
-/// takes effect only with default features off.
+/// A cargo feature picks the backend: `crypto-aws-lc-rs`, the default,
+/// `crypto-ring` or `crypto-rind`. Features are additive, so more than one can
+/// be on in a build. The first of aws-lc-rs, ring and rind that is on wins, in
+/// that order, as in iroh, so `crypto-ring` and `crypto-rind` take effect only
+/// with default features off. aws-lc-rs and ring offer the post-quantum
+/// X25519MLKEM768 key exchange first.
 ///
 /// The first call installs the backend as rustls's process default. If the
 /// process installed a provider before, that one stays and is returned
@@ -301,6 +306,13 @@ mod tests {
     #[test]
     fn the_provider_is_the_selected_backend() {
         assert_eq!(Backend::of(&provider()), Backend::selected());
+    }
+
+    #[cfg(any(feature = "crypto-aws-lc-rs", feature = "crypto-ring"))]
+    #[test]
+    fn the_provider_offers_post_quantum_key_exchange_first() {
+        let first = provider().kx_groups.first().map(|group| group.name());
+        assert_eq!(first, Some(rustls::NamedGroup::X25519MLKEM768));
     }
 
     /// Returns the provider's first TLS 1.3 suite, whose AEAD iroh's token

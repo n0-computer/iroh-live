@@ -58,8 +58,9 @@ humantime = "2.3"
 # aws-lc-rs, see iroh-live-node's features.
 default = ["crypto-aws-lc-rs"]
 # The rustls backend for iroh, moq-relay's listeners and its clients, see
-# `iroh_live_node::crypto_provider`. With more than one on, ring wins over
-# aws-lc-rs, and both over rind, so `crypto-rind` needs default features off.
+# `iroh_live_node::crypto_provider`. With more than one on, aws-lc-rs wins
+# over ring, and both over rind, so `crypto-ring` and `crypto-rind` need
+# default features off.
 # rind is on in every build, see the dependency on iroh-live-node.
 crypto-rind = ["iroh-live-node/crypto-rind"]
 crypto-ring = ["iroh-live-node/crypto-ring"]

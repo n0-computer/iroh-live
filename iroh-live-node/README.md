@@ -125,8 +125,9 @@ The `crypto-aws-lc-rs` (default), `crypto-ring` and `crypto-rind` features
 pick the rustls crypto provider that iroh and moq's transports share.
 `crypto_provider()` installs it as rustls's process default and returns it,
 and `MoqPreset`, `MinimalPreset` and `EndpointConfig` hand it to iroh. With
-more than one feature on, ring wins over aws-lc-rs, and both over rind, so
-`crypto-rind` needs default features off. With none on, the node runs on the
+more than one feature on, aws-lc-rs wins over ring, and both over rind, so
+`crypto-ring` and `crypto-rind` need default features off. aws-lc-rs and
+ring offer post-quantum key exchange first. With none on, the node runs on the
 provider the application installs, and binding an endpoint fails without
 one.
 
