@@ -262,7 +262,8 @@ impl RemoteBroadcast {
     /// catalog reader does not ask again for a catalog track that is not there
     /// yet. The source reads one route, so a change of route ends the exports
     /// that read it. One of a broadcast from [`from_resolved`](Self::from_resolved)
-    /// resolves sibling broadcasts through the route table.
+    /// resolves sibling broadcasts through the route table. Other broadcasts
+    /// have no route table to ask, so their source resolves no siblings.
     ///
     /// Recording composes this with moq-mux's fragmented MP4 or Matroska
     /// export, which remuxes without decoding:
