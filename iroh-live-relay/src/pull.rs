@@ -194,6 +194,7 @@ const CLIENTS_KEPT: usize = 1024;
 ///
 /// Hand it to the session that named the ticket, which then finds the pulled
 /// broadcast at `requested`. `None` if the origin refuses the mount.
+#[cfg(feature = "test-util")]
 #[must_use]
 pub fn mounted(cluster: &Cluster, requested: &str, ticket: &BroadcastTicket) -> Option<Cluster> {
     match cluster.origin.mount(requested, ticket.path()) {
