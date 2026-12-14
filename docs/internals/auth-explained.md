@@ -312,10 +312,11 @@ enters Alice's route table. For a node that also runs rooms, use
 
 Two more rules keep impersonation out:
 
-- An instance id is a random string. It reaches only the links whose view
-  lists the publication, so a peer cannot claim an instance it never saw.
-- `Session::subscribe` and `Room::subscribe` read over the session with the
-  named peer, and check that the peer's grant lets it publish the path.
+- `Session::subscribe` and `Room::subscribe` send every request over the
+  session with the named peer, never through the route table, and check that
+  the peer's grant lets it publish the path. An identity is claimed text that
+  anyone granted a path can copy, so the table alone cannot tell the peer's
+  broadcast from a copy.
 
 ### Ticket claims
 

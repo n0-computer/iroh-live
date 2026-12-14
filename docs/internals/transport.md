@@ -47,10 +47,19 @@ means no link: the path is the node's own publication, or no route is
 announced yet. A media relay that declares a hop of its own is matched to
 its relay link only while exactly one relay link feeds the table.
 
-`Session::subscribe` resolves a path over one session only, and follows only
-the instance that session announced. Rooms read each member this way. Both
-rest on hops, which a peer declares itself. So they are only as strong as
-grants that keep each peer to its own paths.
+`Session::subscribe` reads a path over one session only. moq-lite-07
+identities are claimed text, so any peer or relay granted a path can announce
+it under another publisher's identity, and the table ranks such a route like
+any other. `Session::subscribe` therefore never reads through the table: it
+waits until some route covers the path, as a signal that it is announced, and
+then sends every request straight to the session's peer. If the route seen
+was another link's, the peer may not serve the path, and its tracks fail with
+`NotFound`. The subscription never moves to another link and ends with the
+session. Rooms and ticket pulls read the named peer this way.
+
+`Node::subscribe` with `Reach::Direct` reads through the table instead, so once
+the direct session goes it moves to a relay route of the same identity. That
+route is trusted by its identity claim alone.
 
 ## What a peer may announce
 
