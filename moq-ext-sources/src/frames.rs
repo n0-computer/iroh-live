@@ -16,12 +16,17 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use tokio::sync::watch;
 
 use crate::{DemandGuard, Error, video};
+
+/// How long before a deadline [`sleep_until_precise`] stops on the tokio timer.
+///
+/// The tokio timer wakes up to two milliseconds late.
+const TIMER_SLACK: Duration = Duration::from_millis(2);
 
 /// The value of a slot: the current frame, if any, and the keyframe requests made before it.
 #[derive(Clone, Default)]
@@ -281,9 +286,12 @@ impl VideoFrames {
     /// Returns `None` once the producer is gone and this handle has seen its
     /// last frame.
     ///
+    /// Wakes within a fraction of a millisecond after `at`, or at once if `at`
+    /// has passed.
+    ///
     /// Cancellation safe.
     pub async fn newest_at(&mut self, at: Instant) -> Option<(Arc<video::Frame>, Instant)> {
-        tokio::time::sleep_until(at.into()).await;
+        sleep_until_precise(at).await;
         {
             let sent = self.rx.borrow_and_update();
             if let Some((frame, sent_at)) = sent.frame.clone() {
@@ -349,10 +357,43 @@ impl VideoFrames {
     }
 }
 
+/// Sleeps until `deadline` with a thread's precision, and returns at once if it has passed.
+///
+/// Cancellation safe.
+async fn sleep_until_precise(deadline: Instant) {
+    // The tokio timer rounds a deadline up to its next millisecond tick, even
+    // a passed one, so a blocking-pool thread sleeps the last TIMER_SLACK.
+    let target = tokio::time::Instant::from_std(deadline);
+    let now = tokio::time::Instant::now();
+    if target <= now {
+        // Keeps a loop over passed instants yielding, as a timer does.
+        tokio::task::consume_budget().await;
+        return;
+    }
+    if let Some(coarse) = target.checked_sub(TIMER_SLACK)
+        && coarse > now
+    {
+        tokio::time::sleep_until(coarse).await;
+    }
+    let rest = target.saturating_duration_since(tokio::time::Instant::now());
+    if !rest.is_zero() {
+        // The thread reads the clock itself, so the spawn delay does not add to
+        // the sleep. `rest` caps the sleep under a paused clock.
+        tokio::task::spawn_blocking(move || {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(rest));
+        })
+        .await
+        .ok();
+    }
+    // The thread sleep does not move a paused clock, and a spawn fails on
+    // runtime shutdown, so the deadline may still be ahead.
+    if tokio::time::Instant::now() < target {
+        tokio::time::sleep_until(target).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::video::{Size, Surface};
 
@@ -639,6 +680,52 @@ mod tests {
         assert!(
             frames.newest_at(now()).await.is_none(),
             "a stream with no frame"
+        );
+    }
+
+    // These two run on Linux only, as the macOS and Windows CI timers are coarser.
+    /// A sample wakes within half a millisecond after its instant, and never before it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn newest_at_wakes_at_its_instant() {
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        slot.send(frame(1));
+        let mut late = Vec::new();
+        for i in 0..40u64 {
+            // Spread the instants over the millisecond.
+            let at = Instant::now() + Duration::from_micros(3_000 + i * 137);
+            frames.newest_at(at).await.expect("a frame");
+            let woke = Instant::now();
+            assert!(woke >= at, "woke {:?} early", at - woke);
+            late.push(woke - at);
+        }
+        late.sort();
+        let median = late[late.len() / 2];
+        assert!(
+            median < Duration::from_micros(500),
+            "median lateness {median:?}, all {late:?}"
+        );
+    }
+
+    /// A sample whose instant has just passed returns without waiting for a timer tick.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn newest_at_a_past_instant_does_not_wait() {
+        let slot = FrameSlot::new();
+        let mut frames = slot.frames();
+        slot.send(frame(1));
+        let mut waited = Vec::new();
+        for _ in 0..20 {
+            let at = Instant::now();
+            frames.newest_at(at).await.expect("a frame");
+            waited.push(at.elapsed());
+        }
+        waited.sort();
+        let median = waited[waited.len() / 2];
+        assert!(
+            median < Duration::from_micros(250),
+            "median wait {median:?}, all {waited:?}"
         );
     }
 
