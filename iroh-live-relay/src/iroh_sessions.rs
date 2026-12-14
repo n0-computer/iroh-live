@@ -197,8 +197,6 @@ impl IrohSessions {
                 .filter(|_| dialed_admitted)
                 .map(reauthorize),
         };
-        // Under --auth-url moq-relay's admissions go to the auth server, which
-        // never decides iroh clients.
         let mut request = self.auth.request(moq_auth::Transport::Embedded, &path);
         request.identity = Some(peer.to_string());
         let (lease, consumer) = lease::Producer::new(leased.clone());

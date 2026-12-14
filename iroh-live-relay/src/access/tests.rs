@@ -69,7 +69,6 @@ fn any_auth_setting_makes_the_relay_private() {
     for args in [
         vec!["--auth-key", keys.arg()],
         vec!["--rcan-principal", key.as_str()],
-        vec!["--auth-url", "https://auth.example"],
         vec!["--auth-public-publish", "demo"],
         vec!["--auth-public-subscribe", "demo"],
         vec!["--auth-own-paths", "everyone"],
@@ -109,7 +108,6 @@ fn auth_open_contradicts_the_private_settings() {
     for args in [
         vec!["--auth-key", keys.arg()],
         vec!["--rcan-principal", key.as_str()],
-        vec!["--auth-url", "https://auth.example"],
         vec!["--auth-public-subscribe", ""],
         vec!["--auth-own-paths", "everyone"],
     ] {
@@ -387,80 +385,11 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
     assert!(!warns("demo"));
 }
 
+/// A principal's chains decide iroh clients.
 #[test]
-fn an_auth_url_without_an_iroh_verifier_warns() {
-    let access = load(&["--auth-url", "https://auth.example"]).expect("private");
-    assert!(access.auth_server);
-    assert!(
-        access
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("--auth-url decides unidentified clients only"))
-    );
-}
-
-/// With `--auth-url`, browsers still load the viewer and its pin over plain HTTP, which warns as it does without.
-#[test]
-fn an_auth_url_on_plain_http_warns() {
-    let warns = |bind: &str| {
-        load(&["--auth-url", "https://auth.example", "--bind", bind])
-            .expect("private")
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("plain HTTP"))
-    };
-    assert!(warns("[::]:4443"));
-    assert!(!warns("127.0.0.1:4443"));
-}
-
-/// With `--auth-url` the relay cannot cut the server's grants to own paths, and warns that the server must.
-#[test]
-fn an_auth_url_warns_that_the_server_keeps_own_paths() {
-    let access = load(&[
-        "--auth-url",
-        "https://auth.example",
-        "--bind",
-        "127.0.0.1:0",
-    ])
-    .expect("private");
-    assert!(
-        access
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("--auth-url") && warning.contains("live/ or rooms/")),
-        "{:?}",
-        access.warnings
-    );
-}
-
-/// `--auth-url` with a principal: the server decides browsers, and the principal's chains decide iroh clients.
-#[test]
-fn an_auth_url_with_a_principal_decides_iroh_clients_by_chain() {
+fn a_principal_decides_iroh_clients_by_chain() {
     let team = iroh::SecretKey::generate();
-    let access = load(&[
-        "--auth-url",
-        "https://auth.example",
-        "--rcan-principal",
-        &team.public().to_string(),
-    ])
-    .expect("private");
-    assert!(access.auth_server);
-    assert!(
-        !access
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("decides unidentified clients only")),
-        "{:?}",
-        access.warnings
-    );
-    assert!(
-        access
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("plain HTTP")),
-        "{:?}",
-        access.warnings
-    );
+    let access = load(&["--rcan-principal", &team.public().to_string()]).expect("private");
     assert!(anonymous_iroh(&access).is_none(), "no public area");
     let device = iroh::SecretKey::generate();
     let chain = moq_ext_access::policy::Chain::issue(

@@ -125,11 +125,6 @@ impl Access {
         path: &str,
         event: Event,
     ) -> Result<moq_auth::Grant, Rejection> {
-        if self.auth_server {
-            return Err(Rejection::new(
-                "the auth server decides unidentified clients, not the relay",
-            ));
-        }
         let mut grant = if self.mode() == AccessMode::Private && session.presents_credential() {
             self.verify_bearer(session, path, event)?
         } else {
