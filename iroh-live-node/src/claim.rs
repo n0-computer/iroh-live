@@ -93,7 +93,7 @@ impl Node {
             let state = self.shared.state.lock().expect("poisoned");
             state
                 .newest_admitted_grant(&peer)
-                .map(|grant| state.clamp(&peer, grant, true))
+                .map(|grant| state.clamp(&peer, grant))
                 .is_some_and(|grant| grant.allows_publish(path.as_str()))
         };
         let unrecorded = || PathClaim {

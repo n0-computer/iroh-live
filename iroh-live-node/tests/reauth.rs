@@ -164,7 +164,8 @@ async fn reauthorize_all_decides_every_peer_again() {
     alice.node.reauthorize_all();
     let narrowed = Some(Grant::subscribe_only());
     eventually("both peers narrow", || {
-        alice.node.policy_grant_for(bob.id()) == narrowed && alice.node.policy_grant_for(carol.id()) == narrowed
+        alice.node.policy_grant_for(bob.id()) == narrowed
+            && alice.node.policy_grant_for(carol.id()) == narrowed
     })
     .await;
     assert!(has_session_with(&alice.node, bob.id()));
@@ -230,7 +231,10 @@ async fn reauthorize_decides_one_peer_again() {
         1,
         "bob is not asked again"
     );
-    assert_eq!(alice.node.policy_grant_for(bob.id()), Some(Grant::everything()));
+    assert_eq!(
+        alice.node.policy_grant_for(bob.id()),
+        Some(Grant::everything())
+    );
     assert!(
         sessions[0].connection().close_reason().is_none(),
         "bob stays"
@@ -677,7 +681,10 @@ async fn a_redecide_that_times_out_keeps_the_session() {
         session.connection().close_reason().is_none(),
         "the timeout closed the session"
     );
-    assert_eq!(alice.node.policy_grant_for(bob.id()), Some(Grant::everything()));
+    assert_eq!(
+        alice.node.policy_grant_for(bob.id()),
+        Some(Grant::everything())
+    );
 
     alice.shutdown().await;
     bob.shutdown().await;

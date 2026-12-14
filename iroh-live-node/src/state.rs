@@ -57,6 +57,7 @@ pub(crate) struct State {
     pub(crate) peer_groups: BTreeMap<PeerGroupId, PeerGroupEntry>,
 }
 
+#[cfg(test)]
 impl Default for State {
     fn default() -> Self {
         Self::new(Arc::new(LivePaths::default()), false)
@@ -179,8 +180,9 @@ pub(crate) enum LinkRole {
         forwarder: bool,
         /// What the policy decided for the session.
         ///
-        /// `None` for a session that may do nothing: after a rejection, while
-        /// it closes, and until a stale first decision is decided again.
+        /// `None` for a session that may do nothing, not even publish at its
+        /// ticket claims: after a rejection, while it closes, and until a stale
+        /// first decision is decided again.
         authorized: Option<Authorized>,
     },
     /// A media relay, trusted with every path it forwards.
@@ -344,7 +346,7 @@ impl State {
 
     /// Applies a new decision about the session on link `id`.
     ///
-    /// `None` is a rejection: the session may do nothing from now on.
+    /// `None` is a rejection: the session may do nothing from now on, its claims included.
     pub(crate) fn decided(&mut self, id: LinkId, authorization: Option<Grant>) {
         if let Some(LinkEntry {
             role: LinkRole::Direct { authorized, .. },
@@ -409,17 +411,19 @@ impl State {
     ///
     /// The peer's ticket claims widen it, and [`Self::clamp`] then cuts it to
     /// the ownership rule. `decided` is `None` for a missing, lapsed or
-    /// rejected grant, which grants nothing beyond the claims.
+    /// rejected grant, which grants nothing at all: a claim widens only a
+    /// grant the policy stands behind now.
     pub(crate) fn session_grant_for(&self, peer: &EndpointId, decided: Option<Grant>) -> Grant {
-        let is_admitted = decided.is_some();
-        let mut grant = decided.unwrap_or_else(Grant::nothing);
+        let Some(mut grant) = decided else {
+            return Grant::nothing();
+        };
         if let Some(paths) = self.claims.get(peer) {
             let claimed = paths
                 .keys()
                 .filter_map(|path| path.as_str().parse::<Prefix>().ok());
             grant.publish.extend(claimed);
         }
-        self.clamp(peer, grant, is_admitted)
+        self.clamp(peer, grant)
     }
 
     /// Returns `grant` cut to the node's ownership rule for `peer`.
@@ -427,13 +431,12 @@ impl State {
     /// The domain is the node's rule and every peer group's root. Inside it
     /// `peer` publishes only at its own paths, and a prefix above it, such as
     /// the empty one, keeps only those, since a grant cannot leave a subtree
-    /// out. An admitted peer first gains its own paths with
-    /// `publish_own_paths`, and a member its paths under the root and reads
-    /// of the whole root.
-    pub(crate) fn clamp(&self, peer: &EndpointId, mut grant: Grant, is_admitted: bool) -> Grant {
+    /// out. `peer` first gains its own paths with `publish_own_paths`, and a
+    /// member its paths under the root and reads of the whole root.
+    pub(crate) fn clamp(&self, peer: &EndpointId, mut grant: Grant) -> Grant {
         let mut domain = self.paths.domain();
         let mut own = self.paths.owned_paths(peer);
-        if is_admitted && self.publish_own_paths {
+        if self.publish_own_paths {
             grant.publish.extend(own.iter().cloned());
         }
         for peer_group in self.peer_groups.values() {
@@ -441,10 +444,8 @@ impl State {
             if peer_group.members.contains(peer) {
                 let mine = peer_group.paths.owned_paths(peer);
                 own.extend(mine.iter().cloned());
-                if is_admitted {
-                    grant.publish.extend(mine);
-                    grant.subscribe.extend(root.iter().cloned());
-                }
+                grant.publish.extend(mine);
+                grant.subscribe.extend(root.iter().cloned());
             }
             domain.extend(root);
         }
@@ -1035,7 +1036,7 @@ mod tests {
         let bob = SecretKey::generate().public();
         let cam = Path::new(&format!("live/{bob}/cam")).expect("a valid path");
         state.claim_path(bob, &cam).expect("claimed");
-        let grant = state.session_grant_for(&bob, None);
+        let grant = state.session_grant_for(&bob, Some(Grant::subscribe_only()));
         assert!(grant.allows_publish(&format!("live/{bob}/cam")));
         assert!(grant.allows_publish(&format!("live/{bob}/cam/hd")));
         assert!(!grant.allows_publish(&format!("live/{bob}/camx")));
@@ -1133,6 +1134,31 @@ mod tests {
         state.remove_link(LinkId(1));
         state.remove_link(LinkId(2));
         assert_eq!(state.newest_grant(&peer), None);
+    }
+
+    /// A ticket claim widens only a grant the policy stands behind, never a lapsed or rejected one.
+    #[test]
+    fn a_lapsed_or_rejected_session_loses_its_claims() {
+        let mut state = State::default();
+        let peer = SecretKey::generate().public();
+        add(
+            &mut state,
+            LinkId(1),
+            direct_with(peer, Grant::subscribe_only()),
+        );
+        let cam = Path::new(&format!("live/{peer}/cam")).expect("a valid path");
+        state.claim_path(peer, &cam).expect("claimed");
+        assert!(state.session_grant(LinkId(1)).allows_publish(cam.as_str()));
+
+        state.lapse(LinkId(1));
+        assert_eq!(state.session_grant(LinkId(1)), Grant::nothing());
+        assert!(grant_of(&state, LinkId(1)).publish.is_empty());
+
+        state.decided(LinkId(1), Some(Grant::subscribe_only()));
+        assert!(state.session_grant(LinkId(1)).allows_publish(cam.as_str()));
+        state.decided(LinkId(1), None);
+        assert_eq!(state.session_grant(LinkId(1)), Grant::nothing());
+        assert!(grant_of(&state, LinkId(1)).publish.is_empty());
     }
 
     #[test]

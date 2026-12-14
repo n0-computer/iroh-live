@@ -76,13 +76,15 @@ async fn connect_with_token(from: &Peer, to: &Peer, token: String) -> Result<(),
     .map(drop)
 }
 
-/// Waits until `node` stores an authorization for `peer`, and returns it.
+/// Waits until `node` stores a policy grant for `peer`, and returns it.
 async fn admitted(node: &Peer, peer: &Peer) -> Grant {
     eventually("the session registers", || {
         node.node.policy_grant_for(peer.id()).is_some()
     })
     .await;
-    node.node.policy_grant_for(peer.id()).expect("an authorization")
+    node.node
+        .policy_grant_for(peer.id())
+        .expect("a policy grant")
 }
 
 #[tokio::test]
@@ -155,12 +157,9 @@ async fn an_expired_delegation_narrows_the_device_to_the_fallback() {
     connect_with_token(&bob, &alice, chain_to(&bob, Duration::from_secs(2)))
         .await
         .expect("admitted while the chain is valid");
-    let authorization = admitted(&alice, &bob).await;
-    assert!(authorization.allows_publish("spaces/alice/bob/cam"));
-    assert!(
-        authorization.expires.is_some(),
-        "the chain's expiry is kept"
-    );
+    let grant = admitted(&alice, &bob).await;
+    assert!(grant.allows_publish("spaces/alice/bob/cam"));
+    assert!(grant.expires.is_some(), "the chain's expiry is kept");
 
     eventually("the grant narrows to the fallback", || {
         alice.node.policy_grant_for(bob.id()) == Some(Grant::subscribe_only())

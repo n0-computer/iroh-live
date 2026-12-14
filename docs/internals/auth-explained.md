@@ -160,7 +160,7 @@ the setting adds `live/<its id>/` to what each admitted peer may publish.
   |<-- ANNOUNCE live/alice/call ---| re-authorized, no policy call      |
   |                                |                                    |
   |          the grant expires                                          |
-  |                                | lapse: claims only until decided   |
+  |                                | lapse: nothing until decided       |
   |                                |-- decide(PeerRequest, Reauthorize)>|
   |                                |<-- Ok(new) or Err(rejection) ------|
   |<-- close(code) on a rejection -|                                    |
@@ -239,8 +239,9 @@ link grant    = publish:   session grant's publish
                              and the audience includes this link }
 ```
 
-Claims add only to the publish half. A lapsed or missing decision leaves
-only the claims, and nothing to subscribe to. The clamp is described under
+Claims add only to the publish half, and only to a decision the policy
+stands behind now: a lapsed, rejected or missing decision grants nothing,
+claims included. The clamp is described under
 [ownership](#ownership-and-impersonation). The node serves only its own
 publications, so the subscribe half never lists a route it learned from
 another link.
@@ -272,9 +273,9 @@ application calls `Node::reauthorize(peer)` or `Node::reauthorize_all()`,
 because state the policy reads has changed. The node cannot see that state,
 so it has to be told.
 
-At expiry, the session *lapses* first. It keeps only its ticket claims until
-the new decision arrives, so a slow policy cannot keep an expired token
-alive. The new grant replaces the old one. A rejection takes the rights at once and
+At expiry, the session *lapses* first. It may do nothing, not even publish
+at its ticket claims, until the new decision arrives, so a slow policy
+cannot keep an expired token alive. The new grant replaces the old one. A rejection takes the rights at once and
 closes the session with the rejection's code.
 
 Two answers are not a rejection when the node asks again: `Timeout` and

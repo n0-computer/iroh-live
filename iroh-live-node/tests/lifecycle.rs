@@ -44,12 +44,19 @@ async fn policy_grant_for_reports_the_policy_grant_not_the_session_grant() {
         Peer::bare(NodeConfig::default().with_policy(policy::Open(Grant::everything()))).await;
     assert_eq!(alice.node.id(), alice.id());
     let bob = Peer::bare(NodeConfig::default()).await;
-    assert_eq!(alice.node.policy_grant_for(bob.id()), None, "no session yet");
+    assert_eq!(
+        alice.node.policy_grant_for(bob.id()),
+        None,
+        "no session yet"
+    );
 
     let session = step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("connect");
-    assert_eq!(alice.node.policy_grant_for(bob.id()), Some(Grant::everything()));
+    assert_eq!(
+        alice.node.policy_grant_for(bob.id()),
+        Some(Grant::everything())
+    );
     // The session may publish at bob's own paths alone.
     let granted = session.grant();
     assert!(granted.allows_publish(&format!("live/{}/cam", bob.id())));
