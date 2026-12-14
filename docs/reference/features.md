@@ -127,9 +127,9 @@ first, iroh gets a copy with AES-256-GCM moved to the front, and moq keeps
 the process default.
 
 Features are additive, so a build can end up with more than one. ring wins
-over aws-lc-rs, as in iroh's own presets, and both win over rind. Since
-`crypto-aws-lc-rs` is on by default, an app that asks for `crypto-ring` or
-`crypto-rind` still runs on aws-lc-rs unless it also sets
+over aws-lc-rs, as in noq, and both win over rind. Since `crypto-aws-lc-rs`
+is on by default, an app that asks for `crypto-ring` still builds aws-lc-rs,
+and one that asks for `crypto-rind` still runs on it, unless it also sets
 `default-features = false`:
 
 ```toml

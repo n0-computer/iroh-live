@@ -15,10 +15,7 @@ enum Backend {
 }
 
 impl Backend {
-    /// Returns the backend the enabled features select, if any is on.
-    ///
-    /// ring wins over aws-lc-rs, as in iroh's own presets, so an endpoint
-    /// bound with iroh's `presets::N0` runs on the same backend.
+    /// Returns the backend the enabled features select: ring, then aws-lc-rs, then rind.
     const fn selected() -> Option<Self> {
         if cfg!(feature = "crypto-ring") {
             Some(Self::Ring)
@@ -119,8 +116,8 @@ fn token_key_suite_first(provider: &mut CryptoProvider) -> bool {
 /// A cargo feature picks the backend: `crypto-ring`, `crypto-aws-lc-rs`, the
 /// default, or `crypto-rind`. Features are additive, so more than one can be
 /// on in a build. The first of ring, aws-lc-rs and rind that is on wins, in
-/// that order, which is the order iroh's own presets prefer, so `crypto-rind`
-/// takes effect only with default features off.
+/// that order, as in noq, so `crypto-rind` takes effect only with default
+/// features off.
 ///
 /// The first call installs the backend as rustls's process default. If the
 /// process installed a provider before, that one stays and is returned

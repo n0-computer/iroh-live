@@ -67,7 +67,7 @@ mdns = ["dep:iroh-mdns-sd"]
 portmapper = ["iroh/portmapper"]
 # The rustls crypto backend for iroh's QUIC and TLS and for moq's transports
 # (see `crypto_provider`). Features are additive: with more than one on,
-# ring wins over aws-lc-rs, as in iroh, and both over rind, so `crypto-rind`
+# ring wins over aws-lc-rs, as in noq, and both over rind, so `crypto-rind`
 # takes effect only with default features off. With none on, a build uses
 # the provider the process installs, and binding an endpoint fails without
 # one.
