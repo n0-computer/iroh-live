@@ -39,17 +39,17 @@ iroh-gossip = "0.103.0"
 noq-proto = { version = "1.6", default-features = false }
 iroh-tickets = "1.0.0"
 iroh-smol-kv = { version = "0.5.0", default-features = false }
-hang = "0.22.0"
-moq-net = { version = "0.22.0", features = ["async"] }
-moq-mux = "0.22.0"
-moq-json = { version = "0.22.0", features = ["async"] }
-moq-audio = { version = "0.22.0", default-features = false }
-moq-video = { version = "0.22.0", default-features = false }
-moq-auth = { version = "0.22.0", default-features = false }
-moq-relay = { version = "0.22.0", default-features = false }
-moq-tokio = { version = "0.22.0", default-features = false }
+hang = { git = "https://github.com/moq-dev/moq", rev = "88326a033d" }
+moq-net = { git = "https://github.com/moq-dev/moq", rev = "88326a033d", features = ["async"] }
+moq-mux = { git = "https://github.com/moq-dev/moq", rev = "88326a033d" }
+moq-json = { git = "https://github.com/moq-dev/moq", rev = "88326a033d", features = ["async"] }
+moq-audio = { git = "https://github.com/moq-dev/moq", rev = "88326a033d", default-features = false }
+moq-video = { git = "https://github.com/moq-dev/moq", rev = "88326a033d", default-features = false }
+moq-auth = { git = "https://github.com/moq-dev/moq", rev = "88326a033d", default-features = false }
+moq-relay = { git = "https://github.com/moq-dev/moq", rev = "88326a033d", default-features = false }
+moq-tokio = { git = "https://github.com/moq-dev/moq", rev = "88326a033d", default-features = false }
 # moq-net's poll primitives (`Waiter`, `Bridge`, `wait`), no longer re-exported.
-kio = "0.7.0"
+kio = { git = "https://github.com/moq-dev/moq", rev = "88326a033d" }
 # rcan's delegation format version 2. Its crate version is still 0.4.1, the
 # number of the version-1 release on crates.io, so bump the rev, not the version.
 rcan = { git = "https://github.com/n0-computer/rcan", rev = "302152f3d3bb2d22a2975951c24fb52c81f4f414" }

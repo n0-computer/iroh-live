@@ -74,9 +74,9 @@ continues from here.
 ## Use the library
 
 iroh-live depends on the [moq-dev/moq](https://github.com/moq-dev/moq)
-crates from crates.io, at 0.22. The iroh-live crates themselves are not on
-crates.io yet, since `rcan` is still a git dependency. Depend on them through
-git:
+crates from git, at a rev of moq's main branch. The iroh-live crates
+themselves are not on crates.io yet, since `rcan` and moq are still git
+dependencies. Depend on them through git:
 
 ```toml
 [dependencies]
@@ -84,11 +84,11 @@ iroh-live = { git = "https://github.com/n0-computer/iroh-live", features = ["ful
 ```
 
 A crate of yours that also uses a moq crate directly, such as `moq-mux`, must
-use the same minor version, or Cargo builds two copies whose types do not
+take it from the same git rev, or Cargo builds two copies whose types do not
 match:
 
 ```toml
-moq-mux = "0.22"
+moq-mux = { git = "https://github.com/moq-dev/moq", rev = "88326a033d" }
 ```
 
 `full` turns on the media stack with device capture, speaker playback, GPU

@@ -9,7 +9,8 @@ for a viewer. The crate re-exports the node as `iroh_live::node`, moq-net as
 `iroh_live::moq_net`, the media crates as `iroh_live::media`, and the rooms
 crate as `iroh_live::rooms`.
 
-The crate still has a git dependency (`rcan`), so it is not on crates.io.
+The crate still has git dependencies (`rcan` and moq), so it is not on
+crates.io.
 Depend on it through git:
 
 ```toml
