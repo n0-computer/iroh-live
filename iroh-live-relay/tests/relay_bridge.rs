@@ -1825,38 +1825,66 @@ async fn an_iroh_clients_session_closes_when_its_token_expires() {
 
 /// An iroh relay link presents the tokens set on it.
 ///
-/// The redial after the first token expired therefore gets back in.
+/// At the first token's expiry the relay sends a GOAWAY, and the link moves to
+/// a session with the fresh token before the drained one is cut, so it never
+/// reports a drop or a refusal.
 #[tokio::test]
 async fn a_relay_link_presents_a_fresh_token_when_it_redials() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
-    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let relay = TestRelay::shipped()
+        .keys(&keys)
+        .drain_timeout(DRAIN)
+        .start()
+        .await;
 
     let (_endpoint, holder) = relay_node().await;
     let cam = holder
         .publish("tokens/cam", Audience::Granted)
         .expect("publish");
     let _cam = counter(cam.broadcast(), 0);
-    let mut updates = relay.cluster.origin.consume().announced();
-    // The first token expires, so the relay closes the session.
+    // The first token expires, so the relay drains the session.
+    let lifetime = Duration::from_secs(3);
+    let expired = tokio::time::Instant::now() + lifetime;
     let first = jwt(
         &keys,
-        expiring_at(
-            claims(&["tokens"], &[""]),
-            SystemTime::now() + Duration::from_secs(5),
-        ),
+        expiring_at(claims(&["tokens"], &[""]), SystemTime::now() + lifetime),
     );
     let link = attach_with_token(&holder, &relay, Some(first));
+    let statuses = record_statuses(&link);
     routed(&relay.cluster.origin.consume(), "tokens/cam").await;
     let fresh = jwt(&keys, claims(&["tokens"], &[""]))
         .parse()
         .expect("not empty");
     link.tokens().set(vec![fresh]);
-    retracted(&mut updates, "tokens/cam").await;
-    // Back with the fresh token, which the relay verified on the redial.
-    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+
+    // Past the drained session's deadline: a link that stayed would have been
+    // cut, and one that redialed with the first token refused.
+    tokio::time::sleep_until(expired + DRAIN + Duration::from_secs(1)).await;
+    moved_without_a_drop(&relay, &link, &statuses).await;
 
     holder.shutdown().await;
+}
+
+/// How long the token tests' relay lets a session run after its GOAWAY.
+///
+/// Longer than the link's first redial pause, so a young session moves before its cut.
+const DRAIN: Duration = Duration::from_secs(3);
+
+/// Asserts that `link` still serves `tokens/cam` through `relay`, and never dropped or was refused.
+async fn moved_without_a_drop(
+    relay: &TestRelay,
+    link: &iroh_live_node::RelayLink,
+    statuses: &Statuses,
+) {
+    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+    assert_eq!(link.status().get(), RelayStatus::Connected);
+    let seen = statuses.seen();
+    assert!(
+        seen.iter()
+            .all(|status| matches!(status, RelayStatus::Connecting | RelayStatus::Connected)),
+        "the link dropped or was refused on its GOAWAY: {seen:?}"
+    );
 }
 
 /// A relay link that publishes outside its token's grant keeps its session.
@@ -2524,17 +2552,24 @@ async fn a_new_expiry_alone_ends_a_live_session() {
 
 /// A session with a token lasts at most `--max-session`, and the client gets back in with the same token.
 ///
-/// The relay asks the client to reconnect, so the link never reports a refusal.
+/// The relay asks the client to reconnect with a GOAWAY, and the link moves to
+/// a new session before the drained one is cut, so it never reports a drop or
+/// a refusal.
 #[tokio::test]
 async fn a_token_session_lasts_at_most_max_session() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let mut config = Config::default();
-    config.auth.max_session = Duration::from_secs(2);
-    let relay = TestRelay::with_config(config).keys(&keys).start().await;
+    let max_session = Duration::from_secs(2);
+    config.auth.max_session = max_session;
+    let relay = TestRelay::with_config(config)
+        .keys(&keys)
+        .drain_timeout(DRAIN)
+        .start()
+        .await;
     let (_endpoint, holder) = relay_node().await;
     let _cam = publish_at(&holder, "tokens/cam");
-    let mut updates = relay.cluster.origin.consume().announced();
+    let started = tokio::time::Instant::now();
     let link = attach_with_token(
         &holder,
         &relay,
@@ -2542,17 +2577,10 @@ async fn a_token_session_lasts_at_most_max_session() {
     );
     let statuses = record_statuses(&link);
     routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-    retracted(&mut updates, "tokens/cam").await;
-    // The token still verifies, so the redial gets back in.
-    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-    status_becomes(&link, RelayStatus::Connected).await;
-    let seen = statuses.seen();
-    assert!(
-        !seen
-            .iter()
-            .any(|status| matches!(status, RelayStatus::Refused(_))),
-        "a session at its max-session bound looked like a refusal: {seen:?}"
-    );
+
+    // Past the cut of the first session, before that of the second.
+    tokio::time::sleep_until(started + max_session + DRAIN + Duration::from_millis(500)).await;
+    moved_without_a_drop(&relay, &link, &statuses).await;
     holder.shutdown().await;
 }
 

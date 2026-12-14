@@ -460,16 +460,19 @@ const REDIAL_MAX: Duration = Duration::from_secs(30);
 /// Returns moq's connect policy for an iroh relay link.
 ///
 /// The link redials forever with backoff from [`REDIAL_MIN`] to
-/// [`REDIAL_MAX`]. A GOAWAY that names no new address redials the relay at
-/// once while the drained session serves. A session drained before
-/// [`STABLE_SESSION`] serves until the relay closes it, so a relay that
-/// drains every session is not dialed in a loop.
+/// [`REDIAL_MAX`]. A GOAWAY that names no new address redials the relay
+/// while the drained session serves, with the link's current tokens. The
+/// relay sends one when a token expires or a session reaches its longest
+/// allowed life, however young the session is, so the redial never waits for
+/// the relay to close the drained session. A session drained before
+/// [`STABLE_SESSION`] counts as a failed attempt, so a relay that drains
+/// every session is redialed with growing backoff, not in a loop.
 fn policy_config() -> reconnect::Config {
     let mut config = reconnect::Config::default();
     config.backoff.initial = REDIAL_MIN;
     config.backoff.max = Some(REDIAL_MAX);
     config.backoff.healthy = STABLE_SESSION;
-    config.restart = reconnect::Restart::Handoff;
+    config.restart = reconnect::Restart::Redial;
     config
 }
 
@@ -925,13 +928,13 @@ mod tests {
     }
 
     #[test]
-    fn the_iroh_policy_redials_forever_and_hands_off_after_a_goaway() {
+    fn the_iroh_policy_redials_forever_and_at_once_after_a_goaway() {
         let config = policy_config();
         assert_eq!(config.backoff.timeout, None, "gives up after a while");
         assert_eq!(config.backoff.initial, REDIAL_MIN);
         assert_eq!(config.backoff.max, Some(REDIAL_MAX));
         assert_eq!(config.backoff.healthy, STABLE_SESSION);
-        assert_eq!(config.restart, reconnect::Restart::Handoff);
+        assert_eq!(config.restart, reconnect::Restart::Redial);
         assert!(!config.once);
     }
 }
