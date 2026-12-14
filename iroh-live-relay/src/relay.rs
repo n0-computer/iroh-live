@@ -55,9 +55,9 @@ pub struct Relay {
     http_addr: SocketAddr,
     /// Whether [`mount`](Self::mount) was called.
     mounted: AtomicBool,
-    /// Answers the browser admissions.
+    /// Answers the browser admissions, unless an auth server does.
     #[debug(skip)]
-    _admit_task: AbortOnDropHandle<()>,
+    _admit_task: Option<AbortOnDropHandle<()>>,
     /// Stops the mounted iroh session handler when the relay drops.
     #[debug(skip)]
     _stop_sessions: DropGuard,
@@ -85,9 +85,10 @@ impl Relay {
             warn!("{warning}");
         }
 
-        // An empty `[auth]` leaves every browser admission to our own
-        // `admit`, which serves both kinds of client.
         let mut relay_config = moq_relay::Config::default();
+        // Public prefixes stay with our own `admit`, which serves both kinds
+        // of client.
+        relay_config.auth.url = config.auth.url.clone();
         // HTTP shares the QUIC port: the page dials the port it was served
         // from, and on port 0 moq-relay would pick two different ports.
         let (quic_bind, http_bind) = match config.http_bind {
@@ -121,16 +122,19 @@ impl Relay {
 
         let pulls =
             pull::Pulls::new(endpoint, moq.cluster().clone()).with_limits(config.pull_limits);
-        let admissions = moq.admissions().ok_or_else(|| {
-            relay_error(anyhow::anyhow!(
-                "moq-relay decides its browser sessions itself"
-            ))
-        })?;
-        let admit_task = AbortOnDropHandle::new(tokio::spawn(admit(
-            admissions,
-            pulls.clone(),
-            access.clone(),
-        )));
+        // Without an auth server, `admit` decides every browser session.
+        let admissions = moq.admissions().filter(|_| !access.auth_server);
+        let admit_task = match admissions {
+            Some(admissions) => Some(AbortOnDropHandle::new(tokio::spawn(admit(
+                admissions,
+                pulls.clone(),
+                access.clone(),
+            )))),
+            None => {
+                info!("the auth server decides browser sessions, which pull no tickets");
+                None
+            }
+        };
         // iroh clients are identified, so they get their own handler.
         let sessions = IrohSessions::new(
             moq.cluster().clone(),
