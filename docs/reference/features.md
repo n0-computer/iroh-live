@@ -126,11 +126,11 @@ first. If the provider installed before lists a suite with a shorter key
 first, iroh gets a copy with AES-256-GCM moved to the front, and moq keeps
 the process default.
 
-Features are additive, so a build can end up with more than one. ring wins
-over aws-lc-rs, as in noq, and both win over rind. Since `crypto-aws-lc-rs`
-is on by default, an app that asks for `crypto-ring` still builds aws-lc-rs,
-and one that asks for `crypto-rind` still runs on it, unless it also sets
-`default-features = false`:
+Features are additive, so a build can end up with more than one. aws-lc-rs
+wins over ring, as in iroh, and both win over rind. aws-lc-rs and ring offer
+the post-quantum X25519MLKEM768 key exchange first. Since `crypto-aws-lc-rs`
+is on by default, an app that asks for `crypto-ring` or `crypto-rind` still
+runs on aws-lc-rs unless it also sets `default-features = false`:
 
 ```toml
 iroh-live = { git = "https://github.com/n0-computer/iroh-live", default-features = false, features = ["crypto-ring", "rcan", "mdns", "portmapper", "openh264", "full"] }

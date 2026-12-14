@@ -35,10 +35,11 @@ let (session, driver) = moq_net::Client::new()
 ## Features
 
 - `crypto-aws-lc-rs` (default), `crypto-ring`, `crypto-rind`: the rustls
-  backend of the configs. ring wins over aws-lc-rs and both over rind. With
-  none on, `client_config` uses the provider the process installed.
-  `server_config` needs ring or aws-lc-rs, which noq derives its retry tokens
-  with.
+  backend of the configs. aws-lc-rs wins over ring and both over rind, and
+  aws-lc-rs and ring offer post-quantum key exchange first. With none on,
+  `client_config` uses the provider the process installed. `server_config`
+  needs ring or aws-lc-rs for noq's retry tokens, which noq derives with ring
+  whenever ring is on.
 - `platform-verifier`: `client_config_with_platform_verifier`, which trusts
   the operating system's roots.
 - `runtime-tokio`: noq's tokio runtime, for `noq::Endpoint::client` and

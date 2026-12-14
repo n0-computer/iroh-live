@@ -15,16 +15,20 @@ use rustls::{
 
 use crate::Error;
 
-/// Returns the provider of the backend the features select, ring first, then
-/// aws-lc-rs, then rind.
-#[cfg(feature = "crypto-ring")]
-fn selected() -> Option<CryptoProvider> {
-    Some(rustls::crypto::ring::default_provider())
-}
-
-#[cfg(all(feature = "crypto-aws-lc-rs", not(feature = "crypto-ring")))]
+/// Returns the provider of the backend the features select, aws-lc-rs first,
+/// then ring, then rind.
+#[cfg(feature = "crypto-aws-lc-rs")]
 fn selected() -> Option<CryptoProvider> {
     Some(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+/// Returns ring's provider with the post-quantum X25519MLKEM768 group first, as iroh's.
+#[cfg(all(feature = "crypto-ring", not(feature = "crypto-aws-lc-rs")))]
+fn selected() -> Option<CryptoProvider> {
+    let ring = rustls::crypto::ring::default_provider();
+    let mut kx_groups = vec![noq::crypto::rustls::X25519MLKEM768];
+    kx_groups.extend(ring.kx_groups);
+    Some(CryptoProvider { kx_groups, ..ring })
 }
 
 #[cfg(all(
@@ -175,4 +179,14 @@ pub fn server_config_with_alpns(
     tls.alpn_protocols = to_vecs(alpns);
     let quic = QuicServerConfig::try_from(tls).map_err(Error::tls)?;
     Ok(noq::ServerConfig::with_crypto(Arc::new(quic)))
+}
+
+#[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
+mod tests {
+    #[test]
+    fn the_provider_offers_post_quantum_key_exchange_first() {
+        let provider = super::provider().expect("a backend");
+        let first = provider.kx_groups.first().map(|group| group.name());
+        assert_eq!(first, Some(rustls::NamedGroup::X25519MLKEM768));
+    }
 }

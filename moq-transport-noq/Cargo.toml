@@ -15,14 +15,17 @@ workspace = true
 # aws-lc-rs is the default backend, as in iroh-live-node.
 default = ["crypto-aws-lc-rs"]
 # The rustls crypto backend of `client_config` and `server_config`. Features
-# are additive: with more than one on, ring wins over aws-lc-rs, as in noq, and
-# both over rind, so `crypto-rind` takes effect only with default features
-# off. With none on, `client_config` uses the provider the process
-# installs and fails without one. `server_config` needs ring or aws-lc-rs,
-# whose retry-token key noq builds its server config with.
+# are additive: with more than one on, aws-lc-rs wins over ring, as in iroh,
+# and both over rind, so `crypto-ring` and `crypto-rind` take effect only with
+# default features off. aws-lc-rs and ring offer post-quantum key exchange
+# first. With none on, `client_config` uses the provider the process installs
+# and fails without one. `server_config` needs ring or aws-lc-rs for noq's
+# retry-token key. noq derives that key and its stateless-reset key with ring
+# whenever ring is on, even under aws-lc-rs TLS. Both keys stay on the
+# endpoint, so peers see no difference.
 crypto-rind = ["dep:rind-rustls"]
-crypto-ring = ["noq/ring", "rustls/ring"]
-crypto-aws-lc-rs = ["noq/aws-lc-rs", "rustls/aws-lc-rs"]
+crypto-ring = ["noq/ring", "noq/ring-ml-kem", "rustls/ring"]
+crypto-aws-lc-rs = ["noq/aws-lc-rs", "rustls/aws-lc-rs", "rustls/prefer-post-quantum"]
 # `client_config_with_platform_verifier`: trusts the operating system's roots.
 platform-verifier = ["dep:rustls-platform-verifier"]
 # noq's tokio runtime, for `noq::Endpoint::client` and `noq::Endpoint::server`.
