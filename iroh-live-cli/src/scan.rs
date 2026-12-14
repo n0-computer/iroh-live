@@ -377,14 +377,14 @@ fn report(state: &watch::Sender<ScanState>, ctx: &egui::Context, next: ScanState
 
 #[cfg(test)]
 mod tests {
-    use iroh_live::layout::LiveLayout;
+    use iroh_live::LivePaths;
 
     use super::*;
 
     #[test]
     fn a_held_off_ticket_is_skipped_until_its_wait_runs_out() {
-        let ticket = LiveLayout::default()
-            .ticket(iroh::SecretKey::generate().public(), "hello")
+        let ticket = LivePaths::default()
+            .ticket_for(iroh::SecretKey::generate().public(), "hello")
             .expect("a valid broadcast name");
         let skip = Skip {
             ticket: ticket.clone(),
@@ -402,11 +402,11 @@ mod tests {
 
     #[test]
     fn a_different_ticket_is_never_held_off() {
-        let refused = LiveLayout::default()
-            .ticket(iroh::SecretKey::generate().public(), "hello")
+        let refused = LivePaths::default()
+            .ticket_for(iroh::SecretKey::generate().public(), "hello")
             .expect("a valid broadcast name");
-        let other = LiveLayout::default()
-            .ticket(iroh::SecretKey::generate().public(), "hello")
+        let other = LivePaths::default()
+            .ticket_for(iroh::SecretKey::generate().public(), "hello")
             .expect("a valid broadcast name");
         let skip = Skip {
             ticket: refused,

@@ -43,11 +43,10 @@ protocols to the same router.
 
 ```rust,no_run
 # use iroh::protocol::Router;
-# use iroh_live::{EndpointConfig, Node, layout::LiveLayout};
+# use iroh_live::{EndpointConfig, Node, NodeConfig};
 # async fn f() -> Result<(), Box<dyn std::error::Error>> {
 # let endpoint = EndpointConfig::from_env()?.bind().await?;
-# let layout = LiveLayout::default();
-let node = Node::new(endpoint.clone(), layout.config());
+let node = Node::new(endpoint.clone(), NodeConfig::default());
 let router = node.mount(Router::builder(endpoint)).spawn();
 # Ok(())
 # }

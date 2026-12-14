@@ -10,8 +10,7 @@ use std::{future::ready, time::Instant};
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Node,
-    layout::LiveLayout,
+    Node, Publication,
     media::{LocalBroadcast, PlayerConfig, SubscriptionExt, VideoFormat, VideoFrames, VideoSource},
 };
 use iroh_live_node::test_util::endpoint;
@@ -26,32 +25,42 @@ struct Peers {
     publisher: Node,
     subscriber: Node,
     broadcast: LocalBroadcast,
+    /// Keeps the broadcast published.
+    _publication: Publication<LocalBroadcast>,
     _router: Router,
 }
 
 impl Peers {
     /// Publishes an empty broadcast as `name` and returns both nodes.
     async fn new(name: &str) -> Self {
-        let publisher = Node::new(endpoint().await, LiveLayout::default().config());
+        let publisher = Node::new(
+            endpoint().await,
+            iroh_live::NodeConfig::default().with_publish_own_paths(),
+        );
         let router = publisher
             .mount(Router::builder(publisher.endpoint().clone()))
             .spawn();
-        let broadcast = LiveLayout::default()
-            .publish(&publisher, name)
-            .expect("failed to publish");
-        let subscriber = Node::new(endpoint().await, LiveLayout::default().config());
+        let publication: Publication<LocalBroadcast> =
+            publisher.publish(name).build().expect("failed to publish");
+        let broadcast = publication.broadcast().clone();
+        let subscriber = Node::new(
+            endpoint().await,
+            iroh_live::NodeConfig::default().with_publish_own_paths(),
+        );
         Self {
             publisher,
             subscriber,
             broadcast,
+            _publication: publication,
             _router: router,
         }
     }
 
     /// Plays the broadcast `name` on the subscriber.
     async fn play(&self, name: &str) -> (iroh_live::media::Player, VideoFrames) {
-        let ticket = LiveLayout::default()
-            .ticket(self.publisher.id(), name)
+        let ticket = self
+            .publisher
+            .ticket_for(self.publisher.id(), name)
             .expect("a valid broadcast name");
         let subscription = self
             .subscriber

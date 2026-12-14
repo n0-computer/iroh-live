@@ -2,9 +2,8 @@
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Audience, Node, Reach, ValueWriter,
+    Node, Reach, ValueWriter,
     json::snapshot,
-    layout::LiveLayout,
     moq_net::{Timescale, Timestamp, track},
 };
 use iroh_live_node::test_util::{endpoint, step};
@@ -14,15 +13,16 @@ use n0_tracing_test::traced_test;
 #[tokio::test]
 #[traced_test]
 async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
-    let publisher = Node::new(endpoint().await, LiveLayout::default().config());
+    let publisher = Node::new(
+        endpoint().await,
+        iroh_live::NodeConfig::default().with_publish_own_paths(),
+    );
     let _router = publisher
         .mount(Router::builder(publisher.endpoint().clone()))
         .spawn();
-    let path = LiveLayout::default()
-        .path(publisher.id(), "control")
-        .expect("a path");
-    let (_publication, track) = publisher
-        .publish_with(path.clone(), Audience::Granted, |producer| {
+    let publication = publisher
+        .publish("control")
+        .build_with(|producer| {
             producer
                 .create_track(
                     "latency",
@@ -31,15 +31,22 @@ async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
                 .ok_or(moq_net::Error::Duplicate)
         })
         .expect("publish");
-    let writer =
-        ValueWriter::<u64>::from_track(track, snapshot::Config::default()).expect("a timed track");
+    let path = publication.path().clone();
+    let writer = ValueWriter::<u64>::from_track(
+        publication.broadcast().clone(),
+        snapshot::Config::default(),
+    )
+    .expect("a timed track");
     for (at, latency) in [100, 150, 200].into_iter().enumerate() {
         writer
             .update_at(&latency, millis(at as u64))
             .expect("write");
     }
 
-    let subscriber = Node::new(endpoint().await, LiveLayout::default().config());
+    let subscriber = Node::new(
+        endpoint().await,
+        iroh_live::NodeConfig::default().with_publish_own_paths(),
+    );
     let subscription = step(
         "subscribed in time",
         subscriber.subscribe(&path, Reach::Direct(publisher.id())),

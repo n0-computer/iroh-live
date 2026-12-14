@@ -26,8 +26,12 @@ rings the caller back, which shows this side to it, and subscribes to the
 caller's side. Hanging up takes the peer out of the audience again, which
 ends its read.
 
-`iroh_live::calls::Calls` implements this. Its `ticket()` names this side,
-for a peer to call, and `next_ring()` waits for a peer that rings. `irl call`
+`iroh_live::calls::Calls` implements this. `Calls::new(&node)` publishes this
+side under the node's convention and keeps it published while the service
+lives, and `side()` returns it. Each side publishes into the other node, so
+both nodes need `NodeConfig::with_publish_own_paths()`, or a call fails with
+`calls::Error::NotGranted`. Its `ticket()` names this side, for a peer to
+call, and `next_ring()` waits for a peer that rings. `irl call`
 and the [Android demo](../advanced/android.md) use the same convention, so
 they can call each other. A policy that admits only contacts also keeps
 strangers from ringing.

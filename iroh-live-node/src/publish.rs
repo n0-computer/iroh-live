@@ -204,8 +204,8 @@ impl<'a> PublishBuilder<'a> {
     ///
     /// ```no_run
     /// # fn run(node: iroh_live_node::Node) -> Result<(), Box<dyn std::error::Error>> {
-    /// let latency = node.publish("control").build_value::<u64>("latency")?;
-    /// latency.broadcast().update(&150)?;
+    /// let publication = node.publish("control").build_value::<u64>("latency")?;
+    /// publication.broadcast().update(&150)?;
     /// # Ok(())
     /// # }
     /// ```

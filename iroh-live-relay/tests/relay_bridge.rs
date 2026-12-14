@@ -1071,9 +1071,11 @@ async fn a_session_subscription_never_reads_a_relay_copying_the_identity() {
         endpoint: alice_endpoint,
         node: alice,
         router: _alice_router,
-    } = TestNode::spawn(LiveLayout::default().config()).await;
-    let publication = alice
-        .publish(live_path(alice.id(), "cam"), Audience::Granted)
+    } = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    let publication: iroh_live_node::Publication = alice
+        .publish_at(live_path(alice.id(), "cam"))
+        .audience(Audience::Granted)
+        .build()
         .expect("publish");
     let _writer = counter(publication.broadcast(), 0);
     let _alice_link = attached(&alice, &relay).await;

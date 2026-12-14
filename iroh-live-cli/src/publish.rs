@@ -5,7 +5,7 @@
 //! `--reencode` or an encoding flag.
 
 use iroh_live::{
-    layout::LiveLayout,
+    Publication,
     media::{LocalBroadcast, SlotState},
 };
 use n0_error::Result;
@@ -50,12 +50,14 @@ pub(crate) fn run(mut args: PublishArgs, rt: &tokio::runtime::Runtime) -> Result
 }
 
 /// Opens the devices, publishes them, and prints the ticket.
-async fn setup_capture(args: &PublishArgs) -> Result<(SharedNode, LocalBroadcast, String)> {
+async fn setup_capture(
+    args: &PublishArgs,
+) -> Result<(SharedNode, Publication<LocalBroadcast>, String)> {
     let node = transport::bind_transport(&args.transport).await?;
-    let (node, (broadcast, ticket)) = transport::with_node(node, async |node| {
-        let broadcast: LocalBroadcast =
-            LiveLayout::default().publish(node, &args.transport.name)?;
-        source::configure(&broadcast, &args.capture, None).await?;
+    let (node, (publication, ticket)) = transport::with_node(node, async |node| {
+        let publication: Publication<LocalBroadcast> =
+            node.publish(&args.transport.name).build()?;
+        source::configure(publication.broadcast(), &args.capture, None).await?;
         let ticket = transport::advertise(node, &args.transport)?;
         // `--test-source` overrides both flags, so log what was opened.
         info!(
@@ -64,27 +66,27 @@ async fn setup_capture(args: &PublishArgs) -> Result<(SharedNode, LocalBroadcast
             audio = %args.capture.audio_arg(),
             "publishing"
         );
-        Ok((broadcast, ticket))
+        Ok((publication, ticket))
     })
     .await?;
-    Ok((node, broadcast, ticket))
+    Ok((node, publication, ticket))
 }
 
 /// Publishes capture devices, optionally alongside a preview window.
 fn publish_capture(args: &PublishArgs, rt: &tokio::runtime::Runtime) -> Result {
-    let (node, broadcast, ticket) = rt.block_on(setup_capture(args))?;
+    let (node, publication, ticket) = rt.block_on(setup_capture(args))?;
 
     if !args.preview {
         let plays_once = matches!(
             args.capture.video_source(),
             Some(VideoSourceSpec::File { looping: false, .. })
         );
-        return wait_for_ctrl_c(rt, node, broadcast, plays_once);
+        return wait_for_ctrl_c(rt, node, publication, plays_once);
     }
 
     // eframe takes the main thread. The guard keeps the runtime entered.
     let _guard = rt.enter();
-    preview::run(node, broadcast, ticket, args)
+    preview::run(node, publication, ticket, args)
 }
 
 /// Holds the broadcast and its sources open until the user interrupts.
@@ -94,12 +96,12 @@ fn publish_capture(args: &PublishArgs, rt: &tokio::runtime::Runtime) -> Result {
 fn wait_for_ctrl_c(
     rt: &tokio::runtime::Runtime,
     node: SharedNode,
-    broadcast: LocalBroadcast,
+    publication: Publication<LocalBroadcast>,
     plays_once: bool,
 ) -> Result {
     println!("press Ctrl+C to stop");
     rt.block_on(async move {
-        let mut status = broadcast.status();
+        let mut status = publication.broadcast().status();
         let ended = status.wait_for(|status| {
             [&status.video, &status.audio]
                 .iter()
@@ -109,7 +111,10 @@ fn wait_for_ctrl_c(
             result = crate::shutdown::ctrl_c() => result?,
             _ = ended, if plays_once => info!("the file ended"),
         }
-        Teardown::new(node).with_broadcast(broadcast).run().await;
+        Teardown::new(node)
+            .with_publication(publication)
+            .run()
+            .await;
         Ok(())
     })
 }
@@ -120,7 +125,10 @@ mod preview {
     //! The picker swaps the device without restarting the broadcast.
 
     use eframe::egui;
-    use iroh_live::media::{LocalBroadcast, VideoSource};
+    use iroh_live::{
+        Publication,
+        media::{LocalBroadcast, VideoSource},
+    };
     use moq_ext_egui::{
         VideoView,
         overlay::{DebugOverlay, StatCategory, fit_to_aspect},
@@ -140,12 +148,13 @@ mod preview {
     /// Opens the preview window and runs it until it closes.
     pub(super) fn run(
         node: SharedNode,
-        broadcast: LocalBroadcast,
+        publication: Publication<LocalBroadcast>,
         ticket: String,
         args: &PublishArgs,
     ) -> Result {
         let capture = args.capture.clone();
-        let teardown = Teardown::new(node).with_broadcast(broadcast.clone());
+        let broadcast = publication.broadcast().clone();
+        let teardown = Teardown::new(node).with_publication(publication);
         crate::ui::run_window(
             "irl publish",
             args.fullscreen,

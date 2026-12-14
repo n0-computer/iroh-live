@@ -35,9 +35,24 @@ keep the router alive. See [Nodes, sessions and routes](../advanced/nodes.md#mou
 
 The policy of this node or the other one refused the peer. A filter, such as
 a contact list, covers both directions, so it also stops this node from
-dialing a stranger. `NodeConfig::default()` lets peers publish nothing, so a
-peer that publishes into it, such as a caller, needs `LiveLayout::config()`.
-See [Control access](../advanced/control-access.md).
+dialing a stranger. See [Control access](../advanced/control-access.md).
+
+### A subscribe fails with `NotGranted`, or a call with `calls::Error::NotGranted`
+
+`NodeConfig::default()` lets peers publish nothing into the node, so a peer
+that publishes into it, such as the other side of a call, is refused. Build
+the node with `NodeConfig::default().with_publish_own_paths()`, which lets
+each peer publish at its own paths. Two peers on different path conventions
+also refuse each other, since each looks for the other's broadcasts under its
+own.
+
+### A broadcast is unpublished as soon as it is published
+
+The last handle of the `Publication` dropped. `let _ =
+node.publish("cam").build::<B>()?` drops it at once, and so does a handle
+that a helper function returns to nobody. Bind the handle to a name and keep
+it for as long as the broadcast should stay published. The node logs at debug
+level when a publication ends right after it started.
 
 ## Picture and sound
 

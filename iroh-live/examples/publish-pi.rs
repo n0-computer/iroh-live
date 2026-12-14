@@ -26,8 +26,7 @@ fn main() {
 use iroh::protocol::Router;
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 use iroh_live::{
-    EndpointConfig, Node,
-    layout::LiveLayout,
+    EndpointConfig, Node, NodeConfig, Publication,
     media::{LocalBroadcast, RpicamConfig, rpicam_h264, video::Size},
 };
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
@@ -45,16 +44,16 @@ async fn main() -> n0_error::Result {
     tracing_subscriber::fmt::init();
 
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let layout = LiveLayout::default();
-    let node = Node::new(endpoint.clone(), layout.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     let router = node.mount(Router::builder(endpoint)).spawn();
-    // Published while `broadcast` lives, or until the node shuts down.
-    let broadcast: LocalBroadcast = layout.publish(&node, BROADCAST)?;
+    // Published while `publication` lives, or until the node shuts down.
+    let publication: Publication<LocalBroadcast> = node.publish(BROADCAST).build()?;
+    let broadcast = publication.broadcast();
     // The default keyframe interval is one second, so a new viewer waits up
     // to a second for a picture.
     let config = RpicamConfig::new(Size::new(640, 360), 30);
     broadcast.set_encoded_video(rpicam_h264(config)?)?;
-    println!("{}", layout.ticket(node.id(), BROADCAST)?);
+    println!("{}", publication.ticket());
 
     info!("publishing, press Ctrl-C to stop");
     tokio::signal::ctrl_c().await?;
