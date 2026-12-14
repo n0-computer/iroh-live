@@ -73,6 +73,34 @@ An egui update cannot await, so `Pending::spawn` runs a future such as a dial
 on the runtime, and the window calls `poll()` on each frame until the result
 is there. The [call tutorial](../guides/call-app.md) puts these together.
 
+## Draw in Bevy
+
+The `moq-ext-bevy` crate draws frames into Bevy textures, with the renderer
+on Bevy's own wgpu device. It is a workspace of its own, since Bevy is large,
+so build it with `--manifest-path moq-ext-bevy/Cargo.toml`. Add
+`VideoTexturePlugin`, and give an entity a `VideoTexture`. With a
+`StandardMaterial` on the entity, the video becomes its base color texture:
+
+```rust,ignore
+use bevy::prelude::*;
+use iroh_live::media::Player;
+use moq_ext_bevy::VideoTexture;
+
+fn spawn(
+    commands: &mut Commands,
+    mesh: Mesh3d,
+    material: MeshMaterial3d<StandardMaterial>,
+    player: Player,
+) {
+    // The component keeps the player, and its sound, playing.
+    commands.spawn((mesh, material, VideoTexture::from_player(player)));
+}
+```
+
+`TokioPlugin` enters a Tokio runtime on the threads that run systems, so a
+system can start a player. The crate's `room` example shows the camera of
+every member of a room on a grid of tiles.
+
 ## Other toolkits
 
 A toolkit that shares a wgpu device can draw the renderer's texture directly.
