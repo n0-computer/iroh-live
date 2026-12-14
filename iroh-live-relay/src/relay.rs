@@ -108,6 +108,7 @@ impl Relay {
         relay_config.web.http.listen = Some(http_bind);
         // The viewer serves every path, so the WebSocket fallback is off.
         relay_config.web.ws = false;
+        relay_config.drain_timeout = Some(config.drain_timeout.into());
         let mut moq = moq_relay::Relay::load(relay_config)
             .await
             .map_err(relay_error)?;

@@ -28,8 +28,8 @@ iroh-live relay listening at http://localhost:4443
   needs a browser with WebTransport: Chromium, or Firefox 153+
 ```
 
-The first SIGINT or SIGTERM drains every session, iroh clients' too, with a GOAWAY, and a
-second one ends the media relay at once.
+The first SIGINT or SIGTERM drains every session, iroh clients' too, with a GOAWAY, closes those still open after `--drain-timeout`, and a
+second signal ends the media relay at once.
 
 ## Flags
 
@@ -46,6 +46,7 @@ second one ends the media relay at once.
 | `--auth-own-paths <WHO>` | `none` | Lets these iroh clients also publish at their own paths: `none` or `everyone`, see [Private](#private) |
 | `--max-session <DURATION>` | `24h` | Bounds how long a session admitted with a token lasts |
 | `--max-token-lifetime <DURATION>` | `30d` | Refuses JWTs and chains that stay valid for longer, from when they are presented. `never` accepts any lifetime, and tokens that never expire |
+| `--drain-timeout <DURATION>` | `10s` | Bounds how long a session stays after its GOAWAY, at shutdown or when asked to reconnect |
 | `--open-pulls` | off | Lets any session that may read a ticket's path make the media relay pull it, see [Pulls](#pulls) |
 | `-h`, `--help` | | Prints the flags |
 
@@ -117,8 +118,8 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   so then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
   bound the media relay sends an iroh client a GOAWAY, and the client dials
-  a new session with its token while the old one serves for up to ten
-  seconds, moq-relay's drain timeout. The client sees no refusal. An unidentified client gets no GOAWAY: moq-relay
+  a new session with its token while the old one serves for up to
+  `--drain-timeout`. The client sees no refusal. An unidentified client gets no GOAWAY: moq-relay
   closes its session as expired, and the viewer dials again. The bound runs
   from the session's first admission, so a fresh token an unidentified client presents
   in band does not extend it. When an iroh client's token expires first, the

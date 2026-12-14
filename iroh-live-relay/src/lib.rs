@@ -163,6 +163,10 @@ pub struct Config {
     /// Bounds the pulls the media relay holds and starts.
     #[arg(skip)]
     pub pull_limits: PullLimits,
+
+    /// Bounds how long a session may stay after its GOAWAY, at shutdown or when asked to reconnect.
+    #[arg(long, value_name = "DURATION", default_value = "10s", value_parser = humantime::parse_duration)]
+    pub drain_timeout: Duration,
 }
 
 /// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags.
@@ -462,6 +466,7 @@ mod tests {
             config.auth.max_session,
             parse(&[]).unwrap().auth.max_session
         );
+        assert_eq!(config.drain_timeout, moq_relay::DEFAULT_DRAIN_TIMEOUT);
     }
 
     #[test]
