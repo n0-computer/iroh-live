@@ -32,7 +32,7 @@ function startWatch(name: string) {
 }
 
 function goBack() {
-  watch.url = "";
+  watch.url = undefined;
   player.classList.remove("active");
   landing.style.display = "";
   nameInput.focus();
