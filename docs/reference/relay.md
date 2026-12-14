@@ -28,8 +28,8 @@ iroh-live relay listening at http://localhost:4443
   needs a browser with WebTransport: Chromium, or Firefox 153+
 ```
 
-The first SIGINT or SIGTERM drains the sessions of unidentified clients, and a second one ends
-the media relay at once.
+The first SIGINT or SIGTERM drains every session, iroh clients' too, with a GOAWAY, and a
+second one ends the media relay at once.
 
 ## Flags
 
@@ -117,8 +117,8 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   so then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
   bound the media relay sends an iroh client a GOAWAY, and the client dials
-  a new session with its token while the old one serves for up to five
-  seconds. The client sees no refusal. An unidentified client gets no GOAWAY: moq-relay
+  a new session with its token while the old one serves for up to ten
+  seconds, moq-relay's drain timeout. The client sees no refusal. An unidentified client gets no GOAWAY: moq-relay
   closes its session as expired, and the viewer dials again. The bound runs
   from the session's first admission, so a fresh token an unidentified client presents
   in band does not extend it. When an iroh client's token expires first, the
@@ -192,7 +192,7 @@ iroh session is decided again:
 - A session whose token no longer verifies closes as unauthorized.
 - A session whose token still verifies but now grants something else, more
   or less, gets a GOAWAY. The client's new session gets the new grant, and
-  the old one serves until then, for at most five seconds.
+  the old one serves until then, for at most ten seconds.
 - A session whose grant stays the same keeps serving until the new
   decision's expiry, or `--max-session` if that comes first. An embedded
   policy that sets an earlier expiry thus ends the session then. A session

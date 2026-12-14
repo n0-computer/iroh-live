@@ -3,9 +3,6 @@
 //! [`admit`] decides each moq-relay admission with
 //! [`Access::decide_unidentified`], mounts and pulls a named ticket, and holds
 //! the grant on a lease that it updates or revokes as the access changes.
-//!
-//! TODO(upstream): with a verified identity on `moq_auth::Request`, iroh
-//! sessions could use these admissions too.
 
 use std::{
     collections::HashMap,
