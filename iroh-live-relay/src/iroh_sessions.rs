@@ -8,6 +8,7 @@
 use std::{pin::Pin, time::SystemTime};
 
 use iroh::{
+    EndpointId,
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
@@ -16,7 +17,7 @@ use iroh_live_node::{
     policy::{self, Authorization, Event, PeerRequest},
 };
 use moq_auth::lease;
-use moq_net::{Prefix, SessionError};
+use moq_net::SessionError;
 use moq_relay::{auth::Auth, cluster::Cluster};
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -150,15 +151,15 @@ impl IrohSessions {
         let mut access_changes = self.access.changes();
         access_changes.mark_unchanged();
         let admitted = match &requested {
-            None => self.decide(&dialed).await.map(|authorization| {
-                let recheck = vec![Decided::new(authorization.grant.clone(), &dialed)];
-                (authorization, false, recheck)
-            }),
+            None => self
+                .decide(&dialed)
+                .await
+                .map(|authorization| (authorization, false, true)),
             Some((_, ticket, at_ticket)) => self.decide_ticket(&dialed, ticket, at_ticket).await,
         };
         // Refuse an already-expired decision, or the session would loop on
         // reconnects.
-        let admitted = admitted.and_then(|(authorization, reads_ticket, decided)| {
+        let admitted = admitted.and_then(|(authorization, reads_ticket, own_decided)| {
             if authorization
                 .expires
                 .is_some_and(|expires| expires <= SystemTime::now())
@@ -166,9 +167,9 @@ impl IrohSessions {
                 return Err(policy::Rejection::new("the authorization expired")
                     .with_code(SessionError::Expired));
             }
-            Ok((authorization, reads_ticket, decided))
+            Ok((authorization, reads_ticket, own_decided))
         });
-        let (authorization, reads_ticket, recheck) = match admitted {
+        let (authorization, reads_ticket, own_decided) = match admitted {
             Ok(admitted) => admitted,
             Err(rejection) => {
                 info!(
@@ -182,28 +183,26 @@ impl IrohSessions {
         };
         // A session that presents a credential ends at `--max-session` from now.
         let start = session.presents_credential().then(SystemTime::now);
-        let grant = &authorization.grant;
-        // Under the owned roots the client publishes only at its own paths.
-        let own_publish = paths::own_publish(&grant.publish, "", Some(peer));
-        let mut leased = moq_auth::Grant::new(own_publish.clone(), grant.subscribe.clone());
-        leased.root = Some(String::new());
-        // The ticket's broadcast at its name, if the decision at the ticket's
-        // path allows it. A session whose ticket cannot be mounted there is
-        // refused, so it never reads what others publish at the name.
-        if let Some((name, ticket, _)) = &requested
-            && reads_ticket
-            && let Ok(alias) = name.parse::<Prefix>()
-        {
-            leased.subscribe.path.extend([alias]);
-            leased
-                .mounts
-                .insert(name.clone(), ticket.path().to_string());
-        }
+        // A session whose ticket cannot be mounted at its name is refused, so
+        // it never reads what others publish there.
+        let mounted = requested
+            .as_ref()
+            .filter(|_| reads_ticket)
+            .map(|(name, ticket, _)| (name.as_str(), ticket));
+        let leased = leased_grant(&authorization.grant, peer, mounted);
+        let recheck = Recheck {
+            peer,
+            ticket: requested.as_ref().map(|(name, ticket, at_ticket)| {
+                (reauthorize(at_ticket), name.clone(), ticket.clone())
+            }),
+            dialed: own_decided.then(|| reauthorize(&dialed)),
+            admitted: leased.clone(),
+        };
         // Under --auth-url moq-relay's admissions go to the auth server, which
         // never decides iroh clients.
         let mut request = self.auth.request(moq_auth::Transport::Embedded, &path);
         request.identity = Some(peer.to_string());
-        let (lease, consumer) = lease::Producer::new(leased);
+        let (lease, consumer) = lease::Producer::new(leased.clone());
         let scoped = moq_relay::auth::Lease::new(&path, consumer)
             .and_then(|consumer| self.cluster.scope(consumer, &request));
         let scoped = match scoped {
@@ -248,7 +247,7 @@ impl IrohSessions {
         // The session also ends with the decision that allowed its pull.
         let pull_expires = pull.as_ref().and_then(|pull| pull.expires);
         let expires = earliest(authorization.expires, pull_expires);
-        info!(%path, grant = ?authorization.grant, publish = ?own_publish, reads_ticket, ?expires, bounded = start.is_some(), "iroh client admitted");
+        info!(%path, grant = ?authorization.grant, publish = ?leased.publish.path, reads_ticket, ?expires, bounded = start.is_some(), "iroh client admitted");
         Ok(Admitted {
             handshake,
             scoped,
@@ -274,19 +273,19 @@ impl IrohSessions {
     ///
     /// The dialed path's decision may reject without refusing the session;
     /// `at_ticket` must admit it. Returns the authorization, whether the
-    /// session reads the ticket, and the decisions that admitted it.
+    /// session reads the ticket, and whether the dialed path's decision admitted it.
     async fn decide_ticket(
         &self,
         dialed: &PeerRequest,
         ticket: &BroadcastTicket,
         at_ticket: &PeerRequest,
-    ) -> Result<(Authorization, bool, Vec<Decided>), policy::Rejection> {
+    ) -> Result<(Authorization, bool, bool), policy::Rejection> {
         let mount = self.decide(at_ticket).await?;
         let reads_ticket = mount.grant.allows_subscribe(ticket.path().as_str());
-        let mut decided = vec![Decided::new(mount.grant.clone(), at_ticket)];
+        let mut own_decided = false;
         let own = match self.decide(dialed).await {
             Ok(own) => {
-                decided.push(Decided::new(own.grant.clone(), dialed));
+                own_decided = true;
                 own
             }
             Err(rejection) => {
@@ -303,20 +302,21 @@ impl IrohSessions {
                 expires: earliest(mount.expires, own.expires),
             },
             reads_ticket,
-            decided,
+            own_decided,
         ))
     }
 
     /// Holds an admitted session's `lease` until the session ends, rechecking it on each access change.
     ///
     /// On an access change the decisions in `recheck` are made again and their
-    /// earliest expiry, capped by the pull's, becomes the new end. At its end
-    /// the lease asks the session to reconnect, and a rejection revokes it.
+    /// earliest expiry, capped by the pull's, becomes the new end. A narrower
+    /// grant applies in place at once, and a wider one asks the session to
+    /// reconnect, as does its end. A rejection revokes the lease.
     async fn hold(
         &self,
         lease: lease::Producer,
         end: SessionEnd,
-        recheck: &[Decided],
+        recheck: &Recheck,
         access_changes: watch::Receiver<u64>,
     ) {
         let SessionEnd {
@@ -324,7 +324,8 @@ impl IrohSessions {
             start,
             pull_expires,
         } = end;
-        let mut access_changes = (!recheck.is_empty()).then_some(access_changes);
+        let mut access_changes = Some(access_changes);
+        let mut current = recheck.admitted.clone();
         // Runs beside the deadline and the shutdown, so a slow policy delays
         // neither. A newer change replaces it.
         let mut deciding: Option<Pin<Box<dyn Future<Output = Redecided> + Send + '_>>> = None;
@@ -357,7 +358,7 @@ impl IrohSessions {
                         access_changes = None;
                         continue;
                     }
-                    deciding = Some(Box::pin(self.decide_again(recheck, expires)));
+                    deciding = Some(Box::pin(self.decide_again(recheck)));
                 }
                 decided = async {
                     match deciding.as_mut() {
@@ -366,14 +367,25 @@ impl IrohSessions {
                     }
                 } => {
                     deciding = None;
-                    match decided {
+                    let redecided = match decided {
                         Err(reason) => break reason,
-                        Ok(now) if earliest(now, pull_expires) != expires => {
-                            let now = earliest(now, pull_expires);
-                            info!(expires = ?now, "the access changed the session's expiry");
-                            expires = now;
-                        }
-                        Ok(_) => {}
+                        Ok(None) => continue,
+                        Ok(Some(redecided)) => redecided,
+                    };
+                    let now = earliest(redecided.expires, pull_expires);
+                    if now != expires {
+                        info!(expires = ?now, "the access changed the session's expiry");
+                        expires = now;
+                    }
+                    if redecided.grant == current {
+                        debug!("the access changed, and the session's grant did not");
+                    } else if widens(&recheck.admitted, &redecided.grant) {
+                        info!(grant = ?redecided.grant, "the access widened the session's grant, asking the client to reconnect");
+                        break lease::Reason::Reconnect;
+                    } else {
+                        info!(grant = ?redecided.grant, "the access narrowed the session's grant, applying it now");
+                        lease.update(redecided.grant.clone());
+                        current = redecided.grant;
                     }
                 }
             }
@@ -383,45 +395,65 @@ impl IrohSessions {
 }
 
 impl IrohSessions {
-    /// Makes the decisions in `recheck` again, and returns their earliest expiry.
+    /// Makes the decisions in `recheck` again, and returns the lease's grant and their earliest expiry.
     ///
-    /// A policy that times out leaves the session serving until `current`.
+    /// A policy that times out leaves the session as it is.
     ///
     /// # Errors
     ///
-    /// Returns how to end the session if a decision now rejects it or changed its grant.
-    async fn decide_again(&self, recheck: &[Decided], current: Option<SystemTime>) -> Redecided {
+    /// Returns why the lease ends if a decision now rejects the session.
+    async fn decide_again(&self, recheck: &Recheck) -> Redecided {
         let mut expires = None;
-        for decided in recheck {
-            let decision = self.decide(&decided.request).await;
-            if let Err(rejection) = &decision
-                && matches!(rejection.code(), SessionError::Timeout)
-            {
-                warn!(
-                    timeout = ?DECIDE_TIMEOUT,
-                    "the policy did not decide the session again in time, keeping it as it is",
-                );
-                return Ok(current);
+        let mut mounted = None;
+        if let Some((request, name, ticket)) = &recheck.ticket {
+            let Some(mount) = redecided(self.decide(request).await)? else {
+                return Ok(None);
+            };
+            expires = earliest(expires, mount.expires);
+            if mount.grant.allows_subscribe(ticket.path().as_str()) {
+                mounted = Some((name.as_str(), ticket));
             }
-            expires = earliest(expires, reauthorized(&decision, &decided.grant)?);
         }
-        debug!("the access changed, and the session's grant did not");
-        Ok(expires)
+        let own = match &recheck.dialed {
+            Some(request) => {
+                let Some(own) = redecided(self.decide(request).await)? else {
+                    return Ok(None);
+                };
+                expires = earliest(expires, own.expires);
+                own.grant
+            }
+            None => Grant::default(),
+        };
+        Ok(Some(Redecision {
+            grant: leased_grant(&own, recheck.peer, mounted),
+            expires,
+        }))
     }
 }
 
-/// A live session's decisions made again: until when it serves, or why its lease ends.
-type Redecided = Result<Option<SystemTime>, lease::Reason>;
+/// A live session's decisions made again: `None` if the policy timed out, or why its lease ends.
+type Redecided = Result<Option<Redecision>, lease::Reason>;
 
-/// Returns the new expiry of a session admitted with `admitted`, if its grant is unchanged.
+/// The lease's grant and expiry from a live session's decisions made again.
+struct Redecision {
+    grant: moq_auth::Grant,
+    expires: Option<SystemTime>,
+}
+
+/// Returns the authorization of a decision made again, or `None` if the policy timed out.
 ///
 /// # Errors
 ///
-/// Returns why the lease ends otherwise: a rejection revokes it, and any
-/// changed grant asks the client to reconnect, so a narrower grant serves
-/// until moq-relay's drain timeout at most.
-fn reauthorized(decision: &policy::Decision, admitted: &Grant) -> Redecided {
+/// Returns why the lease ends if the policy rejects the session.
+fn redecided(decision: policy::Decision) -> Result<Option<Authorization>, lease::Reason> {
     match decision {
+        Err(rejection) if matches!(rejection.code(), SessionError::Timeout) => {
+            warn!(
+                timeout = ?DECIDE_TIMEOUT,
+                "the policy did not decide the session again in time, keeping it as it is",
+            );
+            Ok(None)
+        }
         Err(rejection) => {
             info!(
                 reason = rejection.reason(),
@@ -433,36 +465,57 @@ fn reauthorized(decision: &policy::Decision, admitted: &Grant) -> Redecided {
                 _ => lease::Reason::Refused,
             })
         }
-        Ok(authorization) if authorization.grant != *admitted => {
-            info!(
-                grant = ?authorization.grant,
-                "the access changed the session's grant, asking the client to reconnect",
-            );
-            Err(lease::Reason::Reconnect)
-        }
-        Ok(authorization) => Ok(authorization.expires),
+        Ok(authorization) => Ok(Some(authorization)),
     }
 }
 
-/// A decision about a live session, made again when the access changes.
-struct Decided {
-    request: PeerRequest,
-    /// The grant the decision gave when the session was admitted.
-    grant: Grant,
+/// Returns the lease's grant for a session that `grant` admits, reading `mounted` at its name.
+///
+/// Under the owned roots the client publishes only at its own paths.
+fn leased_grant(
+    grant: &Grant,
+    peer: EndpointId,
+    mounted: Option<(&str, &BroadcastTicket)>,
+) -> moq_auth::Grant {
+    let own_publish = paths::own_publish(&grant.publish, "", Some(peer));
+    let mut leased = moq_auth::Grant::new(own_publish, grant.subscribe.clone());
+    leased.root = Some(String::new());
+    if let Some((name, ticket)) = mounted {
+        crate::pull::mount(&mut leased, name, ticket);
+    }
+    leased
 }
 
-impl Decided {
-    /// Creates the decision that `request` made with `grant`.
-    fn new(grant: Grant, request: &PeerRequest) -> Self {
-        Self {
-            request: PeerRequest::new(
-                *request.peer(),
-                request.request().clone(),
-                Event::Reauthorize,
-            ),
-            grant,
-        }
-    }
+/// Reports whether `grant` reaches past `admitted`, which bounds the session's origins.
+///
+/// A mount `grant` drops does not widen it; moq-relay closes the session then.
+fn widens(admitted: &moq_auth::Grant, grant: &moq_auth::Grant) -> bool {
+    !admitted.publish.path.covers(&grant.publish.path)
+        || !admitted.subscribe.path.covers(&grant.subscribe.path)
+        || grant
+            .mounts
+            .iter()
+            .any(|(at, target)| admitted.mounts.get(at) != Some(target))
+}
+
+/// What a live session is decided again on when the access changes.
+struct Recheck {
+    peer: EndpointId,
+    /// The request at the ticket's path, the ticket's name and the ticket, for a session that names one.
+    ticket: Option<(PeerRequest, String, BroadcastTicket)>,
+    /// The request at the dialed path, unless a ticket's session was admitted without its rights.
+    dialed: Option<PeerRequest>,
+    /// The lease's grant at admission, which bounds the session's origins.
+    admitted: moq_auth::Grant,
+}
+
+/// Returns `request` as the access change that decides it again.
+fn reauthorize(request: &PeerRequest) -> PeerRequest {
+    PeerRequest::new(
+        *request.peer(),
+        request.request().clone(),
+        Event::Reauthorize,
+    )
 }
 
 /// When an admitted session ends.
@@ -488,8 +541,8 @@ struct Admitted {
     /// Drives the session's grant: revoked to end it.
     lease: lease::Producer,
     end: SessionEnd,
-    /// The decisions to make again when the access changes.
-    recheck: Vec<Decided>,
+    /// What to decide again when the access changes.
+    recheck: Recheck,
     /// Sees the access changes since the session was decided.
     access_changes: watch::Receiver<u64>,
     /// The pull of the ticket the session named, held while the session runs.
@@ -524,49 +577,52 @@ impl ProtocolHandler for IrohSessions {
 mod tests {
     use std::time::Duration;
 
+    use moq_net::Prefix;
+
     use super::*;
 
-    /// A changed grant reconnects the session, a rejection closes it.
+    fn leased(publish: &[&str], subscribe: &[&str]) -> moq_auth::Grant {
+        let prefixes = |list: &[&str]| -> moq_net::Prefixes {
+            list.iter().map(|p| p.parse::<Prefix>().unwrap()).collect()
+        };
+        moq_auth::Grant::new(prefixes(publish), prefixes(subscribe))
+    }
+
     #[test]
-    fn a_changed_grant_reconnects_and_a_rejection_closes() {
-        let admitted = Grant::publish_under("tokens".parse::<Prefix>().unwrap());
-        let wider = admitted.union(&Grant::publish_under("other".parse::<Prefix>().unwrap()));
-        let decided = |grant: &Grant| -> policy::Decision { Ok(grant.clone().into()) };
-        for now in [&wider, &Grant::everything(), &Grant::subscribe_only()] {
-            assert!(matches!(
-                reauthorized(&decided(now), &admitted),
-                Err(lease::Reason::Reconnect)
-            ));
-        }
-        // A narrower grant is not a refusal, since the token still verifies.
-        assert!(matches!(
-            reauthorized(&decided(&admitted), &wider),
-            Err(lease::Reason::Reconnect)
-        ));
-        assert!(matches!(
-            reauthorized(&decided(&admitted), &admitted),
-            Ok(None)
-        ));
+    fn a_narrower_grant_does_not_widen_and_a_wider_one_does() {
+        let admitted = leased(&["studio"], &["live", "rooms"]);
+        assert!(!widens(&admitted, &admitted));
+        assert!(!widens(&admitted, &leased(&[], &["live"])));
+        assert!(!widens(&admitted, &leased(&["studio/a"], &["live/x"])));
+        assert!(widens(&admitted, &leased(&["studio", "other"], &["live"])));
+        assert!(widens(&admitted, &leased(&["studio"], &[""])));
+        let mut mounted = admitted.clone();
+        mounted.mounts.insert("cam".into(), "live/peer/cam".into());
+        assert!(widens(&admitted, &mounted));
+        assert!(!widens(&mounted, &admitted));
+    }
+
+    #[test]
+    fn a_rejection_revokes_with_its_reason_and_a_timeout_keeps_the_session() {
         let expired = policy::Rejection::new("expired").with_code(SessionError::Expired);
         assert!(matches!(
-            reauthorized(&Err(expired), &admitted),
+            redecided(Err(expired)),
             Err(lease::Reason::Expired)
         ));
         assert!(matches!(
-            reauthorized(&Err(policy::Rejection::new("gone")), &admitted),
+            redecided(Err(policy::Rejection::new("gone"))),
             Err(lease::Reason::Refused)
         ));
-    }
-
-    /// The same grant with a new expiry keeps the session, which then serves until that expiry.
-    #[test]
-    fn a_new_expiry_alone_keeps_the_session_until_then() {
-        let grant = Grant::subscribe_only();
+        let timeout = policy::Rejection::new("slow").with_code(SessionError::Timeout);
+        assert!(matches!(redecided(Err(timeout)), Ok(None)));
         let soon = SystemTime::now() + Duration::from_secs(60);
         let decision = Ok(Authorization {
-            grant: grant.clone(),
+            grant: Grant::subscribe_only(),
             expires: Some(soon),
         });
-        assert_eq!(reauthorized(&decision, &grant).ok(), Some(Some(soon)));
+        assert_eq!(
+            redecided(decision).ok().flatten().and_then(|a| a.expires),
+            Some(soon)
+        );
     }
 }

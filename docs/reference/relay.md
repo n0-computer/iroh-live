@@ -190,9 +190,10 @@ a second. A new session sees the change from that check on, and every live
 iroh session is decided again:
 
 - A session whose token no longer verifies closes as unauthorized.
-- A session whose token still verifies but now grants something else, more
-  or less, gets a GOAWAY. The client's new session gets the new grant, and
-  the old one serves until then, for at most ten seconds.
+- A session whose token still verifies but now grants less gets the
+  narrower grant at once, with no GOAWAY. One whose grant now reaches further
+  gets a GOAWAY: the client's new session gets the new grant, and the old one
+  serves its old grant until then, for at most ten seconds.
 - A session whose grant stays the same keeps serving until the new
   decision's expiry, or `--max-session` if that comes first. An embedded
   policy that sets an earlier expiry thus ends the session then. A session

@@ -190,24 +190,32 @@ type Clients = Arc<Mutex<HashMap<Client, Budget>>>;
 /// How many budgets the media relay keeps before it forgets the idle ones.
 const CLIENTS_KEPT: usize = 1024;
 
-/// Returns `cluster` with the broadcast of `ticket` mounted at `requested`.
+/// Adds the broadcast of `ticket` to `grant`, mounted and readable at `requested`.
 ///
-/// Hand it to the session that named the ticket, which then finds the pulled
-/// broadcast at `requested`. `None` if the origin refuses the mount.
+/// A name that is no valid path adds nothing.
+pub(crate) fn mount(grant: &mut moq_auth::Grant, requested: &str, ticket: &BroadcastTicket) {
+    if let Ok(alias) = requested.parse::<moq_net::Prefix>() {
+        grant.subscribe.path.extend([alias]);
+        grant
+            .mounts
+            .insert(requested.to_owned(), ticket.path().to_string());
+    }
+}
+
+/// Returns `cluster` as a session that named `ticket` at `requested` reads it.
+///
+/// The origin is the one moq-relay scopes such a session's reads to, from the
+/// grant the media relay leases it. `None` if the origin refuses the mount.
 #[cfg(feature = "test-util")]
 #[must_use]
 pub fn mounted(cluster: &Cluster, requested: &str, ticket: &BroadcastTicket) -> Option<Cluster> {
-    match cluster.origin.mount(requested, ticket.path()) {
-        Ok(origin) => {
-            let mut cluster = cluster.clone();
-            cluster.origin = origin;
-            Some(cluster)
-        }
-        Err(err) => {
-            warn!(%requested, error = %err, "cannot mount the ticket's broadcast");
-            None
-        }
-    }
+    let mut grant = moq_auth::Grant::default();
+    grant.root = Some(String::new());
+    mount(&mut grant, requested, ticket);
+    let granted = moq_relay::auth::Granted::new("/", &grant).ok()?;
+    let mut cluster = cluster.clone();
+    cluster.origin = cluster.subscriber(&granted)?;
+    Some(cluster)
 }
 
 /// The media relay's pulls, shared by every session that names a ticket.
