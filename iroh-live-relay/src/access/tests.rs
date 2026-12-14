@@ -173,7 +173,7 @@ fn a_public_wildcard_is_refused() {
 }
 
 #[test]
-fn the_token_bounds_must_be_longer_than_zero() {
+fn the_token_bounds_and_the_revocation_file_are_checked() {
     let keys = KeysFile::new();
     let key = principal();
     for short in ["0s", "1ns", "999ms"] {
@@ -183,6 +183,20 @@ fn the_token_bounds_must_be_longer_than_zero() {
     load(&["--auth-key", keys.arg(), "--max-session", "1s"]).expect("a second");
     let message = refused(&["--rcan-principal", &key, "--max-token-lifetime", "0s"]);
     assert!(message.contains("--max-token-lifetime"), "{message}");
+    let message = refused(&[
+        "--rcan-revoked",
+        "revoked.txt",
+        "--auth-public-subscribe",
+        "demo",
+    ]);
+    assert!(message.contains("--rcan-revoked"), "{message}");
+    let message = refused(&[
+        "--rcan-principal",
+        &key,
+        "--rcan-revoked",
+        "/nonexistent/revoked.txt",
+    ]);
+    assert!(message.contains("--rcan-revoked"), "{message}");
 }
 
 /// Decides an iroh client with no token under `access`.
