@@ -10,9 +10,9 @@ use iroh::{
     address_lookup::MemoryLookup,
     protocol::{Router, RouterBuilder},
 };
-use moq_net::announce;
+use moq_net::{Path, Prefix, Prefixes, announce};
 
-use crate::{Node, NodeConfig};
+use crate::{Error, Node, NodeConfig, PathConvention, PathOwnership};
 
 /// The default bound of [`step`] and [`eventually`].
 ///
@@ -159,5 +159,31 @@ impl TestNode {
     /// Panics if the router task panicked.
     pub async fn shutdown(&self) {
         self.router.shutdown().await.expect("router task panicked");
+    }
+}
+
+/// Puts a peer's broadcasts at `stage/<peer>/<name>`: a convention other than the live paths.
+#[derive(Debug, Clone)]
+pub struct StagePaths;
+
+impl PathConvention for StagePaths {
+    fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
+        Ok(format!("stage/{publisher}/{name}").try_into()?)
+    }
+}
+
+impl PathOwnership<EndpointId> for StagePaths {
+    fn domain(&self) -> Prefixes {
+        Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
+    }
+
+    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
+        Prefixes::from(format!("stage/{peer}").parse::<Prefix>().expect("a prefix"))
+    }
+
+    fn owner_of(&self, path: &str) -> Option<EndpointId> {
+        let (peer, name) = path.strip_prefix("stage/")?.split_once('/')?;
+        let id: EndpointId = peer.parse().ok()?;
+        (id.to_string() == peer && !name.is_empty()).then_some(id)
     }
 }

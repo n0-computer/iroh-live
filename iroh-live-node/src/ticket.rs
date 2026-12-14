@@ -28,8 +28,12 @@ const SELF_SEGMENT: &str = "~";
 /// percent-encoded. Parsing accepts the id in base32 of either case, or in
 /// lowercase hex. Serde uses the string form.
 ///
-/// A ticket says nothing about layouts: the path is whatever the publisher
-/// published at.
+/// A ticket says nothing about path conventions: the path is whatever the
+/// publisher published at. [`Node::subscribe_ticket`](crate::Node::subscribe_ticket)
+/// lets the ticket's peer publish the path on the viewer's node only where
+/// the viewer's convention gives the peer that path, so it works between
+/// nodes that share a convention, or for a path the viewer's policy already
+/// grants the peer.
 ///
 /// # Examples
 ///
