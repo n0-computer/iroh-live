@@ -5201,6 +5201,7 @@ dependencies = [
  "iroh",
  "kio",
  "moq-net",
+ "moq-transport-noq",
  "n0-error",
  "rind-rustls",
  "rustls",

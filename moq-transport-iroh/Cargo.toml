@@ -16,6 +16,8 @@ bytes = "1"
 iroh = { workspace = true }
 kio = { workspace = true }
 moq-net = { workspace = true }
+# The streams, send groups and ALPNs. Default features off: no crypto backend.
+moq-transport-noq = { workspace = true }
 n0-error = "1.0.3"
 tracing = "0.1.44"
 

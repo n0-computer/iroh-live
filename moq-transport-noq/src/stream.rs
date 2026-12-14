@@ -40,8 +40,8 @@ pub struct SendStream {
 }
 
 impl SendStream {
-    /// Wraps `stream`, scheduled by `options`.
-    pub(crate) fn new(stream: noq::SendStream, options: SendOptions<'_, SendGroup>) -> Self {
+    /// Wraps a noq `stream` for moq-net, scheduled by `options`.
+    pub fn new(stream: noq::SendStream, options: SendOptions<'_, SendGroup>) -> Self {
         // RFC 9218 incremental: streams of one urgency share the bytes round
         // robin even when the transport config makes streams non-incremental
         // by default.
@@ -186,8 +186,8 @@ pub struct RecvStream {
 }
 
 impl RecvStream {
-    /// Wraps `stream` for moq-net.
-    pub(crate) fn buffered(stream: noq::RecvStream) -> poll::Buffered<Self> {
+    /// Wraps a noq `stream` for moq-net.
+    pub fn buffered(stream: noq::RecvStream) -> poll::Buffered<Self> {
         poll::Buffered::new(Self { stream })
     }
 }

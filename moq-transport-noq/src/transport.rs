@@ -381,10 +381,19 @@ impl poll::Session for Transport {
     }
 }
 
-/// A connection's statistics, and those of its first path.
-struct Metrics {
+/// A connection's statistics and one path's, as moq-net reads them.
+#[derive(Debug, Clone)]
+pub struct Metrics {
     stats: ConnectionStats,
     path: Option<PathStats>,
+}
+
+impl Metrics {
+    /// Returns the metrics of a connection's `stats` and its `path`'s.
+    #[must_use]
+    pub fn new(stats: ConnectionStats, path: Option<PathStats>) -> Self {
+        Self { stats, path }
+    }
 }
 
 impl moq_net::transport::Metrics for Metrics {
@@ -408,7 +417,7 @@ impl moq_net::transport::Metrics for Metrics {
         self.path.map(|path| path.rtt)
     }
 
-    /// Returns the congestion window over the round trip of the first path.
+    /// Returns the congestion window over the round trip of the path.
     fn estimated_send_rate(&self) -> Option<moq_net::bandwidth::Rate> {
         let path = self.path?;
         let rtt = path.rtt.as_secs_f64();

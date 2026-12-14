@@ -61,7 +61,7 @@ pub use self::{
     error::{Error, TransportError},
     group::SendGroup,
     stream::{RecvStream, SendStream},
-    transport::Transport,
+    transport::{Metrics, Transport},
 };
 
 /// How long a connection may take to open its MoQ session, dialed or accepted.
@@ -72,12 +72,10 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The newest MoQ version a dial offers: moq-lite-06.
 ///
-/// A server accepts every ALPN in [`alpns`], moq-lite-07 included, but a dial
-/// stays on moq-lite-06, as `moq-transport-iroh`'s does. On moq-lite-07 the
-/// dialing side closes its own session when its origin announces a broadcast
-/// outside the publish grant the peer answered its credential with, so a
-/// client that publishes everything its origin holds to a relay whose token
-/// covers fewer paths would end the session.
+/// A server accepts every ALPN in [`alpns`], moq-lite-07 included. On
+/// moq-lite-07 the dialing side closes its own session when its origin
+/// announces a broadcast outside the peer's publish grant, so a client that
+/// publishes more than its token covers would end the session.
 pub const ALPN: &[u8] = b"moq-lite-06";
 
 /// Returns every ALPN a server accepts, newest MoQ version first.
@@ -98,6 +96,20 @@ pub fn dial_alpns() -> Vec<&'static [u8]> {
         .collect()
 }
 
+/// Returns the MoQ versions a dial offers, for a client that dials without [`Transport`].
+///
+/// These are the versions of [`dial_alpns`], so such a client stays on the
+/// versions a [`Transport`] dial offers.
+#[must_use]
+pub fn dial_versions() -> Vec<moq_net::Version> {
+    let alpns = dial_alpns();
+    moq_net::Versions::default()
+        .iter()
+        .filter(|version| alpns.contains(&version.alpn().as_bytes()))
+        .copied()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,5 +120,16 @@ mod tests {
         assert_eq!(dial.first(), Some(&ALPN));
         assert!(!dial.contains(&b"moq-lite-07".as_slice()));
         assert!(alpns().contains(&b"moq-lite-07".as_slice()));
+        let versions = dial_versions();
+        assert!(
+            versions
+                .iter()
+                .any(|version| version.alpn() == "moq-lite-06")
+        );
+        assert!(
+            versions
+                .iter()
+                .all(|version| version.alpn() != "moq-lite-07")
+        );
     }
 }

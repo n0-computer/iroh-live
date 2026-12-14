@@ -5,13 +5,12 @@ use std::{
     future::Future,
     pin::Pin,
     task::{Poll, ready},
-    time::Duration,
 };
 
 use bytes::Bytes;
 use iroh::{
     Endpoint, EndpointAddr,
-    endpoint::{self, ConnectOptions, Connection, ConnectionError, ConnectionStats, PathStats},
+    endpoint::{self, ConnectOptions, Connection, ConnectionError},
 };
 use kio::{Bridge, Waiter};
 use moq_net::transport::{
@@ -305,7 +304,7 @@ impl poll::Session for Transport {
             .iter()
             .find(|path| path.is_selected())
             .map(|path| path.stats());
-        Metrics { stats, path }
+        moq_transport_noq::Metrics::new(stats, path)
     }
 
     fn wire(&self) -> Option<Wire> {
@@ -313,54 +312,18 @@ impl poll::Session for Transport {
     }
 }
 
-/// A connection's statistics, and its selected path's.
-struct Metrics {
-    stats: ConnectionStats,
-    path: Option<PathStats>,
-}
-
-impl moq_net::transport::Metrics for Metrics {
-    fn bytes_lost(&self) -> Option<u64> {
-        Some(self.stats.lost_bytes)
-    }
-
-    fn packets_sent(&self) -> Option<u64> {
-        Some(self.stats.udp_tx.datagrams)
-    }
-
-    fn packets_received(&self) -> Option<u64> {
-        Some(self.stats.udp_rx.datagrams)
-    }
-
-    fn packets_lost(&self) -> Option<u64> {
-        Some(self.stats.lost_packets)
-    }
-
-    fn rtt(&self) -> Option<Duration> {
-        self.path.map(|path| path.rtt)
-    }
-
-    /// Returns the congestion window over the round trip of the selected path.
-    fn estimated_send_rate(&self) -> Option<moq_net::bandwidth::Rate> {
-        let path = self.path?;
-        let rtt = path.rtt.as_secs_f64();
-        (path.cwnd > 0 && rtt > 0.0)
-            .then(|| moq_net::bandwidth::Rate::from_bps((path.cwnd as f64 * 8.0 / rtt) as u64))
-    }
-}
-
 /// A stored operation future.
-pub(crate) type OpFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+type OpFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// An operation in flight, or `None` when idle, which every task polling it shares.
-pub(crate) type OpSlot<T> = Bridge<Option<OpFuture<T>>>;
+type OpSlot<T> = Bridge<Option<OpFuture<T>>>;
 
 /// Polls the operation in `slot`, starting it first if the slot is idle.
 ///
 /// Clears the slot once the operation resolves. The caller whose poll sees it
 /// resolve takes the output, so a stream it yields is never lost, and the next
 /// caller starts a new operation.
-pub(crate) fn poll_op<T>(
+fn poll_op<T>(
     slot: &OpSlot<T>,
     waiter: &Waiter,
     start: impl FnOnce() -> OpFuture<T>,
@@ -374,8 +337,11 @@ pub(crate) fn poll_op<T>(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use std::sync::{Arc, LazyLock};
+mod tests {
+    use std::{
+        sync::{Arc, LazyLock},
+        time::Duration,
+    };
 
     use iroh::endpoint::{Builder, presets};
     use moq_net::transport::{
@@ -385,7 +351,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
+    const TIMEOUT: Duration = Duration::from_secs(10);
 
     /// Returns an endpoint builder on rind, the tests' crypto provider.
     ///
@@ -401,19 +367,10 @@ pub(crate) mod tests {
     ///
     /// The accepting endpoint speaks only `server_alpns`. With `client_alpn`
     /// the client connects with that ALPN instead of through [`Transport::connect`].
-    /// With `config` both endpoints use that QUIC transport config.
     async fn pair_with(
         client_alpn: Option<&[u8]>,
         server_alpns: Vec<&[u8]>,
-        config: Option<endpoint::QuicTransportConfig>,
     ) -> (Transport, Transport, [Endpoint; 2]) {
-        let builder = || {
-            let builder = builder();
-            match &config {
-                Some(config) => builder.transport_config(config.clone()),
-                None => builder,
-            }
-        };
         let client = builder().bind().await.expect("bind client");
         let server = builder()
             .alpns(server_alpns.into_iter().map(<[u8]>::to_vec).collect())
@@ -451,15 +408,8 @@ pub(crate) mod tests {
     ///
     /// The server lists its ALPNs newest first, as a handler mounted under
     /// [`alpns`](crate::alpns) on iroh's `Router` does.
-    pub(crate) async fn pair() -> (Transport, Transport, [Endpoint; 2]) {
-        pair_with(None, crate::alpns(), None).await
-    }
-
-    /// Returns a pair like [`pair`] whose endpoints use `config`.
-    pub(crate) async fn pair_configured(
-        config: endpoint::QuicTransportConfig,
-    ) -> (Transport, Transport, [Endpoint; 2]) {
-        pair_with(None, crate::alpns(), Some(config)).await
+    async fn pair() -> (Transport, Transport, [Endpoint; 2]) {
+        pair_with(None, crate::alpns()).await
     }
 
     /// Runs `fut` to completion, failing the test after [`TIMEOUT`].
@@ -493,7 +443,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_server_accepts_moq_lite_07() {
         let newest = moq_net::ALPNS[0].as_bytes();
-        let (client, server, _endpoints) = pair_with(Some(newest), crate::alpns(), None).await;
+        let (client, server, _endpoints) = pair_with(Some(newest), crate::alpns()).await;
         assert_eq!(client.protocol(), Some(moq_net::ALPNS[0]));
         assert_eq!(server.protocol(), client.protocol());
     }
@@ -510,7 +460,7 @@ pub(crate) mod tests {
     async fn dial_reaches_a_peer_on_an_older_alpn() {
         let previous = b"moq-lite-05".as_slice();
         assert!(crate::dial_alpns().contains(&previous));
-        let (client, server, _endpoints) = pair_with(None, vec![previous], None).await;
+        let (client, server, _endpoints) = pair_with(None, vec![previous]).await;
         assert_eq!(client.protocol(), Some("moq-lite-05"));
         assert_eq!(server.protocol(), client.protocol());
     }
@@ -723,7 +673,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_setup_carries_the_token() {
         let (client, server, _endpoints) =
-            pair_with(Some(b"moqt-22"), vec![b"moqt-22"], None).await;
+            pair_with(Some(b"moqt-22"), vec![b"moqt-22"]).await;
         assert_eq!(client.protocol(), Some("moqt-22"));
         let token = moq_net::setup::Token {
             kind: moq_net::setup::Token::OUT_OF_BAND,

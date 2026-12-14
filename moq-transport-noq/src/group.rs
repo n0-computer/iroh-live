@@ -148,7 +148,9 @@ pub(crate) struct Membership {
 }
 
 impl SendGroup {
-    pub(crate) fn new(priority: i64) -> Self {
+    /// Returns an empty group at `priority`.
+    #[must_use]
+    pub fn new(priority: i64) -> Self {
         Self {
             state: Arc::new(Mutex::new(GroupState {
                 priority,

@@ -280,8 +280,8 @@ group waited behind the old rendition's backlog, which never drained.
 iroh schedules a stream by an `i32` urgency, higher first. Streams of one
 urgency are sent round robin while they are incremental in the sense of
 RFC 9218. noq, the QUIC implementation inside iroh, makes streams incremental
-by default, and moq-transport-iroh sets the flag on every send stream.
-`moq_transport_iroh::SendGroup` packs moq-net's two levels into the urgency:
+by default, and moq-transport-noq, whose streams moq-transport-iroh uses,
+sets the flag on every send stream. Its `SendGroup` packs moq-net's two levels into the urgency:
 
 | Stream | Urgency |
 |---|---|
@@ -339,7 +339,9 @@ as a path that does not parse.
   `visible_paths`, the rule that turns publications into a link's visible
   paths. `iroh-live-node` re-exports them for endpoint ids.
 - `iroh-live/src/network.rs`: hands the serving link's sample to the player.
-- `moq-transport-iroh/src/`: ALPNs, the poll transport and `SendGroup`.
+- `moq-transport-iroh/src/`: the poll transport on iroh connections.
+- `moq-transport-noq/src/`: ALPNs, streams, `SendGroup` and the poll
+  transport on plain noq connections.
 
 ## The facade
 
