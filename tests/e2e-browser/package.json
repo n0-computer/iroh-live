@@ -6,8 +6,8 @@
     "test:headed": "playwright test --headed"
   },
   "devDependencies": {
-    "@playwright/test": "^1.50.0",
-    "pngjs": "^7.0.0",
-    "@types/pngjs": "^6.0.5"
+    "@playwright/test": "^1.66.0",
+    "@types/pngjs": "^6.0.5",
+    "pngjs": "^7.0.0"
   }
 }
