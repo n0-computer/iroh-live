@@ -79,6 +79,10 @@ impl Backend {
 
 /// Returns ring's provider with the post-quantum X25519MLKEM768 group first, as iroh's.
 #[cfg(feature = "crypto-ring")]
+#[expect(
+    deprecated,
+    reason = "rustls deprecates ring for lacking post-quantum key exchange, which this adds"
+)]
 fn ring_provider() -> CryptoProvider {
     let ring = rustls::crypto::ring::default_provider();
     let mut kx_groups = vec![noq_proto::crypto::rustls::X25519MLKEM768];
