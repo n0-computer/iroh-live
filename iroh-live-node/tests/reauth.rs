@@ -18,7 +18,7 @@ use common::{Peer, endpoint, ends, eventually, has_session_with, publish, readin
 use iroh::{Endpoint, EndpointId};
 use iroh_live_node::{
     Audience, ConnectOptions, Direction, Error, Grant, Node, NodeConfig, Reach, Session,
-    policy::{self, Authorization, Decision, Event, PeerRequest, Policy, Rejection},
+    policy::{self, Decision, Event, PeerRequest, Policy, Rejection},
 };
 use moq_net::SessionError;
 use n0_tracing_test::traced_test;
@@ -37,11 +37,11 @@ async fn an_expiring_authorization_narrows_the_live_session() {
         move |request: &PeerRequest| {
             seen.lock().expect("poisoned").push(request.event());
             match request.event() {
-                Event::Connect => Ok(Authorization {
-                    grant: Grant::everything(),
+                Event::Connect => Ok(Grant {
                     expires: Some(SystemTime::now() + SHORT),
+                    ..Grant::everything()
                 }),
-                Event::Reauthorize => Ok(Grant::subscribe_only().into()),
+                Event::Reauthorize => Ok(Grant::subscribe_only()),
             }
         },
     )))
@@ -57,11 +57,22 @@ async fn an_expiring_authorization_narrows_the_live_session() {
     .expect("the first grant lets bob publish");
     let session = subscription.session().expect("a session");
     let mut track = reading(&subscription.broadcast()).await;
-    assert_eq!(session.grant(), common::own_paths(bob.id()));
+    let grant = session.grant();
+    assert!(
+        grant.expires.is_some(),
+        "the grant carries the decision's expiry"
+    );
+    assert_eq!(
+        Grant {
+            expires: None,
+            ..grant
+        },
+        common::own_paths(bob.id())
+    );
 
     ends("the lapsed grant ends the read", &mut track).await;
     eventually("the grant narrows", || {
-        alice.node.authorization_for(bob.id()) == Some(Grant::subscribe_only().into())
+        alice.node.grant_for(bob.id()) == Some(Grant::subscribe_only())
     })
     .await;
     assert_eq!(
@@ -98,9 +109,9 @@ async fn an_expiring_authorization_narrows_the_live_session() {
 async fn a_rejection_at_expiry_closes_the_sessions_with_its_code() {
     let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
         |request: &PeerRequest| match request.event() {
-            Event::Connect => Ok(Authorization {
-                grant: Grant::subscribe_only(),
+            Event::Connect => Ok(Grant {
                 expires: Some(SystemTime::now() + SHORT),
+                ..Grant::subscribe_only()
             }),
             Event::Reauthorize => Err(Rejection::new("revoked").with_code(SessionError::App(42))),
         },
@@ -120,7 +131,7 @@ async fn a_rejection_at_expiry_closes_the_sessions_with_its_code() {
         "bob sees the rejection's code: {err:#}"
     );
     eventually("alice forgets bob", || {
-        !has_session_with(&alice.node, bob.id()) && alice.node.authorization_for(bob.id()).is_none()
+        !has_session_with(&alice.node, bob.id()) && alice.node.grant_for(bob.id()).is_none()
     })
     .await;
 
@@ -134,7 +145,7 @@ async fn reauthorize_all_decides_every_peer_again() {
     let grant = Arc::new(Mutex::new(Grant::everything()));
     let current = grant.clone();
     let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
-        move |_request: &PeerRequest| Ok(current.lock().expect("poisoned").clone().into()),
+        move |_request: &PeerRequest| Ok(current.lock().expect("poisoned").clone()),
     )))
     .await;
     let bob = Peer::spawn().await;
@@ -144,17 +155,16 @@ async fn reauthorize_all_decides_every_peer_again() {
             .await
             .expect("admitted");
         eventually("alice registers the peer", || {
-            alice.node.authorization_for(peer.id()).is_some()
+            alice.node.grant_for(peer.id()).is_some()
         })
         .await;
     }
 
     *grant.lock().expect("poisoned") = Grant::subscribe_only();
     alice.node.reauthorize_all();
-    let narrowed = Some(Authorization::from(Grant::subscribe_only()));
+    let narrowed = Some(Grant::subscribe_only());
     eventually("both peers narrow", || {
-        alice.node.authorization_for(bob.id()) == narrowed
-            && alice.node.authorization_for(carol.id()) == narrowed
+        alice.node.grant_for(bob.id()) == narrowed && alice.node.grant_for(carol.id()) == narrowed
     })
     .await;
     assert!(has_session_with(&alice.node, bob.id()));
@@ -179,7 +189,7 @@ async fn reauthorize_decides_one_peer_again() {
                 .entry(*request.peer())
                 .or_default() += 1;
             if allowed.lock().expect("poisoned").contains(request.peer()) {
-                Ok(Grant::everything().into())
+                Ok(Grant::everything())
             } else {
                 Err(Rejection::new("not a contact"))
             }
@@ -200,7 +210,7 @@ async fn reauthorize_decides_one_peer_again() {
                 .expect("a contact is admitted"),
         );
         eventually("alice registers the peer", || {
-            alice.node.authorization_for(peer.id()).is_some()
+            alice.node.grant_for(peer.id()).is_some()
         })
         .await;
     }
@@ -212,7 +222,7 @@ async fn reauthorize_decides_one_peer_again() {
     alice.node.reauthorize(carol.id());
     step("carol's session closes", sessions[1].closed()).await;
     eventually("alice forgets carol", || {
-        alice.node.authorization_for(carol.id()).is_none()
+        alice.node.grant_for(carol.id()).is_none()
     })
     .await;
     assert_eq!(
@@ -220,10 +230,7 @@ async fn reauthorize_decides_one_peer_again() {
         1,
         "bob is not asked again"
     );
-    assert_eq!(
-        alice.node.authorization_for(bob.id()),
-        Some(Grant::everything().into())
-    );
+    assert_eq!(alice.node.grant_for(bob.id()), Some(Grant::everything()));
     assert!(
         sessions[0].connection().close_reason().is_none(),
         "bob stays"
@@ -238,7 +245,7 @@ async fn reauthorize_decides_one_peer_again() {
     if let Ok(session) = again {
         step("the new session closes", session.closed()).await;
     }
-    assert!(alice.node.authorization_for(carol.id()).is_none());
+    assert!(alice.node.grant_for(carol.id()).is_none());
     assert_eq!(decisions.lock().expect("poisoned")[&carol.id()], 3);
 
     alice.shutdown().await;
@@ -269,12 +276,12 @@ async fn a_queue_asks_the_application_to_reauthorize() {
         .await
         .expect("admitted");
     eventually("alice registers bob", || {
-        alice.node.authorization_for(bob.id()).is_some()
+        alice.node.grant_for(bob.id()).is_some()
     })
     .await;
     alice.node.reauthorize(bob.id());
     eventually("the application narrows bob", || {
-        alice.node.authorization_for(bob.id()) == Some(Grant::subscribe_only().into())
+        alice.node.grant_for(bob.id()) == Some(Grant::subscribe_only())
     })
     .await;
     assert_eq!(
@@ -327,7 +334,7 @@ impl Policy<EndpointId> for Gated {
             self.gate.notified().await;
         }
         match admitted {
-            true => Ok(Grant::everything().into()),
+            true => Ok(Grant::everything()),
             false => Err(Rejection::new("rejected")),
         }
     }
@@ -359,7 +366,7 @@ async fn a_session_decided_before_a_rejection_does_not_undo_it() {
         .await
         .expect("admitted");
     eventually("alice registers bob", || {
-        alice.node.authorization_for(bob).is_some()
+        alice.node.grant_for(bob).is_some()
     })
     .await;
 
@@ -367,7 +374,7 @@ async fn a_session_decided_before_a_rejection_does_not_undo_it() {
     alice.node.reauthorize(bob);
     step("the fast session closes", fast_session.closed()).await;
     eventually("alice forgets bob's rights", || {
-        alice.node.authorization_for(bob).is_none()
+        alice.node.grant_for(bob).is_none()
     })
     .await;
 
@@ -380,13 +387,13 @@ async fn a_session_decided_before_a_rejection_does_not_undo_it() {
     eventually("alice registers the slow session or refuses it", || {
         alice
             .node
-            .authorization_for(bob)
-            .is_none_or(|current| current.grant != Grant::everything())
+            .grant_for(bob)
+            .is_none_or(|current| current != Grant::everything())
     })
     .await;
     step("the slow session closes", slow_session.closed()).await;
     eventually("alice holds nothing for bob", || {
-        !has_session_with(&alice.node, bob) && alice.node.authorization_for(bob).is_none()
+        !has_session_with(&alice.node, bob) && alice.node.grant_for(bob).is_none()
     })
     .await;
 
@@ -431,7 +438,7 @@ async fn a_peer_removed_during_a_dial_never_gets_its_old_grant() {
     );
     step("the re-decide closes the session", session.closed()).await;
     eventually("alice holds nothing for bob", || {
-        alice.node.authorization_for(bob.id()).is_none()
+        alice.node.grant_for(bob.id()).is_none()
     })
     .await;
 
@@ -459,7 +466,7 @@ impl Policy<EndpointId> for Contacts {
             self.gate.notified().await;
         }
         match contact {
-            true => Ok(Grant::everything().into()),
+            true => Ok(Grant::everything()),
             false => Err(Rejection::new("not a contact")),
         }
     }
@@ -477,7 +484,7 @@ impl Policy<EndpointId> for Slow {
         if request.event() != Event::Connect && self.rejecting.load(Ordering::SeqCst) {
             return Err(Rejection::new("revoked"));
         }
-        Ok(Grant::everything().into())
+        Ok(Grant::everything())
     }
 }
 
@@ -517,9 +524,9 @@ async fn an_expired_authorization_narrows_before_a_slow_answer() {
         let mut slow = n0_future::task::JoinSet::new();
         while let Some(pending) = queue.next().await {
             match pending.request().event() {
-                Event::Connect => pending.admit(Authorization {
-                    grant: Grant::everything(),
+                Event::Connect => pending.admit(Grant {
                     expires: Some(SystemTime::now() + Duration::from_millis(300)),
+                    ..Grant::everything()
                 }),
                 _ => {
                     slow.spawn(async move {
@@ -539,7 +546,18 @@ async fn an_expired_authorization_narrows_before_a_slow_answer() {
     })
     .await;
     let session = sessions_with(&alice.node, bob.id()).remove(0);
-    assert_eq!(session.grant(), common::own_paths(bob.id()));
+    let grant = session.grant();
+    assert!(
+        grant.expires.is_some(),
+        "the grant carries the decision's expiry"
+    );
+    assert_eq!(
+        Grant {
+            expires: None,
+            ..grant
+        },
+        common::own_paths(bob.id())
+    );
 
     tokio::time::timeout(Duration::from_millis(1500), async {
         while session.grant() != Grant::nothing() {
@@ -588,7 +606,7 @@ async fn a_full_queue_keeps_the_sessions_and_asks_again() {
         );
         let id = peer.id();
         eventually("alice registers the peer", || {
-            alice.node.authorization_for(id).is_some()
+            alice.node.grant_for(id).is_some()
         })
         .await;
         peers.push(peer);
@@ -626,7 +644,7 @@ impl Policy<EndpointId> for SlowOnce {
         {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        Ok(Grant::everything().into())
+        Ok(Grant::everything())
     }
 }
 
@@ -647,7 +665,7 @@ async fn a_redecide_that_times_out_keeps_the_session() {
         .expect("admitted");
 
     eventually("alice registers bob", || {
-        alice.node.authorization_for(bob.id()).is_some()
+        alice.node.grant_for(bob.id()).is_some()
     })
     .await;
     alice.node.reauthorize(bob.id());
@@ -659,13 +677,7 @@ async fn a_redecide_that_times_out_keeps_the_session() {
         session.connection().close_reason().is_none(),
         "the timeout closed the session"
     );
-    assert_eq!(
-        alice
-            .node
-            .authorization_for(bob.id())
-            .map(|current| current.grant),
-        Some(Grant::everything())
-    );
+    assert_eq!(alice.node.grant_for(bob.id()), Some(Grant::everything()));
 
     alice.shutdown().await;
     bob.shutdown().await;
@@ -677,9 +689,9 @@ async fn a_redecide_that_times_out_keeps_the_session() {
 async fn an_expiry_beyond_the_clock_is_never() {
     let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
         |_request: &PeerRequest| {
-            Ok(Authorization {
-                grant: Grant::everything(),
+            Ok(Grant {
                 expires: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::MAX / 4)),
+                ..Grant::everything()
             })
         },
     )))
@@ -689,7 +701,7 @@ async fn an_expiry_beyond_the_clock_is_never() {
         .await
         .expect("admitted");
     eventually("alice registers bob", || {
-        alice.node.authorization_for(bob.id()).is_some()
+        alice.node.grant_for(bob.id()).is_some()
     })
     .await;
 
@@ -699,7 +711,7 @@ async fn an_expiry_beyond_the_clock_is_never() {
         .await
         .expect("admitted");
     eventually("alice registers carol", || {
-        alice.node.authorization_for(carol.id()).is_some()
+        alice.node.grant_for(carol.id()).is_some()
     })
     .await;
 
@@ -719,13 +731,13 @@ async fn reauthorizing_a_peer_without_a_session_asks_nothing() {
             seen.lock()
                 .expect("poisoned")
                 .push((*request.peer(), request.event()));
-            Ok(Grant::subscribe_only().into())
+            Ok(Grant::subscribe_only())
         },
     )))
     .await;
     let stranger = iroh::SecretKey::generate().public();
     alice.node.reauthorize(stranger);
-    assert_eq!(alice.node.authorization_for(stranger), None);
+    assert_eq!(alice.node.grant_for(stranger), None);
 
     // The node still decides a new session once, at its connect.
     let bob = Peer::spawn().await;
@@ -733,14 +745,14 @@ async fn reauthorizing_a_peer_without_a_session_asks_nothing() {
         .await
         .expect("admitted");
     eventually("alice registers bob", || {
-        alice.node.authorization_for(bob.id()).is_some()
+        alice.node.grant_for(bob.id()).is_some()
     })
     .await;
     assert_eq!(
         *events.lock().expect("poisoned"),
         [(bob.id(), Event::Connect)]
     );
-    assert_eq!(alice.node.authorization_for(stranger), None);
+    assert_eq!(alice.node.grant_for(stranger), None);
 
     alice.shutdown().await;
     bob.shutdown().await;
@@ -774,7 +786,7 @@ async fn a_shutdown_during_a_held_reauthorize_finishes() {
         .await
         .expect("admitted");
     eventually("alice registers bob", || {
-        alice.node.authorization_for(bob.id()).is_some()
+        alice.node.grant_for(bob.id()).is_some()
     })
     .await;
     alice.node.reauthorize(bob.id());

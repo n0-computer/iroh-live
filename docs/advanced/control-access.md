@@ -99,7 +99,7 @@ runs this with three nodes in one process.
 ## A policy with I/O
 
 A policy that needs I/O, such as a database lookup, implements the trait with
-`async fn decide`. It can give the authorization an expiry, so the node asks
+`async fn decide`. It can give the grant an expiry, so the node asks
 again when it passes:
 
 ```rust,no_run
@@ -108,7 +108,7 @@ use std::time::{Duration, SystemTime};
 use iroh::EndpointId;
 use iroh_live::{
     Grant,
-    node::policy::{Authorization, Decision, PeerRequest, Policy, Rejection},
+    node::policy::{Decision, PeerRequest, Policy, Rejection},
 };
 
 #[derive(Debug)]
@@ -124,10 +124,7 @@ impl Policy<EndpointId> for Members {
         if !is_member(request.peer()).await {
             return Err(Rejection::new("not a member"));
         }
-        Ok(Authorization {
-            grant: Grant::subscribe_only(),
-            expires: Some(SystemTime::now() + Duration::from_secs(3600)),
-        })
+        Ok(Grant::subscribe_only().with_expires(SystemTime::now() + Duration::from_secs(3600)))
     }
 }
 ```
@@ -194,8 +191,8 @@ struct AskForMore(Queue);
 impl Policy<iroh::EndpointId> for AskForMore {
     async fn decide(&self, request: &PeerRequest) -> Decision {
         match tokio::time::timeout(Duration::from_secs(5), self.0.decide(request)).await {
-            Ok(Ok(authorization)) => Ok(authorization),
-            _ => Ok(Grant::subscribe_only().into()),
+            Ok(Ok(grant)) => Ok(grant),
+            _ => Ok(Grant::subscribe_only()),
         }
     }
 }

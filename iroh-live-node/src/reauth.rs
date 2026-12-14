@@ -10,7 +10,7 @@ use std::{
 
 use iroh::EndpointId;
 
-use crate::{LinkId, policy::Authorization};
+use crate::{Grant, LinkId};
 
 /// How many re-decides run at once, across all sessions.
 pub(crate) const MAX_CONCURRENT: usize = 16;
@@ -85,7 +85,7 @@ enum Phase {
 /// `wall` is the wall-clock time at `now`, since an expiry is a wall-clock
 /// time. A time beyond the clock's range is never.
 pub(crate) fn deadline_of(
-    authorization: &Authorization,
+    authorization: &Grant,
     now: Instant,
     wall: SystemTime,
 ) -> Option<Instant> {
@@ -94,7 +94,7 @@ pub(crate) fn deadline_of(
 }
 
 /// Returns when `authorization` expires on the monotonic clock, or `None` if beyond its range.
-fn expiry_of(authorization: &Authorization, now: Instant, wall: SystemTime) -> Option<Instant> {
+fn expiry_of(authorization: &Grant, now: Instant, wall: SystemTime) -> Option<Instant> {
     authorization
         .expires
         .and_then(|expires| now.checked_add(expires.duration_since(wall).unwrap_or_default()))
@@ -110,7 +110,7 @@ impl Reauth {
     pub(crate) fn decided(
         &mut self,
         link: &LinkId,
-        authorization: &Authorization,
+        authorization: &Grant,
         now: Instant,
         wall: SystemTime,
     ) {
@@ -261,15 +261,15 @@ mod tests {
     }
 
     /// Registers the session `link` and applies `authorization` as its first decision.
-    fn admit(reauth: &mut Reauth, link: LinkId, authorization: &Authorization, now: Instant) {
+    fn admit(reauth: &mut Reauth, link: LinkId, authorization: &Grant, now: Instant) {
         reauth.register(link);
         reauth.decided(&link, authorization, now, SystemTime::UNIX_EPOCH);
     }
 
-    fn expiring(after: Duration) -> Authorization {
-        Authorization {
+    fn expiring(after: Duration) -> Grant {
+        Grant {
             expires: Some(SystemTime::UNIX_EPOCH + after),
-            ..Grant::everything().into()
+            ..Grant::everything()
         }
     }
 
@@ -280,10 +280,10 @@ mod tests {
         let secs = Duration::from_secs;
         let deadline = |authorization| deadline_of(&authorization, now, wall);
 
-        assert_eq!(deadline(Grant::everything().into()), None);
+        assert_eq!(deadline(Grant::everything()), None);
         assert_eq!(deadline(expiring(secs(5))), Some(now + secs(5)));
         // An expiry in the past still waits a little.
-        let past = Authorization {
+        let past = Grant {
             expires: Some(wall - secs(10)),
             ..Default::default()
         };
@@ -297,7 +297,7 @@ mod tests {
         let mut reauth = Reauth::default();
         admit(&mut reauth, late, &expiring(Duration::from_secs(9)), now);
         admit(&mut reauth, early, &expiring(Duration::from_secs(3)), now);
-        admit(&mut reauth, link(), &Grant::everything().into(), now);
+        admit(&mut reauth, link(), &Grant::everything(), now);
         assert_eq!(reauth.next_deadline(), Some(now + Duration::from_secs(3)));
 
         assert_eq!(reauth.expire(now + Duration::from_secs(4)), [early]);
@@ -331,7 +331,7 @@ mod tests {
         let now = Instant::now();
         let bob = link();
         let mut reauth = Reauth::default();
-        admit(&mut reauth, bob, &Grant::everything().into(), now);
+        admit(&mut reauth, bob, &Grant::everything(), now);
 
         assert!(reauth.request(&bob));
         for _round in 0..5 {
@@ -355,7 +355,7 @@ mod tests {
         let now = Instant::now();
         let bob = link();
         let mut reauth = Reauth::default();
-        admit(&mut reauth, bob, &Grant::everything().into(), now);
+        admit(&mut reauth, bob, &Grant::everything(), now);
         reauth.request(&bob);
         reauth.start().expect("a decision");
         assert!(reauth.finish(&bob));
@@ -370,12 +370,7 @@ mod tests {
         }
         assert_eq!(reauth.retry(&bob, now), RETRY_MAX);
 
-        reauth.decided(
-            &bob,
-            &Grant::everything().into(),
-            now,
-            SystemTime::UNIX_EPOCH,
-        );
+        reauth.decided(&bob, &Grant::everything(), now, SystemTime::UNIX_EPOCH);
         assert_eq!(reauth.retry(&bob, now), RETRY_MIN, "a decision resets it");
     }
 
@@ -403,7 +398,7 @@ mod tests {
         let mut reauth = Reauth::default();
         let links: Vec<_> = (0..MAX_CONCURRENT + 4).map(|_| link()).collect();
         for link in &links {
-            admit(&mut reauth, *link, &Grant::everything().into(), now);
+            admit(&mut reauth, *link, &Grant::everything(), now);
         }
         reauth.request_all();
         reauth.request_all();
@@ -420,7 +415,7 @@ mod tests {
         let now = Instant::now();
         let bob = link();
         let mut reauth = Reauth::default();
-        admit(&mut reauth, bob, &Grant::everything().into(), now);
+        admit(&mut reauth, bob, &Grant::everything(), now);
         for _ in 0..5 {
             reauth.request(&bob);
         }

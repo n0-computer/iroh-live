@@ -57,13 +57,13 @@
 use iroh::EndpointId;
 #[cfg(feature = "jwt")]
 pub use moq_ext_access::policy::JwtVerifier;
-pub use moq_ext_access::policy::{
-    Authorization, Closed, Decision, DynPolicy, Event, Filter, FromFn, Open, Policy, Rejection,
-    TokenVerifier, Verify, from_fn,
-};
 #[cfg(feature = "rcan")]
 pub use moq_ext_access::policy::{
     Chain, ChainError, MAX_LINK_BYTES, MAX_LINKS, MoqCapability, Purpose, RcanVerifier,
+};
+pub use moq_ext_access::policy::{
+    Closed, Decision, DynPolicy, Event, Filter, FromFn, Open, Policy, Rejection, TokenVerifier,
+    Verify, from_fn,
 };
 
 /// A peer's request for a session with this node, as a policy sees it.

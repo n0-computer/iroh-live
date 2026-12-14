@@ -245,12 +245,12 @@ mod tests {
         assert_eq!(delegated.link_count(), 2);
 
         let verifier = RcanVerifier::new(team.public().as_verifying_key());
-        let authorization = verifier
+        let grant = verifier
             .verify_chain(&delegated, &device.public(), Purpose::Session)
             .expect("admitted");
-        assert!(authorization.grant.allows_subscribe("live/someone/cam"));
-        assert!(authorization.grant.publish.is_empty());
-        let expires = authorization.expires.expect("an expiry");
+        assert!(grant.allows_subscribe("live/someone/cam"));
+        assert!(grant.publish.is_empty());
+        let expires = grant.expires.expect("an expiry");
         assert!(expires <= SystemTime::now() + Duration::from_secs(601));
         // The token form reads as well as the binary one.
         let token_path = chain_file(dir.path(), "device.rcan", delegated.to_token().as_bytes());

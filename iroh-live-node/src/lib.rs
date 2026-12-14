@@ -67,8 +67,8 @@
 //! [`moq_net::StreamError::Unauthorized`].
 //!
 //! A [`policy`] decides who may hold a session and with which grant, on accept
-//! and on dial (see [`NodeConfig::policy`]). The node asks it again when an
-//! authorization expires, and on [`Node::reauthorize`].
+//! and on dial (see [`NodeConfig::policy`]). The node asks it again when a
+//! grant expires, and on [`Node::reauthorize`].
 //! The node clamps every session grant to its ownership rule, its
 //! [`NodeConfig::paths`] and every [`peer_group`]'s root: there a peer
 //! publishes only at its own paths, the paths the rule gives it, so it cannot

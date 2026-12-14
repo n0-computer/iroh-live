@@ -142,15 +142,16 @@ connection. `Node::sessions()` watches the open sessions, and
 `Node::accepted()` yields each accepted one once.
 
 After the peer's setup, the node asks its policy whether to admit the
-session, and with which authorization. It asks the same before it dials a
+session, and with which grant. It asks the same before it dials a
 peer, and a rejection then fails the dial with `Error::Rejected`. Without a
 policy, every session is admitted with `Grant::subscribe_only()`. Each
 decision may take up to `NodeConfig::decide_timeout`.
 
-The node keeps one authorization per session. The session's effective grant
-is that authorization's grant plus the peer's ticket claims. The node asks
-the policy again when the authorization expires, and when the application
-calls `Node::reauthorize`. A new decision replaces the authorization, and a
+The node keeps the policy's grant for each session. The *session grant* is
+that grant plus the peer's own paths with `with_publish_own_paths()`, its
+ticket claims and its peer groups' paths, clamped to the ownership rule. The
+node asks the policy again when the grant expires, and when the application
+calls `Node::reauthorize`. A new decision replaces the grant, and a
 rejection closes the session.
 
 One decision per session runs at a time, and at most 16 run at once. A
@@ -337,10 +338,10 @@ as a path that does not parse.
 
 - `iroh-live-node/src/route.rs`: the route table, hops and costs, and the
   100 ms re-ask (`REASK_PAUSE`).
-- `iroh-live-node/src/state.rs`: one authorization per session, and the
-  `reauthorize` counter.
+- `iroh-live-node/src/state.rs`: the policy's grant per session, the session
+  and link grants with the clamp, and the `reauthorize` counter.
 - `iroh-live-node/src/reauth.rs`: the deadline that re-decides a session when
-  its authorization expires.
+  its grant expires.
 - `iroh-live-node/src/link.rs`: the connection monitor and its 200 ms
   samples.
 - `iroh-live-node/src/relay.rs`: the `iroh://` relay link and its restart

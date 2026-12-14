@@ -65,7 +65,7 @@ impl Node {
     ///
     /// A claim on a path of this node's own id is a no-op. A claim on a
     /// path the peer owns is recorded even while the peer's grant (see
-    /// [`authorization_for`](Self::authorization_for)) already lets it
+    /// [`grant_for`](Self::grant_for)) already lets it
     /// publish there: it widens nothing then, and keeps the path if a
     /// re-decide narrows the grant. A path the peer does not own but its
     /// grant covers after the ownership clamp is a no-op claim.
@@ -86,13 +86,14 @@ impl Node {
             return Err(e!(Error::ShutDown));
         }
         check_path(path)?;
-        // Only the authorization the peer already holds counts here: the
-        // policy is async, and a claim must not wait for it.
+        // Only the grant the peer holds now counts here: the policy is
+        // async, and a claim must not wait for it. A lapsed grant allows
+        // nothing.
         let granted = || {
             let state = self.shared.state.lock().expect("poisoned");
             state
-                .newest_authorization(&peer)
-                .map(|authorization| state.clamp(&peer, authorization.grant.clone(), true))
+                .newest_admitted_grant(&peer)
+                .map(|grant| state.clamp(&peer, grant, true))
                 .is_some_and(|grant| grant.allows_publish(path.as_str()))
         };
         let unrecorded = || PathClaim {

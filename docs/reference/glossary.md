@@ -6,7 +6,7 @@ These docs use each term below in one meaning only.
 |---|---|
 | Access mode | Whether a media relay is *open*, verifying no tokens, or *private*, admitting token holders and its public area. See [Access](relay.md#access) |
 | Audience | Who sees one publication: every granted session (`Audience::Granted`, the default), a set of peers (`Audience::Peers`, or `.to_peers(..)` on the publish builder), or a peer group's members (`Audience::PeerGroup`, or `.to_peer_group(..)`). See [Access control](../concepts/access.md#audience) |
-| Authorization | A grant plus an optional expiry: what a policy returns for one session (`Authorization`) |
+| Authorization | Deciding what a peer may read and publish: a policy returns a grant for each session |
 | Bootstrap member | A member listed in a room ticket, through which a new member joins the room |
 | Broadcast | A named set of tracks that one node publishes, such as a camera's video and audio. See [Broadcasts](../advanced/broadcasts.md) |
 | Call ticket | A broadcast ticket for a peer's `call` path, as `irl call` prints it. See [Paths and tickets](../concepts/paths.md#broadcast-tickets) |
@@ -16,7 +16,7 @@ These docs use each term below in one meaning only.
 | Domain | The prefixes an ownership rule governs: inside them a peer publishes only its own paths, outside them the grant stands |
 | Endpoint | iroh's QUIC socket with a key pair. One node runs on one endpoint |
 | Endpoint id | The public key of an endpoint, which identifies a node. Not "node id" or "peer id". See [Nodes, sessions and routes](../advanced/nodes.md) |
-| Grant | The paths a peer may read and publish, as two sets of path prefixes |
+| Grant | What a session may read and publish, as two sets of path prefixes, and until when |
 | Group | A run of frames in one track that a reader can start at. A video group starts with a keyframe. A late reader skips to the newest group. Not a peer group |
 | Hosted media relay | A media relay that the n0.computer team runs for you. In private preview. See [Hosted media relays](../hosted/relays.md) |
 | Identified client | A client of a media relay that proved its endpoint key in the handshake, such as an iroh node. See [Access](relay.md#access) |

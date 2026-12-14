@@ -31,9 +31,7 @@ async fn viewer() -> Peer {
 async fn switchable(current: Arc<Mutex<Option<Grant>>>) -> Peer {
     let policy = policy::from_fn(move |request: &PeerRequest| {
         let grant = current.lock().expect("poisoned").clone();
-        Ok(grant
-            .unwrap_or_else(|| common::own_paths(*request.peer()))
-            .into())
+        Ok(grant.unwrap_or_else(|| common::own_paths(*request.peer())))
     });
     Peer::bare(NodeConfig::default().with_policy(policy)).await
 }
@@ -41,18 +39,14 @@ async fn switchable(current: Arc<Mutex<Option<Grant>>>) -> Peer {
 /// Returns the grant `node`'s policy gave the peer of `session`, without its claims.
 fn policy_grant(node: &Peer, session: &Session) -> Grant {
     node.node
-        .authorization_for(session.peer())
-        .map_or_else(Grant::nothing, |authorization| authorization.grant)
+        .grant_for(session.peer())
+        .unwrap_or_else(Grant::nothing)
 }
 
 /// Waits until `node` holds `grant` as the policy grant of `peer`.
 async fn until_granted(node: &Peer, peer: EndpointId, grant: &Grant) {
     eventually("the policy grant changes", || {
-        node.node
-            .authorization_for(peer)
-            .map(|current| current.grant)
-            .as_ref()
-            == Some(grant)
+        node.node.grant_for(peer).as_ref() == Some(grant)
     })
     .await;
 }
@@ -675,7 +669,7 @@ async fn rejecting(banned: iroh::EndpointId) -> Peer {
             if *request.peer() == banned {
                 Err(Rejection::new("banned"))
             } else {
-                Ok(Grant::subscribe_only().into())
+                Ok(Grant::subscribe_only())
             }
         })),
     )
@@ -726,7 +720,7 @@ async fn a_policy_grant_holds_in_both_directions() {
         )
     };
     let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
-        move |request: &PeerRequest| Ok(fleet(request.peer()).into()),
+        move |request: &PeerRequest| Ok(fleet(request.peer())),
     )))
     .await;
     let bob = Peer::spawn().await;

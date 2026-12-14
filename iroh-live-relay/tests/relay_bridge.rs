@@ -2711,7 +2711,7 @@ struct NoReads(Arc<dyn DynPolicy<iroh::EndpointId>>);
 impl Policy<iroh::EndpointId> for NoReads {
     async fn decide(&self, request: &PeerRequest<iroh::EndpointId>) -> Decision {
         let mut authorization = DynPolicy::decide(&*self.0, request).await?;
-        authorization.grant.subscribe = Default::default();
+        authorization.subscribe = Default::default();
         Ok(authorization)
     }
 }
@@ -2763,7 +2763,7 @@ async fn a_pull_ends_when_the_chain_that_granted_it_expires() {
     relay
         .access()
         .set_iroh_policy(moq_ext_access::policy::from_fn(
-            |_: &PeerRequest<iroh::EndpointId>| Ok(iroh_live_node::Grant::subscribe_only().into()),
+            |_: &PeerRequest<iroh::EndpointId>| Ok(iroh_live_node::Grant::subscribe_only()),
         ))
         .expect("a private relay");
     let (publisher, broadcast, ticket) = start_publisher("expiring").await;

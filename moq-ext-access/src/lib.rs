@@ -25,6 +25,7 @@ use std::{
     fmt::{self, Debug, Display},
     hash::Hash,
     sync::Arc,
+    time::SystemTime,
 };
 
 use moq_net::{Prefix, Prefixes};
@@ -63,6 +64,10 @@ pub struct Grant {
     pub subscribe: Prefixes,
     /// The paths the peer may publish into the node's route table.
     pub publish: Prefixes,
+    /// When the grant ends and the node decides again, such as when a token expires.
+    ///
+    /// `None` is never.
+    pub expires: Option<SystemTime>,
 }
 
 impl Grant {
@@ -72,6 +77,7 @@ impl Grant {
         Self {
             subscribe: Prefixes::all(),
             publish: Prefixes::all(),
+            expires: None,
         }
     }
 
@@ -81,6 +87,7 @@ impl Grant {
         Self {
             subscribe: Prefixes::all(),
             publish: Prefixes::new(),
+            expires: None,
         }
     }
 
@@ -93,6 +100,7 @@ impl Grant {
         Self {
             subscribe: Prefixes::all(),
             publish: publish.into(),
+            expires: None,
         }
     }
 
@@ -102,6 +110,7 @@ impl Grant {
         Self {
             subscribe: Prefixes::new(),
             publish: Prefixes::new(),
+            expires: None,
         }
     }
 
@@ -122,12 +131,25 @@ impl Grant {
     }
 
     /// Returns a grant that allows what either this grant or `other` allows.
+    ///
+    /// The union ends with the earlier of the two expiries.
     #[must_use]
     pub fn union(&self, other: &Self) -> Self {
         let mut union = self.clone();
         union.subscribe.extend(other.subscribe.iter().cloned());
         union.publish.extend(other.publish.iter().cloned());
+        union.expires = match (self.expires, other.expires) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         union
+    }
+
+    /// Returns this grant ending at `expires`.
+    #[must_use]
+    pub fn with_expires(mut self, expires: SystemTime) -> Self {
+        self.expires = Some(expires);
+        self
     }
 
     /// Reports whether the peer may subscribe to `path`.
@@ -690,6 +712,20 @@ mod tests {
     }
 
     #[test]
+    fn a_union_of_grants_ends_at_the_earlier_expiry() {
+        let soon = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10);
+        let later = soon + std::time::Duration::from_secs(10);
+        let (a, b) = (
+            Grant::everything().with_expires(soon),
+            Grant::nothing().with_expires(later),
+        );
+        assert_eq!(a.union(&b).expires, Some(soon));
+        assert_eq!(b.union(&a).expires, Some(soon));
+        assert_eq!(Grant::nothing().union(&b).expires, Some(later));
+        assert_eq!(Grant::nothing().union(&Grant::nothing()).expires, None);
+    }
+
+    #[test]
     fn the_clamp_keeps_each_peer_to_its_own_paths_inside_the_domain() {
         let rule = (Under("live"), Reserved("rooms".parse().expect("prefix")));
         let domain = rule.domain();
@@ -789,6 +825,7 @@ mod tests {
         let scoped = Grant {
             subscribe: Prefixes::from(live),
             publish: Prefixes::new(),
+            expires: None,
         };
         assert!(scoped.allows_subscribe("live/x/cam"));
         assert!(!scoped.allows_subscribe("rooms/t/x/cam"));

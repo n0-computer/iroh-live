@@ -26,13 +26,7 @@
 //! # drop(policy);
 //! ```
 
-use std::{
-    fmt,
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::{fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use moq_net::SessionError;
 use n0_future::future;
@@ -144,26 +138,8 @@ pub enum Event {
     Reauthorize,
 }
 
-/// A policy's answer: the session's rights, or a rejection that closes it.
-pub type Decision = Result<Authorization, Rejection>;
-
-/// What an admitted session may do, and until when.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Authorization {
-    /// What the peer may subscribe to and publish.
-    pub grant: Grant,
-    /// When the node decides again, such as when a token expires.
-    pub expires: Option<SystemTime>,
-}
-
-impl From<Grant> for Authorization {
-    fn from(grant: Grant) -> Self {
-        Self {
-            grant,
-            ..Default::default()
-        }
-    }
-}
+/// A policy's answer: the session's grant, or a rejection that closes it.
+pub type Decision = Result<Grant, Rejection>;
 
 /// Why a policy rejected a session.
 ///
@@ -270,7 +246,7 @@ pub struct Open(pub Grant);
 
 impl<P: PeerId> Policy<P> for Open {
     fn decide(&self, _request: &PeerRequest<P>) -> impl Future<Output = Decision> + Send {
-        future::ready(Ok(self.0.clone().into()))
+        future::ready(Ok(self.0.clone()))
     }
 }
 

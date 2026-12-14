@@ -122,7 +122,7 @@ async fn deciding(grant: &Arc<RwLock<Grant>>) -> TestRelay {
     relay
         .access()
         .set_iroh_policy(from_fn(move |_request| -> Decision {
-            Ok(grant.read().expect("poisoned").clone().into())
+            Ok(grant.read().expect("poisoned").clone())
         }))
         .expect("a private relay");
     relay
@@ -269,6 +269,7 @@ async fn a_narrowed_grant_applies_to_announces_and_subscribes_at_once() {
     let grant = Arc::new(RwLock::new(Grant {
         publish: [prefix("studio")].into_iter().collect(),
         subscribe: [prefix("")].into_iter().collect(),
+        expires: None,
     }));
     let relay = deciding(&grant).await;
     let raw = RawClient::connect(&endpoint().await, &relay, "studio/keep/cam", None).await;
@@ -283,6 +284,7 @@ async fn a_narrowed_grant_applies_to_announces_and_subscribes_at_once() {
     *grant.write().expect("poisoned") = Grant {
         publish: [prefix("studio/keep")].into_iter().collect(),
         subscribe: [prefix("studio")].into_iter().collect(),
+        expires: None,
     };
     relay.access().reauthorize_all();
     // On moq-lite-07 the client learns its narrowed grant and closes its own

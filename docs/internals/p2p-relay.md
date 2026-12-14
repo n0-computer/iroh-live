@@ -37,7 +37,7 @@ domain, with the same clamp a node runs. A
 private media relay, with any `--auth-*` or `--rcan-*` flag, gives a client
 with a valid JWT or rcan chain what the token grants, and a client without
 one the public prefixes or nothing. The media relay asks a session to reconnect when
-its authorization expires, and decides live sessions again when the key
+its grant expires, and decides live sessions again when the key
 file or the policy changes, so the client redials with a
 fresh token. Browsers go through moq-relay's admissions, which the media
 relay answers with the open grant or the browser's JWT. The

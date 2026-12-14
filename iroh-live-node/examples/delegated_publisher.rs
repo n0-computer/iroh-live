@@ -8,7 +8,7 @@
 //! node, and alice's node then reads the broadcast the device publishes there.
 //!
 //! The chain names the device's endpoint id, so a peer that copies the token
-//! gains nothing without the device's key. The authorization expires with the
+//! gains nothing without the device's key. The grant expires with the
 //! chain's earliest link, and the device then falls back to subscribe-only.
 //!
 //! Run it with `cargo run -p iroh-live-node --example delegated_publisher`.
@@ -75,14 +75,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Alice's node admitted the device with the chain's capability. It may
     // take a moment for the session to register on alice's side.
     let authorization = loop {
-        if let Some(authorization) = alice.authorization_for(device.id()) {
+        if let Some(authorization) = alice.grant_for(device.id()) {
             break authorization;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     println!(
         "alice lets the device publish {:?} until {:?}",
-        authorization.grant.publish, authorization.expires
+        authorization.publish, authorization.expires
     );
 
     // Alice reads the device's broadcast over the session it opened.

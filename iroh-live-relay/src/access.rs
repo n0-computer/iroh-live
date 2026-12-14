@@ -280,6 +280,7 @@ impl Config {
         Grant {
             subscribe: auth.public_subscribe.iter().cloned().collect(),
             publish: auth.public_publish.iter().cloned().collect(),
+            expires: None,
         }
     }
 

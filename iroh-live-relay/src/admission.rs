@@ -103,7 +103,6 @@ impl Anonymous {
     pub(crate) fn policy(self) -> impl policy::Policy<EndpointId> {
         policy::from_fn(move |request: &PeerRequest| {
             self.grant(Some(*request.peer()))
-                .map(Into::into)
                 .ok_or_else(|| Rejection::new(NO_TOKEN))
         })
     }
@@ -227,7 +226,7 @@ impl Access {
             decide_within(&**policy, request, DECIDE_TIMEOUT)
                 .await
                 .ok()
-                .filter(|auth| auth.grant.allows_subscribe(ticket.path().as_str()))
+                .filter(|auth| auth.allows_subscribe(ticket.path().as_str()))
                 .map(|auth| auth.expires)
         } else {
             None
@@ -358,6 +357,7 @@ mod tests {
         let public = Grant {
             subscribe: demo.clone().into(),
             publish: demo.into(),
+            expires: None,
         };
         let area = Anonymous::new(false, public.clone(), true, paths::default_paths());
         let peer = iroh::SecretKey::generate().public();

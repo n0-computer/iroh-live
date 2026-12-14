@@ -184,9 +184,7 @@ fn the_token_bounds_must_be_longer_than_zero() {
 
 /// Decides an iroh client with no token under `access`.
 fn anonymous_iroh(access: &Access) -> Option<iroh_live_node::Grant> {
-    iroh_client(access, SessionRequest::default())
-        .ok()
-        .map(|authorization| authorization.grant)
+    iroh_client(access, SessionRequest::default()).ok()
 }
 
 /// Decides an iroh client that asked for `session` under `access`.
@@ -257,8 +255,7 @@ fn an_anonymous_client_with_public_own_paths_reads_nothing() {
     let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
     let grant =
         n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
-            .expect("an anonymous publisher is admitted")
-            .grant;
+            .expect("an anonymous publisher is admitted");
     let own = format!("live/{peer}/cam");
     assert!(grant.allows_publish(&own), "{own}");
     assert!(!grant.allows_subscribe(&own), "{own}");
@@ -437,8 +434,7 @@ fn a_principal_decides_iroh_clients_by_chain() {
     );
     let grant =
         n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
-            .expect("the principal's chain")
-            .grant;
+            .expect("the principal's chain");
     assert!(grant.allows_subscribe("demo/stage"));
     assert!(!grant.allows_subscribe("live/someone/cam"));
 }
@@ -551,9 +547,7 @@ fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
     .expect("private");
     let rejection = decide(&with_area, Event::Connect).expect_err("an expired token");
     assert!(matches!(rejection.code(), SessionError::Expired));
-    let live = decide(&with_area, Event::Reauthorize)
-        .expect("the public area")
-        .grant;
+    let live = decide(&with_area, Event::Reauthorize).expect("the public area");
     assert!(live.allows_subscribe("demo/stage"));
     assert!(!live.allows_subscribe("private/stage"));
     assert!(live.publish.is_empty());

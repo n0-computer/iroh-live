@@ -38,7 +38,7 @@ Access control is split along two questions, and each has one owner.
 
 ```text
                  who may connect, and with what rights?
-  peer ------->  Policy::decide --> Authorization { grant, expires }
+  peer ------->  Policy::decide --> Grant { subscribe, publish, expires }
                                          |
                                          v
   publication -> Audience ------>  what this link sees of that publication
@@ -61,16 +61,12 @@ pub trait Policy<P: PeerId>: fmt::Debug + Send + Sync + 'static {
     fn decide(&self, request: &PeerRequest<P>) -> impl Future<Output = Decision> + Send;
 }
 
-pub type Decision = Result<Authorization, Rejection>;
-
-pub struct Authorization {
-    pub grant: Grant,
-    pub expires: Option<SystemTime>,
-}
+pub type Decision = Result<Grant, Rejection>;
 
 pub struct Grant {
     pub subscribe: Prefixes,
     pub publish: Prefixes,
+    pub expires: Option<SystemTime>,
 }
 ```
 
@@ -87,8 +83,8 @@ The two halves of a grant do different jobs:
   practice it is a naming rule: it says which peer may be the source of a
   path.
 
-An `Authorization` adds an expiry to the grant. When the expiry passes, the
-node asks the policy again. A `Rejection` closes the session. Its code goes
+A grant's `expires` says when it ends. When the expiry passes, the node
+asks the policy again. A union of two grants ends at the earlier expiry. A `Rejection` closes the session. Its code goes
 to the peer, and its reason stays in the local log.
 
 The crate ships a few building blocks. `Open(grant)` admits everyone with one
@@ -151,20 +147,20 @@ the setting adds `live/<its id>/` to what each admitted peer may publish.
   |-- MoQ SETUP (path, token?) --->| within HANDSHAKE_TIMEOUT           |
   |                                |-- decide(PeerRequest, Connect) --->|
   |                                |      within decide_timeout (10 s)  |
-  |                                |<-- Ok(Authorization{grant, exp}) --|
-  |                                | auth.authorize(view) before SETUP ok
+  |                                |<-- Ok(Grant{.., expires}) ---------|
+  |                                | authorize(link grant) before SETUP ok
   |<-- SETUP ok -------------------|                                    |
-  |<-- ANNOUNCE live/alice/studio -| only paths in the view             |
+  |<-- ANNOUNCE live/alice/studio -| only paths in the link grant       |
   |-- ANNOUNCE live/bob/cam ------>| in publish: enters the route table |
   |-- ANNOUNCE live/carol/cam ---->| outside publish: withheld          |
-  |-- SUBSCRIBE live/alice/call -->| not in the view                    |
+  |-- SUBSCRIBE live/alice/call -->| not in the link grant              |
   |<-- refused: Unauthorized ------|                                    |
   |                                |                                    |
   |          Alice rings Bob: the audience of live/alice/call gains bob |
   |<-- ANNOUNCE live/alice/call ---| re-authorized, no policy call      |
   |                                |                                    |
-  |          the authorization expires                                  |
-  |                                | lapse: grant nothing until decided |
+  |          the grant expires                                          |
+  |                                | lapse: claims only until decided   |
   |                                |-- decide(PeerRequest, Reauthorize)>|
   |                                |<-- Ok(new) or Err(rejection) ------|
   |<-- close(code) on a rejection -|                                    |
@@ -185,7 +181,7 @@ the dialed peer may read and publish on that session, as it does for an
 accepted one.
 
 Each session is decided on its own. A peer with two sessions has two
-authorizations, and a token counts only for the session that presented it.
+decided grants, and a token counts only for the session that presented it.
 
 ### The decide timeout
 
@@ -261,7 +257,7 @@ changes:
 - a publication is added or removed,
 - an audience changes, or its `Peers` set or peer group's members change,
 - a claim is added or released,
-- a decision is applied, or an authorization lapses.
+- a decision is applied, or a grant lapses.
 
 All of this runs synchronously under the node's state lock, and none of it
 calls the policy. moq skips a grant equal to the last one, so a change that
@@ -271,19 +267,19 @@ publications per change, which is fine at tens of each.
 ### Re-decision
 
 The node asks the policy again, with `Event::Reauthorize`, in two cases. The
-first is when an authorization reaches its `expires`. The second is when the
+first is when a decided grant reaches its `expires`. The second is when the
 application calls `Node::reauthorize(peer)` or `Node::reauthorize_all()`,
 because state the policy reads has changed. The node cannot see that state,
 so it has to be told.
 
-At expiry, the session *lapses* first. It may do nothing until the new
-decision arrives, so a slow policy cannot keep an expired token alive. A new
-authorization replaces the old one. A rejection takes the rights at once and
+At expiry, the session *lapses* first. It keeps only its ticket claims until
+the new decision arrives, so a slow policy cannot keep an expired token
+alive. The new grant replaces the old one. A rejection takes the rights at once and
 closes the session with the rejection's code.
 
 Two answers are not a rejection when the node asks again: `Timeout` and
 `TooManyRequests`. They mean the policy could not decide now. The session
-keeps its authorization, and the node retries with a backoff from 500 ms to
+keeps its grant, and the node retries with a backoff from 500 ms to
 30 s. At most 16 re-decisions run at once across the node. One session never
 has two running, and a trigger that arrives meanwhile queues one more.
 
@@ -472,7 +468,7 @@ or `reject`. Dropping a `Pending` rejects it.
 A full queue rejects a new session at once with `TooManyRequests`, so a slow
 application does not pile up waiting peers. A person often needs more than the
 default 10 seconds, so raise `decide_timeout` with a queue. On a re-decision, a full
-queue or a timeout keeps the session's authorization, as described above.
+queue or a timeout keeps the session's grant, as described above.
 
 ## Where `Audience` comes in
 
@@ -648,7 +644,7 @@ Which type to use for each goal:
 | require a token from moq-relay's issuer | `Verify::new(JwtVerifier::new(keys))` |
 | delegate rights bound to a device key | `Verify::new(RcanVerifier::new(principal, root))` |
 | let peers without a token in too | `.with_fallback(Open(..))` on the `Verify` |
-| give rights that end at a set time | return an `Authorization` with `expires` |
+| give rights that end at a set time | return a `Grant` with `with_expires(..)` |
 | show a broadcast to every granted session, media relays included | `Audience::Granted` |
 | show a broadcast to a few peers, and never to a media relay | `Audience::Peers(watchable)` |
 | show a broadcast to a peer group's members | `.to_peer_group(&group)`, experimental |

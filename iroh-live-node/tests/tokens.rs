@@ -15,7 +15,7 @@ use ed25519_dalek::SigningKey;
 use iroh::EndpointId;
 use iroh_live_node::{
     Audience, ConnectOptions, Error, Grant, Node, NodeConfig, Reach,
-    policy::{Authorization, Decision, Open, PeerRequest, Policy},
+    policy::{Decision, Open, PeerRequest, Policy},
 };
 use moq_ext_access::policy::{Chain, MoqCapability, RcanVerifier, Verify};
 use n0_tracing_test::traced_test;
@@ -77,14 +77,12 @@ async fn connect_with_token(from: &Peer, to: &Peer, token: String) -> Result<(),
 }
 
 /// Waits until `node` stores an authorization for `peer`, and returns it.
-async fn admitted(node: &Peer, peer: &Peer) -> Authorization {
+async fn admitted(node: &Peer, peer: &Peer) -> Grant {
     eventually("the session registers", || {
-        node.node.authorization_for(peer.id()).is_some()
+        node.node.grant_for(peer.id()).is_some()
     })
     .await;
-    node.node
-        .authorization_for(peer.id())
-        .expect("an authorization")
+    node.node.grant_for(peer.id()).expect("an authorization")
 }
 
 #[tokio::test]
@@ -98,7 +96,7 @@ async fn a_delegated_device_publishes_into_the_space() {
     connect_with_token(&bob, &alice, chain_to(&bob, Duration::from_secs(3600)))
         .await
         .expect("the chain admits bob's device");
-    let grant = admitted(&alice, &bob).await.grant;
+    let grant = admitted(&alice, &bob).await;
     assert!(grant.allows_publish("spaces/alice/bob/cam"));
     assert!(!grant.allows_publish("spaces/carol/cam"));
 
@@ -133,7 +131,7 @@ async fn a_chain_presented_by_another_device_is_refused() {
         Err(err) => assert!(matches!(err, Error::Refused { .. }), "{err:#}"),
         Ok(()) => {
             eventually("alice drops mallory", || {
-                alice.node.authorization_for(mallory.id()).is_none()
+                alice.node.grant_for(mallory.id()).is_none()
                     && alice
                         .node
                         .sessions()
@@ -158,14 +156,14 @@ async fn an_expired_delegation_narrows_the_device_to_the_fallback() {
         .await
         .expect("admitted while the chain is valid");
     let authorization = admitted(&alice, &bob).await;
-    assert!(authorization.grant.allows_publish("spaces/alice/bob/cam"));
+    assert!(authorization.allows_publish("spaces/alice/bob/cam"));
     assert!(
         authorization.expires.is_some(),
         "the chain's expiry is kept"
     );
 
     eventually("the grant narrows to the fallback", || {
-        alice.node.authorization_for(bob.id()) == Some(Authorization::from(Grant::subscribe_only()))
+        alice.node.grant_for(bob.id()) == Some(Grant::subscribe_only())
     })
     .await;
     assert!(

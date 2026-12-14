@@ -28,7 +28,6 @@ use crate::{
     Error, Grant, LinkId, LinkKind, LivePaths, PathConvention, PathOwnership,
     link::LatestSample,
     peer_group::PeerGroupInner,
-    policy::Authorization,
     publish::{Audience, AudienceKind},
 };
 
@@ -79,7 +78,7 @@ pub(crate) struct PeerGroupEntry {
 /// A direct session's authorization, as the node applies it.
 #[derive(Debug, Clone)]
 pub(crate) struct Authorized {
-    pub(crate) authorization: Authorization,
+    pub(crate) authorization: Grant,
     /// The authorization's expiry on moq's wall clock.
     expires: Option<kio::clock::Wall>,
     /// Whether the authorization expired before a new decision replaced it.
@@ -91,7 +90,7 @@ pub(crate) struct Authorized {
 
 impl Authorized {
     /// Returns `authorization` as the node applies it from now on.
-    pub(crate) fn new(authorization: Authorization) -> Self {
+    pub(crate) fn new(authorization: Grant) -> Self {
         let lapsed = authorization
             .expires
             .is_some_and(|expires| expires < SystemTime::now());
@@ -346,7 +345,7 @@ impl State {
     /// Applies a new decision about the session on link `id`.
     ///
     /// `None` is a rejection: the session may do nothing from now on.
-    pub(crate) fn decided(&mut self, id: LinkId, authorization: Option<Authorization>) {
+    pub(crate) fn decided(&mut self, id: LinkId, authorization: Option<Grant>) {
         if let Some(LinkEntry {
             role: LinkRole::Direct { authorized, .. },
             ..
@@ -376,14 +375,23 @@ impl State {
         }
     }
 
-    /// Returns the authorization of the newest session with `peer` that holds one.
-    pub(crate) fn newest_authorization(&self, peer: &EndpointId) -> Option<&Authorization> {
+    /// Returns the policy's grant of the newest session with `peer` that holds one, lapsed or not.
+    pub(crate) fn newest_grant(&self, peer: &EndpointId) -> Option<&Grant> {
         self.links
             .values()
             .rev()
             .filter(|link| link.peer() == Some(peer))
             .find_map(LinkEntry::authorized)
             .map(|authorized| &authorized.authorization)
+    }
+
+    /// Returns the grant of the newest session with `peer` whose grant has not lapsed.
+    pub(crate) fn newest_admitted_grant(&self, peer: &EndpointId) -> Option<Grant> {
+        self.links
+            .values()
+            .rev()
+            .filter(|link| link.peer() == Some(peer))
+            .find_map(|link| admitted(link.authorized()))
     }
 
     /// Returns the session grant of link `id`, see [`Self::session_grant_for`].
@@ -742,7 +750,7 @@ pub(crate) fn served(table: &origin::Producer, link: origin::Link) -> origin::Co
 fn admitted(authorized: Option<&Authorized>) -> Option<Grant> {
     authorized
         .filter(|authorized| !authorized.lapsed)
-        .map(|authorized| authorized.authorization.grant.clone())
+        .map(|authorized| authorized.authorization.clone())
 }
 
 /// Reports whether `path` lies strictly beneath `upper`.
@@ -854,7 +862,7 @@ mod tests {
             ..link(LinkRole::Direct {
                 peer,
                 forwarder: false,
-                authorized: Some(Authorized::new(grant.into())),
+                authorized: Some(Authorized::new(grant)),
             })
         }
     }
@@ -1080,11 +1088,11 @@ mod tests {
         let table = Table::new();
         let mut state = State::default();
         add(&mut state, LinkId(1), direct());
-        state.decided(LinkId(1), Some(Grant::nothing().into()));
+        state.decided(LinkId(1), Some(Grant::nothing()));
         state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
         assert!(grant_of(&state, LinkId(1)).subscribe.is_empty());
 
-        state.decided(LinkId(1), Some(Grant::subscribe_only().into()));
+        state.decided(LinkId(1), Some(Grant::subscribe_only()));
         assert!(grant_of(&state, LinkId(1)).subscribe.matches("live/me/cam"));
     }
 
@@ -1105,12 +1113,12 @@ mod tests {
         );
         state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
 
-        state.decided(LinkId(1), Some(Grant::nothing().into()));
+        state.decided(LinkId(1), Some(Grant::nothing()));
         assert!(grant_of(&state, LinkId(1)).subscribe.is_empty());
         assert!(grant_of(&state, LinkId(2)).subscribe.matches("live/me/cam"));
         assert_eq!(
-            state.newest_authorization(&peer),
-            Some(&Grant::everything().into()),
+            state.newest_grant(&peer),
+            Some(&Grant::everything()),
             "the newest session's"
         );
 
@@ -1118,19 +1126,17 @@ mod tests {
         state.decided(LinkId(2), None);
         assert!(grant_of(&state, LinkId(2)).subscribe.is_empty());
         assert_eq!(state.session_grant(LinkId(2)), Grant::nothing());
-        assert_eq!(
-            state.newest_authorization(&peer),
-            Some(&Grant::nothing().into())
-        );
+        assert_eq!(state.newest_grant(&peer), Some(&Grant::nothing()));
         state.remove_link(LinkId(1));
         state.remove_link(LinkId(2));
-        assert_eq!(state.newest_authorization(&peer), None);
+        assert_eq!(state.newest_grant(&peer), None);
     }
 
     #[test]
     fn a_lapsed_authorization_grants_nothing_until_a_decision() {
         let mut state = State::default();
         add(&mut state, LinkId(1), direct());
+        let peer = *state.links[&LinkId(1)].peer().expect("a direct link");
         state.lapse(LinkId(1));
         assert_eq!(state.session_grant(LinkId(1)), Grant::nothing());
         assert!(grant_of(&state, LinkId(1)).publish.is_empty());
@@ -1142,15 +1148,24 @@ mod tests {
                 .is_some_and(|link| link.authorized().is_some()),
             "the authorization stays for the policy to see"
         );
-        state.decided(LinkId(1), Some(Grant::subscribe_only().into()));
+        assert_eq!(
+            state.newest_admitted_grant(&peer),
+            None,
+            "a lapsed grant lets a claim through"
+        );
+        state.decided(LinkId(1), Some(Grant::subscribe_only()));
         assert_eq!(state.session_grant(LinkId(1)), Grant::subscribe_only());
+        assert_eq!(
+            state.newest_admitted_grant(&peer),
+            Some(Grant::subscribe_only())
+        );
     }
 
     #[test]
     fn an_expired_authorization_lapses_when_stored() {
-        let expired = Authorization {
-            grant: Grant::everything(),
+        let expired = Grant {
             expires: Some(SystemTime::now() - std::time::Duration::from_secs(1)),
+            ..Grant::everything()
         };
         assert!(admitted(Some(&Authorized::new(expired))).is_none());
     }

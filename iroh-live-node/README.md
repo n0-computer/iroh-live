@@ -70,8 +70,8 @@ out of an audience loses the path at once, and what it read there ends with
 route the node learned from another peer or a media relay.
 
 The policy decides each session when it opens, in either direction, and
-again when its authorization expires and on `Node::reauthorize`. A new
-decision replaces the session's authorization, and a rejection closes it.
+again when its grant expires and on `Node::reauthorize`. A new
+decision replaces the session's grant, and a rejection closes it.
 `policy::Open`, `Closed`, `from_fn` and `filter` compose policies:
 
 ```rust

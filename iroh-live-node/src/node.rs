@@ -29,7 +29,7 @@ use crate::{
     admission,
     handshake::SessionParts,
     peer_group::PeerGroup,
-    policy::{self, Authorization, DynPolicy, Policy},
+    policy::{self, DynPolicy, Policy},
     reauth, relay, route,
     state::State,
 };
@@ -372,21 +372,21 @@ impl Node {
         self.shared.id
     }
 
-    /// Returns the authorization the policy gave the newest session with `peer` that holds one.
+    /// Returns the grant the policy gave the newest session with `peer` that holds one.
     ///
     /// The node decides each session on its own, so two sessions with one
-    /// peer may hold different authorizations. [`Session::grant`] reads the
-    /// grant of one session, with the ticket claims that widen it. An expired
-    /// authorization stays here until the policy decides again, while
+    /// peer may hold different grants. [`Session::grant`] reads the session
+    /// grant of one session, after ticket claims and the ownership clamp. An
+    /// expired grant stays here until the policy decides again, while
     /// [`Session::grant`] already grants nothing. Returns `None` once the peer
-    /// has no session, or none that holds an authorization.
+    /// has no session, or none that holds a grant.
     #[must_use]
-    pub fn authorization_for(&self, peer: EndpointId) -> Option<Authorization> {
+    pub fn grant_for(&self, peer: EndpointId) -> Option<Grant> {
         self.shared
             .state
             .lock()
             .expect("poisoned")
-            .newest_authorization(&peer)
+            .newest_grant(&peer)
             .cloned()
     }
 
@@ -843,9 +843,7 @@ mod tests {
     fn session_grant(node: &Node, peer: EndpointId) -> Option<Grant> {
         let request = PeerRequest::new(peer, SessionRequest::default(), policy::Event::Connect);
         let decided =
-            n0_future::future::block_on(DynPolicy::decide(&*node.shared.policy, &request))
-                .ok()?
-                .grant;
+            n0_future::future::block_on(DynPolicy::decide(&*node.shared.policy, &request)).ok()?;
         let state = node.shared.state.lock().expect("poisoned");
         Some(state.session_grant_for(&peer, Some(decided)))
     }

@@ -138,20 +138,19 @@ fn check_lifetime(what: &str, expires: Option<SystemTime>, max: Duration) -> Res
 
 impl TokenVerifier<EndpointId> for IrohTokens {
     fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
-        let mut authorization = if Chain::is_chain(token) {
+        let mut grant = if Chain::is_chain(token) {
             self.verify_chain(token, request)?
         } else {
             self.verify_jwt(token, request)?
         };
-        check_token_expiry(authorization.expires, self.max_lifetime).map_err(Rejection::new)?;
+        check_token_expiry(grant.expires, self.max_lifetime).map_err(Rejection::new)?;
         // Own paths are for publishing, which a pull's decision does not grant.
         if self.own_paths && !self.pulls {
-            authorization
-                .grant
+            grant
                 .publish
                 .extend(self.paths.owned_paths(request.peer()).iter().cloned());
         }
-        Ok(authorization)
+        Ok(grant)
     }
 }
 
@@ -209,8 +208,7 @@ mod tests {
         let chain = reader_chain(&team, &device, in_hours(1));
         let grant = verifier
             .verify(&chain, &request(&device))
-            .expect("the principal accepts its chain")
-            .grant;
+            .expect("the principal accepts its chain");
         assert!(grant.allows_subscribe("live/someone/cam"));
         let jwt = verifier
             .verify("a.b.c", &request(&device))
@@ -246,7 +244,6 @@ mod tests {
             verifier
                 .verify(&chain, &request(&device))
                 .expect("accepted")
-                .grant
         };
         assert!(!granted(&tokens(&[team.public()], false)).allows_publish(&own));
         let grant = granted(&tokens(&[team.public()], true));
@@ -336,10 +333,10 @@ mod tests {
                 in_hours(1),
             )
             .expect("delegated");
-        let authorization = verifier
+        let grant = verifier
             .verify(&child.to_token(), &request(&device))
             .expect("within the limit");
-        assert_eq!(authorization.expires, child.expires());
+        assert_eq!(grant.expires, child.expires());
         assert!(child.expires() < parent.expires());
     }
 

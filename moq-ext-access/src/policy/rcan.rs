@@ -16,7 +16,7 @@ use n0_error::stack_error;
 use rcan::{Authorizer, DecodeError, Delegation, Expires, InvocationError};
 
 use self::resource::ResourceCap;
-use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
+use super::{Decision, PeerRequest, Rejection, TokenVerifier};
 use crate::{Grant, PeerId};
 
 mod resource;
@@ -164,6 +164,7 @@ impl MoqCapability {
         Grant {
             subscribe: self.subscribe.clone(),
             publish: self.publish.clone(),
+            expires: None,
         }
     }
 
@@ -268,6 +269,7 @@ impl RcanVerifier {
             Purpose::Pull => Grant {
                 subscribe: capability.pull,
                 publish: Prefixes::new(),
+                expires: None,
             },
         };
         if grant.subscribe.is_empty() && grant.publish.is_empty() {
@@ -278,9 +280,9 @@ impl RcanVerifier {
                 }
             }));
         }
-        Ok(Authorization {
-            grant,
+        Ok(Grant {
             expires: chain.expires(),
+            ..grant
         })
     }
 
