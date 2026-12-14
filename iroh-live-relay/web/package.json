@@ -7,8 +7,8 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@moq/publish": "0.4.7",
-    "@moq/watch": "0.5.4"
+    "@moq/publish": "0.22.0",
+    "@moq/watch": "0.22.0"
   },
   "devDependencies": {
     "solid-element": "^1.9.1",
