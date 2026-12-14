@@ -10,6 +10,8 @@
 //! - [`policy`]: who may hold a session, and with which [`Grant`].
 //! - [`PathOwnership`]: a rule for which peer owns a path, and which paths each
 //!   peer owns.
+//! - [`clamp_publish`]: cuts a publish grant to a peer's own paths inside a
+//!   rule's domain.
 //!
 //! The default build carries no JWT or crypto stack. The `jwt` feature adds
 //! `policy::JwtVerifier` on moq-auth, and the `rcan` feature adds
@@ -562,6 +564,37 @@ impl<P: PeerId> PathOwnership<P> for Reserved {
     }
 }
 
+/// Returns `publish` with every prefix that reaches `domain` cut to `own`.
+///
+/// This is the ownership clamp: inside an ownership rule's domain a peer
+/// publishes only at its own paths, whatever its grant says. Prefixes outside
+/// the domain stay. A prefix above the domain, such as `""`, keeps only
+/// `own`, since a prefix set cannot leave a subtree out.
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_access::{PathOwnership, Reserved, clamp_publish};
+/// use moq_net::Prefixes;
+///
+/// let rule = Reserved("rooms".parse()?);
+/// let domain = PathOwnership::<String>::domain(&rule);
+/// let publish: Prefixes = ["rooms".parse()?, "studio".parse()?].into_iter().collect();
+/// let kept = clamp_publish(&publish, &domain, &Prefixes::new());
+/// assert!(kept.matches("studio/cam") && !kept.matches("rooms/a/cam"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[must_use]
+pub fn clamp_publish(publish: &Prefixes, domain: &Prefixes, own: &Prefixes) -> Prefixes {
+    publish
+        .iter()
+        .flat_map(|prefix| match domain.overlaps(prefix.as_str()) {
+            true => Prefixes::from(prefix.clone()).intersect(own),
+            false => Prefixes::from(prefix.clone()),
+        })
+        .collect()
+}
+
 /// Returns the paths of `publications` that `viewer` may see, as prefixes.
 ///
 /// A publication is visible when the link's `grant` covers its path and its
@@ -676,6 +709,36 @@ mod tests {
         );
         assert!(both.allows_publish("live/bob/cam"));
         assert!(!both.allows_publish("rooms/bob/cam"));
+    }
+
+    #[test]
+    fn the_clamp_keeps_each_peer_to_its_own_paths_inside_the_domain() {
+        let rule = (Under("live"), Reserved("rooms".parse().expect("prefix")));
+        let domain = rule.domain();
+        let own = rule.owned_paths(&"bob".to_owned());
+        let prefixes = |list: &[&str]| -> Prefixes {
+            list.iter()
+                .map(|prefix| prefix.parse::<Prefix>().expect("prefix"))
+                .collect()
+        };
+        for grant in [&[""][..], &["live", "rooms"], &["live", "rooms", "studio"]] {
+            let kept = clamp_publish(&prefixes(grant), &domain, &own);
+            assert!(kept.matches("live/bob/cam"), "{grant:?}");
+            assert!(!kept.matches("live/carol/cam"), "{grant:?}");
+            assert!(!kept.matches("rooms/bob/cam"), "{grant:?}");
+            let anonymous = clamp_publish(&prefixes(grant), &domain, &Prefixes::new());
+            assert!(!anonymous.matches("live/bob/cam"), "{grant:?}");
+        }
+        assert_eq!(
+            clamp_publish(&prefixes(&["studio", "live"]), &domain, &Prefixes::new()),
+            prefixes(&["studio"])
+        );
+        assert!(!clamp_publish(&Prefixes::all(), &domain, &own).matches("studio/cam"));
+        assert!(clamp_publish(&prefixes(&["live/carol"]), &domain, &own).is_empty());
+        assert_eq!(
+            clamp_publish(&prefixes(&["live/bob/cam"]), &domain, &own),
+            prefixes(&["live/bob/cam"])
+        );
     }
 
     #[test]

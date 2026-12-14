@@ -75,15 +75,14 @@ use one. A *bearer* credential, a JWT, works for whoever holds it, and
 either kind of client can present one.
 
 *Own paths* are the paths that name an iroh client's endpoint id,
-`live/<id>/...` by default (`default_path_ownership()`). An embedder sets
-another rule in `Config::path_ownership`. The default rule also reserves
-`rooms/`, since room broadcasts never go to a media relay. In either access
-mode, whatever a token grants, an iroh client publishes under `live/` only at
-its own paths, an unidentified client not at all, and nobody publishes under
-`rooms/`. A grant is a set of prefixes and cannot say "everything except
-`live/`", so a publish grant of `""` or `live` is narrowed to the client's own
-paths. A token that should also publish elsewhere names those prefixes, such
-as `studio`.
+`live/<id>/...` by default (`default_paths()`). An embedder sets another rule
+in `Config::paths`. The default rule also reserves `rooms/`, since room
+broadcasts never go to a media relay. In either access mode, whatever a token
+grants, an iroh client publishes under `live/` only at its own paths, an
+unidentified client not at all, and nobody publishes under `rooms/`. A grant
+is a set of prefixes and cannot say "everything except `live/`", so a publish
+grant of `""` or `live` is narrowed to the client's own paths. A token that
+should also publish elsewhere names those prefixes, such as `studio`.
 
 ### Open
 

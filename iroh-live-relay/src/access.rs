@@ -20,7 +20,7 @@ use tracing::info;
 use crate::{
     Config, Error, OwnPaths,
     admission::{ANON, Anonymous, identified_policy},
-    paths::{self, owned_roots},
+    paths::domain_roots,
     tokens::IrohTokens,
     watched::KeyFile,
 };
@@ -48,9 +48,9 @@ const FILE_CHECK: Duration = Duration::from_secs(1);
 #[derive(derive_more::Debug, Clone)]
 pub struct Access {
     mode: AccessMode,
-    /// Which iroh client owns which path, from [`Config::path_ownership`].
+    /// Which iroh client owns which path, from [`Config::paths`].
     #[debug(skip)]
-    path_ownership: paths::Ownership,
+    paths: Arc<dyn PathOwnership<EndpointId>>,
     /// What a session without a credential gets.
     pub(crate) anonymous: Anonymous,
     /// Decides iroh clients unless the relay got another policy.
@@ -84,15 +84,15 @@ impl Access {
         self.mode
     }
 
-    /// Returns the relay's ownership rule, from [`Config::path_ownership`].
-    pub(crate) fn path_ownership(&self) -> &dyn PathOwnership<EndpointId> {
-        &*self.path_ownership
+    /// Returns the relay's ownership rule, from [`Config::paths`].
+    pub(crate) fn paths(&self) -> &dyn PathOwnership<EndpointId> {
+        &*self.paths
     }
 
     /// Returns the relay's default policy for iroh clients.
     ///
     /// A token gets what it grants, no token the public prefixes. On an open
-    /// relay it is `PublishOwnPaths` over [`Config::path_ownership`].
+    /// relay it is `PublishOwnPaths` over [`Config::paths`].
     #[must_use]
     pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
         self.default_iroh.clone()
@@ -168,7 +168,7 @@ impl Access {
             mode == AccessMode::Open,
             config.anonymous(),
             config.auth.own_paths == OwnPaths::Everyone,
-            config.path_ownership.clone(),
+            config.paths.clone(),
         );
         let default_iroh = identified_policy(anonymous.clone(), tokens.clone());
         // No fallback: a pull needs a chain, since a JWT never pulls.
@@ -180,7 +180,7 @@ impl Access {
         let (summary, warnings) = config.describe(mode);
         Ok(Self {
             mode,
-            path_ownership: config.path_ownership.clone(),
+            paths: config.paths.clone(),
             anonymous,
             iroh: Arc::new(RwLock::new(default_iroh.clone())),
             default_iroh,
@@ -328,14 +328,14 @@ impl Config {
         if let Some(prefix) = auth
             .public_publish
             .iter()
-            .find(|prefix| self.path_ownership.domain().overlaps(prefix.as_str()))
+            .find(|prefix| self.paths.domain().overlaps(prefix.as_str()))
         {
             return Err(config_error(format!(
                 "--auth-public-publish {prefix:?} lets sessions without a token publish under {}, \
                  where only iroh publishers publish, at their own paths, and viewers cannot tell \
                  them from the real publisher; use a prefix outside {}, such as demo",
-                owned_roots(&*self.path_ownership, "or"),
-                owned_roots(&*self.path_ownership, "and"),
+                domain_roots(&*self.paths, "or"),
+                domain_roots(&*self.paths, "and"),
             )));
         }
         // Grants are cut to the own paths only inside the domain, so own paths
@@ -343,7 +343,7 @@ impl Config {
         // Checked with one sample client, so a custom rule whose own paths
         // change shape per client is not caught.
         let sample = iroh::SecretKey::from_bytes(&[1; 32]).public();
-        let rule = &*self.path_ownership;
+        let rule = &*self.paths;
         if !rule.domain().covers(&rule.owned_paths(&sample)) {
             return Err(config_error(
                 "the path ownership rule gives clients own paths outside its domain; its domain \
@@ -404,12 +404,12 @@ impl Config {
             } else if let Some(prefix) = auth
                 .public_subscribe
                 .iter()
-                .find(|prefix| self.path_ownership.domain().overlaps(prefix.as_str()))
+                .find(|prefix| self.paths.domain().overlaps(prefix.as_str()))
             {
                 warnings.push(format!(
                     "--auth-public-subscribe {prefix:?} lets sessions without a token read iroh \
                      publishers' broadcasts under {}",
-                    owned_roots(&*self.path_ownership, "or"),
+                    domain_roots(&*self.paths, "or"),
                 ));
             }
             let http = self.http_bind.unwrap_or(self.bind);
@@ -427,7 +427,7 @@ impl Config {
             || auth
                 .public_subscribe
                 .iter()
-                .any(|prefix| self.path_ownership.domain().overlaps(prefix.as_str()));
+                .any(|prefix| self.paths.domain().overlaps(prefix.as_str()));
         if self.open_pulls && anonymous_pulls {
             warnings.push(
                 "--open-pulls: sessions without a token may make the relay dial any iroh endpoint"

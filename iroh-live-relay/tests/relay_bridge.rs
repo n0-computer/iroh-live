@@ -24,7 +24,7 @@ use iroh_live_node::{
     test_util::{TIMEOUT, TestNode, announcement, endpoint, retracted, step},
 };
 use iroh_live_relay::{
-    Config, OwnPaths, Relay, default_path_ownership,
+    Config, OwnPaths, Relay, default_paths,
     pull::{Client, Pulls},
 };
 use moq_auth::{Algorithm, Key, KeySet};
@@ -439,12 +439,8 @@ async fn a_pull_is_announced_under_the_name_that_was_asked_for() {
         .expect("a ticket serializes with its scheme");
     assert_ne!(bare, canonical);
 
-    let pulls = Pulls::new(
-        endpoint().await,
-        relay.cluster.clone(),
-        default_path_ownership(),
-    )
-    .with_limits(lingering());
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+        .with_limits(lingering());
 
     let guard = step("pull timeout", pulls.pull(Client::Unknown, &bare, &ticket))
         .await
@@ -469,8 +465,8 @@ async fn pull_retires_an_unwatched_session() {
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_path_ownership())
-        .with_limits(lingering());
+    let pulls =
+        Pulls::new(pull_ep, relay.cluster.clone(), default_paths()).with_limits(lingering());
 
     let guard = step(
         "pull timeout",
@@ -522,12 +518,8 @@ async fn a_pull_survives_the_publisher_republishing() {
     let (publisher, broadcast, ticket) = start_publisher("republished").await;
     let local_name = ticket.to_string();
 
-    let pulls = Pulls::new(
-        endpoint().await,
-        relay.cluster.clone(),
-        default_path_ownership(),
-    )
-    .with_limits(lingering());
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+        .with_limits(lingering());
     let guard = step(
         "pull timeout",
         pulls.pull(Client::Unknown, &local_name, &ticket),
@@ -1340,8 +1332,8 @@ async fn a_publisher_session_outlives_all_but_its_last_pull() {
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_path_ownership())
-        .with_limits(lingering());
+    let pulls =
+        Pulls::new(pull_ep, relay.cluster.clone(), default_paths()).with_limits(lingering());
     let first_guard = step(
         "pull timeout",
         pulls.pull(Client::Unknown, &first_name, &first),
@@ -1418,12 +1410,8 @@ async fn a_pull_keeps_the_publishers_other_broadcasts_out() {
     // Every path the cluster announces, from before the dial on.
     let cluster = relay.cluster.origin.consume();
     let mut announced = cluster.announced();
-    let pulls = Pulls::new(
-        endpoint().await,
-        relay.cluster.clone(),
-        default_path_ownership(),
-    )
-    .with_limits(lingering());
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+        .with_limits(lingering());
     let guard = step(
         "pull timeout",
         pulls.pull(Client::Unknown, &wanted.to_string(), &wanted),

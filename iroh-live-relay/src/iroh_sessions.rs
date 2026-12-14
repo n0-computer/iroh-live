@@ -128,7 +128,7 @@ impl IrohSessions {
         let path = session.path().to_owned();
         // A named ticket, with the request at its path that decides whether
         // the session reads and pulls it.
-        let ticket = match requested_ticket(handshake.path(), self.access.path_ownership()) {
+        let ticket = match requested_ticket(handshake.path(), self.access.paths()) {
             Ok(requested) => requested.map(|(name, ticket)| {
                 let at_ticket = PeerRequest::new(
                     peer,
@@ -304,7 +304,7 @@ impl IrohSessions {
             }
         }
         Ok(Decided {
-            grant: leased_grant(self.access.path_ownership(), &own, requests.peer, mounted),
+            grant: leased_grant(self.access.paths(), &own, requests.peer, mounted),
             expires,
             reads_ticket: mounted.is_some(),
             dialed_admitted,
