@@ -124,7 +124,7 @@ publication never goes to a media relay, even if the media relay's id is in the 
 `PeerGroup`, from `.to_peer_group(&group)`, works like `Peers` over the peer
 group's member list, and never goes to a media relay either.
 
-The whole rule is one function in `moq-ext-access`, `visible_paths`. It keeps
+The whole check is one function in `moq-ext-access`, `visible_paths`. It keeps
 a publication on a link when the link's grant covers the path and the
 audience includes the link's viewer. A peer group's audience reaches it as
 the `Peers` set of its members:
@@ -140,9 +140,9 @@ match (audience, viewer) {
 ## The life of a session
 
 Here is what happens when Bob's node dials Alice's node and the session runs
-for a while. Alice runs `PublishOwnPaths(LivePaths::default())`, the policy that
-`NodeConfig::with_publish_own_paths()` sets up, which lets every peer read
-and publish under `live/<its id>/`.
+for a while. Alice runs `NodeConfig::default().with_publish_own_paths()`:
+the default policy `Open(Grant::subscribe_only())` lets every peer read, and
+the setting adds `live/<its id>/` to what each admitted peer may publish.
 
 ```text
  Bob                          Alice's node                       Alice's policy
@@ -202,45 +202,52 @@ node calls `Handle::authorize` with a moq grant before it completes the
 handshake. So the very first announcements to the peer already keep to the
 grant.
 
-The node does not pass the policy's grant through as it is. It computes a
-*view* of the link, `State::link_view`, and the view is what moq enforces:
+The node does not pass the policy's grant through as it is. It first adds
+what the node itself grants and clamps the result, which gives the *session
+grant* (below). From that it computes the *link grant*, `State::link_grant`,
+which is what moq enforces:
 
-- **subscribe:** the paths of this node's own publications that the grant
-  covers and whose audience admits the link, each as a prefix. A prefix also
-  covers the paths beneath it, so a visible publication with a hidden
-  publication beneath it is left out of the view.
-- **publish:** the grant's publish prefixes, widened by the peer's ticket
-  claims (see [ownership](#ownership-and-impersonation)).
+- **subscribe:** the paths of this node's own publications that the session
+  grant covers and whose audience includes the link, each as a prefix. A
+  prefix also covers the paths beneath it, so a visible publication with a
+  hidden publication beneath it is left out of the link grant.
+- **publish:** the session grant's publish prefixes.
 
-moq-net then enforces the view on the session, whether or not the peer's
+moq-net then enforces the link grant on the session, whether or not the peer's
 protocol version speaks AUTH:
 
 - Announcements to the peer cover only paths in the subscribe half.
 - A subscribe request outside the subscribe half is refused.
 - An announcement from the peer outside the publish half is held back from
   the route table.
-- A narrower view ends what falls outside at once with `Unauthorized`.
+- A narrower link grant ends what falls outside at once with `Unauthorized`.
   Announcements retract, subscriptions reset, and broadcasts the peer
-  published abort. A wider view brings back what the old one held back.
+  published abort. A wider one brings back what the old one held back.
 
-moq bounds the view. It refuses an AUTH_OK larger than 64 KiB, so a link
+moq bounds the link grant. It refuses an AUTH_OK larger than 64 KiB, so a link
 that may see publications whose paths add up to more than that cannot be
 granted them one by one.
 
-### The effective grant
+### The session grant
 
-Three inputs make up what a session may do at any moment:
+These inputs make up what a session may do at any moment:
 
 ```text
-publish   = policy.publish + the peer's claimed paths
-subscribe = { path of each own publication
-              | policy.subscribe covers path
-              and the audience admits this link }
+session grant = clamp(policy's grant
+                      + own paths, with with_publish_own_paths
+                      + the peer's claimed paths
+                      + its peer groups: publish <root>/<peer>, subscribe <root>)
+link grant    = publish:   session grant's publish
+                subscribe: { path of each own publication
+                             | session grant's subscribe covers path
+                             and the audience includes this link }
 ```
 
-Claims add only to the publish half. A lapsed or missing authorization makes
-both halves empty. The node serves only its own publications, so the
-subscribe half never lists a route it learned from another link.
+Claims add only to the publish half. A lapsed or missing decision leaves
+only the claims, and nothing to subscribe to. The clamp is described under
+[ownership](#ownership-and-impersonation). The node serves only its own
+publications, so the subscribe half never lists a route it learned from
+another link.
 
 A node can hold several sessions with one peer, after a simultaneous dial or
 a dial that races the peer's own. Each gets the peer's full grant. moq-lite-07
@@ -248,17 +255,17 @@ announcements carry the publisher's identity, so two sessions announcing the
 same paths give moq two routes to one broadcast, and it moves readers between
 them without ending it.
 
-The node recomputes the view of every link whenever one of its inputs
+The node recomputes the link grant of every link whenever one of its inputs
 changes:
 
 - a publication is added or removed,
-- an audience changes, or its `Peers` set changes,
+- an audience changes, or its `Peers` set or peer group's members change,
 - a claim is added or released,
 - a decision is applied, or an authorization lapses.
 
 All of this runs synchronously under the node's state lock, and none of it
 calls the policy. moq skips a grant equal to the last one, so a change that
-leaves a link's view alone costs its session nothing. The cost is links times
+leaves a link grant alone costs its session nothing. The cost is links times
 publications per change, which is fine at tens of each.
 
 ### Re-decision
@@ -312,14 +319,24 @@ one. `Reserved(prefix)` is a rule whose domain nobody owns. Rooms need no
 rule: each room runs on a peer group, which grants each member
 `rooms/<room id>/<member id>` on its own.
 
-`PublishOwnPaths(rule)` turns a rule into a policy. It admits every peer with
-`Grant::publish_under(rule.owned_paths(peer))`, which lets the peer read
-anything and publish only at paths that name it. Bob can announce
-`live/<bob>/cam`, but an announcement of `live/<carol>/cam` from Bob never
-enters Alice's route table. `NodeConfig::with_publish_own_paths()` sets this
-policy over the node's convention.
+The node's convention, `NodeConfig::paths`, is its ownership rule, and the
+node cuts every session grant to it: the policy's grant, ticket claims and
+peer group membership together. This *clamp* is `moq_ext_access::clamp_publish`,
+the same function the media relay runs. The rule's domain together with every
+peer group root forms the node's domain. Inside it a peer publishes only at
+its own paths, whatever the policy grants. A publish prefix above the domain,
+such as the empty prefix of `Grant::everything()`, keeps only the own paths
+and loses everything else, since a prefix set cannot leave a subtree out. Prefixes beside the domain, such as `studio`, stay as granted.
+`Reserved(prefix)` areas are domain with no owner, so no peer publishes
+there.
 
-Two more rules keep impersonation out:
+So Bob can announce `live/<bob>/cam`, but an announcement of
+`live/<carol>/cam` from Bob never enters Alice's route table, whatever
+Alice's policy grants. `NodeConfig::with_publish_own_paths()` adds each
+admitted peer's own paths to the policy's grant, so it composes with any
+policy.
+
+Two more checks keep impersonation out:
 
 - `Session::subscribe` and `Room::subscribe` send every request over the
   session with the named peer, never through the route table, and check that
@@ -342,12 +359,13 @@ it. When the last claim on a path
 drops, the grant narrows again, and moq ends what local readers read there.
 
 A claim must not let one peer stand in for another, so the publisher has to
-own the path. Inside the domain of the node's convention, `NodeConfig::paths`,
-its `owner_of` decides. Outside it, exactly one segment of the path must be
-the publisher's endpoint id in canonical hex, and no other segment may parse
-as an endpoint id. Pairing the convention with a `Reserved` rule keeps claims
-out of an area. A
-node accepts at most 64 claimed paths, and 16 KiB of them, per peer.
+own the path: the `owner_of` of the node's ownership rule must name it.
+Otherwise `claim_path` fails with `NotOwner`, unless the publisher's grant
+already covers the path after the clamp. An application that publishes
+outside any convention and hands out tickets declares its convention with
+`NodeConfig::with_paths`. The clamp applies to claims too, so a
+`Reserved` area stays closed to them. A node accepts at most 64 claimed
+paths, and 16 KiB of them, per peer.
 
 ## Tokens
 
@@ -484,7 +502,7 @@ if set.insert(peer) {
 ```
 
 The set change wakes a small task in the node, which recomputes every link's
-view. The peer sees `live/<caller>/call` appear in its route table, and that
+link grant. The peer sees `live/<caller>/call` appear in its route table, and that
 appearance *is* the ring. The peer answers by ringing back, and each side
 subscribes to the other. A hang-up removes the peer from the set, and the
 path disappears at once.
@@ -492,8 +510,8 @@ path disappears at once.
 Both halves of access control are at work in a call. The caller's audience
 decides who is offered the call side. The callee's policy decides whether
 the caller's announcement enters its route table. That is why `Calls`
-requires each node's policy to let the other publish at
-`live/<peer id>/call`, as `LivePaths::policy()` does.
+requires each node to let the other publish at `live/<peer id>/call`, as
+`NodeConfig::with_publish_own_paths()` does.
 
 ### Rooms
 
@@ -516,11 +534,11 @@ cover the path sees nothing. A `Granted` publication is exactly as visible as
 the grants allow. So token-gated reading needs no audience at all: publish
 with `Granted`, and let the policy's subscribe half decide.
 
-### The media relay rule
+### Media relays and narrowed audiences
 
 A `Peers` publication never goes to a relay link, even if the media relay's
-id is in the set. A media relay forwards what it carries to anyone its own
-rules admit. The publisher's set ends at the publisher's node, so offering the
+id is in the set. A media relay forwards what it carries to anyone it
+admits. The publisher's set ends at the publisher's node, so offering the
 publication to a media relay would hand it to strangers.
 
 A node's relay links do not go through the policy at all. Their grant is
@@ -537,8 +555,8 @@ themselves, and need nothing from the application beyond a policy that admits
 the peers to their own paths. It keeps a publication off relay links, which bypass the policy
 with a grant of everything. And an audience change takes effect at once,
 under the state lock, where a re-decision runs the whole policy again for
-every session with the peer. The cost is a second place where access rules
-live, next to the policy.
+every session with the peer. The cost is a second place where access is
+decided, next to the policy.
 
 ## Media relays and browsers
 
@@ -558,14 +576,16 @@ before the old ones expire.
 
 The media relay is open with `--auth-open`, private with any other
 `--auth-*` or `--rcan-*` setting, and refuses to start without either. `Relay::bind` builds the media relay's
-`Access` from the flags. It is the one owner of both doors' rules, the
+`Access` from the flags. It is the one owner of both doors' admission steps, the
 key file and the token verifier.
 
 - *iroh clients* come in through the media relay's iroh session handler,
   which knows their endpoint id. On an open media relay it decides each
-  session with `PublishOwnPaths(relay_paths())`: read the whole media relay,
-  and publish under `live/<id>/`. The own-path setting of
-  a private relay adds `relay_paths().owned_paths(id)` to the publish half.
+  session in open mode: read the whole media relay, and publish at the
+  paths `Config::paths` gives the client, `live/<id>/` by default. The
+  own-path setting of a private media relay adds those paths to the publish half,
+  and every grant is clamped to them inside the rule's domain, as on a
+  node.
   On a private one the policy is a
   `Verify` over the media relay's token verifier, with the public prefixes
   as its fallback, or a refusal without them. An embedder's policy from
@@ -574,7 +594,7 @@ key file and the token verifier.
   session the new decision refuses closes, and one whose grant changed gets
   a GOAWAY, so its relay link dials a new session while the old one serves.
 - *Unidentified clients*, browsers and native moq clients, come in through
-  moq-relay's server. The media relay decides them with the same rules as
+  moq-relay's server. The media relay decides them with the same admission steps as
   iroh clients, in one place: on an open media relay every session reads
   anything, and an unidentified one publishes under the prefix `anon/`,
   reduced to the dialed path. That keeps it out of `live/` and `rooms/`,
@@ -585,7 +605,7 @@ key file and the token verifier.
   holds. A browser reaches the media relay over WebTransport, with no client
   key, so a chain from a browser would be a bearer token with extra steps.
 
-The [media relay's access rules](../reference/relay.md#access) list what
+The [media relay's access reference](../reference/relay.md#access) lists what
 each session gets, and how token lifetimes and sessions are bounded.
 
 When a session names a broadcast ticket, the media relay *pulls* the
@@ -597,8 +617,8 @@ pulls by itself. `--open-pulls` lets any session pull that the media relay
 admits to read the ticket's path, a JWT holder included. Without it, a
 media relay with no `--rcan-principal` pulls nothing. The pull node runs with
 `Open(Grant::nothing())`, so no publisher may announce anything by default.
-Each pull holds a `PathClaim` for the ticket's path, and the pull node's rule,
-`relay_paths()`, checks that the ticket's peer owns it. A ticket
+Each pull holds a `PathClaim` for the ticket's path, and the pull node's
+ownership rule, `Config::paths` (by default `default_paths()`), checks that the ticket's peer owns it. A ticket
 for a path the peer does not own fails with `NotOwner`.
 
 ## What isn't there yet
@@ -623,7 +643,7 @@ Which type to use for each goal:
 |---|---|
 | let every peer read, and nobody publish | the default, `Open(Grant::subscribe_only())` |
 | let every peer read, and publish only under its own id | `NodeConfig::default().with_publish_own_paths()` |
-| admit only known peers | `PublishOwnPaths(LivePaths::default()).filter(..)`, plus `Node::reauthorize` when the set changes |
+| admit only known peers | `with_policy(Open(Grant::subscribe_only()).filter(..))` with `with_publish_own_paths()`, plus `Node::reauthorize` when the set changes |
 | ask a person before admitting | `Queue`, with a longer `decide_timeout` |
 | require a token from moq-relay's issuer | `Verify::new(JwtVerifier::new(keys))` |
 | delegate rights bound to a device key | `Verify::new(RcanVerifier::new(principal, root))` |

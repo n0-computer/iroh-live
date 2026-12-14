@@ -37,13 +37,14 @@ let fleet = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse(
 ```
 
 A convention is also an ownership rule: `LivePaths` says each peer owns the
-paths under `live/<its id>`. The node checks ticket claims with that rule, and
+paths under `live/<its id>`. Inside the convention's *domain*, `live` for
+the live paths, a path belongs to the peer the rule names or to no one, so a
+bare `live/<id>` is no one's. The node cuts every grant to that rule: inside
+the domain a peer publishes only at its own paths, whatever the policy grants.
 `NodeConfig::with_publish_own_paths()` lets each peer publish into the node at
-the paths it owns. Inside the convention's *domain*, `live` for the live
-paths, a path belongs to the peer the rule names or to no one, so a bare
-`live/<id>` is no one's. A path outside the domain falls back to the generic
-rule: it is a peer's when exactly one segment is its endpoint id. To keep
-ticket claims out of an area, pair the convention with a `Reserved` rule,
+those paths, and a ticket claim succeeds only for a path the rule gives the
+peer, so a path outside the domain is no one's to claim. To keep every peer
+out of an area, pair the convention with a `Reserved` rule,
 `with_paths((LivePaths::default(), Reserved("fleet".parse()?)))`.
 
 Rooms need no rule here: each room runs on a [peer group](peer-groups.md) at
@@ -92,7 +93,7 @@ A `BroadcastTicket` holds a publisher's endpoint id and the path of one of its
 broadcasts. `Publication::ticket()` returns the ticket of a publication, and
 `Node::ticket_for(peer, name)` the ticket of a peer's broadcast `name` under
 the node's convention. `Node::subscribe_ticket` subscribes to it from any
-node, whatever that node's policy.
+node on the same convention, whatever that node's policy.
 
 ```rust,no_run
 # use iroh_live::{BroadcastTicket, Node};

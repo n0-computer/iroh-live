@@ -55,8 +55,12 @@ A publication's `Audience` says who sees it: `Granted`, a watched set of
 as moq-auth's path prefixes. `Audience` and `Grant` come from
 [`moq-ext-access`](../moq-ext-access). The node's policy
 (`NodeConfig::with_policy`) gives each peer its grant, and without one a peer
-may read anything and publish nothing. `iroh-live`, for example, lets a peer
-publish under `live/<endpoint id>/` only, so no peer can stand in for another.
+may read anything and publish nothing. The node then cuts every grant to its
+ownership rule, its path convention (`NodeConfig::with_paths`): inside the
+rule's domain, `live/` by default, a peer publishes only at its own paths,
+`live/<endpoint id>/...`, so no peer can stand in for another.
+`NodeConfig::with_publish_own_paths` adds those paths to what the policy
+grants.
 
 moq enforces it on each live session: the node authorizes every session, dialed
 or accepted, for exactly the publications whose audience includes its peer, and
@@ -73,7 +77,8 @@ decision replaces the session's authorization, and a rejection closes it.
 ```rust
 use iroh_live_node::{Grant, NodeConfig, policy};
 
-// A node on a trusted network: every peer may publish and read anything.
+// A node on a trusted network: every peer reads anything, and publishes at
+// its own paths, since the node cuts every grant to them inside `live/`.
 let config = NodeConfig::default().with_policy(policy::Open(Grant::everything()));
 ```
 

@@ -193,7 +193,7 @@ iroh session is decided again:
 - A session keeps serving while its policy decides it again. A policy that
   does not answer within ten seconds leaves the session as it was, and the
   next change asks again.
-- An unidentified client's session is decided again by the same rules. One
+- An unidentified client's session is decided again by the same admission steps. One
   the new decision refuses, such as for a token that no longer verifies,
   loses its grant, and moq-relay closes it. One whose grant changed gets the
   new grant in place, since moq-relay applies a changed lease to the live
@@ -358,7 +358,7 @@ finds it by endpoint id without internet access.
 | `GET /fetch/{path}` | A group of a track |
 | `GET /{path}` | Static files of the viewer, with CORS |
 
-`/announced` and `/fetch` follow the same access rules as a WebTransport
+`/announced` and `/fetch` follow the same access checks as a WebTransport
 session, and take a token as `?jwt=`. Over plain HTTP that token is visible
 to the network.
 

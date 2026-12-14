@@ -14,10 +14,10 @@
 //! another convention, and [`Node::publish_at`] takes any path. The
 //! [`Publication`] it returns keeps the broadcast published while it lives.
 //!
-//! A [`BroadcastTicket`] names a peer and the path it publishes at, whatever
-//! the convention. [`Node::subscribe_ticket`] grants the ticket's publisher
-//! that one path while the subscription lives, so a viewer needs no
-//! convention.
+//! A [`BroadcastTicket`] names a peer and the path it publishes at.
+//! [`Node::subscribe_ticket`] grants the ticket's publisher that one path
+//! while the subscription lives, if the viewer's convention names the
+//! publisher as the path's owner, as two nodes on the same convention do.
 #![cfg_attr(
     all(feature = "player", feature = "publisher"),
     doc = r#"

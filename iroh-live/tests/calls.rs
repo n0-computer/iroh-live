@@ -6,9 +6,9 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, LivePaths, NodeConfig, PathConvention, Publication, Reach,
+    Audience, Grant, LivePaths, NodeConfig, PathConvention, Publication, Reach,
     calls::{Call, Calls, Error, HangUpReason},
-    policy::{Policy, PublishOwnPaths},
+    policy::{Open, Policy},
 };
 use iroh_live_node::test_util::{TestNode, eventually, step};
 use moq_net::{SessionError, broadcast};
@@ -439,9 +439,14 @@ async fn a_contacts_only_callee_refuses_strangers_and_drops_removed_contacts() {
     let (alice, carol) = (Peer::start().await, Peer::start().await);
     let contacts = Watchable::new(BTreeSet::from([alice.id()]));
     let known = contacts.clone();
-    let policy = PublishOwnPaths(LivePaths::default())
-        .filter(move |request| known.get().contains(request.peer()));
-    let bob = Peer::start_with(NodeConfig::default().with_policy(policy)).await;
+    let policy =
+        Open(Grant::subscribe_only()).filter(move |request| known.get().contains(request.peer()));
+    let bob = Peer::start_with(
+        NodeConfig::default()
+            .with_policy(policy)
+            .with_publish_own_paths(),
+    )
+    .await;
 
     // Bob's policy refuses carol's session, so her ring never reaches him.
     let refused = step("a stranger's call", carol.calls.call(bob.id())).await;

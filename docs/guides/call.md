@@ -112,9 +112,9 @@ Dropping the `Call`, or `Call::hang_up`, takes this side's path away from the
 peer, which ends the peer's read. The broadcast keeps running for the next
 call.
 
-Each node's policy must let the other publish its `call` path, as
-`NodeConfig::with_publish_own_paths()` does. A filter on its policy, such as
-a contact list, keeps strangers from ringing, see
+Each node must let the other publish its `call` path, as
+`NodeConfig::with_publish_own_paths()` does for every peer the policy admits.
+A filter on the policy, such as a contact list, keeps strangers from ringing, see
 [Control access](../advanced/control-access.md#contacts-only).
 
 ## Where to go next

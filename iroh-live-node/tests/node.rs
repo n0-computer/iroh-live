@@ -1314,9 +1314,10 @@ async fn a_peer_reads_the_publishers_own_broadcast() {
 #[tokio::test]
 #[traced_test]
 async fn a_session_never_reads_a_third_peer_with_an_overlapping_grant() {
-    let alice =
-        Peer::with_config(NodeConfig::default().with_policy(policy::Open(Grant::everything())))
-            .await;
+    let shared = Grant::subscribe_only()
+        .with_publish_prefix("shared")
+        .expect("a prefix");
+    let alice = Peer::with_config(NodeConfig::default().with_policy(policy::Open(shared))).await;
     let bob = Peer::spawn().await;
     let carol = Peer::spawn().await;
 

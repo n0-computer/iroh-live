@@ -57,7 +57,7 @@ async fn an_expiring_authorization_narrows_the_live_session() {
     .expect("the first grant lets bob publish");
     let session = subscription.session().expect("a session");
     let mut track = reading(&subscription.broadcast()).await;
-    assert_eq!(session.grant(), Grant::everything());
+    assert_eq!(session.grant(), common::own_paths(bob.id()));
 
     ends("the lapsed grant ends the read", &mut track).await;
     eventually("the grant narrows", || {
@@ -539,7 +539,7 @@ async fn an_expired_authorization_narrows_before_a_slow_answer() {
     })
     .await;
     let session = sessions_with(&alice.node, bob.id()).remove(0);
-    assert_eq!(session.grant(), Grant::everything());
+    assert_eq!(session.grant(), common::own_paths(bob.id()));
 
     tokio::time::timeout(Duration::from_millis(1500), async {
         while session.grant() != Grant::nothing() {

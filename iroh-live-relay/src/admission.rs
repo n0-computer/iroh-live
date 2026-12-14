@@ -322,7 +322,7 @@ pub(crate) fn requested_ticket(
 
 #[cfg(test)]
 mod tests {
-    use iroh_live_node::{LivePaths, PathConvention, policy::Policy};
+    use iroh_live_node::{LivePaths, PathConvention};
 
     use super::*;
 
@@ -334,18 +334,12 @@ mod tests {
         access.decide_unidentified(&SessionRequest::new(path), path, Event::Connect)
     }
 
-    /// The open rule matches `PublishOwnPaths` over the default ownership rule, with `anon/` for unidentified clients.
+    /// The open mode reads everything and publishes at own paths, or under `anon/` for unidentified clients.
     #[test]
     fn the_open_rule_is_one_for_both_kinds() {
         let open = Anonymous::new(true, Grant::nothing(), false, paths::default_paths());
         let peer = iroh::SecretKey::generate().public();
-        let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-        let relay = n0_future::future::block_on(Policy::decide(
-            &iroh_live_node::policy::PublishOwnPaths(paths::default_paths()),
-            &request,
-        ))
-        .expect("admitted")
-        .grant;
+        let relay = Grant::publish_under(paths::default_paths().owned_paths(&peer));
         assert_eq!(open.grant(Some(peer)), Some(relay.clone()));
         assert!(
             !relay.allows_publish(&format!("rooms/{peer}/topic/cam")),

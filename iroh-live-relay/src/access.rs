@@ -92,7 +92,8 @@ impl Access {
     /// Returns the relay's default policy for iroh clients.
     ///
     /// A token gets what it grants, no token the public prefixes. On an open
-    /// relay it is `PublishOwnPaths` over [`Config::paths`].
+    /// relay every client reads everything and publishes at the paths
+    /// [`Config::paths`] gives it.
     #[must_use]
     pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
         self.default_iroh.clone()

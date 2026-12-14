@@ -49,9 +49,14 @@ impl<T: Clone + Eq + Ord + Hash + Debug + Display + Send + Sync + 'static> PeerI
 
 /// What a session may subscribe to from a node, and publish into it.
 ///
-/// The shape of a moq-auth grant, so a token means the same thing to a node
-/// and to a media relay. Each member is a path prefix that covers the path and
-/// every path beneath it; the empty prefix covers everything.
+/// The shape of moq's session grant, so a token means the same thing to a
+/// node and to a media relay. Each member is a path prefix that covers the
+/// path and every path beneath it, and the empty prefix covers everything.
+///
+/// Both clamp the publish half with [`clamp_publish`]. Inside an ownership
+/// rule's domain a peer publishes only at its own paths, and a prefix above
+/// the domain keeps only those, so [`Grant::everything`] publishes at the
+/// peer's own paths alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
     /// The paths the peer may subscribe to.
@@ -682,33 +687,6 @@ mod tests {
         assert_eq!(both.owner_of("live/bob/cam"), Some(bob.clone()));
         assert_eq!(both.owner_of("rooms/bob/cam"), Some(bob));
         assert_eq!(both.owner_of("other/bob/cam"), None);
-    }
-
-    /// Returns what `policy` grants `peer` when it connects.
-    fn decided(policy: &impl policy::Policy<String>, peer: &str) -> Grant {
-        let request = policy::PeerRequest::new(
-            peer.to_owned(),
-            SessionRequest::default(),
-            policy::Event::Connect,
-        );
-        n0_future::future::block_on(policy.decide(&request))
-            .expect("admitted")
-            .grant
-    }
-
-    #[test]
-    fn publish_own_paths_grants_each_peer_its_own_paths() {
-        let bob = "bob".to_owned();
-        let grant = decided(&policy::PublishOwnPaths(Under("live")), &bob);
-        assert!(grant.allows_publish("live/bob/cam"));
-        assert!(!grant.allows_publish("live/carol/cam"));
-        assert!(grant.allows_subscribe("anything"));
-        let both = decided(
-            &policy::PublishOwnPaths((Under("live"), Reserved("rooms".parse().expect("prefix")))),
-            &bob,
-        );
-        assert!(both.allows_publish("live/bob/cam"));
-        assert!(!both.allows_publish("rooms/bob/cam"));
     }
 
     #[test]

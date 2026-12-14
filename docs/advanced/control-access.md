@@ -14,44 +14,52 @@ The types are in `iroh_live::node::policy`, and its
 ```rust,no_run
 # use std::collections::BTreeSet;
 # use iroh::EndpointId;
-# use iroh_live::{NodeConfig, LivePaths, policy::{Policy, PublishOwnPaths}};
+# use iroh_live::{Grant, NodeConfig, policy::{Open, Policy}};
 # fn run(contacts: BTreeSet<EndpointId>) {
-// Admits only contacts, each with the grant of its own live paths.
-let policy = PublishOwnPaths(LivePaths::default())
-    .filter(move |request| contacts.contains(request.peer()));
-let config = NodeConfig::default().with_policy(policy);
+// Admits only contacts, each to read everything and publish at its own live paths.
+let policy = Open(Grant::subscribe_only()).filter(move |request| contacts.contains(request.peer()));
+let config = NodeConfig::default()
+    .with_policy(policy)
+    .with_publish_own_paths();
 # drop(config);
 # }
 ```
 
 ## An open LAN node
 
-On a network you trust, let every peer publish and read anything:
+On a network you trust, let every peer read anything, publish at its own
+paths, and publish under `studio/`:
 
 ```rust,no_run
 use iroh_live::{Grant, NodeConfig, node::policy};
 
-fn open_lan() -> NodeConfig {
-    NodeConfig::default().with_policy(policy::Open(Grant::everything()))
+fn open_lan() -> Result<NodeConfig, Box<dyn std::error::Error>> {
+    let grant = Grant::subscribe_only().with_publish_prefix("studio")?;
+    Ok(NodeConfig::default()
+        .with_policy(policy::Open(grant))
+        .with_publish_own_paths())
 }
 ```
 
 ## Live broadcasts, rooms and your own paths
 
 `NodeConfig::default().with_publish_own_paths()` lets each peer publish under
-`live/<endpoint id>/`. It sets the policy `PublishOwnPaths(rule)` over the
-node's convention, which admits every peer to read everything and publish at
-the paths the rule gives it. A rule of your own implements `PathOwnership`, as
-in [Publish at your own path](custom-paths.md). Rooms need nothing here: each
-room's peer group lets its members publish at their own room paths.
-
-A filtered policy, as below, replaces the one `with_publish_own_paths()` sets
-up.
+`live/<endpoint id>/`. Rooms need nothing here: each room's peer group lets
+its members publish at their own room paths.
+The node's convention is also its ownership rule, and the node cuts every
+grant to it: inside the rule's domain, `live` by default, a peer publishes
+only at its own paths, whatever the policy grants. A prefix above the
+domain, such as the empty one of `Grant::everything()`, keeps only the
+peer's own paths, since a prefix set cannot leave a subtree out. To let peers
+publish elsewhere, grant prefixes beside the domain, such as `studio` above.
+`with_publish_own_paths()` adds each admitted peer's own paths to whatever
+the policy grants, so it composes with any policy. A rule of your own
+implements `PathOwnership`, as in [Publish at your own path](custom-paths.md).
 
 ## Contacts only
 
-A filter narrows a policy. This node admits only its contacts, each with the
-grant of its own live paths. The node does not know what the filter reads, so tell it
+A filter narrows a policy. This node admits only its contacts, each to read
+everything and publish at its own live paths. The node does not know what the filter reads, so tell it
 when the list changes with `Node::reauthorize(peer)` or
 `Node::reauthorize_all()`:
 
@@ -59,15 +67,18 @@ when the list changes with `Node::reauthorize(peer)` or
 use std::collections::BTreeSet;
 
 use iroh::{Endpoint, EndpointId};
-use iroh_live::{Node, NodeConfig, LivePaths, policy::{Policy, PublishOwnPaths}};
+use iroh_live::{Grant, Node, NodeConfig, policy::{Open, Policy}};
 use n0_watcher::Watchable;
 
 fn contacts_only(endpoint: Endpoint) -> (Node, Watchable<BTreeSet<EndpointId>>) {
     let contacts = Watchable::new(BTreeSet::new());
     let known = contacts.clone();
-    let policy = PublishOwnPaths(LivePaths::default())
-        .filter(move |request| known.get().contains(request.peer()));
-    let node = Node::new(endpoint, NodeConfig::default().with_policy(policy));
+    let policy =
+        Open(Grant::subscribe_only()).filter(move |request| known.get().contains(request.peer()));
+    let config = NodeConfig::default()
+        .with_policy(policy)
+        .with_publish_own_paths();
+    let node = Node::new(endpoint, config);
     (node, contacts)
 }
 

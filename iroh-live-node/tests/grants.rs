@@ -16,7 +16,7 @@ use iroh_live_node::{
     Audience, Direction, Error, Grant, NodeConfig, Reach, Session,
     policy::{self, PeerRequest, Rejection},
 };
-use moq_net::Path;
+use moq_net::{Path, Prefix, Prefixes};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -185,6 +185,48 @@ async fn a_forged_path_is_refused() {
     bob.shutdown().await;
 }
 
+/// A policy grant over the live paths, or over everything, lets a peer announce only its own live paths.
+#[tokio::test]
+#[traced_test]
+async fn a_grant_over_the_live_paths_never_lets_a_peer_forge_another() {
+    for prefixes in [
+        Prefixes::all(),
+        Prefixes::from("live".parse::<Prefix>().expect("a prefix")),
+    ] {
+        let mut grant = Grant::everything();
+        grant.publish = prefixes.clone();
+        let alice = Peer::bare(NodeConfig::default().with_policy(policy::Open(grant))).await;
+        let (bob, carol) = (Peer::spawn().await, Peer::spawn().await);
+        let forged = bob.path("cam");
+        let _forged = publish(&carol.node, &forged, Audience::Granted).expect("publish");
+        let err = step(
+            "alice refuses carol's forged path",
+            alice
+                .node
+                .subscribe(forged.as_str(), Reach::Direct(carol.id())),
+        )
+        .await
+        .expect_err("carol may not announce bob's path to alice");
+        assert!(
+            matches!(err, Error::NotGranted { .. }),
+            "{prefixes:?}: {err:#}"
+        );
+        let own = carol.path("cam");
+        let _own = publish(&carol.node, &own, Audience::Granted).expect("publish");
+        step(
+            "alice reads carol's own path",
+            alice
+                .node
+                .subscribe(own.as_str(), Reach::Direct(carol.id())),
+        )
+        .await
+        .expect("subscribe");
+        for node in [alice, bob, carol] {
+            node.shutdown().await;
+        }
+    }
+}
+
 #[tokio::test]
 #[traced_test]
 async fn dropping_the_last_claim_narrows_the_grant_again() {
@@ -299,7 +341,10 @@ async fn reauthorize_decides_every_session_of_the_peer() {
             assert_eq!(first.grant(), common::own_paths(peer.id()));
             assert_eq!(first.grant(), second.grant());
 
-            for grant in [Grant::nothing(), Grant::everything()] {
+            let studio = Grant::subscribe_only()
+                .with_publish_prefix("studio")
+                .expect("a prefix");
+            for grant in [Grant::nothing(), studio] {
                 *policy_grant.lock().expect("poisoned") = Some(grant.clone());
                 node.node.reauthorize(peer.id());
                 eventually("both sessions take the new grant", || {

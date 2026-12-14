@@ -102,13 +102,10 @@ pub struct NodeConfig {
     pub table: Option<origin::Producer>,
     /// The convention that names this node's broadcasts, `live/<id>/<name>` by default.
     ///
-    /// Ticket claims follow its ownership rule, see [`Node::claim_path`].
+    /// It is also the node's ownership rule, see [`with_paths`](Self::with_paths).
     #[debug("{paths:?}")]
     pub paths: Arc<dyn PathConvention>,
-    /// Whether peers may publish into this node at the paths they own.
-    ///
-    /// Without a [`policy`](Self::policy), the node then admits every peer with
-    /// [`PublishOwnPaths`](policy::PublishOwnPaths) over its convention.
+    /// Whether every peer the policy admits may also publish into this node at the paths it owns.
     pub publish_own_paths: bool,
     /// Whether this node carries what it reads on to others, as a media relay's pull node does.
     ///
@@ -134,10 +131,12 @@ impl Default for NodeConfig {
 }
 
 impl NodeConfig {
-    /// Returns this configuration with `policy` deciding who may hold a session.
+    /// Returns this configuration with `policy` deciding who may hold a session, and with which grant.
     ///
-    /// It replaces the policy that
-    /// [`with_publish_own_paths`](Self::with_publish_own_paths) sets up.
+    /// The node clamps every grant to its [`paths`](Self::paths), so
+    /// [`Grant::everything`] publishes inside their domain only at the peer's
+    /// own paths. Grant prefixes beside the domain to let peers publish
+    /// elsewhere.
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -164,10 +163,12 @@ impl NodeConfig {
 
     /// Names this node's broadcasts with `paths`.
     ///
-    /// Ticket claims follow its ownership rule too. A convention that names no
-    /// owner, such as a token space, cannot be the node's convention: publish
-    /// at its paths with [`Node::publish_at`] instead. Pair it with a
-    /// [`Reserved`](crate::Reserved) rule to keep ticket claims out of an area.
+    /// It is also the node's ownership rule: inside its domain a peer
+    /// publishes only at the paths it owns, whatever the policy or a ticket
+    /// claim grants. A convention that names no owner, such as a token space,
+    /// cannot be the node's convention: publish at its paths with
+    /// [`Node::publish_at`] instead. Pair it with a
+    /// [`Reserved`](crate::Reserved) rule to keep every peer out of an area.
     ///
     /// # Examples
     ///
@@ -175,7 +176,7 @@ impl NodeConfig {
     /// use iroh_live_node::{LivePaths, NodeConfig, Reserved};
     ///
     /// let config = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?));
-    /// // The live paths, and no ticket claims under `studio`.
+    /// // The live paths, and no peer publishes under `studio`.
     /// let reserved =
     ///     NodeConfig::default().with_paths((LivePaths::default(), Reserved("studio".parse()?)));
     /// # drop((config, reserved));
@@ -187,10 +188,10 @@ impl NodeConfig {
         self
     }
 
-    /// Lets every peer publish into this node at the paths it owns.
+    /// Lets every peer the policy admits publish into this node at the paths it owns.
     ///
-    /// A one-to-one call needs it, since the other side publishes its half into
-    /// this node. See [`publish_own_paths`](Self::publish_own_paths).
+    /// They are added to whatever the policy grants. A one-to-one call needs
+    /// it, since the other side publishes its half into this node.
     #[must_use]
     pub fn with_publish_own_paths(mut self) -> Self {
         self.publish_own_paths = true;
@@ -309,17 +310,9 @@ impl Node {
                 (table, Some(task))
             }
         };
-        let policy: Arc<dyn DynPolicy<EndpointId>> = match (config.policy, config.publish_own_paths)
-        {
-            (Some(policy), publish_own_paths) => {
-                if publish_own_paths {
-                    warn!("the node's policy replaces the one that with_publish_own_paths sets up");
-                }
-                policy
-            }
-            (None, true) => Arc::new(policy::PublishOwnPaths(config.paths.clone())),
-            (None, false) => Arc::new(policy::Open(Grant::subscribe_only())),
-        };
+        let policy: Arc<dyn DynPolicy<EndpointId>> = config
+            .policy
+            .unwrap_or_else(|| Arc::new(policy::Open(Grant::subscribe_only())));
         let (actor_tx, actor_rx) = mpsc::channel(ACTOR_INBOX);
         let shared = Arc::new(Shared {
             endpoint,
@@ -329,9 +322,9 @@ impl Node {
             forwarder: config.forwarder,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
-            paths: config.paths,
+            paths: config.paths.clone(),
             table,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State::new(config.paths, config.publish_own_paths)),
             sessions: Watchable::new(Vec::new()),
             actor: actor_tx,
             shutdown: CancellationToken::new(),
@@ -832,7 +825,6 @@ impl Shared {
 mod tests {
     use iroh::SecretKey;
     use moq_net::Path;
-    use n0_tracing_test::traced_test;
 
     use super::*;
     use crate::{
@@ -847,12 +839,15 @@ mod tests {
         Path::new(text).expect("a path")
     }
 
-    /// Returns the grant `node`'s policy gives `peer` when it connects.
-    fn decided(node: &Node, peer: EndpointId) -> Option<Grant> {
+    /// Returns the session grant `node` gives `peer` when it connects, or `None` if the policy rejects it.
+    fn session_grant(node: &Node, peer: EndpointId) -> Option<Grant> {
         let request = PeerRequest::new(peer, SessionRequest::default(), policy::Event::Connect);
-        n0_future::future::block_on(DynPolicy::decide(&*node.shared.policy, &request))
-            .ok()
-            .map(|authorization| authorization.grant)
+        let decided =
+            n0_future::future::block_on(DynPolicy::decide(&*node.shared.policy, &request))
+                .ok()?
+                .grant;
+        let state = node.shared.state.lock().expect("poisoned");
+        Some(state.session_grant_for(&peer, Some(decided)))
     }
 
     async fn spawn_node(config: NodeConfig) -> Node {
@@ -896,9 +891,10 @@ mod tests {
             .claim_path(other, &own)
             .expect_err("another peer's stage path");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
-        // Outside the convention's domain, one segment is the peer's id.
-        node.claim_path(peer, &path(&format!("live/{peer}/cam")))
-            .expect("the generic rule");
+        let err = node
+            .claim_path(peer, &path(&format!("live/{peer}/cam")))
+            .expect_err("outside the convention's domain nobody owns a path");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         node.shutdown().await;
     }
 
@@ -910,7 +906,7 @@ mod tests {
         let node = spawn_node(config).await;
         let (peer, other) = (id(), id());
 
-        let grant = decided(&node, peer).expect("admitted");
+        let grant = session_grant(&node, peer).expect("admitted");
         assert!(grant.allows_publish(&format!("stage/{peer}/cam")));
         assert!(!grant.allows_publish(&format!("stage/{other}/cam")));
         assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
@@ -918,27 +914,30 @@ mod tests {
         node.shutdown().await;
 
         let closed = spawn_node(NodeConfig::default()).await;
-        let grant = decided(&closed, peer).expect("admitted");
+        let grant = session_grant(&closed, peer).expect("admitted");
         assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
         closed.shutdown().await;
     }
 
     #[tokio::test]
-    #[traced_test]
-    async fn an_explicit_policy_wins_over_publish_own_paths() {
+    async fn publish_own_paths_adds_to_any_policy_it_admits_with() {
+        let studio = Grant::subscribe_only()
+            .with_publish_prefix("studio")
+            .expect("a prefix");
         let config = NodeConfig::default()
             .with_publish_own_paths()
-            .with_policy(policy::Open(Grant::nothing()));
+            .with_policy(policy::Open(studio).filter(|request| request.token().is_none()));
         let node = spawn_node(config).await;
-        let peer = id();
-        let grant = decided(&node, peer).expect("admitted");
-        assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
-        assert!(logs_contain("with_publish_own_paths"));
+        let (peer, other) = (id(), id());
+        let grant = session_grant(&node, peer).expect("admitted");
+        assert!(grant.allows_publish(&format!("live/{peer}/cam")));
+        assert!(grant.allows_publish("studio/cam"));
+        assert!(!grant.allows_publish(&format!("live/{other}/cam")));
         node.shutdown().await;
     }
 
     #[tokio::test]
-    async fn the_convention_decides_its_paths_and_the_generic_rule_the_rest() {
+    async fn only_the_convention_names_a_claims_owner() {
         let (alice, bob) = (id(), id());
         let node = spawn_node(NodeConfig::default()).await;
 
@@ -958,11 +957,9 @@ mod tests {
         }
 
         let other = path(&format!("other/{bob}/cam"));
-        node.claim_path(bob, &other)
-            .expect("one segment is bob's id");
         let err = node
-            .claim_path(alice, &other)
-            .expect_err("the generic rule names bob");
+            .claim_path(bob, &other)
+            .expect_err("outside the domain nobody owns a path");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         node.shutdown().await;
     }

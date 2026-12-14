@@ -1,7 +1,8 @@
-//! A node on the live paths that admits only its contacts.
+//! A node that admits only its contacts.
 //!
-//! Alice's policy is the live paths' policy, narrowed by a filter over her contact
-//! list. Bob is a contact and connects. Carol is not, and alice refuses her.
+//! Alice's policy lets every peer subscribe, narrowed by a filter over her
+//! contact list, and her node lets each admitted peer publish at its own paths.
+//! Bob is a contact and connects. Carol is not, and alice refuses her.
 //! When alice removes bob from her contacts, she asks the node to decide about
 //! him again, and the node closes his session.
 //!
@@ -14,8 +15,8 @@ use std::collections::BTreeSet;
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, LivePaths, Node, NodeConfig,
-    policy::{Policy, PublishOwnPaths},
+    EndpointConfig, Grant, Node, NodeConfig,
+    policy::{Open, Policy},
 };
 use n0_watcher::Watchable;
 
@@ -30,15 +31,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         NodeConfig::default(),
     );
 
-    // Alice admits her contacts with the live paths' grant, and nobody else.
+    // Alice admits her contacts, and nobody else.
     let contacts = Watchable::new(BTreeSet::<EndpointId>::from([bob.id()]));
     let known = contacts.clone();
-    let policy = PublishOwnPaths(LivePaths::default())
-        .filter(move |request| known.get().contains(request.peer()));
+    let policy =
+        Open(Grant::subscribe_only()).filter(move |request| known.get().contains(request.peer()));
     let alice_endpoint = EndpointConfig::default().bind().await?;
     let alice = Node::new(
         alice_endpoint.clone(),
-        NodeConfig::default().with_policy(policy),
+        NodeConfig::default()
+            .with_policy(policy)
+            .with_publish_own_paths(),
     );
     let router = alice.mount(Router::builder(alice_endpoint.clone())).spawn();
 

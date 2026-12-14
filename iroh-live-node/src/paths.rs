@@ -58,8 +58,8 @@ pub trait PathConvention: PathOwnership<EndpointId> {
 /// A pair places names with its first convention.
 ///
 /// As a [`PathOwnership`] rule a pair is the union of both, so
-/// `(LivePaths::default(), Reserved(area))` lets no peer own or claim a path
-/// in `area`.
+/// `(LivePaths::default(), Reserved(area))` keeps every peer and every ticket
+/// claim out of `area`.
 impl<A: PathConvention, B: PathOwnership<EndpointId>> PathConvention for (A, B) {
     fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
         self.0.path_for(publisher, name)

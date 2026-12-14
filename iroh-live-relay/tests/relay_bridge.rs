@@ -166,10 +166,12 @@ async fn bridge(publisher: End, subscriber: End) {
         }
         End::Iroh => {
             let sub_ep = endpoint().await;
-            let node = iroh_live::Node::new(sub_ep.clone(), trusting());
+            let node = iroh_live::Node::new(sub_ep.clone(), iroh_live::NodeConfig::default());
+            let _link = node
+                .attach_relay(RelayConfig::iroh(relay.iroh_id))
+                .expect("attach");
             let broadcast = step("subscribe timeout", async {
-                let session = node.connect(relay.iroh_id).await?;
-                let subscription = session.subscribe(path.as_str()).await?;
+                let subscription = node.subscribe(path.as_str(), Reach::Relays).await?;
                 Ok::<_, iroh_live::node::Error>(subscription.remote_broadcast())
             })
             .await
@@ -353,16 +355,6 @@ async fn a_browser_that_dials_a_ticket_holds_its_pull() {
 
     drop(broadcast);
     publisher.shutdown().await;
-}
-
-/// Returns a node config that lets every peer publish anything, a relay it dials included.
-///
-/// A live node's own policy keeps a peer to `live/<its id>/`, and a relay
-/// forwards everyone's broadcasts.
-fn trusting() -> iroh_live::NodeConfig {
-    iroh_live::NodeConfig::default().with_policy(iroh_live::node::policy::Open(
-        iroh_live_node::Grant::everything(),
-    ))
 }
 
 /// Starts an iroh publisher with a video broadcast, and returns a ticket to it.

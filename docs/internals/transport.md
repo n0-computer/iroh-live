@@ -74,7 +74,8 @@ The node's policy decides the grant for each peer. The default policy grants
 
 The table is shared by everything on the node, and answers a ticket without
 dialing. A peer whose grant let it announce another publisher's path could
-stand in for that publisher, so grants should name the peer. A media relay is
+stand in for that publisher, so the node clamps every grant to its ownership
+rule: inside the rule's domain a peer publishes only at its own paths. A media relay is
 trusted with every path it forwards, since forwarding other publishers'
 broadcasts is its job. Attach only media relays that keep each publisher to its
 own paths.

@@ -30,9 +30,10 @@ and iroh clients through the media relay's own iroh session handler
 
 The handler accepts iroh sessions itself, so iroh has authenticated each
 client's endpoint id. It decides each client with a policy, as a node does,
-after the client's MoQ SETUP. On an open media relay,
-`PublishOwnPaths(relay_paths())` lets a client read the whole cluster and
-publish only at paths that name it. A
+after the client's MoQ SETUP. An open media relay lets a client read the
+whole cluster and publish only at its own paths, the paths `Config::paths`
+gives it. Every grant is cut to those paths inside that ownership rule's
+domain, with the same clamp a node runs. A
 private media relay, with any `--auth-*` or `--rcan-*` flag, gives a client
 with a valid JWT or rcan chain what the token grants, and a client without
 one the public prefixes or nothing. The media relay asks a session to reconnect when

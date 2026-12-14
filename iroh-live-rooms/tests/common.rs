@@ -27,9 +27,23 @@ impl Peer {
         Self::spawn_with(NodeConfig::default().with_publish_own_paths()).await
     }
 
-    /// Spawns a peer that lets every peer publish anything.
-    pub(crate) async fn spawn_open() -> Self {
-        Self::spawn_with(NodeConfig::default().with_policy(Open(Grant::everything()))).await
+    /// Spawns a peer that lets every peer publish under each of `prefixes`, and at its own live paths.
+    ///
+    /// The node's ownership clamp still keeps peers to their own paths under
+    /// the roots of the rooms it joined, and cuts a prefix above such a root.
+    pub(crate) async fn spawn_granting(prefixes: &[&str]) -> Self {
+        let grant = prefixes
+            .iter()
+            .try_fold(Grant::subscribe_only(), |grant, prefix| {
+                grant.with_publish_prefix(prefix)
+            })
+            .expect("prefixes");
+        Self::spawn_with(
+            NodeConfig::default()
+                .with_policy(Open(grant))
+                .with_publish_own_paths(),
+        )
+        .await
     }
 
     /// Spawns a peer with `config`.

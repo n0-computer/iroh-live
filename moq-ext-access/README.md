@@ -3,7 +3,7 @@
 Access control for moq nodes, independent of the transport. No iroh
 dependency.
 
-Use it to say who may do what on a node, or to share those rules with code that
+Use it to say who may do what on a node, or to share those decisions with code that
 does not link a transport. It carries the shapes a token means on a media relay.
 The default build has no JWT or crypto stack. The `jwt` and `rcan` features
 add token verifiers.
@@ -19,8 +19,9 @@ add token verifiers.
   `from_fn` and `filter` compose policies. `Queue` hands
   each decision to the application, and `Verify` decides with a token
   verifier.
-- `PathOwnership`: a rule for which peer owns a path, and which paths each
-  peer owns.
+- `PathOwnership`: an ownership rule, which says for the paths of its domain
+  which peer owns each one. `clamp_publish` cuts a publish grant to a peer's
+  own paths inside a domain, as nodes and media relays do with every grant.
 
 ```rust
 use moq_ext_access::{Grant, policy::{self, Policy}};

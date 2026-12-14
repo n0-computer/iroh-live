@@ -40,7 +40,8 @@ with `Error::InvalidName`, so `node.publish("live/studio")` never lands at
 ## A convention of your own
 
 `PathConvention` names a publisher's broadcast, and its `PathOwnership` half
-says which peer owns a path, for ticket claims and peers' own paths.
+is the node's ownership rule: it checks ticket claims, opens peers' own
+paths, and cuts every grant inside its domain to the holder's own paths.
 
 This program puts every peer's broadcasts at `stage/<endpoint id>/<name>`.
 Run `stage publish <viewer endpoint id>` on one machine and `stage watch
@@ -127,9 +128,9 @@ audience leaves it out.
 To use the convention for one publication only, on a node that keeps
 `live/` as its own, publish at its path:
 `node.publish_at(StagePaths.path_for(node.id(), "cam")?)`.
-Peers then publish into this node at `stage/` only if its policy lets them,
-such as `with_policy(PublishOwnPaths((LivePaths::default(), StagePaths)))`,
-and a ticket claim under `stage/` falls to the generic rule.
+Peers then publish into this node at `stage/` only if its ownership rule
+covers `stage/` too: `with_paths((LivePaths::default(), StagePaths))` names
+broadcasts with `LivePaths` and gives each peer its paths under both roots.
 
 ## A token space
 

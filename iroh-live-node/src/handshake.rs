@@ -45,12 +45,11 @@ pub(crate) fn authorize_direct(
     authorization: &Authorization,
 ) {
     let authorized = Authorized::new(authorization.clone());
-    let view =
-        shared
-            .state
-            .lock()
-            .expect("poisoned")
-            .direct_grant(&peer, forwarder, Some(&authorized));
+    let view = shared.state.lock().expect("poisoned").direct_link_grant(
+        &peer,
+        forwarder,
+        Some(&authorized),
+    );
     auth.authorize(&view);
 }
 

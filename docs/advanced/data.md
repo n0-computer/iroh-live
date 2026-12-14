@@ -3,7 +3,7 @@
 A broadcast is a set of tracks, and a track is a stream of groups of frames.
 Nothing requires them to be video, so a node can carry control messages,
 telemetry or application state over the same sessions, routes and access
-rules as its media.
+control as its media.
 
 ## In short
 
@@ -150,7 +150,7 @@ tracks.
 ## Without the media crates
 
 The media crates are conveniences over `Node`. A program
-with its own paths or access rules, or with no media at all, uses
+with its own paths or access policy, or with no media at all, uses
 `Node` from `iroh_live::node` (the `iroh-live-node` crate). It gets the same
 sessions, route table and relay links.
 

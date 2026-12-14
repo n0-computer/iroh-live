@@ -1,12 +1,11 @@
 use clap::Parser;
 use iroh_live_node::{
     SessionRequest,
-    policy::{Event, PeerRequest, PublishOwnPaths},
+    policy::{Event, Open, PeerRequest},
 };
 use moq_net::SessionError;
 
 use super::*;
-use crate::default_paths;
 
 #[derive(Parser)]
 struct Cli {
@@ -131,12 +130,12 @@ fn a_relay_that_admits_no_reader_is_refused() {
 fn a_custom_iroh_policy_needs_a_private_relay() {
     let err = load(&["--auth-open"])
         .expect("open")
-        .set_iroh_policy(PublishOwnPaths(default_paths()))
+        .set_iroh_policy(Open(Grant::subscribe_only()))
         .expect_err("browsers would read everything");
     assert!(err.to_string().contains("private relay"), "{err}");
     load(&["--auth-public-subscribe", "demo"])
         .expect("private")
-        .set_iroh_policy(PublishOwnPaths(default_paths()))
+        .set_iroh_policy(Open(Grant::subscribe_only()))
         .expect("a private relay");
 }
 
