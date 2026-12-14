@@ -23,6 +23,11 @@ use tokio::sync::watch;
 
 use crate::{DemandGuard, Error, video};
 
+/// How long before a deadline [`sleep_until_precise`] stops on the tokio timer.
+///
+/// The tokio timer wakes up to two milliseconds late.
+const TIMER_SLACK: Duration = Duration::from_millis(2);
+
 /// The value of a slot: the current frame, if any, and the keyframe requests made before it.
 #[derive(Clone, Default)]
 struct Sent {
@@ -281,10 +286,8 @@ impl VideoFrames {
     /// Returns `None` once the producer is gone and this handle has seen its
     /// last frame.
     ///
-    /// Wakes a fraction of a millisecond after `at`, not on tokio's
-    /// millisecond timer ticks: the tokio timer sleeps until shortly before
-    /// `at`, and a blocking-pool thread sleeps the rest. Returns at once if
-    /// `at` has passed.
+    /// Wakes within a fraction of a millisecond after `at`, or at once if `at`
+    /// has passed.
     ///
     /// Cancellation safe.
     pub async fn newest_at(&mut self, at: Instant) -> Option<(Arc<video::Frame>, Instant)> {
@@ -354,49 +357,38 @@ impl VideoFrames {
     }
 }
 
-/// How long before a deadline [`sleep_until_precise`] hands over from the tokio timer to a thread sleep.
-///
-/// The tokio timer wakes up to two milliseconds late, so its wake falls
-/// before the deadline.
-const TIMER_SLACK: Duration = Duration::from_millis(2);
-
 /// Sleeps until `deadline` with a thread's precision, and returns at once if it has passed.
 ///
-/// `tokio::time::sleep_until` wakes up to two milliseconds late, on average
-/// one: the timer rounds the deadline up to the next whole millisecond of its
-/// clock, and the driver parks for whole milliseconds counted from a now it
-/// rounds down. A deadline that has just passed still waits for the next
-/// tick. So this sleeps on the tokio timer until [`TIMER_SLACK`] before the
-/// deadline, then sleeps the rest, at most that slack, on a blocking-pool
-/// thread. The OS wakes that thread within tens of microseconds, and the
-/// handoff back to the task adds about as much again. No runtime worker
-/// blocks or spins.
-///
-/// Under a paused tokio clock the thread sleep does not move the clock, so a
-/// last timer sleep takes it to the deadline.
-///
-/// Cancellation safe: a dropped sleep leaves the blocking thread to finish
-/// its short sleep alone.
+/// Cancellation safe.
 async fn sleep_until_precise(deadline: Instant) {
-    let deadline = tokio::time::Instant::from_std(deadline);
+    // The tokio timer rounds a deadline up to its next millisecond tick, even
+    // a passed one, so a blocking-pool thread sleeps the last TIMER_SLACK.
+    let target = tokio::time::Instant::from_std(deadline);
     let now = tokio::time::Instant::now();
-    if deadline <= now {
+    if target <= now {
+        // Keeps a loop over passed instants yielding, as a timer does.
+        tokio::task::consume_budget().await;
         return;
     }
-    if let Some(coarse) = deadline.checked_sub(TIMER_SLACK)
+    if let Some(coarse) = target.checked_sub(TIMER_SLACK)
         && coarse > now
     {
         tokio::time::sleep_until(coarse).await;
     }
-    let rest = deadline.saturating_duration_since(tokio::time::Instant::now());
+    let rest = target.saturating_duration_since(tokio::time::Instant::now());
     if !rest.is_zero() {
-        // Fails only when the runtime shuts down, which ends the wait anyway.
-        tokio::task::spawn_blocking(move || std::thread::sleep(rest))
-            .await
-            .ok();
+        // The thread reads the clock itself, so the spawn delay does not add to
+        // the sleep. `rest` caps the sleep under a paused clock.
+        tokio::task::spawn_blocking(move || {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()).min(rest));
+        })
+        .await
+        .ok();
     }
-    if tokio::time::Instant::now() < deadline {
-        tokio::time::sleep_until(deadline).await;
+    // The thread sleep does not move a paused clock, and a spawn fails on
+    // runtime shutdown, so the deadline may still be ahead.
+    if tokio::time::Instant::now() < target {
+        tokio::time::sleep_until(target).await;
     }
 }
 
@@ -691,10 +683,8 @@ mod tests {
         );
     }
 
-    /// A sample wakes well under a millisecond after its instant, unlike the tokio timer.
-    ///
-    /// On Linux only, where CI timers are fine-grained. The tokio timer alone
-    /// wakes a millisecond late at the median.
+    // These two run on Linux only, as the macOS and Windows CI timers are coarser.
+    /// A sample wakes within half a millisecond after its instant, and never before it.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn newest_at_wakes_at_its_instant() {
@@ -719,8 +709,6 @@ mod tests {
     }
 
     /// A sample whose instant has just passed returns without waiting for a timer tick.
-    ///
-    /// The tokio timer rounds such an instant up and waits for its tick.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn newest_at_a_past_instant_does_not_wait() {
