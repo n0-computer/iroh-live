@@ -42,7 +42,8 @@ fn open_lan() -> NodeConfig {
 `live/<endpoint id>/`. It sets the policy `PublishOwnPaths(rule)` over the
 node's convention, which admits every peer to read everything and publish at
 the paths the rule gives it. A rule of your own implements `PathOwnership`, as
-in [Publish at your own path](custom-paths.md).
+in [Publish at your own path](custom-paths.md). Rooms need nothing here: each
+room's peer group lets its members publish at their own room paths.
 
 A filtered policy, as below, replaces the one `with_publish_own_paths()` sets
 up.

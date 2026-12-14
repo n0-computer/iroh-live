@@ -17,7 +17,7 @@ the subscription lives.
 | publish, or watch tickets | nothing |
 | push to a media relay, or hand out relay tickets | nothing |
 | make or answer one-to-one calls | `with_publish_own_paths()`, since the other side publishes into this node |
-| run rooms | nothing: `RoomsNode` sets it up, as `with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))` |
+| run rooms | nothing: each room's peer group grants its members their room paths |
 | name broadcasts with a convention of your own | `with_paths(convention)` |
 | admit only some peers, or ask a person | `with_policy(..)`, such as `PublishOwnPaths(rule).filter(..)` |
 
@@ -41,6 +41,12 @@ contact list, a queue that asks a person, or a token verifier.
 let policy = PublishOwnPaths(LivePaths::default())
     .filter(move |request| contacts.get().contains(request.peer()));
 ```
+
+The node's [peer groups](peer-groups.md) add to what the policy grants. A
+member reads under its peer group's root and publishes at its own paths
+there on any session the policy admits, whatever the grant says, and so a
+node that runs rooms lets each room member publish into that room. To keep
+a member out, reject its session.
 
 ## Audience
 
@@ -86,8 +92,8 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   authentic unless a token signs it.
 - A peer that may publish only under its own id cannot pose as another
   publisher. The ownership rules keep peers to their *own paths*, the paths
-  that name its endpoint id: `live/<id>/...` and `rooms/<id>/...`. A peer
-  group keeps each peer to `<root>/<its id>/...` under its root, and adds
+  that name its endpoint id, such as `live/<id>/...`. A peer group keeps
+  each peer to `<root>/<its id>/...` under its root, and adds
   those paths for its members to every session the policy admits, see
   [Peer groups](peer-groups.md).
 - A relay link sees every `Granted` publication, and may forward it to anyone

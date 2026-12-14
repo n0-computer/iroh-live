@@ -12,6 +12,7 @@ readme = "README.md"
 workspace = true
 
 [dependencies]
+blake3 = "1.8.7"
 bytes = "1.12.2"
 derive_more = { version = "2.1.1", features = ["display", "debug"] }
 iroh = { workspace = true }

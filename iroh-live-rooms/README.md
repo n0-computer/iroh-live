@@ -4,10 +4,12 @@ Multi-party rooms over [iroh-gossip](https://github.com/n0-computer/iroh-gossip)
 and MoQ. Media-free: nothing here knows what a room's broadcasts carry.
 
 Use it when several peers share a space. A room is a gossip topic, and its
-members announce themselves and the broadcasts they publish. `Rooms::join`
-returns a `Room` with its membership as a watched `RoomState`. `Room::publish`
-places a broadcast at `rooms/<member>/<topic>/<name>` visible to the members
-only, and `Room::subscribe` reads a member's broadcast on demand.
+members announce themselves and the broadcasts they publish. Underneath, each
+room runs on a peer group of `iroh-live-node` at `rooms/<room id>`, whose
+member list the room sets. `Rooms::join` returns a `Room` with its
+membership as a watched `RoomState`. `Room::publish` places a broadcast at
+`rooms/<room id>/<member>/<name>` visible to the members only, and
+`Room::subscribe` reads a member's broadcast on demand.
 `room.publish(name)?.build_value(track)` publishes state the members share as
 one latest-value JSON track, with no media catalog, and `Room::read_values`
 reads it from every member. `Room::for_each_member` runs a task for each member
@@ -29,9 +31,8 @@ let _cam: Publication = room.publish("cam")?.build()?;
 # }
 ```
 
-The node has to let each peer publish at its room paths, `member_paths()`.
-`NodeConfig::default().with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`
-does that.
+The room's peer group lets each member publish at its own room paths, so
+the node needs nothing in its config for rooms.
 `Rooms::leave_all` leaves every joined room, which tells the other members
 at once. `Rooms::shutdown`, or the router's shutdown through the handler, then
 stops the gossip and every room joined on it. `iroh_live::RoomsNode` sets up

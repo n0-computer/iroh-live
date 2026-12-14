@@ -58,7 +58,7 @@ moq auth generate --algorithm ES256 --out private.jwk --public public.jwk
 moq auth sign --key private.jwk --subscribe '' --ttl 8h > viewer.jwt
 # A publisher with a known endpoint id: its own paths, read everything.
 moq auth sign --key private.jwk \
-  --publish "live/$PUBLISHER_ID" --publish "rooms/$PUBLISHER_ID" \
+  --publish "live/$PUBLISHER_ID" \
   --subscribe '' --ttl 12h > publisher.jwt
 ```
 

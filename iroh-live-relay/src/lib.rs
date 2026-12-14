@@ -194,7 +194,7 @@ pub struct AuthConfig {
     #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
     pub key: Option<PathBuf>,
 
-    /// Lets iroh clients also publish at their own paths, `live/<id>/...` and `rooms/<id>/...`.
+    /// Lets iroh clients also publish at their own paths, `live/<id>/...` by default.
     ///
     /// Any value but `none` makes the relay private.
     #[arg(
@@ -210,7 +210,7 @@ pub struct AuthConfig {
     ///
     /// A prefix covers its path and every path beneath it; `""` covers every
     /// path. Wildcards are refused, and a publish prefix may not reach
-    /// `live/` or `rooms/` own paths.
+    /// `live/` own paths or the reserved `rooms/`.
     #[arg(
         id = "auth_public_publish",
         long = "auth-public-publish",
@@ -251,11 +251,14 @@ pub struct AuthConfig {
     pub max_session: Duration,
 }
 
-/// Which iroh clients also publish at their own paths, `live/<id>/...` and `rooms/<id>/...`.
+/// Which iroh clients also publish at their own paths, as `--auth-own-paths` takes it.
+///
+/// Their own paths are the paths [`Config::path_ownership`] gives them,
+/// `live/<id>/...` by default, which name the client's endpoint id.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum OwnPaths {
-    /// No client: a token grants what it states, limited to own paths under `live/` and `rooms/`.
+    /// No client: a token grants what it states, limited to own paths under `live/`, and never `rooms/`.
     #[default]
     None,
     /// Every client, with or without a token, which lets anyone publish.

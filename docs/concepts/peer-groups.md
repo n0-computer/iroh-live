@@ -45,12 +45,12 @@ as the peer resolve only this node's own publication there.
 Under the root the peer group decides alone what each peer may publish,
 whatever the node's policy or a ticket claim grants there: a member
 publishes under `<root>/<its id>/`, and any other peer nothing. A policy
-grant *above* the root, such as `Grant::everything()`, still reaches beneath
-it, because a grant is a set of prefixes and cannot leave a subtree out.
-Such a grant lets a peer route another member's path into `Node::origin`. A
-read pinned to that member never resolves the route, but waits while it
-lasts. Give peers grants beside the root, not above it, if members must not
-be able to pose as each other.
+grant *above* the root, such as `Grant::everything()` or one over `rooms`
+for a root under `rooms`, still reaches beneath it, because a grant is a set
+of prefixes and cannot leave a subtree out. Such a grant lets a peer route
+another member's path into `Node::origin`. A read pinned to that member
+never resolves the route, but waits while it lasts. Give peers grants beside
+the root, not above it, if members must not be able to pose as each other.
 
 A path that several members take turns at, such as a shared whiteboard,
 lies beside the root, and the policy grants it: with
@@ -86,3 +86,11 @@ A peer group rests on these assumptions:
   checks that two members hold the same one.
 - Media relays never see peer group media. Do not put a media relay's
   endpoint id in the member list, see [Access control](access.md#audience).
+
+## How rooms use it
+
+Each room runs on a peer group at `rooms/<room id>`, and sets the member
+list from its gossip announcements. `Room::publish` publishes into that peer
+group. Do not create a peer group of your own under `rooms`, since it fails
+the room's joins with `RootOverlap` or `PeerGroupExists`. See
+[Run a room](../guides/rooms.md).
