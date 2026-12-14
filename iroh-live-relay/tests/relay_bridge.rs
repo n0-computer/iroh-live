@@ -1859,6 +1859,53 @@ async fn a_relay_link_presents_a_fresh_token_when_it_redials() {
     holder.shutdown().await;
 }
 
+/// A relay link that publishes outside its token's grant keeps its session.
+///
+/// moq-lite-07 closes a dialed session over a publication outside the grant
+/// when it is served from a local handle. The node serves the relay through an
+/// upstream one, so moq leaves the stray publication off and the link stays.
+#[tokio::test]
+async fn a_relay_link_keeps_its_session_when_the_node_publishes_outside_its_grant() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).start().await;
+
+    let (_endpoint, holder) = relay_node().await;
+    let _cam = publish_at(&holder, "tokens/cam");
+    let _stray = publish_at(&holder, "other/cam");
+    let link = attach_with_token(
+        &holder,
+        &relay,
+        Some(jwt(&keys, claims(&["tokens"], &[""]))),
+    );
+    status_becomes(&link, RelayStatus::Connected).await;
+    routed(&relay.cluster.origin.consume(), "tokens/cam").await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, "other/cam").await,
+        "the relay took a publication outside the token's grant"
+    );
+
+    // A stray publication while the session runs leaves it up, too.
+    let mut status = link.status();
+    let _late_stray = publish_at(&holder, "other/late");
+    let _late = publish_at(&holder, "tokens/late");
+    routed(&relay.cluster.origin.consume(), "tokens/late").await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, "other/late").await,
+        "the relay took a publication outside the token's grant"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), status.updated())
+            .await
+            .is_err(),
+        "the relay link changed status: {:?}",
+        status.get()
+    );
+    assert_eq!(status.get(), RelayStatus::Connected);
+
+    holder.shutdown().await;
+}
+
 /// An iroh relay link that renewed its token before the old one expired moves to a new session, and reports no refusal.
 ///
 /// At the old token's expiry the relay asks the client to reconnect, as at
