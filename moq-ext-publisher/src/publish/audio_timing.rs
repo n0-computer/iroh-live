@@ -61,9 +61,9 @@ pub struct AudioFrameTiming {
 /// [`LocalBroadcast::audio_timings`](crate::LocalBroadcast::audio_timings)
 /// returns it. It yields one timing for each PCM frame of a raw
 /// [`AudioSource`](moq_ext_sources::AudioSource) that the broadcast encodes
-/// from then on. A microphone, which moq-audio's capture publication encodes,
-/// yields nothing, and neither do pre-encoded audio and frames skipped while
-/// muted.
+/// from then on. A microphone yields nothing until moq-audio's capture
+/// publication reports per-buffer encode timings, and neither do pre-encoded
+/// audio and frames skipped while muted.
 /// It goes on across [`set_audio`](crate::LocalBroadcast::set_audio) calls.
 /// [`Timings`] describes how it ends and keeps up.
 pub type AudioTimings = Timings<AudioFrameTiming>;

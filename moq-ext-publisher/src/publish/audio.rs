@@ -40,7 +40,9 @@ pub(super) async fn run(
         // Opened after `take_over`, because an echo canceller attaches to one
         // microphone at a time, and the publication this one replaces holds
         // it until it stops.
-        AudioKind::Microphone(capture) => microphone(&job, capture.clone(), &encoding, &stop).await,
+        AudioKind::Microphone(capture) => {
+            microphone(&job, &stats, capture.clone(), &encoding, &stop).await
+        }
         AudioKind::Pcm { format, fanout } => match fanout.upgrade() {
             Some(fanout) => {
                 let frames = fanout.subscribe();
@@ -287,6 +289,7 @@ fn sent(job: &Job, track: &str) -> (u64, u64) {
 #[cfg(feature = "capture")]
 async fn microphone(
     job: &Job,
+    stats: &SharedCell<AudioEncodeStats>,
     capture: moq_audio::capture::Config,
     encoding: &AudioEncoding,
     stop: &CancellationToken,
@@ -322,7 +325,7 @@ async fn microphone(
         let consumer = consumer
             .await
             .map_err(|_| Error::device_msg("the microphone thread stopped before it started"))??;
-        publish_capture(job, consumer, encoding, stop).await
+        publish_capture(job, stats, consumer, encoding, stop).await
     }
     .await;
     // The capture thread holds the device and the echo canceller. A
@@ -337,12 +340,17 @@ async fn microphone(
 #[cfg(feature = "capture")]
 async fn publish_capture(
     job: &Job,
+    stats: &SharedCell<AudioEncodeStats>,
     capture: moq_audio::capture::Consumer,
     encoding: &AudioEncoding,
     stop: &CancellationToken,
 ) -> Result<(), Error> {
     let rate = capture.input().sample_rate;
     let track = encoding.track_name();
+    // TODO(upstream): moq-audio's capture publication reports nothing it encoded, so a second
+    // reader counts the buffers. A `Publication::stats` there would replace it and add timings.
+    let mut tap = capture.clone();
+    let mut tapping = true;
     let mut options = moq_audio::encode::Capture::new(capture);
     options.encode = encoding.options(track.clone());
     let (publication, driver) =
@@ -362,6 +370,16 @@ async fn publish_capture(
             () = stop.cancelled() => return Ok(()),
             Ok(()) = mute.changed() => publication.set_muted(*mute.borrow_and_update()),
             result = &mut run => return result.map_err(capture_error),
+            buffer = tap.read(), if tapping => match buffer {
+                // By read time, so a buffer at a mute's edge may count where moq-audio skips it.
+                Ok(buffer) if !publication.muted() => stats.update(|stats| {
+                    stats.frames += 1;
+                    stats.dropped += u64::from(buffer.gap);
+                }),
+                Ok(_) => {}
+                // The driver reports the failure.
+                Err(_) => tapping = false,
+            },
         }
     }
 }
