@@ -21,7 +21,7 @@ moq-net = { workspace = true }
 # The policy types, the JWT verifier and the rcan verifier for iroh clients' tokens.
 moq-ext-access = { workspace = true, features = ["jwt", "rcan"] }
 iroh = { workspace = true }
-# The node that pulls tickets, the endpoint setup, and the `live/` layout with
+# The node that pulls tickets, the endpoint setup, and the `live/` paths with
 # the grant that keeps a peer to its own paths.
 # `crypto-rind` is the fallback backend: moq-relay compiles rind in either
 # way, and it is the last pick, behind ring and aws-lc-rs. `mdns` because
@@ -30,7 +30,7 @@ iroh = { workspace = true }
 iroh-live-node = { workspace = true, features = ["crypto-rind", "mdns", "portmapper"] }
 # Plain MoQ over iroh for the relay's own sessions: dial, accept, ALPNs.
 moq-transport-iroh = { workspace = true }
-# The room layout's part of the grant that keeps a peer to its own paths.
+# The room paths' part of the grant that keeps a peer to its own paths.
 iroh-live-rooms = { workspace = true }
 # `anyhow` for the errors of moq-relay, which returns anyhow errors.
 n0-error = { version = "1.0.3", features = ["anyhow"] }
