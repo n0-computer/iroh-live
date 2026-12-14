@@ -4,9 +4,15 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Peer, TIMEOUT, announced, origin, publish, read_counter, stays_pending, step};
-use iroh_live_node::{Audience, Direction, Error, Reach};
-use moq_net::SessionError;
+use common::{
+    Peer, TIMEOUT, TestBroadcast, announced, eventually, origin, publish, read_counter,
+    session_with, stays_pending, step, subscription,
+};
+use iroh_live_node::{Audience, Direction, Error, Grant, NodeConfig, Reach, Session, policy};
+use moq_net::{
+    SessionError, broadcast,
+    origin::{self as moq_origin, RouteOptions},
+};
 use n0_future::StreamExt;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
@@ -413,4 +419,240 @@ async fn a_client_sees_only_the_nodes_own_publications() {
     alice.shutdown().await;
     bob.shutdown().await;
     carol.shutdown().await;
+}
+
+/// Each session with a peer reads what that session announced, and ends with it.
+///
+/// A second session from alice's endpoint announces a broadcast of its own at
+/// alice's path. moq-lite-07 hands the route table one route per path, so only
+/// reading over the session tells the two apart.
+#[tokio::test]
+#[traced_test]
+async fn each_session_with_a_peer_reads_what_it_announced() {
+    const SECOND_FIRST: u64 = 1_000_000;
+    let alice = Peer::spawn().await;
+    let bob = Peer::spawn().await;
+    let path = alice.path("cam");
+    let _alice_cam = publish(&alice.node, &path, Audience::Granted).expect("publish");
+
+    let first = step("dial", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("alice's dial failed");
+    eventually("bob lists the session", || sessions_with(&bob, &alice) == 1).await;
+    let with_first = step("bob's session", session_with(&bob.node, alice.id())).await;
+
+    let second_origin = origin(7);
+    let second_route = second_origin
+        .route(path.as_str(), RouteOptions::default())
+        .expect("route");
+    let _second_cam = TestBroadcast::writing(second_route.broadcast().clone(), SECOND_FIRST);
+    let second = step(
+        "second session",
+        dial(
+            &alice.endpoint,
+            bob.endpoint.addr(),
+            second_origin.consume(),
+            origin(8),
+        ),
+    )
+    .await;
+    eventually("bob lists both sessions", || {
+        sessions_with(&bob, &alice) == 2
+    })
+    .await;
+    let with_second = bob
+        .node
+        .sessions()
+        .get()
+        .into_iter()
+        .find(|session| session.peer() == alice.id() && *session != with_first)
+        .expect("the second session");
+
+    let from_first = step(
+        "subscribe over the first",
+        with_first.subscribe(path.as_str()),
+    )
+    .await
+    .expect("the first session's subscribe failed");
+    let from_second = step(
+        "subscribe over the second",
+        with_second.subscribe(path.as_str()),
+    )
+    .await
+    .expect("the second session's subscribe failed");
+    for _ in 0..3 {
+        let counter = read_counter(&from_first.broadcast()).await;
+        assert!(counter < SECOND_FIRST, "the first session read {counter}");
+        let counter = read_counter(&from_second.broadcast()).await;
+        assert!(counter >= SECOND_FIRST, "the second session read {counter}");
+    }
+
+    drop(second);
+    step("the second subscription ends", from_second.closed()).await;
+    let counter = read_counter(&from_first.broadcast()).await;
+    assert!(counter < SECOND_FIRST, "the first session read {counter}");
+
+    first.close(SessionError::Cancel.into());
+    step("the first subscription ends", from_first.closed()).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A peer that copies another's identity never feeds a session's subscription.
+///
+/// Carol, granted alice's path, announces it under alice's identity at a later
+/// epoch, so bob's route table ranks her route first. Bob's session with
+/// alice still resolves the path, reads only alice's broadcast, and ends with
+/// the session.
+#[tokio::test]
+#[traced_test]
+async fn a_session_never_reads_a_peer_copying_its_peers_identity() {
+    const FORGED: u64 = 1_000_000;
+    let alice = Peer::spawn().await;
+    let bob =
+        Peer::with_config(NodeConfig::default().with_policy(policy::Open(Grant::everything())))
+            .await;
+    let carol = Peer::spawn().await;
+    let path = alice.path("cam");
+    let _alice_cam = publish(&alice.node, &path, Audience::Granted).expect("publish");
+    let with_alice = step("bob dials alice", bob.node.connect(alice.endpoint.addr()))
+        .await
+        .expect("bob's dial failed");
+    let identity = step(
+        "alice's identity",
+        alice.node.origin().request(path.as_str(), None),
+    )
+    .await
+    .expect("alice serves her path")
+    .info()
+    .identity
+    .clone()
+    .expect("an identity");
+
+    let forger = origin(9);
+    let forged = forger
+        .route(
+            path.as_str(),
+            RouteOptions::default().with_identity(identity, u64::from(u32::MAX)),
+        )
+        .expect("route");
+    let _forged = TestBroadcast::writing(forged.broadcast().clone(), FORGED);
+    let _carol = step(
+        "carol dials bob",
+        dial(
+            &carol.endpoint,
+            bob.endpoint.addr(),
+            forger.consume(),
+            origin(10),
+        ),
+    )
+    .await;
+    step("bob's table serves the forgery", async {
+        loop {
+            if let Ok(served) = bob.node.origin().request(path.as_str(), None).await
+                && try_read_counter(&served).await.is_some_and(|n| n >= FORGED)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    let subscription = step(
+        "bob subscribes over the session",
+        with_alice.subscribe(path.as_str()),
+    )
+    .await
+    .expect("the session's subscribe failed");
+    for _ in 0..5 {
+        let counter = read_counter(&subscription.broadcast()).await;
+        assert!(counter < FORGED, "the session read the forgery: {counter}");
+    }
+    assert_eq!(
+        subscription.session().map(|session| session.peer()),
+        Some(alice.id())
+    );
+
+    with_alice.close(SessionError::Cancel.into());
+    step(
+        "the subscription ends with its session",
+        subscription.closed(),
+    )
+    .await;
+    assert!(
+        try_read_counter(&subscription.broadcast()).await.is_none(),
+        "the subscription read on after its session ended"
+    );
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// Returns how many sessions `node` lists with `peer`.
+fn sessions_with(node: &Peer, peer: &Peer) -> usize {
+    node.node
+        .sessions()
+        .get()
+        .into_iter()
+        .filter(|session: &Session| session.peer() == peer.id())
+        .count()
+}
+
+/// A MoQ session and the task that drives it.
+struct RawSession {
+    _session: moq_net::Session,
+    _driver: n0_future::task::AbortOnDropHandle<()>,
+}
+
+/// Dials `peer` from `endpoint` outside any node.
+///
+/// The session publishes `publisher` and writes what the peer announces to
+/// `subscriber`.
+async fn dial(
+    endpoint: &iroh::Endpoint,
+    peer: iroh::EndpointAddr,
+    publisher: moq_origin::Consumer,
+    subscriber: moq_origin::Producer,
+) -> RawSession {
+    let transport = moq_transport_iroh::Transport::connect(endpoint, peer)
+        .await
+        .expect("dial failed");
+    let (session, driver) = moq_net::Client::new()
+        .with_publisher(publisher)
+        .with_subscriber(subscriber)
+        .connect(moq_net::clock::Instant::now(), transport)
+        .await
+        .expect("handshake failed");
+    let driver = tokio::spawn(async move {
+        moq_net::clock::run(driver).await;
+    });
+    RawSession {
+        _session: session,
+        _driver: n0_future::task::AbortOnDropHandle::new(driver),
+    }
+}
+
+/// Reads one frame of the test track, or returns `None` if that fails.
+async fn try_read_counter(broadcast: &broadcast::Consumer) -> Option<u64> {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut subscriber = broadcast
+            .track("video")
+            .ok()?
+            .subscribe(subscription())
+            .await
+            .ok()?;
+        loop {
+            let mut group = subscriber.recv_group().await.ok()??;
+            if let Some(frame) = group.read_frame().await.ok()? {
+                let bytes: [u8; 8] = frame.payload[..].try_into().ok()?;
+                return Some(u64::from_be_bytes(bytes));
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }

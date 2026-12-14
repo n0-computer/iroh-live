@@ -1035,6 +1035,108 @@ async fn a_relay_cannot_splice_a_forgery_into_a_direct_subscription() {
     alice.shutdown().await;
 }
 
+/// A relay route copying a peer's identity never feeds a subscription over the session.
+///
+/// Mallory publishes at Alice's path through the relay under Alice's identity
+/// at a later epoch, which moq ranks above Alice's own route. Bob's session
+/// with Alice still resolves the path, reads only Alice, and ends with the
+/// session rather than moving to the relay.
+#[tokio::test]
+async fn a_session_subscription_never_reads_a_relay_copying_the_identity() {
+    const FORGED: u64 = 1_000_000;
+
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::open().start().await;
+    let TestNode {
+        endpoint: alice_endpoint,
+        node: alice,
+        router: _alice_router,
+    } = TestNode::spawn(LiveLayout::default().config()).await;
+    let publication = alice
+        .publish(live_path(alice.id(), "cam"), Audience::Granted)
+        .expect("publish");
+    let _writer = counter(publication.broadcast(), 0);
+    let _alice_link = attached(&alice, &relay).await;
+    let path = publication.path().as_str();
+    let identity = step("alice's identity", alice.origin().request(path, None))
+        .await
+        .expect("alice serves her path")
+        .info()
+        .identity
+        .clone()
+        .expect("an identity");
+
+    let mallory = moq_tokio::origin::spawn();
+    let forged = mallory
+        .route(
+            path,
+            origin::RouteOptions::default().with_identity(identity, u64::from(u32::MAX)),
+        )
+        .expect("forged broadcast");
+    let _forger = counter(forged.broadcast(), FORGED);
+    let _mallory_session = established(
+        noq_client_on("moq-lite-07")
+            .with_publisher(mallory.consume())
+            .connect(relay.url()),
+    )
+    .await;
+
+    let (_bob_endpoint, bob) = relay_node().await;
+    let _bob_link = attached(&bob, &relay).await;
+    let session = step("bob dials alice", bob.connect(alice_endpoint.id()))
+        .await
+        .expect("dial");
+    relay_route_arrives(&relay, path).await;
+    step("the relay serves the forgery", async {
+        loop {
+            let served = routed_broadcast(&relay.cluster.origin.consume(), path)
+                .await
+                .expect("routed");
+            let mut reader = subscribed(&served).await;
+            if let Ok(Some(mut group)) = reader.recv_group().await
+                && let Ok(Some(frame)) = group.read_frame().await
+                && u64::from_be_bytes(frame.payload[..].try_into().expect("a u64")) >= FORGED
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    let subscription = step("subscribe timeout", session.subscribe(path))
+        .await
+        .expect("subscribe");
+    let mut reader = subscribed(&subscription.broadcast()).await;
+    for _ in 0..5 {
+        let mut group = step("no group", reader.recv_group())
+            .await
+            .expect("track failed")
+            .expect("track ended");
+        if let Some(frame) = step("no frame", group.read_frame()).await.expect("group") {
+            let bytes: [u8; 8] = frame.payload[..].try_into().expect("a u64");
+            assert!(
+                u64::from_be_bytes(bytes) < FORGED,
+                "the session read the forged broadcast"
+            );
+        }
+    }
+
+    session.close(SessionError::Cancel.into());
+    step(
+        "the subscription ends with its session",
+        subscription.closed(),
+    )
+    .await;
+    assert_ne!(
+        subscription.serving_link().map(|link| link.kind),
+        Some(LinkKind::Relay),
+        "the subscription moved to the relay"
+    );
+
+    bob.shutdown().await;
+    alice.shutdown().await;
+}
+
 /// The shipped relay keeps iroh clients to their own paths, browsers to `anon/`.
 #[tokio::test]
 async fn the_shipped_relay_refuses_forged_paths() {

@@ -332,12 +332,17 @@ impl iroh::protocol::ProtocolHandler for OpenSessions {
 
 /// Builds a noq client that trusts the relay's self-signed certificate.
 pub(crate) fn noq_client() -> moq_tokio::Client {
-    let mut connect = moq_tokio::connect::Config::default();
-    connect.tls.insecure = Some(true);
     // A moq-lite-07 client never sends a broadcast outside its grant. The tests
     // publish some on purpose to see the relay refuse them, so they dial
     // moq-lite-06, which the relay still serves for clients outside iroh.
-    connect.version = vec!["moq-lite-06".parse().expect("a known version")];
+    noq_client_on("moq-lite-06")
+}
+
+/// Builds a noq client on `version` that trusts the relay's self-signed certificate.
+pub(crate) fn noq_client_on(version: &str) -> moq_tokio::Client {
+    let mut connect = moq_tokio::connect::Config::default();
+    connect.tls.insecure = Some(true);
+    connect.version = vec![version.parse().expect("a known version")];
     connect
         .init(moq_tokio::quic::Config::default())
         .expect("init client")
