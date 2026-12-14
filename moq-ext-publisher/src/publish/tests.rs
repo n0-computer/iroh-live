@@ -82,11 +82,11 @@ async fn muting_keeps_the_audio_and_outlives_its_source() {
     assert!(!broadcast.status().borrow().audio_muted);
 }
 
-/// The default microphone publishes, and goes on through a mute.
+/// The default microphone stops sending while muted, and sends again after the unmute.
 #[cfg(feature = "capture")]
 #[tokio::test]
 #[ignore = "needs a microphone"]
-async fn a_microphone_publishes_through_a_mute() {
+async fn a_microphone_pauses_through_a_mute() {
     let broadcast = LocalBroadcast::new();
     let microphone = AudioSource::microphone(moq_audio::capture::Config::default())
         .await
@@ -95,8 +95,14 @@ async fn a_microphone_publishes_through_a_mute() {
         .set_audio(microphone, AudioEncoding::music())
         .expect("a valid encoding");
     audio_becomes(&broadcast, SlotState::Running).await;
-    let frames = || broadcast.stats().audio.map_or(0, |audio| audio.frames);
-    let encoded_past = |count: u64| async move {
+    let frames = || {
+        broadcast
+            .stats()
+            .sent
+            .get("opus")
+            .map_or(0, |sent| sent.frames)
+    };
+    let sent_past = |count: u64| async move {
         tokio::time::timeout(TIMEOUT, async {
             while frames() <= count {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -105,10 +111,15 @@ async fn a_microphone_publishes_through_a_mute() {
         .await
         .unwrap_or_else(|_| panic!("the microphone stopped at {count} frames"));
     };
-    encoded_past(10).await;
+    sent_past(10).await;
     broadcast.set_audio_muted(true);
-    encoded_past(frames() + 10).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let muted = frames();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(frames() <= muted + 1, "the muted microphone kept sending");
     assert_eq!(broadcast.status().borrow().audio, SlotState::Running);
+    broadcast.set_audio_muted(false);
+    sent_past(frames() + 10).await;
 }
 
 /// A second `set_audio` takes over the same track name and keeps publishing.
@@ -283,7 +294,6 @@ async fn audio_timings_cover_every_pushed_frame() {
         assert_eq!(timing.format, TONE_FORMAT);
         assert_eq!(timing.discontinuity, index == 0, "frame {index}");
         assert_eq!(timing.dropped, 0);
-        assert!(!timing.muted);
         let captured = timing
             .captured_at
             .expect("a pushed frame knows when it was pushed");
@@ -301,21 +311,6 @@ async fn audio_timings_cover_every_pushed_frame() {
     }
     assert!(timings.try_next().is_none());
     assert_eq!(timings.missed(), 0);
-}
-
-/// A muted frame is timed as muted, with the samples the source pushed.
-#[tokio::test]
-async fn audio_timings_mark_a_muted_frame() {
-    let broadcast = LocalBroadcast::new();
-    let (sender, mut timings) = publish_pushed(&broadcast).await;
-
-    push_tone(&sender, 1_000_000);
-    assert!(!next_timing(&mut timings).await.muted);
-    broadcast.set_audio_muted(true);
-    push_tone(&sender, 1_020_000);
-    let muted = next_timing(&mut timings).await;
-    assert!(muted.muted, "{muted:?}");
-    assert_eq!(muted.samples, 960);
 }
 
 /// Closing the broadcast ends its timings after the ones already sent.
@@ -1765,24 +1760,65 @@ async fn a_switch_keeps_the_audio_encoding() {
     );
 }
 
-/// A muted source goes on encoding, so the track keeps its timeline.
+/// A mute declares the end of the audio on the same track, and the unmute resumes it there.
 #[tokio::test]
-async fn a_muted_source_goes_on_encoding() {
+async fn a_mute_ends_the_audio_and_an_unmute_resumes_it() {
     let broadcast = LocalBroadcast::new();
-    let tone = AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts");
-    broadcast
-        .set_audio(tone, AudioEncoding::voice())
-        .expect("a valid encoding");
-    audio_becomes(&broadcast, SlotState::Running).await;
-    broadcast.set_audio_muted(true);
-    let frames = || broadcast.stats().audio.map_or(0, |audio| audio.frames);
-    let muted_at = frames();
-    tokio::time::timeout(TIMEOUT, async {
-        while frames() <= muted_at + 5 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
+    let (sender, mut timings) = publish_pushed(&broadcast).await;
+    let config = broadcast
+        .shared
+        .catalog
+        .lock()
+        .expect("poisoned")
+        .snapshot()
+        .audio
+        .renditions
+        .get("pcm")
+        .expect("the catalog lists the track")
+        .clone();
+    let mut decoder = moq_audio::decode::Consumer::new(
+        &broadcast.consume(),
+        &config,
+        "pcm",
+        moq_audio::decode::Options::default(),
+    )
     .await
-    .expect("the muted tone stopped encoding");
+    .expect("the track decodes");
+    let mut read = async || {
+        tokio::time::timeout(TIMEOUT, decoder.read())
+            .await
+            .expect("a read within the timeout")
+            .expect("the track is healthy")
+            .expect("the track is open")
+    };
+
+    push_tone(&sender, 1_000_000);
+    next_timing(&mut timings).await;
+    let before = match read().await {
+        moq_audio::decode::Read::Frame(frame) => frame.timestamp,
+        other => panic!("expected the tone, read {other:?}"),
+    };
+    broadcast.set_audio_muted(true);
+    push_tone(&sender, 1_020_000);
+    assert!(
+        matches!(read().await, moq_audio::decode::Read::End { .. }),
+        "the mute declared no end"
+    );
+    broadcast.set_audio_muted(false);
+    push_tone(&sender, 1_100_000);
+    let resumed = next_timing(&mut timings).await;
+    assert_eq!(resumed.source_timestamp.as_micros(), Ok(1_100_000));
+    assert!(resumed.discontinuity, "{resumed:?}");
+    assert_eq!(resumed.packets, 1, "{resumed:?}");
+    assert_eq!(broadcast.stats().audio.map(|audio| audio.frames), Some(2));
+    let after = loop {
+        match read().await {
+            moq_audio::decode::Read::Frame(frame) => break frame.timestamp,
+            moq_audio::decode::Read::End { .. } => panic!("a second end after one mute"),
+            moq_audio::decode::Read::Gap { .. } => panic!("the mute read as a loss"),
+            _ => {}
+        }
+    };
+    assert!(after > before, "{after:?} after {before:?}");
     assert_eq!(broadcast.status().borrow().audio, SlotState::Running);
 }

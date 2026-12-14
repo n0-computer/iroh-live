@@ -115,8 +115,9 @@ broadcast.clear_audio();
 ```
 
 `set_audio_muted(true)` mutes the audio instead, and keeps its track and its
-device: players hear silence without subscribing again, and
-`set_audio_muted(false)` brings the sound back at once. The mute holds when
+device: the track declares the end of the audio and sends nothing, players
+fill the pause without subscribing again, and `set_audio_muted(false)` brings
+the sound back at once. The mute holds when
 the audio source changes, and `status()` reports it.
 
 ## Choose a device

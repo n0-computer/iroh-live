@@ -392,6 +392,9 @@ impl Job {
                 ..AudioPlaybackStats::default()
             });
         });
+        // Whether the publisher declared a pause, such as a mute, that the sink fills.
+        #[cfg(feature = "playback")]
+        let mut paused = false;
         loop {
             let read = match self.decoder.read().await {
                 Ok(Some(read)) => read,
@@ -402,9 +405,17 @@ impl Job {
                 }
                 Err(err) => return Err(Error::decoder(err)),
             };
-            // A gap or an end carries no samples. The sink plays on from what
-            // it has queued, so only decoded audio is written.
+            // A gap or an end carries no samples. After an end the sink plays
+            // comfort noise until the next frame, and after a gap it plays on
+            // from what it has queued.
             let moq_audio::decode::Read::Frame(frame) = read else {
+                #[cfg(feature = "playback")]
+                if let moq_audio::decode::Read::End { .. } = read
+                    && let Some(sink) = &mut self.sink
+                    && !std::mem::replace(&mut paused, true)
+                {
+                    sink.silence();
+                }
                 continue;
             };
             let decoded = Instant::now();
@@ -430,6 +441,9 @@ impl Job {
                     let target = self.target.get(&self.name, self.decoder.delay());
                     if self.clock.set_target(target) {
                         debug!(?target, "audio moved the playout delay");
+                    }
+                    if std::mem::take(&mut paused) {
+                        sink.resume();
                     }
                     sink.write(&frame.data).map(drop).map_err(Error::device)?;
                     // The speaker follows the shared clock: it stretches toward
