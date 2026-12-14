@@ -9,7 +9,6 @@
 //! video stay in sync and loop together.
 
 use std::{
-    collections::BTreeMap,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
@@ -47,9 +46,6 @@ const MIN_PASS: Duration = Duration::from_micros(1_000_000 / FALLBACK_FPS as u64
 /// fast until it caught up. After the move, the content resumes where it
 /// stopped.
 const MAX_BEHIND: Duration = Duration::from_secs(1);
-
-/// The deepest picture reordering the decode path allows for, the size of the largest H.264 picture buffer.
-const MAX_HELD: usize = 16;
 
 /// An MP4 file, ready to publish as it is or to decode.
 ///
@@ -365,30 +361,11 @@ impl MediaFile {
         closed: impl Fn() -> bool,
     ) -> Result<(), Error> {
         let clock = &self.shared.clock;
-        // A workaround for moq-video's VideoToolbox backend, which returns
-        // pictures in decode order: up to `depth` pictures wait here, by
-        // presentation time, and the earliest goes once more wait. It can go
-        // once that backend reorders on its own.
-        let depth = reorder_depth(
-            self.shared
-                .video
-                .as_ref()
-                .map_or(&[], |track| &track.samples),
-        );
-        let mut held = BTreeMap::new();
-        // Takes the pictures the decoder readied, and hands over those whose
-        // turn it is once each is due.
-        let mut drain = |decoder: &mut video::decode::Decoder,
-                         held: &mut BTreeMap<u64, video::Frame>,
-                         flushing: bool|
-         -> Result<bool, Error> {
-            while let Some(frame) = decoder.receive().map_err(Error::decoder)? {
-                held.insert(micros(&frame), frame);
-            }
-            let keep = if flushing { 0 } else { depth };
-            while held.len() > keep {
-                let (at, mut frame) = held.pop_first().expect("a held picture");
-                let Some(at) = clock.wait(Duration::from_micros(at), &closed) else {
+        // Takes the pictures the decoder readied, in presentation order, and
+        // hands each over once it is due.
+        let mut drain = |decoder: &mut video::decode::Decoder| -> Result<bool, Error> {
+            while let Some(mut frame) = decoder.receive().map_err(Error::decoder)? {
+                let Some(at) = clock.wait(Duration::from_micros(micros(&frame)), &closed) else {
                     return Ok(false);
                 };
                 frame.timestamp = to_timestamp(at)?;
@@ -402,7 +379,7 @@ impl MediaFile {
             if next.restarted {
                 // The pictures a reordering decoder still holds belong to the last pass.
                 decoder.flush().map_err(Error::decoder)?;
-                if !drain(&mut decoder, &mut held, true)? {
+                if !drain(&mut decoder)? {
                     return Ok(());
                 }
                 debug!(path = %self.path().display(), "video file looping");
@@ -412,12 +389,12 @@ impl MediaFile {
             decoder
                 .decode(&data, timestamp, next.sample.keyframe)
                 .map_err(Error::decoder)?;
-            if !drain(&mut decoder, &mut held, false)? {
+            if !drain(&mut decoder)? {
                 return Ok(());
             }
         }
         decoder.flush().map_err(Error::decoder)?;
-        drain(&mut decoder, &mut held, true)?;
+        drain(&mut decoder)?;
         debug!(path = %self.path().display(), "video file ended");
         Ok(())
     }
@@ -593,25 +570,6 @@ fn to_timestamp(at: Duration) -> Result<moq_net::Timestamp, Error> {
         .ok()
         .and_then(|micros| moq_net::Timestamp::from_micros(micros).ok())
         .ok_or_else(|| Error::device_msg(format!("a file time of {at:?} is out of range")))
-}
-
-/// Returns how many pictures of `samples`, in decode order, can come before an earlier one.
-///
-/// That is the most samples that follow one sample in decode order and
-/// present before it, up to [`MAX_HELD`].
-fn reorder_depth(samples: &[Sample]) -> usize {
-    samples
-        .iter()
-        .enumerate()
-        .map(|(index, sample)| {
-            samples[index + 1..]
-                .iter()
-                .take(MAX_HELD)
-                .filter(|later| later.pts < sample.pts)
-                .count()
-        })
-        .max()
-        .unwrap_or(0)
 }
 
 /// Returns the presentation time of `frame` in microseconds.
@@ -959,21 +917,6 @@ mod tests {
         }
         assert_eq!(clock.skipped(), Duration::from_secs(3));
         assert_eq!(clock.position(), Some(Duration::ZERO));
-    }
-
-    /// A backend that returns decode order needs as many pictures held as the stream reorders.
-    #[tokio::test]
-    async fn the_reorder_depth_follows_the_b_frames() {
-        let file = open("bframes.mp4").await;
-        assert_eq!(
-            reorder_depth(&file.shared.video.as_ref().unwrap().samples),
-            2
-        );
-        let plain = open("clip.mp4").await;
-        assert_eq!(
-            reorder_depth(&plain.shared.video.as_ref().unwrap().samples),
-            0
-        );
     }
 
     #[tokio::test]
