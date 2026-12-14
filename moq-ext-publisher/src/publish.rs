@@ -140,8 +140,8 @@ struct Job {
     handing_over: Arc<AtomicBool>,
     stats: PublishRecorder,
     reporter: status::Reporter,
-    /// Whether the broadcast's audio is muted, which an audio task reads per frame.
-    audio_muted: Arc<AtomicBool>,
+    /// Whether the broadcast's audio is muted, which an audio task follows.
+    audio_muted: watch::Receiver<bool>,
     /// Where an audio task sends the timing of each PCM frame it encodes.
     audio_timings: TimingSender<AudioFrameTiming>,
     /// Where a video task sends the timing of each frame a rendition encodes.
@@ -597,7 +597,7 @@ struct Shared {
     /// The tracks a replaced video task left open for its successor.
     video_handovers: video::Handovers,
     /// Whether the audio is muted, for every audio task now and later.
-    audio_muted: Arc<AtomicBool>,
+    audio_muted: watch::Sender<bool>,
     /// The timings of the PCM every audio task encodes, for [`LocalBroadcast::audio_timings`].
     audio_timings: TimingSender<AudioFrameTiming>,
     /// The timings of the frames every video task encodes, for [`LocalBroadcast::video_timings`].
@@ -695,7 +695,7 @@ impl TryFrom<moq_net::broadcast::Producer> for LocalBroadcast {
                 video_tracks: Default::default(),
                 audio_tracks: Default::default(),
                 video_handovers: Default::default(),
-                audio_muted: Arc::default(),
+                audio_muted: watch::Sender::new(false),
                 audio_timings: TimingSender::default(),
                 video_timings: TimingSender::default(),
                 status: StatusCell::default(),
@@ -956,17 +956,16 @@ impl LocalBroadcast {
 
     /// Mutes or unmutes the audio, keeping its source, its encoder and its track.
     ///
-    /// Muted, a raw source's samples encode as silence, which a voice
-    /// encoding sends as next to nothing, so players keep the track and do
-    /// not subscribe again. A microphone stays open, so unmuting is instant.
-    /// A pre-encoded source's frames are dropped while muted. The setting
+    /// Muted, a raw source's track declares the end of its audio and
+    /// publishes nothing until the unmute, so players keep the track and do
+    /// not subscribe again. A pre-encoded source's frames are dropped. A
+    /// microphone stays open, so unmuting is instant. The setting
     /// belongs to the broadcast, not the source: it holds across
     /// [`set_audio`](Self::set_audio) and [`set_media`](Self::set_media), so
     /// a source switch does not unmute. [`PublishStatus::audio_muted`]
     /// reports it.
     pub fn set_audio_muted(&self, muted: bool) {
-        let was = self.shared.audio_muted.swap(muted, Ordering::Relaxed);
-        if was != muted {
+        if self.shared.audio_muted.send_replace(muted) != muted {
             info!(parent: &self.shared.span, muted, "audio mute changed");
         }
         self.shared.status.set_audio_muted(muted);
@@ -1183,7 +1182,7 @@ impl LocalBroadcast {
             handing_over: handing_over.clone(),
             stats: shared.stats.clone(),
             reporter: shared.status.begin(medium, generation, &names),
-            audio_muted: shared.audio_muted.clone(),
+            audio_muted: shared.audio_muted.subscribe(),
             audio_timings: shared.audio_timings.clone(),
             video_timings: shared.video_timings.clone(),
             predecessor: cell.slot.take().map(|previous| previous.task),

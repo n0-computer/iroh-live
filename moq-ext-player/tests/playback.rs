@@ -901,11 +901,10 @@ async fn the_decoded_audio_reaches_an_audio_frames_reader() {
     );
 }
 
-/// Muted audio plays on in the same track as silence, so the player does not subscribe again.
+/// Muted audio pauses in the same track, so the player does not subscribe again on the unmute.
 #[tokio::test]
-async fn muted_audio_plays_on_as_silence() {
+async fn muted_audio_pauses_and_resumes_in_the_same_track() {
     let broadcast = LocalBroadcast::new();
-    // Music sends every frame. A voice encoding would send next to nothing.
     broadcast
         .set_audio(
             AudioSource::tone(440.0, moq_audio::Layout::Mono).expect("the tone thread starts"),
@@ -935,37 +934,44 @@ async fn muted_audio_plays_on_as_silence() {
 
     broadcast.set_audio_muted(true);
     assert!(broadcast.status().borrow().audio_muted);
-    // Frames encoded before the mute are still on their way.
-    let mut quiet = 0;
-    for _ in 0..200 {
-        if next_peak().await < 0.001 {
-            quiet += 1;
-            if quiet == 10 {
-                break;
-            }
-        } else {
-            quiet = 0;
-        }
-    }
-    assert_eq!(quiet, 10, "the muted tone was still audible");
-    // The stats restart with every track, so a count that only grew means
-    // the player stayed on the same track.
-    let after = player.stats().audio.map_or(0, |audio| audio.frames);
-    assert!(
-        after > played,
-        "{after} frames after the mute, {played} before"
-    );
+    // Frames encoded before the mute are still on their way, then none come.
+    tokio::time::timeout(TIMEOUT, async {
+        while tokio::time::timeout(Duration::from_millis(300), audio.next())
+            .await
+            .is_ok()
+        {}
+    })
+    .await
+    .expect("the muted tone kept playing");
     assert_eq!(player.status().borrow().audio, SlotState::Running);
 
     broadcast.set_audio_muted(false);
+    let mut next_peak = async || {
+        let frame = tokio::time::timeout(TIMEOUT, audio.next())
+            .await
+            .expect("an audio frame")
+            .expect("the player is alive");
+        frame
+            .samples
+            .iter()
+            .fold(0f32, |peak, sample| peak.max(sample.abs()))
+    };
     let mut loud = false;
-    for _ in 0..200 {
+    for _ in 0..50 {
         if next_peak().await > 0.01 {
             loud = true;
             break;
         }
     }
     assert!(loud, "the tone did not come back after the unmute");
+    // The stats restart with every track, so a count that only grew means
+    // the player stayed on the same track.
+    let after = player.stats().audio.map_or(0, |audio| audio.frames);
+    assert!(
+        after > played,
+        "{after} frames after the unmute, {played} before"
+    );
+    assert_eq!(player.status().borrow().audio, SlotState::Running);
 }
 
 /// Closing the broadcast ends the player's audio.

@@ -174,19 +174,16 @@ every broadcast through a buffer of 100 frames. A broadcast that falls
 further behind loses the oldest frames and counts them in its stats.
 
 `set_audio_muted(true)` belongs to the broadcast, not to a source. Every
-audio task reads the flag per frame. A raw source's samples, a microphone's
-included, encode as silence, so the track, the encoder and the device stay
-open, and a voice encoding sends next to nothing. A pre-encoded source's
-frames are dropped. The flag holds across `set_audio` and `set_media`, and
+audio task follows it. A microphone publishes through moq-audio's capture
+publication, which mutes with `Publication::set_muted` and keeps its drift
+correction, level and bandwidth reservation. A PCM source's task calls the
+encoder's `discontinuity()` at the mute and skips frames until the unmute.
+Either way the track declares the end of the audio, sends nothing while
+muted, and anchors the timeline again at the first frame after the unmute,
+so the track, the encoder and the device stay open and players fill the
+pause with comfort noise. A pre-encoded source's frames are dropped without
+an end. The flag holds across `set_audio` and `set_media`, and
 `PublishStatus::audio_muted` reports it.
-
-To support the mute, a microphone goes through the same encode loop as any
-PCM source, not through moq-audio's capture publication. That loop has no
-drift correction: the audio timestamps follow the sample count, so a
-microphone whose clock runs 100 ppm off the host's moves about 0.36 s an
-hour against the video, until a capture gap anchors it again. It also
-encodes while nobody subscribes. The microphone goes back to the capture
-publication once moq-audio can mute it.
 
 Video has no mute yet. `clear_video` ends the rendition tracks, and players
 subscribe again on the next set, so a "camera off" button clears the video
