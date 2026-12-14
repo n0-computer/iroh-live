@@ -43,11 +43,20 @@ relay dial any endpoint. Use `--auth-key` with `--open-pulls` instead. The
 key makes the media relay private, so only a session that may read the
 ticket's path makes it pull. Give each viewer a JWT that grants reading
 the ticket's path. Without `--open-pulls` a JWT never pulls, and its viewer
-reads only what the publisher pushed. A browser presents the token as `?jwt=<token>` on its
-WebTransport URL. The bundled viewer and publish page do not add a token to
-that URL, so a private media relay needs your own page that does. Browsers
-present JWTs only: rcan chains are for iroh clients. See
-[Run a media relay](run-relay.md).
+reads only what the publisher pushed. Put the token in the URL's fragment,
+on a page served over `https://`:
+
+```text
+https://relay.example/?name=<TICKET>#jwt=<TOKEN>
+```
+
+The viewer removes the token from the address bar and sends it only to the
+media relay that served the page. It does not send a token from a plain
+`http://` page on another machine, since such a page has no WebTransport,
+and its WebSocket fallback would carry the token in clear. Browsers present
+JWTs only: rcan chains are for iroh clients. See
+[Run a media relay](run-relay.md) and
+[Use tokens](../advanced/tokens.md#on-the-media-relay).
 
 ## Push instead of pull
 

@@ -372,12 +372,18 @@ pub(crate) fn relay_error(err: anyhow::Error) -> Error {
 }
 
 /// Serves a file of the embedded web viewer, or a 404.
+///
+/// The file says to send no `Referer`, so a token in the query of an old
+/// `?jwt=` link does not leave with the page's requests.
 pub(crate) fn serve_embedded_file(path: &str) -> axum::response::Response {
     let mime = mime_from_path(path);
     match WEB_DIR.get_file(path) {
         Some(file) => (
             axum::http::StatusCode::OK,
-            [(axum::http::header::CONTENT_TYPE, mime)],
+            [
+                (axum::http::header::CONTENT_TYPE, mime),
+                (axum::http::header::REFERRER_POLICY, "no-referrer"),
+            ],
             file.contents(),
         )
             .into_response(),
@@ -477,5 +483,19 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    /// The viewer's files tell the browser to send no `Referer`, which an old `?jwt=` link would put the token in.
+    #[test]
+    fn the_viewer_sends_no_referrer() {
+        for path in ["index.html", "publish.html"] {
+            let response = serve_embedded_file(path);
+            assert_eq!(response.status(), axum::http::StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers()[axum::http::header::REFERRER_POLICY],
+                "no-referrer",
+                "{path}"
+            );
+        }
     }
 }

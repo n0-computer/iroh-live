@@ -179,9 +179,10 @@ refused: the media relay does not enforce rate caps on iroh sessions, and
 dropping the cap would grant more than the token states. An unidentified
 client's JWT keeps its rate caps, which moq-relay enforces. Both kinds of
 client present a token the same ways: as `?jwt=<token>` or `?token=<token>`
-in the URL, or as a SETUP token. A session that presents two different
-tokens, a SETUP token of another kind, or one that is not UTF-8, is refused,
-whatever its client.
+in the URL, or as a SETUP token. The bundled viewer also takes a token as
+`#jwt=<token>` in its own address and presents it as `?jwt=<token>`. A
+session that presents two different tokens, a SETUP token of another kind,
+or one that is not UTF-8, is refused, whatever its client.
 
 ### Key changes
 
@@ -362,7 +363,7 @@ finds it by endpoint id without internet access.
 
 | Path | Serves |
 |---|---|
-| `GET /` | The web viewer. `?name=<TICKET or name>` opens a broadcast |
+| `GET /` | The web viewer. `?name=<TICKET or name>` opens a broadcast, and `#jwt=<TOKEN>` presents a token |
 | `GET /certificate.sha256` | The TLS certificate's fingerprint, which the page pins |
 | `GET /announced`, `GET /announced/{prefix}` | The broadcast paths the session may read, one per line |
 | `GET /fetch/{path}` | A group of a track |
@@ -372,8 +373,13 @@ finds it by endpoint id without internet access.
 session, and take a token as `?jwt=`. Over plain HTTP that token is visible
 to the network.
 
-The bundled viewer and publish page present no token, so on a private media
-relay they reach only the public area.
+The viewer reads its token from the URL fragment, `#jwt=`, which the browser
+does not send with the request for the page, and removes it from the address
+bar. It still reads `?jwt=` from older links, but the query reaches the
+server and its logs. The viewer's pages carry `Referrer-Policy: no-referrer`,
+so such a token does not leave in a `Referer` header either. It sends the token, as `?jwt=` on the session URL, only
+to a media relay on its own origin, and from a plain `http://` page only to
+one on loopback, since a WebSocket fallback there would carry it in clear.
 
 ## Environment variables
 
