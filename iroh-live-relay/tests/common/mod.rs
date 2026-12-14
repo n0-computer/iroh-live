@@ -27,7 +27,7 @@ use iroh_live_node::{
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{
-    Access, Config, OwnPaths, Relay,
+    Access, Config, OwnPaths, Relay, ShutdownTrigger,
     pull::{Client, Limits, Pulls},
 };
 use moq_auth::{Algorithm, Claims, Key, KeySet};
@@ -46,7 +46,9 @@ use tracing::{debug, info};
 /// Its tasks end with it, so a test that panics takes its relay along.
 pub(crate) struct TestRelay {
     /// Runs moq-relay: its listener, cluster and sessions.
-    pub(crate) _relay_task: AbortOnDropHandle<()>,
+    pub(crate) relay_task: AbortOnDropHandle<()>,
+    /// Drains an iroh-live relay.
+    pub(crate) trigger: Option<ShutdownTrigger>,
     /// Accepts iroh clients.
     pub(crate) _iroh_router: iroh::protocol::Router,
     pub(crate) cluster: Cluster,
@@ -107,6 +109,19 @@ impl TestRelay {
         self.access.as_ref().expect("an iroh-live relay")
     }
 
+    /// Starts the drain of an iroh-live relay, as SIGINT does.
+    pub(crate) fn drain(&self) {
+        self.trigger.as_ref().expect("an iroh-live relay").start();
+    }
+
+    /// Waits for the relay to stop after a drain, and returns how long that took from `since`.
+    pub(crate) async fn stopped(self, since: std::time::Instant) -> Duration {
+        step("the relay to stop", self.relay_task)
+            .await
+            .expect("the relay drains cleanly");
+        since.elapsed()
+    }
+
     /// Replaces the keys in the relay's key file, as an operator rotating them would.
     pub(crate) fn rotate_keys(&self, keys: &KeySet) {
         let file = self.keys_file.as_ref().expect("a relay with keys");
@@ -139,6 +154,18 @@ impl TestRelayBuilder {
     /// Pulls the ticket a session names in its path, as `--open-pulls` does.
     pub(crate) fn open_pulls(mut self) -> Self {
         self.iroh_live_config().open_pulls = true;
+        self
+    }
+
+    /// Bounds how long a session stays after its GOAWAY, as `--drain-timeout` does.
+    pub(crate) fn drain_timeout(mut self, timeout: Duration) -> Self {
+        self.iroh_live_config().drain_timeout = timeout;
+        self
+    }
+
+    /// Bounds a session admitted with a token, as `--max-session` does.
+    pub(crate) fn max_session(mut self, max_session: Duration) -> Self {
+        self.iroh_live_config().auth.max_session = max_session;
         self
     }
 
@@ -188,15 +215,17 @@ impl TestRelayBuilder {
         let cluster = relay.cluster().clone();
         let noq_addr = relay.quic_addr();
         let access = relay.access().clone();
+        let trigger = relay.shutdown_trigger();
         let relay_task = AbortOnDropHandle::new(tokio::spawn(async move {
             relay.run().await.expect("relay failed");
         }));
         TestRelay {
-            _relay_task: relay_task,
+            relay_task,
             _iroh_router: iroh_router,
             cluster,
             noq_addr,
             iroh_id,
+            trigger: Some(trigger),
             keys_file: self.keys_file,
             access: Some(access),
         }
@@ -237,11 +266,12 @@ pub(crate) async fn start_open(
     }));
     ready.wait().await.expect("relay ready");
     TestRelay {
-        _relay_task: relay_task,
+        relay_task,
         _iroh_router: router.spawn(),
         cluster,
         noq_addr,
         iroh_id,
+        trigger: None,
         keys_file: None,
         access: None,
     }
