@@ -59,13 +59,13 @@ rcan = { git = "https://github.com/n0-computer/rcan", rev = "302152f3d3bb2d22a29
 # UI. egui-wgpu pins the wgpu major it links, and `moq_video::render` hands back
 # a `wgpu::Texture` from its own build of wgpu 30. A texture from a different
 # wgpu major is a different type, so egui and moq-video have to move together.
-eframe = { version = "0.37.0", default-features = false }
+eframe = { version = "0.38.0", default-features = false }
 # The wgpu moq-video renders with. `iroh_live::media::wgpu` re-exports it, so
 # an application names wgpu types without a version of its own. Bump it with
 # moq.
-wgpu = { version = "30", default-features = false }
-egui = "0.37.0"
-egui-wgpu = "0.37.0"
+wgpu = { version = "31", default-features = false }
+egui = "0.38.0"
+egui-wgpu = "0.38.0"
 
 # In-repo crates
 iroh-live = { path = "iroh-live", default-features = false }
