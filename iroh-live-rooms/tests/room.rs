@@ -14,7 +14,7 @@ use std::{
 
 use common::{Peer, TIMEOUT, two_peers_in_room, wait_for_state};
 use iroh::EndpointId;
-use iroh_live_node::{Publication, Reach, test_util::step};
+use iroh_live_node::{Publication, test_util::step};
 use iroh_live_rooms::{Error, MemberConnection, Room, RoomState, RoomTicket, chat::Chat};
 use moq_net::{SessionError, Timestamp, announce, broadcast, track};
 use n0_future::task::AbortOnDropHandle;
@@ -357,13 +357,10 @@ async fn room_broadcasts_are_private() {
 
     // Lets every peer publish under `rooms`, so only a's audience keeps it out.
     let outsider = Peer::spawn_granting(&["rooms"]).await;
-    tokio::time::timeout(
-        TIMEOUT,
-        outsider.node.subscribe(public.path(), Reach::Direct(a)),
-    )
-    .await
-    .expect("timed out")
-    .expect("the public broadcast is there for anyone");
+    tokio::time::timeout(TIMEOUT, outsider.node.subscribe(public.path()).from(a))
+        .await
+        .expect("timed out")
+        .expect("the public broadcast is there for anyone");
     assert!(
         refused(&outsider, private_path.as_str(), a).await,
         "a peer outside the room resolved a room broadcast"
@@ -379,7 +376,7 @@ async fn room_broadcasts_are_private() {
 /// Only a timeout counts: the publisher withholds the announcement, while an
 /// error would come from `peer`'s own node.
 async fn refused(peer: &Peer, path: &str, publisher: EndpointId) -> bool {
-    let subscribe = peer.node.subscribe(path, Reach::Direct(publisher));
+    let subscribe = peer.node.subscribe(path).from(publisher);
     tokio::time::timeout(Duration::from_secs(3), subscribe)
         .await
         .is_err()
@@ -958,6 +955,39 @@ async fn a_chat_message_reaches_the_other_member() {
     assert_eq!(message.from, peer_b.id());
     assert_eq!(message.text, "hello");
     assert!(chat_b.try_recv().is_none(), "b heard its own message");
+
+    drop((chat_a, chat_b));
+    room_b.leave().await;
+    room_a.leave().await;
+    peer_b.shutdown().await;
+    peer_a.shutdown().await;
+}
+
+/// A member that restarts its chat reaches the other member again, over the same session.
+///
+/// The read of the first chat broadcast stays open over the session after
+/// the member withdraws it, so the reader has to follow the subscription.
+#[tokio::test]
+#[traced_test]
+async fn a_restarted_chat_reaches_the_other_member() {
+    let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
+    let mut chat_a = Chat::new(&room_a).expect("chat a");
+    let chat_b = Chat::new(&room_b).expect("chat b");
+    chat_b.send("first");
+    let message = tokio::time::timeout(TIMEOUT, chat_a.recv())
+        .await
+        .expect("timed out on the first message")
+        .expect("chat a closed");
+    assert_eq!(message.text, "first");
+
+    drop(chat_b);
+    let chat_b = Chat::new(&room_b).expect("chat b again");
+    chat_b.send("second");
+    let message = tokio::time::timeout(TIMEOUT, chat_a.recv())
+        .await
+        .expect("timed out on the message of the restarted chat")
+        .expect("chat a closed");
+    assert_eq!(message.text, "second");
 
     drop((chat_a, chat_b));
     room_b.leave().await;

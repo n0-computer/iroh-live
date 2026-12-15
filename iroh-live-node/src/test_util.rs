@@ -3,7 +3,7 @@
 //! The endpoints find each other through one in-memory address lookup, so no
 //! test needs an iroh relay server or DNS.
 
-use std::{future::Future, sync::OnceLock, time::Duration};
+use std::{future::IntoFuture, sync::OnceLock, time::Duration};
 
 use iroh::{
     Endpoint, EndpointId,
@@ -45,7 +45,7 @@ pub async fn endpoint() -> Endpoint {
 /// # Panics
 ///
 /// Panics if `future` does not complete within [`TIMEOUT`].
-pub async fn step<T>(what: &str, future: impl Future<Output = T>) -> T {
+pub async fn step<T>(what: &str, future: impl IntoFuture<Output = T>) -> T {
     tokio::time::timeout(TIMEOUT, future)
         .await
         .unwrap_or_else(|_| panic!("timed out: {what}"))
@@ -114,6 +114,20 @@ async fn wait_for_announcement(updates: &mut announce::Consumer, path: &str, act
     .await;
 }
 
+/// Waits until `node`'s route table routes `path`, whichever link brought it, and fails after [`TIMEOUT`].
+///
+/// # Panics
+///
+/// Panics if no route serves `path` within [`TIMEOUT`].
+pub async fn routed(node: &Node, path: &str) {
+    step("the route table routes the path", async {
+        while node.origin().request(path, None).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
 /// A node mounted on a router, on an [`endpoint`].
 #[derive(Debug)]
 pub struct TestNode {
@@ -129,6 +143,12 @@ impl TestNode {
     /// Spawns a node with `config`, mounted on a router.
     pub async fn spawn(config: NodeConfig) -> Self {
         Self::spawn_with(config, |_, router| router).await
+    }
+
+    /// Spawns a node whose policy lets every peer do everything.
+    pub async fn open() -> Self {
+        let policy = crate::policy::Open(crate::Grant::everything());
+        Self::spawn(NodeConfig::default().with_policy(policy)).await
     }
 
     /// Spawns a node with `config`, and lets `mount` add protocols to its router.

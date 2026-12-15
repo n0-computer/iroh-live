@@ -2,7 +2,7 @@
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Node, Reach, ValueWriter,
+    Node, ValueWriter,
     json::snapshot,
     moq_net::{Timescale, Timestamp, track},
 };
@@ -49,7 +49,7 @@ async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
     );
     let subscription = step(
         "subscribed in time",
-        subscriber.subscribe(&path, Reach::Direct(publisher.id())),
+        subscriber.subscribe(&path).from(publisher.id()),
     )
     .await
     .expect("subscribe");

@@ -346,6 +346,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
         LinkEntry {
             role: LinkRole::Relay {
                 consume: config.consume,
+                session: None,
             },
             hop,
             auth: tokens.handle(),
@@ -511,6 +512,8 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
         client = client.with_subscriber(subscriber);
     }
     let mut uplink = IrohUplink {
+        shared: shared.clone(),
+        link,
         endpoint: shared.endpoint.clone(),
         client,
         latest_sample,
@@ -603,6 +606,8 @@ type Dialing = Pin<Box<dyn Future<Output = Result<Dialed, (LinkFailure, Verdict)
 
 /// What an iroh relay link keeps across the runs of its connect policy.
 struct IrohUplink {
+    shared: Arc<Shared>,
+    link: LinkId,
     endpoint: iroh::Endpoint,
     /// The client every dial starts from, before the policy adds the URL and tokens.
     client: moq_net::Client,
@@ -723,11 +728,21 @@ impl IrohUplink {
             self.latest_sample.clone(),
             self.sampler.clone(),
         ))));
+        self.shared
+            .state
+            .lock()
+            .expect("poisoned")
+            .set_relay_session(self.link, Some(session.clone()));
         policy.connected(kio::clock::now(), session);
     }
 
     /// Stops reading the session that ended, and clears its last reading.
     fn offline(&mut self) {
+        self.shared
+            .state
+            .lock()
+            .expect("poisoned")
+            .set_relay_session(self.link, None);
         // The monitor must not overwrite the cleared reading.
         self.monitor = None;
         let generation = self.sampler.lock().expect("poisoned").path_generation();

@@ -706,7 +706,7 @@ mod tests {
     use n0_watcher::Watcher;
 
     use super::*;
-    use crate::{NodeConfig, Reach};
+    use crate::NodeConfig;
 
     async fn node(config: NodeConfig) -> Node {
         Node::new(crate::test_util::endpoint().await, config)
@@ -864,7 +864,8 @@ mod tests {
             .expect("publish");
         crate::test_util::announced(&mut announced, publication.path().as_str()).await;
         let subscription = node
-            .subscribe(publication.path(), Reach::Direct(node.id()))
+            .subscribe(publication.path())
+            .from(node.id())
             .await
             .expect("our own publication");
         subscription

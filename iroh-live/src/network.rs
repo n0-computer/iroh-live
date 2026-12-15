@@ -27,11 +27,11 @@ use moq_ext_player::{NetworkSample, RemoteBroadcast};
 pub trait SubscriptionExt: sealed::Sealed {
     /// Returns the media of this subscription.
     ///
-    /// The broadcast follows the subscription's path through the route table
-    /// it was resolved in, so a change of route does not end it, and its
-    /// players adapt to the link that serves it. A subscription on one
-    /// session re-resolves through that session only. The catalog arrives
-    /// later: watch [`RemoteBroadcast::catalog`] for it.
+    /// The broadcast follows the subscription's
+    /// [`broadcasts`](Subscription::broadcasts), so a move to another route
+    /// the subscription allows does not end it, and it closes with the
+    /// subscription. Its players adapt to the link that serves it. The
+    /// catalog arrives later: watch [`RemoteBroadcast::catalog`] for it.
     #[must_use]
     fn remote_broadcast(&self) -> RemoteBroadcast;
 }
@@ -50,8 +50,7 @@ pub(crate) mod sealed {
 
 impl SubscriptionExt for Subscription {
     fn remote_broadcast(&self) -> RemoteBroadcast {
-        let remote =
-            RemoteBroadcast::from_resolved(self.origin(), self.path().clone(), self.broadcast());
+        let remote = RemoteBroadcast::from_consumers(self.broadcasts());
         let subscription = self.clone();
         remote.set_network(signals(move || subscription.serving_link()));
         remote

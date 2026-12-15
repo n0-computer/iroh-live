@@ -6,18 +6,56 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, Grant, LivePaths, NodeConfig, PathConvention, Publication, Reach,
+    Audience, Grant, LivePaths, NodeConfig, PathConvention, Publication, RelayConfig, Source,
     calls::{Call, Calls, Error, HangUpReason},
     policy::{Open, Policy},
 };
-use iroh_live_node::test_util::{TestNode, eventually, step};
+use iroh_live_node::test_util::{TestNode, eventually, routed, step};
 use moq_net::{SessionError, broadcast};
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher as _};
 
+/// A service whose side was withdrawn places no call, even to a peer that rings.
+#[tokio::test]
+async fn a_closed_service_places_no_calls() {
+    let (a, b) = (Peer::start().await, Peer::start().await);
+    a.calls.side().close();
+    step("closed", a.calls.closed()).await;
+    b.calls.ring(a.id());
+    let result = tokio::time::timeout(Duration::from_secs(3), a.calls.call(b.id())).await;
+    assert!(
+        matches!(result, Ok(Err(Error::Closed { .. }))),
+        "call after service closed: {result:?}"
+    );
+}
+
+/// A call still waiting for its answer fails with `Closed` once the service ends.
+#[tokio::test]
+async fn closing_the_service_ends_a_pending_call() {
+    let (a, b) = (Peer::start().await, Peer::start().await);
+    let call = a.calls.call(b.id());
+    tokio::pin!(call);
+    tokio::select! {
+        result = &mut call => panic!("early result {result:?}"),
+        () = step("rung", async {
+            while b.calls.ringing().get().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }) => {}
+    }
+    a.calls.side().close();
+    let result = tokio::time::timeout(Duration::from_secs(3), &mut call).await;
+    assert!(
+        matches!(result, Ok(Err(Error::Closed { .. }))),
+        "pending call after the service closed: {result:?}"
+    );
+}
+
 /// A convention may place the call side at a path that does not end in `call`.
 #[tokio::test]
 async fn a_call_side_rings_at_any_path_of_the_convention() {
+    use std::future::IntoFuture;
+
     use iroh_live_node::PathOwnership;
     #[derive(Debug, Clone)]
     struct Versioned(LivePaths);
@@ -55,7 +93,9 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
     let _read = step(
         "read the side",
         b.node
-            .subscribe(a.calls.ticket().path(), Reach::Direct(a.id())),
+            .subscribe(a.calls.ticket().path())
+            .source(Source::Direct)
+            .into_future(),
     )
     .await
     .unwrap();
@@ -168,26 +208,38 @@ async fn a_call_outlives_the_service_handle() {
     b.shutdown().await;
 }
 
-/// A node on the default config lets no peer publish into it, so it cannot read a callee's side.
+/// A node on the default config places a call, since its read claims the callee's side, but never hears a ring.
+///
+/// It lets no peer publish into it unasked, so a caller's side, which rings
+/// it, never reaches it.
 #[tokio::test]
 #[traced_test]
-async fn a_default_config_node_refuses_a_call_side() {
+async fn a_default_config_node_calls_out_but_hears_no_ring() {
     let (a, b) = (
         Peer::start_with(NodeConfig::default()).await,
         Peer::start().await,
     );
 
-    let err = step("the call fails", a.calls.call(b.id()))
-        .await
-        .expect_err("b may not publish into a");
+    let (call_a, call_b) = connect(&a, &b).await;
+    assert_eq!(call_a.peer(), b.id());
+    assert_eq!(call_b.peer(), a.id());
+
+    let c = Peer::start().await;
+    let ringing = {
+        let calls = c.calls.clone();
+        let peer = a.id();
+        tokio::spawn(async move { calls.call(peer).await })
+    };
+    tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
-        matches!(err, Error::NotGranted { peer, .. } if peer == b.id()),
-        "{err:#}"
+        !a.calls.ringing().get().contains(&c.id()),
+        "a heard c ring without letting c publish"
     );
-    assert!(err.to_string().contains("with_publish_own_paths"), "{err}");
+    ringing.abort();
 
     a.shutdown().await;
     b.shutdown().await;
+    c.shutdown().await;
 }
 
 /// Two nodes on another root place their call sides there, and connect a call.
@@ -343,6 +395,35 @@ async fn a_cancelled_call_withdraws_the_ring() {
     b.shutdown().await;
 }
 
+/// A call reads the callee's side only over its session, so an attached media
+/// relay does not keep an unanswered call waiting once the session ends.
+#[tokio::test]
+#[traced_test]
+async fn an_unanswered_call_fails_when_the_session_ends_despite_a_media_relay() {
+    let (a, b) = (Peer::start().await, Peer::start().await);
+    // A media relay that never connects, so it never routes b's side.
+    let stranger = iroh::SecretKey::generate().public();
+    let url = format!("iroh://{stranger}/").parse().expect("a URL");
+    let _relay = a.node.attach_relay(RelayConfig::new(url)).expect("attach");
+
+    let calls = a.calls.clone();
+    let peer = b.id();
+    let placed = tokio::spawn(async move { calls.call(peer).await });
+    eventually("b rings", || b.calls.ringing().get().contains(&a.id())).await;
+    b.shutdown().await;
+
+    let err = step("not answered", placed)
+        .await
+        .expect("task")
+        .expect_err("b never answered");
+    assert!(
+        matches!(err, Error::NotAnswered { peer, .. } if peer == b.id()),
+        "{err:?}"
+    );
+
+    a.shutdown().await;
+}
+
 /// A peer that places a call the way `irl call` does: with raw node calls.
 #[tokio::test]
 #[traced_test]
@@ -370,7 +451,7 @@ async fn calls_interoperate_with_a_raw_path_caller() {
 
     // The raw side reads b's side once b rang it back.
     let path = live_paths.path_for(b.id(), "call").expect("a path");
-    step("raw subscribes", raw.subscribe(path, Reach::Direct(b.id())))
+    step("raw subscribes", raw.subscribe(path).source(Source::Direct))
         .await
         .expect("raw subscribe");
 
@@ -411,7 +492,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
         .expect("publish the raw side");
     step(
         "raw subscribes",
-        raw.subscribe(a_side, Reach::Direct(a.id())),
+        raw.subscribe(a_side).source(Source::Direct),
     )
     .await
     .expect("raw subscribe");
@@ -575,4 +656,37 @@ async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
     a.calls.ring(ticket.peer());
     let ringing = step("b rings", b.calls.next_ring()).await;
     assert_eq!(ringing, Some(a.id()));
+}
+
+/// A consuming media relay that announces a peer's call path never rings.
+///
+/// Only the peer's own session announcing its side rings, so a relay cannot
+/// fake a call from anyone.
+#[tokio::test]
+#[traced_test]
+async fn a_relays_route_to_a_call_path_never_rings() {
+    let a = Peer::start().await;
+    let relay = raw().await;
+    let mallory = iroh::SecretKey::generate().public();
+    let forged = LivePaths::default()
+        .path_for(mallory, "call")
+        .expect("a path");
+    let _forged: Publication = relay
+        .node
+        .publish_at(forged.as_str())
+        .build()
+        .expect("publish");
+    let _link = a
+        .node
+        .attach_relay(RelayConfig::iroh(relay.id()))
+        .expect("attach");
+    routed(&a.node, forged.as_str()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !a.calls.ringing().get().contains(&mallory),
+        "the relay's route rang"
+    );
+
+    relay.shutdown().await;
+    a.shutdown().await;
 }

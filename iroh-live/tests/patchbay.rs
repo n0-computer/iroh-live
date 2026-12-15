@@ -17,7 +17,7 @@ use std::{
 
 use iroh::{Endpoint, protocol::Router};
 use iroh_live::{
-    MinimalPreset, Node, Publication, Reach, Subscription,
+    MinimalPreset, Node, Publication, Subscription,
     media::{
         Adaptation, LocalBroadcast, Player, PlayerConfig, Rate, RemoteBroadcast, RenditionMode,
         SubscriptionExt, VideoEncoding, VideoFrames, VideoRendition, VideoSource,
@@ -157,7 +157,8 @@ impl Fixture {
             .expect("failed to connect");
         let ticket = publication.ticket();
         let subscription = subscriber
-            .subscribe(ticket.path(), Reach::Direct(ticket.peer()))
+            .subscribe(ticket.path())
+            .from(ticket.peer())
             .await
             .expect("failed to subscribe");
         let remote = subscription.remote_broadcast();

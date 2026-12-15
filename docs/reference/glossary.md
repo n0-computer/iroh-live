@@ -41,7 +41,6 @@ These docs use each term below in one meaning only.
 | Public area | The `--auth-public-*` prefixes of a private media relay, which sessions without a token get |
 | Publication | A broadcast that a node publishes at a path, with its audience, and the handle that `Node::publish` returns (`Publication<B>`). It stays published while a clone of the handle lives. See [Paths and tickets](../concepts/paths.md#the-handle) |
 | Pull | A media relay fetching a broadcast from its publisher, because a session named its ticket |
-| Reach | Where `Node::subscribe` looks for a path it has no route to: the publisher, the attached media relays, or both. See [Nodes, sessions and routes](../advanced/nodes.md#reach) |
 | Relay link | A node's open session with a media relay, from `Node::attach_relay` |
 | Rendition | One encoding of a video source, at one size and bitrate, carried on its own track |
 | Reserved | Part of a domain that no peer owns, so no peer publishes there (`Reserved`) |
@@ -52,6 +51,7 @@ These docs use each term below in one meaning only.
 | Session | A MoQ connection with one peer: another node, or a media relay that dialed in to pull. See [Nodes, sessions and routes](../advanced/nodes.md#sessions) |
 | Session grant | A peer's grant on one session: the policy's grant plus ticket claims and peer group membership, after the clamp |
 | Simulcast | Encoding one source as several renditions at once, which makes a ladder |
+| Source | Which routes may serve a `Node::subscribe`: any, only the publisher's own sessions, or only attached media relays. See [Nodes, sessions and routes](../advanced/nodes.md#sources) |
 | Ticket | A string that names a broadcast (`BroadcastTicket`) or a room (`RoomTicket`). A call ticket is a broadcast ticket. See [Paths and tickets](../concepts/paths.md#broadcast-tickets) |
 | Ticket claim | A path, and every path beneath it, that `Node::subscribe_ticket` lets a ticket's publisher publish, while the subscription lives. See [Access control](../concepts/access.md) |
 | Track | One stream inside a broadcast: a rendition, the audio, or data |

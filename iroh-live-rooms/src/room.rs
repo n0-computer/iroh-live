@@ -7,7 +7,7 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{Node, PublishBuilder, Reach, Subscription, peer_group::PeerGroup};
+use iroh_live_node::{Node, PublishBuilder, Subscription, peer_group::PeerGroup};
 use moq_net::Path;
 use n0_error::e;
 use n0_watcher::{Watchable, Watcher};
@@ -261,8 +261,9 @@ impl Room {
                     std::future::pending::<()>().await;
                 }
             }
-            // Under the room's root the node reads over the session with `peer`.
-            inner.node.subscribe(path, Reach::Direct(peer)).await
+            // Under the room's root the node reads over the session with
+            // `peer`, whom the path names.
+            inner.node.subscribe(path).await
         };
         // The read belongs to this join: leaving ends it, and a later join at
         // the same root, which has its own state, cannot complete it.

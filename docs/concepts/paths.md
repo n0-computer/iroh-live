@@ -42,8 +42,9 @@ the live paths, a path belongs to the peer the rule names or to no one, so a
 bare `live/<id>` is no one's. The node cuts every grant to that rule: inside
 the domain a peer publishes only at its own paths, whatever the policy grants.
 `NodeConfig::with_publish_own_paths()` lets each peer publish into the node at
-those paths, and a ticket claim succeeds only for a path the rule gives the
-peer, so a path outside the domain is no one's to claim. To keep every peer
+those paths. A claim, which a ticket subscribe and a subscribe that may dial
+the publisher take, succeeds only for a path the rule gives the peer, so a
+path outside the domain is no one's to claim. To keep every peer
 out of an area, pair the convention with a `Reserved` rule,
 `with_paths((LivePaths::default(), Reserved("fleet".parse()?)))`.
 

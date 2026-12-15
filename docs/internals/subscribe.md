@@ -16,20 +16,14 @@ watches an `Option<Arc<Catalog>>` that reads `None` until the first catalog
 arrives. A background task follows the catalog track and publishes each
 update.
 
-`RemoteBroadcast::from_resolved(origin, path, consumer)` follows a path in a
-route table, starting from a consumer the caller already resolved in that
-table. When a change of route ends the broadcast, it is requested again through
-the next route, and players see a new generation of the broadcast instead of an
-end. The node asks its route table again 100 ms after a route goes (see
-[The node and its transport](transport.md#one-route-table-fed-by-every-link)).
-The broadcast closes once no route has served the path for three seconds
-(`REROUTE_PATIENCE`). So `closed()` resolves about three seconds after a
-publisher ends its broadcast, or after the open if the publisher was already
-gone.
-
 `RemoteBroadcast::from_consumers(stream)` reads each broadcast consumer a
-stream yields, in turn, and closes when the stream ends. `RoomExt::watch`
-builds a room member's broadcast this way.
+stream yields, in turn, and closes when the stream ends. Players see each new
+consumer as a new generation of the broadcast instead of an end.
+`SubscriptionExt::remote_broadcast` feeds it `Subscription::broadcasts()`,
+so the player moves wherever the subscription moves and closes with it, and
+`RoomExt::watch` builds a room member's broadcast the same way. The node asks
+its route table again 100 ms after a route goes (see
+[The node and its transport](transport.md#one-route-table-fed-by-every-link)).
 `RemoteBroadcast::from_local(&broadcast)` reads a `LocalBroadcast`
 in-process, without a transport.
 
@@ -39,8 +33,9 @@ renditions best first: enabled, then by `preference`, picture size and bitrate.
 renditions the catalog has.
 
 `subscription.remote_broadcast()`, from `iroh_live::media::SubscriptionExt`,
-builds the `RemoteBroadcast` with `from_resolved` and attaches the serving
-link's measurements, whether the subscription came from
+builds the `RemoteBroadcast` with `from_consumers` over
+`Subscription::broadcasts()`, so it moves only where the subscription may
+and closes with it, and attaches the serving link's measurements, whether the subscription came from
 `Node::subscribe_ticket`, a room or `Node::subscribe`. See
 [Adaptive rendition switching](adaptive.md).
 

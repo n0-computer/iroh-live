@@ -396,7 +396,8 @@ pub enum Audience<P: PeerId> {
     Peers(n0_watcher::Watchable<BTreeSet<P>>),
     /// The members of the peer group with this id, as the node's registry holds them.
     ///
-    /// Never offered to a media relay.
+    /// Never offered to a media relay by [`visible_paths`]. A node may offer
+    /// it to a media relay it trusts to keep each member to its own paths.
     PeerGroup(PeerGroupId),
 }
 

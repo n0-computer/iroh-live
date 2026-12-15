@@ -3,7 +3,8 @@
 //! [`Calls`] publishes this node's side of its calls as [`CALL`] under the
 //! node's convention, `live/<its id>/call` by default, and offers it to
 //! nobody until [`ring`](Calls::ring) adds a peer to its audience. A peer
-//! learns it is called when that path appears in its route table, and answers
+//! learns it is called when that path appears in its route table over a
+//! session with the caller itself, never through a media relay, and answers
 //! by ringing back and subscribing to the caller's side. Two peers that ring
 //! each other at once resolve into one [`Call`] on each side.
 //!
@@ -19,8 +20,8 @@
 //! use moq_net::broadcast;
 //!
 //! # async fn run(node: Node, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
-//! // The node needs NodeConfig::with_publish_own_paths(), since the peer
-//! // publishes its side into it.
+//! // To be rung, the node needs NodeConfig::with_publish_own_paths(), since
+//! // a caller publishes its side into it.
 //! let calls: Calls<broadcast::Producer> = Calls::new(&node)?;
 //!
 //! // Place a call: ring, wait for the peer to answer, subscribe.
@@ -49,7 +50,7 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, BroadcastTicket, Node, Publication, Reach, Session, Subscription, WeakPublication,
+    Audience, BroadcastTicket, Node, Publication, Session, Source, Subscription, WeakPublication,
 };
 use moq_net::{
     Path, broadcast,
@@ -89,9 +90,9 @@ pub enum Error {
     NotAnswered { peer: EndpointId },
     /// This node does not let the peer publish its side into it.
     ///
-    /// The node needs [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths),
-    /// or a policy that lets the peer publish at `path`. `publish_prefixes`
-    /// are the prefixes the peer may publish.
+    /// The node's convention does not give the peer `path`, so the read's
+    /// claim cannot admit it. A policy that lets the peer publish at `path`
+    /// does. `publish_prefixes` are the prefixes the peer may publish.
     #[error(
         "this node does not let {} publish its call side at {path}. \
          Build the node with NodeConfig::with_publish_own_paths()",
@@ -102,6 +103,9 @@ pub enum Error {
         path: Path,
         publish_prefixes: moq_net::Prefixes,
     },
+    /// The service ended, as [`Calls::closed`] reports, so it places and answers no calls.
+    #[error("the call service ended")]
+    Closed,
     /// The node failed.
     #[error(transparent)]
     Node(iroh_live_node::Error),
@@ -245,10 +249,11 @@ impl<B> Calls<B> {
     /// The side is visible to nobody until a peer is rung, and serves every
     /// call in turn, so a camera and a preview keep running between calls.
     ///
-    /// Each node has to let the other publish its side into it, as
+    /// A node that should be rung has to let callers publish their side into
+    /// it, as
     /// [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths)
-    /// does. Otherwise [`call`](Self::call) and [`answer`](Self::answer)
-    /// fail with [`Error::NotGranted`].
+    /// does. [`call`](Self::call) and [`answer`](Self::answer) need no grant,
+    /// since their read of the peer's side claims it as the peer's own path.
     ///
     /// # Errors
     ///
@@ -295,7 +300,7 @@ impl<B> Calls<B> {
     /// Rings `peer`: offers it this node's side, and dials it if no session exists.
     ///
     /// Non-blocking and idempotent. The peer sees the side appear in its route
-    /// table.
+    /// table. Does nothing once the service ended.
     ///
     /// # Panics
     ///
@@ -304,6 +309,9 @@ impl<B> Calls<B> {
         // The audience changes under the state lock, as in `withdraw`, so a
         // ring and a hang-up at once cannot lose either update.
         let mut state = self.inner.lock();
+        if self.inner.closed.is_cancelled() {
+            return;
+        }
         let mut audience = self.inner.audience.get();
         if audience.insert(peer) {
             self.inner.audience.set(audience).ok();
@@ -336,7 +344,8 @@ impl<B> Calls<B> {
     ///
     /// Fails with [`Error::AlreadyInCall`] if a call with `peer` exists,
     /// [`Error::NotAnswered`] if the session ends first, [`Error::NotGranted`]
-    /// if the session's grant does not let the peer publish its side, and
+    /// if the session's grant does not let the peer publish its side,
+    /// [`Error::Closed`] if the service ends before the call connects, and
     /// [`Error::Node`] otherwise.
     pub async fn call(&self, peer: EndpointId) -> Result<Call, Error> {
         let pending = self.begin(peer, false)?;
@@ -408,6 +417,10 @@ impl<B> Calls<B> {
     /// Marks a call with `peer` as being placed.
     fn begin(&self, peer: EndpointId, must_ring: bool) -> Result<Pending, Error> {
         let mut state = self.inner.lock();
+        // Checked under the lock, as the commit in `subscribe` is.
+        if self.inner.closed.is_cancelled() {
+            return Err(e!(Error::Closed));
+        }
         if state.active.contains(&peer) || state.pending.contains(&peer) {
             return Err(e!(Error::AlreadyInCall { peer }));
         }
@@ -424,28 +437,38 @@ impl<B> Calls<B> {
     }
 
     /// Subscribes to the side of `peer`, which it offers once it answers.
+    ///
+    /// Reads only over a session with the peer: a peer offers its side to the
+    /// peers it rings alone, so no media relay carries it, and a call that is
+    /// not answered fails once the session ends rather than waiting on one.
     async fn subscribe(&self, mut pending: Pending, peer: EndpointId) -> Result<Call, Error> {
-        let path = self.inner.node.paths().path_for(peer, CALL)?;
-        let subscription = self
-            .inner
-            .node
-            .subscribe(path, Reach::Direct(peer))
-            .await
-            .map_err(|err| match err {
-                iroh_live_node::Error::NotAnnounced { .. } => e!(Error::NotAnswered { peer }),
-                iroh_live_node::Error::NotGranted {
-                    path,
-                    peer,
-                    publish_prefixes,
-                    ..
-                } => e!(Error::NotGranted {
-                    peer,
-                    path,
-                    publish_prefixes
-                }),
-                err => Error::from(err),
-            })?;
+        let path = self.inner.node.path_for(peer, CALL)?;
+        let read = self.inner.node.subscribe(path).source(Source::Direct);
+        let subscription = select! {
+            biased;
+            () = self.inner.closed.cancelled() => return Err(e!(Error::Closed)),
+            result = read => result,
+        };
+        let subscription = subscription.map_err(|err| match err {
+            iroh_live_node::Error::NotAnnounced { .. } => e!(Error::NotAnswered { peer }),
+            iroh_live_node::Error::NotGranted {
+                path,
+                peer,
+                publish_prefixes,
+                ..
+            } => e!(Error::NotGranted {
+                peer,
+                path,
+                publish_prefixes
+            }),
+            err => Error::from(err),
+        })?;
         let mut state = self.inner.lock();
+        // The service may have ended since the read resolved. Dropping
+        // `pending` then withdraws the ring.
+        if self.inner.closed.is_cancelled() {
+            return Err(e!(Error::Closed));
+        }
         state.pending.remove(&peer);
         state.active.insert(peer);
         self.inner.update_ringing(&state);
@@ -514,7 +537,8 @@ impl Call {
     ///
     /// Cancellation safe.
     pub async fn ended(&self) -> HangUpReason {
-        let broadcast = self.subscription.broadcast();
+        // The subscription, not its broadcast, reports the end: a broadcast
+        // read over the session stays open when the peer only withdraws its side.
         let mut sessions = self.inner.node.sessions();
         // The session is looked up on every pass rather than kept from the
         // connect, since the node may list it only after the subscribe returns.
@@ -523,11 +547,11 @@ impl Call {
                 Some(session) => {
                     return select! {
                         _ = session.closed() => HangUpReason::Lost,
-                        _ = broadcast.closed() => self.inner.hang_up_reason(self.peer),
+                        () = self.subscription.closed() => self.inner.hang_up_reason(self.peer),
                     };
                 }
                 None => select! {
-                    _ = broadcast.closed() => return HangUpReason::Lost,
+                    () = self.subscription.closed() => return HangUpReason::Lost,
                     updated = sessions.updated() => if updated.is_err() {
                         return HangUpReason::Lost;
                     },
@@ -586,6 +610,12 @@ async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
             RouteKind::End | RouteKind::Offline => false,
             _ => continue,
         };
+        // A ring is the peer's own session announcing its side. A consuming
+        // media relay may announce any path, so its route never rings.
+        let from = announce
+            .route
+            .peer_node()
+            .and_then(|hop| node.direct_peer(hop));
         // A peer's side is exactly the path the convention names for it and
         // `CALL`, which need not end in `CALL`.
         let Some(peer) = paths.owner_of(announce.prefix.as_str()) else {
@@ -597,6 +627,7 @@ async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
         if peer == local_id {
             continue;
         }
+        let present = present && from == Some(peer);
         let mut state = inner.lock();
         let changed = match present {
             true => state.visible.insert(peer),
@@ -609,6 +640,8 @@ async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
     }
     if let Some(inner) = inner.upgrade() {
         debug!(id = %local_id.fmt_short(), "calls closed");
+        // Under the lock, so no call begins or connects once this returns.
+        let _state = inner.lock();
         inner.closed.cancel();
     }
 }

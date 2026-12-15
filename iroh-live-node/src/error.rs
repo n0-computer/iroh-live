@@ -115,8 +115,13 @@ pub enum Error {
     NotAnnounced { path: Path },
     /// No link can serve the path.
     ///
-    /// The reach asks for media relays and none is attached, or names this node as
-    /// the publisher of a path it does not publish.
+    /// The source asks for media relays and none that may serve the path is
+    /// attached or for a path no peer owns with a named publisher, names no
+    /// publisher to read from, or names this node as the
+    /// publisher of a path it does not publish. A read also fails with it when
+    /// a peer group's root comes to cover the path, or the one that covered
+    /// it goes, before a broadcast is found, since that changes which links
+    /// the read may trust.
     #[error("no link can reach {path}")]
     NoRoute { path: Path },
     /// The path could not be resolved.

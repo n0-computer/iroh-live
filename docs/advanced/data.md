@@ -29,8 +29,7 @@ use std::time::Duration;
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, Node, NodeConfig, Publication, Reach,
-    moq_net::{Timescale, Timestamp, frame::Frame, clock::Instant, track},
+    EndpointConfig, Node, NodeConfig, Publication, moq_net::{Timescale, Timestamp, frame::Frame, clock::Instant, track},
 };
 
 #[tokio::main]
@@ -59,8 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(id) => {
             let peer: EndpointId = id.parse()?;
-            let ticket = node.ticket_for(peer, "control")?;
-            let subscription = node.subscribe(ticket.path(), Reach::Direct(peer)).await?;
+            let subscription = node.subscribe(node.path_for(peer, "control")?).await?;
             let mut control = subscription
                 .broadcast()
                 .track("control")?
@@ -167,7 +165,7 @@ cargo run -p iroh-live --example moq_only     # prints its endpoint id
 
 ```rust,no_run
 use iroh::EndpointId;
-use iroh_live::node::{Grant, Node, NodeConfig, MoqPreset, Reach, moq_net::Prefix, policy};
+use iroh_live::node::{Grant, Node, NodeConfig, MoqPreset, moq_net::Prefix, policy};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -185,7 +183,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let router = node.mount(iroh::protocol::Router::builder(endpoint)).spawn();
 
     let subscription = node
-        .subscribe("demo/hello", Reach::Direct(publisher))
+        .subscribe("demo/hello")
+        .from(publisher)
         .await?;
     println!("subscribed to {}", subscription.path());
     if let Some(link) = subscription.serving_link() {

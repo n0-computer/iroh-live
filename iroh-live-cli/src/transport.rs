@@ -262,7 +262,7 @@ fn attach_relay(
         config = config.with_token(token);
     }
     let link = node.attach_relay(config)?;
-    let path = node.paths().path_for(node.id(), name)?;
+    let path = node.path_for(node.id(), name)?;
     info!(relay = %relay.fmt_short(), %path, "pushing to media relay");
     println!("pushing to media relay {relay}: viewers find the broadcast there at {path}");
     Ok(link)

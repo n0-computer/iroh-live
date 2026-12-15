@@ -14,7 +14,7 @@ use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
-use moq_net::{Path, origin};
+use moq_net::{NodeId, Path, origin};
 use n0_error::{AnyError, e};
 use n0_future::{Stream, StreamExt, stream, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
@@ -24,7 +24,7 @@ use tracing::{Instrument, info, info_span, trace, warn};
 
 use crate::{
     BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, LivePaths, PathConvention,
-    PublishBuilder, RelayConfig, RelayLink, Session, Subscription,
+    PublishBuilder, RelayConfig, RelayLink, Session, SubscribeBuilder,
     actor::{Actor, ActorMessage},
     admission,
     handshake::SessionParts,
@@ -33,24 +33,6 @@ use crate::{
     reauth, relay, route,
     state::State,
 };
-
-/// How [`Node::subscribe`] reaches a path the route table has no route to yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
-    /// Dials the publisher and waits for it to announce the path.
-    ///
-    /// A media relay route that is in the table, or arrives during the dial, also
-    /// resolves the path, and a subscription moves to such a route once the
-    /// direct one goes. moq trusts a relay route by the identity it claims,
-    /// which proves nothing about the publisher: use
-    /// [`Session::subscribe`](crate::Session::subscribe) to read from the peer
-    /// alone.
-    Direct(EndpointId),
-    /// Waits for an attached media relay to route the path.
-    Relays,
-    /// Dials the publisher and waits on media relays at the same time.
-    Both(EndpointId),
-}
 
 /// How long the node waits for its policy by default.
 pub const DECIDE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -135,6 +117,9 @@ impl NodeConfig {
     /// [`Grant::everything`] publishes inside their domain only at the peer's
     /// own paths. Grant prefixes beside the domain to let peers publish
     /// elsewhere.
+    ///
+    /// A subscribe of a peer's own path admits its publication there whatever
+    /// the policy grants, as [`Node::subscribe`] describes.
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -511,9 +496,33 @@ impl Node {
     /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
     /// `/`, and if the convention makes no path of it.
     pub fn ticket_for(&self, peer: EndpointId, name: &str) -> Result<BroadcastTicket, Error> {
-        crate::publish::check_name(name)?;
-        let path = self.shared.paths.path_for(peer, name)?;
+        let path = self.path_for(peer, name)?;
         Ok(BroadcastTicket::at(peer, path))
+    }
+
+    /// Returns the path of `peer`'s broadcast `name` under this node's convention.
+    ///
+    /// The same as [`paths`](Self::paths)`().path_for(peer, name)`, after a
+    /// check of `name`. Does not check that anything is published there.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
+    /// `/`, and if the convention makes no path of it.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn run(node: iroh_live_node::Node, peer: iroh::EndpointId)
+    /// # -> Result<(), iroh_live_node::Error> {
+    /// let camera = node.subscribe(node.path_for(peer, "camera")?).await?;
+    /// # drop(camera);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn path_for(&self, peer: EndpointId, name: &str) -> Result<Path, Error> {
+        crate::publish::check_name(name)?;
+        self.shared.paths.path_for(peer, name)
     }
 
     /// Returns the convention that names this node's broadcasts.
@@ -553,27 +562,31 @@ impl Node {
         );
     }
 
-    /// Resolves `path` in the route table.
+    /// Subscribes to `path`: awaiting the returned builder resolves it.
     ///
-    /// If no route exists yet, reaches out as `reach` says. Cancellation safe:
-    /// a dial this call started continues for other callers.
+    /// The builder names the publisher to dial, by default the path's owner,
+    /// and the [`Source`] that may serve the path. Cancellation safe: a dial
+    /// the subscription started continues for other callers.
     ///
-    /// Under a [peer group](crate::peer_group)'s root, [`Reach::Direct`] and
-    /// [`Reach::Both`] resolve the path through a session with the named peer
-    /// only, as [`Session::subscribe`] does, so a route another peer
-    /// announced at the path never answers. [`Reach::Relays`] and a read that
-    /// names this node as the peer resolve only this node's own publication
-    /// there.
+    /// Subscribing to a path its publisher owns by the node's convention is
+    /// consent: unless the source is [`Source::Relays`], the subscription
+    /// [claims](Self::claim_path) the path for the publisher until it ends,
+    /// even where the [policy](crate::NodeConfig::policy) grants it nothing.
+    /// The claim never widens a rejected or lapsed session, and adds nothing
+    /// under a peer group's root.
     ///
     /// The [crate docs](crate) explain the trust model.
     ///
     /// # Errors
     ///
-    /// Fails with:
+    /// Awaiting the builder fails with:
     ///
     /// - [`Error::Moq`] or [`Error::InvalidPath`] for a path that cannot be
     ///   published, as [`publish`](Self::publish) does.
-    /// - [`Error::NoRoute`] if `reach` allows no way to reach the path.
+    /// - [`Error::NoRoute`] if the source allows no way to reach the path,
+    ///   such as [`Source::Direct`] without a publisher,
+    ///   [`Source::Relays`] without a fitting media relay attached, or
+    ///   [`Source::Relays`] on a path no peer owns with a named publisher.
     /// - [`Error::Transport`] if the publisher cannot be dialed and no media relay can
     ///   stand in.
     /// - [`Error::NotGranted`] if the publisher's grant does not let it
@@ -582,33 +595,53 @@ impl Node {
     ///   announces the path.
     /// - [`Error::Unresolved`] if the route table refuses the path.
     /// - [`Error::ShutDown`] once the node has shut down.
-    pub async fn subscribe(
+    ///
+    /// [`Source`]: crate::Source
+    /// [`Source::Direct`]: crate::Source::Direct
+    /// [`Source::Relays`]: crate::Source::Relays
+    pub fn subscribe(
         &self,
         path: impl TryInto<Path, Error: Into<moq_net::Error>>,
-        reach: Reach,
-    ) -> Result<Subscription, Error> {
-        route::subscribe(self, crate::error::to_path(path)?, reach).await
+    ) -> SubscribeBuilder<'_> {
+        SubscribeBuilder::new(self, crate::error::to_path(path))
     }
 
-    /// Resolves the broadcast `ticket` names, whatever grants this node has.
+    /// Subscribes to the broadcast `ticket` names, from the ticket's peer.
     ///
-    /// The node first claims the path for the ticket's peer with
-    /// [`claim_path`](Self::claim_path), and the subscription holds the claim
-    /// for as long as it lives. Then this is [`subscribe`](Self::subscribe)
-    /// with [`Reach::Both`]. When the last subscription of a path drops, the
-    /// grant narrows again, and moq ends what local readers read there.
+    /// The same as [`subscribe`](Self::subscribe) of the ticket's path
+    /// [`from`](SubscribeBuilder::from) the ticket's peer, which says where
+    /// the broadcast may come from and when the read claims the path.
     ///
     /// # Errors
     ///
     /// As [`claim_path`](Self::claim_path), and as [`subscribe`](Self::subscribe).
-    pub async fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
-        route::subscribe_ticket(self, ticket).await
+    pub fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> SubscribeBuilder<'_> {
+        self.subscribe(ticket.path().clone()).from(ticket.peer())
+    }
+
+    /// Returns the peer of the direct session whose routes carry hop `hop`.
+    ///
+    /// A route in [`origin`](Self::origin) names the link it came in on as
+    /// its hop, [`RouteInfo::peer_node`](origin::RouteInfo::peer_node). The
+    /// node sets that hop itself, so a peer cannot forge it. Returns `None`
+    /// for a media relay's hop, and for a hop no link carries now. A route
+    /// whose hop is `peer`'s session came from `peer` itself.
+    #[must_use]
+    pub fn direct_peer(&self, hop: NodeId) -> Option<EndpointId> {
+        let state = self.shared.state.lock().expect("poisoned");
+        let link = state.link_with_hop(hop)?;
+        state.links.get(&link)?.peer().copied()
     }
 
     /// Returns the route table.
     ///
     /// It holds what [`subscribe`](Self::subscribe) resolves in, and its
     /// [`announced`](origin::Consumer::announced) stream lists the paths.
+    /// A media relay link may still announce any path into it, this node's
+    /// own paths and paths under peer group roots included, so a route here
+    /// proves nothing about who published it. A subscription checks that, and
+    /// a reader of the table itself checks [`direct_peer`](Self::direct_peer)
+    /// of the route's hop where it matters.
     #[must_use]
     pub fn origin(&self) -> origin::Consumer {
         self.shared.table.consume()
@@ -647,20 +680,7 @@ impl Node {
         peer: impl Into<EndpointAddr>,
         options: ConnectOptions,
     ) -> Result<Session, Error> {
-        if self.shared.shutdown.is_cancelled() {
-            return Err(e!(Error::ShutDown));
-        }
-        let (reply, reply_rx) = oneshot::channel();
-        self.shared
-            .actor
-            .send(ActorMessage::Connect {
-                peer: peer.into(),
-                options,
-                reply,
-            })
-            .await
-            .map_err(|_| e!(Error::ShutDown))?;
-        reply_rx.await.map_err(|_| e!(Error::ShutDown))?
+        self.shared.connect(peer.into(), options).await
     }
 
     /// Creates the peer group whose paths lie under `root`.
@@ -822,6 +842,27 @@ impl ProtocolHandler for Node {
 }
 
 impl Shared {
+    /// Returns the session with `peer`, dialing if there is none, for [`Node::connect_with`].
+    pub(crate) async fn connect(
+        &self,
+        peer: EndpointAddr,
+        options: ConnectOptions,
+    ) -> Result<Session, Error> {
+        if self.shutdown.is_cancelled() {
+            return Err(e!(Error::ShutDown));
+        }
+        let (reply, reply_rx) = oneshot::channel();
+        self.actor
+            .send(ActorMessage::Connect {
+                peer,
+                options,
+                reply,
+            })
+            .await
+            .map_err(|_| e!(Error::ShutDown))?;
+        reply_rx.await.map_err(|_| e!(Error::ShutDown))?
+    }
+
     /// Hands an established session to the actor, which runs it.
     pub(crate) async fn register(&self, parts: SessionParts) -> Result<Session, Error> {
         let (reply, reply_rx) = oneshot::channel();

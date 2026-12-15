@@ -69,7 +69,7 @@ reads what the publisher pushed there.
 
 The media relay also serves a publish page, which publishes the browser's
 camera and microphone under `anon/`, by default at `anon/hello`. A Rust node
-reads it by attaching to the media relay and subscribing with `Reach::Relays`,
+reads it by attaching to the media relay and subscribing with `Source::Relays`,
 as [`iroh-live/examples/subscribe_test.rs`](../../iroh-live/examples/subscribe_test.rs)
 does. `irl watch` cannot, since a ticket names an iroh publisher, and a
 browser has no endpoint id.

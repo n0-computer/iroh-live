@@ -8,7 +8,7 @@
 //!
 //! ```no_run
 //! use iroh::EndpointId;
-//! use iroh_live_node::{MoqPreset, Node, NodeConfig, Publication, Reach};
+//! use iroh_live_node::{MoqPreset, Node, NodeConfig, Publication};
 //!
 //! # async fn run(peer: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 //! let endpoint = iroh::Endpoint::bind(MoqPreset).await?;
@@ -22,8 +22,9 @@
 //!     .create_track("video", None)
 //!     .ok_or("the track exists")?;
 //!
-//! // Resolve a peer's broadcast, dialing the peer if no route exists yet.
-//! let subscription = node.subscribe("demo/camera", Reach::Both(peer)).await?;
+//! // Resolve a peer's broadcast, dialing the peer the path names if no route
+//! // exists yet.
+//! let subscription = node.subscribe(node.path_for(peer, "camera")?).await?;
 //! let remote = subscription.broadcast();
 //! # drop(remote);
 //! # Ok(())
@@ -38,7 +39,8 @@
 //!   [`PublishBuilder`], or from [`PeerGroup::publish`](peer_group::PeerGroup::publish)
 //!   for a peer group's members. Its [`Audience`] says who sees it, and its
 //!   last handle to drop unpublishes it.
-//! - [`Subscription`]: a path resolved in the route table.
+//! - [`Subscription`]: a path resolved in the route table, from [`Node::subscribe`]
+//!   and its [`SubscribeBuilder`]. Its [`Source`] says which routes may serve it.
 //! - [`Session`]: a direct session with a peer. Its [`Grant`] says what the
 //!   peer may subscribe to and publish.
 //! - [`RelayLink`]: a media relay the node stays attached to.
@@ -71,22 +73,22 @@
 //! A [`policy`] decides who may hold a session and with which grant, on accept
 //! and on dial (see [`NodeConfig::policy`]). The node asks it again when a
 //! grant expires, and on [`Node::reauthorize`].
-//! The node clamps every session grant to its ownership rule, its
-//! [`NodeConfig::paths`] and every [`peer_group`]'s root: there a peer
-//! publishes only at its own paths, the paths the rule gives it, so it cannot
-//! stand in for another peer. [`NodeConfig::with_publish_own_paths`] adds
-//! those paths to what the policy grants.
 //!
-//! [`Node::subscribe_ticket`] claims a [`BroadcastTicket`]'s path for its peer
-//! with [`Node::claim_path`], which widens the peer's grant to exactly that
-//! path while the subscription lives, unless the path meets a
-//! [`peer_group`]'s root. The peer has to own the path (see
-//! [`NodeConfig::paths`]), so a claim never overlaps another peer's paths.
+//! The node then clamps every session grant to its ownership rule. The rule
+//! covers the node's [`paths`](NodeConfig::paths) and every
+//! [`peer_group`]'s root. Inside them a peer publishes only at its own paths,
+//! so it cannot stand in for another peer.
+//! [`NodeConfig::with_publish_own_paths`] adds those own paths to what the
+//! policy grants.
+//!
+//! [`Node::subscribe`] widens the publisher's grant to the path it reads
+//! with a claim, [`Node::claim_path`], for as long as it lives. The peer
+//! has to own the path, so a claim never overlaps another peer's paths.
 //!
 //! The grants also keep one publisher from taking over another's readers. moq
-//! moves a reader between routes that claim the same instance, so a peer or
-//! media relay that announces another publisher's instance could take over its
-//! readers. The table's contents prevent it:
+//! moves a reader between routes that claim the same instance. A peer or
+//! media relay that announced another publisher's instance could thus take
+//! over its readers. The table's contents prevent it:
 //!
 //! - A direct peer announces only paths its grant lets it publish.
 //! - An instance is a random string that only reaches the links whose grant
@@ -94,11 +96,25 @@
 //! - A media relay is trusted with the paths it forwards. Attach only media relays that
 //!   keep each publisher to its own paths, as moq-relay's tokens do.
 //!
+//! A reader that trusts no media relay reads with [`Source::Direct`], which
+//! takes the broadcast only over a session with the publisher.
+//!
+//! [`SubscribeBuilder::from`], and a ticket, name the peer whose sessions
+//! answer the read. On an owned path the rule keeps other peers off it, so a
+//! media relay this node trusts there may answer too. On a path no peer owns,
+//! outside the rule, any granted peer may publish, so only the named peer's
+//! own sessions answer, as with [`Source::Direct`]. A peer that forwards
+//! broadcasts of others vouches for what it serves.
+//!
+//! Under a [`peer_group`]'s root every read goes over the member's own
+//! session. A route another peer or a media relay announced there never
+//! serves a read.
+//!
 //! The futures differ in what dropping them leaves behind:
 //!
 //! | Future | Cancellation safe | When dropped |
 //! |---|---|---|
-//! | [`Node::connect`], [`Node::connect_with`], [`Node::subscribe`], [`Node::subscribe_ticket`], [`Session::subscribe`] | yes | a dial it started continues for other callers |
+//! | [`Node::connect`], [`Node::connect_with`], awaiting a [`SubscribeBuilder`] | yes | a dial it started continues for other callers |
 //! | [`policy::Queue::next`] | yes | loses nothing |
 //! | [`RelayLink::detach`] | yes | the link's task finishes the close |
 //! | [`Publication::withdrawn`], [`Subscription::closed`], [`Session::closed`] | yes | loses nothing |
@@ -156,12 +172,12 @@ pub use self::{
     endpoint::{EndpointConfig, EndpointError, load_or_create_secret_key},
     error::Error,
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},
-    node::{DECIDE_TIMEOUT, Node, NodeConfig, Reach},
+    node::{DECIDE_TIMEOUT, Node, NodeConfig},
     paths::{LivePaths, PathConvention, PeerGroupRoots},
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, PublishBuilder, WeakPublication},
     relay::{Refusal, RelayConfig, RelayLink, RelayStatus},
-    route::Subscription,
+    route::{Source, SubscribeBuilder, Subscription},
     session::Session,
     ticket::BroadcastTicket,
     value::ValueReader,

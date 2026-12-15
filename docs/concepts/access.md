@@ -16,7 +16,7 @@ the subscription lives.
 |---|---|
 | publish, or watch tickets | nothing |
 | push to a media relay, or hand out relay tickets | nothing |
-| make or answer one-to-one calls | `with_publish_own_paths()`, since the other side publishes into this node |
+| be rung for one-to-one calls | `with_publish_own_paths()`, since a caller publishes its side into this node |
 | run rooms | nothing: each room's peer group grants its members their room paths |
 | name broadcasts with a convention of your own | `with_paths(convention)` |
 | admit only some peers, or ask a person | `with_policy(..)`, such as `Open(Grant::subscribe_only()).filter(..)` |
@@ -112,6 +112,9 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   the media relay admits. Attach only media relays that keep each publisher
   to its own paths. `iroh-live-relay` admits anyone when it is open, and
   only token holders and its public area when it is private.
+- A read that trusts no media relay subscribes with `Source::Direct`, which
+  takes the broadcast only over a session with its publisher. Under a peer
+  group's root every read goes over the member's session.
 - A broadcast ticket is not a secret. A room ticket is: anyone who has it
   can join and read the room.
 - A JWT is a bearer token: anyone who holds it may use it. An rcan chain

@@ -9,6 +9,9 @@ one route table fed by every link it has: direct sessions with peers, and moq
 media relays it is attached to. A path resolves to its cheapest route. When that
 route dies, moq moves to another route of the same instance without ending the
 subscription, and `Subscription::closed` asks the table again for any other.
+`Node::subscribe(path)` returns a builder that dials the path's owner, and
+its `Source` says which routes may serve the path: any route, only the
+publisher's own sessions (`Source::Direct`), or only attached media relays.
 `Node::publish(name)` returns a builder, and the `Publication` it builds stays
 published while any clone of it lives. `build_value` publishes a latest-value
 JSON track that `Subscription::value_track` reads, and its `ValueWriter`
@@ -25,7 +28,7 @@ For media, use
 [`iroh-live`](../iroh-live), which re-exports this crate as `iroh_live::node`.
 
 ```rust,no_run
-use iroh_live_node::{MoqPreset, Node, NodeConfig, Publication, Reach};
+use iroh_live_node::{MoqPreset, Node, NodeConfig, Publication};
 
 # async fn run(peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 let endpoint = iroh::Endpoint::bind(MoqPreset).await?;
@@ -40,8 +43,9 @@ let router = node.mount(iroh::protocol::Router::builder(endpoint)).spawn();
 let publication: Publication = node.publish("my-stream").build()?;
 let track = publication.broadcast().create_track("video", None).ok_or("the track exists")?;
 
-// Resolve a peer's broadcast, dialing the peer if no route exists yet.
-let subscription = node.subscribe("demo/camera", Reach::Both(peer)).await?;
+// Resolve a peer's broadcast, dialing the peer the path names if no route
+// exists yet.
+let subscription = node.subscribe(node.path_for(peer, "camera")?).await?;
 let consumer = subscription.broadcast();
 # Ok(())
 # }
@@ -110,6 +114,9 @@ publish anywhere, a peer can publish `live/<victim>/cam`, and a subscriber whose
 media relay route arrives before its direct one reads the forgery. Attach only media relays
 that keep each publisher to its own paths, as `iroh-live-relay` and moq-relay's
 tokens do.
+A reader that trusts no media relay subscribes with `Source::Direct`. Under a
+peer group's root every read goes over the member's session, and no media
+relay sees the peer group's publications.
 
 ## Links
 

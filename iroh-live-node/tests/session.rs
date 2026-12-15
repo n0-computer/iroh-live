@@ -5,11 +5,11 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    Peer, TIMEOUT, TestBroadcast, announced, eventually, origin, publish, read_counter,
+    Peer, TIMEOUT, TestBroadcast, announced, eventually, origin, publish, read_counter, routed,
     session_with, stays_pending, step, subscription,
 };
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, LivePaths, NodeConfig, Reach, Session, policy,
+    Audience, Direction, Error, Grant, LivePaths, NodeConfig, Session, Source, policy,
 };
 use moq_net::{
     SessionError, broadcast,
@@ -335,17 +335,14 @@ async fn a_simultaneous_dial_leaves_both_sides_a_usable_session() {
 
         let from_alice = step(
             "bob subscribes to alice",
-            bob.node
-                .subscribe(alice.path("cam"), Reach::Direct(alice.id())),
+            bob.node.subscribe(alice.path("cam")),
         )
         .await
         .expect("bob's subscribe failed");
         read_counter(&from_alice.broadcast()).await;
         let from_bob = step(
             "alice subscribes to bob",
-            alice
-                .node
-                .subscribe(bob.path("cam"), Reach::Direct(bob.id())),
+            alice.node.subscribe(bob.path("cam")),
         )
         .await
         .expect("alice's subscribe failed");
@@ -380,8 +377,7 @@ async fn a_client_sees_only_the_nodes_own_publications() {
     // Bob reads alice's broadcast, so his table holds a live route to it.
     let subscribed = step(
         "bob subscribes to alice",
-        bob.node
-            .subscribe(alice_cam.path(), Reach::Direct(alice.id())),
+        bob.node.subscribe(alice_cam.path()),
     )
     .await
     .expect("bob's subscribe failed");
@@ -423,14 +419,17 @@ async fn a_client_sees_only_the_nodes_own_publications() {
     carol.shutdown().await;
 }
 
-/// Each session with a peer reads what that session announced, and ends with it.
+/// A direct read moves to another session with the publisher once its session ends.
 ///
 /// A second session from alice's endpoint announces a broadcast of its own at
 /// alice's path. moq-lite-07 hands the route table one route per path, so only
-/// reading over the session tells the two apart.
+/// reading over the session tells the two apart. The read stays on the first
+/// session while it lives, moves to the second when it ends, and ends with the
+/// last. Its [`broadcasts`](iroh_live_node::Subscription::broadcasts) yield
+/// the same moves.
 #[tokio::test]
 #[traced_test]
-async fn each_session_with_a_peer_reads_what_it_announced() {
+async fn a_direct_read_moves_to_another_session_with_the_publisher() {
     const SECOND_FIRST: u64 = 1_000_000;
     let alice = Peer::spawn().await;
     let bob = Peer::spawn().await;
@@ -462,40 +461,53 @@ async fn each_session_with_a_peer_reads_what_it_announced() {
         sessions_with(&bob, &alice) == 2
     })
     .await;
-    let with_second = bob
-        .node
-        .sessions()
-        .get()
-        .into_iter()
-        .find(|session| session.peer() == alice.id() && *session != with_first)
-        .expect("the second session");
 
-    let from_first = step(
-        "subscribe over the first",
-        with_first.subscribe(path.as_str()),
+    let direct = step(
+        "bob reads alice directly",
+        bob.node.subscribe(path.as_str()).source(Source::Direct),
     )
     .await
-    .expect("the first session's subscribe failed");
-    let from_second = step(
-        "subscribe over the second",
-        with_second.subscribe(path.as_str()),
-    )
-    .await
-    .expect("the second session's subscribe failed");
+    .expect("the direct subscribe failed");
+    assert_eq!(direct.session(), Some(with_first.clone()));
     for _ in 0..3 {
-        let counter = read_counter(&from_first.broadcast()).await;
+        let counter = read_counter(&direct.broadcast()).await;
         assert!(counter < SECOND_FIRST, "the first session read {counter}");
-        let counter = read_counter(&from_second.broadcast()).await;
-        assert!(counter >= SECOND_FIRST, "the second session read {counter}");
     }
-
-    drop(second);
-    step("the second subscription ends", from_second.closed()).await;
-    let counter = read_counter(&from_first.broadcast()).await;
-    assert!(counter < SECOND_FIRST, "the first session read {counter}");
+    let mut broadcasts = direct.broadcasts();
+    let now = step("the broadcast now", broadcasts.next())
+        .await
+        .expect("a broadcast");
+    assert!(read_counter(&now).await < SECOND_FIRST);
 
     first.close(SessionError::Cancel.into());
-    step("the first subscription ends", from_first.closed()).await;
+    let moved = step("the broadcast after the move", broadcasts.next())
+        .await
+        .expect("the broadcasts ended instead of moving");
+    let counter = read_counter(&moved).await;
+    assert!(counter >= SECOND_FIRST, "the move read {counter}");
+    step("the read moves to the second session", async {
+        while try_read_counter(&direct.broadcast())
+            .await
+            .is_none_or(|counter| counter < SECOND_FIRST)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        direct
+            .session()
+            .is_some_and(|session| session != with_first)
+    );
+
+    drop(second);
+    step("the read ends with the last session", direct.closed()).await;
+    assert!(
+        step("the broadcasts end", broadcasts.next())
+            .await
+            .is_none(),
+        "the broadcasts went on after the read ended"
+    );
 
     alice.shutdown().await;
     bob.shutdown().await;
@@ -561,8 +573,11 @@ async fn a_session_never_reads_a_peer_copying_its_peers_identity() {
     .await;
 
     let subscription = step(
-        "bob subscribes over the session",
-        with_alice.subscribe(path.as_str()),
+        "bob reads alice directly",
+        bob.node
+            .subscribe(path.as_str())
+            .from(alice.id())
+            .source(Source::Direct),
     )
     .await
     .expect("the session's subscribe failed");
@@ -619,25 +634,19 @@ async fn a_session_waits_for_its_peer_past_an_impostor_that_announced_first() {
         ),
     )
     .await;
-    step("bob's table routes the forgery", async {
-        while bob
-            .node
-            .origin()
-            .request(path.as_str(), None)
-            .await
-            .is_err()
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
+    routed(&bob.node, path.as_str()).await;
 
-    let with_alice = step("bob dials alice", bob.node.connect(alice.endpoint.addr()))
+    let _with_alice = step("bob dials alice", bob.node.connect(alice.endpoint.addr()))
         .await
         .expect("bob's dial failed");
     let subscribing = {
-        let (session, path) = (with_alice.clone(), path.clone());
-        tokio::spawn(async move { session.subscribe(path.as_str()).await })
+        let (node, path, alice) = (bob.node.clone(), path.clone(), alice.id());
+        tokio::spawn(async move {
+            node.subscribe(path)
+                .from(alice)
+                .source(Source::Direct)
+                .await
+        })
     };
     tokio::time::sleep(QUIET).await;
     assert!(
@@ -738,4 +747,122 @@ async fn try_read_counter(broadcast: &broadcast::Consumer) -> Option<u64> {
     .await
     .ok()
     .flatten()
+}
+
+/// A direct read ends once the publisher stops offering the path, while the
+/// session lives on.
+#[tokio::test]
+#[traced_test]
+async fn a_direct_read_ends_once_the_publisher_withdraws_the_path() {
+    let alice = Peer::spawn().await;
+    let bob = Peer::spawn().await;
+    let audience = n0_watcher::Watchable::new(std::collections::BTreeSet::from([bob.id()]));
+    let publication = publish(
+        &alice.node,
+        alice.path("cam"),
+        Audience::Peers(audience.clone()),
+    )
+    .expect("publish");
+
+    let direct = step(
+        "bob reads alice directly",
+        bob.node
+            .subscribe(publication.path())
+            .from(alice.id())
+            .source(Source::Direct),
+    )
+    .await
+    .expect("the direct subscribe failed");
+    read_counter(&direct.broadcast()).await;
+
+    audience.set(Default::default()).ok();
+    step("the read ends with the offer", direct.closed()).await;
+    assert!(
+        direct.broadcast().is_closed(),
+        "an ended read hands out a closed broadcast"
+    );
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A direct read with `redial` dials the publisher again once its only session ends.
+#[tokio::test]
+#[traced_test]
+async fn a_redialing_direct_read_survives_the_end_of_its_session() {
+    let alice = Peer::spawn().await;
+    let bob = Peer::spawn().await;
+    let _cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+
+    let direct = step(
+        "bob reads alice directly",
+        bob.node
+            .subscribe(alice.path("cam"))
+            .source(Source::Direct)
+            .redial(),
+    )
+    .await
+    .expect("the direct subscribe failed");
+    let first = direct.session().expect("a session serves the read");
+    read_counter(&direct.broadcast()).await;
+
+    // Alice ends the only session, so no other session can take over.
+    step("alice's session", session_with(&alice.node, bob.id()))
+        .await
+        .close(SessionError::Cancel.into());
+    step("bob redials alice", async {
+        while direct.session().is_none_or(|session| session == first) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    read_counter(&direct.broadcast()).await;
+    // Past the two seconds a redialed session has to serve the path.
+    stays_pending(
+        "the read ended despite the redial",
+        Duration::from_secs(3),
+        direct.closed(),
+    )
+    .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A direct read with `redial` ends when the redialed session does not serve the path.
+#[tokio::test]
+#[traced_test]
+async fn a_redialing_direct_read_ends_when_the_new_session_does_not_serve_the_path() {
+    let alice = Peer::spawn().await;
+    let bob = Peer::spawn().await;
+    let cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+
+    let direct = step(
+        "bob reads alice directly",
+        bob.node
+            .subscribe(alice.path("cam"))
+            .source(Source::Direct)
+            .redial(),
+    )
+    .await
+    .expect("the direct subscribe failed");
+    read_counter(&direct.broadcast()).await;
+
+    // Alice stops publishing and ends the session at once, so the redial
+    // reaches her but finds nothing at the path.
+    let session = step("alice's session", session_with(&alice.node, bob.id())).await;
+    drop(cam);
+    session.close(SessionError::Cancel.into());
+    step("the read ends after the redial", direct.closed()).await;
+    eventually("bob redialed alice", || {
+        bob.node
+            .sessions()
+            .get()
+            .iter()
+            .any(|session| session.peer() == alice.id())
+    })
+    .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
 }

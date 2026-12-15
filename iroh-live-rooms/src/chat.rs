@@ -12,11 +12,14 @@
 use std::{collections::VecDeque, time::Duration};
 
 use iroh::EndpointId;
-use iroh_live_node::{Publication, Subscription};
+use iroh_live_node::Publication;
 use moq_json::window;
-use moq_net::{broadcast, track};
+use moq_net::{
+    broadcast::{self, TracksEvent},
+    track,
+};
 use n0_error::{Result, StdResultExt};
-use n0_future::task::AbortOnDropHandle;
+use n0_future::{StreamExt, task::AbortOnDropHandle};
 use tokio::{sync::mpsc, time::Instant};
 use tracing::{debug, warn};
 
@@ -45,6 +48,9 @@ const RECV_QUEUE: usize = 64;
 
 /// How many delivered messages a reader remembers to skip replays.
 const REMEMBERED: usize = 64;
+
+/// The pause before listing a member's chat broadcast again after a listing ended while it stayed open.
+const RELIST_PAUSE: Duration = Duration::from_secs(1);
 
 /// A message another member sent.
 #[derive(Debug, Clone)]
@@ -248,24 +254,84 @@ async fn read(
         let Some(subscription) = subscription else {
             return;
         };
-        if let Err(err) = read_once(&subscription, from, &mut delivered, &tx).await {
-            debug!(peer = %from.fmt_short(), error = %err, "chat read ended");
-        }
-        if tx.is_closed() {
-            return;
+        let mut broadcasts = subscription.broadcasts();
+        // Each broadcast the subscription moves to, until it closes.
+        while let Some(broadcast) = tokio::select! {
+            broadcast = broadcasts.next() => broadcast,
+            () = tx.closed() => return,
+        } {
+            if let Err(err) = read_broadcast(&broadcast, from, &mut delivered, &tx).await {
+                debug!(peer = %from.fmt_short(), error = %err, "chat read ended");
+            }
+            if tx.is_closed() {
+                return;
+            }
         }
     }
 }
 
-/// Reads member `from`'s chat from `subscription` until its broadcast ends or `tx` closes.
-async fn read_once(
-    subscription: &Subscription,
+/// Reads member `from`'s chat from `broadcast` each time the broadcast lists it, until the broadcast ends or `tx` closes.
+///
+/// A member that restarts its chat over the same session keeps the
+/// broadcast open, but ends the listing that reported the old chat, so a
+/// listing that read a chat is followed by a new one. A listing that ends
+/// without one leaves the broadcast to the next one the subscription moves
+/// to.
+async fn read_broadcast(
+    broadcast: &broadcast::Consumer,
     from: EndpointId,
     delivered: &mut VecDeque<(u64, String)>,
     tx: &mpsc::Sender<Message>,
 ) -> Result<()> {
-    let broadcast = subscription.broadcast();
-    let mut chat = subscribe(&broadcast).await?;
+    loop {
+        let mut tracks = broadcast
+            .tracks()
+            .std_context("listing the chat broadcast")?;
+        let mut read = false;
+        loop {
+            let event = tokio::select! {
+                event = tracks.next() => event,
+                () = tx.closed() => return Ok(()),
+            };
+            match event {
+                Ok(Some(TracksEvent::Added { name, .. })) if &*name == TRACK => {
+                    read = true;
+                    // The track ending, cleanly or not, leaves the listing
+                    // to report the next one.
+                    if let Err(err) = read_once(broadcast, from, delivered, tx).await {
+                        debug!(peer = %from.fmt_short(), error = %err, "chat track ended");
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                // A peer that cannot list its tracks serves the chat once, if at all.
+                Err(moq_net::Error::Stream(moq_net::StreamError::NotSupported)) => {
+                    return read_once(broadcast, from, delivered, tx).await;
+                }
+                Err(err) => return Err(err).std_context("listing the chat broadcast"),
+            }
+        }
+        if !read || broadcast.is_closed() {
+            return Ok(());
+        }
+        debug!(peer = %from.fmt_short(), "chat listing ended on an open broadcast, listing again");
+        // A peer that ends each listing at once must not keep this in a tight loop.
+        tokio::select! {
+            () = tokio::time::sleep(RELIST_PAUSE) => {}
+            _ = broadcast.closed() => return Ok(()),
+            () = tx.closed() => return Ok(()),
+        }
+    }
+}
+
+/// Reads member `from`'s chat track from `broadcast` until the track or the broadcast ends, or `tx` closes.
+async fn read_once(
+    broadcast: &broadcast::Consumer,
+    from: EndpointId,
+    delivered: &mut VecDeque<(u64, String)>,
+    tx: &mpsc::Sender<Message>,
+) -> Result<()> {
+    let mut chat = subscribe(broadcast).await?;
     loop {
         // A broadcast whose session died does not always end its tracks.
         let event = tokio::select! {
