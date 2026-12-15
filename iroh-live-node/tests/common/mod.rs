@@ -15,7 +15,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use iroh::EndpointId;
 pub(crate) use iroh_live_node::test_util::{
-    TIMEOUT, TestNode, announced, announcement, endpoint, eventually, retracted, step,
+    TIMEOUT, TestNode, announced, announcement, endpoint, eventually, retracted, routed, step,
 };
 use iroh_live_node::{
     Audience, Error, Grant, Node, NodeConfig, Publication, Session,
@@ -213,7 +213,7 @@ pub(crate) async fn ends(what: &str, subscriber: &mut track::Subscriber) {
 pub(crate) async fn stays_pending<T: std::fmt::Debug>(
     what: &str,
     window: Duration,
-    future: impl std::future::Future<Output = T>,
+    future: impl std::future::IntoFuture<Output = T>,
 ) {
     if let Ok(done) = tokio::time::timeout(window, future).await {
         panic!("{what}: {done:?}");

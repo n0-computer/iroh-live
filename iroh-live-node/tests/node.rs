@@ -15,13 +15,51 @@ use common::{
 use iroh::endpoint::PathId;
 use iroh_live_node::{
     Audience, Congestion, ConnectOptions, Direction, Error, Grant, LinkKind, NodeConfig,
-    Publication, Reach, Session,
+    Publication, Session, Source,
     policy::{self, Event, PeerRequest, Queue, Rejection},
 };
 use moq_net::{Prefix, Prefixes, SessionError, broadcast};
 use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher};
+
+/// The crate's and the builders' examples work on default configs: a viewer reads a peer's `path_for`, and a node its own.
+///
+/// Neither node grants the other anything, so the read relies on the claim a
+/// subscribe takes on the path the publisher owns.
+#[tokio::test]
+#[traced_test]
+async fn the_documented_examples_work_on_default_configs() {
+    let alice = Peer::bare(NodeConfig::default()).await;
+    let bob = Peer::bare(NodeConfig::default()).await;
+    let camera = publish(&alice.node, alice.path("camera"), Audience::Granted).expect("publish");
+    let path = bob.node.path_for(alice.id(), "camera").expect("a path");
+    assert_eq!(&path, camera.path());
+    let any = step("the default source", bob.node.subscribe(path.clone()))
+        .await
+        .expect("subscribe");
+    reading(&any.broadcast()).await;
+    let direct = step(
+        "the direct source",
+        bob.node.subscribe(path).source(Source::Direct),
+    )
+    .await
+    .expect("subscribe");
+    reading(&direct.broadcast()).await;
+    let own = step(
+        "alice's own path",
+        alice
+            .node
+            .subscribe(alice.node.path_for(alice.id(), "camera").expect("a path"))
+            .source(Source::Direct),
+    )
+    .await
+    .expect("subscribe");
+    reading(&own.broadcast()).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
 
 /// A subscriber reaches a broadcast by dialing its publisher.
 #[tokio::test]
@@ -31,13 +69,9 @@ async fn a_path_resolves_by_dialing_its_publisher() {
     let bob = Peer::spawn().await;
 
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
-    let subscription = step(
-        "subscribe",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe", bob.node.subscribe(publication.path()))
+        .await
+        .expect("subscribe");
     read_counter(&subscription.broadcast()).await;
     let session = subscription.session().expect("served by a direct session");
     assert_eq!(session.peer(), alice.id());
@@ -99,14 +133,9 @@ async fn a_dial_can_choose_its_congestion_controller() {
 async fn an_own_publication_resolves_locally() {
     let alice = Peer::spawn().await;
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
-    let subscription = step(
-        "subscribe",
-        alice
-            .node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe", alice.node.subscribe(publication.path()))
+        .await
+        .expect("subscribe");
     read_counter(&subscription.broadcast()).await;
     assert!(subscription.serving_link().is_none(), "served over a link");
     assert!(alice.node.sessions().get().is_empty(), "dialed itself");
@@ -120,12 +149,9 @@ async fn a_subscription_follows_a_new_instance_on_its_own() {
     let alice = Peer::spawn().await;
     let bob = Peer::spawn().await;
     let first = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
-    let subscription = step(
-        "subscribe",
-        bob.node.subscribe(first.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe", bob.node.subscribe(first.path()))
+        .await
+        .expect("subscribe");
     assert!(read_counter(&subscription.broadcast()).await < 1000);
 
     // The publisher replaces its broadcast with a new instance at the same path.
@@ -266,36 +292,30 @@ async fn a_peers_audience_follows_its_set() {
     )
     .expect("publish");
 
-    let for_bob = step(
-        "bob",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("bob is a member");
+    let for_bob = step("bob", bob.node.subscribe(publication.path()))
+        .await
+        .expect("bob is a member");
     reading(&for_bob.broadcast()).await;
 
     // Carol has a session, but nothing is offered on it.
-    let session = step("carol connects", carol.node.connect(alice.endpoint.addr()))
+    let _session = step("carol connects", carol.node.connect(alice.endpoint.addr()))
         .await
         .expect("connect");
     stays_pending(
         "carol resolved the path",
         QUIET,
-        session.subscribe(publication.path()),
+        carol
+            .node
+            .subscribe(publication.path())
+            .source(Source::Direct),
     )
     .await;
 
     // Adding her to the set offers it on her open session.
     members.set(BTreeSet::from([bob.id(), carol.id()])).ok();
-    let for_carol = step(
-        "carol",
-        carol
-            .node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("carol after joining the set");
+    let for_carol = step("carol", carol.node.subscribe(publication.path()))
+        .await
+        .expect("carol after joining the set");
     reading(&for_carol.broadcast()).await;
 
     // Taking her out again withdraws the path from her, and only from her.
@@ -307,7 +327,10 @@ async fn a_peers_audience_follows_its_set() {
     stays_pending(
         "carol resolved the path after leaving the set",
         QUIET,
-        session.subscribe(publication.path()),
+        carol
+            .node
+            .subscribe(publication.path())
+            .source(Source::Direct),
     )
     .await;
     read_counter(&for_bob.broadcast()).await;
@@ -377,13 +400,9 @@ async fn a_value_track_gives_a_late_reader_the_newest_value() {
         writer.update(&status.to_owned()).expect("write");
     }
 
-    let subscription = step(
-        "subscribe",
-        bob.node
-            .subscribe(alice.path("status"), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe", bob.node.subscribe(alice.path("status")))
+        .await
+        .expect("subscribe");
     let mut reader = subscription
         .value_track::<String>("status")
         .expect("the track");
@@ -422,13 +441,9 @@ async fn a_value_reader_follows_a_restarted_publisher() {
         .expect("publish");
     let writer = first.broadcast().clone();
     writer.update(&"first".to_owned()).expect("write");
-    let subscription = step(
-        "subscribe",
-        bob.node
-            .subscribe(alice.path("status"), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe", bob.node.subscribe(alice.path("status")))
+        .await
+        .expect("subscribe");
     let mut reader = subscription
         .value_track::<String>("status")
         .expect("the track");
@@ -468,13 +483,9 @@ async fn unpublishing_withdraws_the_path() {
     let alice = Peer::spawn().await;
     let bob = Peer::spawn().await;
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
-    let subscription = step(
-        "subscribe",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe", bob.node.subscribe(publication.path()))
+        .await
+        .expect("subscribe");
     reading(&subscription.broadcast()).await;
     let mut updates = bob.node.origin().announced();
     announced(&mut updates, publication.path().as_str()).await;
@@ -498,13 +509,9 @@ async fn closing_a_session_cuts_the_peer_off() {
     let alice = Peer::spawn().await;
     let bob = Peer::spawn().await;
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
-    let subscription = step(
-        "subscribe",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe", bob.node.subscribe(publication.path()))
+        .await
+        .expect("subscribe");
     let mut bob_reading = reading(&subscription.broadcast()).await;
 
     let session = step("alice sees bob", session_with(&alice.node, bob.id())).await;
@@ -564,12 +571,9 @@ async fn a_queue_admits_a_token_within_the_grant_it_answers() {
     )
     .await
     .expect("admitted");
-    let subscription = step(
-        "bob subscribes",
-        bob.node.subscribe(public.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("the offered publication");
+    let subscription = step("bob subscribes", bob.node.subscribe(public.path()))
+        .await
+        .expect("the offered publication");
     read_counter(&subscription.broadcast()).await;
     assert_eq!(session.peer(), alice.id());
 
@@ -577,7 +581,7 @@ async fn a_queue_admits_a_token_within_the_grant_it_answers() {
     stays_pending(
         "bob resolved the secret one",
         QUIET,
-        session.subscribe(secret.path()),
+        bob.node.subscribe(secret.path()).source(Source::Direct),
     )
     .await;
 
@@ -618,14 +622,9 @@ async fn a_queue_refuses_a_peer_without_a_token() {
         !has_session_with(&alice.node, mallory.id()),
         "mallory was admitted"
     );
-    let err = step(
-        "mallory subscribes",
-        mallory
-            .node
-            .subscribe(public.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect_err("mallory resolved a broadcast without a token");
+    let err = step("mallory subscribes", mallory.node.subscribe(public.path()))
+        .await
+        .expect_err("mallory resolved a broadcast without a token");
     assert!(
         matches!(
             err,
@@ -689,13 +688,9 @@ async fn a_peer_cannot_route_another_publishers_path() {
         ),
     );
 
-    let subscription = step(
-        "subscribe",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe", bob.node.subscribe(publication.path()))
+        .await
+        .expect("subscribe");
     // The serving link is recorded when the first track is requested, which
     // moq-net's origin only sees once a reader asks for one.
     assert!(read_counter(&subscription.broadcast()).await < FORGED);
@@ -721,7 +716,7 @@ async fn a_subscriber_started_first_gets_the_named_path() {
     let subscribing = tokio::spawn({
         let moq = bob.node.clone();
         let (path, publisher) = (path.clone(), alice.id());
-        async move { moq.subscribe(path, Reach::Direct(publisher)).await }
+        async move { moq.subscribe(path).from(publisher).await }
     });
     // Publish only once Bob's subscribe has dialed Alice and waits for the path.
     let mut sessions = bob.node.sessions();
@@ -888,27 +883,14 @@ async fn a_grant_bounds_what_a_peer_publishes() {
         .expect("connect");
     step("alice sees bob", session_with(&alice.node, bob.id())).await;
 
-    let subscription = step(
-        "within the grant",
-        alice
-            .node
-            .subscribe(allowed.path(), Reach::Direct(bob.id())),
-    )
-    .await
-    .expect("subscribe");
-    read_counter(&subscription.broadcast()).await;
-    let err = step(
-        "outside the grant",
-        alice.node.subscribe(other.path(), Reach::Direct(bob.id())),
-    )
-    .await
-    .expect_err("resolved a path outside bob's grant");
-    assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
-    let session = step("alice sees bob", session_with(&alice.node, bob.id())).await;
-    let err = step("outside the grant", session.subscribe(other.path()))
+    let subscription = step("within the grant", alice.node.subscribe(allowed.path()))
         .await
-        .expect_err("resolved a path outside bob's grant");
-    assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
+        .expect("subscribe");
+    read_counter(&subscription.broadcast()).await;
+    // A subscribe of `other` would claim it, as bob's own path, so only the
+    // grant and the table show the bound.
+    let session = session_with(&alice.node, bob.id()).await;
+    assert!(!session.grant().allows_publish(other.path().as_str()));
     stays_pending(
         "bob's broadcast outside his grant reached alice's table",
         QUIET,
@@ -934,10 +916,13 @@ async fn a_dialer_publishing_outside_its_grant_keeps_its_session() {
     let session = step("bob dials alice", bob.node.connect(alice.endpoint.addr()))
         .await
         .expect("connect");
-    let with_bob = step("alice sees bob", session_with(&alice.node, bob.id())).await;
-    let subscription = step("alice subscribes", with_bob.subscribe(cam.path()))
-        .await
-        .expect("subscribe");
+    step("alice sees bob", session_with(&alice.node, bob.id())).await;
+    let subscription = step(
+        "alice subscribes",
+        alice.node.subscribe(cam.path()).source(Source::Direct),
+    )
+    .await
+    .expect("subscribe");
     read_counter(&subscription.broadcast()).await;
 
     let _stray = publish(&bob.node, "elsewhere/cam", Audience::Granted).expect("publish");
@@ -1094,20 +1079,28 @@ async fn a_peers_audience_holds_on_a_dialed_session() {
     assert_eq!(to_carol.direction(), Direction::Dialed);
 
     announced(&mut bob.node.origin().announced(), path).await;
-    let from_alice = step("bob sees alice", session_with(&bob.node, alice.id())).await;
-    let subscription = step("bob subscribes", from_alice.subscribe(publication.path()))
-        .await
-        .expect("bob is in the set");
+    step("bob sees alice", session_with(&bob.node, alice.id())).await;
+    let subscription = step(
+        "bob subscribes",
+        bob.node
+            .subscribe(publication.path())
+            .source(Source::Direct),
+    )
+    .await
+    .expect("bob is in the set");
     read_counter(&subscription.broadcast()).await;
 
     // Carol sees the public one, and never the one for bob.
     let mut carol_table = carol.node.origin().announced();
     announced(&mut carol_table, public.path().as_str()).await;
-    let from_alice = step("carol sees alice", session_with(&carol.node, alice.id())).await;
+    step("carol sees alice", session_with(&carol.node, alice.id())).await;
     stays_pending(
         "carol resolved a path whose audience leaves her out",
         QUIET,
-        from_alice.subscribe(publication.path()),
+        carol
+            .node
+            .subscribe(publication.path())
+            .source(Source::Direct),
     )
     .await;
     let refused = carol.node.origin().request(publication.path(), None).await;
@@ -1191,15 +1184,11 @@ async fn a_changed_audience_retracts_and_grants_live() {
     .expect("publish");
     let path = publication.path().as_str();
 
-    let for_bob = step(
-        "bob subscribes",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("bob is in the set");
+    let for_bob = step("bob subscribes", bob.node.subscribe(publication.path()))
+        .await
+        .expect("bob is in the set");
     let mut bob_reading = reading(&for_bob.broadcast()).await;
-    let carol_session = step("carol connects", carol.node.connect(alice.endpoint.addr()))
+    let _carol_session = step("carol connects", carol.node.connect(alice.endpoint.addr()))
         .await
         .expect("connect");
     let mut bob_table = bob.node.origin().announced();
@@ -1213,7 +1202,10 @@ async fn a_changed_audience_retracts_and_grants_live() {
 
     let for_carol = step(
         "carol subscribes",
-        carol_session.subscribe(publication.path()),
+        carol
+            .node
+            .subscribe(publication.path())
+            .source(Source::Direct),
     )
     .await
     .expect("carol was added");
@@ -1231,8 +1223,7 @@ async fn a_changed_audience_retracts_and_grants_live() {
         .expect("outside any peer group");
     let again = step(
         "bob subscribes once the audience is granted",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
+        bob.node.subscribe(publication.path()),
     )
     .await
     .expect("everyone may see it");
@@ -1263,13 +1254,9 @@ async fn a_peer_reads_the_publishers_own_broadcast() {
         .broadcast()
         .create_track("video", moq_net::track::Info::default())
         .expect("create track");
-    let subscription = step(
-        "bob subscribes",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("bob subscribes", bob.node.subscribe(publication.path()))
+        .await
+        .expect("subscribe");
     let mut subscriber = step(
         "bob subscribes to the track",
         subscription
@@ -1330,17 +1317,28 @@ async fn a_session_never_reads_a_third_peer_with_an_overlapping_grant() {
     step("carol connects", carol.node.connect(alice.endpoint.addr()))
         .await
         .expect("connect");
-    let with_bob = step("alice sees bob", session_with(&alice.node, bob.id())).await;
-    let with_carol = step("alice sees carol", session_with(&alice.node, carol.id())).await;
+    step("alice sees bob", session_with(&alice.node, bob.id())).await;
+    step("alice sees carol", session_with(&alice.node, carol.id())).await;
 
-    let subscription = step("carol's session", with_carol.subscribe(publication.path()))
-        .await
-        .expect("carol's session resolves her own path");
+    let subscription = step(
+        "carol's session",
+        alice
+            .node
+            .subscribe(publication.path())
+            .from(carol.id())
+            .source(Source::Direct),
+    )
+    .await
+    .expect("carol's session resolves her own path");
     read_counter(&subscription.broadcast()).await;
     stays_pending(
         "bob's session resolved a path only carol publishes",
         QUIET,
-        with_bob.subscribe(publication.path()),
+        alice
+            .node
+            .subscribe(publication.path())
+            .from(bob.id())
+            .source(Source::Direct),
     )
     .await;
 

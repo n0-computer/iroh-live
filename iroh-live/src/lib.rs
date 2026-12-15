@@ -215,7 +215,7 @@ pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, LivePaths, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample,
     Node, NodeConfig, PathConvention, PathOwnership, PeerGroupRoots, Publication, PublishBuilder,
-    Reach, RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session, Subscription,
+    RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session, Source, Subscription,
     Token, ValueError, ValueOpts, ValueReader, ValueWriter, WeakPublication, crypto_provider,
     load_or_create_secret_key, policy,
 };
@@ -240,16 +240,14 @@ pub use iroh_live_rooms as rooms;
 /// publishes a latency in milliseconds and reads it back:
 ///
 /// ```no_run
-/// use iroh_live::{Node, Reach};
+/// use iroh_live::Node;
 ///
 /// # async fn run(node: Node, other: Node) -> Result<(), Box<dyn std::error::Error>> {
 /// let publication = node.publish("control").build_value::<u64>("latency")?;
 /// publication.broadcast().update(&150)?;
 ///
 /// // On another node, which lets `node` publish into it.
-/// let subscription = other
-///     .subscribe(publication.path(), Reach::Direct(node.id()))
-///     .await?;
+/// let subscription = other.subscribe(publication.path()).await?;
 /// let mut latency = subscription.value_track::<u64>("latency")?;
 /// while let Some(newest) = latency.latest().await? {
 ///     println!("latency {} ms", newest.value);

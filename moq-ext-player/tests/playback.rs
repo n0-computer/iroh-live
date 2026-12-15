@@ -466,9 +466,9 @@ fn pattern_with(
 
 /// A player keeps playing when its route goes and another serves the path.
 ///
-/// The transport ends a broadcast when its session closes, so `from_resolved`
-/// asks for the path again. The player takes the new broadcast as a switch and
-/// never reports the video ended.
+/// The transport ends a broadcast when its session closes, and the feed hands
+/// in what serves the path next, as a node's subscription does. The player
+/// takes the new broadcast as a switch and never reports the video ended.
 #[tokio::test]
 async fn a_player_keeps_playing_when_its_route_goes() {
     let (origin, driver) = moq_net::origin::Producer::new(Default::default());
@@ -479,15 +479,19 @@ async fn a_player_keeps_playing_when_its_route_goes() {
     let relayed_route = serve(&origin, 10, moq_video::Size::new(640, 360));
 
     let path = moq_net::Path::new("live/cam").expect("a valid path");
-    let first = origin
+    let following = origin
         .consume()
-        .follow(path.clone(), None)
-        .expect("the path can be followed")
-        .available()
-        .await
-        .expect("the path resolves")
-        .expect("a route serves the path");
-    let remote = RemoteBroadcast::from_resolved(origin.consume(), path, first);
+        .follow(path, None)
+        .expect("the path can be followed");
+    let feed = n0_future::stream::unfold(following, |mut following| async move {
+        // `None` is a path that went offline: wait for what serves it next.
+        loop {
+            if let Some(next) = following.available().await.ok()? {
+                return Some((next, following));
+            }
+        }
+    });
+    let remote = RemoteBroadcast::from_consumers(feed);
     let player = remote.play(PlayerConfig::default()).expect("valid");
     let mut frames = player.video_frames();
     wait_for_size(&mut frames, moq_video::Size::new(320, 180)).await;

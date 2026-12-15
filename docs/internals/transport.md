@@ -40,7 +40,8 @@ path over, moq hands it out and the subscription moves to it.
 When the instance's last route goes, the broadcast ends. The subscription
 waits 100 ms, so that a successor can announce, such as a second session with
 the publisher. Then it asks the table again, and ends if no route serves the
-path. The player waits longer, see [Subscribing](subscribe.md).
+path. A `remote_broadcast()` of the subscription follows its broadcasts and
+ends with it, see [Subscribing](subscribe.md).
 
 The node can say which link serves a path (`Subscription::session`,
 `Subscription::serving_link`), from the hop of the serving route. `None`
@@ -48,18 +49,22 @@ means no link: the path is the node's own publication, or no route is
 announced yet. A media relay that declares a hop of its own is matched to
 its relay link only while exactly one relay link feeds the table.
 
-`Session::subscribe` reads a path over one session only. moq-lite-07
-identities are claimed text, so any peer or relay granted a path can announce
-it under another publisher's identity, and the table ranks such a route like
-any other. `Session::subscribe` therefore never reads through the table, and
-sends every request straight to the session's peer. A route at the path only
+A `Source::Direct` subscription reads a path over the publisher's session
+only. moq-lite-07 identities are claimed text, so any peer or media relay granted a
+path can announce it under another publisher's identity, and the table ranks
+such a route like any other. A direct read therefore never reads through the
+table, and sends every request straight to the session's peer. A route at the path only
 prompts it to ask the peer for the broadcast's track listing over the session.
 It returns once the peer answers, and otherwise asks again on the next route
 change, or after a second while a route covers the path, so another link
-announcing the path first cannot end the wait. The subscription never moves to
-another link and ends with the session. Rooms and ticket pulls read the named peer this way.
+announcing the path first cannot end the wait. When the session ends, the
+subscription moves to another open session with the publisher that serves the
+path, and ends if there is none. Calls and ticket pulls read this way.
+Every read under a peer group's root, rooms included, reads over the
+member's session too.
 
-`Node::subscribe` with `Reach::Direct` reads through the table instead, so once
+Outside peer group roots, `Node::subscribe` with the default `Source::Any`
+reads through the table instead, so once
 the direct session goes it moves to a relay route of the same identity. That
 route is trusted by its identity claim alone.
 
@@ -70,7 +75,9 @@ The node's policy decides the grant for each peer. The default policy grants
 `Grant::subscribe_only()`: a peer may read anything and publish nothing.
 `NodeConfig::with_publish_own_paths()` lets a peer publish under
 `live/<peer>/`, and each peer group lets its members publish under
-`<root>/<member>/`.
+`<root>/<member>/`. A subscribe that may dial the publisher claims the path
+it reads when the publisher owns it, so that one path enters the table
+without either.
 
 The table is shared by everything on the node, and answers a ticket without
 dialing. A peer whose grant let it announce another publisher's path could
@@ -80,8 +87,8 @@ trusted with every path it forwards, since forwarding other publishers'
 broadcasts is its job. Attach only media relays that keep each publisher to its
 own paths.
 
-`Node::subscribe(path, reach)` resolves a path in the table. If there is no
-route yet, it reaches out as `Reach` says: dial the publisher, wait for a
+`Node::subscribe(path)` resolves a path in the table. If there is no route
+yet, it reaches out as its `Source` says: dial the publisher, wait for a
 media relay, or both.
 
 ## Publications and audiences
@@ -336,8 +343,8 @@ as a path that does not parse.
 
 ## Where in the code
 
-- `iroh-live-node/src/route.rs`: the route table, hops and costs, and the
-  100 ms re-ask (`REASK_PAUSE`).
+- `iroh-live-node/src/route.rs`: the route table, hops and costs, the
+  subscribe builder and its `Source`, and the 100 ms re-ask (`REASK_PAUSE`).
 - `iroh-live-node/src/state.rs`: the policy's grant per session, the session
   and link grants with the clamp, and the `reauthorize` counter.
 - `iroh-live-node/src/reauth.rs`: the deadline that re-decides a session when

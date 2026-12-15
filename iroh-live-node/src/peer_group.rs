@@ -4,7 +4,10 @@
 //! list, which this node trusts as given. A member reads everything under the
 //! root and publishes under `<root>/<member id>/`. The root is part of the
 //! node's ownership domain, so a peer publishes under it only at its own
-//! paths, whatever the policy grants.
+//! paths, whatever the policy grants. [`Node::subscribe`] reads a path under
+//! the root only over the session of the member the path names, never
+//! through a route another peer or a media relay announced there, and no
+//! media relay is offered a peer group's publications.
 //!
 //! A peer group is not a MoQ group, the run of frames in a track. Peer groups
 //! are experimental.

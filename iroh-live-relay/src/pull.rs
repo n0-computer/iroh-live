@@ -37,7 +37,7 @@ use std::{
 use iroh::EndpointId;
 use iroh_live_node::{
     BroadcastTicket, Grant, LivePaths, Node, NodeConfig, PathClaim, PathConvention, PathOwnership,
-    Subscription, policy,
+    Source, Subscription, policy,
 };
 use moq_ext_access::may_claim;
 use moq_net::{Path, Prefix, Prefixes, SessionError};
@@ -643,18 +643,25 @@ impl Shared {
         // A publisher that never announces the path to us would keep the
         // subscription waiting forever.
         tokio::time::timeout(SUBSCRIBE_TIMEOUT, async {
-            let session = self.node.connect(ticket.peer()).await.map_err(|source| {
+            // Dialing first tells a publisher that cannot be reached apart
+            // from one that does not serve the path.
+            self.node.connect(ticket.peer()).await.map_err(|source| {
                 e!(Error::Connect {
                     peer: ticket.peer(),
                     source: Box::new(source)
                 })
             })?;
-            session.subscribe(ticket.path()).await.map_err(|source| {
-                e!(Error::Subscribe {
-                    path: ticket.path().clone(),
-                    source: Box::new(source)
+            self.node
+                .subscribe(ticket.path().clone())
+                .from(ticket.peer())
+                .source(Source::Direct)
+                .await
+                .map_err(|source| {
+                    e!(Error::Subscribe {
+                        path: ticket.path().clone(),
+                        source: Box::new(source)
+                    })
                 })
-            })
         })
         .await
         .map_err(|_| {

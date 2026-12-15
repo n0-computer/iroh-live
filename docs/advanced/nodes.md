@@ -100,31 +100,56 @@ while it exists.
 
 [iroh relays and media relays](../concepts/relays.md) explains iroh relays and media relays.
 
-## Reach
+## Sources
 
-`Node::subscribe(path, reach)` looks the path up in the route table. If no
-route is there yet, `Reach` says where to look:
+`Node::subscribe(path)` returns a `SubscribeBuilder`, and awaiting it
+resolves the path. The publisher to dial is the path's owner, such as
+`<peer>` in `live/<peer>/cam`; `.from(id)` names it for a path no peer owns.
+`.from(id)` guarantees which links answer the read. On an owned path the
+ownership clamp keeps other peers off it, so a media relay you trust there may
+answer too. On a path no peer owns, any peer granted the path may publish there,
+so only that peer's own sessions answer, as with `Source::Direct`, and the read
+fails with `NoRoute` under `Source::Relays`. A peer that forwards broadcasts of
+others vouches for what it serves. A ticket reads like `.from` the ticket's peer.
+`.source(..)` says which routes may serve the path:
 
-| `Reach` | Effect |
+| `Source` | Effect |
 |---|---|
-| `Reach::Direct(id)` | Dial the publisher `id` |
-| `Reach::Relays` | Wait for an attached media relay to announce the path |
-| `Reach::Both(id)` | Dial `id`, and also take a media relay's route |
+| `Source::Any` (default) | Any route the table holds answers. Otherwise dial the publisher and wait on attached media relays, and move between them without a restart |
+| `Source::Direct` | Only the publisher's own sessions with this node, never a media relay or another peer |
+| `Source::Relays` | Never dial the publisher. Read over the session of an attached media relay that consumes, once one serves the path, never over a route a direct peer announced |
 
-`Node::subscribe_ticket` uses the ticket's publisher and dials it.
+`Node::subscribe_ticket` returns the same builder, with the ticket's
+publisher and its claim on the path. A plain `subscribe` that may dial the
+publisher claims the path too when the publisher owns it by the node's
+convention, so reading `node.path_for(peer, ..)` works on a default node.
+Both claims last as long as the subscription.
+
+A direct read ends once no session with the publisher serves the path, or
+once the publisher may no longer publish it here, such as when its grant
+narrows or its claim is released.
+`.redial()` makes the node dial the publisher once when that happens, and
+the subscription ends only if that dial fails or the new session does not
+serve the path within two seconds.
+
+Under a peer group's root every source reads over the member's own session:
+`Source::Any` reads as `Source::Direct` does, and `Source::Relays` fails with
+`NoRoute`. [Peer groups](../concepts/peer-groups.md) explains why.
 
 ## Switching routes
 
-A subscription follows its path, not one route. One announcement of a
+A subscription with `Source::Any`, outside peer group roots, follows its
+path, not one route. One announcement of a
 broadcast by its publisher is an *instance*, which can reach the node over
 several routes. When the serving route goes, the subscription moves to
 another route of the same instance, for example from a media relay to a direct
 session, and does not end. When the publisher restarts the broadcast, the
 subscription moves to the new instance.
 
-A subscription ends only when no route serves the path. The node asks the
-route table again 100 ms after a route goes, and the player gives up after
-three seconds without one (see [Subscribing](../internals/subscribe.md)).
+Such a subscription ends only when no route serves the path. The node asks
+the route table again 100 ms after a route goes, and a player of the
+subscription's `remote_broadcast()` ends with it.
+A direct read ends as [Sources](#sources) describes.
 
 `Subscription::serving_link()` returns the link that serves a subscription
 now, with its round trip and loss. The *serving link* is also what the player

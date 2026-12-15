@@ -10,6 +10,10 @@
 //! [crate docs](crate) explain. Reject a session to keep a peer group member
 //! out.
 //!
+//! A local subscribe widens the grant too, to the publisher's own path it
+//! reads (see [`Node::subscribe`](crate::Node::subscribe)). Reject the
+//! session to keep a peer from publishing even what this node asks it for.
+//!
 //! To decide in the application, as a person who answers a call does, use a
 //! [`Queue`] and answer each [`Pending`] it yields. Raise
 //! [`NodeConfig::decide_timeout`](crate::NodeConfig::decide_timeout) then,

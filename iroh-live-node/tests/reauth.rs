@@ -17,7 +17,7 @@ use std::{
 use common::{Peer, endpoint, ends, eventually, has_session_with, publish, reading, step};
 use iroh::{Endpoint, EndpointId};
 use iroh_live_node::{
-    Audience, ConnectOptions, Direction, Error, Grant, Node, NodeConfig, Reach, Session,
+    Audience, ConnectOptions, Direction, Error, Grant, Node, NodeConfig, Session,
     policy::{self, Decision, Event, PeerRequest, Policy, Rejection},
 };
 use moq_net::SessionError;
@@ -28,18 +28,28 @@ use tokio::sync::Notify;
 /// How long an authorization in these tests lasts before the node asks again.
 const SHORT: Duration = Duration::from_millis(400);
 
+/// Returns a grant that lets a peer publish under `board`, a path no peer owns.
+fn board() -> Grant {
+    Grant::publish_under("board".parse::<moq_net::Prefix>().expect("a prefix"))
+}
+
 #[tokio::test]
 #[traced_test]
 async fn an_expiring_authorization_narrows_the_live_session() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
+    // The short grant starts only once the read is up, so it cannot narrow
+    // before bob's announcement arrives.
+    let expiring = Arc::new(AtomicBool::new(false));
+    let arm = expiring.clone();
     let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
         move |request: &PeerRequest| {
             seen.lock().expect("poisoned").push(request.event());
             match request.event() {
-                Event::Connect => Ok(Grant {
+                Event::Connect => Ok(board()),
+                Event::Reauthorize if arm.swap(false, Ordering::SeqCst) => Ok(Grant {
                     expires: Some(SystemTime::now() + SHORT),
-                    ..Grant::everything()
+                    ..board()
                 }),
                 Event::Reauthorize => Ok(Grant::subscribe_only()),
             }
@@ -47,27 +57,30 @@ async fn an_expiring_authorization_narrows_the_live_session() {
     )))
     .await;
     let bob = Peer::spawn().await;
-    let cam = publish(&bob.node, bob.path("cam"), Audience::Granted).expect("publish");
+    // A path bob does not own, so no read claims it for him.
+    let cam = publish(&bob.node, "board/cam", Audience::Granted).expect("publish");
 
     let subscription = step(
         "alice subscribes",
-        alice.node.subscribe(cam.path(), Reach::Direct(bob.id())),
+        alice.node.subscribe(cam.path()).from(bob.id()),
     )
     .await
     .expect("the first grant lets bob publish");
     let session = subscription.session().expect("a session");
     let mut track = reading(&subscription.broadcast()).await;
+    expiring.store(true, Ordering::SeqCst);
+    alice.node.reauthorize(bob.id());
+    eventually("the grant carries the decision's expiry", || {
+        session.grant().expires.is_some()
+    })
+    .await;
     let grant = session.grant();
-    assert!(
-        grant.expires.is_some(),
-        "the grant carries the decision's expiry"
-    );
     assert_eq!(
         Grant {
             expires: None,
             ..grant
         },
-        common::own_paths(bob.id())
+        board()
     );
 
     ends("the lapsed grant ends the read", &mut track).await;
@@ -84,8 +97,11 @@ async fn an_expiring_authorization_narrows_the_live_session() {
         events
             .lock()
             .expect("poisoned")
-            .contains(&Event::Reauthorize),
-        "an expiry decides with Reauthorize"
+            .iter()
+            .filter(|event| **event == Event::Reauthorize)
+            .count()
+            >= 2,
+        "the expiry decides with Reauthorize after the requested one"
     );
     assert!(
         has_session_with(&alice.node, bob.id()),
@@ -94,7 +110,7 @@ async fn an_expiring_authorization_narrows_the_live_session() {
     // The narrower grant holds for a new read too.
     let err = step(
         "subscribe again",
-        alice.node.subscribe(cam.path(), Reach::Direct(bob.id())),
+        alice.node.subscribe(cam.path()).from(bob.id()),
     )
     .await
     .expect_err("bob may no longer publish");

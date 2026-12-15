@@ -6,12 +6,12 @@ use std::sync::{
 };
 
 use iroh::{EndpointId, endpoint::Connection};
-use moq_net::Path;
+use moq_net::{Path, broadcast, origin};
 use n0_error::e;
-use tracing::{debug, info};
+use tracing::info;
 
 use crate::{
-    Direction, Error, Grant, LinkId, NetworkPath, NetworkSample, SessionRequest, Subscription,
+    Direction, Error, Grant, LinkId, NetworkPath, NetworkSample, SessionRequest,
     link::LatestSample, node::Shared, route,
 };
 
@@ -26,9 +26,6 @@ use crate::{
 /// # async fn run(node: iroh_live_node::Node, peer: iroh::EndpointId)
 /// # -> Result<(), iroh_live_node::Error> {
 /// let session = node.connect(peer).await?;
-/// // Resolves through this session only, never through a media relay.
-/// let subscription = session.subscribe("live/camera").await?;
-/// # drop(subscription);
 /// session.close(moq_net::SessionError::Cancel.into());
 /// let reason = session.closed().await;
 /// # drop(reason);
@@ -103,16 +100,12 @@ impl Session {
         &self.inner.request
     }
 
-    /// Reads `path` from this session's peer, and from nobody else.
+    /// Reads `path` over this session once the peer serves it, and returns the route table with it.
     ///
-    /// Waits until the peer serves the path, then sends every request for the
-    /// broadcast over this session. moq-lite-07 identities are claimed text,
-    /// so the route table cannot tell the peer's broadcast from another
-    /// link's that copies its identity; reading over the session can. A route
-    /// at the path only prompts the wait to ask the peer, which must answer a
-    /// track listing over the session, so another link announcing the path
-    /// first does not end the wait. The subscription never moves to another
-    /// link, and ends when the session does.
+    /// moq-lite-07 identities are claimed text, so the route table cannot
+    /// tell the peer's broadcast from another link's copy. A route at the path
+    /// only prompts the wait to ask the peer for a track listing over the
+    /// session.
     ///
     /// # Errors
     ///
@@ -121,20 +114,20 @@ impl Session {
     /// before the peer serves the path, [`Error::Unresolved`] if the route
     /// table or the session refuses the path, and [`Error::ShutDown`] once the
     /// node is gone.
-    pub async fn subscribe(
+    pub(crate) async fn read(
         &self,
-        path: impl TryInto<Path, Error: Into<moq_net::Error>>,
-    ) -> Result<Subscription, Error> {
-        let path = crate::error::to_path(path)?;
+        path: &Path,
+    ) -> Result<(origin::Consumer, broadcast::Consumer), Error> {
         let grant = self.grant();
         if !grant.allows_publish(path.as_str()) {
-            return Err(Error::not_granted(path, self.inner.peer, &grant));
+            return Err(Error::not_granted(path.clone(), self.inner.peer, &grant));
         }
         let Some(shared) = self.inner.shared.upgrade() else {
             return Err(e!(Error::ShutDown));
         };
         let view = shared.table.consume();
         drop(shared);
+        let path = path.clone();
         let broadcast = tokio::select! {
             served = route::served_over(&self.inner.moq, &view, &path) => match served {
                 Ok(broadcast) => broadcast,
@@ -146,14 +139,7 @@ impl Session {
             },
             _ = self.inner.moq.closed() => return Err(e!(Error::NotAnnounced { path })),
         };
-        debug!(%path, link = %self.inner.link, "reading the path over the session");
-        Ok(Subscription::new(
-            path,
-            view,
-            broadcast,
-            Some(self.inner.link),
-            self.inner.shared.clone(),
-        ))
+        Ok((view, broadcast))
     }
 
     /// Returns the iroh connection under the session.
@@ -229,8 +215,8 @@ impl Session {
     ///
     /// The connection monitor refreshes it every 200 ms. A publisher reads its
     /// uplink here as [`NetworkSample::send_rate`]. A subscriber reaches the
-    /// same reading through [`Subscription::serving_link`], and the session
-    /// itself through [`Subscription::session`].
+    /// same reading through [`Subscription::serving_link`](crate::Subscription::serving_link), and the session
+    /// itself through [`Subscription::session`](crate::Subscription::session).
     #[must_use]
     pub fn sample(&self) -> NetworkSample {
         self.inner.latest_sample.get()

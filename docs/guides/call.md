@@ -14,8 +14,8 @@ irl call <TICKET>    # on the other machine
 ```rust,no_run
 # use iroh_live::{Node, calls::Calls, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
 # async fn run(node: &Node) -> Result<(), Box<dyn std::error::Error>> {
-// The node needs NodeConfig::with_publish_own_paths(): the peer publishes
-// its side into it. `calls.side()` is this side, which only the peer in a
+// To be rung, the node needs NodeConfig::with_publish_own_paths(): a
+// caller publishes its side into it. `calls.side()` is this side, which only the peer in a
 // call reads.
 let calls: Calls<LocalBroadcast> = Calls::new(node)?;
 println!("call me: {}", calls.ticket());
@@ -40,9 +40,10 @@ call. Every capture flag of `irl publish` applies to what this side sends.
 ## From Rust
 
 `Calls::new` publishes this side at `live/<endpoint id>/call`, visible to
-nobody until a call. The peer publishes its side into this node, so the node
-needs `NodeConfig::with_publish_own_paths()`, or `call` and `answer` fail with
-`calls::Error::NotGranted`. `Calls::call(peer)` rings the peer and waits until it answers, with no
+nobody until a call. A caller rings this node by publishing its side into
+it, so a node that should be rung needs
+`NodeConfig::with_publish_own_paths()`. `call` and `answer` need no grant,
+since their read of the peer's side claims it. `Calls::call(peer)` rings the peer and waits until it answers, with no
 time limit, so bound it with a timeout. Two peers that ring each other at once
 get one `Call` on each side.
 
@@ -112,7 +113,7 @@ Dropping the `Call`, or `Call::hang_up`, takes this side's path away from the
 peer, which ends the peer's read. The broadcast keeps running for the next
 call.
 
-Each node must let the other publish its `call` path, as
+A node that should be rung must let callers publish their `call` path, as
 `NodeConfig::with_publish_own_paths()` does for every peer the policy admits.
 A filter on the policy, such as a contact list, keeps strangers from ringing, see
 [Control access](../advanced/control-access.md#contacts-only).

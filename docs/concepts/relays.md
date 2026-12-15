@@ -47,7 +47,8 @@ from nodes, and serves both. It gets a broadcast in one of two ways:
   link* from `Node::attach_relay`. The media relay then receives every
   publication that the publisher's grant and audience allow.
 
-Either way, many viewers share one upstream session to the publisher.
+Either way, many viewers share one upstream session to the publisher. Peer
+group and room broadcasts never go to a media relay.
 
 A media relay reads the media it forwards. Send a broadcast to one only if
 you trust whoever runs it, and only if it keeps each publisher to its own

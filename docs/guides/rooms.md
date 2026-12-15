@@ -203,10 +203,9 @@ such as one of `build_value`, apart from one whose catalog is late.
   broadcasts. Share it only with the people you invite.
 - A member that shows everyone subscribes to every other member, and no
   server mixes the media, so rooms suit small groups.
-- Members never send room broadcasts to a media relay. A node attached to a
-  media relay may still route a copy that the relay announces at a room
-  path, so read room media with `Room::subscribe` and the helpers built on
-  it, never with `Node::subscribe`.
+- Members never send room broadcasts to a media relay, and reads under the
+  room's root take only the member's session, never a route a media relay
+  announces at a room path.
 - If every member listed in a ticket is offline, joining succeeds, but the
   room stays empty until another member reaches this one.
 

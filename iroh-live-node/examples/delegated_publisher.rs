@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use iroh::{Endpoint, SecretKey, protocol::Router};
 use iroh_live_node::{
-    ConnectOptions, Grant, MoqPreset, Node, NodeConfig, Publication, Reach,
+    ConnectOptions, Grant, MoqPreset, Node, NodeConfig, Publication,
     moq_net::Prefix,
     policy::{Chain, MoqCapability, Open, RcanVerifier, Verify},
 };
@@ -96,7 +96,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Alice reads the device's broadcast over the session it opened.
     let subscription = tokio::time::timeout(
         Duration::from_secs(10),
-        alice.subscribe(publication.path(), Reach::Direct(device.id())),
+        alice.subscribe(publication.path()).from(device.id()),
     )
     .await??;
     println!("alice reads {}", subscription.path());

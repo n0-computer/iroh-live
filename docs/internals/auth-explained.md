@@ -343,13 +343,13 @@ Alice's policy grants. `NodeConfig::with_publish_own_paths()` adds each
 admitted peer's own paths to the policy's grant, so it composes with any
 policy.
 
-Two more checks keep impersonation out:
-
-- `Session::subscribe` and `Room::subscribe` send every request over the
-  session with the named peer, never through the route table, and check that
-  the peer's grant lets it publish the path. An identity is claimed text that
-  anyone granted a path can copy, so the table alone cannot tell the peer's
-  broadcast from a copy.
+Reads keep impersonation out too. A `Source::Direct` read sends every
+request over a session with the publisher, never through the route table,
+and checks that the peer's grant lets it publish the path. Every read under a
+peer group's root, `Room::subscribe` included, does the same over the
+member's session. An identity is claimed text
+that anyone granted a path can copy, so the table alone cannot tell the
+peer's broadcast from a copy.
 
 ### Ticket claims
 

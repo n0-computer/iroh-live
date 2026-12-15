@@ -50,8 +50,7 @@ Run `stage publish <viewer endpoint id>` on one machine and `stage watch
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, Node, NodeConfig, PathConvention, PathOwnership, Publication, Reach,
-    media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
+    EndpointConfig, Node, NodeConfig, PathConvention, PathOwnership, Publication, media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
     moq_net::{Path, Prefix, Prefixes},
 };
 
@@ -108,8 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::signal::ctrl_c().await?;
         }
         _ => {
-            let ticket = node.ticket_for(other, "main")?;
-            let subscription = node.subscribe(ticket.path(), Reach::Direct(other)).await?;
+            let subscription = node.subscribe(node.path_for(other, "main")?).await?;
             let player = subscription.remote_broadcast().play(PlayerConfig::default())?;
             let mut frames = player.video_frames();
             while let Some(frame) = frames.next().await {

@@ -23,7 +23,7 @@ use iroh_live::{
     media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
 };
 use iroh_live_node::{
-    Audience, Error, LinkKind, Reach, Refusal, RelayConfig, RelayStatus,
+    Audience, Error, LinkKind, Refusal, RelayConfig, RelayStatus,
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{

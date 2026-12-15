@@ -14,7 +14,7 @@ use common::{Peer, eventually, publish, read_counter, step};
 use ed25519_dalek::SigningKey;
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, ConnectOptions, Error, Grant, Node, NodeConfig, Reach,
+    Audience, ConnectOptions, Error, Grant, Node, NodeConfig,
     policy::{Decision, Open, PeerRequest, Policy},
 };
 use moq_ext_access::policy::{Chain, MoqCapability, RcanVerifier, Verify};
@@ -104,16 +104,14 @@ async fn a_delegated_device_publishes_into_the_space() {
 
     let subscription = step(
         "alice reads bob's cam",
-        alice.node.subscribe(cam.path(), Reach::Direct(bob.id())),
+        alice.node.subscribe(cam.path()).from(bob.id()),
     )
     .await
     .expect("within the capability");
     read_counter(&subscription.broadcast()).await;
     let err = step(
         "outside the capability",
-        alice
-            .node
-            .subscribe(elsewhere.path(), Reach::Direct(bob.id())),
+        alice.node.subscribe(elsewhere.path()).from(bob.id()),
     )
     .await
     .expect_err("resolved a path outside the capability");

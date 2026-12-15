@@ -21,6 +21,7 @@ use moq_net::{NodeId, Path, Prefix, Prefixes, auth, origin};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::Watchable;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
 
@@ -55,6 +56,8 @@ pub(crate) struct State {
     pub(crate) reauthorized: u64,
     /// The node's peer groups, by id.
     pub(crate) peer_groups: BTreeMap<PeerGroupId, PeerGroupEntry>,
+    /// Counts the times a link's grant was worked out again, for reads that recheck theirs.
+    reauthorized_links: watch::Sender<u64>,
 }
 
 #[cfg(test)]
@@ -189,6 +192,8 @@ pub(crate) enum LinkRole {
     Relay {
         /// Whether the media relay's routes enter the route table.
         consume: bool,
+        /// The session with the media relay while one is up, which a read from media relays goes over.
+        session: Option<Box<moq_net::Session>>,
     },
 }
 
@@ -202,7 +207,7 @@ impl LinkEntry {
     }
 
     /// Returns the peer of a direct link, or `None` for a media relay.
-    fn peer(&self) -> Option<&EndpointId> {
+    pub(crate) fn peer(&self) -> Option<&EndpointId> {
         match &self.role {
             LinkRole::Direct { peer, .. } => Some(peer),
             LinkRole::Relay { .. } => None,
@@ -215,11 +220,6 @@ impl LinkEntry {
             LinkRole::Direct { authorized, .. } => authorized.as_ref(),
             LinkRole::Relay { .. } => None,
         }
-    }
-
-    /// Reports whether this is a media relay whose routes enter the route table.
-    fn is_consuming_relay(&self) -> bool {
-        matches!(self.role, LinkRole::Relay { consume: true })
     }
 }
 
@@ -237,6 +237,7 @@ impl State {
             claims: HashMap::new(),
             reauthorized: 0,
             peer_groups: BTreeMap::new(),
+            reauthorized_links: watch::Sender::new(0),
         }
     }
 
@@ -255,6 +256,7 @@ impl State {
     /// Removes a link.
     pub(crate) fn remove_link(&mut self, id: LinkId) {
         self.links.remove(&id);
+        self.links_changed();
     }
 
     /// Adds a publication and re-authorizes every link for it.
@@ -502,9 +504,10 @@ impl State {
     fn authorize_peer(&self, peer: &EndpointId) {
         for (id, link) in &self.links {
             if link.peer() == Some(peer) {
-                self.authorize(*id);
+                self.apply_grant(*id);
             }
         }
+        self.links_changed();
     }
 
     /// Returns the publication at `path`, if any.
@@ -520,22 +523,41 @@ impl State {
     /// Costs links times publications under the node lock, on every change of
     /// a publication or an audience. That is fine at today's sizes, tens of
     /// each. A node with thousands of either needs an index by path.
+    ///
+    /// Signals [`watch_links`](Self::watch_links) once, links or not, since a
+    /// peer group's root that came or went changes what reads may trust.
     fn authorize_all(&self) {
         for id in self.links.keys() {
-            self.authorize(*id);
+            self.apply_grant(*id);
         }
+        self.links_changed();
     }
 
     /// Re-authorizes link `id` for what it may see now.
+    fn authorize(&self, id: LinkId) {
+        self.apply_grant(id);
+        self.links_changed();
+    }
+
+    /// Applies link `id`'s grant to its session, without signalling [`watch_links`](Self::watch_links).
     ///
     /// moq skips a grant equal to the last one, so a change that leaves the
     /// link's view alone costs its session nothing.
-    fn authorize(&self, id: LinkId) {
-        let Some(link) = self.links.get(&id) else {
-            return;
-        };
-        let grant = self.link_grant(link);
-        link.auth.authorize(&grant);
+    fn apply_grant(&self, id: LinkId) {
+        if let Some(link) = self.links.get(&id) {
+            link.auth.authorize(&self.link_grant(link));
+        }
+    }
+
+    /// Wakes the readers of [`watch_links`](Self::watch_links).
+    fn links_changed(&self) {
+        self.reauthorized_links
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// Returns a receiver that changes whenever a link's grant is worked out again, a media relay's session changes, or a link goes.
+    pub(crate) fn watch_links(&self) -> watch::Receiver<u64> {
+        self.reauthorized_links.subscribe()
     }
 
     /// Returns the link grant of link `id`, the moq grant its session applies.
@@ -654,6 +676,19 @@ impl State {
             .map(|(id, peer_group)| (*id, peer_group))
     }
 
+    /// Returns the id of the peer group whose root covers `path`, if any.
+    pub(crate) fn root_at(&self, path: &Path) -> Option<PeerGroupId> {
+        self.peer_group_at(path).map(|(id, _)| id)
+    }
+
+    /// Returns the owner of `path` under a peer group's root or the node's rule.
+    pub(crate) fn owner_of(&self, path: &Path) -> Option<EndpointId> {
+        match self.peer_group_at(path) {
+            Some((_, peer_group)) => peer_group.paths.owner_of(path.as_str()),
+            None => self.paths.owner_of(path.as_str()),
+        }
+    }
+
     /// Returns `audience` as of now, with a peer group's members from the registry.
     ///
     /// A peer group that does not exist has no members.
@@ -735,9 +770,73 @@ impl State {
             .map(|(id, _)| *id)
     }
 
-    /// Reports whether a relay link feeds the route table.
-    pub(crate) fn has_relays(&self) -> bool {
-        self.links.values().any(LinkEntry::is_consuming_relay)
+    /// Reports whether link `id` may serve `path` to a read pinned to its session.
+    ///
+    /// A direct session serves what its peer's session grant lets it publish.
+    /// A media relay that feeds the route table serves any path outside peer
+    /// group roots, and none under one: its route proves nothing about who
+    /// published a member's path.
+    pub(crate) fn may_serve(&self, id: LinkId, path: &Path) -> bool {
+        let Some(link) = self.links.get(&id) else {
+            return false;
+        };
+        match &link.role {
+            LinkRole::Direct { .. } => self.session_grant(id).allows_publish(path.as_str()),
+            LinkRole::Relay { consume, .. } => *consume && self.peer_group_at(path).is_none(),
+        }
+    }
+
+    /// Reports whether link `id` may serve `path` to a read made under peer group `root`, or outside every root for `None`.
+    ///
+    /// A read made under one root trusts other links than a read under
+    /// another or none, so once the root at the path changes no link serves it.
+    pub(crate) fn may_serve_under(
+        &self,
+        id: LinkId,
+        path: &Path,
+        root: Option<PeerGroupId>,
+    ) -> bool {
+        self.root_at(path) == root && self.may_serve(id, path)
+    }
+
+    /// Reports whether a relay link may serve `path`, connected or not.
+    pub(crate) fn has_relays_for(&self, path: &Path) -> bool {
+        self.links.iter().any(|(id, link)| {
+            matches!(link.role, LinkRole::Relay { .. }) && self.may_serve(*id, path)
+        })
+    }
+
+    /// Returns the sessions of the relay links that may serve `path` to a read made under `root`, and are up.
+    pub(crate) fn relay_sessions_for(
+        &self,
+        path: &Path,
+        root: Option<PeerGroupId>,
+    ) -> Vec<(LinkId, moq_net::Session)> {
+        if self.root_at(path) != root {
+            return Vec::new();
+        }
+        self.links
+            .iter()
+            .filter_map(|(id, link)| match &link.role {
+                LinkRole::Relay {
+                    session: Some(session),
+                    ..
+                } if self.may_serve(*id, path) => Some((*id, (**session).clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Sets the session of relay link `id` while one is up, or clears it, and wakes the readers of [`watch_links`](Self::watch_links).
+    pub(crate) fn set_relay_session(&mut self, id: LinkId, up: Option<moq_net::Session>) {
+        if let Some(LinkEntry {
+            role: LinkRole::Relay { session, .. },
+            ..
+        }) = self.links.get_mut(&id)
+        {
+            *session = up.map(Box::new);
+            self.links_changed();
+        }
     }
 }
 
@@ -884,7 +983,10 @@ mod tests {
 
     /// Returns a relay link whose routes enter the table.
     fn relay() -> LinkEntry {
-        link(LinkRole::Relay { consume: true })
+        link(LinkRole::Relay {
+            consume: true,
+            session: None,
+        })
     }
 
     #[test]
@@ -1295,6 +1397,19 @@ mod tests {
             outsider_grant.publish,
             "the session reports the grant its link applies"
         );
+    }
+
+    /// An untrusted media relay may serve a member's path once the root goes, which is why a pinned read records its root.
+    #[test]
+    fn an_untrusted_relay_serves_a_members_path_once_the_root_goes() {
+        let member = SecretKey::generate().public();
+        let mut state = State::default();
+        add_peer_group(&mut state, &[member]);
+        add(&mut state, LinkId(1), relay());
+        let cam = Path::new(&format!("party/{member}/cam")).expect("a path");
+        assert!(!state.may_serve(LinkId(1), &cam));
+        state.remove_peer_group(PEER_GROUP);
+        assert!(state.may_serve(LinkId(1), &cam));
     }
 
     /// A ticket claim widens nothing at, under or above a peer group's root.

@@ -37,10 +37,9 @@ fn join(node: &Node, members: Vec<EndpointId>) -> Result<Party, Box<dyn std::err
 
 Members subscribe under the root as usual, and
 `PeerGroup::path_for(member, name)` names a member's broadcast. Under the
-root, `Reach::Direct(member)` and `Reach::Both(member)` resolve the path
-through a session with that member only, never through another peer's
-route or a media relay's. `Reach::Relays` and a read that names this node
-as the peer resolve only this node's own publication there.
+root, `Node::subscribe` reads only over a session with the member the path
+names, never through a route another peer or a media relay announced. A
+read of this node's own path resolves its own publication.
 
 Under the root the peer group decides alone what each peer may publish,
 whatever the node's policy or a ticket claim grants there: a member

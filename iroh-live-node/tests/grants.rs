@@ -8,12 +8,12 @@ use std::{
 };
 
 use common::{
-    Peer, announced, dial_refused, ends, eventually, has_session_with, publish, reading,
+    Peer, announced, dial_refused, ends, eventually, has_session_with, publish, reading, routed,
     session_with, stays_pending, step,
 };
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, NodeConfig, Reach, Session,
+    Audience, Direction, Error, Grant, NodeConfig, RelayConfig, Session, Source,
     policy::{self, PeerRequest, Rejection},
 };
 use moq_net::{Path, Prefix, Prefixes};
@@ -55,35 +55,154 @@ fn path_of(peer: &Peer, name: &str) -> Path {
     Path::new(&peer.path(name)).expect("path")
 }
 
+/// A default viewer reads a peer's own path, which the subscription claims for as long as it lives.
 #[tokio::test]
 #[traced_test]
-async fn a_default_viewer_reads_a_claimed_path() {
+async fn a_default_viewer_reads_a_peers_own_path() {
     let alice = Peer::spawn().await;
     let bob = viewer().await;
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
 
-    let err = step(
-        "refused",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
+    let subscription = step("subscribe", bob.node.subscribe(publication.path()))
+        .await
+        .expect("the subscription claims alice's own path");
+    reading(&subscription.broadcast()).await;
+    let session = session_with(&bob.node, alice.id()).await;
+    assert!(session.grant().allows_publish(publication.path().as_str()));
+
+    drop(subscription);
+    eventually("the claim goes with the subscription", || {
+        !session.grant().allows_publish(publication.path().as_str())
+    })
+    .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A subscription that ended gives its claim back, though it is still held.
+#[tokio::test]
+#[traced_test]
+async fn an_ended_subscription_gives_its_claim_back() {
+    let alice = Peer::spawn().await;
+    let bob = viewer().await;
+    let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let path = publication.path().clone();
+    let subscription = step("subscribe", bob.node.subscribe(&path))
+        .await
+        .expect("subscribe");
+    let session = session_with(&bob.node, alice.id()).await;
+    assert!(session.grant().allows_publish(path.as_str()));
+
+    drop(publication);
+    step("the read ends", subscription.closed()).await;
+    eventually("the claim goes with the end", || {
+        !session.grant().allows_publish(path.as_str())
+    })
+    .await;
+    drop(subscription);
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A ticket for a path its peer does not own resolves as a read of the path from that peer: the session grant decides, and no claim widens it.
+#[tokio::test]
+#[traced_test]
+async fn a_ticket_for_an_unowned_path_resolves_through_the_session_grant() {
+    let alice = Peer::spawn().await;
+    let desk = Grant::publish_under("desk".parse::<Prefix>().expect("a prefix"));
+    let bob = Peer::bare(NodeConfig::default().with_policy(policy::Open(desk))).await;
+    let granted = publish(&alice.node, "desk/cam", Audience::Granted).expect("publish");
+    let ticket = granted.publication.ticket();
+    // Before any session with alice, as after a read of the path.
+    let _cold = step(
+        "a cold ticket",
+        bob.node.subscribe_ticket(&ticket).source(Source::Direct),
     )
     .await
-    .expect_err("the default grant lets alice publish nothing");
+    .expect("the session grant covers the path");
+    let _by_path = step(
+        "the path from alice",
+        bob.node
+            .subscribe(granted.publication.path())
+            .from(alice.id())
+            .source(Source::Direct),
+    )
+    .await
+    .expect("the session grant covers the path");
+
+    let ungranted = publish(&alice.node, "elsewhere/cam", Audience::Granted).expect("publish");
+    let refused = step(
+        "an ungranted ticket",
+        bob.node
+            .subscribe_ticket(&ungranted.publication.ticket())
+            .source(Source::Direct),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(Error::NotGranted { .. })),
+        "{refused:?}"
+    );
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A ticket read from relays alone never reaches the ticket's peer, so it claims nothing.
+#[tokio::test]
+#[traced_test]
+async fn a_ticket_read_from_relays_claims_nothing() {
+    let alice = Peer::spawn().await;
+    let relay = Peer::spawn().await;
+    let bob = viewer().await;
+    let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let session = step("bob dials alice", bob.node.connect(alice.endpoint.addr()))
+        .await
+        .expect("a session");
+    let _link = bob
+        .node
+        .attach_relay(RelayConfig::iroh(relay.id()))
+        .expect("attach");
+
+    let ticket = publication.ticket();
+    let read = tokio::spawn({
+        let node = bob.node.clone();
+        async move {
+            let _ = node.subscribe_ticket(&ticket).source(Source::Relays).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !session.grant().allows_publish(publication.path().as_str()),
+        "the relays-only ticket read claimed the path"
+    );
+    read.abort();
+
+    alice.shutdown().await;
+    relay.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A path no peer owns takes no claim, so a read of it needs the policy's grant.
+#[tokio::test]
+#[traced_test]
+async fn a_default_viewer_claims_only_what_the_publisher_owns() {
+    let alice = Peer::spawn().await;
+    let bob = viewer().await;
+    let shared = Path::new("spaces/board").expect("path");
+    let _board = publish(&alice.node, shared.as_str(), Audience::Granted).expect("publish");
+
+    let err = step("refused", bob.node.subscribe(&shared).from(alice.id()))
+        .await
+        .expect_err("the default grant lets alice publish nothing beside her own paths");
     assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
 
-    let claim = bob
-        .node
-        .claim_path(alice.id(), publication.path())
-        .expect("claim");
-    let subscription = step(
-        "subscribe",
-        bob.node
-            .subscribe(publication.path(), Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe with the claim");
-    reading(&subscription.broadcast()).await;
-    drop(claim);
+    let claim = bob.node.claim_path(alice.id(), &shared);
+    assert!(
+        matches!(claim, Err(Error::NotOwner { .. })),
+        "a path alice does not own takes no claim"
+    );
 
     alice.shutdown().await;
     bob.shutdown().await;
@@ -112,13 +231,9 @@ async fn a_claim_widens_a_session_bob_accepted() {
     // read that starts at once can still be refused. Retry until it is let in.
     let deadline = tokio::time::Instant::now() + common::TIMEOUT;
     let subscription = loop {
-        let subscription = step(
-            "subscribe",
-            bob.node
-                .subscribe(publication.path(), Reach::Direct(alice.id())),
-        )
-        .await
-        .expect("subscribe over the accepted session");
+        let subscription = step("subscribe", bob.node.subscribe(publication.path()))
+            .await
+            .expect("subscribe over the accepted session");
         let track = subscription
             .broadcast()
             .track("video")
@@ -195,23 +310,30 @@ async fn a_grant_over_the_live_paths_never_lets_a_peer_forge_another() {
         let _forged = publish(&carol.node, &forged, Audience::Granted).expect("publish");
         let err = step(
             "alice refuses carol's forged path",
-            alice
-                .node
-                .subscribe(forged.as_str(), Reach::Direct(carol.id())),
+            alice.node.subscribe(forged.as_str()).from(carol.id()),
         )
         .await
         .expect_err("carol may not announce bob's path to alice");
         assert!(
-            matches!(err, Error::NotGranted { .. }),
+            matches!(err, Error::NotOwner { .. }),
             "{prefixes:?}: {err:#}"
+        );
+        // The read refused before dialing, so check the grant of a session.
+        let session = step(
+            "alice dials carol",
+            alice.node.connect(carol.endpoint.addr()),
+        )
+        .await
+        .expect("a session with carol");
+        assert!(
+            !session.grant().allows_publish(forged.as_str()),
+            "{prefixes:?}"
         );
         let own = carol.path("cam");
         let _own = publish(&carol.node, &own, Audience::Granted).expect("publish");
         step(
             "alice reads carol's own path",
-            alice
-                .node
-                .subscribe(own.as_str(), Reach::Direct(carol.id())),
+            alice.node.subscribe(own.as_str()).from(carol.id()),
         )
         .await
         .expect("subscribe");
@@ -231,12 +353,9 @@ async fn dropping_the_last_claim_narrows_the_grant_again() {
 
     let first = bob.node.claim_path(alice.id(), path).expect("claim");
     let second = bob.node.claim_path(alice.id(), path).expect("claim again");
-    let subscription = step(
-        "subscribe",
-        bob.node.subscribe(path, Reach::Direct(alice.id())),
-    )
-    .await
-    .expect("subscribe");
+    let subscription = step("subscribe", bob.node.subscribe(path))
+        .await
+        .expect("subscribe");
     let mut track = reading(&subscription.broadcast()).await;
     let session = subscription.session().expect("a session");
     assert!(session.grant().allows_publish(path.as_str()));
@@ -247,6 +366,11 @@ async fn dropping_the_last_claim_narrows_the_grant_again() {
         "one claim still holds the path"
     );
     drop(second);
+    assert!(
+        session.grant().allows_publish(path.as_str()),
+        "the subscription's own claim still holds the path"
+    );
+    drop(subscription);
     assert!(!session.grant().allows_publish(path.as_str()));
     ends("the path left the grant", &mut track).await;
 
@@ -741,9 +865,7 @@ async fn a_policy_grant_holds_in_both_directions() {
     // Alice dials bob: her policy decides the dialed session.
     let from_bob = step(
         "alice dials bob",
-        alice
-            .node
-            .subscribe(bob_cam.path(), Reach::Direct(bob.id())),
+        alice.node.subscribe(bob_cam.path()).from(bob.id()),
     )
     .await
     .expect("the policy lets bob publish under fleet");
@@ -768,9 +890,7 @@ async fn a_policy_grant_holds_in_both_directions() {
     assert_eq!(accepted.grant(), fleet(&carol.id()));
     let from_carol = step(
         "alice subscribes over the accepted session",
-        alice
-            .node
-            .subscribe(carol_cam.path(), Reach::Direct(carol.id())),
+        alice.node.subscribe(carol_cam.path()).from(carol.id()),
     )
     .await
     .expect("the policy lets carol publish under fleet");
@@ -837,4 +957,221 @@ async fn a_path_that_is_no_literal_cannot_be_claimed() {
 
     alice.shutdown().await;
     bob.shutdown().await;
+}
+
+/// Returns a node whose policy lets every peer publish under `board`, a path no peer owns.
+async fn board_viewer() -> Peer {
+    let board = Grant::publish_under("board".parse::<Prefix>().expect("a prefix"));
+    Peer::bare(NodeConfig::default().with_policy(policy::Open(board))).await
+}
+
+/// A read the builder cannot serve fails before it dials anyone.
+#[tokio::test]
+#[traced_test]
+async fn a_read_that_cannot_be_served_fails_at_once() {
+    let alice = Peer::spawn().await;
+    let carol = board_viewer().await;
+    let (bob, mallory) = (
+        iroh::SecretKey::generate().public(),
+        iroh::SecretKey::generate().public(),
+    );
+    let group = carol.node.peer_group("party").expect("a peer group");
+    group.set_members([bob]);
+    let member = group.path_for(bob, "cam").expect("a path");
+    let board = Path::new("board/cam").expect("a path");
+    let ticket = iroh_live_node::BroadcastTicket::at(alice.id(), board.clone());
+    // A media relay that may serve nothing these reads would take.
+    let _link = carol
+        .node
+        .attach_relay(RelayConfig::iroh(iroh::SecretKey::generate().public()))
+        .expect("attach");
+
+    let node = &carol.node;
+    let refused = [
+        (
+            "a publisher other than the owner",
+            node.subscribe(path_of(&alice, "cam")).from(mallory),
+        ),
+        (
+            "a direct read without a publisher",
+            node.subscribe("elsewhere/cam").source(Source::Direct),
+        ),
+        (
+            "relays only on a path no peer owns, from a named peer",
+            node.subscribe(&board)
+                .from(alice.id())
+                .source(Source::Relays),
+        ),
+        (
+            "relays only on a ticket for a path no peer owns",
+            node.subscribe_ticket(&ticket).source(Source::Relays),
+        ),
+        (
+            "relays only under a root, beside a media relay that may not serve it",
+            node.subscribe(&member).source(Source::Relays),
+        ),
+    ];
+    for (what, read) in refused {
+        let err = step(what, read).await.expect_err(what);
+        let expected = match what {
+            "a publisher other than the owner" => matches!(err, Error::NotOwner { .. }),
+            _ => matches!(err, Error::NoRoute { .. }),
+        };
+        assert!(expected, "{what}: {err:#}");
+    }
+    assert!(node.sessions().get().is_empty(), "a refused read dialed");
+
+    alice.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// A read of a path no peer owns, from alice by `from` or her ticket, takes only alice's broadcast.
+///
+/// Bob, granted the path too, publishes there first, and his route is in
+/// carol's table before she reads. The read never takes it: not at first,
+/// and not once alice's session ends while bob's route remains.
+async fn reads_only_alice(by_ticket: bool) {
+    let (alice, bob, carol) = (
+        Peer::spawn().await,
+        Peer::spawn().await,
+        board_viewer().await,
+    );
+    let _bobs =
+        common::publish_from(&bob.node, "board/cam", Audience::Granted, 0).expect("publish");
+    step("carol dials bob", carol.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("a session");
+    routed(&carol.node, "board/cam").await;
+    const ALICE: u64 = 1 << 40;
+    let alices =
+        common::publish_from(&alice.node, "board/cam", Audience::Granted, ALICE).expect("publish");
+
+    let read = if by_ticket {
+        step("subscribe", carol.node.subscribe_ticket(&alices.ticket())).await
+    } else {
+        step(
+            "subscribe",
+            carol.node.subscribe("board/cam").from(alice.id()),
+        )
+        .await
+    }
+    .expect("alice serves the path");
+    assert_eq!(read.session().map(|s| s.peer()), Some(alice.id()));
+    assert!(common::read_counter(&read.broadcast()).await >= ALICE);
+
+    alice.shutdown().await;
+    step("the read ends with alice", read.closed()).await;
+    assert!(
+        read.session().is_none_or(|s| s.peer() != bob.id()),
+        "the read moved to bob"
+    );
+
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+#[tokio::test]
+#[traced_test]
+async fn a_read_from_a_peer_on_an_unowned_path_takes_no_other_publisher() {
+    reads_only_alice(false).await;
+}
+
+#[tokio::test]
+#[traced_test]
+async fn a_ticket_for_an_unowned_path_takes_no_other_publisher() {
+    reads_only_alice(true).await;
+}
+
+/// A read from the owner of a path may still come through a consuming media relay.
+#[tokio::test]
+#[traced_test]
+async fn a_read_from_the_owner_still_takes_a_media_relays_route() {
+    let relay = Peer::spawn().await;
+    let carol = viewer().await;
+    // Alice is never online: only the media relay serves her path.
+    let alice = iroh::SecretKey::generate().public();
+    let path = format!("live/{alice}/cam");
+    let _relayed = publish(&relay.node, &path, Audience::Granted).expect("publish");
+    let _link = carol
+        .node
+        .attach_relay(RelayConfig::iroh(relay.id()))
+        .expect("attach");
+    routed(&carol.node, &path).await;
+
+    let read = step("subscribe", carol.node.subscribe(path.as_str()).from(alice))
+        .await
+        .expect("the media relay serves alice's path");
+    reading(&read.broadcast()).await;
+    assert!(read.session().is_none(), "no direct session serves it");
+
+    relay.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// A read of this node's own path takes only its own publication, never a media relay's copy of it.
+#[tokio::test]
+#[traced_test]
+async fn a_read_from_this_node_never_takes_a_media_relays_copy() {
+    let relay = Peer::spawn().await;
+    let carol = viewer().await;
+    let path = carol.path("cam");
+    let _copy = publish(&relay.node, &path, Audience::Granted).expect("publish");
+    let _link = carol
+        .node
+        .attach_relay(RelayConfig::iroh(relay.id()))
+        .expect("attach");
+    routed(&carol.node, &path).await;
+
+    let reads = [
+        ("by the owner", carol.node.subscribe(path.as_str())),
+        (
+            "from carol",
+            carol.node.subscribe(path.as_str()).from(carol.id()),
+        ),
+    ];
+    for (what, read) in reads {
+        let err = step(what, read)
+            .await
+            .expect_err("only carol's own publication may serve the read");
+        assert!(matches!(err, Error::NoRoute { .. }), "{what}: {err:#}");
+    }
+
+    relay.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// A read from media relays reads again over a relay whose first read failed, while its session stays up.
+#[tokio::test]
+#[traced_test]
+async fn a_relay_read_retries_a_relay_that_failed_once() {
+    let relay = Peer::spawn().await;
+    let carol = viewer().await;
+    let alice = iroh::SecretKey::generate().public();
+    let path = format!("live/{alice}/cam");
+    let relayed = publish(&relay.node, &path, Audience::Granted).expect("publish");
+    // The relay refuses the first listing of the broadcast, then lists its tracks.
+    let lister = relayed.broadcast().requests().lister().expect("a lister");
+    let _refuse = n0_future::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        if kio::wait(|waiter| lister.poll_wanted(waiter)).await.is_ok() {
+            lister.abort(moq_net::Error::Stream(moq_net::StreamError::Internal));
+            lister.synced();
+        }
+        std::future::pending::<()>().await;
+    }));
+    let _link = carol
+        .node
+        .attach_relay(RelayConfig::iroh(relay.id()))
+        .expect("attach");
+    routed(&carol.node, &path).await;
+
+    let read = step(
+        "subscribe",
+        carol.node.subscribe(path.as_str()).source(Source::Relays),
+    )
+    .await
+    .expect("the media relay serves the path on a later read");
+    reading(&read.broadcast()).await;
+
+    relay.shutdown().await;
+    carol.shutdown().await;
 }

@@ -55,8 +55,9 @@ impl Node {
     /// Widens what `peer` may publish on this node to `path`, for as long as the claim lives.
     ///
     /// moq grants are prefixes, so the claim covers every path beneath `path`
-    /// too. This is how a ticket subscribe reads a path the node's grant would not
-    /// let the peer publish. The claim is added on top of each session's
+    /// too. This is how [`subscribe`](Self::subscribe) and
+    /// [`subscribe_ticket`](Self::subscribe_ticket) read a path the node's
+    /// grant would not let the peer publish. The claim is added on top of each session's
     /// grant, on every session with the peer, including ones that
     /// start later. Dropping the last claim on a path narrows the grant again,
     /// and moq then ends what local readers read at the path from the peer.
