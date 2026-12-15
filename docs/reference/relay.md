@@ -76,10 +76,11 @@ either kind of client can present one.
 
 *Own paths* are the paths that name an iroh client's endpoint id,
 `live/<id>/...` by default (`default_paths()`). An embedder sets another rule
-in `Config::paths`. The default rule also reserves `rooms/`, since room
-broadcasts never go to a media relay. In either access mode, whatever a token
-grants, an iroh client publishes under `live/` only at its own paths, an
-unidentified client not at all, and nobody publishes under `rooms/`. A grant
+in `Config::paths`. Under `rooms/` the default rule treats each
+`rooms/<room id>` as a room's root, where a member owns
+`rooms/<room id>/<its id>/...` (see [Rooms](#rooms)). In either access mode,
+whatever a token grants, an iroh client publishes under `live/` and in every
+room only at its own paths, and an unidentified client not at all. A grant
 is a set of prefixes and cannot say "everything except `live/`", so a publish
 grant of `""` or `live` is narrowed to the client's own paths. A token that
 should also publish elsewhere names those prefixes, such as `studio`.
@@ -102,7 +103,8 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 
 - A session with a valid token gets what the token grants, and nothing more,
   except that it publishes under `live/` only at its
-  [own paths](#access), and never under `rooms/`. A token that does not
+  [own paths](#access), and under `rooms/` only at its own paths in a room
+  the token names. A token that does not
   verify is refused, and so is one the media relay has no key or principal
   for, a SETUP token of another kind, and one that is not UTF-8. A new session that presents a credential never falls back
   to the public area, so a client that expects its token to be checked never
@@ -155,6 +157,31 @@ each other:
 - An `--rcan-principal` that is the media relay's own endpoint id. Its
   secret key sits in the relay's data directory, so anyone who reads that
   directory, from a backup or a shared volume, could mint any chain.
+
+### Rooms
+
+Each room runs on a peer group at `rooms/<room id>`, where a member owns
+`rooms/<room id>/<its id>/...`, and the media relay keeps room members to
+those paths, so it can fan a room's broadcasts out. A member publishes in a
+room only with a token that names the room: a JWT that publishes
+`rooms/<room id>`, or an rcan chain with `write` on `moq/rooms/<room id>/`.
+The media relay cuts that grant to `rooms/<room id>/<the client's id>`. A
+token for `rooms` or `""` publishes nothing under `rooms/`, whatever path the
+client dials, and an unidentified client publishes nothing there.
+
+Reads through the media relay are not limited to a room's members: the
+media relay does not know who is in a room. Any token, and any
+`--auth-public-subscribe` prefix, that covers a room's root reads every
+member's broadcasts in it, and one over `rooms` or `""` reads every room.
+The operator keeps the reads private: issue subscribe grants for a room only
+to its members, keep their lifetimes short, and grant no public or broader
+read prefix that overlaps `rooms/`. A member removed from a room keeps
+reading through the media relay until its token expires or is revoked.
+
+An open media relay and `--auth-own-paths everyone` grant only the own
+paths a rule can list, which leaves every room out, and an open media
+relay verifies no tokens, so it carries no room broadcasts. A pull never
+claims a room path either.
 
 ### Which verifier decides a token
 
@@ -330,8 +357,8 @@ unidentified client like a browser, and dials the QUIC port directly:
   trusted network.
 - Token: a JWT as `?jwt=<token>` in the URL, or as a SETUP token. An rcan
   chain is refused, since the client proves no key.
-- Paths: it publishes under the token's publish prefixes, outside `live/`,
-  which holds identified clients' own paths, and the reserved `rooms/`, and
+- Paths: it publishes under the token's publish prefixes, outside `live/`
+  and `rooms/`, which hold identified clients' own paths, and
   on an open media relay under `anon/`. Viewers find the broadcast at that path.
 - `--max-session`: the session closes as expired at the bound, with no
   GOAWAY, so the client dials again, with a fresh token if its token

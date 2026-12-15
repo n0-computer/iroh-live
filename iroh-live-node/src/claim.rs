@@ -3,11 +3,12 @@
 use std::sync::{Arc, Weak};
 
 use iroh::EndpointId;
+use moq_ext_access::may_claim;
 use moq_net::Path;
 use n0_error::e;
 use tracing::debug;
 
-use crate::{Error, Node, PathOwnership, node::Shared, publish::check_path, state::ClaimRefused};
+use crate::{Error, Node, node::Shared, publish::check_path, state::ClaimRefused};
 
 /// A claim on one path of one peer, held for as long as it widens the peer's grant.
 ///
@@ -63,17 +64,20 @@ impl Node {
     /// A live session applies the wider grant a moment after this returns, so
     /// a read of the path that starts at once may still be refused.
     ///
-    /// A claim on a path of this node's own id is a no-op. A claim on a
-    /// path the peer owns is recorded even while the peer's grant (see
-    /// [`policy_grant_for`](Self::policy_grant_for)) already lets it
-    /// publish there: it widens nothing then, and keeps the path if a
-    /// re-decide narrows the grant. A path the peer does not own but its
-    /// grant covers after the ownership clamp is a no-op claim.
+    /// Which paths a peer may claim:
     ///
-    /// Otherwise the node's [`paths`](crate::NodeConfig::paths) must name the
-    /// peer as the path's [`owner_of`](PathOwnership::owner_of), so a bare
-    /// `live/<id>` or a path outside the rule's domain is no one's. The claim
-    /// covers the paths beneath it too.
+    /// - A path of this node's own id: the claim is a no-op.
+    /// - A path the peer owns by the node's
+    ///   [`paths`](crate::NodeConfig::paths), as
+    ///   [`may_claim`](moq_ext_access::may_claim) checks. The claim is
+    ///   recorded even while the peer's grant already lets it publish there,
+    ///   so it keeps the path if a re-decide narrows the grant.
+    /// - A path the peer does not own but may publish at after the ownership
+    ///   clamp: the claim is a no-op.
+    ///
+    /// Nothing else is claimable: not a bare `live/<id>`, not a path outside
+    /// the rule's domain, and not a member's path under a
+    /// [`PeerGroupRoots`](crate::PeerGroupRoots) area.
     ///
     /// # Errors
     ///
@@ -104,7 +108,7 @@ impl Node {
         if peer == self.shared.id {
             return Ok(unrecorded());
         }
-        if self.shared.paths.owner_of(path.as_str()) != Some(peer) {
+        if !may_claim(&*self.shared.paths, &peer, path.as_str()) {
             // The grant alone allows the path, so there is nothing to keep.
             if granted() {
                 return Ok(unrecorded());

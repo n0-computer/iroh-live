@@ -50,6 +50,8 @@
 //!   picked by the `crypto-*` features. [`MinimalPreset`] sets only it.
 //! - [`LivePaths`]: the `<root>/<peer>/<name>` [`PathConvention`], which a
 //!   node uses unless [`NodeConfig::with_paths`] sets another.
+//!   [`PeerGroupRoots`] is the ownership rule of an area of peer group
+//!   roots, such as `rooms`, for a media relay that serves their members.
 //!
 //! Every link runs a connection monitor, and [`Subscription::serving_link`]
 //! returns its latest [`NetworkSample`], with the rates bytes arrive and leave
@@ -155,7 +157,7 @@ pub use self::{
     error::Error,
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},
     node::{DECIDE_TIMEOUT, Node, NodeConfig, Reach},
-    paths::{LivePaths, PathConvention},
+    paths::{LivePaths, PathConvention, PeerGroupRoots},
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, PublishBuilder, WeakPublication},
     relay::{Refusal, RelayConfig, RelayLink, RelayStatus},

@@ -39,6 +39,7 @@ use iroh_live_node::{
     BroadcastTicket, Grant, LivePaths, Node, NodeConfig, PathClaim, PathConvention, PathOwnership,
     Subscription, policy,
 };
+use moq_ext_access::may_claim;
 use moq_net::{Path, Prefix, Prefixes, SessionError};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
@@ -46,7 +47,7 @@ use n0_watcher::Watcher;
 use tokio::{sync::watch, task::JoinSet, time::Instant};
 use tracing::{debug, info, warn};
 
-use crate::{Error, paths};
+use crate::Error;
 
 /// How long to wait for the publisher's broadcast to resolve.
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -277,6 +278,10 @@ impl PathOwnership<EndpointId> for PullPaths {
 
     fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
         self.0.owned_paths(peer)
+    }
+
+    fn owned_paths_in(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
+        self.0.owned_paths_in(peer, within)
     }
 
     fn owner_of(&self, path: &str) -> Option<EndpointId> {
@@ -792,7 +797,7 @@ impl PublisherClaim {
         // Only a path the relay's rule gives the publisher. A path elsewhere
         // that names it, such as `demo/<peer>/x` under a public area, would
         // let the publisher announce where no grant lets it publish.
-        if !paths::owns(&*shared.paths, ticket) {
+        if !may_claim(&*shared.paths, &publisher, ticket.path().as_str()) {
             return Err(e!(Error::NotOwner {
                 path: ticket.path().clone(),
                 peer: publisher,
@@ -886,15 +891,17 @@ mod tests {
 
     #[test]
     fn owner_accepts_only_canonical_live_paths() {
-        let paths = paths::default_paths();
+        let paths = crate::paths::default_paths();
         let owner = |path: &Path| paths.owner_of(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[4; 32]).public();
         assert_eq!(owner(&path(&format!("live/{peer}/cam"))), Some(peer));
         assert_eq!(owner(&path(&format!("live/{peer}/cam/hd"))), Some(peer));
-        // Room broadcasts never go to a relay, so no peer owns a room path here.
+        // A room path names its member, but a pull never claims it.
         let room = iroh_live::rooms::RoomTicket::generate().room_id();
-        assert_eq!(owner(&path(&format!("rooms/{room}/{peer}/cam"))), None);
+        let room_path = path(&format!("rooms/{room}/{peer}/cam"));
+        assert_eq!(owner(&room_path), Some(peer));
+        assert!(!may_claim(&*paths, &peer, room_path.as_str()));
         assert_eq!(owner(&path(&format!("rooms/{peer}/{room}/cam"))), None);
         assert_eq!(owner(&path("fleet/robot/cam")), None);
         assert_eq!(owner(&path(&format!("live/{peer}"))), None);

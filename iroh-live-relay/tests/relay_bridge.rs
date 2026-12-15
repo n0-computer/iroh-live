@@ -1171,7 +1171,7 @@ async fn the_shipped_relay_refuses_forged_paths() {
         .expect("publish");
     let _own = counter(own.broadcast(), 0);
     let forged_path = format!("live/{alice}/cam");
-    let room_path = format!("rooms/{alice}/topic/cam");
+    let room_path = format!("rooms/abc/{alice}/cam");
     let forged = mallory
         .publish_at(forged_path.as_str())
         .build::<moq_net::broadcast::Producer>()
@@ -1258,7 +1258,7 @@ async fn a_browser_cannot_publish_under_a_dialed_iroh_path() {
 
     let alice = iroh::SecretKey::generate().public();
     let mut held = Vec::new();
-    for dialed in [format!("live/{alice}"), format!("rooms/{alice}/topic")] {
+    for dialed in [format!("live/{alice}"), format!("rooms/abc/{alice}")] {
         let browser = moq_tokio::origin::spawn();
         held.push(
             browser
@@ -1303,7 +1303,7 @@ async fn a_browser_cannot_publish_under_a_dialed_iroh_path() {
     announced_at(&sub_origin, "anon/hello").await;
     for path in [
         format!("live/{alice}/cam"),
-        format!("rooms/{alice}/topic/cam"),
+        format!("rooms/abc/{alice}/cam"),
     ] {
         assert!(
             !routed_soon(&sub_origin, &path).await,
@@ -1519,6 +1519,46 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
     bob.shutdown().await;
     alice.shutdown().await;
     drop(link);
+}
+
+/// A token for a room lets each holder publish at its own paths in the room alone.
+///
+/// Mallory holds a token for the room, and publishes at her own path there
+/// and at Alice's, so she cannot announce at another member's path.
+#[tokio::test]
+async fn a_room_token_publishes_only_at_the_holders_own_room_paths() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).start().await;
+    let room = "rooms/abc";
+    let alice = iroh::SecretKey::generate().public();
+    let (_mallory_endpoint, mallory) = relay_node().await;
+
+    let own_path = format!("{room}/{}/cam", mallory.id());
+    let forged_path = format!("{room}/{alice}/screen");
+    let own = mallory
+        .publish_at(own_path.as_str())
+        .build::<moq_net::broadcast::Producer>()
+        .expect("publish");
+    let _own = counter(own.broadcast(), 0);
+    let forged = mallory
+        .publish_at(forged_path.as_str())
+        .build::<moq_net::broadcast::Producer>()
+        .expect("publish at alice's room path");
+    let _forged = counter(forged.broadcast(), 0);
+    let token = jwt(&keys, claims(&[room], &[room]));
+    let _mallory_link = mallory
+        .attach_relay(
+            RelayConfig::iroh(relay.iroh_id).with_token(token.parse().expect("not empty")),
+        )
+        .expect("attach");
+    routed(&relay.cluster.origin.consume(), &own_path).await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, &forged_path).await,
+        "the relay took a broadcast at a room member's path from another token holder"
+    );
+
+    mallory.shutdown().await;
 }
 
 /// A token in an `iroh://` URL's query is presented as the connection credential.
@@ -2383,14 +2423,14 @@ async fn a_relay_with_a_key_and_a_principal_takes_either() {
     chain_holder.shutdown().await;
 }
 
-/// On a private relay, a token's publish grant reaches `live/` only at the holder's own paths, and never `rooms/`.
+/// On a private relay, a token for every path publishes under `live/` only at the holder's own paths, and nothing under `rooms/`.
 ///
 /// A chain with `write` on every path and a JWT that publishes `''` publish
 /// at the holder's own paths, never at another publisher's, so a viewer of
 /// that publisher's ticket never reads a forgery. A browser has no own
 /// paths, so its JWT publishes nothing there.
 #[tokio::test]
-async fn a_token_publishes_under_live_only_at_its_own_paths_and_never_under_rooms() {
+async fn a_token_for_every_path_publishes_only_at_its_own_live_paths() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let team = iroh::SecretKey::generate();
@@ -2412,15 +2452,15 @@ async fn a_token_publishes_under_live_only_at_its_own_paths_and_never_under_room
         ("jwt", &jwt_holder, jwt(&keys, claims(&[""], &[""]))),
     ] {
         let (own, _own) = publish_own(holder, name);
-        let own_room = format!("rooms/{}/topic/{name}", holder.id());
+        let own_room = format!("rooms/abc/{}/{name}", holder.id());
         let _own_room = publish_at(holder, &own_room);
         let forged = live_path(victim, name);
-        let forged_room = format!("rooms/{victim}/topic/{name}");
+        let forged_room = format!("rooms/abc/{victim}/{name}");
         let _forged = publish_at(holder, &forged);
         let _forged_room = publish_at(holder, &forged_room);
         let _link = attach_with_token(holder, &relay, Some(token));
         routed(&relay.cluster.origin.consume(), &own).await;
-        // Room broadcasts never go to a relay, so not even its own room path.
+        // A grant of every path names no room, so not even its own room path.
         for path in [forged, forged_room, own_room] {
             assert!(
                 !routed_soon(&relay.cluster.origin, &path).await,

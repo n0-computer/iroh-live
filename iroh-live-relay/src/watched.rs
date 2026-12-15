@@ -6,9 +6,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use iroh::EndpointId;
 use moq_auth::KeySet;
-use moq_ext_access::policy::{Decision, Event, JwtVerifier, PeerRequest, Rejection, TokenVerifier};
+use moq_ext_access::policy::{Event, JwtVerifier, Rejection};
 use moq_net::SessionError;
 use n0_error::e;
 use tracing::{info, warn};
@@ -131,21 +130,14 @@ impl KeyFile {
         false
     }
 
-    /// Verifies a JWT with the keys last read.
-    ///
-    /// While the file is unusable a new session is refused with the
-    /// retryable [`unavailable`] code. A live session uses the keys last read
-    /// and closes once the file is gone.
-    pub(crate) fn verify(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
-        self.verifier(request.event())?.verify(token, request)
-    }
-
     /// Returns the keys to verify a token with for `event`.
+    ///
+    /// A live session uses the keys last read, until the file is gone.
     ///
     /// # Errors
     ///
-    /// Rejects a new session while the file is unusable, and a live one once
-    /// the file is gone.
+    /// Rejects a new session while the file is unusable, with the retryable
+    /// [`unavailable`] code, and a live one once the file is gone.
     pub(crate) fn verifier(&self, event: Event) -> Result<JwtVerifier, Rejection> {
         let current = self.current.read().expect("poisoned");
         let new = event == Event::Connect;
@@ -216,6 +208,8 @@ fn parse_keys(text: &str) -> Result<KeySet, moq_auth::Error> {
 
 #[cfg(test)]
 mod tests {
+    use moq_ext_access::policy::{PeerRequest, TokenVerifier};
+
     use super::*;
 
     /// Generates a JWK as `--auth-key` takes it.
@@ -258,16 +252,20 @@ mod tests {
             }
             assert!(!keys.refresh(), "{case}");
             assert!(!keys.refresh(), "{case}: unchanged");
-            keys.verify(&token, &request(Event::Connect))
+            keys.verifier(Event::Connect)
+                .and_then(|keys| keys.verify(&token, &request(Event::Connect)))
                 .expect_err(case);
-            keys.verify(&token, &request(Event::Reauthorize))
+            keys.verifier(Event::Reauthorize)
+                .and_then(|keys| keys.verify(&token, &request(Event::Reauthorize)))
                 .expect(case);
             if contents.is_none() {
                 std::fs::remove_dir(&path).expect("removes");
             }
             key.to_file(&path).expect("writes");
             assert!(keys.refresh(), "{case}: usable again");
-            keys.verify(&token, &request(Event::Connect)).expect(case);
+            keys.verifier(Event::Connect)
+                .and_then(|keys| keys.verify(&token, &request(Event::Connect)))
+                .expect(case);
         }
     }
 

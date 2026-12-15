@@ -47,7 +47,7 @@ pub enum Error {
     /// A session asked for a ticket whose peer does not own the ticket's path.
     ///
     /// The relay serves only a ticket whose path is its peer's own,
-    /// `live/<peer>/<name>`.
+    /// `live/<peer>/<name>`, and never a room member's path.
     #[error("{} does not own {path}", peer.fmt_short())]
     NotOwner { path: Path, peer: EndpointId },
     /// The media relay already holds as many pulls as its limits allow.

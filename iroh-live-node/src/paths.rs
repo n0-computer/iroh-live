@@ -200,6 +200,95 @@ impl PathOwnership<EndpointId> for LivePaths {
     }
 }
 
+/// A rule for an area of peer group roots, such as `rooms`, each root keeping a member to `<root>/<its id>`.
+///
+/// Its domain is the prefix. Every `<prefix>/<group>` beneath it is a peer
+/// group root, and `<prefix>/<group>/<id>/...` belongs to `<id>`.
+///
+/// A grant cannot name every root, so
+/// [`owned_paths`](PathOwnership::owned_paths) lists none, and a peer owns
+/// paths here only beneath a grant that names a root:
+/// [`owned_paths_in`](PathOwnership::owned_paths_in) cuts its
+/// `<prefix>/<group>` to `<prefix>/<group>/<peer>`.
+///
+/// A media relay that admits room members uses this rule. A node with this
+/// rule hosts no peer group beneath its prefix.
+///
+/// # Examples
+///
+/// ```
+/// use iroh_live_node::{PathOwnership, PeerGroupRoots, moq_net::Prefixes};
+///
+/// let rooms = PeerGroupRoots::new("rooms".parse()?);
+/// let peer = iroh::SecretKey::generate().public();
+/// let room: Prefixes = ["rooms/abc".parse()?].into_iter().collect();
+/// let own = rooms.owned_paths_in(&peer, &room);
+/// assert!(own.matches(&format!("rooms/abc/{peer}/cam")));
+/// assert_eq!(rooms.owner_of(&format!("rooms/abc/{peer}/cam")), Some(peer));
+/// assert!(rooms.owned_paths_in(&peer, &Prefixes::all()).is_empty());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PeerGroupRoots {
+    prefix: Prefix,
+}
+
+impl PeerGroupRoots {
+    /// Creates the rule for the peer group roots directly beneath `prefix`.
+    #[must_use]
+    pub fn new(prefix: Prefix) -> Self {
+        Self { prefix }
+    }
+
+    /// Returns the convention of the root that `path` lies at or beneath, `None` outside the area or above every root.
+    fn root_of(&self, path: &str) -> Option<LivePaths> {
+        let rest = match self.prefix.is_empty() {
+            true => path,
+            false => path.strip_prefix(self.prefix.as_str())?.strip_prefix('/')?,
+        };
+        let group = rest.split('/').next().filter(|group| !group.is_empty())?;
+        let root = match self.prefix.is_empty() {
+            true => group.to_owned(),
+            false => format!("{}/{group}", self.prefix),
+        };
+        Some(LivePaths::with_root(root.parse().ok()?))
+    }
+}
+
+impl PathOwnership<EndpointId> for PeerGroupRoots {
+    /// Returns the prefix, which covers every root.
+    fn domain(&self) -> Prefixes {
+        Prefixes::from(self.prefix.clone())
+    }
+
+    /// Returns nothing, since a grant cannot name every root.
+    fn owned_paths(&self, _peer: &EndpointId) -> Prefixes {
+        Prefixes::new()
+    }
+
+    /// Returns `<root>/<peer>`, cut to each member of `within` at or beneath a root.
+    fn owned_paths_in(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
+        within
+            .iter()
+            .filter_map(|prefix| {
+                let own: Prefix = self
+                    .root_of(prefix.as_str())?
+                    .under_root(&peer.to_string())
+                    .parse()
+                    .ok()?;
+                Some(Prefixes::from(prefix.clone()).intersect(&Prefixes::from(own)))
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// Returns the peer whose id follows the root, for a path below `<root>/<peer>`.
+    fn owner_of(&self, path: &str) -> Option<EndpointId> {
+        let path = Path::new(path).ok()?;
+        self.root_of(path.as_str())?.owner_of(path.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
@@ -293,6 +382,65 @@ mod tests {
             None
         );
         assert_eq!(live_paths.owner_of(&format!("fleet/{peer}/cam")), None);
+    }
+
+    fn prefixes(list: &[&str]) -> Prefixes {
+        list.iter().map(|text| prefix(text)).collect()
+    }
+
+    /// Each root beneath the area keeps a peer to `<root>/<peer>`, given only beneath a grant that names the root.
+    #[test]
+    fn peer_group_roots_own_a_member_path_under_each_root() {
+        let rooms = PeerGroupRoots::new(prefix("rooms"));
+        let (peer, other) = (id(), id());
+        assert!(rooms.owned_paths(&peer).is_empty());
+        assert_eq!(
+            rooms.owned_paths_in(&peer, &prefixes(&["rooms/abc", "rooms/xyz/sub", "studio"])),
+            prefixes(&[&format!("rooms/abc/{peer}")]),
+        );
+        assert_eq!(
+            rooms.owned_paths_in(&peer, &prefixes(&[&format!("rooms/abc/{peer}/cam")])),
+            prefixes(&[&format!("rooms/abc/{peer}/cam")]),
+        );
+        for within in ["", "rooms", "roomsx/abc", &format!("rooms/abc/{other}")] {
+            let own = rooms.owned_paths_in(&peer, &prefixes(&[within]));
+            assert!(own.is_empty(), "{within:?}: {own:?}");
+        }
+        for path in [
+            format!("rooms/abc/{peer}/cam"),
+            format!("rooms/abc/{peer}/cam/hd"),
+        ] {
+            assert_eq!(rooms.owner_of(&path), Some(peer), "{path}");
+        }
+        for path in [
+            format!("rooms/abc/{peer}"),
+            format!("rooms/{peer}/cam"),
+            format!("rooms/abc/def/{peer}/cam"),
+            format!("/rooms//abc/{peer}/cam"),
+            format!("live/{peer}/cam"),
+        ] {
+            assert_eq!(rooms.owner_of(&path), None, "{path}");
+        }
+        // The agreement the trait asks for: what a peer gets, its owner_of names it.
+        for own in rooms
+            .owned_paths_in(&peer, &prefixes(&["rooms/abc"]))
+            .iter()
+        {
+            assert_eq!(rooms.owner_of(&format!("{own}/cam")), Some(peer));
+        }
+    }
+
+    /// An empty prefix makes every first segment a root.
+    #[test]
+    fn peer_group_roots_at_the_empty_prefix_take_the_first_segment() {
+        let rule = PeerGroupRoots::new(Prefix::all());
+        let peer = id();
+        assert_eq!(
+            rule.owned_paths_in(&peer, &prefixes(&["party"])),
+            prefixes(&[&format!("party/{peer}")]),
+        );
+        assert!(rule.owned_paths_in(&peer, &Prefixes::all()).is_empty());
+        assert_eq!(rule.owner_of(&format!("party/{peer}/cam")), Some(peer));
     }
 
     #[test]

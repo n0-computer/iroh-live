@@ -33,6 +33,7 @@ These docs use each term below in one meaning only.
 | Path convention | Where a publisher's broadcast `name` goes (`PathConvention`). A node names its broadcasts with one, `LivePaths` (`live/<id>/<name>`) unless `NodeConfig::with_paths` sets another. See [Paths and tickets](../concepts/paths.md) |
 | Pattern | A path with wildcards, `*` for one segment and `**` for the rest, as moq-auth writes token claims. iroh-live reads `foo/**` as the prefix `foo`, and refuses a token claim with any other wildcard. Grants take prefixes |
 | Peer group | A member list bound to a path root, on one node. Not a MoQ group. See [Peer groups](../concepts/peer-groups.md) |
+| Peer group roots | An ownership rule whose every `<prefix>/<group>` is a peer group root, where a member owns `<root>/<its id>` (`PeerGroupRoots`). A grant then reaches a root only where it names it. The media relay keeps `rooms/` this way |
 | Player | Decodes a subscribed broadcast, picks a rendition, and keeps audio and video in step |
 | Policy | What decides which peers may connect, and with which grant. See [Access control](../concepts/access.md) |
 | Prefix | A path that covers itself and every path beneath it, as a grant names what a peer may read or publish. The empty prefix covers every path |

@@ -7,8 +7,9 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::PathOwnership;
-use moq_ext_access::policy::{
-    Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier,
+use moq_ext_access::{
+    clamp_publish,
+    policy::{Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier},
 };
 
 use crate::{Config, OwnPaths, watched::KeyFile};
@@ -64,6 +65,13 @@ impl IrohTokens {
     }
 
     /// Verifies a JWT with the key file.
+    ///
+    /// The grant is the token's at the dialed path, which names only that
+    /// subtree: a token over `""` dialed at `/rooms/<room>` grants
+    /// `rooms/<room>` as if the token named the room. So inside the rule's
+    /// domain the grant is cut to the own paths beneath the token's own
+    /// prefixes, as decided at `/`, which name a room only where the token
+    /// does.
     fn verify_jwt(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
         let keys = self
             .keys
@@ -74,7 +82,18 @@ impl IrohTokens {
                 "a JWT never makes this relay pull; an rcan chain with the use verb does",
             ));
         }
-        keys.verify(token, request)
+        // One verifier for both checks, so a key reload between them cannot
+        // turn a valid token into a refusal with the wrong code.
+        let verifier = keys.verifier(request.event())?;
+        let mut grant = verifier.verify(token, request)?;
+        let named = verifier
+            .verify_grant(token, "")
+            .map_err(|err| Rejection::new(format!("invalid token: {err}")))?
+            .publish
+            .path;
+        let own = self.paths.owned_paths_in(request.peer(), &named);
+        grant.publish = clamp_publish(&grant.publish, &self.paths.domain(), &own);
+        Ok(grant)
     }
 
     /// Verifies a chain with the principal that issued it.
@@ -248,7 +267,7 @@ mod tests {
         assert!(!granted(&tokens(&[team.public()], false)).allows_publish(&own));
         let grant = granted(&tokens(&[team.public()], true));
         assert!(grant.allows_publish(&own));
-        assert!(!grant.allows_publish(&format!("rooms/{}/topic/cam", device.public())));
+        assert!(!grant.allows_publish(&format!("rooms/abc/{}/cam", device.public())));
         assert!(!grant.allows_publish(&format!("live/{}/cam", key(9).public())));
     }
 

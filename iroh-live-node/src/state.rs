@@ -448,6 +448,9 @@ impl State {
             }
             domain.extend(root);
         }
+        // Own paths the rule cannot list, such as under a `PeerGroupRoots`
+        // area, beneath the prefixes the grant names.
+        own.extend(self.paths.owned_paths_in(peer, &grant.publish));
         let clamped = moq_ext_access::clamp_publish(&grant.publish, &domain, &own);
         if clamped != grant.publish {
             // Runs for every link on each publication or audience change.
