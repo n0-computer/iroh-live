@@ -194,9 +194,9 @@ pub enum Error {
         #[error(source, std_err)]
         source: crate::peer_group::HintError,
     },
-    /// A node with the forwarder role cannot forward for its site.
-    #[error("site forwarding needs a node without the forwarder role")]
-    ForwarderSiteForwarding,
+    /// A node in the media relay role cannot forward for its site.
+    #[error("site forwarding needs a node outside the media relay role")]
+    MediaRelayRoleSiteForwarding,
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,

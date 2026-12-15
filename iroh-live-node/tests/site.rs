@@ -1,0 +1,554 @@
+//! Site forwarding: members at one site read remote members through one of them.
+//!
+//! [`Lab`] names sites and admits members, independent of the machine's addresses.
+
+mod common;
+
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use bytes::Bytes;
+use common::{MAX_AGE, TestNode, eventually, publish_from, read_counter, reading, step};
+use iroh::EndpointId;
+use iroh_live_node::{
+    Grant, NodeConfig, Publication, Source, Subscription,
+    peer_group::{LinkView, PeerGroup, PeerGroupOptions, SiteContext, SiteId, SiteRule},
+    policy::{self, Open, PeerRequest, Rejection},
+};
+use moq_net::track;
+use n0_future::task::AbortOnDropHandle;
+use n0_tracing_test::traced_test;
+use n0_watcher::Watcher;
+
+/// The root of the test peer group.
+const ROOT: &str = "party";
+
+/// Where each member counts from, so a read shows whose broadcast it got.
+const COUNT_STEP: u64 = 1_000_000_000;
+
+/// A site rule that names the site, and admits the peers it lists while this node holds a connection with them.
+#[derive(Debug, Clone)]
+struct Lab {
+    site: &'static str,
+    /// The peers the rule admits at all, or `None` for every one.
+    trusted: Option<BTreeSet<EndpointId>>,
+    /// Whether the node may be its site's ingress.
+    ingress: bool,
+}
+
+impl Lab {
+    /// Returns the rule of a node at site `site`.
+    fn at(site: &'static str) -> Self {
+        Self {
+            site,
+            trusted: None,
+            ingress: true,
+        }
+    }
+}
+
+impl SiteRule for Lab {
+    fn local_site(&self, ctx: &SiteContext<'_>) -> Option<SiteId> {
+        Some(SiteId::named(ctx.root(), self.site))
+    }
+
+    fn shares_site(&self, peer: EndpointId, link: &LinkView<'_>, _ctx: &SiteContext<'_>) -> bool {
+        self.trusted
+            .as_ref()
+            .is_none_or(|trusted| trusted.contains(&peer))
+            && link.selected().is_some()
+    }
+}
+
+/// A member: its node and its handle on the peer group.
+struct Member {
+    node: TestNode,
+    group: PeerGroup,
+}
+
+impl Member {
+    fn id(&self) -> EndpointId {
+        self.node.id()
+    }
+
+    /// Returns the path of `member`'s camera.
+    fn cam_of(&self, member: EndpointId) -> moq_net::Path {
+        self.group.path_for(member, "cam").expect("a path")
+    }
+
+    /// Returns the members this member pulls for its site.
+    fn pulls(&self) -> BTreeSet<EndpointId> {
+        self.group.site().get().ingress_for
+    }
+}
+
+/// Spawns one member per rule, a member without site forwarding for `None`, and exchanges their hints.
+async fn members(rules: Vec<Option<Lab>>) -> Vec<Member> {
+    let configs = rules
+        .iter()
+        .map(|_| NodeConfig::default().with_policy(Open(Grant::everything())))
+        .collect();
+    members_with(rules, configs).await
+}
+
+/// Spawns one member per rule with its node config, as [`members`] does.
+async fn members_with(rules: Vec<Option<Lab>>, configs: Vec<NodeConfig>) -> Vec<Member> {
+    let mut nodes = Vec::new();
+    for config in configs {
+        nodes.push(TestNode::spawn(config).await);
+    }
+    let ids: Vec<EndpointId> = nodes.iter().map(TestNode::id).collect();
+    let members: Vec<Member> = nodes
+        .into_iter()
+        .zip(rules)
+        .map(|(node, rule)| {
+            let options = match rule {
+                Some(rule) => PeerGroupOptions::default()
+                    .with_site_forwarding(true)
+                    .with_ingress(rule.ingress)
+                    .with_site_rule(rule),
+                None => PeerGroupOptions::default(),
+            };
+            let group = node
+                .node
+                .peer_group_with(ROOT, options)
+                .expect("a peer group");
+            group.set_members(ids.iter().copied());
+            Member { node, group }
+        })
+        .collect();
+    for from in &members {
+        let hint = from.group.local_hint().get();
+        // A member with site forwarding off has no hint.
+        if hint.is_empty() {
+            continue;
+        }
+        for to in &members {
+            if to.id() != from.id() {
+                to.group.apply_hint(from.id(), &hint).expect("a valid hint");
+            }
+        }
+    }
+    members
+}
+
+/// Waits until each of `site` admits the others, and returns the index of the one that pulls `remote`.
+async fn settled(site: &[&Member], remote: EndpointId) -> usize {
+    eventually("the site's members admit each other", || {
+        site.iter().all(|member| {
+            let admitted = member.group.site().get().members;
+            site.iter()
+                .filter(|other| other.id() != member.id())
+                .all(|other| admitted.contains(&other.id()))
+        })
+    })
+    .await;
+    let ingress: Vec<usize> = (0..site.len())
+        .filter(|n| site[*n].pulls().contains(&remote))
+        .collect();
+    assert_eq!(ingress.len(), 1, "one ingress for the remote member");
+    ingress[0]
+}
+
+/// Returns the peer of the session serving `read`.
+fn served_by(read: &Subscription) -> Option<EndpointId> {
+    read.session().map(|session| session.peer())
+}
+
+/// Reports whether `member` holds a session with `peer`.
+fn has_session(member: &Member, peer: EndpointId) -> bool {
+    member
+        .node
+        .node
+        .sessions()
+        .get()
+        .iter()
+        .any(|session| session.peer() == peer)
+}
+
+async fn shutdown(members: Vec<Member>) {
+    for member in members {
+        member.node.shutdown().await;
+    }
+}
+
+/// Three members at one site read a remote member's camera, and only the ingress pulls it.
+#[tokio::test]
+#[traced_test]
+async fn a_site_reads_a_remote_member_through_one_ingress() {
+    let members = members(vec![
+        Some(Lab::at("lab")),
+        Some(Lab::at("lab")),
+        Some(Lab::at("lab")),
+        Some(Lab::at("home")),
+    ])
+    .await;
+    let (site, carol) = (&members[..3], &members[3]);
+    let _cam = publish_from(
+        &carol.node.node,
+        carol.cam_of(carol.id()),
+        carol.group.audience(),
+        COUNT_STEP,
+    )
+    .expect("publish");
+    let ingress = settled(&site.iter().collect::<Vec<_>>(), carol.id()).await;
+    let path = site[0].cam_of(carol.id());
+    let mut reads = Vec::new();
+    for (n, member) in site.iter().enumerate() {
+        let read = step("a member reads carol", member.node.node.subscribe(&path))
+            .await
+            .expect("subscribe");
+        let expected = match n == ingress {
+            true => carol.id(),
+            false => site[ingress].id(),
+        };
+        assert_eq!(served_by(&read), Some(expected), "member {n}");
+        let counter = read_counter(&read.broadcast()).await;
+        assert!((COUNT_STEP..2 * COUNT_STEP).contains(&counter), "{counter}");
+        reads.push(read);
+    }
+    for (n, member) in site.iter().enumerate() {
+        assert_eq!(has_session(member, carol.id()), n == ingress, "member {n}");
+    }
+    drop(reads);
+    shutdown(members).await;
+}
+
+/// When the ingress leaves, a read through it moves on and does not end.
+#[tokio::test]
+#[traced_test]
+async fn a_read_moves_on_when_the_ingress_leaves() {
+    let mut members = members(vec![
+        Some(Lab::at("lab")),
+        Some(Lab::at("lab")),
+        Some(Lab::at("home")),
+    ])
+    .await;
+    let carol = members.pop().expect("carol");
+    let _cam = publish_from(
+        &carol.node.node,
+        carol.cam_of(carol.id()),
+        carol.group.audience(),
+        COUNT_STEP,
+    )
+    .expect("publish");
+    let ingress = settled(&members.iter().collect::<Vec<_>>(), carol.id()).await;
+    let gone = members.remove(ingress);
+    let reader = &members[0];
+    let path = reader.cam_of(carol.id());
+    let read = step("the reader reads carol", reader.node.node.subscribe(&path))
+        .await
+        .expect("subscribe");
+    assert_eq!(served_by(&read), Some(gone.id()));
+
+    let gone_id = gone.id();
+    gone.node.shutdown().await;
+    // The application takes the member out, as a room does.
+    let left = [reader.id(), carol.id()];
+    reader.group.set_members(left);
+    carol.group.set_members(left);
+    eventually("the read moves to carol", || {
+        served_by(&read) == Some(carol.id())
+    })
+    .await;
+    assert_ne!(served_by(&read), Some(gone_id));
+    let counter = read_counter(&read.broadcast()).await;
+    assert!((COUNT_STEP..2 * COUNT_STEP).contains(&counter), "{counter}");
+    members.push(carol);
+    shutdown(members).await;
+}
+
+/// A read that fell back to the owner moves to the site's ingress once the ingress serves the path.
+///
+/// Carol refuses the ingress at first, so the read falls back to her, and
+/// moves to the ingress once she lets it in.
+#[tokio::test]
+#[traced_test]
+async fn a_read_moves_back_to_the_ingress_once_it_serves() {
+    let refused: Arc<Mutex<BTreeSet<EndpointId>>> = Arc::default();
+    let carol_policy = {
+        let refused = refused.clone();
+        policy::from_fn(move |request: &PeerRequest| {
+            match refused.lock().expect("poisoned").contains(request.peer()) {
+                true => Err(Rejection::new("refused")),
+                false => Ok(Grant::everything()),
+            }
+        })
+    };
+    let open = || NodeConfig::default().with_policy(Open(Grant::everything()));
+    let reader = Lab {
+        ingress: false,
+        ..Lab::at("lab")
+    };
+    let members = members_with(
+        vec![Some(reader), Some(Lab::at("lab")), Some(Lab::at("home"))],
+        vec![
+            open(),
+            open(),
+            NodeConfig::default().with_policy(carol_policy),
+        ],
+    )
+    .await;
+    let (reader, ingress, carol) = (&members[0], &members[1], &members[2]);
+    // Before the first await, so the ingress never reaches carol before.
+    refused.lock().expect("poisoned").insert(ingress.id());
+    let _cam = publish_from(
+        &carol.node.node,
+        carol.cam_of(carol.id()),
+        carol.group.audience(),
+        COUNT_STEP,
+    )
+    .expect("publish");
+    let site = settled(&[reader, ingress], carol.id()).await;
+    assert_eq!(site, 1, "only the ingress pulls");
+
+    let read = step(
+        "the reader reads carol",
+        reader.node.node.subscribe(reader.cam_of(carol.id())),
+    )
+    .await
+    .expect("subscribe");
+    assert_eq!(
+        served_by(&read),
+        Some(carol.id()),
+        "the ingress cannot serve"
+    );
+
+    refused.lock().expect("poisoned").clear();
+    // The ingress redials carol after its pause, and the read finds it
+    // serving at its next probe, which backs off up to 30 seconds.
+    tokio::time::timeout(Duration::from_secs(90), async {
+        while served_by(&read) != Some(ingress.id()) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("timed out: the read moves to the ingress");
+    let counter = read_counter(&read.broadcast()).await;
+    assert!((COUNT_STEP..2 * COUNT_STEP).contains(&counter), "{counter}");
+    drop(read);
+    shutdown(members).await;
+}
+
+/// A member the site rule rejects, or a remote one, never publishes a remote member's path.
+#[tokio::test]
+#[traced_test]
+async fn a_member_the_rule_rejects_never_serves_a_forwarded_path() {
+    // Alice trusts nobody at her site, so she must read carol and dan directly.
+    let mut members = members(vec![
+        Some(Lab {
+            trusted: Some(BTreeSet::new()),
+            ..Lab::at("lab")
+        }),
+        Some(Lab::at("lab")),
+        Some(Lab::at("home")),
+        Some(Lab::at("home")),
+    ])
+    .await;
+    let (carol, dan) = (members[2].id(), members[3].id());
+    let alice = members.remove(0);
+    let _cams: Vec<_> = members[1..]
+        .iter()
+        .enumerate()
+        .map(|(n, member)| {
+            publish_from(
+                &member.node.node,
+                member.cam_of(member.id()),
+                member.group.audience(),
+                (n as u64 + 1) * COUNT_STEP,
+            )
+            .expect("publish")
+        })
+        .collect();
+    eventually("eve admits alice", || {
+        members[0].group.site().get().members.contains(&alice.id())
+    })
+    .await;
+    assert!(alice.group.site().get().members.is_empty());
+
+    for (owner, n) in [(carol, 1), (dan, 2)] {
+        let read = step(
+            "alice reads a remote member",
+            alice.node.node.subscribe(alice.cam_of(owner)),
+        )
+        .await
+        .expect("subscribe");
+        assert_eq!(served_by(&read), Some(owner));
+        let counter = read_counter(&read.broadcast()).await;
+        assert!((n * COUNT_STEP..(n + 1) * COUNT_STEP).contains(&counter));
+    }
+    for session in alice.node.node.sessions().get() {
+        let grant = session.grant();
+        for owner in [carol, dan] {
+            if owner != session.peer() {
+                assert!(
+                    !grant.allows_publish(alice.cam_of(owner).as_str()),
+                    "{} may publish {owner}'s path",
+                    session.peer().fmt_short()
+                );
+            }
+        }
+    }
+    members.push(alice);
+    shutdown(members).await;
+}
+
+/// Each forwarded read serves its own owner's broadcast, and `Source::Direct` reads the owner only.
+#[tokio::test]
+#[traced_test]
+async fn each_forwarded_read_serves_its_own_owner() {
+    let members = members(vec![
+        Some(Lab::at("lab")),
+        Some(Lab::at("lab")),
+        Some(Lab::at("home")),
+        Some(Lab::at("home")),
+    ])
+    .await;
+    let (site, remote) = members.split_at(2);
+    let _cams: Vec<_> = remote
+        .iter()
+        .enumerate()
+        .map(|(n, member)| {
+            publish_from(
+                &member.node.node,
+                member.cam_of(member.id()),
+                member.group.audience(),
+                (n as u64 + 1) * COUNT_STEP,
+            )
+            .expect("publish")
+        })
+        .collect();
+    for (n, owner) in remote.iter().enumerate() {
+        let ingress = settled(&site.iter().collect::<Vec<_>>(), owner.id()).await;
+        let reader = &site[1 - ingress];
+        let path = reader.cam_of(owner.id());
+        let read = step(
+            "the reader reads a remote member",
+            reader.node.node.subscribe(&path),
+        )
+        .await
+        .expect("subscribe");
+        assert_eq!(served_by(&read), Some(site[ingress].id()));
+        let n = n as u64 + 1;
+        let counter = read_counter(&read.broadcast()).await;
+        assert!(
+            (n * COUNT_STEP..(n + 1) * COUNT_STEP).contains(&counter),
+            "{counter} is not member {n}'s"
+        );
+        let direct = step(
+            "the reader reads the owner only",
+            reader.node.node.subscribe(&path).source(Source::Direct),
+        )
+        .await
+        .expect("subscribe");
+        assert_eq!(served_by(&direct), Some(owner.id()));
+    }
+    shutdown(members).await;
+}
+
+/// A reader at a site whose other member has site forwarding off reads the remote member directly.
+#[tokio::test]
+#[traced_test]
+async fn mixed_settings_read_directly() {
+    let members = members(vec![Some(Lab::at("lab")), None, None]).await;
+    let (bob, carol) = (&members[0], &members[2]);
+    let _cam = publish_from(
+        &carol.node.node,
+        carol.cam_of(carol.id()),
+        carol.group.audience(),
+        COUNT_STEP,
+    )
+    .expect("publish");
+    assert!(members[1].group.local_hint().get().is_empty());
+    let read = step(
+        "bob reads carol",
+        bob.node.node.subscribe(bob.cam_of(carol.id())),
+    )
+    .await
+    .expect("subscribe");
+    assert_eq!(served_by(&read), Some(carol.id()));
+    assert!(bob.group.site().get().ingress_for.is_empty());
+    shutdown(members).await;
+}
+
+/// When the reader leaves the ingress's plan, the ingress stops pulling the remote member's broadcast.
+///
+/// Carol refuses the reader, so only the ingress pulls from her.
+#[tokio::test]
+#[traced_test]
+async fn the_pull_stops_when_the_reader_leaves_the_plan() {
+    let refused: Arc<Mutex<BTreeSet<EndpointId>>> = Arc::default();
+    let carol_policy = {
+        let refused = refused.clone();
+        policy::from_fn(move |request: &PeerRequest| {
+            match refused.lock().expect("poisoned").contains(request.peer()) {
+                true => Err(Rejection::new("refused")),
+                false => Ok(Grant::everything()),
+            }
+        })
+    };
+    let open = || NodeConfig::default().with_policy(Open(Grant::everything()));
+    let members = members_with(
+        vec![
+            Some(Lab::at("lab")),
+            Some(Lab::at("lab")),
+            Some(Lab::at("home")),
+        ],
+        vec![
+            open(),
+            open(),
+            NodeConfig::default().with_policy(carol_policy),
+        ],
+    )
+    .await;
+    let (site, carol) = (&members[..2], &members[2]);
+    let ingress = settled(&site.iter().collect::<Vec<_>>(), carol.id()).await;
+    let (ingress, reader) = (&site[ingress], &site[1 - ingress]);
+    refused.lock().expect("poisoned").insert(reader.id());
+
+    let publication: Publication = carol
+        .node
+        .node
+        .publish_at(carol.cam_of(carol.id()).as_str())
+        .audience(carol.group.audience())
+        .build()
+        .expect("publish");
+    let mut track = publication
+        .broadcast()
+        .create_track("video", track::Info::default().with_max_age(MAX_AGE))
+        .expect("a track");
+    let demand = track.demand();
+    let _writer = AbortOnDropHandle::new(tokio::spawn(async move {
+        for n in COUNT_STEP.. {
+            let frame = moq_net::frame::Frame::new(
+                moq_net::Timestamp::unscaled(n),
+                Bytes::from(n.to_be_bytes().to_vec()),
+            );
+            if track.write_frame(frame).is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }));
+
+    let read = step(
+        "the reader reads carol",
+        reader.node.node.subscribe(reader.cam_of(carol.id())),
+    )
+    .await
+    .expect("subscribe");
+    assert_eq!(served_by(&read), Some(ingress.id()));
+    read_counter(&read.broadcast()).await;
+    let _reading = reading(&read.broadcast()).await;
+    assert!(demand.wanted(), "the ingress pulls carol");
+
+    // The ingress's application takes the reader out, which leaves the
+    // ingress nobody at its site to pull carol for.
+    ingress.group.set_members([ingress.id(), carol.id()]);
+    eventually("the ingress stops pulling carol", || !demand.wanted()).await;
+    drop(read);
+    shutdown(members).await;
+}

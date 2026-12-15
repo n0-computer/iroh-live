@@ -84,6 +84,8 @@ pub(crate) struct PeerGroupEntry {
     pub(crate) members: BTreeSet<EndpointId>,
     /// Cancelled once the peer group ends, which ends every read made under it.
     pub(crate) ended: CancellationToken,
+    /// What site forwarding lets the members of this node's site do, while it is on.
+    pub(crate) site: Option<SiteGrants>,
 }
 
 impl PeerGroupEntry {
@@ -91,6 +93,20 @@ impl PeerGroupEntry {
     fn covers(&self, prefix: &Prefix) -> bool {
         self.prefix.matches(prefix.as_str())
     }
+}
+
+/// What site forwarding lets members of this node's site do, from this node's own plan and site rule.
+///
+/// The grants apply these after the clamp, and only to remote members' paths
+/// within the peer group.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SiteGrants {
+    /// The members of this node's site that its site rule admits.
+    pub(crate) admitted: BTreeSet<EndpointId>,
+    /// The remote members whose paths this node pulls and offers the admitted members.
+    pub(crate) serves: BTreeSet<EndpointId>,
+    /// The admitted member this node reads each remote member through.
+    pub(crate) through: BTreeMap<EndpointId, EndpointId>,
 }
 
 /// A direct session's grant, as the node applies it.
@@ -420,10 +436,83 @@ impl State {
         let Some(link) = self.links.get(&id) else {
             return Grant::nothing();
         };
-        match link.peer() {
-            Some(peer) => self.session_grant_for(peer, admitted(link.authorized())),
-            None => Grant::nothing(),
+        match &link.state {
+            LinkState::Direct {
+                peer,
+                media_relay_role,
+                authorized,
+            } => self.site_session_grant(peer, *media_relay_role, admitted(authorized.as_ref())),
+            LinkState::Relay { .. } => Grant::nothing(),
         }
+    }
+
+    /// Returns [`Self::session_grant_for`] with what site forwarding lets `peer` publish.
+    ///
+    /// Adds [`Self::site_publish`] after the clamp, never on a session in the
+    /// media relay role and never without a decided grant.
+    fn site_session_grant(
+        &self,
+        peer: &EndpointId,
+        media_relay_role: bool,
+        decided: Option<Grant>,
+    ) -> Grant {
+        let admitted = decided.is_some();
+        let mut grant = self.session_grant_for(peer, decided);
+        if admitted && !media_relay_role {
+            grant.publish.extend(self.site_publish(peer));
+        }
+        grant
+    }
+
+    /// Returns `<root>/<remote>` for each remote member this node reads through `peer`.
+    fn site_publish(&self, peer: &EndpointId) -> Prefixes {
+        self.site_prefixes(peer, |site| {
+            let through = site.through.iter();
+            through
+                .filter(|(_, ingress)| *ingress == peer)
+                .map(|(remote, _)| *remote)
+                .collect()
+        })
+    }
+
+    /// Returns `<root>/<remote>` for each remote member this node pulls for its site.
+    fn site_subscribe(&self, peer: &EndpointId) -> Prefixes {
+        self.site_prefixes(peer, |site| site.serves.iter().copied().collect())
+    }
+
+    /// Returns `<root>/<remote>` for each member `remotes` picks, in each peer group whose site rule admits member `peer`.
+    fn site_prefixes(
+        &self,
+        peer: &EndpointId,
+        remotes: impl Fn(&SiteGrants) -> Vec<EndpointId>,
+    ) -> Prefixes {
+        let mut prefixes = Prefixes::new();
+        for peer_group in self.peer_groups.values() {
+            let Some(site) = &peer_group.site else {
+                continue;
+            };
+            if !peer_group.members.contains(peer) || !site.admitted.contains(peer) {
+                continue;
+            }
+            for remote in remotes(site) {
+                if remote != *peer && peer_group.members.contains(&remote) {
+                    prefixes.extend(peer_group.paths.owned_paths(&remote, &Prefixes::all()));
+                }
+            }
+        }
+        prefixes
+    }
+
+    /// Returns the admitted member of this node's site that it reads `path` through, if the plan names one.
+    pub(crate) fn site_ingress_for(&self, path: &Path) -> Option<EndpointId> {
+        let (_, peer_group) = self.peer_group_at(path)?;
+        let site = peer_group.site.as_ref()?;
+        let owner = peer_group.paths.owner_of(path.as_str())?;
+        let ingress = *site.through.get(&owner)?;
+        (peer_group.members.contains(&owner)
+            && peer_group.members.contains(&ingress)
+            && site.admitted.contains(&ingress))
+        .then_some(ingress)
     }
 
     /// Returns the session grant of `peer` from `decided`, the policy's grant.
@@ -627,12 +716,17 @@ impl State {
         media_relay_role: bool,
         authorized: Option<&Authorized>,
     ) -> auth::Grant {
-        let session = self.session_grant_for(peer, admitted(authorized));
+        let decided = admitted(authorized);
+        let offers_site = decided.is_some() && !media_relay_role;
+        let session = self.site_session_grant(peer, media_relay_role, decided);
         let role = match media_relay_role {
             true => LinkRole::MediaRelay,
             false => LinkRole::Direct(peer),
         };
         let mut grant = self.moq_grant(role, &session, &Prefixes::new());
+        if offers_site {
+            grant.subscribe.extend(self.site_subscribe(peer));
+        }
         grant.expires = authorized.and_then(|authorized| authorized.expires);
         grant
     }
@@ -783,6 +877,19 @@ impl State {
         debug!(root = %peer_group.root, members = members.len(), "peer group members changed");
         peer_group.members = members;
         self.refresh_peer_group_audiences(id);
+        self.authorize_all();
+    }
+
+    /// Replaces what site forwarding lets the members of peer group `id` do, and re-authorizes every link.
+    pub(crate) fn set_site_grants(&mut self, id: PeerGroupId, site: Option<SiteGrants>) {
+        let Some(peer_group) = self.peer_groups.get_mut(&id) else {
+            return;
+        };
+        if peer_group.site == site {
+            return;
+        }
+        debug!(root = %peer_group.root, ?site, "site grants changed");
+        peer_group.site = site;
         self.authorize_all();
     }
 
@@ -1368,6 +1475,7 @@ mod tests {
                 group: Weak::new(),
                 members: members.iter().copied().collect(),
                 ended: CancellationToken::new(),
+                site: None,
             },
         );
     }
@@ -1802,5 +1910,276 @@ mod tests {
             grant.publish,
             "the session reports the grant its link applies"
         );
+    }
+
+    #[test]
+    fn a_media_relay_role_session_publishes_only_its_own_paths_under_a_root() {
+        let mut state = State::default();
+        let (member, other) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        add_peer_group(&mut state, &[member, other]);
+        add(
+            &mut state,
+            LinkId(1),
+            media_relay_role(member, Grant::everything()),
+        );
+        let grant = grant_of(&state, LinkId(1));
+        assert!(grant.publish.matches(&format!("party/{member}/cam")));
+        assert!(!grant.publish.matches(&format!("party/{other}/cam")));
+        assert!(!grant.publish.matches("party/cam"));
+    }
+
+    /// Four members of [`PEER_GROUP`]: `ingress` and `reader` share a site, `remote` and `other` do not.
+    struct Site {
+        ingress: EndpointId,
+        reader: EndpointId,
+        remote: EndpointId,
+        other: EndpointId,
+    }
+
+    impl Site {
+        fn new() -> Self {
+            Self {
+                ingress: SecretKey::generate().public(),
+                reader: SecretKey::generate().public(),
+                remote: SecretKey::generate().public(),
+                other: SecretKey::generate().public(),
+            }
+        }
+
+        /// Returns the four members.
+        fn members(&self) -> [EndpointId; 4] {
+            [self.ingress, self.reader, self.remote, self.other]
+        }
+
+        /// Returns the paths of `member`'s camera and of the root itself.
+        fn cam(member: EndpointId) -> String {
+            format!("party/{member}/cam")
+        }
+    }
+
+    /// The reader's side: it reads `remote` through `ingress`, and admits it.
+    fn reads_through(site: &Site) -> SiteGrants {
+        SiteGrants {
+            admitted: BTreeSet::from([site.ingress]),
+            serves: BTreeSet::new(),
+            through: BTreeMap::from([(site.remote, site.ingress)]),
+        }
+    }
+
+    /// The reader lets its site's ingress publish exactly the planned remote member's paths.
+    #[test]
+    fn the_reader_lets_its_ingress_publish_only_the_planned_remote_paths() {
+        let site = Site::new();
+        let mut state = State::default();
+        add_peer_group(&mut state, &site.members());
+        add(
+            &mut state,
+            LinkId(1),
+            direct_with(site.ingress, Grant::everything()),
+        );
+        add(
+            &mut state,
+            LinkId(2),
+            direct_with(site.other, Grant::everything()),
+        );
+        let before = grant_of(&state, LinkId(1));
+        assert!(!before.publish.matches(&Site::cam(site.remote)));
+
+        state.set_site_grants(PEER_GROUP, Some(reads_through(&site)));
+        let grant = grant_of(&state, LinkId(1));
+        assert!(grant.publish.matches(&Site::cam(site.remote)));
+        assert!(
+            grant.publish.matches(&Site::cam(site.ingress)),
+            "its own paths"
+        );
+        for path in [
+            Site::cam(site.other),
+            Site::cam(site.reader),
+            "party/cam".to_owned(),
+            "party".to_owned(),
+            "elsewhere/cam".to_owned(),
+        ] {
+            assert!(!grant.publish.matches(&path), "{path}");
+        }
+        assert_eq!(state.session_grant(LinkId(1)).publish, grant.publish);
+        let unrelated = grant_of(&state, LinkId(2));
+        assert!(!unrelated.publish.matches(&Site::cam(site.remote)));
+        assert_eq!(
+            state.site_ingress_for(&Path::new(&Site::cam(site.remote)).expect("a path")),
+            Some(site.ingress)
+        );
+        assert_eq!(
+            state.site_ingress_for(&Path::new(&Site::cam(site.other)).expect("a path")),
+            None
+        );
+
+        state.set_site_grants(PEER_GROUP, None);
+        assert_eq!(
+            grant_of(&state, LinkId(1)).publish,
+            before.publish,
+            "site forwarding off"
+        );
+    }
+
+    /// The reader's exception needs the site rule's admission, membership, a decided grant and a plain session.
+    #[test]
+    fn the_reader_lets_nobody_else_publish_a_remote_path() {
+        let site = Site::new();
+        let outsider = SecretKey::generate().public();
+        let remote = Site::cam(site.remote);
+        let cases: Vec<(&str, Vec<EndpointId>, SiteGrants, LinkEntry)> = vec![
+            (
+                "the rule refuses the ingress",
+                site.members().to_vec(),
+                SiteGrants {
+                    admitted: BTreeSet::new(),
+                    ..reads_through(&site)
+                },
+                direct_with(site.ingress, Grant::everything()),
+            ),
+            (
+                "the ingress left the member list",
+                vec![site.reader, site.remote],
+                reads_through(&site),
+                direct_with(site.ingress, Grant::everything()),
+            ),
+            (
+                "the remote member left the member list",
+                vec![site.reader, site.ingress],
+                reads_through(&site),
+                direct_with(site.ingress, Grant::everything()),
+            ),
+            (
+                "a non-member named as ingress",
+                site.members().to_vec(),
+                SiteGrants {
+                    admitted: BTreeSet::from([outsider]),
+                    serves: BTreeSet::new(),
+                    through: BTreeMap::from([(site.remote, outsider)]),
+                },
+                direct_with(outsider, Grant::everything()),
+            ),
+            (
+                "a session the ingress dialed in the media relay role",
+                site.members().to_vec(),
+                reads_through(&site),
+                media_relay_role(site.ingress, Grant::everything()),
+            ),
+            (
+                "a rejected session",
+                site.members().to_vec(),
+                reads_through(&site),
+                link(LinkState::Direct {
+                    peer: site.ingress,
+                    media_relay_role: false,
+                    authorized: None,
+                }),
+            ),
+        ];
+        for (case, members, grants, entry) in cases {
+            let mut state = State::default();
+            add_peer_group(&mut state, &members);
+            state.set_site_grants(PEER_GROUP, Some(grants));
+            add(&mut state, LinkId(1), entry);
+            let grant = grant_of(&state, LinkId(1));
+            assert!(!grant.publish.matches(&remote), "{case}");
+            assert!(
+                !state.session_grant(LinkId(1)).allows_publish(&remote),
+                "{case}"
+            );
+        }
+    }
+
+    /// A remote member that claims the reader's site gains nothing its rule does not admit.
+    #[test]
+    fn a_remote_member_claiming_the_site_publishes_only_its_own_paths() {
+        let site = Site::new();
+        let mut state = State::default();
+        add_peer_group(&mut state, &site.members());
+        // The plan reads `other` through `remote`, whose hint claimed the
+        // site, but the rule admits only the ingress.
+        state.set_site_grants(
+            PEER_GROUP,
+            Some(SiteGrants {
+                admitted: BTreeSet::from([site.ingress]),
+                serves: BTreeSet::new(),
+                through: BTreeMap::from([(site.other, site.remote)]),
+            }),
+        );
+        add(
+            &mut state,
+            LinkId(1),
+            direct_with(site.remote, Grant::everything()),
+        );
+        let grant = grant_of(&state, LinkId(1));
+        assert!(grant.publish.matches(&Site::cam(site.remote)));
+        assert!(!grant.publish.matches(&Site::cam(site.other)));
+    }
+
+    /// The ingress offers what it pulls only to the members of its site that its rule admits.
+    #[tokio::test]
+    async fn the_ingress_offers_its_pulled_paths_only_to_admitted_members() {
+        let site = Site::new();
+        let outsider = SecretKey::generate().public();
+        let mut state = State::default();
+        add_peer_group(&mut state, &site.members());
+        state.set_site_grants(
+            PEER_GROUP,
+            Some(SiteGrants {
+                admitted: BTreeSet::from([site.reader, outsider]),
+                serves: BTreeSet::from([site.remote]),
+                through: BTreeMap::new(),
+            }),
+        );
+        add(
+            &mut state,
+            LinkId(1),
+            direct_with(site.reader, Grant::everything()),
+        );
+        add(
+            &mut state,
+            LinkId(2),
+            direct_with(site.other, Grant::everything()),
+        );
+        add(
+            &mut state,
+            LinkId(3),
+            direct_with(site.remote, Grant::everything()),
+        );
+        add(
+            &mut state,
+            LinkId(4),
+            direct_with(outsider, Grant::everything()),
+        );
+        add(
+            &mut state,
+            LinkId(5),
+            media_relay_role(site.reader, Grant::everything()),
+        );
+        let remote = Site::cam(site.remote);
+        assert!(grant_of(&state, LinkId(1)).subscribe.matches(&remote));
+        assert!(
+            !grant_of(&state, LinkId(1))
+                .subscribe
+                .matches(&Site::cam(site.other)),
+            "only the members it pulls"
+        );
+        for (id, case) in [
+            (2, "a member the rule does not admit"),
+            (3, "the remote member itself"),
+            (4, "a non-member"),
+            (5, "a session in the media relay role"),
+        ] {
+            assert!(
+                !grant_of(&state, LinkId(id)).subscribe.matches(&remote),
+                "{case}"
+            );
+        }
+
+        state.set_site_grants(PEER_GROUP, None);
+        assert!(!grant_of(&state, LinkId(1)).subscribe.matches(&remote));
     }
 }

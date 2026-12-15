@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -858,8 +858,8 @@ impl Node {
     /// # Errors
     ///
     /// As [`peer_group`](Self::peer_group), and
-    /// [`Error::ForwarderSiteForwarding`] for site forwarding on a
-    /// [forwarder](NodeConfig::forwarder).
+    /// [`Error::MediaRelayRoleSiteForwarding`] for site forwarding on a node
+    /// in the [media relay role](NodeConfig::with_media_relay_role).
     pub fn peer_group_with(
         &self,
         root: impl TryInto<Path, Error: Into<moq_net::Error>>,
@@ -982,6 +982,21 @@ impl Node {
                 break;
             }
         }
+    }
+}
+
+impl Node {
+    /// Returns weak handles to the node's parts, for tasks the node must not keep alive.
+    pub(crate) fn weak(shared: &Arc<Shared>, tasks: &Weak<Tasks>) -> (Weak<Shared>, Weak<Tasks>) {
+        (Arc::downgrade(shared), tasks.clone())
+    }
+
+    /// Returns the node of [`weak`](Self::weak)'s handles, while it lives.
+    pub(crate) fn upgrade((shared, tasks): &(Weak<Shared>, Weak<Tasks>)) -> Option<Self> {
+        Some(Self {
+            shared: shared.upgrade()?,
+            tasks: tasks.upgrade()?,
+        })
     }
 }
 

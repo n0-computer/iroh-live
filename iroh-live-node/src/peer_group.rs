@@ -334,8 +334,8 @@ pub(crate) fn create(
     if !shared.areas.is_group_root(root.as_str()) {
         return Err(e!(Error::NotAGroupPeerArea { root }));
     }
-    if options.site_forwarding && shared.forwarder {
-        return Err(e!(Error::ForwarderSiteForwarding));
+    if options.site_forwarding && shared.media_relay_role {
+        return Err(e!(Error::MediaRelayRoleSiteForwarding));
     }
     let prefix: Prefix = root
         .as_str()
@@ -374,8 +374,14 @@ pub(crate) fn create(
         Arc::new(driver::Site::new(rule, !options.no_ingress, &root, &addr))
     });
     let driver = site.as_ref().map(|site| {
-        let run = driver::run(site.clone(), id, root.clone(), Arc::downgrade(shared));
-        let span = info_span!("site", %root);
+        let run = driver::run(
+            site.clone(),
+            id,
+            root.clone(),
+            Arc::downgrade(shared),
+            Arc::downgrade(&node.tasks),
+        );
+        let span = info_span!("site", me = %shared.endpoint.id().fmt_short(), %root);
         AbortOnDropHandle::new(tokio::spawn(run.instrument(span)))
     });
     let inner = Arc::new(PeerGroupInner {
@@ -391,6 +397,7 @@ pub(crate) fn create(
         group: Arc::downgrade(&inner),
         members: BTreeSet::new(),
         ended: CancellationToken::new(),
+        site: None,
     };
     state.add_peer_group(id, entry);
     info!(%root, site_forwarding = options.site_forwarding, "peer group created");

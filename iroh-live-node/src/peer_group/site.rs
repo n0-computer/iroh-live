@@ -34,12 +34,12 @@ impl SiteId {
     /// # Examples
     ///
     /// ```
-    /// use iroh_live_node::peer_group::SiteId;
+    /// use iroh_live_node::{moq_net::Path, peer_group::SiteId};
     ///
-    /// let root = "party".parse()?;
+    /// let root = Path::new("party")?;
     /// let berlin = SiteId::named(&root, "berlin-office");
     /// assert_eq!(berlin, SiteId::named(&root, "berlin-office"));
-    /// assert_ne!(berlin, SiteId::named(&"other".parse()?, "berlin-office"));
+    /// assert_ne!(berlin, SiteId::named(&Path::new("other")?, "berlin-office"));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]

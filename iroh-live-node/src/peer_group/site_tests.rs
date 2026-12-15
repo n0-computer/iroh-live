@@ -262,22 +262,22 @@ async fn a_hint_from_a_non_member_or_an_old_one_is_refused() {
     }
 }
 
-/// A forwarder node cannot forward for its site.
+/// A node in the media relay role cannot forward for its site.
 #[tokio::test]
 #[traced_test]
-async fn a_forwarder_node_refuses_site_forwarding() {
-    let forwarder = TestNode::spawn(NodeConfig::default().with_forwarder()).await;
-    let err = forwarder
+async fn a_media_relay_role_node_refuses_site_forwarding() {
+    let media_relay = TestNode::spawn(NodeConfig::default().with_media_relay_role()).await;
+    let err = media_relay
         .node
         .peer_group_with(ROOT, PeerGroupOptions::default().with_site_forwarding(true))
-        .expect_err("a forwarder");
+        .expect_err("a node in the media relay role");
     assert!(
-        matches!(err, Error::ForwarderSiteForwarding { .. }),
+        matches!(err, Error::MediaRelayRoleSiteForwarding { .. }),
         "{err:#}"
     );
-    forwarder
+    media_relay
         .node
         .peer_group(ROOT)
         .expect("a peer group without site forwarding");
-    forwarder.shutdown().await;
+    media_relay.shutdown().await;
 }
