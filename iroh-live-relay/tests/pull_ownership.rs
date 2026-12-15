@@ -9,7 +9,7 @@ use iroh::SecretKey;
 use iroh_live::{BroadcastTicket, LivePaths, PathConvention, Publication};
 use iroh_live_node::test_util::{TestNode, endpoint, step};
 use iroh_live_relay::{
-    default_path_ownership,
+    default_paths,
     pull::{self, Client, Pulls},
 };
 use moq_net::Path;
@@ -53,7 +53,8 @@ async fn a_pull_of_another_peers_path_is_refused() {
     let forged = BroadcastTicket::at(mallory, victim_path.clone());
     let requested = forged.to_string();
 
-    let pulls = Pulls::new(endpoint().await, cluster.clone(), default_path_ownership());
+    let pulls =
+        Pulls::new(endpoint().await, cluster.clone(), default_paths()).expect("a valid rule");
     let err = step(
         "no timeout",
         pulls.pull(Client::Unknown, &requested, &forged),
@@ -78,7 +79,8 @@ async fn a_path_outside_the_publishers_own_paths_is_refused() {
     let publisher =
         TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
     let id = publisher.node.id();
-    let pulls = Pulls::new(endpoint().await, cluster.clone(), default_path_ownership());
+    let pulls =
+        Pulls::new(endpoint().await, cluster.clone(), default_paths()).expect("a valid rule");
     for path in [
         "fleet/robot/cam".to_owned(),
         format!("demo/{id}/x"),
@@ -121,7 +123,8 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
     let raw = ticket.to_string();
     assert!(raw.ends_with("/100%25"), "{raw}");
 
-    let pulls = Pulls::new(endpoint().await, cluster.clone(), default_path_ownership());
+    let pulls =
+        Pulls::new(endpoint().await, cluster.clone(), default_paths()).expect("a valid rule");
     let guard = step("no timeout", pulls.pull(Client::Unknown, &raw, &ticket))
         .await
         .expect("pull");
@@ -143,7 +146,7 @@ async fn a_pull_dials_the_publisher_as_a_forwarder() {
     let relay = endpoint().await;
     let ticket = BroadcastTicket::at(publisher.node.id(), cam.path().clone());
 
-    let pulls = Pulls::new(relay.clone(), cluster, default_path_ownership());
+    let pulls = Pulls::new(relay.clone(), cluster, default_paths()).expect("a valid rule");
     let _guard = step(
         "no timeout",
         pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),
@@ -180,7 +183,8 @@ async fn a_relay_rooted_elsewhere_pulls_its_own_paths() {
         .expect("publish");
     let ticket = BroadcastTicket::at(publisher.node.id(), path.clone());
 
-    let pulls = Pulls::new(endpoint().await, cluster.clone(), std::sync::Arc::new(eu));
+    let pulls = Pulls::new(endpoint().await, cluster.clone(), std::sync::Arc::new(eu))
+        .expect("a valid rule");
     let guard = step(
         "no timeout",
         pulls.pull(Client::Unknown, &ticket.to_string(), &ticket),

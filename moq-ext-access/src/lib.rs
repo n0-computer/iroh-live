@@ -10,6 +10,10 @@
 //! - [`policy`]: who may hold a session, and with which [`Grant`].
 //! - [`PathOwnership`]: a rule for which peer owns a path, and which paths each
 //!   peer owns.
+//! - [`check_rule`]: checks an ownership rule before a node or media relay
+//!   takes it.
+//! - [`clamp_publish`]: cuts a publish grant to a peer's own paths inside a
+//!   rule's domain.
 //!
 //! The default build carries no JWT or crypto stack. The `jwt` feature adds
 //! `policy::JwtVerifier` on moq-auth, and the `rcan` feature adds
@@ -23,6 +27,7 @@ use std::{
     fmt::{self, Debug, Display},
     hash::Hash,
     sync::Arc,
+    time::SystemTime,
 };
 
 use moq_net::{Prefix, Prefixes};
@@ -47,15 +52,21 @@ impl<T: Clone + Eq + Ord + Hash + Debug + Display + Send + Sync + 'static> PeerI
 
 /// What a session may subscribe to from a node, and publish into it.
 ///
-/// The shape of a moq-auth grant, so a token means the same thing to a node
-/// and to a media relay. Each member is a path prefix that covers the path and
-/// every path beneath it; the empty prefix covers everything.
+/// The shape of moq's session grant, so a token means the same thing to a
+/// node and to a media relay. Each member is a path prefix that covers the
+/// path and every path beneath it, and the empty prefix covers everything.
+///
+/// Both clamp the publish half with [`clamp_publish`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
     /// The paths the peer may subscribe to.
     pub subscribe: Prefixes,
     /// The paths the peer may publish into the node's route table.
     pub publish: Prefixes,
+    /// When the grant ends and the node decides again, such as when a token expires.
+    ///
+    /// `None` is never.
+    pub expires: Option<SystemTime>,
 }
 
 impl Grant {
@@ -65,6 +76,7 @@ impl Grant {
         Self {
             subscribe: Prefixes::all(),
             publish: Prefixes::all(),
+            expires: None,
         }
     }
 
@@ -74,6 +86,7 @@ impl Grant {
         Self {
             subscribe: Prefixes::all(),
             publish: Prefixes::new(),
+            expires: None,
         }
     }
 
@@ -86,6 +99,7 @@ impl Grant {
         Self {
             subscribe: Prefixes::all(),
             publish: publish.into(),
+            expires: None,
         }
     }
 
@@ -95,6 +109,7 @@ impl Grant {
         Self {
             subscribe: Prefixes::new(),
             publish: Prefixes::new(),
+            expires: None,
         }
     }
 
@@ -115,12 +130,25 @@ impl Grant {
     }
 
     /// Returns a grant that allows what either this grant or `other` allows.
+    ///
+    /// The union ends with the earlier of the two expiries.
     #[must_use]
     pub fn union(&self, other: &Self) -> Self {
         let mut union = self.clone();
         union.subscribe.extend(other.subscribe.iter().cloned());
         union.publish.extend(other.publish.iter().cloned());
+        union.expires = match (self.expires, other.expires) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         union
+    }
+
+    /// Returns this grant ending at `expires`.
+    #[must_use]
+    pub fn with_expires(mut self, expires: SystemTime) -> Self {
+        self.expires = Some(expires);
+        self
     }
 
     /// Reports whether the peer may subscribe to `path`.
@@ -486,7 +514,8 @@ pub enum Viewer<'a, P: PeerId> {
 /// one, and the paths a peer owns lie inside them. Outside them the rule
 /// says nothing, and other rules decide.
 ///
-/// A pair `(A, B)` is the union of two rules.
+/// A pair `(A, B)` is the union of two rules, whose domains must not
+/// overlap: [`check_rule`] refuses a pair that overlaps.
 pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
     /// Returns the prefixes this rule governs.
     fn domain(&self) -> Prefixes;
@@ -496,6 +525,14 @@ pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
 
     /// Returns the peer that owns `path`, or `None` for a path no peer owns or outside this rule.
     fn owner_of(&self, path: &str) -> Option<P>;
+
+    /// Returns two overlapping domain prefixes of the rules a composed rule joins, if any.
+    ///
+    /// A pair's two rules may disagree on who owns a path where their
+    /// domains overlap. A rule that joins no others returns `None`, the default.
+    fn overlapping_parts(&self) -> Option<(Prefix, Prefix)> {
+        None
+    }
 }
 
 impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
@@ -509,6 +546,10 @@ impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
 
     fn owner_of(&self, path: &str) -> Option<P> {
         (**self).owner_of(path)
+    }
+
+    fn overlapping_parts(&self) -> Option<(Prefix, Prefix)> {
+        (**self).overlapping_parts()
     }
 }
 
@@ -528,6 +569,80 @@ impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (
     fn owner_of(&self, path: &str) -> Option<P> {
         self.0.owner_of(path).or_else(|| self.1.owner_of(path))
     }
+
+    fn overlapping_parts(&self) -> Option<(Prefix, Prefix)> {
+        let (first, second) = (self.0.domain(), self.1.domain());
+        let crossing = first.iter().find_map(|a| {
+            second
+                .iter()
+                .find(|b| a.overlaps(b.as_str()))
+                .map(|b| (a.clone(), b.clone()))
+        });
+        crossing
+            .or_else(|| self.0.overlapping_parts())
+            .or_else(|| self.1.overlapping_parts())
+    }
+}
+
+/// Why [`check_rule`] refuses an ownership rule.
+#[stack_error(derive, add_meta)]
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum RuleError {
+    /// The rule gives a peer own paths outside its domain, where the clamp does not reach.
+    #[error(
+        "the ownership rule gives peers own paths outside its domain; its domain must cover every peer's own paths"
+    )]
+    OwnPathsOutsideDomain,
+    /// Two rules of a pair govern overlapping domains, where they may disagree on who owns a path.
+    #[error(
+        "the ownership rule pairs rules whose domains {first} and {second} overlap; keep the domains of a pair apart"
+    )]
+    OverlappingParts {
+        /// A domain prefix of one rule.
+        first: Prefix,
+        /// A domain prefix of the other rule, which overlaps `first`.
+        second: Prefix,
+    },
+}
+
+/// Checks that `rule` can serve as an ownership rule, as a node or media relay does at construction.
+///
+/// The rule's domain must cover the own paths it gives `sample`, a peer
+/// that stands for every peer, since the clamp cuts grants only inside the
+/// domain. A rule whose own paths change shape from peer to peer is not
+/// caught. The parts of a pair must govern domains that do not overlap.
+///
+/// # Errors
+///
+/// Fails with [`RuleError::OwnPathsOutsideDomain`] and
+/// [`RuleError::OverlappingParts`] for the two cases.
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_access::{Reserved, RuleError, check_rule};
+///
+/// let apart = (Reserved("live".parse()?), Reserved("rooms".parse()?));
+/// assert!(check_rule(&apart, &"alice".to_owned()).is_ok());
+/// let overlapping = (Reserved("live".parse()?), Reserved("live/eu".parse()?));
+/// assert!(matches!(
+///     check_rule(&overlapping, &"alice".to_owned()),
+///     Err(RuleError::OverlappingParts { .. })
+/// ));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn check_rule<P: PeerId>(
+    rule: &(impl PathOwnership<P> + ?Sized),
+    sample: &P,
+) -> Result<(), RuleError> {
+    if !rule.domain().covers(&rule.owned_paths(sample)) {
+        return Err(n0_error::e!(RuleError::OwnPathsOutsideDomain));
+    }
+    if let Some((first, second)) = rule.overlapping_parts() {
+        return Err(n0_error::e!(RuleError::OverlappingParts { first, second }));
+    }
+    Ok(())
 }
 
 /// A rule for an area that no peer owns, such as paths a service keeps for itself.
@@ -560,6 +675,37 @@ impl<P: PeerId> PathOwnership<P> for Reserved {
     fn owner_of(&self, _path: &str) -> Option<P> {
         None
     }
+}
+
+/// Returns `publish` with every prefix that reaches `domain` cut to `own`.
+///
+/// This is the ownership clamp: inside an ownership rule's domain a peer
+/// publishes only at its own paths, whatever its grant says. Prefixes outside
+/// the domain stay. A prefix above the domain, such as `""`, keeps only
+/// `own`, since a prefix set cannot leave a subtree out.
+///
+/// # Examples
+///
+/// ```
+/// use moq_ext_access::{PathOwnership, Reserved, clamp_publish};
+/// use moq_net::Prefixes;
+///
+/// let rule = Reserved("rooms".parse()?);
+/// let domain = PathOwnership::<String>::domain(&rule);
+/// let publish: Prefixes = ["rooms".parse()?, "studio".parse()?].into_iter().collect();
+/// let kept = clamp_publish(&publish, &domain, &Prefixes::new());
+/// assert!(kept.matches("studio/cam") && !kept.matches("rooms/a/cam"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[must_use]
+pub fn clamp_publish(publish: &Prefixes, domain: &Prefixes, own: &Prefixes) -> Prefixes {
+    publish
+        .iter()
+        .flat_map(|prefix| match domain.overlaps(prefix.as_str()) {
+            true => Prefixes::from(prefix.clone()).intersect(own),
+            false => Prefixes::from(prefix.clone()),
+        })
+        .collect()
 }
 
 /// Returns the paths of `publications` that `viewer` may see, as prefixes.
@@ -651,31 +797,48 @@ mod tests {
         assert_eq!(both.owner_of("other/bob/cam"), None);
     }
 
-    /// Returns what `policy` grants `peer` when it connects.
-    fn decided(policy: &impl policy::Policy<String>, peer: &str) -> Grant {
-        let request = policy::PeerRequest::new(
-            peer.to_owned(),
-            SessionRequest::default(),
-            policy::Event::Connect,
+    #[test]
+    fn a_union_of_grants_ends_at_the_earlier_expiry() {
+        let soon = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10);
+        let later = soon + std::time::Duration::from_secs(10);
+        let (a, b) = (
+            Grant::everything().with_expires(soon),
+            Grant::nothing().with_expires(later),
         );
-        n0_future::future::block_on(policy.decide(&request))
-            .expect("admitted")
-            .grant
+        assert_eq!(a.union(&b).expires, Some(soon));
+        assert_eq!(b.union(&a).expires, Some(soon));
+        assert_eq!(Grant::nothing().union(&b).expires, Some(later));
+        assert_eq!(Grant::nothing().union(&Grant::nothing()).expires, None);
     }
 
     #[test]
-    fn publish_own_paths_grants_each_peer_its_own_paths() {
-        let bob = "bob".to_owned();
-        let grant = decided(&policy::PublishOwnPaths(Under("live")), &bob);
-        assert!(grant.allows_publish("live/bob/cam"));
-        assert!(!grant.allows_publish("live/carol/cam"));
-        assert!(grant.allows_subscribe("anything"));
-        let both = decided(
-            &policy::PublishOwnPaths((Under("live"), Reserved("rooms".parse().expect("prefix")))),
-            &bob,
+    fn the_clamp_keeps_each_peer_to_its_own_paths_inside_the_domain() {
+        let rule = (Under("live"), Reserved("rooms".parse().expect("prefix")));
+        let domain = rule.domain();
+        let own = rule.owned_paths(&"bob".to_owned());
+        let prefixes = |list: &[&str]| -> Prefixes {
+            list.iter()
+                .map(|prefix| prefix.parse::<Prefix>().expect("prefix"))
+                .collect()
+        };
+        for grant in [&[""][..], &["live", "rooms"], &["live", "rooms", "studio"]] {
+            let kept = clamp_publish(&prefixes(grant), &domain, &own);
+            assert!(kept.matches("live/bob/cam"), "{grant:?}");
+            assert!(!kept.matches("live/carol/cam"), "{grant:?}");
+            assert!(!kept.matches("rooms/bob/cam"), "{grant:?}");
+            let anonymous = clamp_publish(&prefixes(grant), &domain, &Prefixes::new());
+            assert!(!anonymous.matches("live/bob/cam"), "{grant:?}");
+        }
+        assert_eq!(
+            clamp_publish(&prefixes(&["studio", "live"]), &domain, &Prefixes::new()),
+            prefixes(&["studio"])
         );
-        assert!(both.allows_publish("live/bob/cam"));
-        assert!(!both.allows_publish("rooms/bob/cam"));
+        assert!(!clamp_publish(&Prefixes::all(), &domain, &own).matches("studio/cam"));
+        assert!(clamp_publish(&prefixes(&["live/carol"]), &domain, &own).is_empty());
+        assert_eq!(
+            clamp_publish(&prefixes(&["live/bob/cam"]), &domain, &own),
+            prefixes(&["live/bob/cam"])
+        );
     }
 
     #[test]
@@ -748,6 +911,7 @@ mod tests {
         let scoped = Grant {
             subscribe: Prefixes::from(live),
             publish: Prefixes::new(),
+            expires: None,
         };
         assert!(scoped.allows_subscribe("live/x/cam"));
         assert!(!scoped.allows_subscribe("rooms/t/x/cam"));

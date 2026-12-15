@@ -17,19 +17,19 @@ use tokio::{
 use tracing::{Instrument, debug, error, info, info_span, warn};
 
 use crate::{
-    ConnectOptions, Error, LinkId, Session,
+    ConnectOptions, Error, Grant, LinkId, Session,
     admission::decide,
     handshake::{SessionParts, dial_session, node_id},
     link::{self, LatestSample},
     node::Shared,
-    policy::{Authorization, Event, PeerRequest, Rejection},
+    policy::{Event, PeerRequest, Rejection},
     reauth::Reauth,
     session::SessionInner,
     state::{Authorized, LinkEntry, LinkRole},
 };
 
 /// The result of one re-decide: the session's link, and the decision.
-type Redecided = (LinkId, Result<Authorization, Rejection>);
+type Redecided = (LinkId, Result<Grant, Rejection>);
 
 /// How long [`Node::shutdown`](crate::Node::shutdown) gives a session to tell its peer it is closing.
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
@@ -364,16 +364,11 @@ impl Actor {
             .expect("poisoned")
             .decided(link, decision.as_ref().ok().cloned());
         match decision {
-            Ok(authorization) => {
-                debug!(
-                    %link,
-                    grant = ?authorization.grant,
-                    expires = ?authorization.expires,
-                    "the policy decided again",
-                );
+            Ok(grant) => {
+                debug!(%link, ?grant, "the policy decided again");
                 self.reauth.decided(
                     &link,
-                    &authorization,
+                    &grant,
                     tokio::time::Instant::now().into_std(),
                     SystemTime::now(),
                 );

@@ -128,7 +128,7 @@ impl IrohSessions {
         let path = session.path().to_owned();
         // A named ticket, with the request at its path that decides whether
         // the session reads and pulls it.
-        let ticket = match requested_ticket(handshake.path(), self.access.path_ownership()) {
+        let ticket = match requested_ticket(handshake.path(), self.access.paths()) {
             Ok(requested) => requested.map(|(name, ticket)| {
                 let at_ticket = PeerRequest::new(
                     peer,
@@ -283,7 +283,7 @@ impl IrohSessions {
             expires = mount.expires;
             // A session whose ticket cannot be mounted at its name never reads
             // what others publish there.
-            if mount.grant.allows_subscribe(ticket.path().as_str()) {
+            if mount.allows_subscribe(ticket.path().as_str()) {
                 mounted = Some((name.as_str(), ticket));
             }
         }
@@ -293,7 +293,7 @@ impl IrohSessions {
             match self.decide(request).await {
                 Ok(decided) => {
                     expires = earliest(expires, decided.expires);
-                    own = decided.grant;
+                    own = decided;
                     dialed_admitted = true;
                 }
                 Err(rejection) if may_lack_rights && requests.ticket.is_some() => debug!(
@@ -304,7 +304,7 @@ impl IrohSessions {
             }
         }
         Ok(Decided {
-            grant: leased_grant(self.access.path_ownership(), &own, requests.peer, mounted),
+            grant: leased_grant(self.access.paths(), &own, requests.peer, mounted),
             expires,
             reads_ticket: mounted.is_some(),
             dialed_admitted,
@@ -551,7 +551,6 @@ impl ProtocolHandler for IrohSessions {
 mod tests {
     use std::time::Duration;
 
-    use iroh_live_node::policy::Authorization;
     use moq_net::Prefix;
 
     use super::*;
@@ -591,10 +590,7 @@ mod tests {
         let timeout = policy::Rejection::new("slow").with_code(SessionError::Timeout);
         assert!(matches!(redecided::<()>(Err(timeout)), Ok(None)));
         let soon = SystemTime::now() + Duration::from_secs(60);
-        let decision = Ok(Authorization {
-            grant: Grant::subscribe_only(),
-            expires: Some(soon),
-        });
+        let decision = Ok(Grant::subscribe_only().with_expires(soon));
         assert_eq!(
             redecided(decision).ok().flatten().and_then(|a| a.expires),
             Some(soon)

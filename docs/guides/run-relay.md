@@ -43,7 +43,7 @@ The media relay starts only with an access setting. Any `--auth-*` or
 `--rcan-*` flag makes it *private*, so a session gets what its token grants,
 or the public prefixes without one. `--auth-open` makes it *open* instead:
 anyone who reaches it reads every broadcast on it, and it warns about this at
-every start. Use that on your own machine or a trusted network only. The [access rules](../reference/relay.md#access) say exactly
+every start. Use that on your own machine or a trusted network only. The [access reference](../reference/relay.md#access) says exactly
 what each session gets, and the startup line says which mode the media relay
 runs in.
 

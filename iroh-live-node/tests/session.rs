@@ -8,7 +8,9 @@ use common::{
     Peer, TIMEOUT, TestBroadcast, announced, eventually, origin, publish, read_counter,
     session_with, stays_pending, step, subscription,
 };
-use iroh_live_node::{Audience, Direction, Error, Grant, NodeConfig, Reach, Session, policy};
+use iroh_live_node::{
+    Audience, Direction, Error, Grant, LivePaths, NodeConfig, Reach, Session, policy,
+};
 use moq_net::{
     SessionError, broadcast,
     origin::{self as moq_origin, RouteOptions},
@@ -510,9 +512,7 @@ async fn each_session_with_a_peer_reads_what_it_announced() {
 async fn a_session_never_reads_a_peer_copying_its_peers_identity() {
     const FORGED: u64 = 1_000_000;
     let alice = Peer::spawn().await;
-    let bob =
-        Peer::with_config(NodeConfig::default().with_policy(policy::Open(Grant::everything())))
-            .await;
+    let bob = Peer::with_config(forgeable()).await;
     let carol = Peer::spawn().await;
     let path = alice.path("cam");
     let _alice_cam = publish(&alice.node, &path, Audience::Granted).expect("publish");
@@ -600,9 +600,7 @@ async fn a_session_never_reads_a_peer_copying_its_peers_identity() {
 async fn a_session_waits_for_its_peer_past_an_impostor_that_announced_first() {
     const FORGED: u64 = 1_000_000;
     let alice = Peer::spawn().await;
-    let bob =
-        Peer::with_config(NodeConfig::default().with_policy(policy::Open(Grant::everything())))
-            .await;
+    let bob = Peer::with_config(forgeable()).await;
     let carol = Peer::spawn().await;
     let path = alice.path("cam");
 
@@ -660,6 +658,20 @@ async fn a_session_waits_for_its_peer_past_an_impostor_that_announced_first() {
     alice.shutdown().await;
     bob.shutdown().await;
     carol.shutdown().await;
+}
+
+/// Returns the config of a node that lets any peer publish at another's live path.
+///
+/// Its own paths lie under `elsewhere`, so the clamp leaves a grant of `live`
+/// intact, and an impostor's forgery reaches the node's table.
+fn forgeable() -> NodeConfig {
+    let live = Grant::subscribe_only()
+        .with_publish_prefix("live")
+        .expect("a prefix");
+    NodeConfig::default()
+        .with_paths(LivePaths::with_root("elsewhere".parse().expect("a prefix")))
+        .expect("a valid convention")
+        .with_policy(policy::Open(live))
 }
 
 /// Returns how many sessions `node` lists with `peer`.

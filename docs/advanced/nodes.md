@@ -62,8 +62,14 @@ A *session* is a MoQ connection with one peer, which is another node or a
 media relay. A node opens a session when it dials a peer, or accepts one when a
 peer dials it. Each session carries the peer's announcements into the node's
 *route table*, within what the node's [policy](../concepts/access.md) lets that peer
-publish. In the other direction, the session offers the peer the node's own
+publish, clamped to the peer's own paths inside the node's ownership rule.
+In the other direction, the session offers the peer the node's own
 publications that the peer may see.
+
+A session that `Node::connect` opens to a media relay is such a session:
+the media relay announces over it only what the policy lets a peer publish,
+and no other publisher's paths inside the node's domain. To read what a
+media relay forwards, attach it as a relay link (below).
 
 A node never forwards. It offers a peer only its own publications, never a
 route it learned from another link.

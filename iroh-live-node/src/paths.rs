@@ -58,8 +58,8 @@ pub trait PathConvention: PathOwnership<EndpointId> {
 /// A pair places names with its first convention.
 ///
 /// As a [`PathOwnership`] rule a pair is the union of both, so
-/// `(LivePaths::default(), Reserved(area))` lets no peer own or claim a path
-/// in `area`.
+/// `(LivePaths::default(), Reserved(area))` keeps every peer and every ticket
+/// claim out of `area`.
 impl<A: PathConvention, B: PathOwnership<EndpointId>> PathConvention for (A, B) {
     fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
         self.0.path_for(publisher, name)
@@ -98,6 +98,10 @@ impl Default for LivePaths {
 
 impl LivePaths {
     /// Creates the convention under `root`, which may have several segments.
+    ///
+    /// A path holds a peer's id and a name beneath the root, so
+    /// [`NodeConfig::with_paths`](crate::NodeConfig::with_paths) refuses a
+    /// root with more than two segments fewer than a path may have.
     ///
     /// # Examples
     ///

@@ -355,8 +355,8 @@ async fn room_broadcasts_are_private() {
         .await
         .expect("a member subscribes");
 
-    // Lets every peer publish anything, so only a's audience keeps it out.
-    let outsider = Peer::spawn_open().await;
+    // Lets every peer publish under `rooms`, so only a's audience keeps it out.
+    let outsider = Peer::spawn_granting(&["rooms"]).await;
     tokio::time::timeout(
         TIMEOUT,
         outsider.node.subscribe(public.path(), Reach::Direct(a)),
@@ -387,18 +387,19 @@ async fn refused(peer: &Peer, path: &str, publisher: EndpointId) -> bool {
 
 /// A member in two rooms shows each room's broadcast to that room's members only.
 ///
-/// Bob and Carol let every peer publish anything, so their own nodes pass
+/// Bob and Carol let every peer publish under the other room's root, so their own nodes pass
 /// both paths on, and only the audience of each of Alice's publications
 /// keeps the other room's member out.
 #[tokio::test]
 #[traced_test]
 async fn a_member_in_two_rooms_is_visible_per_room() {
+    let (ticket_x, ticket_y) = (RoomTicket::generate(), RoomTicket::generate());
     let peer_a = Peer::spawn().await;
-    let room_x = peer_a.join(&RoomTicket::generate(), "alice").await;
-    let peer_b = Peer::spawn_open().await;
+    let room_x = peer_a.join(&ticket_x, "alice").await;
+    let peer_b = Peer::spawn_granting(&[ticket_y.room_id().root().as_str()]).await;
     let room_bx = peer_b.join(&room_x.ticket(), "bob").await;
-    let room_y = peer_a.join(&RoomTicket::generate(), "alice").await;
-    let peer_c = Peer::spawn_open().await;
+    let room_y = peer_a.join(&ticket_y, "alice").await;
+    let peer_c = Peer::spawn_granting(&[ticket_x.room_id().root().as_str()]).await;
     let room_cy = peer_c.join(&room_y.ticket(), "carol").await;
     let _cam_x = publish_counter(&room_x, "cam").expect("publish");
     let _cam_y = publish_counter(&room_y, "cam").expect("publish");

@@ -119,12 +119,8 @@ impl Relay {
             .http
             .ok_or_else(|| relay_error(anyhow::anyhow!("the HTTP listener is not bound")))?;
 
-        let pulls = pull::Pulls::new(
-            endpoint,
-            moq.cluster().clone(),
-            config.path_ownership.clone(),
-        )
-        .with_limits(config.pull_limits);
+        let pulls = pull::Pulls::new(endpoint, moq.cluster().clone(), config.paths.clone())?
+            .with_limits(config.pull_limits);
         let admissions = moq.admissions().ok_or_else(|| {
             relay_error(anyhow::anyhow!(
                 "moq-relay decides its browser sessions itself"

@@ -1,12 +1,11 @@
 use clap::Parser;
 use iroh_live_node::{
     SessionRequest,
-    policy::{Event, PeerRequest, PublishOwnPaths},
+    policy::{Event, Open, PeerRequest},
 };
 use moq_net::SessionError;
 
 use super::*;
-use crate::default_path_ownership;
 
 #[derive(Parser)]
 struct Cli {
@@ -131,12 +130,12 @@ fn a_relay_that_admits_no_reader_is_refused() {
 fn a_custom_iroh_policy_needs_a_private_relay() {
     let err = load(&["--auth-open"])
         .expect("open")
-        .set_iroh_policy(PublishOwnPaths(default_path_ownership()))
+        .set_iroh_policy(Open(Grant::subscribe_only()))
         .expect_err("browsers would read everything");
     assert!(err.to_string().contains("private relay"), "{err}");
     load(&["--auth-public-subscribe", "demo"])
         .expect("private")
-        .set_iroh_policy(PublishOwnPaths(default_path_ownership()))
+        .set_iroh_policy(Open(Grant::subscribe_only()))
         .expect("a private relay");
 }
 
@@ -185,9 +184,7 @@ fn the_token_bounds_must_be_longer_than_zero() {
 
 /// Decides an iroh client with no token under `access`.
 fn anonymous_iroh(access: &Access) -> Option<iroh_live_node::Grant> {
-    iroh_client(access, SessionRequest::default())
-        .ok()
-        .map(|authorization| authorization.grant)
+    iroh_client(access, SessionRequest::default()).ok()
 }
 
 /// Decides an iroh client that asked for `session` under `access`.
@@ -258,8 +255,7 @@ fn an_anonymous_client_with_public_own_paths_reads_nothing() {
     let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
     let grant =
         n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
-            .expect("an anonymous publisher is admitted")
-            .grant;
+            .expect("an anonymous publisher is admitted");
     let own = format!("live/{peer}/cam");
     assert!(grant.allows_publish(&own), "{own}");
     assert!(!grant.allows_subscribe(&own), "{own}");
@@ -438,8 +434,7 @@ fn a_principal_decides_iroh_clients_by_chain() {
     );
     let grant =
         n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
-            .expect("the principal's chain")
-            .grant;
+            .expect("the principal's chain");
     assert!(grant.allows_subscribe("demo/stage"));
     assert!(!grant.allows_subscribe("live/someone/cam"));
 }
@@ -482,7 +477,7 @@ fn a_public_publish_prefix_may_not_reach_the_rules_domain() {
         "--auth-public-subscribe",
         "demo",
     ]);
-    config.path_ownership = Arc::new(iroh_live_node::LivePaths::with_root(
+    config.paths = Arc::new(iroh_live_node::LivePaths::with_root(
         "studio".parse().expect("a prefix"),
     ));
     let message = match Access::load(&config, iroh::SecretKey::generate().public()) {
@@ -515,7 +510,7 @@ impl PathOwnership<EndpointId> for StrayPaths {
 #[test]
 fn the_rules_domain_must_cover_its_own_paths() {
     let mut config = parse(&["--auth-open"]);
-    config.path_ownership = Arc::new(StrayPaths);
+    config.paths = Arc::new(StrayPaths);
     let Err(Error::AccessConfig { message, .. }) = config.validate() else {
         panic!("accepted own paths outside the rule's domain");
     };
@@ -523,6 +518,18 @@ fn the_rules_domain_must_cover_its_own_paths() {
     parse(&["--auth-open"])
         .validate()
         .expect("the default rule");
+}
+
+/// A pair whose rules govern overlapping domains may disagree on who owns a path there.
+#[test]
+fn a_rule_may_not_pair_overlapping_domains() {
+    let mut config = parse(&["--auth-open"]);
+    let eu = iroh_live_node::LivePaths::with_root("live/eu".parse().expect("a prefix"));
+    config.paths = Arc::new((iroh_live_node::LivePaths::default(), eu));
+    let Err(Error::AccessConfig { message, .. }) = config.validate() else {
+        panic!("accepted a pair of overlapping rules");
+    };
+    assert!(message.contains("overlap"), "{message}");
 }
 
 /// A live session whose token expired keeps the public area at most, and a new one with that token is refused.
@@ -552,9 +559,7 @@ fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
     .expect("private");
     let rejection = decide(&with_area, Event::Connect).expect_err("an expired token");
     assert!(matches!(rejection.code(), SessionError::Expired));
-    let live = decide(&with_area, Event::Reauthorize)
-        .expect("the public area")
-        .grant;
+    let live = decide(&with_area, Event::Reauthorize).expect("the public area");
     assert!(live.allows_subscribe("demo/stage"));
     assert!(!live.allows_subscribe("private/stage"));
     assert!(live.publish.is_empty());

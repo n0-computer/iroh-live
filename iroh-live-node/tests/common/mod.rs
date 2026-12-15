@@ -75,7 +75,7 @@ pub(crate) fn own_paths(peer: EndpointId) -> Grant {
 
 /// Returns a policy that admits every peer with [`own_paths`].
 pub(crate) fn own_paths_policy() -> impl Policy<EndpointId> + Clone {
-    policy::from_fn(|request: &PeerRequest| Ok(own_paths(*request.peer()).into()))
+    policy::from_fn(|request: &PeerRequest| Ok(own_paths(*request.peer())))
 }
 
 /// A broadcast whose one track writes a counter every few milliseconds.

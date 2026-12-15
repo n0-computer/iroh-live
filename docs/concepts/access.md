@@ -19,11 +19,11 @@ the subscription lives.
 | make or answer one-to-one calls | `with_publish_own_paths()`, since the other side publishes into this node |
 | run rooms | nothing: each room's peer group grants its members their room paths |
 | name broadcasts with a convention of your own | `with_paths(convention)` |
-| admit only some peers, or ask a person | `with_policy(..)`, such as `PublishOwnPaths(rule).filter(..)` |
+| admit only some peers, or ask a person | `with_policy(..)`, such as `Open(Grant::subscribe_only()).filter(..)` |
 
 `with_publish_own_paths()` lets each peer publish at the paths it owns: under
-`live/<its id>/` with the default convention. An explicit `with_policy`
-replaces it.
+`live/<its id>/` with the default convention. It adds those paths to
+whatever the policy grants, so it works with any policy.
 
 "Read everything" means every publication with the default audience. A
 broadcast that should reach only some peers uses an audience, below.
@@ -33,18 +33,30 @@ broadcast that should reach only some peers uses an audience, below.
 A *policy* decides each peer when a session opens, and again when the
 application asks or the decision expires. It returns a *grant*, two sets of
 path prefixes: what the peer may read, and what it may publish. A rejection
-closes the session. Policies compose: `PublishOwnPaths`, a filter such as a
+closes the session. Policies compose: `Open(grant)`, a filter such as a
 contact list, a queue that asks a person, or a token verifier.
 
 ```rust,ignore
-// Admits only contacts, each with the grant of its own live paths.
-let policy = PublishOwnPaths(LivePaths::default())
-    .filter(move |request| contacts.get().contains(request.peer()));
+// Admits only contacts, each to read everything and publish at its own live paths.
+let config = NodeConfig::default()
+    .with_policy(
+        Open(Grant::subscribe_only())
+            .filter(move |request| contacts.get().contains(request.peer())),
+    )
+    .with_publish_own_paths();
 ```
+
+The node then cuts every grant to its ownership rule, which is its
+convention, `live/<id>/...` by default. Inside the rule's *domain*, `live`
+for the live paths, a peer publishes only at its own paths, whatever the
+policy or a ticket claim grants. A grant prefix above the domain, such as the
+empty prefix of `Grant::everything()`, keeps only the peer's own paths and
+loses everything else, since a prefix set cannot leave a subtree out. To let peers publish
+elsewhere, grant prefixes beside the domain, such as `studio`.
 
 The node's [peer groups](peer-groups.md) add to what the policy grants. A
 member reads under its peer group's root and publishes at its own paths
-there on any session the policy admits, whatever the grant says, and so a
+there on any session the policy admits, and so a
 node that runs rooms lets each room member publish into that room. To keep
 a member out, reject its session.
 
@@ -90,9 +102,9 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
 
 - The transport proves each peer's endpoint id. Nothing else a peer sends is
   authentic unless a token signs it.
-- A peer that may publish only under its own id cannot pose as another
-  publisher. The ownership rules keep peers to their *own paths*, the paths
-  that name its endpoint id, such as `live/<id>/...`. A peer group keeps
+- A peer cannot pose as another publisher. Inside the domain of the
+  node's ownership rule, every grant is cut to the peer's *own paths*, the
+  paths the rule gives it, `live/<id>/...` by default. A peer group keeps
   each peer to `<root>/<its id>/...` under its root, and adds
   those paths for its members to every session the policy admits, see
   [Peer groups](peer-groups.md).

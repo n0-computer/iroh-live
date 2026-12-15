@@ -2,11 +2,9 @@
 //!
 //! Each member's node creates the peer group with the same root and member
 //! list, which this node trusts as given. A member reads everything under the
-//! root and publishes under `<root>/<member id>/`. Under the root the peer
-//! group decides alone what a peer may publish, but a policy grant above the
-//! root still reaches beneath it. Such a grant can route another member's path
-//! into [`Node::origin`]. A read pinned to that member, through
-//! [`Node::subscribe`] or its session, then waits while the route lasts.
+//! root and publishes under `<root>/<member id>/`. The root is part of the
+//! node's ownership domain, so a peer publishes under it only at its own
+//! paths, whatever the policy grants.
 //!
 //! A peer group is not a MoQ group, the run of frames in a track. Peer groups
 //! are experimental.

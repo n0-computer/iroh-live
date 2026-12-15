@@ -11,7 +11,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::Weak,
+    sync::{Arc, Weak},
     time::SystemTime,
 };
 
@@ -22,20 +22,23 @@ use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::Watchable;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, warn};
+use tracing::{debug, info, trace, warn};
 
 use crate::{
-    Error, Grant, LinkId, LinkKind, LivePaths, PathOwnership,
+    Error, Grant, LinkId, LinkKind, LivePaths, PathConvention, PathOwnership,
     link::LatestSample,
     peer_group::PeerGroupInner,
-    policy::Authorization,
     publish::{Audience, AudienceKind},
 };
 
 /// The node's publications and links.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct State {
     next_id: u64,
+    /// The node's ownership rule, which the clamp applies to every session grant.
+    paths: Arc<dyn PathConvention>,
+    /// Whether an admitted peer also publishes at the paths it owns.
+    publish_own_paths: bool,
     pub(crate) publications: BTreeMap<u64, PublicationEntry>,
     /// The paths of [`publications`](Self::publications), for `Node::publications`.
     pub(crate) published: Watchable<BTreeSet<Path>>,
@@ -54,6 +57,13 @@ pub(crate) struct State {
     pub(crate) peer_groups: BTreeMap<PeerGroupId, PeerGroupEntry>,
 }
 
+#[cfg(test)]
+impl Default for State {
+    fn default() -> Self {
+        Self::new(Arc::new(LivePaths::default()), false)
+    }
+}
+
 /// One peer group, as the grants read it.
 #[derive(derive_more::Debug)]
 pub(crate) struct PeerGroupEntry {
@@ -66,20 +76,10 @@ pub(crate) struct PeerGroupEntry {
     pub(crate) members: BTreeSet<EndpointId>,
 }
 
-impl PeerGroupEntry {
-    /// Returns what `peer` may publish under the root: its own paths, or nothing.
-    fn publish_of(&self, peer: &EndpointId) -> Prefixes {
-        match self.members.contains(peer) {
-            true => self.paths.owned_paths(peer),
-            false => Prefixes::new(),
-        }
-    }
-}
-
 /// A direct session's authorization, as the node applies it.
 #[derive(Debug, Clone)]
 pub(crate) struct Authorized {
-    pub(crate) authorization: Authorization,
+    pub(crate) authorization: Grant,
     /// The authorization's expiry on moq's wall clock.
     expires: Option<kio::clock::Wall>,
     /// Whether the authorization expired before a new decision replaced it.
@@ -91,7 +91,7 @@ pub(crate) struct Authorized {
 
 impl Authorized {
     /// Returns `authorization` as the node applies it from now on.
-    pub(crate) fn new(authorization: Authorization) -> Self {
+    pub(crate) fn new(authorization: Grant) -> Self {
         let lapsed = authorization
             .expires
             .is_some_and(|expires| expires < SystemTime::now());
@@ -180,8 +180,9 @@ pub(crate) enum LinkRole {
         forwarder: bool,
         /// What the policy decided for the session.
         ///
-        /// `None` for a session that may do nothing: after a rejection, while
-        /// it closes, and until a stale first decision is decided again.
+        /// `None` for a session that may do nothing, not even publish at its
+        /// ticket claims: after a rejection, while it closes, and until a stale
+        /// first decision is decided again.
         authorized: Option<Authorized>,
     },
     /// A media relay, trusted with every path it forwards.
@@ -223,6 +224,22 @@ impl LinkEntry {
 }
 
 impl State {
+    /// Returns an empty state under the ownership rule `paths`.
+    pub(crate) fn new(paths: Arc<dyn PathConvention>, publish_own_paths: bool) -> Self {
+        Self {
+            next_id: 0,
+            paths,
+            publish_own_paths,
+            publications: BTreeMap::new(),
+            published: Watchable::default(),
+            links: BTreeMap::new(),
+            closed: false,
+            claims: HashMap::new(),
+            reauthorized: 0,
+            peer_groups: BTreeMap::new(),
+        }
+    }
+
     /// Allocates an id for a publication or a link.
     pub(crate) fn next_id(&mut self) -> u64 {
         self.next_id += 1;
@@ -329,8 +346,8 @@ impl State {
 
     /// Applies a new decision about the session on link `id`.
     ///
-    /// `None` is a rejection: the session may do nothing from now on.
-    pub(crate) fn decided(&mut self, id: LinkId, authorization: Option<Authorization>) {
+    /// `None` is a rejection: the session may do nothing from now on, its claims included.
+    pub(crate) fn decided(&mut self, id: LinkId, authorization: Option<Grant>) {
         if let Some(LinkEntry {
             role: LinkRole::Direct { authorized, .. },
             ..
@@ -360,8 +377,8 @@ impl State {
         }
     }
 
-    /// Returns the authorization of the newest session with `peer` that holds one.
-    pub(crate) fn newest_authorization(&self, peer: &EndpointId) -> Option<&Authorization> {
+    /// Returns the policy's grant of the newest session with `peer` that holds one, lapsed or not.
+    pub(crate) fn newest_grant(&self, peer: &EndpointId) -> Option<&Grant> {
         self.links
             .values()
             .rev()
@@ -370,46 +387,74 @@ impl State {
             .map(|authorized| &authorized.authorization)
     }
 
-    /// Returns what the session on link `id` may do.
-    ///
-    /// That is its authorization's grant and its peer's claimed paths.
-    ///
-    /// A lapsed or missing authorization grants nothing.
+    /// Returns the grant of the newest session with `peer` whose grant has not lapsed.
+    pub(crate) fn newest_admitted_grant(&self, peer: &EndpointId) -> Option<Grant> {
+        self.links
+            .values()
+            .rev()
+            .filter(|link| link.peer() == Some(peer))
+            .find_map(|link| admitted(link.authorized()))
+    }
+
+    /// Returns the session grant of link `id`, see [`Self::session_grant_for`].
     pub(crate) fn session_grant(&self, id: LinkId) -> Grant {
         let Some(link) = self.links.get(&id) else {
             return Grant::nothing();
         };
-        let base = match (link.peer(), admitted(link.authorized())) {
-            (Some(peer), Some(base)) => self.member_grant(peer, base),
-            _ => Grant::nothing(),
-        };
-        self.effective_grant(link.peer(), &base)
+        match link.peer() {
+            Some(peer) => self.session_grant_for(peer, admitted(link.authorized())),
+            None => Grant::nothing(),
+        }
     }
 
-    /// Returns `base` as the peer groups shape it for `peer`.
+    /// Returns the session grant of `peer` from `decided`, the policy's grant.
     ///
-    /// A prefix of `base` above a root, such as the empty one, stays whole,
-    /// since a grant cannot leave a subtree out.
-    fn member_grant(&self, peer: &EndpointId, mut base: Grant) -> Grant {
+    /// The peer's ticket claims widen it, and [`Self::clamp`] then cuts it to
+    /// the ownership rule. `decided` is `None` for a missing, lapsed or
+    /// rejected grant, which grants nothing at all: a claim widens only a
+    /// grant the policy stands behind now.
+    pub(crate) fn session_grant_for(&self, peer: &EndpointId, decided: Option<Grant>) -> Grant {
+        let Some(mut grant) = decided else {
+            return Grant::nothing();
+        };
+        if let Some(paths) = self.claims.get(peer) {
+            let claimed = paths
+                .keys()
+                .filter_map(|path| path.as_str().parse::<Prefix>().ok());
+            grant.publish.extend(claimed);
+        }
+        self.clamp(peer, grant)
+    }
+
+    /// Returns `grant` cut to the node's ownership rule for `peer`.
+    ///
+    /// The domain is the node's rule and every peer group's root, see
+    /// [`clamp_publish`](moq_ext_access::clamp_publish). `peer` first gains its
+    /// own paths with `publish_own_paths`, and a member its paths under the
+    /// root and reads of the whole root.
+    pub(crate) fn clamp(&self, peer: &EndpointId, mut grant: Grant) -> Grant {
+        let mut domain = self.paths.domain();
+        let mut own = self.paths.owned_paths(peer);
+        if self.publish_own_paths {
+            grant.publish.extend(own.iter().cloned());
+        }
         for peer_group in self.peer_groups.values() {
             let root = peer_group.paths.domain();
-            let own = peer_group.publish_of(peer);
-            let mut publish: Prefixes = std::mem::take(&mut base.publish)
-                .into_iter()
-                .flat_map(|prefix| match root.matches(prefix.as_str()) {
-                    true => Prefixes::from(prefix).intersect(&own),
-                    // TODO(upstream): a moq grant that carried excluded
-                    // prefixes could leave the root out of a prefix above it.
-                    false => Prefixes::from(prefix),
-                })
-                .collect();
-            publish.extend(own);
-            base.publish = publish;
             if peer_group.members.contains(peer) {
-                base.subscribe.extend(root);
+                let mine = peer_group.paths.owned_paths(peer);
+                own.extend(mine.iter().cloned());
+                grant.publish.extend(mine);
+                grant.subscribe.extend(root.iter().cloned());
             }
+            domain.extend(root);
         }
-        base
+        let clamped = moq_ext_access::clamp_publish(&grant.publish, &domain, &own);
+        if clamped != grant.publish {
+            // Runs for every link on each publication or audience change.
+            trace!(peer = %peer.fmt_short(), granted = ?grant.publish, kept = ?clamped, "publish grant clamped to own paths");
+        }
+        grant.publish = clamped;
+        grant
     }
 
     /// Adds one claim on `path` for `peer`, and widens the peer's links to it.
@@ -448,25 +493,6 @@ impl State {
             self.claims.remove(peer);
         }
         self.authorize_peer(peer);
-    }
-
-    /// Returns `base` widened by the claimed paths of `peer` it does not cover yet.
-    ///
-    /// A claimed path that `base` already covers, or one at, under or above a
-    /// peer group's root, adds nothing but stays recorded.
-    pub(crate) fn effective_grant(&self, peer: Option<&EndpointId>, base: &Grant) -> Grant {
-        let Some(paths) = peer.and_then(|peer| self.claims.get(peer)) else {
-            return base.clone();
-        };
-        paths
-            .keys()
-            .filter(|path| !base.allows_publish(path.as_str()))
-            .filter(|path| self.peer_group_overlapping(path).is_none())
-            .fold(base.clone(), |grant, path| {
-                grant
-                    .with_publish_prefix(path.as_str())
-                    .expect("a claimed path passed check_path, so it is a valid prefix")
-            })
     }
 
     /// Re-authorizes every link with `peer`.
@@ -509,68 +535,61 @@ impl State {
         link.auth.authorize(&grant);
     }
 
-    /// Returns the moq grant of link `id`, from a session's authorization.
+    /// Returns the link grant of link `id`, the moq grant its session applies.
     ///
-    /// A media relay may do everything before audiences. A session without an
-    /// authorization, or with a lapsed one, may do nothing. The grant carries
-    /// the authorization's expiry.
+    /// A media relay may publish everything, and sees `Granted` publications.
     pub(crate) fn link_grant(&self, link: &LinkEntry) -> auth::Grant {
         match &link.role {
-            LinkRole::Relay { .. } => self.link_view(Viewer::Relay, &Grant::everything()),
+            // TODO(upstream): a moq grant that carried excluded prefixes
+            // could keep the peer-group roots and this node's own paths out
+            // of what a relay may announce here.
+            LinkRole::Relay { .. } => self.moq_grant(Viewer::Relay, &Grant::everything()),
             LinkRole::Direct {
                 peer,
                 forwarder,
                 authorized,
-            } => self.direct_grant(peer, *forwarder, authorized.as_ref()),
+            } => self.direct_link_grant(peer, *forwarder, authorized.as_ref()),
         }
     }
 
-    /// Returns the moq grant of a direct session with `peer`.
+    /// Returns the link grant of a direct session with `peer`.
     ///
-    /// The peer groups shape what `authorized` grants, and a missing or
-    /// lapsed authorization grants nothing. A session the peer dialed as a
-    /// forwarder sees `Granted` publications only. The grant carries the
-    /// authorization's expiry.
-    pub(crate) fn direct_grant(
+    /// A session the peer dialed as a forwarder sees `Granted` publications
+    /// only. The grant carries the authorization's expiry.
+    pub(crate) fn direct_link_grant(
         &self,
         peer: &EndpointId,
         forwarder: bool,
         authorized: Option<&Authorized>,
     ) -> auth::Grant {
-        let base =
-            admitted(authorized).map_or_else(Grant::nothing, |base| self.member_grant(peer, base));
+        let session = self.session_grant_for(peer, admitted(authorized));
         let viewer = match forwarder {
             true => Viewer::Forwarder(peer),
             false => Viewer::Direct(peer),
         };
-        let mut grant = self.link_view(viewer, &base);
+        let mut grant = self.moq_grant(viewer, &session);
         grant.expires = authorized.and_then(|authorized| authorized.expires);
         grant
     }
 
-    /// Returns the moq grant of a link, from the publications it may see.
+    /// Returns the moq grant of `viewer` with `session`, its session grant.
     ///
-    /// Its subscribe half lists the paths of the publications whose
-    /// audience admits the link, within `base`. Its publish half is `base`'s
-    /// for a session, and anything for a media relay, which is trusted with what it
-    /// forwards.
-    pub(crate) fn link_view(&self, viewer: Viewer<'_, EndpointId>, base: &Grant) -> auth::Grant {
-        let peer = match viewer {
-            Viewer::Direct(peer) | Viewer::Forwarder(peer) => Some(peer),
+    /// Its subscribe half lists the paths of the publications whose audience
+    /// includes the viewer, within `session`. Its publish half is
+    /// `session`'s for a session, and anything for a media relay, which is
+    /// trusted with what it forwards.
+    fn moq_grant(&self, viewer: Viewer<'_, EndpointId>, session: &Grant) -> auth::Grant {
+        let publish = match viewer {
+            Viewer::Direct(_) | Viewer::Forwarder(_) => session.publish.clone(),
             // A media relay. A new viewer kind needs its own arm here, or it
             // publishes everything.
-            _ => None,
-        };
-        let base = &self.effective_grant(peer, base);
-        let publish = match peer {
-            Some(_) => base.publish.clone(),
-            None => Prefixes::all(),
+            _ => Prefixes::all(),
         };
         let subscribe = moq_ext_access::visible_paths(
             self.publications
                 .values()
                 .map(|publication| (publication.path.as_str(), &publication.audience)),
-            base,
+            session,
             viewer,
         );
         let mut grant = auth::Grant::default();
@@ -734,7 +753,7 @@ pub(crate) fn served(table: &origin::Producer, link: origin::Link) -> origin::Co
 fn admitted(authorized: Option<&Authorized>) -> Option<Grant> {
     authorized
         .filter(|authorized| !authorized.lapsed)
-        .map(|authorized| authorized.authorization.grant.clone())
+        .map(|authorized| authorized.authorization.clone())
 }
 
 /// Reports whether `path` lies strictly beneath `upper`.
@@ -846,7 +865,7 @@ mod tests {
             ..link(LinkRole::Direct {
                 peer,
                 forwarder: false,
-                authorized: Some(Authorized::new(grant.into())),
+                authorized: Some(Authorized::new(grant)),
             })
         }
     }
@@ -1016,7 +1035,7 @@ mod tests {
         let bob = SecretKey::generate().public();
         let cam = Path::new(&format!("live/{bob}/cam")).expect("a valid path");
         state.claim_path(bob, &cam).expect("claimed");
-        let grant = state.effective_grant(Some(&bob), &Grant::nothing());
+        let grant = state.session_grant_for(&bob, Some(Grant::subscribe_only()));
         assert!(grant.allows_publish(&format!("live/{bob}/cam")));
         assert!(grant.allows_publish(&format!("live/{bob}/cam/hd")));
         assert!(!grant.allows_publish(&format!("live/{bob}/camx")));
@@ -1072,11 +1091,11 @@ mod tests {
         let table = Table::new();
         let mut state = State::default();
         add(&mut state, LinkId(1), direct());
-        state.decided(LinkId(1), Some(Grant::nothing().into()));
+        state.decided(LinkId(1), Some(Grant::nothing()));
         state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
         assert!(grant_of(&state, LinkId(1)).subscribe.is_empty());
 
-        state.decided(LinkId(1), Some(Grant::subscribe_only().into()));
+        state.decided(LinkId(1), Some(Grant::subscribe_only()));
         assert!(grant_of(&state, LinkId(1)).subscribe.matches("live/me/cam"));
     }
 
@@ -1097,12 +1116,12 @@ mod tests {
         );
         state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
 
-        state.decided(LinkId(1), Some(Grant::nothing().into()));
+        state.decided(LinkId(1), Some(Grant::nothing()));
         assert!(grant_of(&state, LinkId(1)).subscribe.is_empty());
         assert!(grant_of(&state, LinkId(2)).subscribe.matches("live/me/cam"));
         assert_eq!(
-            state.newest_authorization(&peer),
-            Some(&Grant::everything().into()),
+            state.newest_grant(&peer),
+            Some(&Grant::everything()),
             "the newest session's"
         );
 
@@ -1110,19 +1129,42 @@ mod tests {
         state.decided(LinkId(2), None);
         assert!(grant_of(&state, LinkId(2)).subscribe.is_empty());
         assert_eq!(state.session_grant(LinkId(2)), Grant::nothing());
-        assert_eq!(
-            state.newest_authorization(&peer),
-            Some(&Grant::nothing().into())
-        );
+        assert_eq!(state.newest_grant(&peer), Some(&Grant::nothing()));
         state.remove_link(LinkId(1));
         state.remove_link(LinkId(2));
-        assert_eq!(state.newest_authorization(&peer), None);
+        assert_eq!(state.newest_grant(&peer), None);
+    }
+
+    /// A ticket claim widens only a grant the policy stands behind, never a lapsed or rejected one.
+    #[test]
+    fn a_lapsed_or_rejected_session_loses_its_claims() {
+        let mut state = State::default();
+        let peer = SecretKey::generate().public();
+        add(
+            &mut state,
+            LinkId(1),
+            direct_with(peer, Grant::subscribe_only()),
+        );
+        let cam = Path::new(&format!("live/{peer}/cam")).expect("a valid path");
+        state.claim_path(peer, &cam).expect("claimed");
+        assert!(state.session_grant(LinkId(1)).allows_publish(cam.as_str()));
+
+        state.lapse(LinkId(1));
+        assert_eq!(state.session_grant(LinkId(1)), Grant::nothing());
+        assert!(grant_of(&state, LinkId(1)).publish.is_empty());
+
+        state.decided(LinkId(1), Some(Grant::subscribe_only()));
+        assert!(state.session_grant(LinkId(1)).allows_publish(cam.as_str()));
+        state.decided(LinkId(1), None);
+        assert_eq!(state.session_grant(LinkId(1)), Grant::nothing());
+        assert!(grant_of(&state, LinkId(1)).publish.is_empty());
     }
 
     #[test]
     fn a_lapsed_authorization_grants_nothing_until_a_decision() {
         let mut state = State::default();
         add(&mut state, LinkId(1), direct());
+        let peer = *state.links[&LinkId(1)].peer().expect("a direct link");
         state.lapse(LinkId(1));
         assert_eq!(state.session_grant(LinkId(1)), Grant::nothing());
         assert!(grant_of(&state, LinkId(1)).publish.is_empty());
@@ -1134,15 +1176,24 @@ mod tests {
                 .is_some_and(|link| link.authorized().is_some()),
             "the authorization stays for the policy to see"
         );
-        state.decided(LinkId(1), Some(Grant::subscribe_only().into()));
+        assert_eq!(
+            state.newest_admitted_grant(&peer),
+            None,
+            "a lapsed grant lets a claim through"
+        );
+        state.decided(LinkId(1), Some(Grant::subscribe_only()));
         assert_eq!(state.session_grant(LinkId(1)), Grant::subscribe_only());
+        assert_eq!(
+            state.newest_admitted_grant(&peer),
+            Some(Grant::subscribe_only())
+        );
     }
 
     #[test]
     fn an_expired_authorization_lapses_when_stored() {
-        let expired = Authorization {
-            grant: Grant::everything(),
+        let expired = Grant {
             expires: Some(SystemTime::now() - std::time::Duration::from_secs(1)),
+            ..Grant::everything()
         };
         assert!(admitted(Some(&Authorized::new(expired))).is_none());
     }

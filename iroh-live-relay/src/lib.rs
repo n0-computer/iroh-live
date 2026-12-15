@@ -11,7 +11,7 @@
 //! bearer tokens (JWTs); identified clients present bearer tokens or
 //! key-bound rcan chains. `--auth-open` makes it *open*: no tokens are
 //! verified, every session reads everything, identified clients publish only
-//! at their own paths ([`Config::path_ownership`]) and unidentified ones
+//! at their own paths ([`Config::paths`]) and unidentified ones
 //! only under `anon/`.
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
@@ -101,7 +101,8 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use axum::response::IntoResponse;
 use clap::{Args, FromArgMatches};
 use include_dir::{Dir, include_dir};
-use iroh::protocol::Router;
+use iroh::{EndpointId, protocol::Router};
+use iroh_live_node::PathOwnership;
 use moq_net::Prefix;
 use n0_error::{AnyError, e};
 use tracing::warn;
@@ -123,7 +124,7 @@ mod watched;
 pub use self::{
     access::{Access, AccessMode},
     error::Error,
-    paths::{Ownership, default_path_ownership},
+    paths::default_paths,
     pull::Limits as PullLimits,
     relay::{Relay, ShutdownTrigger, bind_endpoint},
 };
@@ -169,9 +170,9 @@ pub struct Config {
     pub drain_timeout: Duration,
     /// Which iroh client owns which path: its own paths, where paths name their publisher.
     ///
-    /// See [`default_path_ownership`], the default. Set only in code.
-    #[arg(skip = default_path_ownership())]
-    pub path_ownership: Ownership,
+    /// See [`default_paths`], the default. Set only in code.
+    #[arg(skip = default_paths())]
+    pub paths: Arc<dyn PathOwnership<EndpointId>>,
 }
 
 /// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags.
@@ -253,7 +254,7 @@ pub struct AuthConfig {
 
 /// Which iroh clients also publish at their own paths, as `--auth-own-paths` takes it.
 ///
-/// Their own paths are the paths [`Config::path_ownership`] gives them,
+/// Their own paths are the paths [`Config::paths`] gives them,
 /// `live/<id>/...` by default, which name the client's endpoint id.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]

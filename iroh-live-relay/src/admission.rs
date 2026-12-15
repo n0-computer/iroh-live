@@ -20,7 +20,7 @@
 //! changed decisions: an identified client gets a GOAWAY, an unidentified
 //! client's lease is updated in place.
 
-use std::time::SystemTime;
+use std::{sync::Arc, time::SystemTime};
 
 use iroh::EndpointId;
 use iroh_live_node::{
@@ -55,7 +55,7 @@ pub(crate) struct Anonymous {
     /// Whether an identified client also publishes at its own paths (`--auth-own-paths everyone`).
     own_paths: bool,
     /// The rule that names each client's own paths.
-    ownership: paths::Ownership,
+    paths: Arc<dyn PathOwnership<EndpointId>>,
 }
 
 impl Anonymous {
@@ -64,13 +64,13 @@ impl Anonymous {
         open: bool,
         public: Grant,
         own_paths: bool,
-        ownership: paths::Ownership,
+        paths: Arc<dyn PathOwnership<EndpointId>>,
     ) -> Self {
         Self {
             open,
             public,
             own_paths,
-            ownership,
+            paths,
         }
     }
 
@@ -83,7 +83,7 @@ impl Anonymous {
     /// session.
     pub(crate) fn grant(&self, peer: Option<EndpointId>) -> Option<Grant> {
         let own = peer
-            .map(|peer| self.ownership.owned_paths(&peer))
+            .map(|peer| self.paths.owned_paths(&peer))
             .unwrap_or_default();
         if self.open {
             let publish = match peer {
@@ -103,7 +103,6 @@ impl Anonymous {
     pub(crate) fn policy(self) -> impl policy::Policy<EndpointId> {
         policy::from_fn(move |request: &PeerRequest| {
             self.grant(Some(*request.peer()))
-                .map(Into::into)
                 .ok_or_else(|| Rejection::new(NO_TOKEN))
         })
     }
@@ -149,14 +148,13 @@ impl Access {
         // the dialed path.
         let root = grant.root.clone().unwrap_or_else(|| path.to_owned());
         let granted = !grant.publish.path.is_empty();
-        grant.publish.path =
-            paths::own_publish(self.path_ownership(), &grant.publish.path, &root, None);
+        grant.publish.path = paths::own_publish(self.paths(), &grant.publish.path, &root, None);
         if granted && grant.publish.path.is_empty() && grant.subscribe.path.is_empty() {
             // A clearer reason than moq-relay's refusal of an empty grant.
             return Err(Rejection::new(format!(
                 "the token grants publishing only under {}, where only identified (iroh) \
                  clients publish, at their own paths, and nothing else",
-                paths::owned_roots(self.path_ownership(), "or"),
+                paths::domain_roots(self.paths(), "or"),
             )));
         }
         Ok(grant)
@@ -228,7 +226,7 @@ impl Access {
             decide_within(&**policy, request, DECIDE_TIMEOUT)
                 .await
                 .ok()
-                .filter(|auth| auth.grant.allows_subscribe(ticket.path().as_str()))
+                .filter(|auth| auth.allows_subscribe(ticket.path().as_str()))
                 .map(|auth| auth.expires)
         } else {
             None
@@ -297,7 +295,7 @@ fn raw_name(path: &str) -> &str {
 /// path, which would let one peer's broadcast pass for another's.
 pub(crate) fn requested_ticket(
     path: &str,
-    ownership: &dyn PathOwnership<EndpointId>,
+    paths: &dyn PathOwnership<EndpointId>,
 ) -> Result<Option<(String, BroadcastTicket)>, Error> {
     let raw = raw_name(path);
     let (name, ticket) = match raw.parse::<BroadcastTicket>() {
@@ -312,7 +310,7 @@ pub(crate) fn requested_ticket(
             (name, ticket)
         }
     };
-    if !paths::owns(ownership, &ticket) {
+    if !paths::owns(paths, &ticket) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
             peer: ticket.peer(),
@@ -323,7 +321,7 @@ pub(crate) fn requested_ticket(
 
 #[cfg(test)]
 mod tests {
-    use iroh_live_node::{LivePaths, PathConvention, policy::Policy};
+    use iroh_live_node::{LivePaths, PathConvention};
 
     use super::*;
 
@@ -335,23 +333,12 @@ mod tests {
         access.decide_unidentified(&SessionRequest::new(path), path, Event::Connect)
     }
 
-    /// The open rule matches `PublishOwnPaths` over the default ownership rule, with `anon/` for unidentified clients.
+    /// The open mode reads everything and publishes at own paths, or under `anon/` for unidentified clients.
     #[test]
     fn the_open_rule_is_one_for_both_kinds() {
-        let open = Anonymous::new(
-            true,
-            Grant::nothing(),
-            false,
-            paths::default_path_ownership(),
-        );
+        let open = Anonymous::new(true, Grant::nothing(), false, paths::default_paths());
         let peer = iroh::SecretKey::generate().public();
-        let request = PeerRequest::new(peer, SessionRequest::default(), Event::Connect);
-        let relay = n0_future::future::block_on(Policy::decide(
-            &iroh_live_node::policy::PublishOwnPaths(paths::default_path_ownership()),
-            &request,
-        ))
-        .expect("admitted")
-        .grant;
+        let relay = Grant::publish_under(paths::default_paths().owned_paths(&peer));
         assert_eq!(open.grant(Some(peer)), Some(relay.clone()));
         assert!(
             !relay.allows_publish(&format!("rooms/{peer}/topic/cam")),
@@ -370,18 +357,14 @@ mod tests {
         let public = Grant {
             subscribe: demo.clone().into(),
             publish: demo.into(),
+            expires: None,
         };
-        let area = Anonymous::new(false, public.clone(), true, paths::default_path_ownership());
+        let area = Anonymous::new(false, public.clone(), true, paths::default_paths());
         let peer = iroh::SecretKey::generate().public();
         assert_eq!(area.grant(None), Some(public));
         let identified = area.grant(Some(peer)).expect("admitted");
         assert!(identified.allows_publish(&format!("live/{peer}/cam")));
-        let own_only = Anonymous::new(
-            false,
-            Grant::nothing(),
-            true,
-            paths::default_path_ownership(),
-        );
+        let own_only = Anonymous::new(false, Grant::nothing(), true, paths::default_paths());
         assert_eq!(
             own_only.grant(None),
             None,
@@ -470,18 +453,18 @@ mod tests {
         let mallory = iroh::SecretKey::from_bytes(&[8; 32]).public();
         let own = LivePaths::default().path_for(peer, "cam").expect("a path");
         let ticket = BroadcastTicket::at(peer, own.clone());
-        let (_, found) = requested_ticket(&format!("/{ticket}"), &*paths::default_path_ownership())
+        let (_, found) = requested_ticket(&format!("/{ticket}"), &*paths::default_paths())
             .expect("an owned ticket")
             .expect("a ticket");
         assert_eq!(found.peer(), peer);
 
         let forged = BroadcastTicket::at(mallory, own);
-        let err = requested_ticket(&format!("/{forged}"), &*paths::default_path_ownership())
+        let err = requested_ticket(&format!("/{forged}"), &*paths::default_paths())
             .expect_err("a forged owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
         let custom =
             BroadcastTicket::at(peer, moq_net::Path::new("fleet/kiosk/cam").expect("a path"));
-        let err = requested_ticket(&format!("/{custom}"), &*paths::default_path_ownership())
+        let err = requested_ticket(&format!("/{custom}"), &*paths::default_paths())
             .expect_err("no verifiable owner");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
     }

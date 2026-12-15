@@ -1,3 +1,5 @@
+use std::time::SystemTime;
+
 use moq_net::Prefix;
 use n0_future::future::block_on;
 
@@ -38,7 +40,7 @@ fn a_request_reads_through_to_the_session_request() {
 #[test]
 fn open_admits_with_its_grant() {
     let decision = decide(&Open(under("a")), &request("bob"));
-    assert_eq!(decision.expect("admitted"), Authorization::from(under("a")));
+    assert_eq!(decision.expect("admitted"), under("a"));
 }
 
 #[test]
@@ -59,7 +61,7 @@ fn a_rejection_carries_its_code_and_reason() {
 fn from_fn_sees_the_request() {
     let policy = from_fn(|request: &PeerRequest<Peer>| {
         if request.peer() == "bob" && request.token() == Some("t") {
-            Ok(Grant::everything().into())
+            Ok(Grant::everything())
         } else {
             Err(Rejection::new("who are you"))
         }
@@ -86,7 +88,7 @@ fn a_filter_rejects_what_its_predicate_refuses() {
 fn an_erased_policy_forwards_decide() {
     let erased: Arc<dyn DynPolicy<Peer>> = Arc::new(Open(under("a")));
     let decision = decide(&erased, &request("bob"));
-    assert_eq!(decision.expect("admitted").grant, under("a"));
+    assert_eq!(decision.expect("admitted"), under("a"));
     let closed: Arc<dyn DynPolicy<Peer>> = Arc::new(Closed);
     assert!(decide(&closed, &request("bob")).is_err());
 }
@@ -94,9 +96,9 @@ fn an_erased_policy_forwards_decide() {
 #[test]
 fn the_default_grant_allows_nothing() {
     assert_eq!(Grant::default(), Grant::nothing());
-    let authorization = Authorization::default();
-    assert!(!authorization.grant.allows_subscribe("a"));
-    assert_eq!(authorization.expires, None);
+    let grant = Grant::default();
+    assert!(!grant.allows_subscribe("a"));
+    assert_eq!(grant.expires, None);
 }
 
 /// Decides `request` with `queue` while `answer` handles the queued request.
@@ -119,7 +121,7 @@ fn a_queue_admits_what_the_application_admits() {
         assert_eq!(pending.request().peer(), "bob");
         pending.admit(under("bob"));
     });
-    assert_eq!(decision.expect("admitted").grant, under("bob"));
+    assert_eq!(decision.expect("admitted"), under("bob"));
 }
 
 #[test]
@@ -177,7 +179,7 @@ fn a_queue_asks_the_application_to_reauthorize() {
         assert_eq!(pending.request().event(), Event::Reauthorize);
         pending.admit(Grant::subscribe_only());
     });
-    assert_eq!(decision.expect("admitted").grant, Grant::subscribe_only());
+    assert_eq!(decision.expect("admitted"), Grant::subscribe_only());
 }
 
 /// A verifier that admits the token `good` under the peer's name, and rejects any other.
@@ -187,7 +189,7 @@ struct Stub;
 impl TokenVerifier<Peer> for Stub {
     fn verify(&self, token: &str, request: &PeerRequest<Peer>) -> Decision {
         match token {
-            "good" => Ok(under(request.peer()).into()),
+            "good" => Ok(under(request.peer())),
             _ => Err(Rejection::new("bad token").with_code(SessionError::App(3))),
         }
     }
@@ -202,7 +204,7 @@ fn request_for(peer: &str, target: &str) -> PeerRequest<Peer> {
 fn a_good_token_admits_with_its_grant() {
     let policy = Verify::new(Stub);
     let decision = decide(&policy, &request_for("bob", "/?jwt=good"));
-    assert_eq!(decision.expect("admitted").grant, under("bob"));
+    assert_eq!(decision.expect("admitted"), under("bob"));
 }
 
 #[test]
@@ -230,7 +232,7 @@ fn an_unusable_credential_never_falls_through() {
         Event::Connect,
     );
     assert_eq!(
-        decide(&policy, &anonymous).expect("anonymous").grant,
+        decide(&policy, &anonymous).expect("anonymous"),
         Grant::everything()
     );
 }
@@ -239,7 +241,7 @@ fn an_unusable_credential_never_falls_through() {
 fn no_token_asks_the_fallback() {
     let policy = Verify::new(Stub).with_fallback(Open(Grant::subscribe_only()));
     let decision = decide(&policy, &request_for("bob", "/"));
-    assert_eq!(decision.expect("admitted").grant, Grant::subscribe_only());
+    assert_eq!(decision.expect("admitted"), Grant::subscribe_only());
 }
 
 #[test]
@@ -285,7 +287,7 @@ fn an_expired_token_falls_through_only_when_deciding_again() {
     assert_eq!(rejection.code(), &SessionError::Expired);
     let again = PeerRequest::new("bob".to_owned(), session, Event::Reauthorize);
     assert_eq!(
-        decide(&policy, &again).expect("narrowed").grant,
+        decide(&policy, &again).expect("narrowed"),
         Grant::subscribe_only()
     );
     // Under the default fallback, the session closes.
@@ -340,7 +342,7 @@ async fn decide_within_passes_an_admission_through() {
     let admitted = decide_within(&Open(under("a")), &request("bob"), Duration::from_secs(5))
         .await
         .expect("admitted");
-    assert_eq!(admitted, Authorization::from(under("a")));
+    assert_eq!(admitted, under("a"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -374,9 +376,9 @@ fn a_queue_frees_its_slot_once_the_application_takes_a_request() {
     let decision = decide_queued(&queue, &request("carol"), |pending| {
         pending.admit(under("carol"));
     });
-    assert_eq!(decision.expect("admitted").grant, under("carol"));
+    assert_eq!(decision.expect("admitted"), under("carol"));
     pending.admit(under("bob"));
-    assert_eq!(block_on(waiting).expect("admitted").grant, under("bob"));
+    assert_eq!(block_on(waiting).expect("admitted"), under("bob"));
 }
 
 #[test]
@@ -424,16 +426,15 @@ fn a_good_token_keeps_its_expiry() {
 
     impl TokenVerifier<Peer> for Expiring {
         fn verify(&self, _token: &str, _request: &PeerRequest<Peer>) -> Decision {
-            Ok(Authorization {
+            Ok(Grant {
                 expires: Some(self.0),
-                ..Grant::everything().into()
+                ..Grant::everything()
             })
         }
     }
 
     let expires = SystemTime::UNIX_EPOCH + Duration::from_secs(4_000_000_000);
     let policy = Verify::new(Expiring(expires)).with_fallback(Open(Grant::subscribe_only()));
-    let authorization = decide(&policy, &request_for("bob", "/?jwt=any")).expect("admitted");
-    assert_eq!(authorization.expires, Some(expires));
-    assert_eq!(authorization.grant, Grant::everything());
+    let decided = decide(&policy, &request_for("bob", "/?jwt=any")).expect("admitted");
+    assert_eq!(decided, Grant::everything().with_expires(expires));
 }

@@ -75,15 +75,14 @@ use one. A *bearer* credential, a JWT, works for whoever holds it, and
 either kind of client can present one.
 
 *Own paths* are the paths that name an iroh client's endpoint id,
-`live/<id>/...` by default (`default_path_ownership()`). An embedder sets
-another rule in `Config::path_ownership`. The default rule also reserves
-`rooms/`, since room broadcasts never go to a media relay. In either access
-mode, whatever a token grants, an iroh client publishes under `live/` only at
-its own paths, an unidentified client not at all, and nobody publishes under
-`rooms/`. A grant is a set of prefixes and cannot say "everything except
-`live/`", so a publish grant of `""` or `live` is narrowed to the client's own
-paths. A token that should also publish elsewhere names those prefixes, such
-as `studio`.
+`live/<id>/...` by default (`default_paths()`). An embedder sets another rule
+in `Config::paths`. The default rule also reserves `rooms/`, since room
+broadcasts never go to a media relay. In either access mode, whatever a token
+grants, an iroh client publishes under `live/` only at its own paths, an
+unidentified client not at all, and nobody publishes under `rooms/`. A grant
+is a set of prefixes and cannot say "everything except `live/`", so a publish
+grant of `""` or `live` is narrowed to the client's own paths. A token that
+should also publish elsewhere names those prefixes, such as `studio`.
 
 ### Open
 
@@ -194,7 +193,7 @@ iroh session is decided again:
 - A session keeps serving while its policy decides it again. A policy that
   does not answer within ten seconds leaves the session as it was, and the
   next change asks again.
-- An unidentified client's session is decided again by the same rules. One
+- An unidentified client's session is decided again by the same admission steps. One
   the new decision refuses, such as for a token that no longer verifies,
   loses its grant, and moq-relay closes it. One whose grant changed gets the
   new grant in place, since moq-relay applies a changed lease to the live
@@ -359,7 +358,7 @@ finds it by endpoint id without internet access.
 | `GET /fetch/{path}` | A group of a track |
 | `GET /{path}` | Static files of the viewer, with CORS |
 
-`/announced` and `/fetch` follow the same access rules as a WebTransport
+`/announced` and `/fetch` follow the same access checks as a WebTransport
 session, and take a token as `?jwt=`. Over plain HTTP that token is visible
 to the network.
 

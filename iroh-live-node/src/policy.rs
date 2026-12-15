@@ -6,10 +6,9 @@
 //! it when it accepts a session, after the peer's MoQ SETUP, and before it
 //! dials a peer. It decides each session on its own.
 //!
-//! [Peer groups](crate::peer_group) shape the grant the policy decides: under
-//! a peer group's root, a member publishes at its own paths and reads
-//! everything, whatever the grant says there, and another peer publishes
-//! nothing. Reject a session to keep a member out.
+//! The node then clamps the grant to its ownership rule, as the
+//! [crate docs](crate) explain. Reject a session to keep a peer group member
+//! out.
 //!
 //! To decide in the application, as a person who answers a call does, use a
 //! [`Queue`] and answer each [`Pending`] it yields. Raise
@@ -54,13 +53,13 @@
 use iroh::EndpointId;
 #[cfg(feature = "jwt")]
 pub use moq_ext_access::policy::JwtVerifier;
-pub use moq_ext_access::policy::{
-    Authorization, Closed, Decision, DynPolicy, Event, Filter, FromFn, Open, Policy,
-    PublishOwnPaths, Rejection, TokenVerifier, Verify, from_fn,
-};
 #[cfg(feature = "rcan")]
 pub use moq_ext_access::policy::{
     Chain, ChainError, MAX_LINK_BYTES, MAX_LINKS, MoqCapability, Purpose, RcanVerifier,
+};
+pub use moq_ext_access::policy::{
+    Closed, Decision, DynPolicy, Event, Filter, FromFn, Open, Policy, Rejection, TokenVerifier,
+    Verify, from_fn,
 };
 
 /// A peer's request for a session with this node, as a policy sees it.

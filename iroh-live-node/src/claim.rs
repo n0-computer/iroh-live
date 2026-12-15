@@ -1,9 +1,6 @@
 //! Ticket claims: widening a peer's grant to the one path a ticket names.
 
-use std::{
-    str::FromStr,
-    sync::{Arc, Weak},
-};
+use std::sync::{Arc, Weak};
 
 use iroh::EndpointId;
 use moq_net::Path;
@@ -53,25 +50,6 @@ impl Drop for PathClaim {
     }
 }
 
-/// Reports whether `peer` owns `path` by the generic rule.
-///
-/// Exactly one segment is the peer's id in its canonical 64-hex spelling, and
-/// no other segment parses as an endpoint id. So a claimed path names its
-/// publisher and no other peer. A path beneath it that names a second id
-/// belongs to no one by this rule.
-pub(crate) fn owns_by_id(peer: &EndpointId, path: &Path) -> bool {
-    let own = peer.to_string();
-    let mut named = 0;
-    for part in path.parts() {
-        if part == own {
-            named += 1;
-        } else if EndpointId::from_str(part).is_ok() {
-            return false;
-        }
-    }
-    named == 1
-}
-
 impl Node {
     /// Widens what `peer` may publish on this node to `path`, for as long as the claim lives.
     ///
@@ -86,20 +64,16 @@ impl Node {
     /// a read of the path that starts at once may still be refused.
     ///
     /// A claim on a path of this node's own id is a no-op. A claim on a
-    /// path the peer owns is recorded even while the peer's authorization
-    /// (see [`authorization_for`](Self::authorization_for)) already lets it
+    /// path the peer owns is recorded even while the peer's grant (see
+    /// [`policy_grant_for`](Self::policy_grant_for)) already lets it
     /// publish there: it widens nothing then, and keeps the path if a
-    /// re-decide narrows the authorization. A path the peer does not own but its authorization
-    /// covers is a no-op claim.
+    /// re-decide narrows the grant. A path the peer does not own but its
+    /// grant covers after the ownership clamp is a no-op claim.
     ///
-    /// Otherwise the peer has to own the path. Inside the
-    /// [`domain`](PathOwnership::domain) of the node's
-    /// [`paths`](crate::NodeConfig::paths) it belongs to the peer they name or
-    /// to no one, such as a bare `live/<id>`. Outside it, the path is the
-    /// peer's when exactly one segment is the peer's endpoint id and no other
-    /// segment parses as one. The claim covers the paths beneath it too. A
-    /// claim at, under or above a [peer group](crate::peer_group)'s root
-    /// widens nothing while the peer group lives.
+    /// Otherwise the node's [`paths`](crate::NodeConfig::paths) must name the
+    /// peer as the path's [`owner_of`](PathOwnership::owner_of), so a bare
+    /// `live/<id>` or a path outside the rule's domain is no one's. The claim
+    /// covers the paths beneath it too.
     ///
     /// # Errors
     ///
@@ -112,11 +86,15 @@ impl Node {
             return Err(e!(Error::ShutDown));
         }
         check_path(path)?;
-        // Only the authorization the peer already holds counts here: the
-        // policy is async, and a claim must not wait for it.
+        // Only the grant the peer holds now counts here: the policy is
+        // async, and a claim must not wait for it. A lapsed grant allows
+        // nothing.
         let granted = || {
-            self.authorization_for(peer)
-                .is_some_and(|authorization| authorization.grant.allows_publish(path.as_str()))
+            let state = self.shared.state.lock().expect("poisoned");
+            state
+                .newest_admitted_grant(&peer)
+                .map(|grant| state.clamp(&peer, grant))
+                .is_some_and(|grant| grant.allows_publish(path.as_str()))
         };
         let unrecorded = || PathClaim {
             peer,
@@ -126,14 +104,8 @@ impl Node {
         if peer == self.shared.id {
             return Ok(unrecorded());
         }
-        // The convention decides its domain, and the generic rule the rest.
-        let paths = &self.shared.paths;
-        let owned = match paths.owner_of(path.as_str()) {
-            Some(owner) => owner == peer,
-            None => !paths.domain().matches(path.as_str()) && owns_by_id(&peer, path),
-        };
-        if !owned {
-            // The authorization alone allows the path, so there is nothing to keep.
+        if self.shared.paths.owner_of(path.as_str()) != Some(peer) {
+            // The grant alone allows the path, so there is nothing to keep.
             if granted() {
                 return Ok(unrecorded());
             }
@@ -157,43 +129,5 @@ impl Node {
             path: path.clone(),
             shared: Some(Arc::downgrade(&self.shared)),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use iroh::SecretKey;
-
-    use super::*;
-
-    fn path(path: &str) -> Path {
-        Path::new(path).expect("a path")
-    }
-
-    #[test]
-    fn a_path_naming_the_peer_once_is_its_own() {
-        let peer = SecretKey::generate().public();
-        assert!(owns_by_id(&peer, &path(&format!("live/{peer}/cam"))));
-        assert!(owns_by_id(&peer, &path(&format!("{peer}"))));
-        assert!(owns_by_id(&peer, &path(&format!("a/b/{peer}"))));
-    }
-
-    #[test]
-    fn a_path_naming_another_peer_or_none_is_not_its_own() {
-        let (peer, other) = (
-            SecretKey::generate().public(),
-            SecretKey::generate().public(),
-        );
-        assert!(!owns_by_id(&peer, &path("live/cam")));
-        assert!(!owns_by_id(&peer, &path(&format!("live/{other}/cam"))));
-        assert!(!owns_by_id(&peer, &path(&format!("live/{peer}/{other}"))));
-        assert!(!owns_by_id(&peer, &path(&format!("live/{peer}/{peer}"))));
-    }
-
-    #[test]
-    fn only_the_canonical_spelling_of_the_id_counts() {
-        let peer = SecretKey::generate().public();
-        let upper = peer.to_string().to_ascii_uppercase();
-        assert!(!owns_by_id(&peer, &path(&format!("live/{upper}/cam"))));
     }
 }

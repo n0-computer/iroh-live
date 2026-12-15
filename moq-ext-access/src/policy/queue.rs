@@ -4,7 +4,7 @@ use std::fmt;
 
 use moq_net::SessionError;
 
-use super::{Authorization, Decision, PeerRequest, Policy, Rejection};
+use super::{Decision, PeerRequest, Policy, Rejection};
 use crate::PeerId;
 
 /// A policy that hands each decision to the application, through a bounded queue.
@@ -141,12 +141,12 @@ impl<P: PeerId> Pending<P> {
         &self.request
     }
 
-    /// Admits the peer with `authorization`, such as a [`Grant`](crate::Grant).
+    /// Admits the peer with `grant`.
     ///
     /// Does nothing if the node no longer waits, for example after its
     /// decide timeout.
-    pub fn admit(self, authorization: impl Into<Authorization>) {
-        self.answer(Ok(authorization.into()));
+    pub fn admit(self, grant: crate::Grant) {
+        self.answer(Ok(grant));
     }
 
     /// Rejects the peer, which closes its session with the rejection's code.

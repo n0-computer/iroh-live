@@ -44,13 +44,9 @@ as the peer resolve only this node's own publication there.
 
 Under the root the peer group decides alone what each peer may publish,
 whatever the node's policy or a ticket claim grants there: a member
-publishes under `<root>/<its id>/`, and any other peer nothing. A policy
-grant *above* the root, such as `Grant::everything()` or one over `rooms`
-for a root under `rooms`, still reaches beneath it, because a grant is a set
-of prefixes and cannot leave a subtree out. Such a grant lets a peer route
-another member's path into `Node::origin`. A read pinned to that member
-never resolves the route, but waits while it lasts. Give peers grants beside
-the root, not above it, if members must not be able to pose as each other.
+publishes under `<root>/<its id>/`, and any other peer nothing. The root is
+part of the node's domain, so a policy grant *above* it, such as
+`Grant::everything()`, keeps only the peer's own paths beneath it.
 
 A path that several members take turns at, such as a shared whiteboard,
 lies beside the root, and the policy grants it: with

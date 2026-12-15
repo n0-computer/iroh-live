@@ -17,7 +17,7 @@ use crate::{
     Direction, Error,
     handshake::{SessionParts, authorize_direct, node_id, subscriber},
     node::Shared,
-    policy::{Authorization, Event, PeerRequest, Rejection},
+    policy::{Event, PeerRequest, Rejection},
     state::served,
     transport::{self, HANDSHAKE_TIMEOUT},
 };
@@ -137,7 +137,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         handshake.close(SessionError::Cancel.into());
         return Err(e!(Error::ShutDown));
     }
-    info!(peer = %peer.fmt_short(), grant = ?authorization.grant, "admitting session");
+    info!(peer = %peer.fmt_short(), grant = ?authorization, "admitting session");
     let auth = handshake.auth();
     authorize_direct(shared, &auth, peer, forwarder, &authorization);
     let handshake = handshake
@@ -178,7 +178,7 @@ pub(crate) async fn authorize(
     peer: EndpointId,
     request: &SessionRequest,
     direction: Direction,
-) -> Result<(Authorization, u64), Rejection> {
+) -> Result<(Grant, u64), Rejection> {
     let reauthorized = shared.state.lock().expect("poisoned").reauthorized;
     let request = PeerRequest::new(peer, request.clone(), Event::Connect).with_direction(direction);
     Ok((decide(shared, &request).await?, reauthorized))
@@ -190,10 +190,7 @@ pub(crate) async fn authorize(
 /// rejects on its own.
 ///
 /// [`NodeConfig::decide_timeout`]: crate::NodeConfig::decide_timeout
-pub(crate) async fn decide(
-    shared: &Shared,
-    request: &PeerRequest,
-) -> Result<Authorization, Rejection> {
+pub(crate) async fn decide(shared: &Shared, request: &PeerRequest) -> Result<Grant, Rejection> {
     moq_ext_access::policy::decide_within(&*shared.policy, request, shared.decide_timeout).await
 }
 

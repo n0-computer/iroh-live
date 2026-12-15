@@ -16,7 +16,7 @@ use iroh_live_node::{
     Audience, Direction, Error, Grant, NodeConfig, Reach, Session,
     policy::{self, PeerRequest, Rejection},
 };
-use moq_net::Path;
+use moq_net::{Path, Prefix, Prefixes};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -31,9 +31,7 @@ async fn viewer() -> Peer {
 async fn switchable(current: Arc<Mutex<Option<Grant>>>) -> Peer {
     let policy = policy::from_fn(move |request: &PeerRequest| {
         let grant = current.lock().expect("poisoned").clone();
-        Ok(grant
-            .unwrap_or_else(|| common::own_paths(*request.peer()))
-            .into())
+        Ok(grant.unwrap_or_else(|| common::own_paths(*request.peer())))
     });
     Peer::bare(NodeConfig::default().with_policy(policy)).await
 }
@@ -41,18 +39,14 @@ async fn switchable(current: Arc<Mutex<Option<Grant>>>) -> Peer {
 /// Returns the grant `node`'s policy gave the peer of `session`, without its claims.
 fn policy_grant(node: &Peer, session: &Session) -> Grant {
     node.node
-        .authorization_for(session.peer())
-        .map_or_else(Grant::nothing, |authorization| authorization.grant)
+        .policy_grant_for(session.peer())
+        .unwrap_or_else(Grant::nothing)
 }
 
 /// Waits until `node` holds `grant` as the policy grant of `peer`.
 async fn until_granted(node: &Peer, peer: EndpointId, grant: &Grant) {
     eventually("the policy grant changes", || {
-        node.node
-            .authorization_for(peer)
-            .map(|current| current.grant)
-            .as_ref()
-            == Some(grant)
+        node.node.policy_grant_for(peer).as_ref() == Some(grant)
     })
     .await;
 }
@@ -185,6 +179,48 @@ async fn a_forged_path_is_refused() {
     bob.shutdown().await;
 }
 
+/// A policy grant over the live paths, or over everything, lets a peer announce only its own live paths.
+#[tokio::test]
+#[traced_test]
+async fn a_grant_over_the_live_paths_never_lets_a_peer_forge_another() {
+    for prefixes in [
+        Prefixes::all(),
+        Prefixes::from("live".parse::<Prefix>().expect("a prefix")),
+    ] {
+        let mut grant = Grant::everything();
+        grant.publish = prefixes.clone();
+        let alice = Peer::bare(NodeConfig::default().with_policy(policy::Open(grant))).await;
+        let (bob, carol) = (Peer::spawn().await, Peer::spawn().await);
+        let forged = bob.path("cam");
+        let _forged = publish(&carol.node, &forged, Audience::Granted).expect("publish");
+        let err = step(
+            "alice refuses carol's forged path",
+            alice
+                .node
+                .subscribe(forged.as_str(), Reach::Direct(carol.id())),
+        )
+        .await
+        .expect_err("carol may not announce bob's path to alice");
+        assert!(
+            matches!(err, Error::NotGranted { .. }),
+            "{prefixes:?}: {err:#}"
+        );
+        let own = carol.path("cam");
+        let _own = publish(&carol.node, &own, Audience::Granted).expect("publish");
+        step(
+            "alice reads carol's own path",
+            alice
+                .node
+                .subscribe(own.as_str(), Reach::Direct(carol.id())),
+        )
+        .await
+        .expect("subscribe");
+        for node in [alice, bob, carol] {
+            node.shutdown().await;
+        }
+    }
+}
+
 #[tokio::test]
 #[traced_test]
 async fn dropping_the_last_claim_narrows_the_grant_again() {
@@ -299,7 +335,10 @@ async fn reauthorize_decides_every_session_of_the_peer() {
             assert_eq!(first.grant(), common::own_paths(peer.id()));
             assert_eq!(first.grant(), second.grant());
 
-            for grant in [Grant::nothing(), Grant::everything()] {
+            let studio = Grant::subscribe_only()
+                .with_publish_prefix("studio")
+                .expect("a prefix");
+            for grant in [Grant::nothing(), studio] {
                 *policy_grant.lock().expect("poisoned") = Some(grant.clone());
                 node.node.reauthorize(peer.id());
                 eventually("both sessions take the new grant", || {
@@ -630,7 +669,7 @@ async fn rejecting(banned: iroh::EndpointId) -> Peer {
             if *request.peer() == banned {
                 Err(Rejection::new("banned"))
             } else {
-                Ok(Grant::subscribe_only().into())
+                Ok(Grant::subscribe_only())
             }
         })),
     )
@@ -681,7 +720,7 @@ async fn a_policy_grant_holds_in_both_directions() {
         )
     };
     let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
-        move |request: &PeerRequest| Ok(fleet(request.peer()).into()),
+        move |request: &PeerRequest| Ok(fleet(request.peer())),
     )))
     .await;
     let bob = Peer::spawn().await;

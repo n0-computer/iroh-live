@@ -172,7 +172,7 @@ present bearer tokens (JWTs), and identified clients, iroh nodes, present
 JWTs or key-bound rcan chains from a `--rcan-principal` key. Prefer chains
 for iroh nodes: a chain is bound to the client's endpoint id, while a JWT
 works for whoever holds it. The
-[media relay's access rules](../reference/relay.md#access) say what each
+[media relay's access reference](../reference/relay.md#access) says what each
 token grants, and how pulls and token lifetimes work.
 
 With `irl`, keys and chains come from the command line. `irl key <NAME>`

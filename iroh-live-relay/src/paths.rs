@@ -4,10 +4,8 @@ use std::sync::Arc;
 
 use iroh::EndpointId;
 use iroh_live_node::{BroadcastTicket, LivePaths, PathOwnership, Reserved};
+use moq_ext_access::clamp_publish;
 use moq_net::Prefixes;
-
-/// The relay's ownership rule, which [`Config::path_ownership`](crate::Config::path_ownership) holds.
-pub type Ownership = Arc<dyn PathOwnership<EndpointId>>;
 
 /// Returns the relay's default ownership rule: `live/<id>/...`, and `rooms/` reserved.
 ///
@@ -18,7 +16,7 @@ pub type Ownership = Arc<dyn PathOwnership<EndpointId>>;
 /// Inside the rule's domain every grant is cut to the holder's own paths, and
 /// a pull claims a ticket's path only for the peer the rule names.
 #[must_use]
-pub fn default_path_ownership() -> Ownership {
+pub fn default_paths() -> Arc<dyn PathOwnership<EndpointId>> {
     Arc::new((
         LivePaths::default(),
         Reserved("rooms".parse().expect("a valid prefix")),
@@ -31,7 +29,7 @@ pub(crate) fn owns(rule: &dyn PathOwnership<EndpointId>, ticket: &BroadcastTicke
 }
 
 /// Returns the roots of `rule`'s domain for a message, each with its slash, joined by `conjunction`: `live/ and rooms/`.
-pub(crate) fn owned_roots(rule: &dyn PathOwnership<EndpointId>, conjunction: &str) -> String {
+pub(crate) fn domain_roots(rule: &dyn PathOwnership<EndpointId>, conjunction: &str) -> String {
     rule.domain()
         .iter()
         .map(|root| format!("{}/", root.as_str()))
@@ -39,13 +37,10 @@ pub(crate) fn owned_roots(rule: &dyn PathOwnership<EndpointId>, conjunction: &st
         .join(&format!(" {conjunction} "))
 }
 
-/// Returns `publish`, relative to `root`, with every prefix that reaches `rule`'s domain limited to `peer`'s own paths.
+/// Returns `publish`, relative to `root`, clamped to `peer`'s own paths inside `rule`'s domain.
 ///
-/// Prefixes outside the domain stay; without a `peer` nothing in the domain
-/// stays. A prefix above the domain, such as `""`, keeps only the own paths,
-/// since a prefix set cannot express "everything but the domain". `root` is
-/// `""` for an absolute grant, and a prefix that does not fit under it is
-/// dropped.
+/// Without a `peer` nothing in the domain stays. `root` is `""` for an
+/// absolute grant, and a prefix that does not fit under it is dropped.
 pub(crate) fn own_publish(
     rule: &dyn PathOwnership<EndpointId>,
     publish: &Prefixes,
@@ -53,22 +48,11 @@ pub(crate) fn own_publish(
     peer: Option<EndpointId>,
 ) -> Prefixes {
     let own = peer.map(|peer| rule.owned_paths(&peer)).unwrap_or_default();
-    let domain = rule.domain();
-    let mut kept = Prefixes::new();
-    for prefix in publish.iter() {
-        let Ok(absolute) = prefix.rooted(root) else {
-            continue;
-        };
-        if !domain.overlaps(absolute.as_str()) {
-            kept.insert(prefix.clone());
-            continue;
-        }
-        let cut = Prefixes::from(absolute).intersect(&own).rebase(root);
-        for prefix in cut.iter() {
-            kept.insert(prefix.clone());
-        }
-    }
-    kept
+    let absolute: Prefixes = publish
+        .iter()
+        .filter_map(|prefix| prefix.rooted(root).ok())
+        .collect();
+    clamp_publish(&absolute, &rule.domain(), &own).rebase(root)
 }
 
 #[cfg(test)]
@@ -88,62 +72,26 @@ mod tests {
     }
 
     #[test]
-    fn the_owned_roots_are_the_rules_domain() {
+    fn the_domain_roots_are_the_rules_domain() {
         let id = peer(1);
-        let rule = default_path_ownership();
+        let rule = default_paths();
         let own: Vec<String> = rule
             .owned_paths(&id)
             .iter()
             .map(|p| p.to_string())
             .collect();
         assert_eq!(own, [format!("live/{id}")], "nobody owns a room path");
-        assert_eq!(owned_roots(&*rule, "and"), "live/ and rooms/");
+        assert_eq!(domain_roots(&*rule, "and"), "live/ and rooms/");
         let studio = LivePaths::with_root("studio".parse().expect("a prefix"));
-        assert_eq!(owned_roots(&studio, "or"), "studio/");
+        assert_eq!(domain_roots(&studio, "or"), "studio/");
         let cut = own_publish(&studio, &prefixes(&["studio", "live"]), "", None);
         assert_eq!(cut, prefixes(&["live"]));
-    }
-
-    /// Under the roots an identified client keeps only its own paths, an unidentified one nothing.
-    #[test]
-    fn a_publish_grant_reaches_the_roots_only_at_own_paths() {
-        let rule = default_path_ownership();
-        let cut = |grant: &Prefixes, peer| own_publish(&*rule, grant, "", peer);
-        let (me, other) = (peer(1), peer(2));
-        let mine = format!("live/{me}/cam");
-        let my_room = format!("rooms/{me}/topic/cam");
-        let theirs = format!("live/{other}/cam");
-        for grant in [&[""][..], &["live", "rooms"], &["live", "rooms", "studio"]] {
-            let kept = cut(&prefixes(grant), Some(me));
-            assert!(kept.matches(&mine), "{grant:?}");
-            assert!(!kept.matches(&my_room), "rooms are reserved: {grant:?}");
-            assert!(!kept.matches(&theirs), "{grant:?}");
-            assert!(
-                !kept.matches(&format!("rooms/{other}/topic/cam")),
-                "{grant:?}"
-            );
-            let unidentified = cut(&prefixes(grant), None);
-            assert!(
-                !unidentified.matches(&mine) && !unidentified.matches(&my_room),
-                "{grant:?}"
-            );
-        }
-        // A prefix outside the roots stays, for an unidentified client too.
-        assert_eq!(
-            cut(&prefixes(&["studio", "live"]), None),
-            prefixes(&["studio"])
-        );
-        // `""` is cut to the own paths alone, since a set cannot leave the roots out.
-        assert!(!cut(&Prefixes::all(), Some(me)).matches("studio/cam"));
-        // A grant at another publisher's own path keeps nothing.
-        assert!(cut(&prefixes(&[&theirs]), Some(me)).is_empty());
-        assert_eq!(cut(&prefixes(&[&mine]), Some(me)), prefixes(&[&mine]));
     }
 
     /// A grant rooted at the dialed path is limited where it lands and stays relative.
     #[test]
     fn a_rooted_grant_is_cut_where_it_lands() {
-        let rule = default_path_ownership();
+        let rule = default_paths();
         let cut = |root: &str, peer| own_publish(&*rule, &Prefixes::all(), root, peer);
         let me = peer(1);
         assert_eq!(cut("/live", Some(me)), prefixes(&[&me.to_string()]));

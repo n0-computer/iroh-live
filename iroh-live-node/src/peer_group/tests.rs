@@ -1,6 +1,6 @@
 //! Tests of peer groups on nodes in one process.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use iroh::{EndpointId, SecretKey};
 use moq_net::{Prefix, Prefixes, auth};
@@ -175,9 +175,11 @@ async fn a_root_that_overlaps_the_nodes_convention_is_refused() {
     node.shutdown().await;
 
     let fleet = TestNode::spawn(
-        NodeConfig::default().with_paths(crate::LivePaths::with_root(
-            "fleet/eu".parse().expect("a prefix"),
-        )),
+        NodeConfig::default()
+            .with_paths(crate::LivePaths::with_root(
+                "fleet/eu".parse().expect("a prefix"),
+            ))
+            .expect("a valid convention"),
     )
     .await;
     for root in ["fleet", "fleet/eu"] {
@@ -360,36 +362,88 @@ async fn members_share_a_path_beside_the_root_through_the_policy() {
     }
 }
 
-/// A read pinned to a member never resolves another member's forgery, even where a policy grant above the root lets it into the table.
-///
-/// The table routes the forgery, which came first, yet the read resolves
-/// over the member's session.
+/// A policy grant above a peer group's root never lets a member announce another member's path.
 #[tokio::test]
 #[traced_test]
-async fn a_read_of_a_member_never_resolves_a_forged_route() {
-    let (alice, bob, carol) = (open_node().await, open_node().await, open_node().await);
-    let groups = peer_groups(&[&alice, &bob, &carol]);
-    let path = groups[2].path_for(bob.id(), "cam").expect("a path");
-    let _forged: Publication = carol
+async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
+    for (root, above) in [(ROOT, ""), ("rooms/party", "rooms")] {
+        let mut grant = Grant::everything();
+        grant.publish = match above {
+            "" => Prefixes::all(),
+            above => Prefixes::from(above.parse::<Prefix>().expect("a prefix")),
+        };
+        let party_node = || TestNode::spawn(NodeConfig::default().with_policy(Open(grant.clone())));
+        let (alice, bob, carol) = (party_node().await, party_node().await, party_node().await);
+        let groups: Vec<PeerGroup> = [&alice, &bob, &carol]
+            .iter()
+            .map(|node| {
+                let group = node.node.peer_group(root).expect("a peer group");
+                group.set_members([alice.id(), bob.id(), carol.id()]);
+                group
+            })
+            .collect();
+        let path = groups[2].path_for(bob.id(), "cam").expect("a path");
+        let _forged: Publication = carol
+            .node
+            .publish_at(&path)
+            .to_peer_group(&groups[2])
+            .build()
+            .expect("carol publishes at bob's path");
+        let err = step(
+            "alice refuses carol's forged path",
+            alice.node.subscribe(&path, Reach::Direct(carol.id())),
+        )
+        .await
+        .expect_err("carol may not announce bob's path to alice");
+        assert!(
+            matches!(err, Error::NotGranted { .. }),
+            "{above:?}: {err:#}"
+        );
+        let carols = link_grant(&alice, carol.id()).expect("a grant");
+        assert!(!carols.publish.matches(path.as_str()), "{above:?}");
+        let own = groups[0].path_for(carol.id(), "cam").expect("a path");
+        assert!(carols.publish.matches(own.as_str()), "{above:?}");
+        let err = step(
+            "alice reads the path from relays",
+            alice.node.subscribe(&path, Reach::Relays),
+        )
+        .await
+        .expect_err("no media relay carries a peer group's broadcast");
+        assert!(matches!(err, Error::NoRoute { .. }), "{err:#}");
+        for node in [alice, bob, carol] {
+            node.shutdown().await;
+        }
+    }
+}
+
+/// A read pinned to a member never resolves another route at the member's path, such as this node's own.
+///
+/// The table routes this node's publication, which came first, yet the read
+/// resolves over the member's session.
+#[tokio::test]
+#[traced_test]
+async fn a_read_of_a_member_never_resolves_another_route() {
+    let (alice, bob) = (open_node().await, open_node().await);
+    let groups = peer_groups(&[&alice, &bob]);
+    let path = groups[0].path_for(bob.id(), "cam").expect("a path");
+    let _local: Publication = alice
         .node
         .publish_at(&path)
-        .to_peer_group(&groups[2])
+        .to_peer_group(&groups[0])
         .build()
-        .expect("carol publishes at bob's path");
-    step(
-        "alice's table routes carol's forgery",
-        alice.node.subscribe(&path, Reach::Direct(carol.id())),
-    )
-    .await
-    .expect("subscribe");
-    let err = step(
-        "alice reads the path from relays",
-        alice.node.subscribe(&path, Reach::Relays),
-    )
-    .await
-    .expect_err("no media relay carries a peer group's broadcast");
-    assert!(matches!(err, Error::NoRoute { .. }), "{err:#}");
-
+        .expect("alice publishes at bob's path");
+    step("alice's table routes her own publication", async {
+        while alice
+            .node
+            .origin()
+            .request(path.as_str(), None)
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
     let _cam: Publication = bob
         .node
         .publish("cam")
@@ -403,7 +457,7 @@ async fn a_read_of_a_member_never_resolves_a_forged_route() {
     .await
     .expect("subscribe");
     assert_eq!(read.session().map(|session| session.peer()), Some(bob.id()));
-    for node in [alice, bob, carol] {
+    for node in [alice, bob] {
         node.shutdown().await;
     }
 }

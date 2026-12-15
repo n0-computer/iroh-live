@@ -24,7 +24,7 @@ use iroh_live_node::{
     test_util::{TIMEOUT, TestNode, announcement, endpoint, retracted, step},
 };
 use iroh_live_relay::{
-    Config, OwnPaths, Relay, default_path_ownership,
+    Config, OwnPaths, Relay, default_paths,
     pull::{Client, Pulls},
 };
 use moq_auth::{Algorithm, Key, KeySet};
@@ -166,10 +166,12 @@ async fn bridge(publisher: End, subscriber: End) {
         }
         End::Iroh => {
             let sub_ep = endpoint().await;
-            let node = iroh_live::Node::new(sub_ep.clone(), trusting());
+            let node = iroh_live::Node::new(sub_ep.clone(), iroh_live::NodeConfig::default());
+            let _link = node
+                .attach_relay(RelayConfig::iroh(relay.iroh_id))
+                .expect("attach");
             let broadcast = step("subscribe timeout", async {
-                let session = node.connect(relay.iroh_id).await?;
-                let subscription = session.subscribe(path.as_str()).await?;
+                let subscription = node.subscribe(path.as_str(), Reach::Relays).await?;
                 Ok::<_, iroh_live::node::Error>(subscription.remote_broadcast())
             })
             .await
@@ -355,16 +357,6 @@ async fn a_browser_that_dials_a_ticket_holds_its_pull() {
     publisher.shutdown().await;
 }
 
-/// Returns a node config that lets every peer publish anything, a relay it dials included.
-///
-/// A live node's own policy keeps a peer to `live/<its id>/`, and a relay
-/// forwards everyone's broadcasts.
-fn trusting() -> iroh_live::NodeConfig {
-    iroh_live::NodeConfig::default().with_policy(iroh_live::node::policy::Open(
-        iroh_live_node::Grant::everything(),
-    ))
-}
-
 /// Starts an iroh publisher with a video broadcast, and returns a ticket to it.
 async fn start_publisher(
     name: &str,
@@ -439,12 +431,9 @@ async fn a_pull_is_announced_under_the_name_that_was_asked_for() {
         .expect("a ticket serializes with its scheme");
     assert_ne!(bare, canonical);
 
-    let pulls = Pulls::new(
-        endpoint().await,
-        relay.cluster.clone(),
-        default_path_ownership(),
-    )
-    .with_limits(lingering());
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
+        .with_limits(lingering());
 
     let guard = step("pull timeout", pulls.pull(Client::Unknown, &bare, &ticket))
         .await
@@ -469,7 +458,8 @@ async fn pull_retires_an_unwatched_session() {
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_path_ownership())
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
         .with_limits(lingering());
 
     let guard = step(
@@ -522,12 +512,9 @@ async fn a_pull_survives_the_publisher_republishing() {
     let (publisher, broadcast, ticket) = start_publisher("republished").await;
     let local_name = ticket.to_string();
 
-    let pulls = Pulls::new(
-        endpoint().await,
-        relay.cluster.clone(),
-        default_path_ownership(),
-    )
-    .with_limits(lingering());
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
+        .with_limits(lingering());
     let guard = step(
         "pull timeout",
         pulls.pull(Client::Unknown, &local_name, &ticket),
@@ -1340,7 +1327,8 @@ async fn a_publisher_session_outlives_all_but_its_last_pull() {
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_path_ownership())
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
         .with_limits(lingering());
     let first_guard = step(
         "pull timeout",
@@ -1418,12 +1406,9 @@ async fn a_pull_keeps_the_publishers_other_broadcasts_out() {
     // Every path the cluster announces, from before the dial on.
     let cluster = relay.cluster.origin.consume();
     let mut announced = cluster.announced();
-    let pulls = Pulls::new(
-        endpoint().await,
-        relay.cluster.clone(),
-        default_path_ownership(),
-    )
-    .with_limits(lingering());
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
+        .with_limits(lingering());
     let guard = step(
         "pull timeout",
         pulls.pull(Client::Unknown, &wanted.to_string(), &wanted),
@@ -2731,7 +2716,7 @@ struct NoReads(Arc<dyn DynPolicy<iroh::EndpointId>>);
 impl Policy<iroh::EndpointId> for NoReads {
     async fn decide(&self, request: &PeerRequest<iroh::EndpointId>) -> Decision {
         let mut authorization = DynPolicy::decide(&*self.0, request).await?;
-        authorization.grant.subscribe = Default::default();
+        authorization.subscribe = Default::default();
         Ok(authorization)
     }
 }
@@ -2783,7 +2768,7 @@ async fn a_pull_ends_when_the_chain_that_granted_it_expires() {
     relay
         .access()
         .set_iroh_policy(moq_ext_access::policy::from_fn(
-            |_: &PeerRequest<iroh::EndpointId>| Ok(iroh_live_node::Grant::subscribe_only().into()),
+            |_: &PeerRequest<iroh::EndpointId>| Ok(iroh_live_node::Grant::subscribe_only()),
         ))
         .expect("a private relay");
     let (publisher, broadcast, ticket) = start_publisher("expiring").await;

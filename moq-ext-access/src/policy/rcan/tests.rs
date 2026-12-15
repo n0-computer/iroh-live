@@ -87,10 +87,10 @@ fn raw_chain(links: Vec<Delegation<ResourceCap>>) -> Chain {
 fn a_one_link_chain_admits_its_holder() {
     let (alice, bob) = (key(1), key(2));
     let chain = issue(&alice, &bob, &publish_under("spaces/alice/bob"));
-    let authorization = verify(&alice_verifier(), &bob, &chain.to_token()).expect("admitted");
-    assert!(authorization.grant.allows_publish("spaces/alice/bob/cam"));
-    assert!(!authorization.grant.allows_publish("spaces/alice/carol/cam"));
-    assert!(!authorization.grant.allows_subscribe("spaces/alice/bob/cam"));
+    let grant = verify(&alice_verifier(), &bob, &chain.to_token()).expect("admitted");
+    assert!(grant.allows_publish("spaces/alice/bob/cam"));
+    assert!(!grant.allows_publish("spaces/alice/carol/cam"));
+    assert!(!grant.allows_subscribe("spaces/alice/bob/cam"));
 }
 
 #[test]
@@ -107,9 +107,7 @@ fn a_two_link_chain_admits_the_device_with_the_narrower_grant() {
     assert_eq!(chain.link_count(), 2);
     assert_eq!(chain.principal(), alice.verifying_key());
     assert_eq!(chain.holder(), phone.verifying_key());
-    let grant = verify(&alice_verifier(), &phone, &chain.to_token())
-        .expect("admitted")
-        .grant;
+    let grant = verify(&alice_verifier(), &phone, &chain.to_token()).expect("admitted");
     assert!(grant.allows_publish("bob/phone/cam"));
     assert!(!grant.allows_publish("bob/laptop/cam"));
 }
@@ -127,9 +125,8 @@ fn a_wider_later_link_is_narrowed_to_the_meet() {
         link_expiry(hours(1)),
     );
     let chain = raw_chain(vec![issued.links[0].clone(), wider]);
-    let grant = verify(&alice_verifier(), &phone, &chain.to_token())
-        .expect("admitted with the meet")
-        .grant;
+    let grant =
+        verify(&alice_verifier(), &phone, &chain.to_token()).expect("admitted with the meet");
     assert!(grant.allows_publish("bob/cam"));
     assert!(!grant.allows_publish("carol/cam"));
     assert!(!grant.allows_subscribe("bob/cam"));
@@ -346,9 +343,9 @@ fn the_earliest_link_sets_the_expiry() {
         SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_000),
     )
     .expect("delegated");
-    let authorization = verify(&alice_verifier(), &phone, &chain.to_token()).expect("admitted");
+    let grant = verify(&alice_verifier(), &phone, &chain.to_token()).expect("admitted");
     assert_eq!(
-        authorization.expires,
+        grant.expires,
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000_001))
     );
     assert_eq!(
@@ -413,9 +410,7 @@ fn a_root_limits_the_grant() {
             .with_subscribe(Prefixes::all()),
     );
     let verifier = alice_verifier().with_root(prefix("spaces/alice"));
-    let grant = verify(&verifier, &bob, &chain.to_token())
-        .expect("admitted")
-        .grant;
+    let grant = verify(&verifier, &bob, &chain.to_token()).expect("admitted");
     assert!(grant.allows_publish("spaces/alice/bob/cam"));
     assert!(grant.allows_subscribe("spaces/alice/carol/cam"));
     assert!(!grant.allows_subscribe("spaces/alicea/cam"));
@@ -449,9 +444,7 @@ fn grants_on_other_resources_are_ignored() {
         chain_bytes(&[link.encode()]),
         "the bytes ride along"
     );
-    let grant = verify(&alice_verifier(), &bob, &chain.to_token())
-        .expect("admitted")
-        .grant;
+    let grant = verify(&alice_verifier(), &bob, &chain.to_token()).expect("admitted");
     assert_eq!(grant.publish, Prefixes::from(prefix("live/bob")));
     assert!(grant.subscribe.is_empty());
 }
@@ -469,15 +462,12 @@ fn a_pull_needs_read_and_use() {
             &device(&bob),
             Purpose::Pull,
         )
-        .expect("may pull")
-        .grant;
+        .expect("may pull");
     assert!(pulls.allows_subscribe("live/alice/cam"));
     assert!(!pulls.allows_subscribe("live/carol/cam"));
     assert!(pulls.publish.is_empty());
     // The session's own grant is unchanged by the pull verb.
-    let grant = verify(&alice_verifier(), &bob, &token)
-        .expect("admitted")
-        .grant;
+    let grant = verify(&alice_verifier(), &bob, &token).expect("admitted");
     assert!(grant.allows_subscribe("live/carol/cam"));
 
     // Reading alone allows no pull.

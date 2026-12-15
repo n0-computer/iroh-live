@@ -2,7 +2,7 @@
 //!
 //! Every link announces straight into the node's route table. A session's
 //! subscriber is the table tagged [`Link::Peer`](origin::Link::Peer), gated by the session's
-//! authorization. A media relay's subscriber is the table tagged [`Link::Upstream`](origin::Link::Upstream).
+//! grant. A media relay's subscriber is the table tagged [`Link::Upstream`](origin::Link::Upstream).
 //! Every link serves the table's local view, which hides both, so no route
 //! learned on one link is offered on another. Which link a route came from is
 //! the node id its route reports,

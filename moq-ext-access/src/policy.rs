@@ -5,8 +5,6 @@
 //! blocks compose:
 //!
 //! - [`Open`] and [`Closed`] admit or reject everyone.
-//! - [`PublishOwnPaths`] admits everyone to publish at the paths a
-//!   [`PathOwnership`] rule says each owns.
 //! - [`from_fn`] decides with a synchronous closure.
 //! - [`Policy::filter`] narrows a policy by a predicate.
 //! - [`Queue`] hands each decision to the application.
@@ -28,13 +26,7 @@
 //! # drop(policy);
 //! ```
 
-use std::{
-    fmt,
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-    time::{Duration, SystemTime},
-};
+use std::{fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use moq_net::SessionError;
 use n0_future::future;
@@ -49,7 +41,7 @@ pub use self::{
     queue::{Pending, Queue},
     verify::{TokenVerifier, Verify},
 };
-use crate::{Direction, Grant, PathOwnership, PeerId, SessionRequest};
+use crate::{Direction, Grant, PeerId, SessionRequest};
 
 #[cfg(feature = "jwt")]
 mod jwt;
@@ -146,26 +138,8 @@ pub enum Event {
     Reauthorize,
 }
 
-/// A policy's answer: the session's rights, or a rejection that closes it.
-pub type Decision = Result<Authorization, Rejection>;
-
-/// What an admitted session may do, and until when.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Authorization {
-    /// What the peer may subscribe to and publish.
-    pub grant: Grant,
-    /// When the node decides again, such as when a token expires.
-    pub expires: Option<SystemTime>,
-}
-
-impl From<Grant> for Authorization {
-    fn from(grant: Grant) -> Self {
-        Self {
-            grant,
-            ..Default::default()
-        }
-    }
-}
+/// A policy's answer: the session's grant, or a rejection that closes it.
+pub type Decision = Result<Grant, Rejection>;
 
 /// Why a policy rejected a session.
 ///
@@ -272,7 +246,7 @@ pub struct Open(pub Grant);
 
 impl<P: PeerId> Policy<P> for Open {
     fn decide(&self, _request: &PeerRequest<P>) -> impl Future<Output = Decision> + Send {
-        future::ready(Ok(self.0.clone().into()))
+        future::ready(Ok(self.0.clone()))
     }
 }
 
@@ -283,53 +257,6 @@ pub struct Closed;
 impl<P: PeerId> Policy<P> for Closed {
     fn decide(&self, _request: &PeerRequest<P>) -> impl Future<Output = Decision> + Send {
         future::ready(Err(Rejection::new("closed")))
-    }
-}
-
-/// A policy that admits every peer to read everything and publish at the paths it owns.
-///
-/// Narrow it with [`Policy::filter`].
-///
-/// # Examples
-///
-/// ```
-/// use moq_ext_access::{
-///     PathOwnership,
-///     policy::{PeerRequest, Policy, PublishOwnPaths},
-/// };
-/// use moq_net::{Prefix, Prefixes};
-///
-/// /// Gives each peer `cams/<peer>`.
-/// #[derive(Debug, Clone)]
-/// struct Cams;
-///
-/// impl PathOwnership<String> for Cams {
-///     fn domain(&self) -> Prefixes {
-///         Prefixes::from("cams".parse::<Prefix>().expect("a prefix"))
-///     }
-///
-///     fn owned_paths(&self, peer: &String) -> Prefixes {
-///         Prefixes::from(format!("cams/{peer}").parse::<Prefix>().expect("a prefix"))
-///     }
-///
-///     fn owner_of(&self, path: &str) -> Option<String> {
-///         let (peer, _name) = path.strip_prefix("cams/")?.split_once('/')?;
-///         Some(peer.to_owned())
-///     }
-/// }
-///
-/// let policy =
-///     PublishOwnPaths(Cams).filter(|request: &PeerRequest<String>| request.peer() != "mallory");
-/// # drop(policy);
-/// ```
-#[derive(Debug, Clone)]
-pub struct PublishOwnPaths<R>(pub R);
-
-impl<P: PeerId, R: PathOwnership<P>> Policy<P> for PublishOwnPaths<R> {
-    fn decide(&self, request: &PeerRequest<P>) -> impl Future<Output = Decision> + Send {
-        future::ready(Ok(
-            Grant::publish_under(self.0.owned_paths(request.peer())).into()
-        ))
     }
 }
 

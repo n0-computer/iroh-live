@@ -6,9 +6,9 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, LivePaths, NodeConfig, PathConvention, Publication, Reach,
+    Audience, Grant, LivePaths, NodeConfig, PathConvention, Publication, Reach,
     calls::{Call, Calls, Error, HangUpReason},
-    policy::{Policy, PublishOwnPaths},
+    policy::{Open, Policy},
 };
 use iroh_live_node::test_util::{TestNode, eventually, step};
 use moq_net::{SessionError, broadcast};
@@ -44,6 +44,7 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
     let config = || {
         NodeConfig::default()
             .with_paths(Versioned(LivePaths::default()))
+            .unwrap()
             .with_publish_own_paths()
     };
     let (a, b) = (
@@ -196,6 +197,7 @@ async fn a_call_connects_on_another_root() {
     let config = || {
         NodeConfig::default()
             .with_paths(LivePaths::with_root("fleet".parse().expect("a prefix")))
+            .expect("a valid convention")
             .with_publish_own_paths()
     };
     let (a, b) = (
@@ -439,9 +441,14 @@ async fn a_contacts_only_callee_refuses_strangers_and_drops_removed_contacts() {
     let (alice, carol) = (Peer::start().await, Peer::start().await);
     let contacts = Watchable::new(BTreeSet::from([alice.id()]));
     let known = contacts.clone();
-    let policy = PublishOwnPaths(LivePaths::default())
-        .filter(move |request| known.get().contains(request.peer()));
-    let bob = Peer::start_with(NodeConfig::default().with_policy(policy)).await;
+    let policy =
+        Open(Grant::subscribe_only()).filter(move |request| known.get().contains(request.peer()));
+    let bob = Peer::start_with(
+        NodeConfig::default()
+            .with_policy(policy)
+            .with_publish_own_paths(),
+    )
+    .await;
 
     // Bob's policy refuses carol's session, so her ring never reaches him.
     let refused = step("a stranger's call", carol.calls.call(bob.id())).await;
@@ -458,7 +465,7 @@ async fn a_contacts_only_callee_refuses_strangers_and_drops_removed_contacts() {
         step("the call ends", call_alice.ended()).await,
         HangUpReason::Lost
     );
-    assert!(bob.node.authorization_for(alice.id()).is_none());
+    assert!(bob.node.policy_grant_for(alice.id()).is_none());
 
     for peer in [alice, bob, carol] {
         peer.shutdown().await;

@@ -8,10 +8,9 @@ use n0_error::e;
 use tracing::{info, warn};
 
 use crate::{
-    ConnectOptions, Direction, Error, SessionRequest,
+    ConnectOptions, Direction, Error, Grant, SessionRequest,
     admission::authorize,
     node::Shared,
-    policy::Authorization,
     state::{Authorized, served},
     transport,
 };
@@ -42,15 +41,14 @@ pub(crate) fn authorize_direct(
     auth: &auth::Handle,
     peer: EndpointId,
     forwarder: bool,
-    authorization: &Authorization,
+    authorization: &Grant,
 ) {
     let authorized = Authorized::new(authorization.clone());
-    let view =
-        shared
-            .state
-            .lock()
-            .expect("poisoned")
-            .direct_grant(&peer, forwarder, Some(&authorized));
+    let view = shared.state.lock().expect("poisoned").direct_link_grant(
+        &peer,
+        forwarder,
+        Some(&authorized),
+    );
     auth.authorize(&view);
 }
 
@@ -71,7 +69,7 @@ pub(crate) struct SessionParts {
     pub(crate) connection: Connection,
     pub(crate) direction: Direction,
     /// What the policy decided for the session before the handshake.
-    pub(crate) authorization: Authorization,
+    pub(crate) authorization: Grant,
     /// The count of `Node::reauthorize` calls before that decision started.
     pub(crate) reauthorized: u64,
     pub(crate) request: SessionRequest,

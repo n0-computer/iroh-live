@@ -5,7 +5,7 @@ use std::{fmt, sync::Arc, time::SystemTime};
 use moq_auth::KeySet;
 use moq_net::SessionError;
 
-use super::{Authorization, Decision, PeerRequest, Rejection, TokenVerifier};
+use super::{Decision, PeerRequest, Rejection, TokenVerifier};
 use crate::{Grant, PeerId};
 
 /// A [`TokenVerifier`] of JWTs, which checks them with a moq-auth [`KeySet`] as moq-relay does.
@@ -76,12 +76,12 @@ impl JwtVerifier {
 impl<P: PeerId> TokenVerifier<P> for JwtVerifier {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
         let path = request.path();
-        authorization(self.verify_grant(token, path).map_err(rejection)?, path)
+        decision(self.verify_grant(token, path).map_err(rejection)?, path)
     }
 }
 
-/// Returns the authorization of `grant`, a token's grant at `path`.
-fn authorization(grant: moq_auth::Grant, path: &str) -> Decision {
+/// Returns the decision for `grant`, a token's grant at `path`.
+fn decision(grant: moq_auth::Grant, path: &str) -> Decision {
     if grant.publish.rate.is_some() || grant.subscribe.rate.is_some() {
         return Err(Rejection::new(
             "the token caps a rate, which this node cannot enforce",
@@ -94,11 +94,9 @@ fn authorization(grant: moq_auth::Grant, path: &str) -> Decision {
             .rooted(path)
             .map_err(|err| Rejection::new(format!("invalid token path: {err}")))
     };
-    Ok(Authorization {
-        grant: Grant {
-            subscribe: absolute(grant.subscribe.path)?,
-            publish: absolute(grant.publish.path)?,
-        },
+    Ok(Grant {
+        subscribe: absolute(grant.subscribe.path)?,
+        publish: absolute(grant.publish.path)?,
         expires: grant.expires.map(SystemTime::from),
     })
 }
@@ -152,7 +150,7 @@ mod tests {
         let verifier = JwtVerifier::new(keys.clone());
         let token = sign(&keys, &claims());
         for path in ["/spaces/alice", "/", "/spaces/alice/bob"] {
-            let grant = verify(&verifier, &token, path).expect("admitted").grant;
+            let grant = verify(&verifier, &token, path).expect("admitted");
             assert!(grant.allows_publish("spaces/alice/bob/cam"), "at {path}");
             assert!(!grant.allows_publish("spaces/alice/carol/cam"), "at {path}");
             assert!(grant.allows_subscribe("spaces/alice/bob/cam"), "at {path}");
@@ -198,8 +196,8 @@ mod tests {
         let expires = SystemTime::now() + Duration::from_secs(3600);
         let mut claims = claims();
         claims.expires = Some(expires.try_into().expect("after 1970"));
-        let authorization = verify(&verifier, &sign(&keys, &claims), "/").expect("admitted");
-        let got = authorization.expires.expect("an expiry");
+        let grant = verify(&verifier, &sign(&keys, &claims), "/").expect("admitted");
+        let got = grant.expires.expect("an expiry");
         // `exp` has whole seconds on the wire.
         let gap = got
             .duration_since(expires)
@@ -300,9 +298,7 @@ mod tests {
     #[test]
     fn a_subtree_claim_grants_its_subtree_and_another_wildcard_rejects() {
         let (keys, token) = sign_raw(r#"{"root":"spaces/alice","publish":["bob/**"]}"#);
-        let grant = verify(&JwtVerifier::new(keys), &token, "/spaces/alice")
-            .expect("admitted")
-            .grant;
+        let grant = verify(&JwtVerifier::new(keys), &token, "/spaces/alice").expect("admitted");
         assert!(grant.allows_publish("spaces/alice/bob"));
         assert!(grant.allows_publish("spaces/alice/bob/cam"));
         assert!(!grant.allows_publish("spaces/alice/bobby"));
