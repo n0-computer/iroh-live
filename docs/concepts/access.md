@@ -114,7 +114,8 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   only token holders and its public area when it is private.
 - A read that trusts no media relay subscribes with `Source::Direct`, which
   takes the broadcast only over a session with its publisher. Under a peer
-  group's root every read goes over the member's session.
+  group's root every read goes over the member's session, or that of a
+  media relay attached as trusted.
 - A broadcast ticket is not a secret. A room ticket is: anyone who has it
   can join and read the room.
 - A JWT is a bearer token: anyone who holds it may use it. An rcan chain

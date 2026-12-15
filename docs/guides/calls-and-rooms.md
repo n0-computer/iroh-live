@@ -52,7 +52,8 @@ members, and subscribes to the members it wants to show.
   member, the member turns `Disconnected` sooner, when the last session
   closes.
 - A member that shows everyone subscribes to every other member. No server
-  mixes or forwards the media, so rooms suit small groups.
+  mixes the media, and only a media relay the members attach as trusted
+  forwards it, so rooms without one suit small groups.
 
 Rooms live in the `iroh-live-rooms` crate, behind the `rooms` feature of
 `iroh-live`. They know nothing about media.

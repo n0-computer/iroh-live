@@ -88,7 +88,8 @@ the same table at a higher cost than a direct session, so a direct route wins
 while it exists.
 
 - The media relay sees every publication with the `Granted` audience, and
-  never a `Peers` one. A media relay that *pulls* a broadcast dials the
+  never a `Peers` one. It sees peer group publications only when attached
+  as trusted, see [Peer groups](../concepts/peer-groups.md#trusted-media-relays). A media relay that *pulls* a broadcast dials the
   publisher as an ordinary peer, though, so never put a media relay's
   endpoint id in a `Peers` set.
 - By default the media relay's routes join the node's route table, so the
@@ -132,9 +133,12 @@ narrows or its claim is released.
 the subscription ends only if that dial fails or the new session does not
 serve the path within two seconds.
 
-Under a peer group's root every source reads over the member's own session:
-`Source::Any` reads as `Source::Direct` does, and `Source::Relays` fails with
-`NoRoute`. [Peer groups](../concepts/peer-groups.md) explains why.
+Under a peer group's root every source reads over a session: the member's
+own, or that of a media relay trusted under that root with
+`RelayConfig::with_trusted_root`. `Source::Any` takes whichever serves
+first, waits a few seconds for such a relay if the member cannot serve the
+path, and is `Source::Direct` while none is attached. `Source::Relays` reads
+only through such media relays. [Peer groups](../concepts/peer-groups.md) explains why.
 
 ## Switching routes
 

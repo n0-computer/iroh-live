@@ -9,7 +9,8 @@ use n0_watcher::Watcher;
 
 use super::{PeerGroup, PeerGroupId};
 use crate::{
-    Audience, Error, Grant, LinkKind, NodeConfig, Publication, RelayConfig, RelayLink, Source,
+    Audience, Error, Grant, LinkKind, NodeConfig, Publication, RelayConfig, RelayLink, RelayStatus,
+    Source,
     policy::Open,
     publish::AudienceKind,
     test_util::{TestNode, eventually, routed, step},
@@ -44,6 +45,34 @@ async fn another_nodes_peer_group_is_refused() {
     let cam = publish_at(&a, path.as_str(), group_a.audience()).unwrap();
     let err = cam.set_audience(group_b.audience()).unwrap_err();
     assert!(matches!(err, Error::PeerGroupMismatch { .. }), "{err:#}");
+}
+
+#[tokio::test]
+#[traced_test]
+async fn a_pending_relay_read_ends_with_its_peer_group() {
+    use std::future::IntoFuture;
+    let (a, relay, other) = (
+        TestNode::open().await,
+        TestNode::open().await,
+        TestNode::open().await,
+    );
+    let group = a.node.peer_group(ROOT).unwrap();
+    let owner = SecretKey::generate().public();
+    group.set_members([owner]);
+    let path = group.path_for(owner, "cam").unwrap();
+    let _trusted = attach_trusted(&a, &relay);
+    let _other = attach(&a, &other);
+    let mut read = a.node.subscribe(&path).source(Source::Relays).into_future();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut read)
+            .await
+            .is_err()
+    );
+    drop(group);
+    // Once the root is gone, the untrusted relay could serve the path.
+    let _cam = publish_at(&other, path.as_str(), Audience::Granted).unwrap();
+    let result = step("the read ends with its root", read).await;
+    assert!(matches!(result, Err(Error::NoRoute { .. })), "{result:?}");
 }
 
 #[tokio::test]
@@ -533,6 +562,81 @@ fn attach(node: &TestNode, relay: &TestNode) -> RelayLink {
         .expect("attach")
 }
 
+/// Attaches `node` to `relay`, as [`attach`] does, trusted under [`ROOT`].
+fn attach_trusted(node: &TestNode, relay: &TestNode) -> RelayLink {
+    let config = RelayConfig::iroh(relay.id()).with_trusted_root(ROOT.parse().expect("a prefix"));
+    node.node.attach_relay(config).expect("attach")
+}
+
+/// A trusted media relay serves a member's path under the root, by default and relays-only.
+#[tokio::test]
+#[traced_test]
+async fn a_trusted_relay_serves_a_members_path() {
+    let (alice, relay) = (TestNode::open().await, TestNode::open().await);
+    // Bob never runs a node, so only the media relay can serve his path.
+    let bob = SecretKey::generate().public();
+    let group = alice.node.peer_group(ROOT).expect("a peer group");
+    group.set_members([alice.id(), bob]);
+    let path = group.path_for(bob, "cam").expect("a path");
+    let _cam = publish_at(&relay, path.as_str(), Audience::Granted).expect("publish");
+    let link = attach_trusted(&alice, &relay);
+
+    for source in [None, Some(Source::Relays)] {
+        let builder = alice.node.subscribe(&path);
+        let builder = match source {
+            Some(source) => builder.source(source),
+            None => builder,
+        };
+        let read = step("alice reads bob's path through the relay", builder)
+            .await
+            .expect("subscribe");
+        let serving = read.serving_link().expect("a serving link");
+        assert_eq!(serving.id, link.id(), "{source:?}");
+        assert_eq!(serving.kind, LinkKind::Relay, "{source:?}");
+        assert!(read.session().is_none(), "{source:?}");
+    }
+    for node in [alice, relay] {
+        node.shutdown().await;
+    }
+}
+
+/// A route an untrusted media relay brings to a member's path never serves a read under the root.
+///
+/// A trusted media relay is attached too, so the read waits on it and only
+/// its session may answer.
+#[tokio::test]
+#[traced_test]
+async fn an_untrusted_relay_never_serves_a_members_path() {
+    let (alice, untrusted, trusted) = (
+        TestNode::open().await,
+        TestNode::open().await,
+        TestNode::open().await,
+    );
+    let bob = SecretKey::generate().public();
+    let group = alice.node.peer_group(ROOT).expect("a peer group");
+    group.set_members([alice.id(), bob]);
+    let path = group.path_for(bob, "cam").expect("a path");
+    let _forged = publish_at(&untrusted, path.as_str(), Audience::Granted).expect("publish");
+    let _untrusted = attach(&alice, &untrusted);
+    let _trusted = attach_trusted(&alice, &trusted);
+    routed(&alice.node, path.as_str()).await;
+
+    for source in [Source::Any, Source::Relays] {
+        let read = tokio::time::timeout(
+            Duration::from_secs(3),
+            alice.node.subscribe(&path).source(source),
+        )
+        .await;
+        assert!(
+            read.is_err(),
+            "{source:?}: the untrusted media relay's route served the read"
+        );
+    }
+    for node in [alice, untrusted, trusted] {
+        node.shutdown().await;
+    }
+}
+
 /// A read of a member ends when the member withdraws its broadcast, while an untrusted media relay's route is in the table.
 ///
 /// The subscription's broadcasts end with it and never yield the untrusted
@@ -572,6 +676,119 @@ async fn a_members_broadcasts_end_beside_an_untrusted_relays_route() {
     }
 }
 
+/// A read of a member moves to a trusted media relay attached after it started, once the member stops serving it.
+#[tokio::test]
+#[traced_test]
+async fn a_read_moves_to_a_trusted_relay_attached_later() {
+    let (alice, bob, relay) = (
+        TestNode::open().await,
+        TestNode::open().await,
+        TestNode::open().await,
+    );
+    let (_groups, path, cam) = member_cam(&alice, &bob);
+    let read = step("alice reads bob's broadcast", alice.node.subscribe(&path))
+        .await
+        .expect("subscribe");
+    assert_eq!(read.session().map(|session| session.peer()), Some(bob.id()));
+
+    let _copy = publish_at(&relay, path.as_str(), Audience::Granted).expect("publish");
+    let link = attach_trusted(&alice, &relay);
+    let mut status = link.status();
+    step("the trusted media relay connects", async {
+        while status.get() != RelayStatus::Connected {
+            status.updated().await.expect("the link lives");
+        }
+    })
+    .await;
+    drop(cam);
+    eventually("the read moves to the trusted media relay", || {
+        read.serving_link()
+            .is_some_and(|serving| serving.id == link.id())
+    })
+    .await;
+    assert!(read.session().is_none());
+    for node in [alice, bob, relay] {
+        node.shutdown().await;
+    }
+}
+
+/// Beside a trusted media relay, a member's own broadcast still reads over its session.
+#[tokio::test]
+#[traced_test]
+async fn a_member_reads_directly_beside_a_trusted_relay() {
+    let (alice, bob, relay) = (
+        TestNode::open().await,
+        TestNode::open().await,
+        TestNode::open().await,
+    );
+    let (_groups, path, _cam) = member_cam(&alice, &bob);
+    let _link = attach_trusted(&alice, &relay);
+
+    let read = step("alice reads bob's broadcast", alice.node.subscribe(&path))
+        .await
+        .expect("subscribe");
+    assert_eq!(read.session().map(|session| session.peer()), Some(bob.id()));
+    for node in [alice, bob, relay] {
+        node.shutdown().await;
+    }
+}
+
+/// A media relay trusted under a peer group's root is offered its publications, any other one is not.
+#[tokio::test]
+#[traced_test]
+async fn only_a_relay_trusted_under_the_root_is_offered_peer_group_publications() {
+    let node = TestNode::open().await;
+    let group = node.node.peer_group(ROOT).expect("a peer group");
+    group.set_members([SecretKey::generate().public()]);
+    let cam: Publication = node
+        .node
+        .publish("cam")
+        .to_peer_group(&group)
+        .build()
+        .expect("publish");
+    let relay = || SecretKey::generate().public();
+    let trusted = node
+        .node
+        .attach_relay(RelayConfig::iroh(relay()).with_trusted_root(ROOT.parse().expect("a prefix")))
+        .expect("attach");
+    let untrusted = node
+        .node
+        .attach_relay(RelayConfig::iroh(relay()))
+        .expect("attach");
+    let elsewhere = node
+        .node
+        .attach_relay(
+            RelayConfig::iroh(relay()).with_trusted_root("elsewhere".parse().expect("a prefix")),
+        )
+        .expect("attach");
+    let offered = |link: &RelayLink| {
+        let state = node.node.shared.state.lock().expect("poisoned");
+        let entry = state.links.get(&link.id()).expect("a link");
+        state
+            .link_grant(entry)
+            .subscribe
+            .matches(cam.path().as_str())
+    };
+    assert!(
+        offered(&trusted),
+        "the trusted relay is not offered the publication"
+    );
+    assert!(
+        !offered(&untrusted),
+        "an untrusted relay is offered the publication"
+    );
+    assert!(
+        !offered(&elsewhere),
+        "a relay trusted under another root is offered the publication"
+    );
+    group.set_members([]);
+    assert!(
+        !offered(&trusted),
+        "the trusted relay is offered the publication of an empty peer group"
+    );
+    node.shutdown().await;
+}
+
 /// A direct read of a member ends when the member leaves, though it is listed again at once.
 #[tokio::test]
 #[traced_test]
@@ -589,6 +806,27 @@ async fn a_direct_read_ends_though_the_member_is_listed_again_at_once() {
         .await
         .expect("the read ended at once");
     for node in [alice, bob] {
+        node.shutdown().await;
+    }
+}
+
+/// A read of a member that cannot be reached fails a few seconds later, though a trusted media relay is attached.
+#[tokio::test]
+#[traced_test]
+async fn a_read_of_an_unreachable_member_fails_beside_a_trusted_relay() {
+    let (alice, relay) = (TestNode::open().await, TestNode::open().await);
+    let bob = SecretKey::generate().public();
+    let group = alice.node.peer_group(ROOT).expect("a peer group");
+    group.set_members([alice.id(), bob]);
+    let path = group.path_for(bob, "cam").expect("a path");
+    let _link = attach_trusted(&alice, &relay);
+
+    let read = tokio::time::timeout(Duration::from_secs(30), alice.node.subscribe(&path)).await;
+    let err = read
+        .expect("the read gave up on the relay")
+        .expect_err("nothing serves bob's path");
+    assert!(!matches!(err, Error::NoRoute { .. }), "{err:#}");
+    for node in [alice, relay] {
         node.shutdown().await;
     }
 }
@@ -633,6 +871,41 @@ async fn a_read_from_relays_never_takes_a_direct_route() {
     assert!(read.session().is_none());
     drop(direct);
     for node in [alice, bob, relay] {
+        node.shutdown().await;
+    }
+}
+
+/// A read of a member over a trusted media relay ends at once when the member leaves, and its broadcast closes.
+#[tokio::test]
+#[traced_test]
+async fn a_relay_read_ends_at_once_when_the_member_leaves() {
+    let (alice, relay) = (TestNode::open().await, TestNode::open().await);
+    let bob = SecretKey::generate().public();
+    let group = alice.node.peer_group(ROOT).expect("a peer group");
+    group.set_members([alice.id(), bob]);
+    let path = group.path_for(bob, "cam").expect("a path");
+    let _cam = publish_at(&relay, path.as_str(), Audience::Granted).expect("publish");
+    let link = attach_trusted(&alice, &relay);
+    let read = step(
+        "alice reads bob's path through the relay",
+        alice.node.subscribe(&path),
+    )
+    .await
+    .expect("subscribe");
+    assert_eq!(
+        read.serving_link().map(|serving| serving.id),
+        Some(link.id())
+    );
+
+    group.set_members([alice.id()]);
+    tokio::time::timeout(Duration::from_millis(500), read.closed())
+        .await
+        .expect("the read ended at once");
+    assert!(
+        read.broadcast().is_closed(),
+        "the read still hands out the relay's broadcast"
+    );
+    for node in [alice, relay] {
         node.shutdown().await;
     }
 }

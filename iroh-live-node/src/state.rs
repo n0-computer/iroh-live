@@ -192,7 +192,9 @@ pub(crate) enum LinkRole {
     Relay {
         /// Whether the media relay's routes enter the route table.
         consume: bool,
-        /// The session with the media relay while one is up, which a read from media relays goes over.
+        /// The peer group roots the media relay is trusted under: it serves reads of their members, and is offered their publications.
+        trusted: Prefixes,
+        /// The session with the media relay while one is up, which reads under peer group roots go over.
         session: Option<Box<moq_net::Session>>,
     },
 }
@@ -568,7 +570,9 @@ impl State {
             // TODO(upstream): a moq grant that carried excluded prefixes
             // could keep the peer-group roots and this node's own paths out
             // of what a relay may announce here.
-            LinkRole::Relay { .. } => self.moq_grant(Viewer::Relay, &Grant::everything()),
+            LinkRole::Relay { trusted, .. } => {
+                self.moq_grant(Viewer::Relay, &Grant::everything(), trusted)
+            }
             LinkRole::Direct {
                 peer,
                 forwarder,
@@ -592,7 +596,7 @@ impl State {
             true => Viewer::Forwarder(peer),
             false => Viewer::Direct(peer),
         };
-        let mut grant = self.moq_grant(viewer, &session);
+        let mut grant = self.moq_grant(viewer, &session, &Prefixes::new());
         grant.expires = authorized.and_then(|authorized| authorized.expires);
         grant
     }
@@ -600,10 +604,17 @@ impl State {
     /// Returns the moq grant of `viewer` with `session`, its session grant.
     ///
     /// Its subscribe half lists the paths of the publications whose audience
-    /// includes the viewer, within `session`. Its publish half is
-    /// `session`'s for a session, and anything for a media relay, which is
-    /// trusted with what it forwards.
-    fn moq_grant(&self, viewer: Viewer<'_, EndpointId>, session: &Grant) -> auth::Grant {
+    /// includes the viewer, within `session`, and for a media relay the
+    /// publications of each peer group whose root `trusted` covers, which it
+    /// fans out.
+    /// Its publish half is `session`'s for a session, and anything for a
+    /// media relay, which is trusted with what it forwards.
+    fn moq_grant(
+        &self,
+        viewer: Viewer<'_, EndpointId>,
+        session: &Grant,
+        trusted: &Prefixes,
+    ) -> auth::Grant {
         let publish = match viewer {
             Viewer::Direct(_) | Viewer::Forwarder(_) => session.publish.clone(),
             // A media relay. A new viewer kind needs its own arm here, or it
@@ -611,9 +622,23 @@ impl State {
             _ => Prefixes::all(),
         };
         let subscribe = moq_ext_access::visible_paths(
-            self.publications
-                .values()
-                .map(|publication| (publication.path.as_str(), &publication.audience)),
+            self.publications.values().map(|publication| {
+                let peer_group = publication
+                    .peer_group
+                    .and_then(|id| self.peer_groups.get(&id));
+                // A media relay trusted under the root fans the publication
+                // out to the members, so it gets it only while there are some.
+                let audience = match peer_group {
+                    Some(peer_group)
+                        if trusted.matches(peer_group.root.as_str())
+                            && !peer_group.members.is_empty() =>
+                    {
+                        &AudienceKind::Granted
+                    }
+                    _ => &publication.audience,
+                };
+                (publication.path.as_str(), audience)
+            }),
             session,
             viewer,
         );
@@ -774,15 +799,27 @@ impl State {
     ///
     /// A direct session serves what its peer's session grant lets it publish.
     /// A media relay that feeds the route table serves any path outside peer
-    /// group roots, and none under one: its route proves nothing about who
-    /// published a member's path.
+    /// group roots. Under a root it serves only if it is trusted under that
+    /// root, and only a path of a current member, since the member list is
+    /// this node's own.
     pub(crate) fn may_serve(&self, id: LinkId, path: &Path) -> bool {
         let Some(link) = self.links.get(&id) else {
             return false;
         };
         match &link.role {
             LinkRole::Direct { .. } => self.session_grant(id).allows_publish(path.as_str()),
-            LinkRole::Relay { consume, .. } => *consume && self.peer_group_at(path).is_none(),
+            LinkRole::Relay {
+                consume, trusted, ..
+            } => {
+                *consume
+                    && self.peer_group_at(path).is_none_or(|(_, peer_group)| {
+                        trusted.matches(peer_group.root.as_str())
+                            && peer_group
+                                .paths
+                                .owner_of(path.as_str())
+                                .is_some_and(|owner| peer_group.members.contains(&owner))
+                    })
+            }
         }
     }
 
@@ -985,6 +1022,7 @@ mod tests {
     fn relay() -> LinkEntry {
         link(LinkRole::Relay {
             consume: true,
+            trusted: Prefixes::new(),
             session: None,
         })
     }
@@ -1410,6 +1448,41 @@ mod tests {
         assert!(!state.may_serve(LinkId(1), &cam));
         state.remove_peer_group(PEER_GROUP);
         assert!(state.may_serve(LinkId(1), &cam));
+    }
+
+    /// A media relay trusted under a root is offered its peer group's publications only while the peer group has members.
+    #[tokio::test]
+    async fn a_trusted_relay_is_offered_nothing_of_an_empty_peer_group() {
+        let table = Table::new();
+        let member = SecretKey::generate().public();
+        let mut state = State::default();
+        add_peer_group(&mut state, &[member]);
+        add(
+            &mut state,
+            LinkId(1),
+            link(LinkRole::Relay {
+                consume: true,
+                trusted: Prefixes::from("party".parse::<Prefix>().expect("a prefix")),
+                session: None,
+            }),
+        );
+        let mut cam = table.publication(
+            "party/me/cam",
+            AudienceKind::Peers(BTreeSet::from([member])),
+        );
+        cam.peer_group = Some(PEER_GROUP);
+        state.add_publication(10, cam);
+        assert!(
+            grant_of(&state, LinkId(1))
+                .subscribe
+                .matches("party/me/cam")
+        );
+        state.set_peer_group_members(PEER_GROUP, BTreeSet::new());
+        assert!(
+            !grant_of(&state, LinkId(1))
+                .subscribe
+                .matches("party/me/cam")
+        );
     }
 
     /// A ticket claim widens nothing at, under or above a peer group's root.

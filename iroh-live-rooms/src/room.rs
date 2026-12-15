@@ -210,6 +210,11 @@ impl Room {
     /// `name` in [`RoomState`] while the
     /// [`Publication`](iroh_live_node::Publication) lives.
     ///
+    /// A media relay the node attached as
+    /// [trusted](iroh_live_node::RelayConfig::trusted_roots) under the room's
+    /// root receives the broadcast too, and serves it to every client its
+    /// operator lets read the root, which need not be the members only.
+    ///
     /// # Errors
     ///
     /// Fails with [`Error::Left`] once the room is leaving or has left.
@@ -235,20 +240,21 @@ impl Room {
         Ok(self.inner.peer_group.publish(name))
     }
 
-    /// Resolves `peer`'s broadcast `name` over the session with that member.
+    /// Resolves `peer`'s broadcast `name` over the session with that member or a trusted media relay.
     ///
-    /// Reads what the member itself announces on that session, so no other
-    /// peer can stand in for it. Waits until [`state`](Self::state) lists
-    /// `peer` and the member announces `name`, so bound the wait if the
-    /// member may never join or publish it. For this member's own id, reads
-    /// its own publication at once.
+    /// No other peer can stand in for the member. A media relay
+    /// [trusted](iroh_live_node::RelayConfig::trusted_roots) under the room's
+    /// root may serve it instead. Waits until [`state`](Self::state) lists
+    /// `peer` and the member or such a relay serves `name`, so bound the wait.
+    /// For this member's own id, reads its own publication at once.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::Left`] once the room is leaving or has left, also
     /// for a read still waiting then, and with [`Error::Node`] if the read
     /// fails, such as when the session ends before the member announces
-    /// `name`.
+    /// `name`. With a trusted media relay attached, that fails only once the
+    /// relay has not served `name` within a few seconds either.
     pub async fn subscribe(&self, peer: EndpointId, name: &str) -> Result<Subscription, Error> {
         let path = self.path_for(peer, name)?;
         let inner = &self.inner;
@@ -262,7 +268,7 @@ impl Room {
                 }
             }
             // Under the room's root the node reads over the session with
-            // `peer`, whom the path names.
+            // `peer`, whom the path names, or with a trusted media relay.
             inner.node.subscribe(path).await
         };
         // The read belongs to this join: leaving ends it, and a later join at

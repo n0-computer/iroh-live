@@ -1530,21 +1530,61 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
     drop(link);
 }
 
-/// A token for a room lets each holder publish at its own paths in the room alone.
+/// Returns the config of `relay` as a trusted media relay, with a token that publishes and reads under `room`.
+fn trusted_with_room_token(relay: &TestRelay, keys: &KeySet, room: &str) -> RelayConfig {
+    let token = jwt(keys, claims(&[room], &[room]));
+    RelayConfig::iroh(relay.iroh_id)
+        .with_trusted_root(room.parse().expect("a prefix"))
+        .with_token(token.parse().expect("not empty"))
+}
+
+/// Room members fan out through the shipped media relay, each publishing only at its own paths.
 ///
-/// Mallory holds a token for the room, and publishes at her own path there
-/// and at Alice's, so she cannot announce at another member's path.
+/// A token for the room lets each holder publish at `rooms/<room>/<its id>/`
+/// alone, so a third holder cannot announce at a member's path.
 #[tokio::test]
-async fn a_room_token_publishes_only_at_the_holders_own_room_paths() {
+async fn room_members_fan_out_through_a_trusted_relay_at_their_own_paths() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let relay = TestRelay::shipped().keys(&keys).start().await;
     let room = "rooms/abc";
-    let alice = iroh::SecretKey::generate().public();
+    let (_alice_endpoint, alice) = relay_node().await;
+    let (_bob_endpoint, bob) = relay_node().await;
     let (_mallory_endpoint, mallory) = relay_node().await;
 
+    let alice_group = alice.peer_group(room).expect("a peer group");
+    alice_group.set_members([bob.id()]);
+    let cam: iroh_live_node::Publication = alice
+        .publish("cam")
+        .to_peer_group(&alice_group)
+        .build()
+        .expect("publish");
+    let _writer = counter(cam.broadcast(), 0);
+    let _alice_link = alice
+        .attach_relay(trusted_with_room_token(&relay, &keys, room))
+        .expect("attach");
+    routed(&relay.cluster.origin.consume(), cam.path().as_str()).await;
+
+    // Bob never dials Alice, so the relay alone can serve him.
+    let bob_group = bob.peer_group(room).expect("a peer group");
+    bob_group.set_members([alice.id()]);
+    let _bob_link = bob
+        .attach_relay(trusted_with_room_token(&relay, &keys, room))
+        .expect("attach");
+    let cam_path = bob_group.path_for(alice.id(), "cam").expect("a path");
+    assert_eq!(cam_path, *cam.path());
+    let subscription = step(
+        "subscribe timeout",
+        bob.subscribe(cam_path).source(Source::Relays),
+    )
+    .await
+    .expect("subscribe through the trusted relay");
+    first_frame(&subscription.broadcast(), "data").await;
+
+    // Mallory holds a token for the same room, and publishes at her own path
+    // there and at Alice's.
     let own_path = format!("{room}/{}/cam", mallory.id());
-    let forged_path = format!("{room}/{alice}/screen");
+    let forged_path = format!("{room}/{}/screen", alice.id());
     let own = mallory
         .publish_at(own_path.as_str())
         .build::<moq_net::broadcast::Producer>()
@@ -1555,11 +1595,8 @@ async fn a_room_token_publishes_only_at_the_holders_own_room_paths() {
         .build::<moq_net::broadcast::Producer>()
         .expect("publish at alice's room path");
     let _forged = counter(forged.broadcast(), 0);
-    let token = jwt(&keys, claims(&[room], &[room]));
     let _mallory_link = mallory
-        .attach_relay(
-            RelayConfig::iroh(relay.iroh_id).with_token(token.parse().expect("not empty")),
-        )
+        .attach_relay(trusted_with_room_token(&relay, &keys, room))
         .expect("attach");
     routed(&relay.cluster.origin.consume(), &own_path).await;
     assert!(
@@ -1567,7 +1604,9 @@ async fn a_room_token_publishes_only_at_the_holders_own_room_paths() {
         "the relay took a broadcast at a room member's path from another token holder"
     );
 
-    mallory.shutdown().await;
+    for node in [alice, bob, mallory] {
+        node.shutdown().await;
+    }
 }
 
 /// A token in an `iroh://` URL's query is presented as the connection credential.

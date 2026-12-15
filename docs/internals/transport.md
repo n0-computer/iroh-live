@@ -60,8 +60,9 @@ change, or after a second while a route covers the path, so another link
 announcing the path first cannot end the wait. When the session ends, the
 subscription moves to another open session with the publisher that serves the
 path, and ends if there is none. Calls and ticket pulls read this way.
-Every read under a peer group's root, rooms included, reads over the
-member's session too.
+Every read under a peer group's root, rooms included, reads over one session
+too: the member's, or that of a media relay attached as trusted (see
+[Peer groups](../concepts/peer-groups.md#trusted-media-relays)).
 
 Outside peer group roots, `Node::subscribe` with the default `Source::Any`
 reads through the table instead, so once
@@ -123,8 +124,9 @@ first announcements already keep to it.
 The grant's subscribe half lists the paths of the publications whose
 audience includes the peer, within the session's `Grant`, each as a prefix.
 The audience is `Granted`, a watched set of `Peers`, or a peer group's
-members. A relay link sees every `Granted` publication and never one of the
-others, which a media relay would forward to anyone.
+members. A relay link sees every `Granted` publication and never a `Peers`
+one, which a media relay would forward to anyone. It sees peer group
+publications only when attached as trusted, to fan them out.
 
 The node works the grants out again on these events: a publication is added
 or removed, an audience changes, the policy decides a peer again, or a

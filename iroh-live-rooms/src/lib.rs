@@ -29,7 +29,8 @@
 //! audience, and a member that leaves loses the paths. The [`RoomId`] is
 //! derived from the ticket's secret and reveals neither the secret nor the
 //! gossip topic. [`Room::subscribe`] reads each member over the session with
-//! that member, so no other peer can stand in for it.
+//! that member, or with a media relay trusted under the room's root, so no
+//! other peer can stand in for it.
 //!
 //! A room ticket is a bearer secret. Anyone who holds it can join the room,
 //! read every member's broadcasts and publish into the room. Share it only
@@ -37,7 +38,12 @@
 //!
 //! The room's peer group lets each member publish at its own room paths,
 //! `rooms/<room id>/<member>/`, so the node needs nothing in its config for
-//! rooms.
+//! rooms. For larger rooms, attach a media relay
+//! [trusted](iroh_live_node::RelayConfig::trusted_roots) under
+//! [`RoomId::prefix`], such as `iroh-live-relay` with a token for the room,
+//! as long as it lets only identified clients publish under `rooms/`.
+//! Members then send their room broadcasts to it, and it fans them out to
+//! every client its operator lets read the room.
 //!
 //! ```no_run
 //! # async fn example(node: iroh_live_node::Node)

@@ -47,6 +47,9 @@ const REPROBE_PAUSE: Duration = Duration::from_secs(1);
 /// The longest pause between two probes while a route covers a path the peer does not serve.
 const MAX_REPROBE_PAUSE: Duration = Duration::from_secs(30);
 
+/// How long a read under a peer group's root waits for a trusted media relay after the member failed it.
+const RELAY_GRACE: Duration = Duration::from_secs(5);
+
 /// Which routes may serve a subscription.
 ///
 /// Set with [`SubscribeBuilder::source`]. The [crate docs](crate) explain
@@ -59,9 +62,14 @@ pub enum Source {
     /// Outside peer group roots it follows the route table, dialing the
     /// publisher and waiting on media relays at the same time. Every media
     /// relay that [consumes](crate::RelayConfig::consume) is trusted with
-    /// every path outside the roots. Under a root, on a path no peer owns
-    /// with a named publisher, and from this node itself, it reads as
-    /// [`Source::Direct`] does.
+    /// every path outside the roots. On a path no peer owns with a named
+    /// publisher, and from this node itself, it reads as [`Source::Direct`]
+    /// does.
+    ///
+    /// Under a peer group's root it reads over the member's own session, and
+    /// over the session of a media relay [trusted](crate::RelayConfig::trusted_roots)
+    /// under that root. If the member cannot serve the path, it waits a few
+    /// seconds for such a relay, then fails as [`Source::Direct`] does.
     #[default]
     Any,
     /// Only the publisher's own sessions with this node, never a media relay or another peer.
@@ -74,11 +82,12 @@ pub enum Source {
     Direct,
     /// Only attached media relays, read over their sessions. Never dials the publisher.
     ///
-    /// Every media relay that [consumes](crate::RelayConfig::consume) may
-    /// serve a path outside peer group roots, and none a path under one. Waits
-    /// until one serves the path. Fails with [`Error::NoRoute`] without such a
-    /// relay attached, and on a path no peer owns when the read names its
-    /// publisher.
+    /// Outside peer group roots every media relay that
+    /// [consumes](crate::RelayConfig::consume) may serve. Under a root only
+    /// one [trusted](crate::RelayConfig::trusted_roots) under it may, and only
+    /// a current member's path. Waits until one serves the path. Fails with
+    /// [`Error::NoRoute`] without such a relay attached, and on a path no peer
+    /// owns when the read names its publisher.
     Relays,
 }
 
@@ -149,7 +158,8 @@ impl<'a> SubscribeBuilder<'a> {
     /// Says which routes may serve the broadcast.
     ///
     /// Defaults to [`Source::Any`]. Under a peer group's root every source
-    /// reads over the member's own session.
+    /// reads over a session: the member's own, or that of a media relay
+    /// [trusted](crate::RelayConfig::trusted_roots) under the root.
     pub fn source(mut self, source: Source) -> Self {
         self.source = source;
         self
@@ -207,12 +217,14 @@ impl IntoFuture for SubscribeBuilder<'_> {
                 // This node's own path is never read from another link, as
                 // a consuming media relay may announce it too.
                 (Source::Direct | Source::Any, _, Some(peer)) if peer == shared.id => Mode::Local,
-                (Source::Direct, _, Some(peer)) | (Source::Any, Some(_), Some(peer)) => {
-                    Mode::Sessions {
-                        peer: Some(peer),
-                        relays: false,
-                    }
-                }
+                (Source::Direct, _, Some(peer)) => Mode::Sessions {
+                    peer: Some(peer),
+                    relays: false,
+                },
+                (Source::Any, Some(_), Some(peer)) => Mode::Sessions {
+                    peer: Some(peer),
+                    relays: true,
+                },
                 (Source::Any, None, publisher) => Mode::Table(publisher),
                 // A direct read without a publisher, or a path under a root
                 // that names no member.
@@ -1256,11 +1268,12 @@ async fn from_table(
     outcome(path, resolved)
 }
 
-/// Reads `path` over `peer`'s own session, or without a peer over the session of a media relay that may serve it, for [`Mode::Sessions`].
+/// Reads `path` over `peer`'s own session, or with `relays` over the session of a media relay that may serve it, for [`Mode::Sessions`].
 ///
 /// The broadcast never comes from a route another link announced at the
-/// path. Fails with [`Error::NoRoute`] when no peer is named and no media
-/// relay may serve the path.
+/// path. With both, this reads over whichever serves first, and waits
+/// [`RELAY_GRACE`] for a media relay if the peer cannot serve the path.
+/// Fails with [`Error::NoRoute`] when neither may serve.
 async fn over_sessions(
     node: &Node,
     view: &origin::Consumer,
@@ -1270,15 +1283,37 @@ async fn over_sessions(
     root: Option<PeerGroupId>,
 ) -> Result<(LinkId, broadcast::Consumer), Error> {
     let shared = &node.shared;
-    if let Some(peer) = peer {
+    // A media relay attached later may still carry the read on once the
+    // peer's sessions no longer serve it.
+    let relays = relays && shared.state.lock().expect("poisoned").has_relays_for(path);
+    let read_relayed = relayed(shared, view, path, root);
+    let Some(peer) = peer else {
+        if !relays {
+            return Err(e!(Error::NoRoute { path: path.clone() }));
+        }
+        return read_relayed.await;
+    };
+    let read_direct = async {
         let session = node.connect(peer).await?;
         let (_, broadcast) = session.read(path).await?;
-        return Ok((session.inner.link, broadcast));
+        Ok::<_, Error>((session.inner.link, broadcast))
+    };
+    if !relays {
+        return read_direct.await;
     }
-    if !(relays && shared.state.lock().expect("poisoned").has_relays_for(path)) {
-        return Err(e!(Error::NoRoute { path: path.clone() }));
+    tokio::pin!(read_relayed);
+    tokio::select! {
+        read = &mut read_relayed => read,
+        read = read_direct => match read {
+            Ok(read) => Ok(read),
+            Err(err) => {
+                info!(%path, error = %err, "the publisher cannot serve the path, waiting briefly for a media relay");
+                tokio::time::timeout(RELAY_GRACE, read_relayed)
+                    .await
+                    .map_err(|_| err)?
+            }
+        },
     }
-    relayed(shared, view, path, root).await
 }
 
 /// Waits until a route serves `path`, and resolves it.

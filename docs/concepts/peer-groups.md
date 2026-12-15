@@ -38,8 +38,40 @@ fn join(node: &Node, members: Vec<EndpointId>) -> Result<Party, Box<dyn std::err
 Members subscribe under the root as usual, and
 `PeerGroup::path_for(member, name)` names a member's broadcast. Under the
 root, `Node::subscribe` reads only over a session with the member the path
-names, never through a route another peer or a media relay announced. A
-read of this node's own path resolves its own publication.
+names, or with a trusted media relay (below), never through a route another
+peer or another media relay announced. A read of this node's own path
+resolves its own publication.
+
+## Trusted media relays
+
+A media relay's route proves nothing about who published it, so by default
+a peer group's paths never come from one. Large peer groups still need media
+relays to fan their media out. Attach such a relay with
+`RelayConfig::iroh(relay).with_trusted_root(root)` when it keeps each
+publisher to its own paths under the peer group's root too: it admits an announcement
+at `<root>/<id>/...` only from `<id>`'s own authenticated session. The node
+cannot check that, so it trusts the relay and its operator with it, under
+the roots it names and no others.
+`iroh-live-relay` keeps rooms this way: with a token for
+`rooms/<room id>`, each member publishes there only at its own paths, as
+long as no unidentified client may publish under `rooms/` (see
+[its reference](../reference/relay.md#rooms)). A media relay trusted under
+a root:
+
+- serves reads of the current members' paths under that root over its
+  session, with `Source::Any`, which takes the member's session or the
+  relay's, whichever serves first, and with `Source::Relays`. A route an
+  untrusted media relay brings to the same path never answers.
+- is offered the node's publications in the peer groups under that root,
+  even with `with_consume(false)`, and serves them to everyone it admits.
+
+The relay's ownership clamp limits who may publish as whom, not who reads.
+It serves the peer group's media to any client whose subscribe grant covers
+the root, so its operator has to keep those grants to the members, see
+[the media relay's Rooms section](../reference/relay.md#rooms).
+
+Without such a relay, `Source::Any` reads directly and `Source::Relays`
+fails with `NoRoute`.
 
 Under the root the peer group decides alone what each peer may publish,
 whatever the node's policy or a ticket claim grants there: a member
@@ -79,8 +111,9 @@ A peer group rests on these assumptions:
 - Members are trusted with each other's media.
 - The member list is trusted. Each node trusts its own list, and nothing
   checks that two members hold the same one.
-- Media relays never see peer group media. Do not put a media relay's
-  endpoint id in the member list, see [Access control](access.md#audience).
+- Media relays see a peer group's media only when trusted under its root.
+  Do not put a media relay's endpoint id in the member list, see
+  [Access control](access.md#audience).
 
 ## How rooms use it
 
