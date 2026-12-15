@@ -97,7 +97,9 @@ impl Node {
     /// [`paths`](crate::NodeConfig::paths) it belongs to the peer they name or
     /// to no one, such as a bare `live/<id>`. Outside it, the path is the
     /// peer's when exactly one segment is the peer's endpoint id and no other
-    /// segment parses as one. The claim covers the paths beneath it too.
+    /// segment parses as one. The claim covers the paths beneath it too. A
+    /// claim at, under or above a [peer group](crate::peer_group)'s root
+    /// widens nothing while the peer group lives.
     ///
     /// # Errors
     ///

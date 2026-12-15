@@ -35,8 +35,9 @@
 //! - [`Node`]: the node. Mount it on a [`Router`](iroh::protocol::Router) with
 //!   [`Node::mount`].
 //! - [`Publication`]: a published broadcast, from [`Node::publish`] and its
-//!   [`PublishBuilder`]. Its [`Audience`] says who sees it, and its last
-//!   handle to drop unpublishes it.
+//!   [`PublishBuilder`], or from [`PeerGroup::publish`](peer_group::PeerGroup::publish)
+//!   for a peer group's members. Its [`Audience`] says who sees it, and its
+//!   last handle to drop unpublishes it.
 //! - [`Subscription`]: a path resolved in the route table.
 //! - [`Session`]: a direct session with a peer. Its [`Grant`] says what the
 //!   peer may subscribe to and publish.
@@ -73,7 +74,8 @@
 //!
 //! [`Node::subscribe_ticket`] claims a [`BroadcastTicket`]'s path for its peer
 //! with [`Node::claim_path`], which widens the peer's grant to exactly that
-//! path while the subscription lives. The peer has to own the path (see
+//! path while the subscription lives, unless the path meets a
+//! [`peer_group`]'s root. The peer has to own the path (see
 //! [`NodeConfig::paths`]), so a claim never overlaps another peer's paths.
 //!
 //! The grants also keep one publisher from taking over another's readers. moq
@@ -112,6 +114,7 @@ mod handshake;
 mod link;
 mod node;
 mod paths;
+pub mod peer_group;
 pub mod policy;
 mod preset;
 mod publish;

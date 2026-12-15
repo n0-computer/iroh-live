@@ -5,7 +5,7 @@ These docs use each term below in one meaning only.
 | Term | Meaning |
 |---|---|
 | Access mode | Whether a media relay is *open*, verifying no tokens, or *private*, admitting token holders and its public area. See [Access](relay.md#access) |
-| Audience | Who sees one publication: every granted session (`Audience::Granted`, the default), or a set of peers (`Audience::Peers`, or `.to_peers(..)` on the publish builder). See [Access control](../concepts/access.md#audience) |
+| Audience | Who sees one publication: every granted session (`Audience::Granted`, the default), a set of peers (`Audience::Peers`, or `.to_peers(..)` on the publish builder), or a peer group's members (`Audience::PeerGroup`, or `.to_peer_group(..)`). See [Access control](../concepts/access.md#audience) |
 | Authorization | A grant plus an optional expiry: what a policy returns for one session (`Authorization`) |
 | Bootstrap member | A member listed in a room ticket, through which a new member joins the room |
 | Broadcast | A named set of tracks that one node publishes, such as a camera's video and audio. See [Broadcasts](../advanced/broadcasts.md) |
@@ -16,7 +16,7 @@ These docs use each term below in one meaning only.
 | Endpoint | iroh's QUIC socket with a key pair. One node runs on one endpoint |
 | Endpoint id | The public key of an endpoint, which identifies a node. Not "node id" or "peer id". See [Nodes, sessions and routes](../advanced/nodes.md) |
 | Grant | The paths a peer may read and publish, as two sets of path prefixes |
-| Group | A run of frames in one track that a reader can start at. A video group starts with a keyframe. A late reader skips to the newest group |
+| Group | A run of frames in one track that a reader can start at. A video group starts with a keyframe. A late reader skips to the newest group. Not a peer group |
 | Hosted media relay | A media relay that the n0.computer team runs for you. In private preview. See [Hosted media relays](../hosted/relays.md) |
 | Instance | One announcement of a broadcast by its publisher. It can reach a node over several routes, and a subscription moves between them. See [Nodes, sessions and routes](../advanced/nodes.md#switching-routes) |
 | iroh relay | A server of iroh's that forwards encrypted QUIC packets between two endpoints that cannot reach each other directly. iroh uses one by itself when hole punching fails. It cannot read the media. See [iroh relays and media relays](../concepts/relays.md) |
@@ -30,6 +30,7 @@ These docs use each term below in one meaning only.
 | Path convention | Where a publisher's broadcast `name` goes (`PathConvention`). A node names its broadcasts with one, `LivePaths` (`live/<id>/<name>`) unless `NodeConfig::with_paths` sets another. See [Paths and tickets](../concepts/paths.md) |
 | Path ownership | A rule for which peer owns a path, and which paths each peer owns (`PathOwnership`). Ticket claims and `with_publish_own_paths()` follow it. See [Paths and tickets](../concepts/paths.md) |
 | Pattern | A path with wildcards, `*` for one segment and `**` for the rest, as moq-auth writes token claims. iroh-live reads `foo/**` as the prefix `foo`, and refuses a claim with any other wildcard. Grants take prefixes |
+| Peer group | A member list bound to a path root, on one node. Not a MoQ group. See [Peer groups](../concepts/peer-groups.md) |
 | Player | Decodes a subscribed broadcast, picks a rendition, and keeps audio and video in step |
 | Policy | What decides which peers may connect, and with which grant. See [Access control](../concepts/access.md) |
 | Prefix | A path that covers itself and every path beneath it, as a grant names what a peer may read or publish. The empty prefix covers every path |

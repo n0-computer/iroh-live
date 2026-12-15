@@ -28,6 +28,7 @@ use crate::{
     actor::{Actor, ActorMessage},
     admission,
     handshake::SessionParts,
+    peer_group::PeerGroup,
     policy::{self, Authorization, DynPolicy, Policy},
     reauth, relay, route,
     state::State,
@@ -109,6 +110,14 @@ pub struct NodeConfig {
     /// Without a [`policy`](Self::policy), the node then admits every peer with
     /// [`PublishOwnPaths`](policy::PublishOwnPaths) over its convention.
     pub publish_own_paths: bool,
+    /// Whether this node carries what it reads on to others, as a media relay's pull node does.
+    ///
+    /// Every session the node dials then names
+    /// [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE), and a peer offers on
+    /// it only its `Granted` publications. Sessions peers dial into this node
+    /// stay plain, so leave a forwarder node unmounted.
+    #[doc(hidden)]
+    pub forwarder: bool,
 }
 
 impl Default for NodeConfig {
@@ -119,6 +128,7 @@ impl Default for NodeConfig {
             table: None,
             paths: Arc::new(LivePaths::default()),
             publish_own_paths: false,
+            forwarder: false,
         }
     }
 }
@@ -186,6 +196,16 @@ impl NodeConfig {
         self.publish_own_paths = true;
         self
     }
+
+    /// Makes this node a forwarder, which dials every session as one.
+    ///
+    /// See [`forwarder`](Self::forwarder).
+    #[must_use]
+    #[doc(hidden)]
+    pub fn with_forwarder(mut self) -> Self {
+        self.forwarder = true;
+        self
+    }
 }
 
 /// A MoQ node on an iroh endpoint.
@@ -230,6 +250,8 @@ pub(crate) struct Shared {
     pub(crate) id: EndpointId,
     pub(crate) policy: Arc<dyn DynPolicy<EndpointId>>,
     pub(crate) decide_timeout: Duration,
+    /// Whether the node dials every session as a forwarder.
+    pub(crate) forwarder: bool,
     /// The re-decides the application asked for, until the actor takes them.
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
@@ -304,6 +326,7 @@ impl Node {
             id,
             policy,
             decide_timeout: config.decide_timeout,
+            forwarder: config.forwarder,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
             paths: config.paths,
@@ -527,6 +550,13 @@ impl Node {
     /// If no route exists yet, reaches out as `reach` says. Cancellation safe:
     /// a dial this call started continues for other callers.
     ///
+    /// Under a [peer group](crate::peer_group)'s root, [`Reach::Direct`] and
+    /// [`Reach::Both`] resolve the path through a session with the named peer
+    /// only, as [`Session::subscribe`] does, so a route another peer
+    /// announced at the path never answers. [`Reach::Relays`] and a read that
+    /// names this node as the peer resolve only this node's own publication
+    /// there.
+    ///
     /// The [crate docs](crate) explain the trust model.
     ///
     /// # Errors
@@ -623,6 +653,28 @@ impl Node {
             .await
             .map_err(|_| e!(Error::ShutDown))?;
         reply_rx.await.map_err(|_| e!(Error::ShutDown))?
+    }
+
+    /// Creates the peer group whose paths lie under `root`.
+    ///
+    /// Each member may read everything under the root and publish under
+    /// `<root>/<its id>/`, and no other peer may publish there. A root takes
+    /// one peer group at a time. See [`peer_group`](crate::peer_group).
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::RootOverlap`] when `root` covers or lies under
+    /// another peer group's root or a root of the node's path convention,
+    /// [`Error::PeerGroupExists`] while a peer group exists at `root`,
+    /// [`Error::PeerGroupMismatch`] when a publication already exists
+    /// under `root`, such as one for a peer group that ended, and
+    /// [`Error::InvalidPath`] when `root` leaves no room for a member's id
+    /// and a name.
+    pub fn peer_group(
+        &self,
+        root: impl TryInto<Path, Error: Into<moq_net::Error>>,
+    ) -> Result<PeerGroup, Error> {
+        crate::peer_group::create(self, crate::error::to_path(root)?)
     }
 
     /// Returns the open direct sessions, dialed and accepted, as they change.
@@ -805,6 +857,25 @@ mod tests {
 
     async fn spawn_node(config: NodeConfig) -> Node {
         Node::new(crate::test_util::endpoint().await, config)
+    }
+
+    /// Returns a root of `depth` segments.
+    fn root_of_depth(depth: usize) -> String {
+        vec!["x"; depth].join("/")
+    }
+
+    /// A peer group root needs room for a member's id and a name too.
+    #[tokio::test]
+    async fn a_peer_group_root_without_room_for_an_id_and_a_name_is_refused() {
+        let node = spawn_node(NodeConfig::default()).await;
+        let group = node
+            .peer_group(root_of_depth(Path::MAX_PARTS - 2).as_str())
+            .expect("room for an id and a name");
+        drop(group);
+        let err = node
+            .peer_group(root_of_depth(Path::MAX_PARTS - 1).as_str())
+            .expect_err("no room for an id and a name");
+        assert!(matches!(err, Error::InvalidPath { .. }), "{err:#}");
     }
 
     #[tokio::test]

@@ -100,7 +100,7 @@ read, and no peer may publish.
 
 ### The audience of a publication
 
-`Node::publish` takes a path and an audience:
+The publish builder's `.audience(..)` takes one of three audiences:
 
 ```rust,ignore
 pub enum Audience<P: PeerId> {
@@ -108,6 +108,8 @@ pub enum Audience<P: PeerId> {
     Granted,
     /// These peers, as the set changes. Never offered to media relays.
     Peers(n0_watcher::Watchable<BTreeSet<P>>),
+    /// The members of a peer group, as the node's registry holds them.
+    PeerGroup(PeerGroupId),
 }
 ```
 
@@ -119,16 +121,19 @@ node is attached to.
 publication, and only if their grant also covers the path. The set is a
 `Watchable`, so the publisher can change it later through a clone. A `Peers`
 publication never goes to a media relay, even if the media relay's id is in the set.
+`PeerGroup`, from `.to_peer_group(&group)`, works like `Peers` over the peer
+group's member list, and never goes to a media relay either.
 
 The whole rule is one function in `moq-ext-access`, `visible_paths`. It keeps
 a publication on a link when the link's grant covers the path and the
-audience admits the link's viewer:
+audience includes the link's viewer. A peer group's audience reaches it as
+the `Peers` set of its members:
 
 ```rust,ignore
 match (audience, viewer) {
     (AudienceKind::Granted, _) => true,
     (AudienceKind::Peers(peers), Viewer::Direct(peer)) => peers.contains(*peer),
-    (AudienceKind::Peers(_), Viewer::Relay) => false,
+    (AudienceKind::Peers(_), Viewer::Relay | Viewer::Forwarder(_)) => false,
 }
 ```
 

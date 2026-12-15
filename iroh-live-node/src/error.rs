@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use iroh::EndpointId;
-use moq_net::Path;
+use moq_net::{Path, Prefix};
 use n0_error::{AnyError, stack_error};
 
 /// An error from a [`Node`](crate::Node) or one of its handles.
@@ -129,6 +129,23 @@ pub enum Error {
     /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
     #[error("invalid broadcast ticket: {reason}")]
     InvalidTicket { reason: &'static str },
+    /// A peer group exists at the root already.
+    #[error("a peer group exists at {root}")]
+    PeerGroupExists { root: Path },
+    /// A peer group's root covers or lies under `other`, a root declared already.
+    ///
+    /// `other` is another peer group's root, or a root of the node's path
+    /// convention, such as `live` under the default one.
+    #[error("the peer group root {root} overlaps the root {other}")]
+    RootOverlap { root: Path, other: Prefix },
+    /// A publication's path and its peer group audience do not match.
+    ///
+    /// A path under a peer group's root, `root`, needs
+    /// [`PeerGroup::audience`](crate::peer_group::PeerGroup::audience). A peer
+    /// group audience needs a path under the root of its peer group, and
+    /// `root` is `None` when the path lies under no peer group's root.
+    #[error("the publication at {path} does not match its peer group audience")]
+    PeerGroupMismatch { path: Path, root: Option<Path> },
     /// The node has shut down.
     #[error("the node has shut down")]
     ShutDown,

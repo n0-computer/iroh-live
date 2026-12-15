@@ -3689,6 +3689,7 @@ dependencies = [
  "n0-watcher",
  "noq-proto",
  "percent-encoding",
+ "rand",
  "rind-rustls",
  "rustls",
  "serde",

@@ -112,10 +112,10 @@ as server. The node authorizes each session before its handshake, so its
 first announcements already keep to it.
 
 The grant's subscribe half lists the paths of the publications whose
-audience admits the peer, within the session's `Grant`, each as a prefix.
-The audience is `Granted` or a watched set of `Peers`. A relay link sees
-every `Granted` publication and never a `Peers` one, which a media relay would
-forward to anyone.
+audience includes the peer, within the session's `Grant`, each as a prefix.
+The audience is `Granted`, a watched set of `Peers`, or a peer group's
+members. A relay link sees every `Granted` publication and never one of the
+others, which a media relay would forward to anyone.
 
 The node works the grants out again on these events: a publication is added
 or removed, an audience changes, the policy decides a peer again, or a

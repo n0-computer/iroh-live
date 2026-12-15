@@ -117,6 +117,11 @@ impl LivePaths {
         Self { root }
     }
 
+    /// Returns the root the convention places paths under.
+    pub(crate) fn root(&self) -> &Prefix {
+        &self.root
+    }
+
     /// Returns `<root>/<rest>`, or `rest` for the empty root.
     fn under_root(&self, rest: &str) -> String {
         match self.root.is_empty() {
@@ -162,12 +167,8 @@ impl PathConvention for LivePaths {
     /// and with [`Error::InvalidPath`] if it makes no valid path.
     fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
         check_name(name)?;
-        let invalid = || {
-            e!(Error::InvalidPath {
-                path: name.to_owned()
-            })
-        };
         let path = self.under_root(&format!("{publisher}/{name}"));
+        let invalid = || e!(Error::InvalidPath { path: path.clone() });
         path.parse::<Prefix>().map_err(|_| invalid())?;
         Path::new(&path).map_err(|_| invalid())
     }

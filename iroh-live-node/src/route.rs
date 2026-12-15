@@ -464,6 +464,31 @@ pub(crate) async fn subscribe(
     if node.shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
     }
+    // Under a peer group's root a member's broadcast comes from the member
+    // alone, never from a route another peer or a media relay announced at
+    // its path.
+    if node
+        .shared
+        .state
+        .lock()
+        .expect("poisoned")
+        .peer_group_at(&path)
+        .is_some()
+    {
+        return match reach {
+            Reach::Direct(peer) | Reach::Both(peer) if peer != node.shared.id => {
+                node.connect(peer).await?.subscribe(&path).await
+            }
+            // This node's own publication, or nothing.
+            _ => {
+                let local = node.shared.table.consume().local();
+                match local.request(&path, None).await {
+                    Ok(broadcast) => Ok(subscription(&node.shared, path, local, broadcast)),
+                    Err(_) => Err(e!(Error::NoRoute { path })),
+                }
+            }
+        };
+    }
     let table = node.shared.table.consume();
     // A route the table already knows answers at once.
     if let Ok(broadcast) = table.request(&path, None).await {

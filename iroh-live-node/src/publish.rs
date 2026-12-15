@@ -21,8 +21,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, debug_span, info};
 
 use crate::{
-    BroadcastTicket, Error, Node,
+    BroadcastTicket, Error, LivePaths, Node, PathConvention,
     node::Shared,
+    peer_group::{PeerGroup, PeerGroupId},
     state::{PublicationEntry, State},
 };
 
@@ -62,6 +63,8 @@ pub struct PublishBuilder<'a> {
     node: &'a Node,
     place: Place,
     audience: Audience,
+    /// The convention of the peer group last chosen as the audience, which places a name.
+    peer_group: Option<LivePaths>,
 }
 
 /// Where a [`PublishBuilder`] puts its broadcast.
@@ -80,6 +83,7 @@ impl<'a> PublishBuilder<'a> {
             node,
             place: Place::Named(name.to_owned()),
             audience: Audience::Granted,
+            peer_group: None,
         }
     }
 
@@ -89,6 +93,7 @@ impl<'a> PublishBuilder<'a> {
             node,
             place: Place::At(path),
             audience: Audience::Granted,
+            peer_group: None,
         }
     }
 
@@ -100,9 +105,25 @@ impl<'a> PublishBuilder<'a> {
         self.audience(Audience::peers(peers))
     }
 
+    /// Publishes into a peer group, at `<root>/<this node's id>/<name>` and to its members only.
+    ///
+    /// The audience chosen last places the name, so a later
+    /// [`to_peers`](Self::to_peers) or [`audience`](Self::audience) replaces
+    /// the peer group. On a [`publish_at`](Node::publish_at) builder the path
+    /// has to lie under the peer group's root.
+    pub fn to_peer_group(self, peer_group: &PeerGroup) -> Self {
+        let mut builder = self.audience(peer_group.audience());
+        builder.peer_group = Some(peer_group.paths().clone());
+        builder
+    }
+
     /// Shows the broadcast to `audience`, such as a set the caller keeps changing.
+    ///
+    /// A name is then placed with the node's convention, even after
+    /// [`to_peer_group`](Self::to_peer_group).
     pub fn audience(mut self, audience: Audience) -> Self {
         self.audience = audience;
+        self.peer_group = None;
         self
     }
 
@@ -117,7 +138,9 @@ impl<'a> PublishBuilder<'a> {
     /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
     /// `/`, [`Error::Duplicate`] if another publication has the path,
     /// [`Error::InvalidPath`] or [`Error::Moq`] for a path that cannot be
-    /// published, [`Error::Fill`] if `B` cannot be built, and
+    /// published, [`Error::PeerGroupMismatch`] if the path and the
+    /// audience do not match a peer group's root, [`Error::Fill`] if `B`
+    /// cannot be built, and
     /// [`Error::ShutDown`] once the node has shut down.
     ///
     /// # Panics
@@ -156,7 +179,10 @@ impl<'a> PublishBuilder<'a> {
             Place::At(path) => path?,
             Place::Named(name) => {
                 check_name(&name)?;
-                node.shared.paths.path_for(node.id(), &name)?
+                match &self.peer_group {
+                    Some(paths) => paths.path_for(node.id(), &name)?,
+                    None => node.shared.paths.path_for(node.id(), &name)?,
+                }
             }
         };
         node.warn_if_unreachable(&path);
@@ -230,7 +256,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), Error> {
 ///     .create_track("video", None)
 ///     .ok_or("the track exists")?;
 /// // Narrow it to one peer, who then holds the only route to it.
-/// publication.set_audience(Audience::peers([peer]));
+/// publication.set_audience(Audience::peers([peer]))?;
 /// println!("{}", publication.ticket());
 /// # Ok(())
 /// # }
@@ -357,17 +383,28 @@ impl<B> Publication<B> {
     /// see it loses the path, and what it reads there ends with
     /// [`moq_net::StreamError::Unauthorized`]. Does nothing once withdrawn.
     ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::PeerGroupMismatch`] when the path and the
+    /// audience do not match: a path under a peer group's root takes only
+    /// that peer group's audience, and a peer group's audience only a path
+    /// under its root. The audience then stays as it was.
+    ///
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    pub fn set_audience(&self, audience: Audience) {
+    pub fn set_audience(&self, audience: Audience) -> Result<(), Error> {
         let core = &self.inner.core;
         let Some(shared) = core.shared.upgrade() else {
-            return;
+            return Ok(());
         };
         let mut state = shared.state.lock().expect("poisoned");
+        let Some(entry) = state.publications.get(&core.id) else {
+            return Ok(());
+        };
+        check_peer_group_audience(&state, &entry.path, &audience)?;
         let Some(entry) = state.publications.get_mut(&core.id) else {
-            return;
+            return Ok(());
         };
         entry.audience_generation += 1;
         entry.peers_task = peers_task(
@@ -377,7 +414,10 @@ impl<B> Publication<B> {
             &entry.path,
             &core.shared,
         );
-        state.set_audience(core.id, AudienceKind::from(&audience));
+        entry.peer_group = peer_group_of(&audience);
+        let audience = state.audience_kind(&audience);
+        state.set_audience(core.id, audience);
+        Ok(())
     }
 
     /// Withdraws the publication from every link and from the route table.
@@ -422,9 +462,10 @@ impl WeakPublication {
 
 /// Returns a task that re-authorizes the node's links as a `Peers` set changes.
 ///
-/// `None` for any other audience. Holds the node weakly, since the task lives
-/// in the state it updates. `generation` is the publication's audience
-/// generation the task was started for.
+/// `None` for any other audience. A `PeerGroup` audience follows the member
+/// list in the node's registry, which needs no task. Holds the node weakly,
+/// since the task lives in the state it updates. `generation` is the
+/// publication's audience generation the task was started for.
 fn peers_task(
     audience: &Audience,
     id: u64,
@@ -513,6 +554,10 @@ where
     if let Err(err) = free_path(&mut state, &path) {
         return refuse(err);
     }
+    // Checked under the lock, so a peer group created meanwhile counts.
+    if let Err(err) = check_peer_group_audience(&state, &path, &audience) {
+        return refuse(err);
+    }
     let broadcast = publication.broadcast().clone();
     let id = state.next_id();
     let closed_task = unpublish_when_closed(broadcast.consume(), weak.clone(), id, path.clone());
@@ -521,12 +566,14 @@ where
     // A grant's prefix covers its subtree, so a link that sees a parent path
     // would otherwise see a hidden child's announcement until its grant
     // narrows. A grant that names a path not announced yet shows nothing.
+    let audience_kind = state.audience_kind(&audience);
     state.add_publication(
         id,
         PublicationEntry {
             path: path.clone(),
             publication,
-            audience: AudienceKind::from(&audience),
+            audience: audience_kind,
+            peer_group: peer_group_of(&audience),
             peers_task: peers_task(&audience, id, 0, &path, &weak),
             audience_generation: 0,
             _closed_task: AbortOnDropHandle::new(closed_task),
@@ -615,6 +662,31 @@ fn unpublish_when_closed(
     })
 }
 
+/// Returns the peer group `audience` names, if any.
+fn peer_group_of(audience: &Audience) -> Option<PeerGroupId> {
+    match audience {
+        Audience::PeerGroup(id) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Refuses a publication whose path and peer group audience do not match.
+fn check_peer_group_audience(state: &State, path: &Path, audience: &Audience) -> Result<(), Error> {
+    let under = state.peer_group_at(path);
+    let fits = match (under, audience) {
+        (None, Audience::PeerGroup(_)) => false,
+        (None, _) => true,
+        (Some((id, _)), audience) => matches!(audience, Audience::PeerGroup(of) if *of == id),
+    };
+    match fits {
+        true => Ok(()),
+        false => Err(e!(Error::PeerGroupMismatch {
+            path: path.clone(),
+            root: under.map(|(_, peer_group)| peer_group.root.clone())
+        })),
+    }
+}
+
 /// Refuses a path that is empty or that is no grant prefix.
 ///
 /// moq grants have no escape for `*`, so a segment that holds one cannot be
@@ -645,6 +717,13 @@ mod tests {
         let state = node.shared.state.lock().expect("poisoned");
         let id = state.publication_at(path)?;
         Some(state.publications[&id].audience.clone())
+    }
+
+    /// Returns the peer group the publication at `path` is shown to, if any.
+    fn peer_group_at(node: &Node, path: &Path) -> Option<PeerGroupId> {
+        let state = node.shared.state.lock().expect("poisoned");
+        let id = state.publication_at(path)?;
+        state.publications[&id].peer_group
     }
 
     #[test]
@@ -702,6 +781,56 @@ mod tests {
             audience_at(&node, preview.path()),
             Some(AudienceKind::Peers(BTreeSet::from([viewer])))
         );
+        node.shutdown().await;
+    }
+
+    /// The audience chosen last places a name: a peer group's root, or the node's convention.
+    #[tokio::test]
+    async fn the_last_audience_places_the_name() {
+        let node = node(NodeConfig::default()).await;
+        let (first, second) = (
+            node.peer_group("first").expect("a peer group"),
+            node.peer_group("second").expect("a peer group"),
+        );
+        let in_second: Publication = node
+            .publish("cam")
+            .to_peer_group(&first)
+            .to_peer_group(&second)
+            .build()
+            .expect("publish");
+        assert_eq!(
+            in_second.path(),
+            &second.path_for(node.id(), "cam").unwrap()
+        );
+        assert_eq!(peer_group_at(&node, in_second.path()), Some(second.id()));
+
+        let viewer = SecretKey::generate().public();
+        let to_viewer: Publication = node
+            .publish("cam")
+            .to_peer_group(&first)
+            .to_peers([viewer])
+            .build()
+            .expect("publish");
+        assert_eq!(to_viewer.path().as_str(), format!("live/{}/cam", node.id()));
+        assert_eq!(peer_group_at(&node, to_viewer.path()), None);
+        node.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_peer_group_publishes_as_the_builder_does() {
+        let node = node(NodeConfig::default()).await;
+        let group = node.peer_group("party").expect("a peer group");
+        let cam: Publication = group.publish("cam").build().expect("publish");
+        let path = cam.path().clone();
+        drop(cam);
+        let again: Publication = node
+            .publish("cam")
+            .to_peer_group(&group)
+            .build()
+            .expect("publish");
+        assert_eq!(again.path(), &path);
+        assert_eq!(path, group.path_for(node.id(), "cam").unwrap());
+        assert_eq!(peer_group_at(&node, &path), Some(group.id()));
         node.shutdown().await;
     }
 
@@ -808,7 +937,9 @@ mod tests {
             .build()
             .expect("publish");
         let new = BTreeSet::from([kept]);
-        publication.set_audience(Audience::peers(new.clone()));
+        publication
+            .set_audience(Audience::peers(new.clone()))
+            .expect("outside any peer group");
 
         let id = publication.inner.core.id;
         {
