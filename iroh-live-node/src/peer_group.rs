@@ -1,5 +1,11 @@
 //! Peer groups, see [`PeerGroup`].
 
+mod driver;
+mod hint;
+mod plan;
+mod site;
+#[cfg(test)]
+mod site_tests;
 #[cfg(test)]
 mod tests;
 
@@ -12,13 +18,95 @@ use iroh::EndpointId;
 use moq_ext_access::PeerGroupId;
 use moq_net::{Path, Prefix};
 use n0_error::e;
+use n0_future::task::AbortOnDropHandle;
+use n0_watcher::Watcher;
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{Instrument, info, info_span, warn};
 
+pub use self::{
+    hint::HintError,
+    site::{DirectLan, LinkView, SiteContext, SiteId, SiteRule},
+};
 use crate::{
     Audience, Error, Node, PublishBuilder, peer_area::spot_path, publish::check_path,
     state::PeerGroupEntry,
 };
+
+/// The options of a peer group, for [`Node::peer_group_with`].
+///
+/// # Examples
+///
+/// ```no_run
+/// # fn run(node: iroh_live_node::Node) -> Result<(), iroh_live_node::Error> {
+/// use iroh_live_node::peer_group::PeerGroupOptions;
+///
+/// let group = node.peer_group_with(
+///     "party",
+///     PeerGroupOptions::default().with_site_forwarding(true),
+/// )?;
+/// # drop(group);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct PeerGroupOptions {
+    site_forwarding: bool,
+    site_rule: Option<Arc<dyn SiteRule>>,
+    /// Set when this node must never be its site's ingress.
+    no_ingress: bool,
+}
+
+impl PeerGroupOptions {
+    /// Turns site forwarding on or off. Off by default.
+    ///
+    /// With it on, this node may pull remote members' broadcasts for its site,
+    /// and reads remote members through the site's ingress the
+    /// [site rule](Self::with_site_rule) admits. The members of a site agree
+    /// on the plan once the application carries each member's
+    /// [`local_hint`](PeerGroup::local_hint) to the others.
+    ///
+    /// An ingress can withhold or alter what it forwards, so turn this on only
+    /// where the members the rule admits are trusted with that. A member with
+    /// site forwarding off reads every member directly.
+    #[must_use]
+    pub fn with_site_forwarding(mut self, site_forwarding: bool) -> Self {
+        self.site_forwarding = site_forwarding;
+        self
+    }
+
+    /// Decides who shares this node's site with `rule` instead of [`DirectLan`].
+    ///
+    /// See [`SiteRule`] for what a rule must uphold.
+    #[must_use]
+    pub fn with_site_rule(mut self, rule: impl SiteRule) -> Self {
+        self.site_rule = Some(Arc::new(rule));
+        self
+    }
+
+    /// Lets this node be its site's ingress for remote members, or not. On by default.
+    ///
+    /// The ingress of a remote member pulls its broadcasts once and serves
+    /// them to the site. With this off, the node still reads through the
+    /// others but never pulls or serves for them, as suits a metered or slow
+    /// link.
+    #[must_use]
+    pub fn with_ingress(mut self, ingress: bool) -> Self {
+        self.no_ingress = !ingress;
+        self
+    }
+}
+
+/// What a peer group's site forwarding plan says now, from [`PeerGroup::site`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SiteView {
+    /// This node's site, as the site rule names it.
+    pub site: Option<SiteId>,
+    /// The members whose hint names this node's site, as far as the site rule admits them.
+    pub members: BTreeSet<EndpointId>,
+    /// The remote members whose broadcasts this node pulls for its site.
+    pub ingress_for: BTreeSet<EndpointId>,
+}
 
 /// A peer group on this node: a member list on a group's peer area, as a room keeps one.
 ///
@@ -44,6 +132,13 @@ use crate::{
 ///
 /// A peer group is not a MoQ group, which is a run of frames in a track. Peer
 /// groups are experimental.
+///
+/// With [site forwarding](PeerGroupOptions::with_site_forwarding), one member
+/// at a site pulls each remote member's broadcasts across the uplink and the
+/// others read them from it. The members agree on that member from the member
+/// list and the hints the application carries between them
+/// ([`local_hint`](Self::local_hint), [`apply_hint`](Self::apply_hint)). A
+/// [`SiteRule`], [`DirectLan`] by default, decides who shares a site.
 ///
 /// A handle is cheap to clone. The peer group ends when the last handle
 /// drops, and its audience then includes nobody. A handle keeps its node
@@ -75,6 +170,10 @@ pub struct PeerGroup {
 pub(crate) struct PeerGroupInner {
     id: PeerGroupId,
     root: Path,
+    /// Site forwarding, while it is on.
+    pub(crate) site: Option<Arc<driver::Site>>,
+    #[debug(skip)]
+    _driver: Option<AbortOnDropHandle<()>>,
     /// The node the peer group lives on, which publishes into it.
     #[debug(skip)]
     node: Node,
@@ -125,6 +224,9 @@ impl PeerGroup {
                 poisoned.into_inner().remove_peer_group(self.inner.id);
             }
         }
+        if let Some(site) = &self.inner.site {
+            site.recheck();
+        }
     }
 
     /// Returns a builder that publishes this node's broadcast `name` to the members only.
@@ -155,15 +257,85 @@ impl PeerGroup {
     pub fn audience(&self) -> Audience {
         Audience::PeerGroup(self.inner.id)
     }
+
+    /// Returns this node's hint, as it changes, for the application to carry to the other members.
+    ///
+    /// Hand it to each other member's [`apply_hint`](Self::apply_hint) over a
+    /// channel that authenticates this node as its sender. Empty while site
+    /// forwarding is off.
+    #[must_use]
+    pub fn local_hint(&self) -> n0_watcher::Direct<Vec<u8>> {
+        match &self.inner.site {
+            Some(site) => site.local_hint.watch(),
+            None => n0_watcher::Watchable::new(Vec::new()).watch(),
+        }
+    }
+
+    /// Takes `member`'s hint, as its [`local_hint`](Self::local_hint) gave it.
+    ///
+    /// The node trusts the application that the hint came from `member`, as it
+    /// trusts the member list. A hint only groups members into sites, and the
+    /// [site rule](PeerGroupOptions::with_site_rule) decides whom this node
+    /// reads through or serves. An empty hint drops the member's. Does nothing while site forwarding is off.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::InvalidHint`] for a hint that is malformed, from a
+    /// non-member, stale, or dated too far ahead.
+    pub fn apply_hint(&self, member: EndpointId, hint: &[u8]) -> Result<(), Error> {
+        let Some(site) = &self.inner.site else {
+            return Ok(());
+        };
+        let is_member = {
+            let state = self.inner.node.shared.state.lock().expect("poisoned");
+            state
+                .peer_groups
+                .get(&self.inner.id)
+                .is_some_and(|peer_group| peer_group.members.contains(&member))
+        };
+        let applied = match is_member {
+            true => site.apply_hint(member, hint),
+            false => Err(HintError::NotMember),
+        };
+        applied.map_err(|source| e!(Error::InvalidHint { source }))
+    }
+
+    /// Asks the site rule again after application data it reads changed.
+    ///
+    /// The node does so itself when addresses, members, hints or connections
+    /// change.
+    pub fn recheck_sites(&self) {
+        if let Some(site) = &self.inner.site {
+            site.recheck();
+        }
+    }
+
+    /// Returns what the site forwarding plan says now, as it changes.
+    ///
+    /// Stays empty while site forwarding is off.
+    #[must_use]
+    pub fn site(&self) -> n0_watcher::Direct<SiteView> {
+        match &self.inner.site {
+            Some(site) => site.view.watch(),
+            None => n0_watcher::Watchable::new(SiteView::default()).watch(),
+        }
+    }
 }
 
-/// Creates the peer group at `root`, for [`Node::peer_group`].
-pub(crate) fn create(node: &Node, root: Path) -> Result<PeerGroup, Error> {
+/// Creates the peer group at `root`, for [`Node::peer_group_with`].
+pub(crate) fn create(
+    node: &Node,
+    root: Path,
+    options: PeerGroupOptions,
+) -> Result<PeerGroup, Error> {
     let shared = &node.shared;
     check_path(&root)?;
     // A declaration leaves room for a member's id and a name beneath its roots.
     if !shared.areas.is_group_root(root.as_str()) {
         return Err(e!(Error::NotAGroupPeerArea { root }));
+    }
+    if options.site_forwarding && shared.forwarder {
+        return Err(e!(Error::ForwarderSiteForwarding));
     }
     let prefix: Prefix = root
         .as_str()
@@ -196,9 +368,21 @@ pub(crate) fn create(node: &Node, root: Path) -> Result<PeerGroup, Error> {
             break id;
         }
     };
+    let site = options.site_forwarding.then(|| {
+        let rule = options.site_rule.unwrap_or_else(|| Arc::new(DirectLan));
+        let addr = shared.endpoint.watch_addr().get();
+        Arc::new(driver::Site::new(rule, !options.no_ingress, &root, &addr))
+    });
+    let driver = site.as_ref().map(|site| {
+        let run = driver::run(site.clone(), id, root.clone(), Arc::downgrade(shared));
+        let span = info_span!("site", %root);
+        AbortOnDropHandle::new(tokio::spawn(run.instrument(span)))
+    });
     let inner = Arc::new(PeerGroupInner {
         id,
         root: root.clone(),
+        site,
+        _driver: driver,
         node: node.clone(),
     });
     let entry = PeerGroupEntry {
@@ -209,6 +393,10 @@ pub(crate) fn create(node: &Node, root: Path) -> Result<PeerGroup, Error> {
         ended: CancellationToken::new(),
     };
     state.add_peer_group(id, entry);
-    info!(%root, "peer group created");
+    info!(%root, site_forwarding = options.site_forwarding, "peer group created");
+    if let Some(site) = &inner.site {
+        // The driver may have looked before the entry was there.
+        site.recheck();
+    }
     Ok(PeerGroup { inner })
 }

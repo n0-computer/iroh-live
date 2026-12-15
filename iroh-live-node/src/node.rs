@@ -28,7 +28,7 @@ use crate::{
     actor::{Actor, ActorMessage},
     admission,
     handshake::{self, SessionParts},
-    peer_group::PeerGroup,
+    peer_group::{PeerGroup, PeerGroupOptions},
     policy::{self, DynPolicy, Policy},
     reauth, relay, route,
     state::State,
@@ -850,7 +850,22 @@ impl Node {
         &self,
         root: impl TryInto<Path, Error: Into<moq_net::Error>>,
     ) -> Result<PeerGroup, Error> {
-        crate::peer_group::create(self, crate::error::to_path(root)?)
+        self.peer_group_with(root, PeerGroupOptions::default())
+    }
+
+    /// Creates the peer group whose paths lie under `root`, with `options`.
+    ///
+    /// # Errors
+    ///
+    /// As [`peer_group`](Self::peer_group), and
+    /// [`Error::ForwarderSiteForwarding`] for site forwarding on a
+    /// [forwarder](NodeConfig::forwarder).
+    pub fn peer_group_with(
+        &self,
+        root: impl TryInto<Path, Error: Into<moq_net::Error>>,
+        options: PeerGroupOptions,
+    ) -> Result<PeerGroup, Error> {
+        crate::peer_group::create(self, crate::error::to_path(root)?, options)
     }
 
     /// Returns the open direct sessions, dialed and accepted, as they change.
