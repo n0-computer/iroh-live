@@ -27,7 +27,10 @@ use iroh_live_node::{
     BroadcastTicket, DECIDE_TIMEOUT, Grant, PathOwnership, SessionRequest,
     policy::{self, DynPolicy, Event, PeerRequest, Rejection},
 };
-use moq_ext_access::policy::{Chain, decide_within};
+use moq_ext_access::{
+    may_claim,
+    policy::{Chain, decide_within},
+};
 use moq_net::{Prefix, Prefixes};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
@@ -81,6 +84,14 @@ impl Anonymous {
     /// private relay a session gets the public area, plus own paths for an
     /// identified client with `--auth-own-paths everyone`. `None` refuses the
     /// session.
+    ///
+    /// Own paths here are the listed ones, which leave out every room: a room
+    /// member publishes into a room only with a token that names it.
+    // TODO(upstream): moq-relay checks an announcement against the grant's
+    // prefixes alone, and a grant cannot name a member's paths under every
+    // room root. A publish check by owner there, or per-owner grants without
+    // wildcards, would let an open relay and `--auth-own-paths everyone` give
+    // room members their own paths too.
     pub(crate) fn grant(&self, peer: Option<EndpointId>) -> Option<Grant> {
         let own = peer
             .map(|peer| self.paths.owned_paths(&peer))
@@ -148,7 +159,8 @@ impl Access {
         // the dialed path.
         let root = grant.root.clone().unwrap_or_else(|| path.to_owned());
         let granted = !grant.publish.path.is_empty();
-        grant.publish.path = paths::own_publish(self.paths(), &grant.publish.path, &root, None);
+        grant.publish.path =
+            paths::own_publish(self.paths(), &grant.publish.path, &root, &Prefixes::new());
         if granted && grant.publish.path.is_empty() && grant.subscribe.path.is_empty() {
             // A clearer reason than moq-relay's refusal of an empty grant.
             return Err(Rejection::new(format!(
@@ -310,7 +322,7 @@ pub(crate) fn requested_ticket(
             (name, ticket)
         }
     };
-    if !paths::owns(paths, &ticket) {
+    if !may_claim(paths, &ticket.peer(), ticket.path().as_str()) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
             peer: ticket.peer(),
@@ -341,8 +353,8 @@ mod tests {
         let relay = Grant::publish_under(paths::default_paths().owned_paths(&peer));
         assert_eq!(open.grant(Some(peer)), Some(relay.clone()));
         assert!(
-            !relay.allows_publish(&format!("rooms/{peer}/topic/cam")),
-            "rooms are reserved"
+            !relay.allows_publish(&format!("rooms/abc/{peer}/cam")),
+            "an open relay grants nothing under a room root"
         );
         let unidentified = open.grant(None).expect("admitted");
         assert!(unidentified.allows_publish("anon/cam"));
@@ -392,7 +404,7 @@ mod tests {
             "a prefix ends at a segment"
         );
         assert!(!a_browser_may_publish("live/someone/cam"));
-        assert!(!a_browser_may_publish("rooms/someone/topic/cam"));
+        assert!(!a_browser_may_publish("rooms/abc/someone/cam"));
     }
 
     /// The grant is rooted at the dialed path, so its publish half must not reach below it.
@@ -401,7 +413,7 @@ mod tests {
         let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
         for dialed in [
             format!("/live/{peer}"),
-            format!("/rooms/{peer}/topic"),
+            format!("/rooms/abc/{peer}"),
             "/live".to_owned(),
             "/hello".to_owned(),
         ] {
@@ -466,6 +478,14 @@ mod tests {
             BroadcastTicket::at(peer, moq_net::Path::new("fleet/kiosk/cam").expect("a path"));
         let err = requested_ticket(&format!("/{custom}"), &*paths::default_paths())
             .expect_err("no verifiable owner");
+        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        // A room path names its member, but a member never offers it to a pull.
+        let room = BroadcastTicket::at(
+            peer,
+            moq_net::Path::new(&format!("rooms/abc/{peer}/cam")).expect("a path"),
+        );
+        let err = requested_ticket(&format!("/{room}"), &*paths::default_paths())
+            .expect_err("a room path");
         assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
     }
 

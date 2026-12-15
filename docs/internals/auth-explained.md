@@ -303,6 +303,9 @@ pub trait PathOwnership<P: PeerId> {
     fn domain(&self) -> Prefixes;
     /// The prefixes of the paths `peer` owns, inside the domain.
     fn owned_paths(&self, peer: &P) -> Prefixes;
+    /// The paths `peer` owns beneath any of `within`; by default
+    /// `owned_paths` cut to `within`.
+    fn owned_paths_in(&self, peer: &P, within: &Prefixes) -> Prefixes { .. }
     /// The peer that owns `path`, or `None` for a path no peer owns.
     fn owner_of(&self, path: &str) -> Option<P>;
 }
@@ -313,8 +316,13 @@ pub trait PathOwnership<P: PeerId> {
 out of a path. A pair of rules is their union. Inside a rule's domain,
 `live` for `LivePaths`, a path belongs to the peer the rule names or to no
 one. `Reserved(prefix)` is a rule whose domain nobody owns. Rooms need no
-rule: each room runs on a peer group, which grants each member
-`rooms/<room id>/<member id>` on its own.
+rule on a node: each room runs on a peer group, which grants each member
+`rooms/<room id>/<member id>` on its own. A media relay that serves rooms
+uses `PeerGroupRoots(rooms)`, where each `rooms/<room id>` is a root and a
+member owns `rooms/<room id>/<its id>`. A grant cannot name a path segment
+by wildcard, so that rule cannot list a peer's paths: its `owned_paths` is
+empty, and `owned_paths_in` gives `rooms/<room id>/<peer>` beneath a grant
+prefix that names the room, and nothing beneath `rooms` or `""`.
 
 The node's convention, `NodeConfig::paths`, is its ownership rule, and the
 node cuts every session grant to it: the policy's grant, ticket claims and
@@ -324,8 +332,10 @@ root form the node's domain. Inside it a peer publishes only at its own paths,
 whatever the policy grants. A publish prefix above the domain, such as the
 empty prefix of `Grant::everything()`, keeps only the own paths, since a
 prefix set cannot leave a subtree out. Prefixes beside the domain, such as
-`studio`, stay as granted. `Reserved(prefix)` areas are domain with no owner,
-so no peer publishes there.
+`studio`, stay as granted. The own paths are `owned_paths`, plus
+`owned_paths_in` beneath the grant's own prefixes, so a grant that names a
+room keeps the holder's paths in it. `Reserved(prefix)` areas are domain with
+no owner, so no peer publishes there.
 
 So Bob can announce `live/<bob>/cam`, but an announcement of
 `live/<carol>/cam` from Bob never enters Alice's route table, whatever
@@ -580,7 +590,8 @@ key file and the token verifier.
   paths `Config::paths` gives the client, `live/<id>/` by default. The
   own-path setting of a private media relay adds those paths to the publish half,
   and every grant is clamped to them inside the rule's domain, as on a
-  node.
+  node. Under `rooms/` a client publishes only in a room its token names,
+  see [Rooms](../reference/relay.md#rooms).
   On a private one the policy is a
   `Verify` over the media relay's token verifier, with the public prefixes
   as its fallback, or a refusal without them. An embedder's policy from

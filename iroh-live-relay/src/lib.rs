@@ -211,7 +211,7 @@ pub struct AuthConfig {
     ///
     /// A prefix covers its path and every path beneath it; `""` covers every
     /// path. Wildcards are refused, and a publish prefix may not reach
-    /// `live/` own paths or the reserved `rooms/`.
+    /// `live/` own paths or the room roots under `rooms/`.
     #[arg(
         id = "auth_public_publish",
         long = "auth-public-publish",
@@ -255,11 +255,13 @@ pub struct AuthConfig {
 /// Which iroh clients also publish at their own paths, as `--auth-own-paths` takes it.
 ///
 /// Their own paths are the paths [`Config::paths`] gives them,
-/// `live/<id>/...` by default, which name the client's endpoint id.
+/// `live/<id>/...` by default, which name the client's endpoint id. A room
+/// path, `rooms/<room id>/<id>/...`, is no own path here: only a token
+/// that names the room grants it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum OwnPaths {
-    /// No client: a token grants what it states, limited to own paths under `live/`, and never `rooms/`.
+    /// No client: a token grants what it states, limited to own paths under `live/` and in the rooms it names.
     #[default]
     None,
     /// Every client, with or without a token, which lets anyone publish.

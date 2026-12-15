@@ -43,8 +43,10 @@ by its ticket, see [Watch in a browser](browsers.md).
 media relay. One limited with `.to_peers(..)` never is. A publisher that does
 not need the media relay's other routes sets `with_consume(false)`.
 
-A stock `iroh-live-relay` accepts a client's pushes at its own paths only,
-`live/<id>/...`. Room broadcasts never go to a media relay. A node on
+A stock `iroh-live-relay` accepts a client's pushes at its own paths only:
+`live/<id>/...`, and `rooms/<room id>/<id>/...` in a room its token names
+(see [Rooms](../reference/relay.md#rooms) in its reference). A node sends
+no room broadcasts to a media relay. A node on
 another convention, set with `NodeConfig::with_paths`, pushes its named
 broadcasts there only where a token or a public prefix of the media relay
 grants their paths.

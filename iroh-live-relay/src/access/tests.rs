@@ -23,18 +23,34 @@ fn parse(args: &[&str]) -> Config {
 struct KeysFile {
     _dir: tempfile::TempDir,
     path: String,
+    key: moq_auth::Key,
 }
 
 impl KeysFile {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("a temp dir");
         let path = dir.path().join("keys.jwk");
-        moq_auth::Key::generate(moq_auth::Algorithm::HS256, None)
-            .expect("a key")
-            .to_file(&path)
-            .expect("writes the key");
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        key.to_file(&path).expect("writes the key");
         let path = path.to_str().expect("a UTF-8 temp path").to_owned();
-        Self { _dir: dir, path }
+        Self {
+            _dir: dir,
+            path,
+            key,
+        }
+    }
+
+    /// Signs a token rooted at `root` that publishes under `publish`, for an hour.
+    fn token(&self, root: &str, publish: &str) -> String {
+        let mut claims = moq_auth::Claims::default()
+            .with_publish([publish.parse::<moq_auth::Prefix>().expect("a prefix")]);
+        claims.root = root.to_owned();
+        claims.expires = Some(
+            (std::time::SystemTime::now() + Duration::from_secs(3600))
+                .try_into()
+                .expect("after 1970"),
+        );
+        self.key.sign(&claims).expect("signed")
     }
 
     fn arg(&self) -> &str {
@@ -259,11 +275,11 @@ fn an_anonymous_client_with_public_own_paths_reads_nothing() {
     let own = format!("live/{peer}/cam");
     assert!(grant.allows_publish(&own), "{own}");
     assert!(!grant.allows_subscribe(&own), "{own}");
-    // Room broadcasts never go to a relay, so no room path is anyone's own.
-    assert!(!grant.allows_publish(&format!("rooms/{peer}/topic/cam")));
+    // No list names a member's paths under every room, so a room needs a token.
+    assert!(!grant.allows_publish(&format!("rooms/abc/{peer}/cam")));
     for foreign in [
         format!("live/{other}/cam"),
-        format!("rooms/{other}/topic/cam"),
+        format!("rooms/abc/{other}/cam"),
         "demo/cam".to_owned(),
     ] {
         assert!(!grant.allows_publish(&foreign), "{foreign}");
@@ -566,4 +582,49 @@ fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
     // Without a public area the live session is refused too.
     let closed = load(&["--rcan-principal", &principal]).expect("private");
     decide(&closed, Event::Reauthorize).expect_err("no public area");
+}
+
+/// An iroh client's JWT reaches a room only where the token names it, whatever path the client dials.
+///
+/// A token over `""` or `rooms`, dialed at `/rooms/abc`, grants `rooms/abc`
+/// at that path, but names no room, so nothing under `rooms/` stays.
+#[test]
+fn a_jwt_dialed_at_a_room_reaches_it_only_where_the_token_names_it() {
+    let keys = KeysFile::new();
+    let access = load(&["--auth-key", keys.arg()]).expect("private");
+    let peer = iroh::SecretKey::generate().public();
+    let other = iroh::SecretKey::generate().public();
+    let decide = |token: &str, dialed: &str| {
+        let session = SessionRequest::new(dialed).with_token(token);
+        let request = PeerRequest::new(peer, session, Event::Connect);
+        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
+    };
+    let own = format!("rooms/abc/{peer}/cam");
+    for (root, publish, dialed) in [
+        ("", "rooms/abc", "/"),
+        ("", "rooms/abc", "/rooms/abc"),
+        ("rooms/abc", "", "/rooms/abc"),
+        ("rooms", "abc", "/rooms/abc"),
+    ] {
+        let case = format!("root {root:?}, publish {publish:?}, dialed {dialed}");
+        let grant = decide(&keys.token(root, publish), dialed).expect(&case);
+        assert!(grant.allows_publish(&own), "{case}: {grant:?}");
+        assert!(
+            !grant.allows_publish(&format!("rooms/abc/{other}/cam")),
+            "{case}"
+        );
+    }
+    for (root, publish, dialed) in [
+        ("", "", "/rooms/abc"),
+        ("", "rooms", "/rooms/abc"),
+        ("", "", "/rooms"),
+        ("rooms", "", "/rooms/abc"),
+        ("", "rooms/xyz", "/rooms"),
+    ] {
+        let case = format!("root {root:?}, publish {publish:?}, dialed {dialed}");
+        // A grant left with nothing is refused, which reaches no room either.
+        if let Ok(grant) = decide(&keys.token(root, publish), dialed) {
+            assert!(!grant.publish.overlaps("rooms/abc"), "{case}: {grant:?}");
+        }
+    }
 }

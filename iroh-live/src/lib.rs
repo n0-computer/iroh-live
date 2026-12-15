@@ -214,9 +214,9 @@ pub use iroh_live_node::moq_net;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
     LinkKind, LivePaths, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample,
-    Node, NodeConfig, PathConvention, PathOwnership, Publication, PublishBuilder, Reach,
-    RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session, Subscription, Token,
-    ValueError, ValueOpts, ValueReader, ValueWriter, WeakPublication, crypto_provider,
+    Node, NodeConfig, PathConvention, PathOwnership, PeerGroupRoots, Publication, PublishBuilder,
+    Reach, RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session, Subscription,
+    Token, ValueError, ValueOpts, ValueReader, ValueWriter, WeakPublication, crypto_provider,
     load_or_create_secret_key, policy,
 };
 #[cfg(feature = "rooms")]

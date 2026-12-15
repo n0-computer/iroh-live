@@ -102,7 +102,10 @@ impl Access {
     /// Replaces the iroh client policy and rechecks the live sessions.
     ///
     /// Build on [`default_iroh_policy`](Self::default_iroh_policy) to keep the
-    /// token checks. Pulls are still decided by the relay's tokens.
+    /// token checks. Pulls are still decided by the relay's tokens. A policy
+    /// that verifies JWTs itself grants them at the dialed path, so a token
+    /// for `""` would reach whichever room a client dials. The default policy
+    /// cuts that to the rooms the token names.
     ///
     /// # Errors
     ///

@@ -444,14 +444,18 @@ fn redecided<T>(decision: Result<T, policy::Rejection>) -> Result<Option<T>, lea
 
 /// Returns the lease's grant for a session that `grant` admits, reading `mounted` at its name.
 ///
-/// Under the owned roots the client publishes only at its own paths.
+/// Under the owned roots the client publishes only at its own paths, those
+/// beneath `grant`'s publish prefixes. `grant` names absolute paths, and the
+/// relay's token verifier already cut a JWT dialed below its own prefixes to
+/// the rooms the token names.
 fn leased_grant(
     rule: &dyn PathOwnership<EndpointId>,
     grant: &Grant,
     peer: EndpointId,
     mounted: Option<(&str, &BroadcastTicket)>,
 ) -> moq_auth::Grant {
-    let own_publish = paths::own_publish(rule, &grant.publish, "", Some(peer));
+    let own = rule.owned_paths_in(&peer, &grant.publish);
+    let own_publish = paths::own_publish(rule, &grant.publish, "", &own);
     let mut leased = moq_auth::Grant::new(own_publish, grant.subscribe.clone());
     leased.root = Some(String::new());
     if let Some((name, ticket)) = mounted {
