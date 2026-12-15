@@ -1,20 +1,15 @@
 //! Peer groups: member lists that share a path root.
 //!
-//! A [`PeerGroup`] names the peers allowed under a path root, and
-//! [`PeerGroup::audience`] includes exactly them. Each member's node creates
-//! the peer group with the same root and the same member list. A member
-//! reads everything under the root, and publishes under
-//! `<root>/<member id>/`. Under the root the peer group decides alone what a
-//! peer may publish, whatever the node's policy grants there; a policy grant
-//! above the root still reaches beneath it. Such a grant lets a peer route
-//! another member's path into [`Node::origin`]; a read pinned to that member,
-//! through [`Node::subscribe`] with a [`Reach`](crate::Reach) naming it or
-//! through its session, never resolves the route, but waits while it lasts.
+//! Each member's node creates the peer group with the same root and member
+//! list, which this node trusts as given. A member reads everything under the
+//! root and publishes under `<root>/<member id>/`. Under the root the peer
+//! group decides alone what a peer may publish, but a policy grant above the
+//! root still reaches beneath it. Such a grant can route another member's path
+//! into [`Node::origin`]. A read pinned to that member, through
+//! [`Node::subscribe`] or its session, then waits while the route lasts.
 //!
-//! A peer group is not a MoQ group, the run of frames in a track.
-//!
-//! Peer groups are experimental. The member list comes from the
-//! application, and this node trusts it as given.
+//! A peer group is not a MoQ group, the run of frames in a track. Peer groups
+//! are experimental.
 
 #[cfg(test)]
 mod tests;
@@ -78,7 +73,7 @@ impl Drop for PeerGroupInner {
 }
 
 impl PeerGroup {
-    /// Returns the peer group's id, random, so no peer group on another node or of another lifetime shares it.
+    /// Returns the peer group's random id.
     #[must_use]
     pub fn id(&self) -> PeerGroupId {
         self.inner.id
@@ -105,8 +100,7 @@ impl PeerGroup {
 
     /// Returns a builder that publishes `name` into this peer group from its node.
     ///
-    /// The same as `node.publish(name).to_peer_group(&group)`: the broadcast
-    /// lands at `<root>/<this node's id>/<name>`, for the members only.
+    /// The same as `node.publish(name).to_peer_group(&group)`.
     pub fn publish(&self, name: &str) -> PublishBuilder<'_> {
         self.inner.node.publish(name).to_peer_group(self)
     }
@@ -123,12 +117,8 @@ impl PeerGroup {
 
     /// Returns the audience of the peer group's members.
     ///
-    /// It names the peer group by its id, and the node looks up the members,
-    /// so it follows [`set_members`](Self::set_members). Once the peer group
-    /// ends, the audience includes nobody. [`PublishBuilder::to_peer_group`]
-    /// sets it together with the peer group's paths.
-    ///
-    /// [`PublishBuilder::to_peer_group`]: crate::PublishBuilder::to_peer_group
+    /// It follows [`set_members`](Self::set_members), and includes nobody once
+    /// the peer group ends.
     #[must_use]
     pub fn audience(&self) -> Audience {
         Audience::PeerGroup(self.inner.id)

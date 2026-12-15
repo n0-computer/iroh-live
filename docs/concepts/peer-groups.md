@@ -8,17 +8,13 @@ only, and no member can publish in another member's name.
 Peer groups are experimental, and the API may change. A peer group is not
 a MoQ group, the run of frames in a track.
 
-Each member's node creates the peer group with the same root, such as
-`party`, and the application supplies the members with
-`PeerGroup::set_members`. The node trusts that list as given. A member
-publishes at `<root>/<its id>/<name>`, and only the members can read it.
-
 ## Use a peer group
 
-Each member creates the peer group with the same root and the same member
-list, and publishes into it with `group.publish(name)`. Keep the peer
-group alive as long as its publications, since they reach nobody once its
-last handle drops:
+Each member's node creates the peer group with the same root, such as
+`party`, and the same member list from `PeerGroup::set_members`. A member
+publishes at `<root>/<its id>/<name>` with `group.publish(name)`, and only
+the members can read it. Keep the peer group alive as long as its
+publications, since they reach nobody once its last handle drops:
 
 ```rust,no_run
 use iroh::EndpointId;
@@ -47,17 +43,14 @@ route or a media relay's. `Reach::Relays` and a read that names this node
 as the peer resolve only this node's own publication there.
 
 Under the root the peer group decides alone what each peer may publish,
-whatever the node's policy grants there: a member publishes under
-`<root>/<its id>/`, and any other peer nothing, so no member can announce
-a path in another member's name. A ticket claim adds nothing there
-either. A policy grant *above* the root, such as `Grant::everything()` or one over `rooms` for a root under
-`rooms`, still reaches beneath it, because a grant is a set of prefixes
-and cannot leave a subtree out. Such a grant lets a peer route another
-member's path into `Node::origin`; a read pinned to that member, with
-`Reach::Direct(member)`, `Reach::Both(member)` or the member's session,
-never resolves the route, but waits while it lasts. Give peers grants
-beside the root, not above it, if members must not be able to pose as each
-other.
+whatever the node's policy or a ticket claim grants there: a member
+publishes under `<root>/<its id>/`, and any other peer nothing. A policy
+grant *above* the root, such as `Grant::everything()`, still reaches beneath
+it, because a grant is a set of prefixes and cannot leave a subtree out.
+Such a grant lets a peer route another member's path into `Node::origin`. A
+read pinned to that member never resolves the route, but waits while it
+lasts. Give peers grants beside the root, not above it, if members must not
+be able to pose as each other.
 
 A path that several members take turns at, such as a shared whiteboard,
 lies beside the root, and the policy grants it: with
@@ -70,8 +63,6 @@ token that grants it outside the relay's `live/` and `rooms/`.
 A peer group adds its members' paths to every session the policy admits.
 To keep a member out, reject its session in the policy.
 
-The peer group ends when its last handle drops, and its publications then
-reach nobody, so keep the handle alive as long as the publications.
 Each root and its publications stay with one peer group:
 
 - A root may neither cover nor lie under another peer group's root or a
@@ -93,9 +84,5 @@ A peer group rests on these assumptions:
 - Members are trusted with each other's media.
 - The member list is trusted. Each node trusts its own list, and nothing
   checks that two members hold the same one.
-- Media relays never see peer group media, and an iroh-live media relay
-  pulls as a forwarder, which a publisher on this version never offers it
-  either. Do not put a media relay's endpoint id in the member list: a
-  relay that dials a member as an ordinary peer, or reaches an older
-  publisher, would read the peer group's publications and serve them to
-  everyone it admits.
+- Media relays never see peer group media. Do not put a media relay's
+  endpoint id in the member list, see [Access control](access.md#audience).

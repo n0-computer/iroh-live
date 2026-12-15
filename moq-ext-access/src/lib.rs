@@ -337,9 +337,8 @@ impl SessionRequest {
 
 /// The SETUP path query, key and value, that marks a session its dialer opens as a forwarder.
 ///
-/// An older peer never sends it, and so opens a plain session. A media
-/// relay that pulls a broadcast sends it, since it serves what it reads to
-/// everyone it admits.
+/// A media relay that pulls a broadcast sends it, since it serves what it
+/// reads to everyone it admits.
 pub const FORWARDER_ROLE: (&str, &str) = ("role", "forwarder");
 
 /// Names a peer group, a member list bound to a path root, on the node that holds it.
@@ -361,18 +360,14 @@ pub enum Audience<P: PeerId> {
     /// Never offered to media relays. The publication holds the set: change it
     /// through a clone of the watchable.
     ///
-    /// Never offered to a forwarder either, so a relay that pulls as a
-    /// forwarder never reads it from a publisher on this version. Still, do
-    /// not put a relay's endpoint id in the set: a relay that dials the
-    /// publisher as an ordinary peer, or an older publisher that ignores the
-    /// forwarder role, lets the relay read the publication, and it then
-    /// serves it to every session its own policy admits.
+    /// Never offered to a forwarder either. Still, do not put a relay's
+    /// endpoint id in the set: a relay that dials as an ordinary peer, or an
+    /// older publisher that ignores the forwarder role, lets the relay read
+    /// the publication and serve it to everyone it admits.
     Peers(n0_watcher::Watchable<BTreeSet<P>>),
     /// The members of the peer group with this id, as the node's registry holds them.
     ///
-    /// The registry, not the publication, holds the member list, so the
-    /// audience always matches the peer group. Never offered to a media
-    /// relay.
+    /// Never offered to a media relay.
     PeerGroup(PeerGroupId),
 }
 
@@ -570,10 +565,9 @@ impl<P: PeerId> PathOwnership<P> for Reserved {
 /// Returns the paths of `publications` that `viewer` may see, as prefixes.
 ///
 /// A publication is visible when the link's `grant` covers its path and its
-/// audience includes the link. A media relay or a forwarder sees `Granted`
-/// publications, and never a `Peers` one, which it would forward to anyone; a peer group's
-/// audience arrives here as one. A direct link is in a `Peers` audience when
-/// its peer is in the set.
+/// audience includes the link. A media relay or a forwarder sees only
+/// `Granted` publications, and a direct link is in a `Peers` audience when
+/// its peer is in the set. A peer group's audience arrives here as `Peers`.
 ///
 /// A moq grant is a set of prefixes, each covering its whole subtree, so a
 /// visible publication with a hidden one beneath it is left out too: listing

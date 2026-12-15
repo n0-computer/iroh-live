@@ -113,12 +113,9 @@ pub struct NodeConfig {
     /// Whether this node carries what it reads on to others, as a media relay's pull node does.
     ///
     /// Every session the node dials then names
-    /// [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE) in its SETUP path,
-    /// and a peer offers on it only its `Granted` publications, never a
-    /// `Peers` or `PeerGroup` one. An older peer ignores the role. The role
-    /// covers the sessions this node dials: a peer that dials it opens a
-    /// plain session, which [`Node::connect`] may hand out as well, so a
-    /// forwarder node is best left unmounted.
+    /// [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE), and a peer offers on
+    /// it only its `Granted` publications. Sessions peers dial into this node
+    /// stay plain, so leave a forwarder node unmounted.
     #[doc(hidden)]
     pub forwarder: bool,
 }
@@ -661,11 +658,8 @@ impl Node {
     /// Creates the peer group whose paths lie under `root`.
     ///
     /// Each member may read everything under the root and publish under
-    /// `<root>/<its id>/`, and no other peer may publish there. The peer
-    /// group's [`audience`](PeerGroup::audience) includes the members. A root
-    /// takes one peer group at a time, so only the code that created it, and
-    /// the clones it hands out, set its members. Peer groups are
-    /// experimental: see [`PeerGroup`].
+    /// `<root>/<its id>/`, and no other peer may publish there. A root takes
+    /// one peer group at a time. See [`peer_group`](crate::peer_group).
     ///
     /// # Errors
     ///

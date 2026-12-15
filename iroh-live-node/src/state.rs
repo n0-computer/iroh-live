@@ -388,12 +388,8 @@ impl State {
 
     /// Returns `base` as the peer groups shape it for `peer`.
     ///
-    /// Under a peer group's root the peer group decides alone, whatever
-    /// `base` grants there: a member may publish under `<root>/<peer>`, and
-    /// anyone else nothing. A
-    /// member may also read everything under the root. A prefix of `base`
-    /// above a root, such as the empty one, stays whole, since a grant cannot
-    /// leave a subtree out.
+    /// A prefix of `base` above a root, such as the empty one, stays whole,
+    /// since a grant cannot leave a subtree out.
     fn member_grant(&self, peer: &EndpointId, mut base: Grant) -> Grant {
         for peer_group in self.peer_groups.values() {
             let root = peer_group.paths.domain();
@@ -456,10 +452,8 @@ impl State {
 
     /// Returns `base` widened by the claimed paths of `peer` it does not cover yet.
     ///
-    /// A claimed path that `base` already lets the peer publish adds nothing,
-    /// but stays recorded, so it takes effect if the base narrows. So does a
-    /// claimed path at, under or above a peer group's root, where the peer
-    /// group decides alone.
+    /// A claimed path that `base` already covers, or one at, under or above a
+    /// peer group's root, adds nothing but stays recorded.
     pub(crate) fn effective_grant(&self, peer: Option<&EndpointId>, base: &Grant) -> Grant {
         let Some(paths) = peer.and_then(|peer| self.claims.get(peer)) else {
             return base.clone();

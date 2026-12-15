@@ -107,13 +107,10 @@ impl<'a> PublishBuilder<'a> {
 
     /// Publishes into a peer group, at `<root>/<this node's id>/<name>` and to its members only.
     ///
-    /// The audience follows the peer group's member list. The audience chosen
-    /// last places the name, so a later call here or to
+    /// The audience chosen last places the name, so a later
     /// [`to_peers`](Self::to_peers) or [`audience`](Self::audience) replaces
-    /// the peer group. On a
-    /// [`publish_at`](Node::publish_at) builder only the audience changes, and
-    /// the path has to lie under the peer group's root.
-    /// [`PeerGroup::publish`] returns this builder for the peer group's node.
+    /// the peer group. On a [`publish_at`](Node::publish_at) builder the path
+    /// has to lie under the peer group's root.
     pub fn to_peer_group(self, peer_group: &PeerGroup) -> Self {
         let mut builder = self.audience(peer_group.audience());
         builder.peer_group = Some(peer_group.paths().clone());
@@ -674,10 +671,6 @@ fn peer_group_of(audience: &Audience) -> Option<PeerGroupId> {
 }
 
 /// Refuses a publication whose path and peer group audience do not match.
-///
-/// A path under a peer group's root needs the peer group's audience, and a
-/// peer group's audience needs a path under the root of a peer group that
-/// exists.
 fn check_peer_group_audience(state: &State, path: &Path, audience: &Audience) -> Result<(), Error> {
     let under = state.peer_group_at(path);
     let fits = match (under, audience) {
