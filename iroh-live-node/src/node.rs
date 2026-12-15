@@ -99,18 +99,15 @@ pub struct NodeConfig {
     /// under the hop derived from the endpoint id.
     #[debug("{}", table.is_some())]
     pub table: Option<origin::Producer>,
-    /// The convention that names this node's broadcasts.
+    /// The convention that names this node's broadcasts, `live/<id>/<name>` by default.
     ///
-    /// The node's paths for `name` and its peers' follow it, and so do ticket
-    /// claims, see [`Node::claim_path`]. The default is
-    /// [`LivePaths::default()`], which is `live/<id>/<name>`.
+    /// Ticket claims follow its ownership rule, see [`Node::claim_path`].
     #[debug("{paths:?}")]
     pub paths: Arc<dyn PathConvention>,
     /// Whether peers may publish into this node at the paths they own.
     ///
-    /// With it, and no [`policy`](Self::policy), the node admits every peer
-    /// with [`PublishOwnPaths`](policy::PublishOwnPaths) over its
-    /// convention. An explicit policy wins.
+    /// Without a [`policy`](Self::policy), the node then admits every peer with
+    /// [`PublishOwnPaths`](policy::PublishOwnPaths) over its convention.
     pub publish_own_paths: bool,
 }
 
@@ -130,8 +127,7 @@ impl NodeConfig {
     /// Returns this configuration with `policy` deciding who may hold a session.
     ///
     /// It replaces the policy that
-    /// [`with_publish_own_paths`](Self::with_publish_own_paths) sets up, and
-    /// leaves the ticket claims to the convention.
+    /// [`with_publish_own_paths`](Self::with_publish_own_paths) sets up.
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -158,12 +154,10 @@ impl NodeConfig {
 
     /// Names this node's broadcasts with `paths`.
     ///
-    /// Ticket claims follow its ownership rule too. A convention that names
-    /// no owner, such as a token space, cannot be the node's convention:
-    /// publish at its paths one by one instead. A pair places names with its
-    /// first convention and owns what either part owns, so pairing the
-    /// convention with a [`Reserved`](crate::Reserved) rule keeps ticket
-    /// claims out of an area.
+    /// Ticket claims follow its ownership rule too. A convention that names no
+    /// owner, such as a token space, cannot be the node's convention: publish
+    /// at its paths with [`Node::publish_at`] instead. Pair it with a
+    /// [`Reserved`](crate::Reserved) rule to keep ticket claims out of an area.
     ///
     /// # Examples
     ///
@@ -185,9 +179,8 @@ impl NodeConfig {
 
     /// Lets every peer publish into this node at the paths it owns.
     ///
-    /// Those are the paths of the node's convention, `live/<peer id>/...` by
-    /// default. A one-to-one call needs it, since the other side publishes its half into this node.
-    /// See [`publish_own_paths`](Self::publish_own_paths).
+    /// A one-to-one call needs it, since the other side publishes its half into
+    /// this node. See [`publish_own_paths`](Self::publish_own_paths).
     #[must_use]
     pub fn with_publish_own_paths(mut self) -> Self {
         self.publish_own_paths = true;
@@ -428,19 +421,13 @@ impl Node {
     /// Publishes `name` where this node's convention puts it, by default to every session granted to read it.
     ///
     /// The convention is [`NodeConfig::paths`], `live/<this node's id>/<name>`
-    /// unless [`NodeConfig::with_paths`] set another. The builder narrows the
-    /// audience with [`to_peers`](PublishBuilder::to_peers), and publishes with
-    /// [`build`](PublishBuilder::build) and its siblings. The returned
-    /// [`Publication`](crate::Publication) keeps the broadcast published while it lives.
+    /// by default.
     ///
-    /// A link sees a path through a grant prefix, which covers every path
-    /// beneath it. A publication beneath another with a narrower audience
-    /// therefore hides the upper one from every link outside its own
-    /// audience, media relays included when the lower one is
-    /// [`Audience::Peers`](crate::Audience::Peers). The node logs a warning when that happens.
-    /// Publish a private broadcast beside a public one, not beneath it.
-    /// moq's limits on a grant bound how many publications one peer can see,
-    /// as [`moq_ext_access::visible_paths`] describes.
+    /// A grant prefix covers every path beneath it, so a publication beneath
+    /// another with a narrower audience hides the upper one from every link
+    /// outside its own audience. Publish a private broadcast beside a public
+    /// one, not beneath it. moq's grant limits bound how many publications one
+    /// peer can see, see [`moq_ext_access::visible_paths`].
     ///
     /// # Examples
     ///
@@ -464,8 +451,7 @@ impl Node {
 
     /// Publishes at exactly `path`, such as a shared space that a token grants.
     ///
-    /// Use it for a path outside the node's convention, such as one of a
-    /// convention of your own. Otherwise it is [`publish`](Self::publish).
+    /// Otherwise it is [`publish`](Self::publish).
     ///
     /// # Examples
     ///
@@ -487,8 +473,7 @@ impl Node {
 
     /// Returns the ticket of `peer`'s broadcast `name` under this node's convention.
     ///
-    /// Does not check that anything is published there. For this node's own
-    /// broadcast, [`Publication::ticket`](crate::Publication::ticket) returns the same.
+    /// Does not check that anything is published there.
     ///
     /// # Errors
     ///
@@ -502,17 +487,13 @@ impl Node {
 
     /// Returns the convention that names this node's broadcasts.
     ///
-    /// See [`NodeConfig::paths`]. As a [`PathOwnership`](crate::PathOwnership) rule it also names
-    /// the peer a path of the convention belongs to.
+    /// See [`NodeConfig::paths`].
     #[must_use]
     pub fn paths(&self) -> &dyn PathConvention {
         &*self.shared.paths
     }
 
     /// Returns the paths this node publishes, as they change.
-    ///
-    /// For a service that follows the publications of others in the same
-    /// process, such as one that lists them.
     #[must_use]
     pub fn publications(&self) -> n0_watcher::Direct<BTreeSet<Path>> {
         self.shared
@@ -826,7 +807,6 @@ mod tests {
         Node::new(crate::test_util::endpoint().await, config)
     }
 
-    /// `with_paths` moves publish, `ticket_for` and the claims, and the generic rule keeps the rest.
     #[tokio::test]
     async fn with_paths_moves_publish_tickets_and_claims() {
         let node = spawn_node(NodeConfig::default().with_paths(StagePaths)).await;
@@ -886,7 +866,6 @@ mod tests {
         node.shutdown().await;
     }
 
-    /// A path the convention names follows it, and any other path the generic rule.
     #[tokio::test]
     async fn the_convention_decides_its_paths_and_the_generic_rule_the_rest() {
         let (alice, bob) = (id(), id());
@@ -917,7 +896,6 @@ mod tests {
         node.shutdown().await;
     }
 
-    /// A [`Reserved`] rule paired with the convention keeps ticket claims out of its area.
     #[tokio::test]
     async fn a_reserved_area_takes_no_claims() {
         let fleet = Reserved("fleet".parse().expect("a prefix"));

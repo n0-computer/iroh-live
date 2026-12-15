@@ -384,9 +384,8 @@ impl Drop for PullGuard {
 impl Pulls {
     /// Creates the pulls of a media relay, which dial over `endpoint` into `cluster`.
     ///
-    /// A pull claims a ticket's path only for the peer that `ownership`
-    /// names its owner, as [`Config::path_ownership`](crate::Config::path_ownership)
-    /// sets it, [`default_path_ownership`](crate::default_path_ownership) by default.
+    /// A pull claims a ticket's path only for the peer `ownership` names its
+    /// owner, see [`Config::path_ownership`](crate::Config::path_ownership).
     ///
     /// # Panics
     ///

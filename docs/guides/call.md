@@ -40,11 +40,9 @@ call. Every capture flag of `irl publish` applies to what this side sends.
 ## From Rust
 
 `Calls::new` publishes this side at `live/<endpoint id>/call`, visible to
-nobody, and keeps it published while the service lives. `calls.side()`
-returns it. The peer publishes its side into this node, so the node needs
-`NodeConfig::with_publish_own_paths()`. Without it, `call` and `answer` fail
-with `calls::Error::NotGranted`, whose message names that setting. Both nodes
-have to use the same path convention. `Calls::call(peer)` rings the peer and waits until it answers, with no
+nobody until a call. The peer publishes its side into this node, so the node
+needs `NodeConfig::with_publish_own_paths()`, or `call` and `answer` fail with
+`calls::Error::NotGranted`. `Calls::call(peer)` rings the peer and waits until it answers, with no
 time limit, so bound it with a timeout. Two peers that ring each other at once
 get one `Call` on each side.
 

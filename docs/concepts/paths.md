@@ -9,18 +9,17 @@ publisher to a viewer.
 ## Why paths name their publisher
 
 The path of a broadcast is the same on every link, direct or through a
-media relay. A node therefore has to stop one peer from publishing at another
-peer's path. Otherwise a viewer could read the wrong stream. iroh-live puts
-the publisher's endpoint id into the path, and lets each peer publish only
-under its own id.
+media relay, so a node has to stop one peer from publishing at another peer's
+path. iroh-live puts the publisher's endpoint id into the path, and lets each
+peer publish only under its own id.
 
 ## The node's convention
 
 `Node::publish(name)` places `name` with the node's convention. That is
 `LivePaths::default()`, which puts a broadcast at `live/<endpoint id>/<name>`,
 unless `NodeConfig::with_paths` sets another. `Node::ticket_for(peer, name)`
-and the call service follow the same convention, so two peers that call each
-other use the same one.
+and the call service follow it too, so two peers that call each other need the
+same convention.
 
 ```rust,no_run
 # use iroh_live::{EndpointConfig, LivePaths, Node, NodeConfig, Publication, media::LocalBroadcast};
@@ -48,18 +47,15 @@ ticket claims out of an area, pair the convention with a `Reserved` rule,
 `with_paths((LivePaths::default(), Reserved("fleet".parse()?)))`.
 
 Room broadcasts live at `rooms/<endpoint id>/<topic>/<name>`, and a member
-owns `rooms/<its id>`, which `rooms::member_paths()` describes. A node that
-runs rooms lets each peer publish there with
-`with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`, which
-`RoomsNode` sets up.
+owns `rooms/<its id>`, as `rooms::member_paths()` says. `RoomsNode` lets each
+peer publish there.
 
 ## Placing a broadcast
 
-Besides `node.publish(name)`, `node.publish_at(path)` publishes at exactly
-`path`, such as one of another convention. A name is one segment, so
-`node.publish("live/studio")` fails with
-`Error::InvalidName`. [Publish at your own path](../advanced/custom-paths.md)
-shows each form, and a convention of your own.
+`node.publish_at(path)` publishes at exactly `path`. A name is one segment, so
+`node.publish("live/studio")` fails with `Error::InvalidName`.
+[Publish at your own path](../advanced/custom-paths.md) shows each form, and a
+convention of your own.
 
 ## Who sees it
 
@@ -71,13 +67,11 @@ the caller keeps changing, as calls and rooms do.
 
 ## The handle
 
-A terminal of the builder, `build`, `build_with` or `build_value`, builds the
-body before anyone can see the broadcast and returns a `Publication<B>`. The
-broadcast stays published while any clone of the handle lives. The last clone
-to drop unpublishes it. `let _ = node.publish("cam").build::<B>()?` therefore
-unpublishes at once, so bind the handle to a name. `publication.broadcast()`
-returns the body, such as a `LocalBroadcast` to fill. A service that follows a
-publication without keeping it holds `publication.downgrade()`.
+`build`, `build_with` and `build_value` build the body before anyone can see
+the broadcast and return a `Publication<B>`. The last clone of the handle to
+drop unpublishes it, so `let _ = node.publish("cam").build::<B>()?` unpublishes
+at once. `publication.broadcast()` returns the body, such as a
+`LocalBroadcast` to fill.
 
 ## Grants and prefixes
 
@@ -106,13 +100,10 @@ let parsed: BroadcastTicket = ticket.to_string().parse()?;
 # }
 ```
 
-A broadcast ticket is not a secret. It names a publisher and a path, and the
-publisher's policy and the publication's audience decide who may read it.
-
-The ticket holds no network addresses. iroh finds them from the endpoint id:
-through DNS and [pkarr](https://pkarr.org) (signed records published to a
-DHT) on the internet, and, with the default `mdns` feature, through mDNS on
-a local network. That also keeps the QR code small.
+A broadcast ticket is not a secret: the publisher's policy and the
+publication's audience decide who may read it. The ticket holds no network
+addresses, since iroh finds them from the endpoint id through DNS and
+[pkarr](https://pkarr.org), or mDNS on a local network.
 
 A *call ticket* is a broadcast ticket for the `call` path. `irl call` prints
 one.

@@ -1,11 +1,4 @@
 //! Which paths name an iroh publisher, and who may publish at them.
-//!
-//! A viewer takes a broadcast at a path the relay's ownership rule gives a
-//! publisher, `live/<id>/...` by default, for that publisher, so the relay
-//! lets only that publisher put one there. These are the publisher's *own
-//! paths*. The rule is a value, [`Config::path_ownership`](crate::Config::path_ownership).
-//! Its [`domain`](PathOwnership::domain) is where paths name their owner,
-//! and this module cuts any grant there to its holder's own paths.
 
 use std::sync::Arc;
 
@@ -19,12 +12,8 @@ pub type Ownership = Arc<dyn PathOwnership<EndpointId>>;
 
 /// Returns the relay's default ownership rule: `live/<id>/...` and the room paths.
 ///
-/// An open relay admits every iroh client with
-/// [`PublishOwnPaths`](iroh_live_node::policy::PublishOwnPaths) over it: the
-/// client reads the whole cluster and publishes at its own paths. The
-/// own-path setting of a private relay adds the publish half, and every
-/// grant is cut to the holder's own paths inside the rule's domain. A pull
-/// claims a ticket's path only for the peer this rule names.
+/// Inside the rule's domain every grant is cut to the holder's own paths, and
+/// a pull claims a ticket's path only for the peer the rule names.
 #[must_use]
 pub fn default_path_ownership() -> Ownership {
     Arc::new((LivePaths::default(), member_paths()))
@@ -92,7 +81,6 @@ mod tests {
             .collect()
     }
 
-    /// The roots in messages are the domain of the rule, and a rule of another root moves them.
     #[test]
     fn the_owned_roots_are_the_rules_domain() {
         let id = peer(1);

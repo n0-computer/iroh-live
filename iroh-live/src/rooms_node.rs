@@ -9,10 +9,9 @@ use tracing::warn;
 
 /// A node that serves both live broadcasts and rooms, with its router.
 ///
-/// The node lets every peer publish at its own [`LivePaths`] and at its
-/// room paths, [`member_paths`]. The
-/// router accepts the node's sessions and the rooms' gossip, so other
-/// members can reach this one.
+/// The node lets every peer publish at its own [`LivePaths`] and
+/// [`member_paths`]. The router accepts the node's sessions and the rooms'
+/// gossip, so other members can reach this one.
 ///
 /// # Examples
 ///

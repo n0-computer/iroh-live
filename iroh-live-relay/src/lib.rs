@@ -169,12 +169,7 @@ pub struct Config {
     pub drain_timeout: Duration,
     /// Which iroh client owns which path: its own paths, where paths name their publisher.
     ///
-    /// The open policy and `--auth-own-paths` let a client publish at the
-    /// paths this rule gives it. Inside the rule's domain every grant is cut
-    /// to its holder's own paths, no public publish prefix may reach it, and
-    /// a ticket is served and pulled only for the peer the rule names as its
-    /// path's owner. The default is [`default_path_ownership`]. Set only in
-    /// code.
+    /// See [`default_path_ownership`], the default. Set only in code.
     #[arg(skip = default_path_ownership())]
     pub path_ownership: Ownership,
 }

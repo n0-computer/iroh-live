@@ -103,10 +103,8 @@ lock, so it may fail or call back into the node without harm:
   track on each broadcast the subscription follows and ends only when the
   subscription closes.
 
-A publication stays while any clone of its handle lives, until `unpublish`,
-until its broadcast closes, or until the node shuts down. The node's registry
-holds no handle, so the last one to drop unpublishes it. A service that
-follows a publication without owning it holds a `WeakPublication`.
+The node's registry holds no `Publication` handle, so the last one to drop
+unpublishes it.
 
 moq enforces who sees a publication, through its per-session authorization.
 Every session enforces it locally, on every protocol version, as client and

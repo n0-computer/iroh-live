@@ -1,10 +1,7 @@
 //! The transport with a path scheme of its own: a `Node` mounted on a router.
 //!
-//! The node takes any path and any grant. An application with its own paths
-//! publishes with `Node::publish_at`, or names its broadcasts with a
-//! `PathConvention` of its own, and gets the same sessions, route table and
-//! relays. This one serves a broadcast at a path of its own, `demo/hello`, to
-//! every session its grant covers.
+//! It serves a broadcast at `demo/hello` with `Node::publish_at` to every
+//! session its grant covers.
 //!
 //! Run it with `cargo run -p iroh-live --example moq_only`.
 

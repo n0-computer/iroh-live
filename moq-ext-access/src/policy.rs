@@ -288,9 +288,7 @@ impl<P: PeerId> Policy<P> for Closed {
 
 /// A policy that admits every peer to read everything and publish at the paths it owns.
 ///
-/// Each peer gets a grant to read everything and publish under the
-/// [`owned_paths`](PathOwnership::owned_paths) the rule gives it. Narrow it
-/// with [`Policy::filter`].
+/// Narrow it with [`Policy::filter`].
 ///
 /// # Examples
 ///

@@ -197,9 +197,8 @@ impl Rooms {
     /// Subscribes to the room's gossip topic and starts announcing this
     /// member. If the room is joined here already, returns that room, with
     /// its display name set to `display_name`. If the room is still leaving,
-    /// because of [`Room::leave`] or because its last handle dropped, the
-    /// join waits for the leave first, within seconds, and joins anew. Room broadcasts published before an
-    /// earlier leave reach the members of the room again.
+    /// the join waits for the leave, within seconds, and joins anew. Room
+    /// broadcasts published before the leave reach the members again.
     ///
     /// # Errors
     ///

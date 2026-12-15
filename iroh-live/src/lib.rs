@@ -236,10 +236,8 @@ pub use iroh_live_rooms as rooms;
 /// `room.publish(name)?.build_value(track)` publishes one to the members, and
 /// `Room::read_values` reads it from each of them. A track next to media
 /// goes through `LocalBroadcast::value_track`, and any other through
-/// [`ValueWriter::new`] in the fill of [`PublishBuilder::build_with`], or
-/// [`ValueWriter::with_opts`] for one with other [`ValueOpts`]. The track counts
-/// milliseconds, and the [`ValueWriter`] stamps each update with the time it
-/// is made. This publishes a latency in milliseconds and reads it back:
+/// [`ValueWriter::new`] in the fill of [`PublishBuilder::build_with`]. This
+/// publishes a latency in milliseconds and reads it back:
 ///
 /// ```no_run
 /// use iroh_live::{Node, Reach};

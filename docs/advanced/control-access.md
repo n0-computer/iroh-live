@@ -39,19 +39,13 @@ fn open_lan() -> NodeConfig {
 ## Live broadcasts, rooms and your own paths
 
 `NodeConfig::default().with_publish_own_paths()` lets each peer publish under
-`live/<endpoint id>/`. It sets the policy `PublishOwnPaths(rule)`, where
-the rule is the node's convention. A node that also runs rooms adds the room
-paths with
-`NodeConfig::default().with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`.
-`PublishOwnPaths` admits every peer to read
-everything and publish at the paths the rule gives it. A rule of your own
-implements the `PathOwnership` trait: its domain, the paths each peer owns,
-and the owner of a path.
-[Publish at your own path](custom-paths.md) has a complete program with one.
+`live/<endpoint id>/`. It sets the policy `PublishOwnPaths(rule)` over the
+node's convention, which admits every peer to read everything and publish at
+the paths the rule gives it. A rule of your own implements `PathOwnership`, as
+in [Publish at your own path](custom-paths.md).
 
 A filtered policy, as below, replaces the one `with_publish_own_paths()` sets
-up. Ticket claims keep following the node's convention, so only the policy is
-custom.
+up.
 
 ## Contacts only
 

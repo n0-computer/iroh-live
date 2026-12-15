@@ -1,11 +1,4 @@
 //! Path conventions: where a publisher's named broadcasts go.
-//!
-//! The node takes any path. A [`PathConvention`] turns a publisher and a
-//! name into a path, and as a [`PathOwnership`] rule it says which peer owns
-//! a path. [`LivePaths`], the `<root>/<peer>/<name>` convention, is what a
-//! node uses unless [`NodeConfig::with_paths`] sets another.
-//!
-//! Room paths (`rooms/...`) belong to `iroh-live-rooms`.
 
 use iroh::EndpointId;
 use moq_ext_access::PathOwnership;
@@ -16,11 +9,9 @@ use crate::{BroadcastTicket, Error, publish::check_name};
 
 /// Where a publisher's named broadcasts go, and which peer owns them.
 ///
-/// [`LivePaths`] (`<root>/<publisher>/<name>`) implements it, and an
-/// application implements it for a convention of its own. As a
-/// [`PathOwnership`] rule the convention tells the node who owns a path.
-/// Paths that no peer owns, such as a token space that names an account,
-/// are published one by one with [`Node::publish_at`](crate::Node::publish_at).
+/// As a [`PathOwnership`] rule the convention tells the node who owns a path.
+/// Publish at paths no peer owns, such as a token space, with
+/// [`Node::publish_at`](crate::Node::publish_at).
 ///
 /// # Examples
 ///
@@ -67,9 +58,8 @@ pub trait PathConvention: PathOwnership<EndpointId> {
 /// A pair places names with its first convention.
 ///
 /// As a [`PathOwnership`] rule a pair is the union of both, so
-/// `(LivePaths::default(), Reserved(area))` names broadcasts like the live
-/// paths and lets no peer own a path in `area`, which keeps ticket claims
-/// out of it.
+/// `(LivePaths::default(), Reserved(area))` lets no peer own or claim a path
+/// in `area`.
 impl<A: PathConvention, B: PathOwnership<EndpointId>> PathConvention for (A, B) {
     fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
         self.0.path_for(publisher, name)
@@ -81,9 +71,7 @@ const DEFAULT_ROOT: &str = "live";
 
 /// The `<root>/<publisher>/<name>` convention, with the root `live` by default.
 ///
-/// A peer owns `<root>/<its id>` and every path beneath it. Two peers with
-/// different roots do not find each other's broadcasts, since each looks for
-/// the other's under its own root.
+/// A peer owns `<root>/<its id>` and every path beneath it.
 ///
 /// # Examples
 ///
@@ -245,7 +233,6 @@ mod tests {
         );
     }
 
-    /// A root of two segments names, parses and owns the same paths.
     #[test]
     fn a_root_of_several_segments_round_trips() {
         let live_paths = LivePaths::with_root(prefix("fleet/eu"));
@@ -281,7 +268,6 @@ mod tests {
         assert_eq!(live_paths.peer_and_name(&bare), None);
     }
 
-    /// A peer owns every path below `live/<peer>`, one that names a second id included.
     #[test]
     fn the_live_paths_own_what_they_give() {
         let live_paths = LivePaths::default();

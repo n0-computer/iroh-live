@@ -1,10 +1,4 @@
 //! Publications: a broadcast created at a path in the route table, for an audience.
-//!
-//! [`Node::publish`](crate::Node::publish) and
-//! [`Node::publish_at`](crate::Node::publish_at) return a [`PublishBuilder`],
-//! whose terminals build the body and announce the broadcast. The
-//! [`Publication`] they return owns the publication: the last clone to drop
-//! unpublishes it.
 
 use std::{
     collections::BTreeSet,
@@ -40,12 +34,10 @@ pub type Audience = moq_ext_access::Audience<EndpointId>;
 /// An [`Audience`] as the registry keeps it: the current set, not its watcher.
 pub(crate) type AudienceKind = moq_ext_access::AudienceKind<EndpointId>;
 
-/// Sets up one publication. Built by [`Node::publish`] and [`Node::publish_at`].
+/// A builder for a single publication, from [`Node::publish`] or [`Node::publish_at`].
 ///
-/// The defaults: the node's convention places the name, and every session
-/// whose grant covers the path sees the broadcast, attached media relays
-/// included. A terminal builds the body, announces the broadcast and
-/// returns the [`Publication`].
+/// By default the node's convention places the name, and every session whose
+/// grant covers the path sees the broadcast, attached media relays included.
 ///
 /// # Examples
 ///
@@ -140,17 +132,14 @@ impl<'a> PublishBuilder<'a> {
 
     /// Publishes, running `fill` on the broadcast before anyone can see it.
     ///
-    /// `fill` runs once, and what it returns becomes the publication's body.
-    /// Create the tracks a reader needs first there, such as a catalog. It
-    /// runs before the node takes its lock, so it may call back into the
-    /// node. If the path turns out to be taken, the broadcast is closed and
-    /// the body is dropped.
+    /// What `fill` returns becomes the body, so create the tracks a reader needs
+    /// first there, such as a catalog. `fill` runs outside the node's lock and
+    /// may call back into the node.
     ///
     /// # Errors
     ///
-    /// As [`build`](Self::build). `fill` may fail with any error that boxes
-    /// into a `std::error::Error`, an `anyhow::Error` included, which closes
-    /// the broadcast.
+    /// As [`build`](Self::build), and with the error `fill` returns, which
+    /// closes the broadcast.
     ///
     /// # Panics
     ///
@@ -179,18 +168,11 @@ impl<'a> PublishBuilder<'a> {
 
     /// Publishes a broadcast whose one track `track` holds a latest value.
     ///
-    /// For state such as a setting, a status or a result: each
-    /// [`update`](ValueWriter::update) replaces the value, and a reader that
-    /// subscribes late gets the current one at once. The track counts
-    /// milliseconds, and the [`ValueWriter`] stamps each update with the time
-    /// it is made; [`update_at`](ValueWriter::update_at) takes a time of the
-    /// caller's choice instead. The last clone of the writer to drop finishes
-    /// the track. The track exists before the broadcast is announced, so no
-    /// reader misses it. Readers open it with
+    /// Each [`update`](ValueWriter::update) replaces the value, and a late
+    /// reader gets the current one at once. Readers open the track with
     /// [`Subscription::value_track`](crate::Subscription::value_track). To put
     /// the track next to others, call [`ValueWriter::new`] in
-    /// [`build_with`](Self::build_with)'s fill, or
-    /// [`ValueWriter::with_opts`] to give it other options.
+    /// [`build_with`](Self::build_with)'s fill.
     ///
     /// # Errors
     ///
@@ -227,17 +209,12 @@ pub(crate) fn check_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// A published broadcast, and what it was built into.
+/// A published broadcast, and the body it was built into.
 ///
-/// The broadcast stays published while any clone of this handle lives. The
-/// last clone to drop unpublishes it, so bind the handle to a name: `let _ =
-/// node.publish("cam").build::<B>()?` unpublishes at once. It also ends
-/// with [`unpublish`](Self::unpublish), when its broadcast closes, and when
-/// the node shuts down.
-///
-/// The broadcast lives in the node's route table: every link whose peer may
-/// see it serves that one broadcast, with no copy in between. Fill it
-/// through [`broadcast`](Self::broadcast). Cheap to clone.
+/// The last clone to drop unpublishes it, so `let _ =
+/// node.publish("cam").build::<B>()?` unpublishes at once. It also ends with
+/// [`unpublish`](Self::unpublish), when its broadcast closes, and when the
+/// node shuts down. Cheap to clone.
 ///
 /// # Examples
 ///
@@ -413,9 +390,6 @@ impl<B> Publication<B> {
     }
 
     /// Returns a reference that does not keep the publication published.
-    ///
-    /// For a service that follows a publication it does not own, such as a
-    /// task that ends with it.
     pub fn downgrade(&self) -> WeakPublication {
         WeakPublication {
             core: self.inner.core.clone(),
@@ -425,8 +399,7 @@ impl<B> Publication<B> {
 
 /// A reference to a [`Publication`] that does not keep it published.
 ///
-/// Returned by [`Publication::downgrade`]. The publication ends when its
-/// last [`Publication`] handle drops, whatever weak references remain.
+/// Returned by [`Publication::downgrade`].
 #[derive(Debug, Clone)]
 pub struct WeakPublication {
     core: Arc<Core>,

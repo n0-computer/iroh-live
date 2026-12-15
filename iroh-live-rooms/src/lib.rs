@@ -8,10 +8,8 @@
 //! from [`chat`], a text chat every member can publish next to its media,
 //! and a broadcast of one latest-value JSON track for state the members
 //! share, which `room.publish(name)?.build_value(track)` publishes and
-//! [`Room::read_values`] reads from every member. Both readers build on [`Room::for_each_member`], which runs a
-//! task for each member that publishes a given name, and on
-//! [`Room::subscriptions`], which subscribes to one member's broadcast again
-//! after each end.
+//! [`Room::read_values`] reads from every member. Both build on
+//! [`Room::for_each_member`] and [`Room::subscriptions`].
 //!
 //! A member stays in the room while its gossip lease holds. It renews the
 //! lease every thirty seconds, and drops out two minutes after the last

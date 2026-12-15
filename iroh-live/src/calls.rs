@@ -140,7 +140,7 @@ impl CallState {
 /// The shared state behind every clone of [`Calls`] and every [`Call`].
 struct Inner {
     node: Node,
-    /// This node's [`Publication`] of its side, which stays published while any handle or call lives.
+    /// This node's [`Publication`] of its side.
     _side: Box<dyn Any + Send + Sync>,
     /// Who this node's side is offered to.
     audience: Watchable<BTreeSet<EndpointId>>,
@@ -242,18 +242,13 @@ impl<B> Clone for Calls<B> {
 impl<B> Calls<B> {
     /// Publishes this node's side as [`CALL`] under its convention, and starts the service.
     ///
-    /// The side is visible to nobody until a peer is rung. One side serves
-    /// every call in turn, so a camera and a preview keep running between
-    /// calls. `B` is built from the route table's `broadcast::Producer`
-    /// before the path is announced: a `LocalBroadcast`, or the producer
-    /// itself. Dropping the last clone of the service and the last call
-    /// unpublishes the side.
+    /// The side is visible to nobody until a peer is rung, and serves every
+    /// call in turn, so a camera and a preview keep running between calls.
     ///
     /// Each node has to let the other publish its side into it, as
     /// [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths)
     /// does. Otherwise [`call`](Self::call) and [`answer`](Self::answer)
-    /// fail with [`Error::NotGranted`]. Both nodes have to use the same
-    /// convention.
+    /// fail with [`Error::NotGranted`].
     ///
     /// # Errors
     ///

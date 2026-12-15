@@ -149,9 +149,8 @@ member when its lease runs out.
 `Room::publish(name)` returns the node's publish builder, preset to the room.
 It puts the broadcast at `rooms/<endpoint id>/<topic>/<name>`, where only the
 room's members can read it. A member that leaves or expires loses the path at
-once. The `Publication` it builds keeps the name in this member's
-announcement: dropping its last handle, `unpublish`, or closing the broadcast
-removes it. A name must not be empty or contain a slash.
+once. The name stays in this member's announcement while the `Publication`
+lives.
 
 `room.publish(name)?.build_value::<T>(track)` publishes state the members share,
 such as presence or a game, as a broadcast with one latest-value JSON track
@@ -161,8 +160,7 @@ with `None` once a member stops. It reads a member again when its
 subscription ends, skips a value that does not decode, and stops reading a
 member whose broadcast has no such track. For one member,
 `room.subscribe(peer, name).await?.value_track::<T>(track)` reads the track
-directly. The broadcast leaves the room when the last handle of its
-`Publication` drops.
+directly.
 
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, so no other peer can stand in

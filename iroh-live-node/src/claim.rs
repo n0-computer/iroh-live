@@ -92,16 +92,12 @@ impl Node {
     /// re-decide narrows the authorization. A path the peer does not own but its authorization
     /// covers is a no-op claim.
     ///
-    /// Otherwise the peer has to own the path. The node's
-    /// [`paths`](crate::NodeConfig::paths) decide a path in their
-    /// [`domain`](PathOwnership::domain): it belongs to the peer they name or
-    /// to no one, such as a bare `live/<id>`. A path outside the domain is
-    /// the peer's when exactly one of its segments is the peer's endpoint id,
-    /// and no other segment parses as one. The paths beneath a claimed path,
-    /// which the claim also covers, belong to the peer or to no one, provided
-    /// the convention's ownership carries down to sub-paths, as
-    /// [`PathOwnership`] requires. Hop pinning and the route table rely on
-    /// that.
+    /// Otherwise the peer has to own the path. Inside the
+    /// [`domain`](PathOwnership::domain) of the node's
+    /// [`paths`](crate::NodeConfig::paths) it belongs to the peer they name or
+    /// to no one, such as a bare `live/<id>`. Outside it, the path is the
+    /// peer's when exactly one segment is the peer's endpoint id and no other
+    /// segment parses as one. The claim covers the paths beneath it too.
     ///
     /// # Errors
     ///

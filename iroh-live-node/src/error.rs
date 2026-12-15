@@ -70,9 +70,7 @@ pub enum Error {
     Duplicate { path: Path },
     /// A broadcast name is empty or holds a `/`.
     ///
-    /// [`Node::publish`](crate::Node::publish) takes one segment, which the
-    /// node's convention places. Publish a path of several segments, such as one
-    /// of a convention of your own, with
+    /// Publish a path of several segments with
     /// [`Node::publish_at`](crate::Node::publish_at).
     #[error(
         "invalid broadcast name {name:?}: a name is one segment, not empty and without a `/`. \

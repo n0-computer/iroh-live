@@ -205,13 +205,10 @@ impl Room {
     /// Publishes `name` into the room, to its members only.
     ///
     /// The path is `rooms/<this member>/<topic>/<name>`, and the audience is
-    /// the room's membership as it changes. Build the broadcast with the
-    /// returned builder, such as `room.publish("cam")?.build::<LocalBroadcast>()`,
-    /// or `build_value` for a latest-value JSON track that members read with
-    /// [`read_values`](Self::read_values). The other members see `name` in
-    /// [`RoomState`] while the [`Publication`](iroh_live_node::Publication) lives, and it leaves the room
-    /// once the last handle drops. Leaving the room, or dropping its last
-    /// handle, empties the audience until the room is joined again.
+    /// the room's membership as it changes. Members read a `build_value`
+    /// track with [`read_values`](Self::read_values). The other members see
+    /// `name` in [`RoomState`] while the
+    /// [`Publication`](iroh_live_node::Publication) lives.
     ///
     /// # Errors
     ///
@@ -273,10 +270,9 @@ impl Room {
     /// Leaves the room for every clone of this handle.
     ///
     /// Tells the other members, and empties the audience of this member's
-    /// room broadcasts, which then reach nobody. Drop their publications to
-    /// unpublish them. Subscriptions made with [`subscribe`](Self::subscribe)
-    /// stay open, so drop them too. Returns within seconds even if every other member is
-    /// gone. Idempotent. Not cancellation safe: call it again to finish.
+    /// room broadcasts. Publications and subscriptions stay open until
+    /// dropped. Returns within seconds even if every other member is gone.
+    /// Idempotent. Not cancellation safe: call it again to finish.
     pub async fn leave(&self) {
         self.inner.leave().await;
     }
@@ -310,15 +306,11 @@ impl Inner {
     }
 
     /// Returns whether the room is leaving or has left.
-    ///
-    /// The actor closes its inbox once it stops reading requests.
     pub(crate) fn is_leaving(&self) -> bool {
         self.leave.is_closed() || self.done.get()
     }
 
     /// Returns the names this member publishes into the room.
-    ///
-    /// They are the node's publications under `rooms/<me>/<topic>/`.
     pub(crate) fn local_names(&self) -> BTreeSet<String> {
         let topic = self.ticket.topic_id();
         self.node
@@ -338,11 +330,8 @@ const ROOT: &str = "rooms";
 
 /// Returns the ownership rule of room broadcasts: a member owns `rooms/<member id>`.
 ///
-/// A room broadcast's path is `rooms/<member>/<topic>/<name>`, which names
-/// the member before the topic, so one prefix covers every room it is in.
-/// A node that runs rooms lets every peer publish there, as `RoomsNode` in
-/// `iroh-live` does with
-/// `with_policy(PublishOwnPaths((LivePaths::default(), member_paths())))`.
+/// The path `rooms/<member>/<topic>/<name>` names the member before the
+/// topic, so one prefix covers every room it is in.
 #[must_use]
 pub fn member_paths() -> LivePaths {
     LivePaths::with_root(ROOT.parse().expect("a valid prefix"))
