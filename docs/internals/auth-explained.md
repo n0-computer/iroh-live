@@ -319,13 +319,13 @@ rule: each room runs on a peer group, which grants each member
 The node's convention, `NodeConfig::paths`, is its ownership rule, and the
 node cuts every session grant to it: the policy's grant, ticket claims and
 peer group membership together. This *clamp* is `moq_ext_access::clamp_publish`,
-the same function the media relay runs. The rule's domain together with every
-peer group root forms the node's domain. Inside it a peer publishes only at
-its own paths, whatever the policy grants. A publish prefix above the domain,
-such as the empty prefix of `Grant::everything()`, keeps only the own paths
-and loses everything else, since a prefix set cannot leave a subtree out. Prefixes beside the domain, such as `studio`, stay as granted.
-`Reserved(prefix)` areas are domain with no owner, so no peer publishes
-there.
+the same function the media relay runs. The rule's domain and every peer group
+root form the node's domain. Inside it a peer publishes only at its own paths,
+whatever the policy grants. A publish prefix above the domain, such as the
+empty prefix of `Grant::everything()`, keeps only the own paths, since a
+prefix set cannot leave a subtree out. Prefixes beside the domain, such as
+`studio`, stay as granted. `Reserved(prefix)` areas are domain with no owner,
+so no peer publishes there.
 
 So Bob can announce `live/<bob>/cam`, but an announcement of
 `live/<carol>/cam` from Bob never enters Alice's route table, whatever
@@ -358,10 +358,8 @@ drops, the grant narrows again, and moq ends what local readers read there.
 A claim must not let one peer stand in for another, so the publisher has to
 own the path: the `owner_of` of the node's ownership rule must name it.
 Otherwise `claim_path` fails with `NotOwner`, unless the publisher's grant
-already covers the path after the clamp. An application that publishes
-outside any convention and hands out tickets declares its convention with
-`NodeConfig::with_paths`. The clamp applies to claims too, so a
-`Reserved` area stays closed to them. A node accepts at most 64 claimed
+already covers the path after the clamp. The clamp applies to claims too, so
+a `Reserved` area stays closed to them. A node accepts at most 64 claimed
 paths, and 16 KiB of them, per peer.
 
 ## Tokens

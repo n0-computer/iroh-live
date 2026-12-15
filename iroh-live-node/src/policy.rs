@@ -6,13 +6,9 @@
 //! it when it accepts a session, after the peer's MoQ SETUP, and before it
 //! dials a peer. It decides each session on its own.
 //!
-//! The node then clamps the grant the policy decides to its ownership rule,
-//! its [`paths`](crate::NodeConfig::paths) and every [peer
-//! group](crate::peer_group)'s root: inside them a peer publishes only at its
-//! own paths, whatever the grant says, and a grant above them, such as
-//! [`Grant::everything`](crate::Grant::everything), keeps only those there. A
-//! member of a peer group also reads its whole root. Reject a session to keep
-//! a member out.
+//! The node then clamps the grant to its ownership rule, as the
+//! [crate docs](crate) explain. Reject a session to keep a peer group member
+//! out.
 //!
 //! To decide in the application, as a person who answers a call does, use a
 //! [`Queue`] and answer each [`Pending`] it yields. Raise

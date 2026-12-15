@@ -56,10 +56,7 @@ impl<T: Clone + Eq + Ord + Hash + Debug + Display + Send + Sync + 'static> PeerI
 /// node and to a media relay. Each member is a path prefix that covers the
 /// path and every path beneath it, and the empty prefix covers everything.
 ///
-/// Both clamp the publish half with [`clamp_publish`]. Inside an ownership
-/// rule's domain a peer publishes only at its own paths, and a prefix above
-/// the domain keeps only those, so [`Grant::everything`] publishes at the
-/// peer's own paths alone.
+/// Both clamp the publish half with [`clamp_publish`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
     /// The paths the peer may subscribe to.

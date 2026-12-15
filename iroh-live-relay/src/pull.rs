@@ -259,10 +259,8 @@ pub struct Pulls {
 
 /// The pull node's convention: the relay's ownership rule, with the live paths to name broadcasts.
 ///
-/// The pull node publishes nothing by name, so only the rule matters. It
-/// decides the ticket claims alone, without a convention of its own that
-/// might overlap the rule, so a rule of another root pulls as the default
-/// one does.
+/// The pull node publishes nothing by name, so only the rule matters, and it
+/// alone decides the ticket claims.
 #[derive(Debug)]
 struct PullPaths(Arc<dyn PathOwnership<EndpointId>>);
 

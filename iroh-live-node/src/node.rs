@@ -183,12 +183,9 @@ impl NodeConfig {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::InvalidConvention`] when the convention gives a
-    /// peer own paths outside its domain, where the ownership clamp would not
-    /// reach, or pairs rules whose domains overlap, as
-    /// [`check_rule`](moq_ext_access::check_rule) checks, and with
-    /// [`Error::InvalidPath`] when it places no name for a peer, such as
-    /// under a root that leaves no room for an id and a name.
+    /// Fails with [`Error::InvalidConvention`] when
+    /// [`check_rule`](moq_ext_access::check_rule) refuses the convention, and
+    /// with [`Error::InvalidPath`] when it places no name for a peer.
     pub fn with_paths(mut self, paths: impl PathConvention) -> Result<Self, Error> {
         // Any id stands for every peer, as the media relay checks its rule.
         let sample = iroh::SecretKey::from_bytes(&[1; 32]).public();
@@ -203,10 +200,7 @@ impl NodeConfig {
 
     /// Returns the convention that names this node's broadcasts.
     ///
-    /// The node's paths for `name` and its peers' follow it, and as the
-    /// node's ownership rule it cuts every grant, see
-    /// [`with_paths`](Self::with_paths). The default is
-    /// [`LivePaths::default()`], which is `live/<id>/<name>`.
+    /// See [`with_paths`](Self::with_paths).
     #[must_use]
     pub fn paths(&self) -> &dyn PathConvention {
         &*self.paths
@@ -398,13 +392,9 @@ impl Node {
 
     /// Returns the grant the policy gave the newest session with `peer` that holds one.
     ///
-    /// This is the policy's decision as it is, not what the session may do:
-    /// [`Session::grant`] reads that, after ticket claims and the ownership
-    /// clamp, so base access checks on it. An expired grant stays here until
-    /// the policy decides again, while [`Session::grant`] already grants
-    /// nothing. The node decides each session on its own, so two sessions
-    /// with one peer may hold different grants. Returns `None` once the peer
-    /// has no session, or none that holds a grant.
+    /// This is the policy's decision before ticket claims and the ownership
+    /// clamp. Base access checks on [`Session::grant`], which applies both and
+    /// grants nothing once the grant expires.
     #[must_use]
     pub fn policy_grant_for(&self, peer: EndpointId) -> Option<Grant> {
         self.shared

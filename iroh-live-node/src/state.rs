@@ -428,11 +428,10 @@ impl State {
 
     /// Returns `grant` cut to the node's ownership rule for `peer`.
     ///
-    /// The domain is the node's rule and every peer group's root. Inside it
-    /// `peer` publishes only at its own paths, and a prefix above it, such as
-    /// the empty one, keeps only those, since a grant cannot leave a subtree
-    /// out. `peer` first gains its own paths with `publish_own_paths`, and a
-    /// member its paths under the root and reads of the whole root.
+    /// The domain is the node's rule and every peer group's root, see
+    /// [`clamp_publish`](moq_ext_access::clamp_publish). `peer` first gains its
+    /// own paths with `publish_own_paths`, and a member its paths under the
+    /// root and reads of the whole root.
     pub(crate) fn clamp(&self, peer: &EndpointId, mut grant: Grant) -> Grant {
         let mut domain = self.paths.domain();
         let mut own = self.paths.owned_paths(peer);
