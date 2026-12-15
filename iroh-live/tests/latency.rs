@@ -22,8 +22,7 @@ use std::{
 
 use iroh::protocol::Router;
 use iroh_live::{
-    Node,
-    layout::LiveLayout,
+    Node, Publication,
     media::{
         DEFAULT_LATENCY, Delay, IMMEDIATE_LATENCY, LocalBroadcast, PlayerConfig, SubscriptionExt,
         VideoEncoding, VideoFormat, VideoRendition, VideoSource,
@@ -128,24 +127,30 @@ fn offset(received: &[(u64, Instant)], handed: &HashMap<u64, Instant>) -> i128 {
 async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
     let handed: Handed = Arc::default();
 
-    let publisher = Node::new(endpoint().await, LiveLayout::default().config());
+    let publisher = Node::new(
+        endpoint().await,
+        iroh_live::NodeConfig::default().with_publish_own_paths(),
+    );
     let _router = publisher
         .mount(Router::builder(publisher.endpoint().clone()))
         .spawn();
-    let broadcast: LocalBroadcast = LiveLayout::default()
-        .publish(&publisher, "latency")
+    let publication: Publication<LocalBroadcast> = publisher
+        .publish("latency")
+        .build()
         .expect("failed to publish");
-    broadcast
+    publication
+        .broadcast()
         .set_video(
             stamped_source(handed.clone()),
             VideoEncoding::single(VideoRendition::new("video")),
         )
         .expect("failed to set video");
-    let ticket = LiveLayout::default()
-        .ticket(publisher.id(), "latency")
-        .expect("a valid broadcast name");
+    let ticket = publication.ticket();
 
-    let subscriber = Node::new(endpoint().await, LiveLayout::default().config());
+    let subscriber = Node::new(
+        endpoint().await,
+        iroh_live::NodeConfig::default().with_publish_own_paths(),
+    );
     let subscribed_at = Instant::now();
     let subscription = subscriber
         .subscribe_ticket(&ticket)
@@ -188,7 +193,7 @@ async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
     drop(player);
     drop(remote);
     subscriber.shutdown().await;
-    broadcast.close();
+    publication.broadcast().close();
     publisher.shutdown().await;
     (join, latencies)
 }

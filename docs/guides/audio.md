@@ -13,10 +13,11 @@ irl watch --no-video <TICKET>
 ```
 
 ```rust,no_run
-# use iroh_live::{Node, layout::LiveLayout, media::{AudioEncoding, AudioSource, LocalBroadcast, audio}};
-# async fn run(node: &Node, layout: &LiveLayout) -> Result<(), Box<dyn std::error::Error>> {
+# use iroh_live::{Node, Publication, media::{AudioEncoding, AudioSource, LocalBroadcast, audio}};
+# async fn run(node: &Node) -> Result<(), Box<dyn std::error::Error>> {
 // No `set_video` call, so the broadcast carries audio alone.
-let broadcast: LocalBroadcast = layout.publish(node, "voice")?;
+let publication: Publication<LocalBroadcast> = node.publish("voice").build()?;
+let broadcast = publication.broadcast();
 let microphone = AudioSource::microphone(audio::capture::Config::default()).await?;
 broadcast.set_audio(microphone, AudioEncoding::voice())?;
 # Ok(())
@@ -73,20 +74,19 @@ but `AudioSource::file` needs the `file` feature, which `full` leaves out:
 ```rust,no_run
 use iroh::protocol::Router;
 use iroh_live::{
-    EndpointConfig, Node,
-    layout::LiveLayout,
-    media::{AudioEncoding, AudioSource, FileEnd, LocalBroadcast, audio},
+    EndpointConfig, Node, NodeConfig, Publication,
+    media::{AudioSource, FileEnd, LocalBroadcast, AudioEncoding, audio},
 };
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let layout = LiveLayout::default();
-    let node = Node::new(endpoint.clone(), layout.config());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     // No `set_video` call, so the broadcast carries audio alone.
-    let broadcast: LocalBroadcast = layout.publish(&node, "voice")?;
+    let publication: Publication<LocalBroadcast> = node.publish("voice").build()?;
+    let broadcast = publication.broadcast();
     match std::env::args().nth(1) {
         Some(path) => {
             let file = AudioSource::file(path, FileEnd::Restart).await?;
@@ -97,7 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             broadcast.set_audio(microphone, AudioEncoding::voice())?;
         }
     }
-    println!("{}", layout.ticket(node.id(), "voice")?);
+    println!("{}", publication.ticket());
 
     tokio::signal::ctrl_c().await?;
     router.shutdown().await?;

@@ -24,6 +24,7 @@
 
 - [How it works](concepts/how-it-works.md)
 - [iroh relays and media relays](concepts/relays.md)
+- [Paths and tickets](concepts/paths.md)
 - [Access control](concepts/access.md)
 
 # Hosted preview
@@ -59,7 +60,6 @@
 - [Deeper concepts]()
   - [Broadcasts, tracks and renditions](advanced/broadcasts.md)
   - [Nodes, sessions and routes](advanced/nodes.md)
-  - [Paths, layouts and tickets](advanced/paths.md)
 
 # Internals
 

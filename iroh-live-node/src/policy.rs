@@ -50,8 +50,8 @@ use iroh::EndpointId;
 #[cfg(feature = "jwt")]
 pub use moq_ext_access::policy::JwtVerifier;
 pub use moq_ext_access::policy::{
-    Authorization, Closed, Decision, DynPolicy, Event, Filter, FromFn, Open, Policy, Rejection,
-    TokenVerifier, Verify, from_fn,
+    Authorization, Closed, Decision, DynPolicy, Event, Filter, FromFn, Open, Policy,
+    PublishOwnPaths, Rejection, TokenVerifier, Verify, from_fn,
 };
 #[cfg(feature = "rcan")]
 pub use moq_ext_access::policy::{

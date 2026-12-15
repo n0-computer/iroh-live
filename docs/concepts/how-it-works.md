@@ -30,15 +30,17 @@ one route table, and a subscription reads whichever route serves its path.
 - A **broadcast** is a set of tracks that one node publishes: video
   renditions, audio, and any data. See
   [Broadcasts, tracks and renditions](../advanced/broadcasts.md).
-- A **path** names a broadcast, such as `live/<endpoint id>/hello`. A
-  *layout* is the rule for choosing paths. See [Paths, layouts and tickets](../advanced/paths.md).
+- A **path** names a broadcast, such as `live/<endpoint id>/hello`. The
+  node's *path convention* chooses it from a name, and the **publication**
+  that `Node::publish` returns keeps it published while it lives. See
+  [Paths and tickets](paths.md).
 - A **session** is a MoQ connection with one peer. A **relay link** is a
   session with a media relay that the node keeps open. Both feed the **route
   table**. See [Nodes, sessions and routes](../advanced/nodes.md#routes-and-relay-links).
 - The **policy** decides which peers may connect, and what each may read and
   publish. See [Access control](access.md).
 - A **ticket** is a string that names a publisher and a path, for a viewer to
-  paste or scan. See [Paths, layouts and tickets](../advanced/paths.md#broadcast-tickets).
+  paste or scan. See [Paths and tickets](paths.md#broadcast-tickets).
 
 ## Publishing
 

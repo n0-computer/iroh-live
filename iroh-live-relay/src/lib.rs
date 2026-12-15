@@ -11,8 +11,8 @@
 //! bearer tokens (JWTs); identified clients present bearer tokens or
 //! key-bound rcan chains. `--auth-open` makes it *open*: no tokens are
 //! verified, every session reads everything, identified clients publish only
-//! at their own paths ([`relay_policy`]) and unidentified ones only under
-//! `anon/`.
+//! at their own paths ([`Config::path_ownership`]) and unidentified ones
+//! only under `anon/`.
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`].
@@ -123,7 +123,7 @@ mod watched;
 pub use self::{
     access::{Access, AccessMode},
     error::Error,
-    paths::relay_policy,
+    paths::{Ownership, default_path_ownership},
     pull::Limits as PullLimits,
     relay::{Relay, ShutdownTrigger, bind_endpoint},
 };
@@ -167,6 +167,11 @@ pub struct Config {
     /// Bounds how long a session may stay after its GOAWAY, at shutdown or when asked to reconnect.
     #[arg(long, value_name = "DURATION", default_value = "10s", value_parser = humantime::parse_duration)]
     pub drain_timeout: Duration,
+    /// Which iroh client owns which path: its own paths, where paths name their publisher.
+    ///
+    /// See [`default_path_ownership`], the default. Set only in code.
+    #[arg(skip = default_path_ownership())]
+    pub path_ownership: Ownership,
 }
 
 /// The relay's auth settings: the `--auth-*`, `--rcan-*` and token flags.

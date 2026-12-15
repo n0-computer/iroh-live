@@ -109,6 +109,18 @@ let parsed: Chain = token.parse()?;
 A token is `rcan2:` followed by the lowercase base32 of the chain's binary
 form, `Chain::to_bytes`. Both forms hold the same links.
 
+The device publishes into the space at an exact path, since the path names
+alice's account and not the device's endpoint id:
+
+```rust,no_run
+# use iroh_live::{Node, Publication, media::LocalBroadcast};
+# fn run(device: &Node) -> Result<(), Box<dyn std::error::Error>> {
+let cam: Publication<LocalBroadcast> = device.publish_at("spaces/alice/bob/cam").build()?;
+# drop(cam);
+# Ok(())
+# }
+```
+
 The device presents the encoded chain with `ConnectOptions::with_token` when it
 dials. [`iroh-live-node/examples/delegated_publisher.rs`](../../iroh-live-node/examples/delegated_publisher.rs)
 issues, delegates and presents a chain, with both sides in one process:

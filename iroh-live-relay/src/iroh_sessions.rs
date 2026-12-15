@@ -13,7 +13,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, PathOwnership, SessionRequest,
     policy::{self, Event, PeerRequest},
 };
 use moq_auth::lease;
@@ -128,7 +128,7 @@ impl IrohSessions {
         let path = session.path().to_owned();
         // A named ticket, with the request at its path that decides whether
         // the session reads and pulls it.
-        let ticket = match requested_ticket(handshake.path()) {
+        let ticket = match requested_ticket(handshake.path(), self.access.path_ownership()) {
             Ok(requested) => requested.map(|(name, ticket)| {
                 let at_ticket = PeerRequest::new(
                     peer,
@@ -304,7 +304,7 @@ impl IrohSessions {
             }
         }
         Ok(Decided {
-            grant: leased_grant(&own, requests.peer, mounted),
+            grant: leased_grant(self.access.path_ownership(), &own, requests.peer, mounted),
             expires,
             reads_ticket: mounted.is_some(),
             dialed_admitted,
@@ -446,11 +446,12 @@ fn redecided<T>(decision: Result<T, policy::Rejection>) -> Result<Option<T>, lea
 ///
 /// Under the owned roots the client publishes only at its own paths.
 fn leased_grant(
+    rule: &dyn PathOwnership<EndpointId>,
     grant: &Grant,
     peer: EndpointId,
     mounted: Option<(&str, &BroadcastTicket)>,
 ) -> moq_auth::Grant {
-    let own_publish = paths::own_publish(&grant.publish, "", Some(peer));
+    let own_publish = paths::own_publish(rule, &grant.publish, "", Some(peer));
     let mut leased = moq_auth::Grant::new(own_publish, grant.subscribe.clone());
     leased.root = Some(String::new());
     if let Some((name, ticket)) = mounted {

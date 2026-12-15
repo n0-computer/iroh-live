@@ -27,7 +27,7 @@ of the API in one file.
 | [`publish-file`](../../iroh-live/examples/publish-file.rs) | Publishes an MP4 file in real time, as it is or re-encoded into renditions | `cargo run -p iroh-live --features file --example publish-file -- clip.mp4` |
 | [`publish-pi`](../../iroh-live/examples/publish-pi.rs) | Publishes a Raspberry Pi camera with the Pi's hardware H.264 encoder | Cross-compile with the `rpicam` feature, see [Publish from a Raspberry Pi](raspberry-pi.md) |
 | [`contacts_only`](../../iroh-live/examples/contacts_only.rs) | A node that admits only its contacts, and closes a session when a contact is removed | `cargo run -p iroh-live --example contacts_only` |
-| [`moq_only`](../../iroh-live/examples/moq_only.rs) | A `Node` with a path scheme of its own, without `LiveLayout` | `cargo run -p iroh-live --example moq_only` |
+| [`moq_only`](../../iroh-live/examples/moq_only.rs) | A `Node` with a path scheme of its own, without `LivePaths` | `cargo run -p iroh-live --example moq_only` |
 | [`delegated_publisher`](../../iroh-live-node/examples/delegated_publisher.rs) | A device that publishes into another account's space with a delegated rcan chain | `cargo run -p iroh-live-node --example delegated_publisher` |
 
 `iroh-live/examples/subscribe_test.rs` is a test helper for the browser
