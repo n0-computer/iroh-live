@@ -95,15 +95,15 @@ pub(crate) struct Actor {
 }
 
 impl Drop for Actor {
-    /// Lets [`Room::leave`](crate::Room::leave) return, even if the actor panicked.
+    /// Empties the peer group's member list, then lets [`Room::leave`](crate::Room::leave) return.
     ///
-    /// An actor that stops without [`shut_down`](Self::shut_down), such as
-    /// one that panicked, empties the audience of this member's room
-    /// broadcasts here.
+    /// Runs however the actor stops, including a panic or an abort. The
+    /// room's publications stay while their handles live, and reach nobody.
+    /// A join of the same room waits for this, so it never empties the
+    /// member list of the room that follows.
     fn drop(&mut self) {
-        if self.inner.done.set(true).is_ok() {
-            self.inner.members.set(BTreeSet::new()).ok();
-        }
+        self.inner.peer_group.set_members([]);
+        self.inner.done.set(true).ok();
     }
 }
 
@@ -198,12 +198,12 @@ impl Actor {
                 }
             }
         };
+        // Marks the room as leaving: `Rooms::join` then joins anew rather than
+        // returning this room, and further leave requests wait on `done`.
+        drop(inbox);
         // Stopped first, so a refresh cannot write over the announcement that
         // says this member left.
         drop(announcer);
-        // Marks the room as leaving: `Rooms::join` then joins anew rather than
-        // returning this room, and further leave requests wait on `done`.
-        inbox.close();
         match exit {
             Exit::Stop => self.shut_down(false).await,
             Exit::Leave(reply) => {
@@ -237,7 +237,7 @@ impl Actor {
         )
     }
 
-    /// Tells the others if `leaving`, and empties the audience of this member's broadcasts.
+    /// Tells the others if `leaving`, and clears the membership.
     async fn shut_down(&mut self, leaving: bool) {
         if leaving {
             info!("leaving the room");
@@ -253,13 +253,12 @@ impl Actor {
             }
         }
         self.members.clear();
-        self.publish_state();
+        self.publish_members();
         match tokio::time::timeout(LEAVE_STEP_TIMEOUT, self.kv.shutdown()).await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => debug!(error = %err, "gossip map already stopped"),
             Err(_) => warn!("the gossip map did not stop in time"),
         }
-        self.inner.done.set(true).ok();
     }
 
     /// Returns this member's announcement as it stands.
@@ -292,7 +291,7 @@ impl Actor {
                         horizon = ?STATE_HORIZON,
                         "member stopped announcing, treating it as gone",
                     );
-                    self.publish_state();
+                    self.publish_members();
                 }
             }
             // The replay is complete. After a resubscription, a member it did
@@ -306,7 +305,7 @@ impl Actor {
                             gone = before - self.members.len(),
                             "members expired while resubscribing"
                         );
-                        self.publish_state();
+                        self.publish_members();
                     }
                 }
             }
@@ -329,7 +328,7 @@ impl Actor {
         if announcement.left {
             if self.members.remove(&peer).is_some() {
                 info!(peer = %peer.fmt_short(), "member left the room");
-                self.publish_state();
+                self.publish_members();
             }
             return;
         }
@@ -345,7 +344,6 @@ impl Actor {
         match self.members.get_mut(&peer) {
             Some(known) if known.display_name == display_name && known.broadcasts == broadcasts => {
                 trace!(peer = %peer.fmt_short(), "announcement renewed");
-                return;
             }
             Some(known) => {
                 debug!(
@@ -355,6 +353,7 @@ impl Actor {
                 );
                 known.display_name = display_name;
                 known.broadcasts = broadcasts;
+                self.publish_state();
             }
             None => {
                 let connection = if self.sessions.contains(&peer) {
@@ -376,9 +375,9 @@ impl Actor {
                         connection,
                     },
                 );
+                self.publish_members();
             }
         }
-        self.publish_state();
     }
 
     /// Updates each member's connection from the node's open sessions.
@@ -409,10 +408,19 @@ impl Actor {
         }
     }
 
-    /// Publishes the membership to the state watcher and the audience set.
+    /// Publishes a changed member list to the peer group, then the state.
+    ///
+    /// The peer group comes first, so a [`Room::subscribe`](crate::Room::subscribe)
+    /// that sees a member in the state finds its grant in place.
+    fn publish_members(&self) {
+        self.inner
+            .peer_group
+            .set_members(self.members.keys().copied());
+        self.publish_state();
+    }
+
+    /// Publishes the members, their broadcasts and connections to the state watcher.
     fn publish_state(&self) {
-        let members: BTreeSet<EndpointId> = self.members.keys().copied().collect();
-        self.inner.members.set(members).ok();
         self.inner
             .state
             .set(RoomState {

@@ -3,20 +3,26 @@
 use std::sync::Arc;
 
 use iroh::EndpointId;
-use iroh_live_node::{BroadcastTicket, LivePaths, PathOwnership};
-use iroh_live_rooms::member_paths;
+use iroh_live_node::{BroadcastTicket, LivePaths, PathOwnership, Reserved};
 use moq_net::Prefixes;
 
 /// The relay's ownership rule, which [`Config::path_ownership`](crate::Config::path_ownership) holds.
 pub type Ownership = Arc<dyn PathOwnership<EndpointId>>;
 
-/// Returns the relay's default ownership rule: `live/<id>/...` and the room paths.
+/// Returns the relay's default ownership rule: `live/<id>/...`, and `rooms/` reserved.
+///
+/// Room broadcasts go to the members of a room's peer group only, never to
+/// a media relay, so nobody owns a path under `rooms/` here: no own-path
+/// rule, token grant or public prefix reaches it.
 ///
 /// Inside the rule's domain every grant is cut to the holder's own paths, and
 /// a pull claims a ticket's path only for the peer the rule names.
 #[must_use]
 pub fn default_path_ownership() -> Ownership {
-    Arc::new((LivePaths::default(), member_paths()))
+    Arc::new((
+        LivePaths::default(),
+        Reserved("rooms".parse().expect("a valid prefix")),
+    ))
 }
 
 /// Reports whether the peer `ticket` names owns the ticket's path by `rule`, so the media relay may serve it.
@@ -85,9 +91,12 @@ mod tests {
     fn the_owned_roots_are_the_rules_domain() {
         let id = peer(1);
         let rule = default_path_ownership();
-        for (prefix, root) in rule.owned_paths(&id).iter().zip(["live", "rooms"]) {
-            assert_eq!(prefix.as_str(), format!("{root}/{id}"));
-        }
+        let own: Vec<String> = rule
+            .owned_paths(&id)
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        assert_eq!(own, [format!("live/{id}")], "nobody owns a room path");
         assert_eq!(owned_roots(&*rule, "and"), "live/ and rooms/");
         let studio = LivePaths::with_root("studio".parse().expect("a prefix"));
         assert_eq!(owned_roots(&studio, "or"), "studio/");
@@ -106,7 +115,8 @@ mod tests {
         let theirs = format!("live/{other}/cam");
         for grant in [&[""][..], &["live", "rooms"], &["live", "rooms", "studio"]] {
             let kept = cut(&prefixes(grant), Some(me));
-            assert!(kept.matches(&mine) && kept.matches(&my_room), "{grant:?}");
+            assert!(kept.matches(&mine), "{grant:?}");
+            assert!(!kept.matches(&my_room), "rooms are reserved: {grant:?}");
             assert!(!kept.matches(&theirs), "{grant:?}");
             assert!(
                 !kept.matches(&format!("rooms/{other}/topic/cam")),

@@ -331,9 +331,9 @@ impl Config {
             .find(|prefix| self.path_ownership.domain().overlaps(prefix.as_str()))
         {
             return Err(config_error(format!(
-                "--auth-public-publish {prefix:?} lets sessions without a token publish at iroh \
-                 publishers' own paths under {}, where viewers cannot tell them from the real \
-                 publisher; use a prefix outside {}, such as demo",
+                "--auth-public-publish {prefix:?} lets sessions without a token publish under {}, \
+                 where only iroh publishers publish, at their own paths, and viewers cannot tell \
+                 them from the real publisher; use a prefix outside {}, such as demo",
                 owned_roots(&*self.path_ownership, "or"),
                 owned_roots(&*self.path_ownership, "and"),
             )));

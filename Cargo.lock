@@ -3715,7 +3715,6 @@ dependencies = [
  "iroh-live",
  "iroh-live-node",
  "iroh-live-relay",
- "iroh-live-rooms",
  "kio",
  "moq-auth",
  "moq-ext-access",
@@ -3741,6 +3740,7 @@ dependencies = [
 name = "iroh-live-rooms"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bytes",
  "derive_more",
  "iroh",

@@ -25,7 +25,7 @@ These docs use each term below in one meaning only.
 | Member | A node in a room. Not "participant". See [Calls and rooms](../guides/calls-and-rooms.md#rooms) |
 | MoQ | Media over QUIC, the publish and subscribe protocol iroh-live speaks |
 | Node | The iroh-live state on one endpoint: route table, publications, sessions, policy |
-| Own paths | The paths a peer owns by a path ownership rule, `live/<id>/...` and `rooms/<id>/...` by default, where `with_publish_own_paths()` lets it publish |
+| Own paths | The paths a peer owns by a path ownership rule, `live/<id>/...` by default, where `with_publish_own_paths()` lets it publish |
 | Path | The name of a broadcast, such as `live/<endpoint id>/hello` |
 | Path convention | Where a publisher's broadcast `name` goes (`PathConvention`). A node names its broadcasts with one, `LivePaths` (`live/<id>/<name>`) unless `NodeConfig::with_paths` sets another. See [Paths and tickets](../concepts/paths.md) |
 | Path ownership | A rule for which peer owns a path, and which paths each peer owns (`PathOwnership`). Ticket claims and `with_publish_own_paths()` follow it. See [Paths and tickets](../concepts/paths.md) |
