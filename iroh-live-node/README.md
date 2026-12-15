@@ -115,8 +115,9 @@ media relay route arrives before its direct one reads the forgery. Attach only m
 that keep each publisher to its own paths, as `iroh-live-relay` and moq-relay's
 tokens do.
 A reader that trusts no media relay subscribes with `Source::Direct`. Under a
-peer group's root every read goes over the member's session, and no media
-relay sees the peer group's publications.
+peer group's root every read goes over the member's session or that of a
+media relay attached with `RelayConfig::with_trusted_root` for that root,
+and only such a media relay sees the peer group's publications.
 
 ## Links
 

@@ -51,8 +51,8 @@ out of an area, pair the convention with a `Reserved` rule,
 Rooms need no rule here: each room runs on a [peer group](peer-groups.md) at
 `rooms/<room id>`, with paths `rooms/<room id>/<endpoint id>/<name>`, and the
 peer group lets each member publish at its own paths in the room. A media
-relay that serves rooms keeps each member to the same paths, see
-[its reference](../reference/relay.md#rooms).
+relay that fans rooms out keeps each member to the same paths, see
+[Peer groups](peer-groups.md#trusted-media-relays).
 
 ## Placing a broadcast
 

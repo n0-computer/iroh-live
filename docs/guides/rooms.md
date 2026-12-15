@@ -165,8 +165,8 @@ member whose broadcast has no such track. For one member,
 directly.
 
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
-broadcast over the session with that member, so no other peer can stand in
-for it. It waits until the room state lists the peer and the member
+broadcast over the session with that member, or with a trusted media relay
+(see [Limits](#limits)), so no other peer can stand in for it. It waits until the room state lists the peer and the member
 announces the name, so bound the wait with a timeout. Leaving the room
 revokes the members' room paths on this node, which ends the subscriptions.
 
@@ -202,10 +202,18 @@ such as one of `build_value`, apart from one whose catalog is late.
   anyone who has it can join, announce itself, and read the members' room
   broadcasts. Share it only with the people you invite.
 - A member that shows everyone subscribes to every other member, and no
-  server mixes the media, so rooms suit small groups.
-- Members never send room broadcasts to a media relay, and reads under the
-  room's root take only the member's session, never a route a media relay
-  announces at a room path.
+  server mixes the media. Without a trusted media relay every member sends its
+  media to each other member, so such rooms suit small groups.
+- Members send room broadcasts only to media relays they attached as
+  trusted under the room's root
+  (`RelayConfig::with_trusted_root(ticket.room_id().prefix())`), which
+  fan them out to larger
+  rooms. Reads under the room's root then take the member's session or a
+  trusted relay's, never a route another media relay announces at a room
+  path. [Peer groups](../concepts/peer-groups.md#trusted-media-relays)
+  says what a trusted relay has to enforce. `iroh-live-relay` is one when
+  each member presents a token for the room and no unidentified client may
+  publish under `rooms/` (see [its reference](../reference/relay.md#rooms)).
 - If every member listed in a ticket is offline, joining succeeds, but the
   room stays empty until another member reaches this one.
 

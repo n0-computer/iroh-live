@@ -106,9 +106,10 @@
 //! own sessions answer, as with [`Source::Direct`]. A peer that forwards
 //! broadcasts of others vouches for what it serves.
 //!
-//! Under a [`peer_group`]'s root every read goes over the member's own
-//! session. A route another peer or a media relay announced there never
-//! serves a read.
+//! Under a [`peer_group`]'s root every read goes over a session. That is the
+//! member's own session, or that of a media relay
+//! [trusted](RelayConfig::trusted_roots) under the root. A route another peer
+//! or another media relay announced there never serves a read.
 //!
 //! The futures differ in what dropping them leaves behind:
 //!

@@ -5,9 +5,11 @@
 //! root and publishes under `<root>/<member id>/`. The root is part of the
 //! node's ownership domain, so a peer publishes under it only at its own
 //! paths, whatever the policy grants. [`Node::subscribe`] reads a path under
-//! the root only over the session of the member the path names, never
-//! through a route another peer or a media relay announced there, and no
-//! media relay is offered a peer group's publications.
+//! the root only over the session of the member the path names, or of a
+//! media relay [trusted](crate::RelayConfig::trusted_roots) under the root,
+//! never through a route another peer or another media relay announced
+//! there. Such a media relay is also offered the node's publications in the
+//! peer groups under that root, so it can fan them out to large peer groups.
 //!
 //! A peer group is not a MoQ group, the run of frames in a track. Peer groups
 //! are experimental.

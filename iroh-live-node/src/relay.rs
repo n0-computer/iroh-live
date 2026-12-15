@@ -15,7 +15,7 @@ use std::{
 
 use iroh::EndpointId;
 use moq_net::{
-    Reconnect, SessionError, auth,
+    Prefix, Prefixes, Reconnect, SessionError, auth,
     auth::Token,
     origin::{self, Link},
     reconnect::{self, Action, Attempt, Verdict},
@@ -72,7 +72,9 @@ pub struct RelayConfig {
     /// Either way the media relay is offered every publication whose audience is
     /// [`Granted`](crate::Audience::Granted), since a relay link's grant
     /// covers every path: publish to [`Peers`](crate::Audience::Peers) to
-    /// keep a publication off it.
+    /// keep a publication off it. With this off, the node still offers the
+    /// media relay the peer group publications under
+    /// [`trusted_roots`](Self::trusted_roots).
     ///
     /// The node trusts a consumed media relay with the paths it announces:
     /// the ownership clamp does not reach a relay link, since a relay carries
@@ -80,8 +82,31 @@ pub struct RelayConfig {
     /// A route the relay brings at `live/<peer>/...` reads as that peer's,
     /// so consume only relays that apply the node's ownership rule to every
     /// publisher. Under a peer group's root [`Node::subscribe`] reads members
-    /// directly and never takes a relay's route.
+    /// directly, or through a media relay trusted under that root, see
+    /// [`trusted_roots`](Self::trusted_roots).
     pub consume: bool,
+    /// The peer group roots under which the node trusts the media relay with its members' media.
+    ///
+    /// Empty by default. A prefix here covers the roots beneath it, so
+    /// `rooms/<room id>` names one room and `rooms` every room. Under a root
+    /// it covers, the media relay:
+    ///
+    /// - serves reads of the members' paths with
+    ///   [`Source::Any`](crate::Source::Any) and
+    ///   [`Source::Relays`](crate::Source::Relays), over its session, when it
+    ///   [consumes](Self::consume),
+    /// - is offered this node's publications for that peer group, which it
+    ///   fans out to whoever it admits there.
+    ///
+    /// Name a root only for a media relay that admits an announcement at
+    /// `<root>/<id>/...` only from `<id>`'s own authenticated session.
+    /// `iroh-live-relay` does so under `rooms/<room id>` as long as every
+    /// client it lets publish there is identified, and so kept to its own
+    /// paths. A grant to publish under the root for an unidentified client,
+    /// such as a browser's token, would let that client pose as any member
+    /// to every node that trusts the relay there. The node trusts the relay and its operator with the peer group's
+    /// media, including who may read it through the relay.
+    pub trusted_roots: Prefixes,
 }
 
 impl RelayConfig {
@@ -92,6 +117,7 @@ impl RelayConfig {
             url,
             tokens: Vec::new(),
             consume: true,
+            trusted_roots: Prefixes::new(),
         }
     }
 
@@ -101,6 +127,28 @@ impl RelayConfig {
     #[must_use]
     pub fn with_consume(mut self, consume: bool) -> Self {
         self.consume = consume;
+        self
+    }
+
+    /// Returns this config with the media relay trusted under the peer group roots `root` covers.
+    ///
+    /// See [`trusted_roots`](Self::trusted_roots).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use iroh_live_node::RelayConfig;
+    ///
+    /// let relay = iroh::SecretKey::generate().public();
+    /// // Trusted with the room at rooms/abc, and no other.
+    /// let config = RelayConfig::iroh(relay).with_trusted_root("rooms/abc".parse()?);
+    /// assert!(config.trusted_roots.matches("rooms/abc"));
+    /// assert!(!config.trusted_roots.matches("rooms/xyz"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_trusted_root(mut self, root: Prefix) -> Self {
+        self.trusted_roots.insert(root);
         self
     }
 
@@ -346,6 +394,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
         LinkEntry {
             role: LinkRole::Relay {
                 consume: config.consume,
+                trusted: config.trusted_roots.clone(),
                 session: None,
             },
             hop,
@@ -354,7 +403,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
         },
     )?;
     let url = redacted(&config.url);
-    info!(%url, consume = config.consume, "attaching relay");
+    info!(%url, consume = config.consume, trusted_roots = ?config.trusted_roots, "attaching relay");
     let status = Watchable::new(RelayStatus::Connecting);
     let span = info_span!("relay", %url, %link);
     let parts = LinkParts {

@@ -4,7 +4,7 @@ use std::{fmt, str::FromStr};
 
 use iroh::EndpointId;
 use iroh_gossip::TopicId;
-use iroh_live_node::moq_net::Path;
+use iroh_live_node::moq_net::{Path, Prefix};
 use serde::{Deserialize, Serialize};
 
 /// The first segment of every room path.
@@ -98,6 +98,27 @@ impl RoomId {
     #[must_use]
     pub fn root(&self) -> Path {
         Path::new(&format!("{ROOMS_ROOT}/{self}")).expect("a room id is a valid path segment")
+    }
+
+    /// Returns the room's root, `rooms/<room id>`, as a [`Prefix`].
+    ///
+    /// A media relay attached with this prefix as a trusted root fans out the
+    /// room's broadcasts.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use iroh_live_node::RelayConfig;
+    /// use iroh_live_rooms::RoomTicket;
+    ///
+    /// let relay = iroh::SecretKey::generate().public();
+    /// let room_id = RoomTicket::generate().room_id();
+    /// let config = RelayConfig::iroh(relay).with_trusted_root(room_id.prefix());
+    /// assert!(config.trusted_roots.matches(room_id.root().as_str()));
+    /// ```
+    #[must_use]
+    pub fn prefix(&self) -> Prefix {
+        Prefix::try_from(format!("{ROOMS_ROOT}/{self}")).expect("a room root is a valid prefix")
     }
 }
 

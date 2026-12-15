@@ -118,7 +118,8 @@ publication, and only if their grant also covers the path. The set is a
 `Watchable`, so the publisher can change it later through a clone. A `Peers`
 publication never goes to a media relay, even if the media relay's id is in the set.
 `PeerGroup`, from `.to_peer_group(&group)`, works like `Peers` over the peer
-group's member list, and never goes to a media relay either.
+group's member list, and goes to a media relay only if it is attached as
+trusted, see [Peer groups](../concepts/peer-groups.md#trusted-media-relays).
 
 The whole check is one function in `moq-ext-access`, `visible_paths`. It keeps
 a publication on a link when the link's grant covers the path and the
@@ -347,7 +348,7 @@ Reads keep impersonation out too. A `Source::Direct` read sends every
 request over a session with the publisher, never through the route table,
 and checks that the peer's grant lets it publish the path. Every read under a
 peer group's root, `Room::subscribe` included, does the same over the
-member's session. An identity is claimed text
+member's session or that of a media relay attached as trusted. An identity is claimed text
 that anyone granted a path can copy, so the table alone cannot tell the
 peer's broadcast from a copy.
 
@@ -548,7 +549,8 @@ publication to a media relay would hand it to strangers.
 
 A node's relay links do not go through the policy at all. Their grant is
 `Grant::everything()`, and the `Viewer::Relay` arm of `visible_paths` is the
-only thing that keeps a publication off them. A browser can reach a node only
+only thing that keeps a publication off them. A relay link attached as
+trusted also sees the node's peer group publications, for fan-out. A browser can reach a node only
 through a media relay, so it never sees a `Peers` publication.
 
 ### Why not a policy instead?
@@ -570,7 +572,7 @@ A media relay appears in two roles.
 **A node attached to a media relay.** `Node::attach_relay` opens a relay link
 of `LinkKind::Relay`. Its grant is `Grant::everything()`, not a policy
 decision. The media relay sees every `Granted` publication and no `Peers`
-one. The node accepts the media relay's announcements for any path, since a
+one, and peer group publications only when it is attached as trusted. The node accepts the media relay's announcements for any path, since a
 media relay is trusted with the paths it forwards. Attach only media relays
 that keep each publisher to its own paths. The node presents tokens to the
 media relay through `RelayConfig::tokens` on every dial. `RelayLink::tokens()`

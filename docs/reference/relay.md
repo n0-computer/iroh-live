@@ -160,14 +160,19 @@ each other:
 
 ### Rooms
 
-Each room runs on a peer group at `rooms/<room id>`, where a member owns
-`rooms/<room id>/<its id>/...`, and the media relay keeps room members to
-those paths, so it can fan a room's broadcasts out. A member publishes in a
-room only with a token that names the room: a JWT that publishes
+Each room runs on a peer group at `rooms/<room id>`, and a member that
+attaches the media relay with `RelayConfig::with_trusted_root(root)` for the
+room's root, `rooms/<room id>` (`RoomId::prefix`), sends its room broadcasts
+there, so the media relay fans them out to large rooms. A member publishes in
+a room only with a token that names the room: a JWT that publishes
 `rooms/<room id>`, or an rcan chain with `write` on `moq/rooms/<room id>/`.
 The media relay cuts that grant to `rooms/<room id>/<the client's id>`. A
 token for `rooms` or `""` publishes nothing under `rooms/`, whatever path the
-client dials, and an unidentified client publishes nothing there.
+client dials, and an unidentified client publishes nothing there. Members
+trust the media relay with the room on that ground alone: a setup that lets
+unidentified clients, such as browsers with a token, publish under `rooms/`
+would let them pose as any member to every node that trusts the relay with the
+room.
 
 Reads through the media relay are not limited to a room's members: the
 media relay does not know who is in a room. Any token, and any
@@ -177,6 +182,13 @@ The operator keeps the reads private: issue subscribe grants for a room only
 to its members, keep their lifetimes short, and grant no public or broader
 read prefix that overlaps `rooms/`. A member removed from a room keeps
 reading through the media relay until its token expires or is revoked.
+
+A node that attaches the media relay as trusted sends its room broadcasts
+there even with `RelayConfig::with_consume(false)`. It offers a peer group's
+publications only to the media relays it trusts under that peer group's
+root, so a media relay trusted with one room never receives the node's other
+rooms. Under a trust of all of `rooms`, the media relay's per-room publish
+grant alone keeps the other rooms off it.
 
 An open media relay and `--auth-own-paths everyone` grant only the own
 paths a rule can list, which leaves every room out, and an open media

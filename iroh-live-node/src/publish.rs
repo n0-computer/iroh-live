@@ -107,7 +107,9 @@ impl<'a> PublishBuilder<'a> {
 
     /// Publishes into a peer group, at `<root>/<this node's id>/<name>` and to its members only.
     ///
-    /// The audience chosen last places the name, so a later
+    /// A media relay sees the publication only when
+    /// [trusted](crate::RelayConfig::trusted_roots) under the peer group's
+    /// root. The audience chosen last places the name, so a later
     /// [`to_peers`](Self::to_peers) or [`audience`](Self::audience) replaces
     /// the peer group. On a [`publish_at`](Node::publish_at) builder the path
     /// has to lie under the peer group's root.
