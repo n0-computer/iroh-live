@@ -14,7 +14,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_gossip::Gossip;
-use iroh_live_node::{Node, PeerArea, PeerGroup};
+use iroh_live_node::{Node, PeerArea, PeerGroup, PeerGroupOptions, SiteRule};
 use iroh_smol_kv::ExpiryConfig;
 use n0_error::{e, stack_error};
 use n0_future::{join_all, task::AbortOnDropHandle};
@@ -52,6 +52,60 @@ pub enum Error {
          declare RoomService::peer_area() in its peer areas"
     )]
     NoRoomsPeerArea,
+}
+
+/// How [`RoomService::join_with`] joins a room.
+///
+/// # Examples
+///
+/// ```no_run
+/// # async fn example(rooms: iroh_live_rooms::RoomService, ticket: iroh_live_rooms::RoomTicket)
+/// # -> Result<(), iroh_live_rooms::Error> {
+/// use iroh_live_rooms::JoinOptions;
+///
+/// let room = rooms
+///     .join_with(
+///         &ticket,
+///         None,
+///         JoinOptions::default().with_site_forwarding(true),
+///     )
+///     .await?;
+/// # drop(room);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct JoinOptions {
+    peer_group: PeerGroupOptions,
+}
+
+impl JoinOptions {
+    /// Turns site forwarding on or off for the room. Off by default.
+    ///
+    /// The room carries the members' hints over its gossip. See
+    /// [`PeerGroupOptions::with_site_forwarding`] for what it trusts the
+    /// members at the site with.
+    #[must_use]
+    pub fn with_site_forwarding(mut self, site_forwarding: bool) -> Self {
+        self.peer_group = self.peer_group.with_site_forwarding(site_forwarding);
+        self
+    }
+
+    /// Decides who shares this node's site with `rule` instead of the direct-LAN default.
+    ///
+    /// See [`SiteRule`] for what a rule must uphold.
+    #[must_use]
+    pub fn with_site_rule(mut self, rule: impl SiteRule) -> Self {
+        self.peer_group = self.peer_group.with_site_rule(rule);
+        self
+    }
+
+    /// Lets this member serve remote members' broadcasts to its site, as [`PeerGroupOptions::with_ingress`] does.
+    #[must_use]
+    pub fn with_ingress(mut self, ingress: bool) -> Self {
+        self.peer_group = self.peer_group.with_ingress(ingress);
+        self
+    }
 }
 
 /// Rooms on one endpoint.
@@ -267,6 +321,25 @@ impl RoomService {
         ticket: &RoomTicket,
         display_name: Option<String>,
     ) -> Result<Room, Error> {
+        self.join_with(ticket, display_name, JoinOptions::default())
+            .await
+    }
+
+    /// Joins the room `ticket` names, as [`join`](Self::join) does, with `options`.
+    ///
+    /// A room whose peer group lives on from an earlier join keeps the options
+    /// it was created with.
+    ///
+    /// # Errors
+    ///
+    /// As [`join`](Self::join), and `MediaRelayRoleSiteForwarding` in
+    /// [`Error::Node`] for site forwarding on a node in the media relay role.
+    pub async fn join_with(
+        &self,
+        ticket: &RoomTicket,
+        display_name: Option<String>,
+        options: JoinOptions,
+    ) -> Result<Room, Error> {
         if !self.mounted.load(Ordering::Relaxed)
             && !self.warned_unmounted.swap(true, Ordering::Relaxed)
         {
@@ -300,7 +373,7 @@ impl RoomService {
         }
         let me = self.node.endpoint().id();
         drop(leaving);
-        let peer_group = self.peer_group(room_id)?;
+        let peer_group = self.peer_group(room_id, options.peer_group)?;
         let gossip_topic = self
             .gossip
             .subscribe(topic, ticket.bootstrap().to_vec())
@@ -342,6 +415,7 @@ impl RoomService {
             writer,
             members: BTreeMap::new(),
             sessions: BTreeSet::new(),
+            hints: BTreeMap::new(),
             resync: None,
             rooms_closing: self.closing.clone(),
         };
@@ -368,11 +442,11 @@ impl RoomService {
 }
 
 impl RoomService {
-    /// Returns the peer group of room `id`, the one an earlier join left or a new one.
+    /// Returns the peer group of room `id`, the one an earlier join left or a new one with `options`.
     ///
     /// Forgets the peer groups that no room handle and no publication uses
     /// any more.
-    fn peer_group(&self, id: RoomId) -> Result<PeerGroup, Error> {
+    fn peer_group(&self, id: RoomId, options: PeerGroupOptions) -> Result<PeerGroup, Error> {
         let published = self.node.published_paths().get();
         // Lock order: `joined`, then `peer_groups`, then the node state. The
         // `retain` below takes the node state when it drops the last handle
@@ -393,7 +467,7 @@ impl RoomService {
         if let Some(peer_group) = peer_groups.get(&id) {
             return Ok(peer_group.clone());
         }
-        let peer_group = self.node.peer_group(id.root())?;
+        let peer_group = self.node.peer_group_with(id.root(), options)?;
         peer_groups.insert(id, peer_group.clone());
         Ok(peer_group)
     }

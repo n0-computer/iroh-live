@@ -14,8 +14,8 @@ use bytes::Bytes;
 use common::{MAX_AGE, TestNode, eventually, publish_from, read_counter, reading, step};
 use iroh::EndpointId;
 use iroh_live_node::{
-    Grant, NodeConfig, Publication, Source, Subscription,
-    peer_group::{LinkView, PeerGroup, PeerGroupOptions, SiteContext, SiteId, SiteRule},
+    Grant, LinkView, NodeConfig, PeerGroup, PeerGroupOptions, Publication, SiteContext, SiteId,
+    SiteRule, Subscription, Via,
     policy::{self, Open, PeerRequest, Rejection},
 };
 use moq_net::track;
@@ -396,7 +396,7 @@ async fn a_member_the_rule_rejects_never_serves_a_forwarded_path() {
     shutdown(members).await;
 }
 
-/// Each forwarded read serves its own owner's broadcast, and `Source::Direct` reads the owner only.
+/// Each forwarded read serves its own owner's broadcast, and `Via::Direct` reads the owner only.
 #[tokio::test]
 #[traced_test]
 async fn each_forwarded_read_serves_its_own_owner() {
@@ -440,7 +440,7 @@ async fn each_forwarded_read_serves_its_own_owner() {
         );
         let direct = step(
             "the reader reads the owner only",
-            reader.node.node.subscribe(&path).source(Source::Direct),
+            reader.node.node.subscribe(&path).via(Via::Direct),
         )
         .await
         .expect("subscribe");

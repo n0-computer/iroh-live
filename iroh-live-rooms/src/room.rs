@@ -7,7 +7,7 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{Node, PeerGroup, PublishBuilder, Subscription};
+use iroh_live_node::{Node, PeerGroup, PublishBuilder, SiteView, Subscription};
 use moq_net::Path;
 use n0_error::e;
 use n0_watcher::{Watchable, Watcher};
@@ -184,6 +184,15 @@ impl Room {
     #[must_use]
     pub fn state(&self) -> n0_watcher::Direct<RoomState> {
         self.inner.state.watch()
+    }
+
+    /// Returns what the room's site forwarding plan says, as it changes.
+    ///
+    /// Stays empty unless the room was joined with
+    /// [`JoinOptions::with_site_forwarding`](crate::JoinOptions::with_site_forwarding).
+    #[must_use]
+    pub fn site(&self) -> n0_watcher::Direct<SiteView> {
+        self.inner.peer_group.site()
     }
 
     /// Returns the path of `member`'s broadcast `name`, `rooms/<room id>/<member>/<name>`.

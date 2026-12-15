@@ -38,7 +38,7 @@ use crate::{
 ///
 /// ```no_run
 /// # fn run(node: iroh_live_node::Node) -> Result<(), iroh_live_node::Error> {
-/// use iroh_live_node::peer_group::PeerGroupOptions;
+/// use iroh_live_node::PeerGroupOptions;
 ///
 /// let group = node.peer_group_with(
 ///     "party",

@@ -205,7 +205,10 @@ pub use self::{
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},
     node::{DECIDE_TIMEOUT, Node, NodeConfig},
     peer_area::{PeerArea, PeerAreas},
-    peer_group::PeerGroup,
+    peer_group::{
+        DirectLan, HintError, LinkView, PeerGroup, PeerGroupOptions, SiteContext, SiteId, SiteRule,
+        SiteView,
+    },
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, PublishBuilder, WeakPublication},
     relay::{MediaRelayConfig, MediaRelayLink, MediaRelayMode, MediaRelayStatus, Refusal},

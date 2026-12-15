@@ -105,7 +105,7 @@ pub enum Via {
     /// one, such as after the publisher restarts. Elsewhere it reads over
     /// sessions, and waits a few seconds for a trusted media relay if the
     /// publisher cannot serve the path. With
-    /// [site forwarding](crate::peer_group::PeerGroupOptions::with_site_forwarding)
+    /// [site forwarding](crate::PeerGroupOptions::with_site_forwarding)
     /// a read of a member reads over the site's ingress for the member
     /// first, and moves to it once there is one.
     #[default]

@@ -7,7 +7,7 @@ use iroh_live_node::{
     NodeConfig,
     test_util::{TestNode, step},
 };
-use iroh_live_rooms::{Room, RoomService, RoomState, RoomTicket};
+use iroh_live_rooms::{JoinOptions, Room, RoomService, RoomState, RoomTicket};
 use n0_watcher::Watcher;
 
 /// A [`TestNode`] with rooms, whose router accepts both.
@@ -50,6 +50,21 @@ impl Peer {
         step(
             "timed out joining",
             self.rooms.join(ticket, Some(name.to_owned())),
+        )
+        .await
+        .expect("failed to join the room")
+    }
+
+    /// Joins the room `ticket` names under `name`, with `options`.
+    pub(crate) async fn join_with(
+        &self,
+        ticket: &RoomTicket,
+        name: &str,
+        options: JoinOptions,
+    ) -> Room {
+        step(
+            "timed out joining",
+            self.rooms.join_with(ticket, Some(name.to_owned()), options),
         )
         .await
         .expect("failed to join the room")
