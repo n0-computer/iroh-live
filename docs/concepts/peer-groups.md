@@ -118,11 +118,80 @@ Each root and its publications stay with one peer group:
   `RootOverlap` while one lives there, and with `PeerGroupMismatch`
   while a publication of an ended one is still alive under the root.
 
+## Site forwarding
+
+A peer group is a full mesh: every member reads every other member over a
+session with that member. Members behind one network egress, such as an
+office or a household, then each pull their own copy of every remote
+broadcast over the same uplink. With site forwarding on, the members of
+one site agree, for each remote member, on one of them that downloads that
+member's broadcasts once and serves them to the rest of the site over the
+LAN. The API calls that member the site's *ingress* for the remote member.
+It needs nothing outside the group, and nothing changes for a member alone
+at its site. Site forwarding is experimental and off by default.
+
+Turn it on when you create the peer group, and carry each member's hint to
+the others over your app's own messages, which must tell the receiver who
+sent each hint:
+
+```rust,no_run
+use iroh::EndpointId;
+use iroh_live::{Node, node::PeerGroupOptions};
+
+fn join(node: &Node, members: Vec<EndpointId>) -> Result<(), Box<dyn std::error::Error>> {
+    let options = PeerGroupOptions::default().with_site_forwarding(true);
+    let group = node.peer_group_with("party", options)?;
+    group.set_members(members);
+    // Send `group.local_hint()` to the others whenever it changes, and hand
+    // each hint you receive from `member` to `group.apply_hint(member, &hint)`.
+    Ok(())
+}
+```
+
+Rooms carry the hints over their gossip: join with
+`RoomService::join_with(&ticket, name, JoinOptions::default().with_site_forwarding(true))`.
+Reads need no change. Under the root, `Via::Any`, the default, first
+tries the member of the site that serves the remote member's broadcasts,
+then the remote member itself, then a trusted media relay. A read that had
+to fall back moves to the serving member once it serves the broadcast. A
+member on a metered or slow link can take part in its site without ever
+being picked to serve the others: pass `with_ingress(false)` on
+`PeerGroupOptions` or `JoinOptions`.
+
+Who shares a site is the *site rule's* call. The built-in `DirectLan` names
+the site after the node's public IPv4 address, and admits a member only
+while the session with it runs directly to a LAN address, or to a global
+IPv6 address in the node's own `/64`. An address cannot tell a LAN from a
+VPN, a cloud network, a container bridge, a shared Wi-Fi or a `/64` a
+provider shares between customers, so `DirectLan` admits members there too.
+Pass your own `SiteRule` with `with_site_rule` when your app knows better,
+such as from a list of the devices at each office. A member's hint only
+says which site it claims, and the node picks its ingress only among the
+members its own rule admits.
+
+Site forwarding and trusted media relays work together: an ingress reads a
+remote member like any other read, so with a trusted media relay attached
+it may pull from the relay, and it still serves its site over the LAN.
+Site forwarding cuts what each site's uplink carries, and a media relay
+cuts what each publisher uploads.
+
 ## Trust
 
 A peer group rests on these assumptions:
 
 - Members are trusted with each other's media.
+- With site forwarding on, the members the site rule admits are trusted
+  with the remote broadcasts they forward: an ingress can withhold or
+  alter what it serves, and announce broadcast names the remote member
+  never published, all under that member's paths. It reads the remote
+  member as any of its own reads, so through the media relays it trusts,
+  not those the reader trusts. Reads fall back to the member only when the
+  ingress stops serving, not when it serves altered media. Each member
+  still publishes only at its own paths, and a node lets its ingress
+  publish only the remote members' paths it reads through that ingress.
+- Every member is willing to be an ingress, and the choice spreads the
+  remote members evenly only over honest ids: someone on the LAN with many
+  admitted ids can draw more of the site's reads to them.
 - The member list is trusted. Each node trusts its own list, and nothing
   checks that two members hold the same one.
 - Media relays see a peer group's media only when trusted for its root.

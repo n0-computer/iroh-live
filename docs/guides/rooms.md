@@ -210,7 +210,11 @@ catalog, such as one of `build_value`, apart from one whose catalog is late.
   can join, announce itself, and read the members' room broadcasts.
 - No server mixes the media. Without a trusted media relay, every member
   sends its media to each member that shows it, so such rooms suit small
-  groups.
+  groups. Members that share a network can share the download too: join
+  with `JoinOptions::default().with_site_forwarding(true)` and, for each
+  remote member, one member per site downloads its media once and serves it
+  to the others (see
+  [site forwarding](../concepts/peer-groups.md#site-forwarding)).
 - Members send room broadcasts only to media relays they attached as
   trusted for the room's root
   (`MediaRelayConfig::with_trusted_prefix(ticket.room_id().prefix())`), which
