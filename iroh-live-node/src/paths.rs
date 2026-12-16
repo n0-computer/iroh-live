@@ -476,7 +476,7 @@ mod tests {
             assert!(text.is_ascii(), "{text}");
             let parsed: BroadcastTicket = text.parse().expect(&text);
             assert_eq!(parsed, ticket, "{name}");
-            assert_eq!(parsed.peer(), peer);
+            assert_eq!(parsed.publisher(), peer);
             assert_eq!(
                 live_paths.peer_and_name(parsed.path()),
                 Some((peer, name)),

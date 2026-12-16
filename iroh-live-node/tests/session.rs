@@ -9,7 +9,7 @@ use common::{
     session_with, stays_pending, step, subscription,
 };
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, LivePaths, NodeConfig, Session, Source, policy,
+    Audience, Direction, Error, Grant, LivePaths, NodeConfig, Session, Via, policy,
 };
 use moq_net::{
     SessionError, broadcast,
@@ -464,7 +464,7 @@ async fn a_direct_read_moves_to_another_session_with_the_publisher() {
 
     let direct = step(
         "bob reads alice directly",
-        bob.node.subscribe(path.as_str()).source(Source::Direct),
+        bob.node.subscribe(path.as_str()).via(Via::Direct),
     )
     .await
     .expect("the direct subscribe failed");
@@ -533,7 +533,7 @@ async fn a_session_never_reads_a_peer_copying_its_peers_identity() {
         .expect("bob's dial failed");
     let identity = step(
         "alice's identity",
-        alice.node.origin().request(path.as_str(), None),
+        alice.node.route_table().request(path.as_str(), None),
     )
     .await
     .expect("alice serves her path")
@@ -562,7 +562,7 @@ async fn a_session_never_reads_a_peer_copying_its_peers_identity() {
     .await;
     step("bob's table serves the forgery", async {
         loop {
-            if let Ok(served) = bob.node.origin().request(path.as_str(), None).await
+            if let Ok(served) = bob.node.route_table().request(path.as_str(), None).await
                 && try_read_counter(&served).await.is_some_and(|n| n >= FORGED)
             {
                 return;
@@ -577,7 +577,7 @@ async fn a_session_never_reads_a_peer_copying_its_peers_identity() {
         bob.node
             .subscribe(path.as_str())
             .from(alice.id())
-            .source(Source::Direct),
+            .via(Via::Direct),
     )
     .await
     .expect("the session's subscribe failed");
@@ -641,12 +641,7 @@ async fn a_session_waits_for_its_peer_past_an_impostor_that_announced_first() {
         .expect("bob's dial failed");
     let subscribing = {
         let (node, path, alice) = (bob.node.clone(), path.clone(), alice.id());
-        tokio::spawn(async move {
-            node.subscribe(path)
-                .from(alice)
-                .source(Source::Direct)
-                .await
-        })
+        tokio::spawn(async move { node.subscribe(path).from(alice).via(Via::Direct).await })
     };
     tokio::time::sleep(QUIET).await;
     assert!(
@@ -769,7 +764,7 @@ async fn a_direct_read_ends_once_the_publisher_withdraws_the_path() {
         bob.node
             .subscribe(publication.path())
             .from(alice.id())
-            .source(Source::Direct),
+            .via(Via::Direct),
     )
     .await
     .expect("the direct subscribe failed");
@@ -798,7 +793,7 @@ async fn a_redialing_direct_read_survives_the_end_of_its_session() {
         "bob reads alice directly",
         bob.node
             .subscribe(alice.path("cam"))
-            .source(Source::Direct)
+            .via(Via::Direct)
             .redial(),
     )
     .await
@@ -829,6 +824,44 @@ async fn a_redialing_direct_read_survives_the_end_of_its_session() {
     bob.shutdown().await;
 }
 
+/// A route-table read with `redial` dials the owner again once its only session ends.
+#[tokio::test]
+#[traced_test]
+async fn a_redialing_route_table_read_survives_the_end_of_its_session() {
+    let alice = Peer::spawn().await;
+    let bob = Peer::spawn().await;
+    let _cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+
+    let read = step(
+        "bob reads alice",
+        bob.node.subscribe(alice.path("cam")).redial(),
+    )
+    .await
+    .expect("the subscribe failed");
+    let first = read.broadcast();
+    read_counter(&first).await;
+
+    step("alice's session", session_with(&alice.node, bob.id()))
+        .await
+        .close(SessionError::Cancel.into());
+    step("bob redials alice", async {
+        while read.broadcast().is_clone(&first) || read.broadcast().is_closed() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    read_counter(&read.broadcast()).await;
+    stays_pending(
+        "the read ended despite the redial",
+        Duration::from_secs(3),
+        read.closed(),
+    )
+    .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
 /// A direct read with `redial` ends when the redialed session does not serve the path.
 #[tokio::test]
 #[traced_test]
@@ -841,7 +874,7 @@ async fn a_redialing_direct_read_ends_when_the_new_session_does_not_serve_the_pa
         "bob reads alice directly",
         bob.node
             .subscribe(alice.path("cam"))
-            .source(Source::Direct)
+            .via(Via::Direct)
             .redial(),
     )
     .await

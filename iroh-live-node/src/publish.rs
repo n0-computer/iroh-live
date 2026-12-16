@@ -760,7 +760,7 @@ mod tests {
         let cam: Publication = node.publish("cam").build().expect("publish");
         assert_eq!(cam.path().as_str(), format!("live/{}/cam", node.id()));
         assert_eq!(audience_at(&node, cam.path()), Some(AudienceKind::Granted));
-        assert_eq!(cam.ticket().peer(), node.id());
+        assert_eq!(cam.ticket().publisher(), node.id());
         assert_eq!(cam.ticket().path(), cam.path());
         assert_eq!(
             node.ticket_for(node.id(), "cam").expect("a ticket"),
@@ -865,7 +865,7 @@ mod tests {
     #[tokio::test]
     async fn the_body_exists_before_the_broadcast_is_announced() {
         let node = node(NodeConfig::default()).await;
-        let mut announced = node.origin().announced();
+        let mut announced = node.route_table().announced();
         let publication = node
             .publish("catalog")
             .build_with(|producer| {

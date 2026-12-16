@@ -344,7 +344,7 @@ Alice's policy grants. `NodeConfig::with_publish_own_paths()` adds each
 admitted peer's own paths to the policy's grant, so it composes with any
 policy.
 
-Reads keep impersonation out too. A `Source::Direct` read sends every
+Reads keep impersonation out too. A `Via::Direct` read sends every
 request over a session with the publisher, never through the route table,
 and checks that the peer's grant lets it publish the path. Every read under a
 peer group's root, `Room::subscribe` included, does the same over the
@@ -454,7 +454,7 @@ so a chain may carry grants for other services alongside.
 
 ### How a token travels
 
-`ConnectOptions::token` goes in the MoQ SETUP of moq-lite-07, the only version
+`ConnectOpts::token` goes in the MoQ SETUP of moq-lite-07, the only version
 iroh peers speak, as an out-of-band token. Clients outside iroh on older
 versions, which have no token field in their SETUP, put it in the setup path
 as `?jwt=` or `?token=` instead.
@@ -662,4 +662,4 @@ Which type to use for each goal:
 | show a broadcast to a peer group's members | `.to_peer_group(&group)`, experimental |
 | change who sees a broadcast | update the `Peers` set, or `Publication::set_audience` |
 | play a ticket under any policy | `Node::subscribe_ticket` |
-| present a token when dialing | `ConnectOptions::token`, or `RelayConfig::tokens` for a media relay |
+| present a token when dialing | `ConnectOpts::token`, or `RelayConfig::tokens` for a media relay |

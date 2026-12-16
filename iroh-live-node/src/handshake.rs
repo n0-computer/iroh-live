@@ -8,7 +8,7 @@ use n0_error::e;
 use tracing::{info, warn};
 
 use crate::{
-    ConnectOptions, Direction, Error, Grant, SessionRequest,
+    ConnectOpts, Direction, Error, Grant, SessionRequest,
     admission::authorize,
     node::Shared,
     state::{Authorized, served},
@@ -31,7 +31,7 @@ pub(crate) fn node_id(id: &EndpointId) -> NodeId {
     NodeId::new(value.max(1)).expect("at least one")
 }
 
-/// Authorizes `auth` for what a direct session with `peer` may see now, under `authorization`.
+/// Authorizes `auth` for what a direct session with `peer` may see now, under `grant`.
 ///
 /// Called before the session starts, so its first announcements already keep
 /// to the grant. The node re-authorizes it as its publications change.
@@ -42,9 +42,9 @@ pub(crate) fn authorize_direct(
     auth: &auth::Handle,
     peer: EndpointId,
     forwarder: bool,
-    authorization: &Grant,
+    grant: &Grant,
 ) {
-    let authorized = Authorized::new(authorization.clone());
+    let authorized = Authorized::new(grant.clone());
     let view = shared.state.lock().expect("poisoned").direct_link_grant(
         &peer,
         forwarder,
@@ -56,7 +56,7 @@ pub(crate) fn authorize_direct(
 /// Returns where a session writes what its peer announces.
 ///
 /// That is the route table, tagged [`origin::Link::Peer`] and scoped to
-/// everything: the session's authorization is the only gate, so a grant that
+/// everything: the session's grant is the only gate, so a grant that
 /// widens later, as a ticket claim does, takes effect on the live session.
 pub(crate) fn subscriber(shared: &Shared) -> origin::Producer {
     shared.table.clone().with_link(origin::Link::Peer)
@@ -70,29 +70,29 @@ pub(crate) struct SessionParts {
     pub(crate) connection: Connection,
     pub(crate) direction: Direction,
     /// What the policy decided for the session before the handshake.
-    pub(crate) authorization: Grant,
+    pub(crate) grant: Grant,
     /// The count of `Node::reauthorize` calls before that decision started.
     pub(crate) reauthorized: u64,
     pub(crate) request: SessionRequest,
     pub(crate) moq: moq_net::Session,
     pub(crate) driver: moq_net::Driver,
-    /// The session's authorization, which the node keeps up to date.
+    /// The session's grant, which the node keeps up to date.
     pub(crate) auth: auth::Handle,
 }
 
 /// Dials `peer` and completes the MoQ handshake as the client.
 ///
-/// Asks the node's policy first. The session's authorization is in place
+/// Asks the node's policy first. The session's grant is in place
 /// before the handshake, so the dialed peer sees only what its grant and the
 /// audiences let it see, as an accepted one does.
 pub(crate) async fn dial_session(
     shared: Arc<Shared>,
     peer: EndpointAddr,
-    options: ConnectOptions,
+    options: ConnectOpts,
 ) -> Result<SessionParts, Error> {
     let peer_id = peer.id;
     let request = SessionRequest::new(options.path.as_deref().unwrap_or_default());
-    let (authorization, reauthorized) = authorize(&shared, peer_id, &request, Direction::Dialed)
+    let (grant, reauthorized) = authorize(&shared, peer_id, &request, Direction::Dialed)
         .await
         .map_err(|source| {
             info!(reason = source.reason(), code = %source.code(), "the policy rejected the dial");
@@ -103,7 +103,7 @@ pub(crate) async fn dial_session(
             .await?;
     let connection = transport.connection().clone();
     let auth = auth::Handle::new();
-    authorize_direct(&shared, &auth, peer_id, false, &authorization);
+    authorize_direct(&shared, &auth, peer_id, false, &grant);
     let (moq, driver) = client_handshake(
         transport,
         &options,
@@ -125,7 +125,7 @@ pub(crate) async fn dial_session(
         forwarder: false,
         connection,
         direction: Direction::Dialed,
-        authorization,
+        grant,
         reauthorized,
         request,
         moq,
@@ -144,7 +144,7 @@ pub(crate) async fn dial_session(
 /// accepting side does.
 pub(crate) async fn client_handshake(
     transport: transport::Transport,
-    options: &ConnectOptions,
+    options: &ConnectOpts,
     forwarder: bool,
     peer: EndpointId,
     publish: &origin::Consumer,

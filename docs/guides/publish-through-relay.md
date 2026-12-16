@@ -94,12 +94,12 @@ a JWT or an rcan chain, which the link presents through
 ## Reading from a media relay
 
 A viewer with a media relay attached with the default config reaches a
-broadcast on it with `Source::Relays`, or with the default `Source::Any` to
+broadcast on it with `Via::Relays`, or with the default `Via::Any` to
 also try a direct session with the publisher the path names:
 
 ```rust,no_run
 use iroh::EndpointId;
-use iroh_live::{Node, Source, RelayConfig, Subscription, node::RelayLink};
+use iroh_live::{Node, Via, RelayConfig, Subscription, node::RelayLink};
 
 async fn read_via_relay(
     node: &Node,
@@ -108,7 +108,7 @@ async fn read_via_relay(
 ) -> Result<(RelayLink, Subscription), Box<dyn std::error::Error>> {
     // Stays attached until `detach` or the node shuts down.
     let link = node.attach_relay(RelayConfig::iroh(relay))?;
-    let subscription = node.subscribe(path).source(Source::Relays).await?;
+    let subscription = node.subscribe(path).via(Via::Relays).await?;
     Ok((link, subscription))
 }
 ```

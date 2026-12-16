@@ -324,10 +324,10 @@ pub(crate) fn requested_ticket(
             (name, ticket)
         }
     };
-    if !may_claim(paths, &ticket.peer(), ticket.path().as_str()) {
+    if !may_claim(paths, &ticket.publisher(), ticket.path().as_str()) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
-            peer: ticket.peer(),
+            peer: ticket.publisher(),
         }));
     }
     Ok(Some((name, ticket)))
@@ -470,7 +470,7 @@ mod tests {
         let (_, found) = requested_ticket(&format!("/{ticket}"), &*paths::default_paths())
             .expect("an owned ticket")
             .expect("a ticket");
-        assert_eq!(found.peer(), peer);
+        assert_eq!(found.publisher(), peer);
 
         let forged = BroadcastTicket::at(mallory, own);
         let err = requested_ticket(&format!("/{forged}"), &*paths::default_paths())

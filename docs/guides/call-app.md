@@ -140,7 +140,7 @@ impl App {
             Some(ticket) => {
                 let calls = side.calls.clone();
                 State::Connecting(Pending::spawn(ctx, async move {
-                    calls.call(ticket.peer()).await
+                    calls.call(ticket.publisher()).await
                 }))
             }
             None => wait(ctx, &side.calls),

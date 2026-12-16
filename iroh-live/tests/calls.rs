@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, Grant, LivePaths, NodeConfig, PathConvention, Publication, RelayConfig, Source,
+    Audience, Grant, LivePaths, NodeConfig, PathConvention, Publication, RelayConfig, Via,
     calls::{Call, CallService, Error, HangUpReason},
     policy::{Open, Policy},
 };
@@ -94,7 +94,7 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
         "read the side",
         b.node
             .subscribe(a.calls.ticket().path())
-            .source(Source::Direct)
+            .via(Via::Direct)
             .into_future(),
     )
     .await
@@ -454,7 +454,7 @@ async fn calls_interoperate_with_a_raw_path_caller() {
 
     // The raw side reads b's side once b rang it back.
     let path = live_paths.path_for(b.id(), "call").expect("a path");
-    step("raw subscribes", raw.subscribe(path).source(Source::Direct))
+    step("raw subscribes", raw.subscribe(path).via(Via::Direct))
         .await
         .expect("raw subscribe");
 
@@ -477,7 +477,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
 
     // The raw side sees a's side appear, publishes its own, and reads a's.
     let a_side = live_paths.path_for(a.id(), "call").expect("a path");
-    let mut announced = raw.origin().announced();
+    let mut announced = raw.route_table().announced();
     step("ring", async {
         while let Some(event) = announced.next().await {
             if let moq_net::announce::Event::Present(announce) = event
@@ -493,12 +493,9 @@ async fn calls_interoperate_with_a_raw_path_callee() {
         .to_peers([a.id()])
         .build()
         .expect("publish the raw side");
-    step(
-        "raw subscribes",
-        raw.subscribe(a_side).source(Source::Direct),
-    )
-    .await
-    .expect("raw subscribe");
+    step("raw subscribes", raw.subscribe(a_side).via(Via::Direct))
+        .await
+        .expect("raw subscribe");
 
     let call = step("call", placed).await.expect("task").expect("call");
     assert_eq!(call.peer(), raw.id());
@@ -647,7 +644,7 @@ async fn the_call_service_closes_with_its_node() {
 async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
     let (a, b) = (Peer::start().await, Peer::start().await);
     let ticket = b.calls.ticket();
-    assert_eq!(ticket.peer(), b.id());
+    assert_eq!(ticket.publisher(), b.id());
     assert_eq!(
         ticket.path(),
         b.node
@@ -656,7 +653,7 @@ async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
             .path()
     );
 
-    a.calls.ring(ticket.peer());
+    a.calls.ring(ticket.publisher());
     let ringing = step("b rings", b.calls.next_ring()).await;
     assert_eq!(ringing, Some(a.id()));
 }

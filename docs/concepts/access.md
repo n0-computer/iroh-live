@@ -112,7 +112,7 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   the media relay admits. Attach only media relays that keep each publisher
   to its own paths. `iroh-live-relay` admits anyone when it is open, and
   only token holders and its public area when it is private.
-- A read that trusts no media relay subscribes with `Source::Direct`, which
+- A read that trusts no media relay subscribes with `Via::Direct`, which
   takes the broadcast only over a session with its publisher. Under a peer
   group's root every read goes over the member's session, or that of a
   media relay attached as trusted.

@@ -51,7 +51,7 @@ These docs use each term below in one meaning only.
 | Session | A MoQ connection with one peer: another node, or a media relay that dialed in to pull. See [Nodes, sessions and routes](../advanced/nodes.md#sessions) |
 | Session grant | A peer's grant on one session: the policy's grant plus ticket claims and peer group membership, after the clamp |
 | Simulcast | Encoding one source as several renditions at once, which makes a ladder |
-| Source | Which routes may serve a `Node::subscribe`: any, only the publisher's own sessions, or only attached media relays. See [Nodes, sessions and routes](../advanced/nodes.md#sources) |
+| Via | Which routes may serve a `Node::subscribe`: any, only the publisher's own sessions, or only attached media relays. See [Nodes, sessions and routes](../advanced/nodes.md#sources) |
 | Ticket | A string that names a broadcast (`BroadcastTicket`) or a room (`RoomTicket`). A call ticket is a broadcast ticket. See [Paths and tickets](../concepts/paths.md#broadcast-tickets) |
 | Ticket claim | A path, and every path beneath it, that `Node::subscribe_ticket` lets a ticket's publisher publish, while the subscription lives. See [Access control](../concepts/access.md) |
 | Track | One stream inside a broadcast: a rendition, the audio, or data |

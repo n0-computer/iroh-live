@@ -54,7 +54,7 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, BroadcastTicket, Node, Publication, Session, Source, Subscription, WeakPublication,
+    Audience, BroadcastTicket, Node, Publication, Session, Subscription, Via, WeakPublication,
 };
 use moq_net::{
     Path, broadcast,
@@ -391,7 +391,7 @@ impl<B> CallService<B> {
     /// Returns the ticket that a peer uses to call this node.
     ///
     /// It names this node's side. The caller passes the ticket's
-    /// [`peer`](BroadcastTicket::peer) to [`call`](Self::call).
+    /// [`publisher`](BroadcastTicket::publisher) to [`call`](Self::call).
     #[must_use]
     pub fn ticket(&self) -> BroadcastTicket {
         self.side.ticket()
@@ -454,7 +454,7 @@ impl<B> CallService<B> {
     /// relay.
     async fn subscribe(&self, mut pending: Pending, peer: EndpointId) -> Result<Call, Error> {
         let path = self.inner.node.path_for(peer, CALL)?;
-        let read = self.inner.node.subscribe(path).source(Source::Direct);
+        let read = self.inner.node.subscribe(path).via(Via::Direct);
         let subscription = select! {
             biased;
             () = self.inner.closed.cancelled() => return Err(e!(Error::Closed)),
@@ -598,7 +598,7 @@ async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
     let local_id = node.id();
     // A route that no session reaches stays in the table as unavailable, so
     // a side counts only while a route serves it.
-    let mut routes = node.origin().routes();
+    let mut routes = node.route_table().routes();
     let node_closed = node.closed();
     tokio::pin!(node_closed);
     let withdrawn = side.withdrawn();

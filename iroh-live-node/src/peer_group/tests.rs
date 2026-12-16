@@ -10,7 +10,7 @@ use n0_watcher::Watcher;
 use super::{PeerGroup, PeerGroupId};
 use crate::{
     Audience, Error, Grant, LinkKind, NodeConfig, Publication, RelayConfig, RelayLink, RelayStatus,
-    Source,
+    Via,
     policy::Open,
     publish::AudienceKind,
     test_util::{TestNode, eventually, routed, step},
@@ -62,7 +62,7 @@ async fn a_pending_relay_read_ends_with_its_peer_group() {
     let path = group.path_for(owner, "cam").unwrap();
     let _trusted = attach_trusted(&a, &relay);
     let _other = attach(&a, &other);
-    let mut read = a.node.subscribe(&path).source(Source::Relays).into_future();
+    let mut read = a.node.subscribe(&path).via(Via::Relays).into_future();
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut read)
             .await
@@ -363,7 +363,7 @@ async fn a_forging_member_never_answers_a_read_of_another_member() {
     )
     .await
     .expect_err("carol may not announce bob's path to alice");
-    assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+    assert!(matches!(err, Error::PublisherMismatch { .. }), "{err:#}");
 
     let _cam: Publication = bob
         .node
@@ -460,7 +460,10 @@ async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
         )
         .await
         .expect_err("carol may not announce bob's path to alice");
-        assert!(matches!(err, Error::NotOwner { .. }), "{above:?}: {err:#}");
+        assert!(
+            matches!(err, Error::PublisherMismatch { .. }),
+            "{above:?}: {err:#}"
+        );
         // The read refused before dialing, so check the grant of a session.
         step("alice dials carol", alice.node.connect(carol.id()))
             .await
@@ -471,7 +474,7 @@ async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
         assert!(carols.publish.matches(own.as_str()), "{above:?}");
         let err = step(
             "alice reads the path from relays",
-            alice.node.subscribe(&path).source(Source::Relays),
+            alice.node.subscribe(&path).via(Via::Relays),
         )
         .await
         .expect_err("no media relay carries a peer group's broadcast");
@@ -568,7 +571,7 @@ fn attach_trusted(node: &TestNode, relay: &TestNode) -> RelayLink {
     node.node.attach_relay(config).expect("attach")
 }
 
-/// A trusted media relay serves a member's path, with the default source and with `Source::Relays`.
+/// A trusted media relay serves a member's path, with the default source and with `Via::Relays`.
 #[tokio::test]
 #[traced_test]
 async fn a_trusted_relay_serves_a_members_path() {
@@ -581,10 +584,10 @@ async fn a_trusted_relay_serves_a_members_path() {
     let _cam = publish_at(&relay, path.as_str(), Audience::Granted).expect("publish");
     let link = attach_trusted(&alice, &relay);
 
-    for source in [None, Some(Source::Relays)] {
+    for source in [None, Some(Via::Relays)] {
         let builder = alice.node.subscribe(&path);
         let builder = match source {
-            Some(source) => builder.source(source),
+            Some(source) => builder.via(source),
             None => builder,
         };
         let read = step("alice reads bob's path through the relay", builder)
@@ -621,10 +624,10 @@ async fn an_untrusted_relay_never_serves_a_members_path() {
     let _trusted = attach_trusted(&alice, &trusted);
     routed(&alice.node, path.as_str()).await;
 
-    for source in [Source::Any, Source::Relays] {
+    for source in [Via::Any, Via::Relays] {
         let read = tokio::time::timeout(
             Duration::from_secs(3),
-            alice.node.subscribe(&path).source(source),
+            alice.node.subscribe(&path).via(source),
         )
         .await;
         assert!(
@@ -851,7 +854,7 @@ async fn a_read_from_relays_never_takes_a_direct_route() {
 
     let read = tokio::time::timeout(
         Duration::from_secs(3),
-        alice.node.subscribe(cam.path()).source(Source::Relays),
+        alice.node.subscribe(cam.path()).via(Via::Relays),
     )
     .await;
     assert!(
@@ -862,7 +865,7 @@ async fn a_read_from_relays_never_takes_a_direct_route() {
     let _copy = publish_at(&relay, cam.path().as_str(), Audience::Granted).expect("publish");
     let read = step(
         "alice reads the relay's copy",
-        alice.node.subscribe(cam.path()).source(Source::Relays),
+        alice.node.subscribe(cam.path()).via(Via::Relays),
     )
     .await
     .expect("subscribe");

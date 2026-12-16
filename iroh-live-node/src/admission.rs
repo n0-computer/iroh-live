@@ -22,10 +22,10 @@ use crate::{
     transport::{self, HANDSHAKE_TIMEOUT},
 };
 
-/// How to dial a peer with [`Node::connect_with`](crate::Node::connect_with).
+/// How to dial a peer with [`Node::connect_with_opts`](crate::Node::connect_with_opts).
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
-pub struct ConnectOptions {
+pub struct ConnectOpts {
     /// A token to present in the MoQ SETUP.
     ///
     /// The accepting node reads it as [`SessionRequest::token`]. Its `Debug`
@@ -51,12 +51,12 @@ pub struct ConnectOptions {
     pub quic: iroh::endpoint::ConnectOptions,
 }
 
-impl ConnectOptions {
+impl ConnectOpts {
     /// Returns these options with `token` presented to the peer.
     ///
     /// The token reaches the peer only on a new session: a connect that joins
     /// a live session or a dial in flight keeps that session's token (see
-    /// [`Node::connect_with`](crate::Node::connect_with)).
+    /// [`Node::connect_with_opts`](crate::Node::connect_with_opts)).
     #[must_use]
     pub fn with_token(mut self, token: Token) -> Self {
         self.token = Some(token);
@@ -120,7 +120,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
             return Err(e!(Error::ShutDown));
         }
     };
-    let (authorization, reauthorized) = match decided {
+    let (grant, reauthorized) = match decided {
         Ok(decided) => decided,
         Err(rejection) => {
             info!(
@@ -137,9 +137,9 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         handshake.close(SessionError::Cancel.into());
         return Err(e!(Error::ShutDown));
     }
-    info!(peer = %peer.fmt_short(), grant = ?authorization, "admitting session");
+    info!(peer = %peer.fmt_short(), grant = ?grant, "admitting session");
     let auth = handshake.auth();
-    authorize_direct(shared, &auth, peer, forwarder, &authorization);
+    authorize_direct(shared, &auth, peer, forwarder, &grant);
     let handshake = handshake
         .with_publisher(served(&shared.table, origin::Link::Peer))
         .with_peer_node(node_id(&peer))
@@ -157,7 +157,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         forwarder,
         connection,
         direction: Direction::Accepted,
-        authorization,
+        grant,
         reauthorized,
         request,
         moq,
@@ -170,7 +170,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
 
 /// Decides a new session with `peer`, opened in `direction`.
 ///
-/// Returns the authorization and the count of `Node::reauthorize` calls
+/// Returns the grant and the count of `Node::reauthorize` calls
 /// before the decision started, which the session compares when it
 /// registers.
 pub(crate) async fn authorize(
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn connect_options_debug_hides_the_token() {
-        let options = ConnectOptions::default().with_token("secret.jwt".parse().expect("a token"));
+        let options = ConnectOpts::default().with_token("secret.jwt".parse().expect("a token"));
         let debug = format!("{options:?}");
         assert!(!debug.contains("secret"), "{debug}");
     }

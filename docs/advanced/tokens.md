@@ -129,7 +129,7 @@ let cam: Publication<LocalBroadcast> = device.publish_at("spaces/alice/bob/cam")
 # }
 ```
 
-The device presents the encoded chain with `ConnectOptions::with_token` when it
+The device presents the encoded chain with `ConnectOpts::with_token` when it
 dials. [`iroh-live-node/examples/delegated_publisher.rs`](../../iroh-live-node/examples/delegated_publisher.rs)
 issues, delegates and presents a chain, with both sides in one process:
 

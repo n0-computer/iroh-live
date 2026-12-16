@@ -13,7 +13,7 @@ use common::{
 };
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, NodeConfig, RelayConfig, Session, Source,
+    Audience, Direction, Error, Grant, NodeConfig, RelayConfig, Session, Via,
     policy::{self, PeerRequest, Rejection},
 };
 use moq_net::{Path, Prefix, Prefixes};
@@ -118,7 +118,7 @@ async fn a_ticket_for_an_unowned_path_resolves_through_the_session_grant() {
     // No session with alice exists yet, so this read dials her.
     let _cold = step(
         "a cold ticket",
-        bob.node.subscribe_ticket(&ticket).source(Source::Direct),
+        bob.node.subscribe_ticket(&ticket).via(Via::Direct),
     )
     .await
     .expect("the session grant covers the path");
@@ -127,7 +127,7 @@ async fn a_ticket_for_an_unowned_path_resolves_through_the_session_grant() {
         bob.node
             .subscribe(granted.publication.path())
             .from(alice.id())
-            .source(Source::Direct),
+            .via(Via::Direct),
     )
     .await
     .expect("the session grant covers the path");
@@ -137,7 +137,7 @@ async fn a_ticket_for_an_unowned_path_resolves_through_the_session_grant() {
         "an ungranted ticket",
         bob.node
             .subscribe_ticket(&ungranted.publication.ticket())
-            .source(Source::Direct),
+            .via(Via::Direct),
     )
     .await;
     assert!(
@@ -169,7 +169,7 @@ async fn a_ticket_read_from_relays_claims_nothing() {
     let read = tokio::spawn({
         let node = bob.node.clone();
         async move {
-            let _ = node.subscribe_ticket(&ticket).source(Source::Relays).await;
+            let _ = node.subscribe_ticket(&ticket).via(Via::Relays).await;
         }
     });
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -315,7 +315,7 @@ async fn a_grant_over_the_live_paths_never_lets_a_peer_forge_another() {
         .await
         .expect_err("carol may not announce bob's path to alice");
         assert!(
-            matches!(err, Error::NotOwner { .. }),
+            matches!(err, Error::PublisherMismatch { .. }),
             "{prefixes:?}: {err:#}"
         );
         // The read refused before dialing, so check the grant of a session.
@@ -597,7 +597,7 @@ async fn a_forged_claim_reaches_nothing() {
     let mallory = Peer::spawn().await;
     let bob = viewer().await;
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
-    let mut announces = bob.node.origin().announced();
+    let mut announces = bob.node.route_table().announced();
 
     bob.node
         .claim_path(mallory.id(), publication.path())
@@ -627,7 +627,7 @@ async fn a_default_viewer_subscribes_to_a_ticket() {
     let bob = viewer().await;
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
     let ticket = publication.ticket();
-    assert_eq!(ticket.peer(), alice.id());
+    assert_eq!(ticket.publisher(), alice.id());
 
     let subscription = step("subscribe", bob.node.subscribe_ticket(&ticket))
         .await
@@ -770,7 +770,7 @@ async fn an_own_ticket_resolves_locally() {
 
 #[tokio::test]
 #[traced_test]
-async fn a_forged_ticket_fails_not_owner() {
+async fn a_forged_ticket_fails_publisher_mismatch() {
     let alice = Peer::spawn().await;
     let mallory = Peer::spawn().await;
     let bob = viewer().await;
@@ -779,7 +779,7 @@ async fn a_forged_ticket_fails_not_owner() {
     let err = step("subscribe", bob.node.subscribe_ticket(&forged))
         .await
         .expect_err("mallory does not own the path");
-    assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+    assert!(matches!(err, Error::PublisherMismatch { .. }), "{err:#}");
 
     alice.shutdown().await;
     mallory.shutdown().await;
@@ -994,27 +994,40 @@ async fn a_read_that_cannot_be_served_fails_at_once() {
         ),
         (
             "a direct read without a publisher",
-            node.subscribe("elsewhere/cam").source(Source::Direct),
+            node.subscribe("elsewhere/cam").via(Via::Direct),
         ),
         (
             "relays only on a path no peer owns, from a named peer",
-            node.subscribe(&board)
-                .from(alice.id())
-                .source(Source::Relays),
+            node.subscribe(&board).from(alice.id()).via(Via::Relays),
         ),
         (
             "relays only on a ticket for a path no peer owns",
-            node.subscribe_ticket(&ticket).source(Source::Relays),
+            node.subscribe_ticket(&ticket).via(Via::Relays),
         ),
         (
             "relays only under a root, beside a media relay that may not serve it",
-            node.subscribe(&member).source(Source::Relays),
+            node.subscribe(&member).via(Via::Relays),
+        ),
+        (
+            "redial on a read over media relays only",
+            node.subscribe(path_of(&alice, "cam"))
+                .via(Via::Relays)
+                .redial(),
+        ),
+        (
+            "redial on a read without a publisher",
+            node.subscribe(&board).redial(),
+        ),
+        (
+            "redial on a read of this node's own path",
+            node.subscribe(path_of(&carol, "cam")).redial(),
         ),
     ];
     for (what, read) in refused {
         let err = step(what, read).await.expect_err(what);
         let expected = match what {
-            "a publisher other than the owner" => matches!(err, Error::NotOwner { .. }),
+            "a publisher other than the owner" => matches!(err, Error::PublisherMismatch { .. }),
+            what if what.starts_with("redial") => matches!(err, Error::CannotRedial { .. }),
             _ => matches!(err, Error::NoRoute { .. }),
         };
         assert!(expected, "{what}: {err:#}");
@@ -1166,7 +1179,7 @@ async fn a_relay_read_retries_a_relay_that_failed_once() {
 
     let read = step(
         "subscribe",
-        carol.node.subscribe(path.as_str()).source(Source::Relays),
+        carol.node.subscribe(path.as_str()).via(Via::Relays),
     )
     .await
     .expect("the media relay serves the path on a later read");

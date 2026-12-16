@@ -416,11 +416,11 @@ async fn dial_impl(ticket: String, size: Size) -> Result<jlong> {
 
     // A busy callee answers only once its call ends, so give up as `irl call`
     // does.
-    let call = tokio::time::timeout(PEER_TIMEOUT, calls.call(ticket.peer()))
+    let call = tokio::time::timeout(PEER_TIMEOUT, calls.call(ticket.publisher()))
         .await
         .std_context("the peer did not answer")??;
     let player = play_call(&call, output.as_ref())?;
-    info!(peer = %ticket.peer().fmt_short(), "call connected");
+    info!(peer = %ticket.publisher().fmt_short(), "call connected");
 
     let mut session = SessionHandle::new();
     session.frames = Some(player.video_frames());

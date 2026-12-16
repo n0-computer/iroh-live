@@ -97,7 +97,7 @@ impl Node {
         }
         check_path(path)?;
         // Only the grant the peer holds now counts here: the policy is
-        // async, and a claim must not wait for it. A lapsed grant allows
+        // async, and a claim must not wait for it. A expired grant allows
         // nothing.
         let granted = || {
             let state = self.shared.state.lock().expect("poisoned");

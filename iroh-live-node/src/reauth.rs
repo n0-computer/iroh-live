@@ -79,23 +79,19 @@ enum Phase {
     },
 }
 
-/// Returns when `authorization` needs a new decision, if ever.
+/// Returns when `grant` needs a new decision, if ever.
 ///
 /// That is its expiry, but no earlier than `now` plus [`MIN_INTERVAL`].
 /// `wall` is the wall-clock time at `now`, since an expiry is a wall-clock
 /// time. A time beyond the clock's range is never.
-pub(crate) fn deadline_of(
-    authorization: &Grant,
-    now: Instant,
-    wall: SystemTime,
-) -> Option<Instant> {
-    let expires = expiry_of(authorization, now, wall)?;
+pub(crate) fn deadline_of(grant: &Grant, now: Instant, wall: SystemTime) -> Option<Instant> {
+    let expires = expiry_of(grant, now, wall)?;
     Some(expires.max(now + MIN_INTERVAL))
 }
 
-/// Returns when `authorization` expires on the monotonic clock, or `None` if beyond its range.
-fn expiry_of(authorization: &Grant, now: Instant, wall: SystemTime) -> Option<Instant> {
-    authorization
+/// Returns when `grant` expires on the monotonic clock, or `None` if beyond its range.
+fn expiry_of(grant: &Grant, now: Instant, wall: SystemTime) -> Option<Instant> {
+    grant
         .expires
         .and_then(|expires| now.checked_add(expires.duration_since(wall).unwrap_or_default()))
 }
@@ -107,16 +103,10 @@ impl Reauth {
     }
 
     /// Sets the deadline of `link` from the grant that just applied.
-    pub(crate) fn decided(
-        &mut self,
-        link: &LinkId,
-        authorization: &Grant,
-        now: Instant,
-        wall: SystemTime,
-    ) {
+    pub(crate) fn decided(&mut self, link: &LinkId, grant: &Grant, now: Instant, wall: SystemTime) {
         if let Some(entry) = self.sessions.get_mut(link) {
-            entry.deadline = deadline_of(authorization, now, wall);
-            entry.expires = expiry_of(authorization, now, wall);
+            entry.deadline = deadline_of(grant, now, wall);
+            entry.expires = expiry_of(grant, now, wall);
             entry.failures = 0;
         }
     }
@@ -171,10 +161,10 @@ impl Reauth {
 
     /// Asks for a new decision about every session whose deadline is at or before `now`.
     ///
-    /// Returns the sessions whose authorization expired, which lose their
+    /// Returns the sessions whose grant expired, which lose their
     /// rights until a new decision applies. A retry deadline before the
     /// expiry arms the expiry next, so a slow decision cannot hold an expired
-    /// authorization in force.
+    /// grant in force.
     pub(crate) fn expire(&mut self, now: Instant) -> Vec<LinkId> {
         let due: Vec<(LinkId, bool)> = self
             .sessions
@@ -187,9 +177,9 @@ impl Reauth {
             })
             .collect();
         let mut expired = Vec::new();
-        for (link, lapsed) in due {
+        for (link, has_expired) in due {
             self.request(&link);
-            if lapsed {
+            if has_expired {
                 expired.push(link);
             }
         }
@@ -260,10 +250,10 @@ mod tests {
         LinkId(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 
-    /// Registers the session `link` and applies `authorization` as its first decision.
-    fn admit(reauth: &mut Reauth, link: LinkId, authorization: &Grant, now: Instant) {
+    /// Registers the session `link` and applies `grant` as its first decision.
+    fn admit(reauth: &mut Reauth, link: LinkId, grant: &Grant, now: Instant) {
         reauth.register(link);
-        reauth.decided(&link, authorization, now, SystemTime::UNIX_EPOCH);
+        reauth.decided(&link, grant, now, SystemTime::UNIX_EPOCH);
     }
 
     fn expiring(after: Duration) -> Grant {
@@ -278,7 +268,7 @@ mod tests {
         let now = Instant::now();
         let wall = SystemTime::UNIX_EPOCH;
         let secs = Duration::from_secs;
-        let deadline = |authorization| deadline_of(&authorization, now, wall);
+        let deadline = |grant| deadline_of(&grant, now, wall);
 
         assert_eq!(deadline(Grant::everything()), None);
         assert_eq!(deadline(expiring(secs(5))), Some(now + secs(5)));
@@ -316,7 +306,7 @@ mod tests {
         assert_eq!(reauth.start(), Some(bob));
         assert_eq!(reauth.next_deadline(), Some(now + Duration::from_secs(10)));
 
-        // The decision is still running when the authorization expires.
+        // The decision is still running when the grant expires.
         assert_eq!(reauth.expire(now + Duration::from_secs(10)), [bob]);
         assert!(
             reauth.start().is_none(),

@@ -158,7 +158,7 @@ impl Fixture {
         let ticket = publication.ticket();
         let subscription = subscriber
             .subscribe(ticket.path())
-            .from(ticket.peer())
+            .from(ticket.publisher())
             .await
             .expect("failed to subscribe");
         let remote = subscription.remote_broadcast();

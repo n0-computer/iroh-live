@@ -326,7 +326,7 @@ impl CallApp {
     /// Leaves the scan screen first, so the publisher gets its camera back
     /// while the dial runs.
     pub(super) fn dial(&mut self, ctx: &egui::Context, ticket: BroadcastTicket) {
-        let peer = ticket.peer();
+        let peer = ticket.publisher();
         info!(peer = %peer.fmt_short(), "dialing");
         self.leave_scan();
         self.discard_pending();

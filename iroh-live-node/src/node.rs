@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, trace, warn};
 
 use crate::{
-    BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, LivePaths, PathConvention,
+    BroadcastTicket, ConnectOpts, Direction, Error, Grant, LinkId, LivePaths, PathConvention,
     PublishBuilder, RelayConfig, RelayLink, Session, SubscribeBuilder,
     actor::{Actor, ActorMessage},
     admission,
@@ -56,7 +56,7 @@ pub struct NodeConfig {
     /// request and token it opened with, so a peer's second session asks
     /// the policy again.
     ///
-    /// The node asks again about a live session when its authorization
+    /// The node asks again about a live session when its grant
     /// expires and on [`Node::reauthorize`], with
     /// [`Event::Reauthorize`](policy::Event::Reauthorize). An expired
     /// session may do nothing until the new decision applies.
@@ -72,7 +72,7 @@ pub struct NodeConfig {
     ///
     /// When the node asks again about a live session, a timeout or a full
     /// queue ([`moq_net::SessionError::TooManyRequests`]) is no rejection: the
-    /// session keeps its authorization, and the node asks again later.
+    /// session keeps its grant, and the node asks again later.
     pub decide_timeout: Duration,
     /// A route table to use instead of a new one, such as a media relay's cluster origin.
     ///
@@ -135,7 +135,7 @@ impl NodeConfig {
     ///
     /// See [`table`](Self::table).
     #[must_use]
-    pub fn with_table(mut self, table: origin::Producer) -> Self {
+    pub fn with_route_table(mut self, table: origin::Producer) -> Self {
         self.table = Some(table);
         self
     }
@@ -412,7 +412,7 @@ impl Node {
     ///
     /// Call it when state the policy reads changes, such as a
     /// [`filter`](Policy::filter) predicate. The decisions run in the
-    /// background: a new authorization replaces a session's, and a
+    /// background: a new grant replaces a session's, and a
     /// rejection closes that session with its code.
     ///
     /// A session with any peer whose first decision is still running at the
@@ -588,10 +588,11 @@ impl Node {
 
     /// Returns a builder that subscribes to the broadcast at `path` when awaited.
     ///
-    /// By default the builder dials the path's owner, such as Bob for
-    /// `live/<bob>/cam`, and reads from any route to the path.
-    /// [`SubscribeBuilder::from`] names another publisher, and
-    /// [`SubscribeBuilder::source`] limits the routes to a [`Source`].
+    /// By default the publisher is the path's owner, such as Bob for
+    /// `live/<bob>/cam`, and the read takes any carrier allowed for it.
+    /// [`SubscribeBuilder::from`] names the publisher of a path nobody owns,
+    /// and [`SubscribeBuilder::via`] limits the carriers. [`Via`] lists the
+    /// outcome of every combination.
     /// Awaiting the builder is cancellation safe: a dial it started continues
     /// for other callers.
     ///
@@ -601,7 +602,7 @@ impl Node {
     /// [claims](Self::claim_path) the path for the publisher until the
     /// subscription ends, even where the
     /// [policy](crate::NodeConfig::policy) grants the publisher nothing. It
-    /// takes no claim with [`Source::Relays`], or under a peer group's root,
+    /// takes no claim with [`Via::Relays`], or under a peer group's root,
     /// and the claim never widens a session that the policy rejected or whose
     /// grant expired.
     ///
@@ -613,10 +614,14 @@ impl Node {
     ///
     /// - [`Error::Moq`] or [`Error::InvalidPath`] for a path that cannot be
     ///   published, as [`publish`](Self::publish) does.
-    /// - [`Error::NoRoute`] if the source allows no way to reach the path,
-    ///   such as [`Source::Direct`] on a path with no owner and no named
-    ///   publisher, [`Source::Relays`] without an attached media relay that
-    ///   may serve the path, or [`Source::Relays`] on a path no peer owns when
+    /// - [`Error::PublisherMismatch`] if [`SubscribeBuilder::from`] names a
+    ///   peer other than the path's owner.
+    /// - [`Error::CannotRedial`] for [`SubscribeBuilder::redial`] on a read
+    ///   that never dials.
+    /// - [`Error::NoRoute`] if the [`Via`] allows no way to reach the path,
+    ///   such as [`Via::Direct`] on a path with no owner and no named
+    ///   publisher, [`Via::Relays`] without an attached media relay that
+    ///   may serve the path, or [`Via::Relays`] on a path no peer owns when
     ///   the read names its publisher.
     /// - [`Error::Transport`] if the publisher cannot be dialed and no media
     ///   relay can stand in.
@@ -627,9 +632,9 @@ impl Node {
     /// - [`Error::Unresolved`] if the route table refuses the path.
     /// - [`Error::ShutDown`] once the node has shut down.
     ///
-    /// [`Source`]: crate::Source
-    /// [`Source::Direct`]: crate::Source::Direct
-    /// [`Source::Relays`]: crate::Source::Relays
+    /// [`Via`]: crate::Via
+    /// [`Via::Direct`]: crate::Via::Direct
+    /// [`Via::Relays`]: crate::Via::Relays
     pub fn subscribe(
         &self,
         path: impl TryInto<Path, Error: Into<moq_net::Error>>,
@@ -639,21 +644,29 @@ impl Node {
 
     /// Returns a builder that subscribes to the broadcast `ticket` names, from the ticket's peer.
     ///
-    /// The same as `node.subscribe(ticket.path()).from(ticket.peer())`.
-    /// [`SubscribeBuilder::from`] says which routes may then serve the read,
-    /// and when the read claims the path for the peer.
+    /// The same as `node.subscribe(ticket.path()).from(ticket.publisher())`,
+    /// so this node's path convention decides the outcome:
+    ///
+    /// - If the convention gives the ticket's path to another peer, the read
+    ///   fails with [`Error::PublisherMismatch`].
+    /// - If it gives the path to the ticket's publisher, the publisher may
+    ///   publish there as its own path, and media relays may vouch for it.
+    /// - If the path is outside the convention, the read goes over the
+    ///   publisher's sessions only, and this node's policy must let the
+    ///   publisher publish there.
     ///
     /// # Errors
     ///
     /// Awaiting the builder fails as [`claim_path`](Self::claim_path) and
     /// [`subscribe`](Self::subscribe) do.
     pub fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> SubscribeBuilder<'_> {
-        self.subscribe(ticket.path().clone()).from(ticket.peer())
+        self.subscribe(ticket.path().clone())
+            .from(ticket.publisher())
     }
 
     /// Returns the peer whose direct session announced the routes tagged with `hop`.
     ///
-    /// Every route in the [route table](Self::origin) records the link it
+    /// Every route in the [route table](Self::route_table) records the link it
     /// arrived on as its hop,
     /// [`RouteInfo::peer_node`](origin::RouteInfo::peer_node). The node sets
     /// the hop itself, so a peer cannot forge it. Use this to check who
@@ -677,7 +690,7 @@ impl Node {
     /// came from. Where it matters, a reader of the table itself checks
     /// [`direct_peer`](Self::direct_peer) of the route's hop.
     #[must_use]
-    pub fn origin(&self) -> origin::Consumer {
+    pub fn route_table(&self) -> origin::Consumer {
         self.shared.table.consume()
     }
 
@@ -697,7 +710,7 @@ impl Node {
     /// longer than [`HANDSHAKE_TIMEOUT`](crate::HANDSHAKE_TIMEOUT) fails with
     /// [`Error::Moq`].
     pub async fn connect(&self, peer: impl Into<EndpointAddr>) -> Result<Session, Error> {
-        self.connect_with(peer, ConnectOptions::default()).await
+        self.connect_with_opts(peer, ConnectOpts::default()).await
     }
 
     /// Returns the session with `peer`, dialing with `options` if there is none.
@@ -709,10 +722,10 @@ impl Node {
     /// # Errors
     ///
     /// As [`connect`](Self::connect).
-    pub async fn connect_with(
+    pub async fn connect_with_opts(
         &self,
         peer: impl Into<EndpointAddr>,
-        options: ConnectOptions,
+        options: ConnectOpts,
     ) -> Result<Session, Error> {
         self.shared.connect(peer.into(), options).await
     }
@@ -878,11 +891,11 @@ impl ProtocolHandler for Node {
 }
 
 impl Shared {
-    /// Returns the session with `peer`, dialing if there is none, for [`Node::connect_with`].
+    /// Returns the session with `peer`, dialing if there is none, for [`Node::connect_with_opts`].
     pub(crate) async fn connect(
         &self,
         peer: EndpointAddr,
-        options: ConnectOptions,
+        options: ConnectOpts,
     ) -> Result<Session, Error> {
         if self.shutdown.is_cancelled() {
             return Err(e!(Error::ShutDown));

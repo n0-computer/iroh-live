@@ -20,7 +20,7 @@ use iroh_live::{
     media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
 };
 use iroh_live_node::{
-    Audience, Error, LinkKind, Refusal, RelayConfig, RelayStatus, Source,
+    Audience, Error, LinkKind, Refusal, RelayConfig, RelayStatus, Via,
     test_util::{TIMEOUT, TestNode, announcement, endpoint, retracted, step},
 };
 use iroh_live_relay::{
@@ -171,7 +171,7 @@ async fn bridge(publisher: End, subscriber: End) {
                 .attach_relay(RelayConfig::iroh(relay.iroh_id))
                 .expect("attach");
             let broadcast = step("subscribe timeout", async {
-                let subscription = node.subscribe(path.as_str()).source(Source::Relays).await?;
+                let subscription = node.subscribe(path.as_str()).via(Via::Relays).await?;
                 Ok::<_, iroh_live::node::Error>(subscription.remote_broadcast())
             })
             .await
@@ -601,7 +601,7 @@ async fn a_relay_link_publishes_and_consumes() {
 
     let subscription = step(
         "subscribe timeout",
-        node.subscribe("anon/browser-stream").source(Source::Relays),
+        node.subscribe("anon/browser-stream").via(Via::Relays),
     )
     .await
     .expect("subscribe through the relay");
@@ -610,7 +610,7 @@ async fn a_relay_link_publishes_and_consumes() {
     let serving = subscription.serving_link().expect("a serving link");
     assert_eq!(serving.kind, LinkKind::Relay);
     // Detaching withdraws what the relay taught the route table.
-    let mut updates = node.origin().announced();
+    let mut updates = node.route_table().announced();
     let route = step("the relay's route never reached the table", async {
         loop {
             let update = updates.next().await.expect("origin closed");
@@ -763,7 +763,7 @@ async fn a_relay_served_subscription_carries_link_samples() {
         .expect("a valid broadcast name");
     let subscription = step(
         "subscribe timeout",
-        viewer.subscribe(ticket.path()).source(Source::Relays),
+        viewer.subscribe(ticket.path()).via(Via::Relays),
     )
     .await
     .expect("subscribe through the relay");
@@ -866,7 +866,7 @@ async fn shutdown_detaches_relay_links() {
     // The detached link feeds nothing, so a relay subscribe fails.
     let err = step(
         "a relay subscribe with no consuming relay waited",
-        node.subscribe("anything").source(Source::Relays),
+        node.subscribe("anything").via(Via::Relays),
     )
     .await
     .expect_err("resolved without a relay");
@@ -1069,7 +1069,7 @@ async fn a_session_subscription_never_reads_a_relay_copying_the_identity() {
     let _writer = counter(publication.broadcast(), 0);
     let _alice_link = attached(&alice, &relay).await;
     let path = publication.path().as_str();
-    let identity = step("alice's identity", alice.origin().request(path, None))
+    let identity = step("alice's identity", alice.route_table().request(path, None))
         .await
         .expect("alice serves her path")
         .info()
@@ -1118,7 +1118,7 @@ async fn a_session_subscription_never_reads_a_relay_copying_the_identity() {
         "subscribe timeout",
         bob.subscribe(path)
             .from(alice_endpoint.id())
-            .source(Source::Direct),
+            .via(Via::Direct),
     )
     .await
     .expect("subscribe");
@@ -1234,9 +1234,7 @@ async fn the_shipped_relay_refuses_forged_paths() {
     group.finish().expect("finish");
     let subscription = step(
         "subscribe timeout",
-        viewer
-            .subscribe("anon/browser-stream")
-            .source(Source::Relays),
+        viewer.subscribe("anon/browser-stream").via(Via::Relays),
     )
     .await
     .expect("subscribe through the relay");
@@ -1501,7 +1499,7 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
 
     // Alice consumes through the relay, and the forged route is in her table.
     let link = attached(&alice.node, &relay).await;
-    routed(&alice.node.origin(), cam_path.as_str()).await;
+    routed(&alice.node.route_table(), cam_path.as_str()).await;
 
     let room_b = bob
         .rooms
@@ -1575,7 +1573,7 @@ async fn room_members_fan_out_through_a_trusted_relay_at_their_own_paths() {
     assert_eq!(cam_path, *cam.path());
     let subscription = step(
         "subscribe timeout",
-        bob.subscribe(cam_path).source(Source::Relays),
+        bob.subscribe(cam_path).via(Via::Relays),
     )
     .await
     .expect("subscribe through the trusted relay");
@@ -2296,7 +2294,7 @@ async fn reads(node: &iroh_live::Node, path: &str) -> bool {
 
 /// Reports whether `node` reads `path` through its media relay within `limit`.
 async fn reads_within(node: &iroh_live::Node, path: &str, limit: Duration) -> bool {
-    tokio::time::timeout(limit, node.subscribe(path).source(Source::Relays))
+    tokio::time::timeout(limit, node.subscribe(path).via(Via::Relays))
         .await
         .is_ok_and(|subscription| subscription.is_ok())
 }
@@ -2752,7 +2750,7 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     let _chain_link = attach_at_ticket(&chain_holder, &relay, &name, Some(chain));
     let subscription = step(
         "subscribe through the ticket",
-        chain_holder.subscribe(name.clone()).source(Source::Relays),
+        chain_holder.subscribe(name.clone()).via(Via::Relays),
     )
     .await
     .expect("the chain holder reads the mounted broadcast");
@@ -2916,7 +2914,7 @@ async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
 
     let (_endpoint, client) = relay_node().await;
     // Next to the pulled broadcast, which `live` covers when decided at the root.
-    let forged = live_path(ticket.peer(), "forged");
+    let forged = live_path(ticket.publisher(), "forged");
     let _forged = publish_at(&client, &forged);
     let _foreign = publish_at(
         &client,
@@ -2926,7 +2924,7 @@ async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
     let _link = attach_at_ticket(&client, &relay, &name, Some(token));
     let subscription = step(
         "subscribe through the ticket",
-        client.subscribe(name.clone()).source(Source::Relays),
+        client.subscribe(name.clone()).via(Via::Relays),
     )
     .await
     .expect("the client reads the mounted broadcast");

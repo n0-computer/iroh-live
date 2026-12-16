@@ -534,7 +534,7 @@ async fn a_member_that_leaves_loses_the_paths() {
         .expect("timed out subscribing")
         .expect("subscribe");
     let path = subscription.path().to_owned();
-    let mut updates = peer_b.node.origin().announced();
+    let mut updates = peer_b.node.route_table().announced();
     until_announced(&mut updates, path.as_str(), true).await;
 
     room_b.leave().await;
@@ -575,7 +575,7 @@ async fn a_rejoined_room_publishes_a_dropped_name_again() {
     let ticket = RoomTicket::generate();
     let room = peer.join(&ticket, "alice").await;
     let path = format!("rooms/{}/{}/cam", ticket.room_id(), peer.id());
-    let mut updates = peer.node.origin().announced();
+    let mut updates = peer.node.route_table().announced();
     let cam = publish_counter(&room, "cam").expect("publish");
     until_announced(&mut updates, &path, true).await;
 

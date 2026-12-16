@@ -197,7 +197,7 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
         Ok(result) => result?,
         Err(_) => {
             warn!(
-                peer = %ticket.peer().fmt_short(),
+                peer = %ticket.publisher().fmt_short(),
                 broadcast = %ticket.path(),
                 seconds = QUIET_SUBSCRIBE.as_secs(),
                 "still waiting for the broadcast"
@@ -206,13 +206,13 @@ pub(crate) async fn subscribe(node: &Node, ticket: &BroadcastTicket) -> Result<S
                 "still waiting for '{}' on {}: is the publisher running? \
                  press Ctrl+C to give up",
                 ticket.path(),
-                ticket.peer().fmt_short()
+                ticket.publisher().fmt_short()
             );
             subscribing.await?
         }
     };
     info!(
-        peer = %ticket.peer().fmt_short(),
+        peer = %ticket.publisher().fmt_short(),
         broadcast = %ticket.path(),
         path = %sub.subscription.path(),
         "subscribed"

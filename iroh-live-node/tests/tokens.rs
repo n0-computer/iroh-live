@@ -14,7 +14,7 @@ use common::{Peer, eventually, publish, read_counter, session_with, step};
 use ed25519_dalek::SigningKey;
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, ConnectOptions, Error, Grant, LivePaths, Node, NodeConfig, PeerGroupRoots,
+    Audience, ConnectOpts, Error, Grant, LivePaths, Node, NodeConfig, PeerGroupRoots,
     policy::{Decision, Open, PeerRequest, Policy},
 };
 use moq_ext_access::policy::{Chain, JwtVerifier, MoqCapability, RcanVerifier, Verify};
@@ -67,10 +67,10 @@ fn chain_to(device: &Peer, valid: Duration) -> String {
 
 /// Connects `from` to `to` presenting `token`.
 async fn connect_with_token(from: &Peer, to: &Peer, token: String) -> Result<(), Error> {
-    let options = ConnectOptions::default().with_token(token.parse().expect("a token"));
+    let options = ConnectOpts::default().with_token(token.parse().expect("a token"));
     step(
         "connect",
-        from.node.connect_with(to.endpoint.addr(), options),
+        from.node.connect_with_opts(to.endpoint.addr(), options),
     )
     .await
     .map(drop)
@@ -215,14 +215,14 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
 
     // Bob's device opens a session of its own with the chain.
     let tokened = Node::new(bob.endpoint.clone(), NodeConfig::default());
-    let options = ConnectOptions::default().with_token(
+    let options = ConnectOpts::default().with_token(
         chain_to(&bob, Duration::from_secs(3600))
             .parse()
             .expect("a token"),
     );
     step(
         "bob presents the chain",
-        tokened.connect_with(alice.endpoint.addr(), options),
+        tokened.connect_with_opts(alice.endpoint.addr(), options),
     )
     .await
     .expect("admitted");
@@ -277,12 +277,12 @@ async fn a_jwt_dialed_at_a_room_publishes_in_no_room() {
     let alice = Peer::bare(config).await;
     let bob = Peer::spawn().await;
 
-    let options = ConnectOptions::default()
+    let options = ConnectOpts::default()
         .with_token(token.parse().expect("a token"))
         .with_path("/rooms/abc");
     step(
         "bob dials the room",
-        bob.node.connect_with(alice.endpoint.addr(), options),
+        bob.node.connect_with_opts(alice.endpoint.addr(), options),
     )
     .await
     .expect("admitted");

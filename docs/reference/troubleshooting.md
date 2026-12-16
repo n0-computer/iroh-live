@@ -157,7 +157,7 @@ with the key its last link names. An expired token needs a fresh one. The
 
 `irl watch` takes a ticket, which names a publisher, not a media relay. A broadcast
 that only exists on the media relay, such as one a browser published, needs a node
-that attaches to the media relay and subscribes with `Source::Relays`. See
+that attaches to the media relay and subscribes with `Via::Relays`. See
 [Publish through a media relay](../guides/publish-through-relay.md#reading-from-a-media-relay).
 
 ## Building

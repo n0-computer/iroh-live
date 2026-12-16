@@ -97,8 +97,8 @@ pub struct RelayConfig {
     /// Under a root it covers, the media relay:
     ///
     /// - serves reads of the members' paths with
-    ///   [`Source::Any`](crate::Source::Any) and
-    ///   [`Source::Relays`](crate::Source::Relays) over its session, if it
+    ///   [`Via::Any`](crate::Via::Any) and
+    ///   [`Via::Relays`](crate::Via::Relays) over its session, if it
     ///   [consumes](Self::consume) routes.
     /// - is offered this node's publications for the peer group, and forwards
     ///   them to the peers it admits there.
@@ -392,7 +392,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
         .consume
         .then(|| shared.table.clone().with_link(Link::Upstream));
     let stop = CancellationToken::new();
-    // The authorization every session of the link shares.
+    // The grant every session of the link shares.
     let tokens = auth::Tokens::new(config.tokens.clone());
     let latest_sample = LatestSample::default();
     let link = register(
@@ -503,7 +503,7 @@ fn register(shared: &Shared, entry: LinkEntry) -> Result<LinkId, Error> {
 struct LinkParts {
     shared: Arc<Shared>,
     config: RelayConfig,
-    /// The tokens the link's sessions present, and the authorization they share.
+    /// The tokens the link's sessions present, and the grant they share.
     tokens: auth::Tokens,
     /// Where the media relay's announcements go, if the link consumes them.
     subscriber: Option<origin::Producer>,

@@ -70,7 +70,7 @@ impl presets::Preset for MoqPreset {
 /// against. An endpoint uses one controller for every connection, and
 /// one dial can take another by setting
 /// [`transport_config`](Self::transport_config) in
-/// [`ConnectOptions::quic`](crate::ConnectOptions::quic).
+/// [`ConnectOpts::quic`](crate::ConnectOpts::quic).
 ///
 /// It parses from its name in any case, and displays as that name.
 ///

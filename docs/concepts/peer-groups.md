@@ -59,8 +59,8 @@ long as no unidentified client may publish under `rooms/` (see
 a root:
 
 - serves reads of the current members' paths under that root over its
-  session, with `Source::Any`, which takes the member's session or the
-  relay's, whichever serves first, and with `Source::Relays`. A route an
+  session, with `Via::Any`, which takes the member's session or the
+  relay's, whichever serves first, and with `Via::Relays`. A route an
   untrusted media relay brings to the same path never answers.
 - is offered the node's publications in the peer groups under that root,
   even with `with_consume(false)`, and serves them to everyone it admits.
@@ -70,7 +70,7 @@ It serves the peer group's media to any client whose subscribe grant covers
 the root, so its operator has to keep those grants to the members, see
 [the media relay's Rooms section](../reference/relay.md#rooms).
 
-Without such a relay, `Source::Any` reads directly and `Source::Relays`
+Without such a relay, `Via::Any` reads directly and `Via::Relays`
 fails with `NoRoute`.
 
 Under the root the peer group decides alone what each peer may publish,

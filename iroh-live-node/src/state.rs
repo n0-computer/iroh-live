@@ -79,33 +79,33 @@ pub(crate) struct PeerGroupEntry {
     pub(crate) members: BTreeSet<EndpointId>,
 }
 
-/// A direct session's authorization, as the node applies it.
+/// A direct session's grant, as the node applies it.
 #[derive(Debug, Clone)]
 pub(crate) struct Authorized {
-    pub(crate) authorization: Grant,
-    /// The authorization's expiry on moq's wall clock.
+    pub(crate) grant: Grant,
+    /// The grant's expiry on moq's wall clock.
     expires: Option<kio::clock::Wall>,
-    /// Whether the authorization expired before a new decision replaced it.
+    /// Whether the grant expired before a new decision replaced it.
     ///
-    /// A lapsed authorization grants nothing, so an expired token loses its
+    /// A expired grant grants nothing, so an expired token loses its
     /// rights at expiry, not when a slow policy answers.
-    lapsed: bool,
+    is_expired: bool,
 }
 
 impl Authorized {
-    /// Returns `authorization` as the node applies it from now on.
-    pub(crate) fn new(authorization: Grant) -> Self {
-        let lapsed = authorization
+    /// Returns `grant` as the node applies it from now on.
+    pub(crate) fn new(grant: Grant) -> Self {
+        let is_expired = grant
             .expires
             .is_some_and(|expires| expires < SystemTime::now());
         // A time before 1970 has long passed.
-        let expires = authorization.expires.map(|expires| {
+        let expires = grant.expires.map(|expires| {
             kio::clock::Wall::try_from(expires).unwrap_or(kio::clock::Wall::UNIX_EPOCH)
         });
         Self {
-            lapsed,
+            is_expired,
             expires,
-            authorization,
+            grant,
         }
     }
 }
@@ -165,7 +165,7 @@ pub(crate) struct LinkEntry {
     pub(crate) role: LinkRole,
     /// The moq node id that tags this link's routes in the route table.
     pub(crate) hop: NodeId,
-    /// The link's sessions' authorization, which moq enforces on them.
+    /// The link's sessions' grant, which moq enforces on them.
     #[debug(skip)]
     pub(crate) auth: auth::Handle,
     /// The latest reading of the link's connection monitor.
@@ -355,13 +355,13 @@ impl State {
     /// Applies a new decision about the session on link `id`.
     ///
     /// `None` is a rejection: the session may do nothing from now on, its claims included.
-    pub(crate) fn decided(&mut self, id: LinkId, authorization: Option<Grant>) {
+    pub(crate) fn decided(&mut self, id: LinkId, grant: Option<Grant>) {
         if let Some(LinkEntry {
             role: LinkRole::Direct { authorized, .. },
             ..
         }) = self.links.get_mut(&id)
         {
-            *authorized = authorization.map(Authorized::new);
+            *authorized = grant.map(Authorized::new);
             self.authorize(id);
         }
     }
@@ -369,7 +369,7 @@ impl State {
     /// Removes the rights of the session on link `id`, whose grant expired.
     ///
     /// The session has no rights until a new decision applies.
-    pub(crate) fn lapse(&mut self, id: LinkId) {
+    pub(crate) fn expire(&mut self, id: LinkId) {
         if let Some(LinkEntry {
             role:
                 LinkRole::Direct {
@@ -378,24 +378,24 @@ impl State {
                 },
             ..
         }) = self.links.get_mut(&id)
-            && !authorized.lapsed
+            && !authorized.is_expired
         {
-            authorized.lapsed = true;
+            authorized.is_expired = true;
             self.authorize(id);
         }
     }
 
-    /// Returns the policy's grant of the newest session with `peer` that holds one, lapsed or not.
+    /// Returns the policy's grant of the newest session with `peer` that holds one, expired or not.
     pub(crate) fn newest_grant(&self, peer: &EndpointId) -> Option<&Grant> {
         self.links
             .values()
             .rev()
             .filter(|link| link.peer() == Some(peer))
             .find_map(LinkEntry::authorized)
-            .map(|authorized| &authorized.authorization)
+            .map(|authorized| &authorized.grant)
     }
 
-    /// Returns the grant of the newest session with `peer` whose grant has not lapsed.
+    /// Returns the grant of the newest session with `peer` whose grant has not expired.
     pub(crate) fn newest_admitted_grant(&self, peer: &EndpointId) -> Option<Grant> {
         self.links
             .values()
@@ -418,7 +418,7 @@ impl State {
     /// Returns the session grant of `peer` from `decided`, the policy's grant.
     ///
     /// The peer's claims widen it, and [`Self::clamp`] then cuts it to the
-    /// ownership rule. `decided` is `None` for a missing, lapsed or
+    /// ownership rule. `decided` is `None` for a missing, expired or
     /// rejected grant, which grants nothing at all: a claim widens only a
     /// grant the policy stands behind now.
     pub(crate) fn session_grant_for(&self, peer: &EndpointId, decided: Option<Grant>) -> Grant {
@@ -898,11 +898,11 @@ pub(crate) fn served(table: &origin::Producer, link: origin::Link) -> origin::Co
     table.clone().with_link(link).consume().local()
 }
 
-/// Returns the grant of an admitted session: `None` without an authorization or once it lapsed.
+/// Returns the grant of an admitted session: `None` without an grant or once it expired.
 fn admitted(authorized: Option<&Authorized>) -> Option<Grant> {
     authorized
-        .filter(|authorized| !authorized.lapsed)
-        .map(|authorized| authorized.authorization.clone())
+        .filter(|authorized| !authorized.is_expired)
+        .map(|authorized| authorized.grant.clone())
 }
 
 /// Reports whether `path` lies strictly beneath `upper`.
@@ -1252,7 +1252,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_session_of_a_peer_holds_its_own_authorization() {
+    async fn each_session_of_a_peer_holds_its_own_grant() {
         let table = Table::new();
         let mut state = State::default();
         let peer = SecretKey::generate().public();
@@ -1287,9 +1287,9 @@ mod tests {
         assert_eq!(state.newest_grant(&peer), None);
     }
 
-    /// A ticket claim widens only a grant the policy stands behind, never a lapsed or rejected one.
+    /// A ticket claim widens only a grant the policy stands behind, never a expired or rejected one.
     #[test]
-    fn a_lapsed_or_rejected_session_loses_its_claims() {
+    fn an_expired_or_rejected_session_loses_its_claims() {
         let mut state = State::default();
         let peer = SecretKey::generate().public();
         add(
@@ -1301,7 +1301,7 @@ mod tests {
         state.claim_path(peer, &cam).expect("claimed");
         assert!(state.session_grant(LinkId(1)).allows_publish(cam.as_str()));
 
-        state.lapse(LinkId(1));
+        state.expire(LinkId(1));
         assert_eq!(state.session_grant(LinkId(1)), Grant::nothing());
         assert!(grant_of(&state, LinkId(1)).publish.is_empty());
 
@@ -1313,11 +1313,11 @@ mod tests {
     }
 
     #[test]
-    fn a_lapsed_authorization_grants_nothing_until_a_decision() {
+    fn an_expired_grant_allows_nothing_until_a_decision() {
         let mut state = State::default();
         add(&mut state, LinkId(1), direct());
         let peer = *state.links[&LinkId(1)].peer().expect("a direct link");
-        state.lapse(LinkId(1));
+        state.expire(LinkId(1));
         assert_eq!(state.session_grant(LinkId(1)), Grant::nothing());
         assert!(grant_of(&state, LinkId(1)).publish.is_empty());
         assert!(
@@ -1326,12 +1326,12 @@ mod tests {
                 .values()
                 .next()
                 .is_some_and(|link| link.authorized().is_some()),
-            "the authorization stays for the policy to see"
+            "the grant stays for the policy to see"
         );
         assert_eq!(
             state.newest_admitted_grant(&peer),
             None,
-            "a lapsed grant lets a claim through"
+            "a is_expired grant lets a claim through"
         );
         state.decided(LinkId(1), Some(Grant::subscribe_only()));
         assert_eq!(state.session_grant(LinkId(1)), Grant::subscribe_only());
@@ -1342,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_authorization_lapses_when_stored() {
+    fn a_grant_expired_when_stored_allows_nothing() {
         let expired = Grant {
             expires: Some(SystemTime::now() - std::time::Duration::from_secs(1)),
             ..Grant::everything()
@@ -1557,7 +1557,7 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_group_never_widens_a_rejected_or_lapsed_session() {
+    fn a_peer_group_never_widens_a_rejected_or_expired_session() {
         let mut state = State::default();
         let peer = SecretKey::generate().public();
         add_peer_group(&mut state, &[peer]);

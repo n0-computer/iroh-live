@@ -43,7 +43,7 @@ use std::{
 use iroh::EndpointId;
 use iroh_live_node::{
     BroadcastTicket, Grant, LivePaths, Node, NodeConfig, PathClaim, PathConvention, PathOwnership,
-    Source, Subscription, policy,
+    Subscription, Via, policy,
 };
 use moq_ext_access::may_claim;
 use moq_net::{Path, Prefix, Prefixes, SessionError};
@@ -331,7 +331,7 @@ type PullKey = (EndpointId, String);
 
 /// Returns the key of the pull of `ticket`.
 fn pull_key(ticket: &BroadcastTicket) -> PullKey {
-    (ticket.peer(), ticket.path().to_string())
+    (ticket.publisher(), ticket.path().to_string())
 }
 
 /// How far a pull's dial has got.
@@ -450,7 +450,7 @@ impl Pulls {
         let config = NodeConfig::default()
             .with_forwarder()
             .with_policy(policy::Open(Grant::nothing()))
-            .with_table(cluster.origin.clone())
+            .with_route_table(cluster.origin.clone())
             .with_paths(PullPaths(paths.clone()))
             .map_err(|err| {
                 e!(Error::AccessConfig {
@@ -624,7 +624,7 @@ impl Shared {
         local_name: &str,
     ) -> Result<(Subscription, PublisherClaim), Error> {
         info!(
-            peer = %ticket.peer().fmt_short(),
+            peer = %ticket.publisher().fmt_short(),
             path = %ticket.path(),
             "pulling remote broadcast"
         );
@@ -635,7 +635,7 @@ impl Shared {
         let subscription = self.resolve(ticket).await?;
         info!(
             %local_name,
-            peer = %ticket.peer().fmt_short(),
+            peer = %ticket.publisher().fmt_short(),
             path = %subscription.path(),
             "remote broadcast available in the cluster"
         );
@@ -654,16 +654,19 @@ impl Shared {
         tokio::time::timeout(SUBSCRIBE_TIMEOUT, async {
             // Dialing first tells a publisher that cannot be reached apart
             // from one that does not serve the path.
-            self.node.connect(ticket.peer()).await.map_err(|source| {
-                e!(Error::Connect {
-                    peer: ticket.peer(),
-                    source: Box::new(source)
-                })
-            })?;
+            self.node
+                .connect(ticket.publisher())
+                .await
+                .map_err(|source| {
+                    e!(Error::Connect {
+                        peer: ticket.publisher(),
+                        source: Box::new(source)
+                    })
+                })?;
             self.node
                 .subscribe(ticket.path().clone())
-                .from(ticket.peer())
-                .source(Source::Direct)
+                .from(ticket.publisher())
+                .via(Via::Direct)
                 .await
                 .map_err(|source| {
                     e!(Error::Subscribe {
@@ -809,7 +812,7 @@ struct PublisherClaim {
 impl PublisherClaim {
     /// Claims the ticket's path for its peer, if the peer owns it.
     fn new(shared: &Shared, ticket: &BroadcastTicket) -> Result<Self, Error> {
-        let publisher = ticket.peer();
+        let publisher = ticket.publisher();
         // Claim only a path the relay's rule gives the publisher. A path
         // elsewhere that names it, such as `demo/<peer>/x` under a public
         // area, would let the publisher announce where no grant lets it.

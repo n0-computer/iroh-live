@@ -57,7 +57,7 @@
 //!   and its [`PublishBuilder`]. It stays published until its last handle
 //!   drops. Its [`Audience`] says which peers see it.
 //! - [`Subscription`]: a broadcast this node reads, from [`Node::subscribe`]
-//!   and its [`SubscribeBuilder`]. Its [`Source`] says which links may serve
+//!   and its [`SubscribeBuilder`]. Its [`Via`] says which carriers may bring
 //!   it.
 //! - [`Session`]: a direct session with a peer. Its [`Grant`] says what the
 //!   peer may read from this node and publish into it.
@@ -122,7 +122,7 @@
 //!   relays that keep each publisher to its own paths, as `iroh-live-relay`
 //!   and the tokens of moq-relay do.
 //!
-//! A reader that trusts no media relay subscribes with [`Source::Direct`],
+//! A reader that trusts no media relay subscribes with [`Via::Direct`],
 //! which reads only over a session with the publisher.
 //!
 //! [`SubscribeBuilder::from`] and a [`BroadcastTicket`] name the publisher
@@ -130,7 +130,7 @@
 //! peers off the path, so a media relay this node trusts may serve the read
 //! too. On a path that no peer owns, any peer with a grant may publish, so
 //! only the sessions of the named publisher serve the read, as with
-//! [`Source::Direct`]. A publisher that serves the broadcast of another peer
+//! [`Via::Direct`]. A publisher that serves the broadcast of another peer
 //! vouches for it.
 //!
 //! Under the root of a [`peer_group`], a read never takes a route that
@@ -150,7 +150,7 @@
 //!
 //! | Future | Cancellation safe | When dropped |
 //! |---|---|---|
-//! | [`Node::connect`], [`Node::connect_with`], awaiting a [`SubscribeBuilder`] | yes | a dial it started continues for other callers |
+//! | [`Node::connect`], [`Node::connect_with_opts`], awaiting a [`SubscribeBuilder`] | yes | a dial it started continues for other callers |
 //! | [`policy::Queue::next`] | yes | loses nothing |
 //! | [`RelayLink::detach`] | yes | the link's task finishes the close |
 //! | [`Publication::withdrawn`], [`Subscription::closed`], [`Session::closed`] | yes | loses nothing |
@@ -200,7 +200,7 @@ pub use moq_transport_iroh::{ALPN, HANDSHAKE_TIMEOUT};
 #[cfg(feature = "mdns")]
 pub use self::endpoint::Mdns;
 pub use self::{
-    admission::{ConnectOptions, Grant, SessionRequest},
+    admission::{ConnectOpts, Grant, SessionRequest},
     claim::PathClaim,
     crypto::{MinimalPreset, crypto_provider},
     endpoint::{EndpointConfig, EndpointError, load_or_create_secret_key},
@@ -211,7 +211,7 @@ pub use self::{
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, PublishBuilder, WeakPublication},
     relay::{Refusal, RelayConfig, RelayLink, RelayStatus},
-    route::{Source, SubscribeBuilder, Subscription},
+    route::{SubscribeBuilder, Subscription, Via},
     session::Session,
     ticket::BroadcastTicket,
     value::ValueReader,

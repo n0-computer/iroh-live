@@ -49,7 +49,7 @@ means no link: the path is the node's own publication, or no route is
 announced yet. A media relay that declares a hop of its own is matched to
 its relay link only while exactly one relay link feeds the table.
 
-A `Source::Direct` subscription reads a path over the publisher's session
+A `Via::Direct` subscription reads a path over the publisher's session
 only. moq-lite-07 identities are claimed text, so any peer or media relay granted a
 path can announce it under another publisher's identity, and the table ranks
 such a route like any other. A direct read therefore never reads through the
@@ -64,7 +64,7 @@ Every read under a peer group's root, rooms included, reads over one session
 too: the member's, or that of a media relay attached as trusted (see
 [Peer groups](../concepts/peer-groups.md#trusted-media-relays)).
 
-Outside peer group roots, `Node::subscribe` with the default `Source::Any`
+Outside peer group roots, `Node::subscribe` with the default `Via::Any`
 reads through the table instead, so once
 the direct session goes it moves to a relay route of the same identity. That
 route is trusted by its identity claim alone.
@@ -89,7 +89,7 @@ broadcasts is its job. Attach only media relays that keep each publisher to its
 own paths.
 
 `Node::subscribe(path)` resolves a path in the table. If there is no route
-yet, it reaches out as its `Source` says: dial the publisher, wait for a
+yet, it reaches out as its `Via` says: dial the publisher, wait for a
 media relay, or both.
 
 ## Publications and audiences
@@ -227,7 +227,7 @@ new tokens on the live session in band, on AUTH streams.
 them as unsupported, so the link keeps its session and presents the new
 tokens on the redial the relay asks for when the old token expires.
 
-`NodeConfig::table` hands the node an existing route table instead of a new
+`NodeConfig::with_route_table` hands the node an existing route table instead of a new
 one. `iroh-live-relay` gives its pull node the cluster origin this way, so a
 pulled broadcast lands in the cluster when the publisher's session announces
 it. The node still serves only the table's local view within each session's
@@ -346,7 +346,7 @@ as a path that does not parse.
 ## Where in the code
 
 - `iroh-live-node/src/route.rs`: the route table, hops and costs, the
-  subscribe builder and its `Source`, and the 100 ms re-ask (`REASK_PAUSE`).
+  subscribe builder and its `Via`, and the 100 ms re-ask (`REASK_PAUSE`).
 - `iroh-live-node/src/state.rs`: the policy's grant per session, the session
   and link grants with the clamp, and the `reauthorize` counter.
 - `iroh-live-node/src/reauth.rs`: the deadline that re-decides a session when
