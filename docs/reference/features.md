@@ -19,7 +19,7 @@ the rooms crate as `iroh_live::rooms` behind the `rooms` feature.
 
 | Crate | What it is | Depends on iroh |
 |---|---|---|
-| [`iroh-live`](../../iroh-live) | The facade: `Calls`, `SubscriptionExt`, `RoomExt`, `RoomsNode`, and the re-exports of the crates below | yes |
+| [`iroh-live`](../../iroh-live) | The facade: `CallService`, `SubscriptionExt`, `RoomExt`, `RoomsNode`, and the re-exports of the crates below | yes |
 | [`iroh-live-node`](../../iroh-live-node) | The node: route table, publications and audiences, sessions, relay links, policies, link statistics, `BroadcastTicket`, `LivePaths`, `EndpointConfig`, `MoqPreset` | yes |
 | [`moq-transport-iroh`](../../moq-transport-iroh) | MoQ sessions over iroh connections: dial, accept, ALPN negotiation | yes |
 | [`moq-transport-noq`](../../moq-transport-noq) | MoQ sessions over plain noq connections: dial by socket address, accept, TLS configs that offer the MoQ ALPNs. Nothing in the workspace uses it yet | no |

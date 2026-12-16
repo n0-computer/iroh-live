@@ -6,8 +6,8 @@
 //! member's broadcasts and publish into the room, so share it only with the
 //! people you want in the room, over a channel you trust.
 //!
-//! [`Rooms`] is the room service of one [`Node`](iroh_live_node::Node), and
-//! [`Rooms::join`] returns a [`Room`]. With it a member:
+//! [`RoomService`] is the room service of one [`Node`](iroh_live_node::Node), and
+//! [`RoomService::join`] returns a [`Room`]. With it a member:
 //!
 //! - publishes broadcasts for the other members, with [`Room::publish`],
 //! - watches who is in the room and what each member publishes, with
@@ -25,9 +25,9 @@
 //! # async fn example(node: iroh_live_node::Node)
 //! # -> Result<(), Box<dyn std::error::Error>> {
 //! use iroh_live_node::Publication;
-//! use iroh_live_rooms::{RoomTicket, Rooms};
+//! use iroh_live_rooms::{RoomService, RoomTicket};
 //!
-//! let rooms = Rooms::new(&node);
+//! let rooms = RoomService::new(&node);
 //! // Mount the service with `rooms.mount(router_builder)`.
 //! let room = rooms
 //!     .join(&RoomTicket::generate(), Some("ada".into()))
@@ -52,7 +52,7 @@
 //! The members find each other over an [iroh-gossip] topic that only ticket
 //! holders know. Each member announces its display name and the names of its
 //! broadcasts there, and renews the announcement every thirty seconds.
-//! [`Rooms::mount`] adds the gossip protocol to the node's router, so other
+//! [`RoomService::mount`] adds the gossip protocol to the node's router, so other
 //! members can reach this one. A member drops out of [`RoomState`] at once
 //! when it leaves. A member that vanishes without leaving drops out two
 //! minutes after its last renewal, give or take ten seconds. Its
@@ -88,10 +88,10 @@
 //! the broadcast. [`Room::subscriptions`] does this, and
 //! `iroh_live::media::RoomExt::watch` builds on it for media.
 //!
-//! [`Rooms::join`] and [`Room::subscribe`] are cancellation safe: a dropped
+//! [`RoomService::join`] and [`Room::subscribe`] are cancellation safe: a dropped
 //! `join` leaves the topic, and a dropped `subscribe` leaves its dial running.
-//! [`Room::leave`] and [`Rooms::shutdown`] are not. Both are idempotent, so
-//! call them again to finish. Concurrent calls of [`Rooms::shutdown`] wait for
+//! [`Room::leave`] and [`RoomService::shutdown`] are not. Both are idempotent, so
+//! call them again to finish. Concurrent calls of [`RoomService::shutdown`] wait for
 //! the same shutdown.
 //!
 //! [iroh-gossip]: https://docs.rs/iroh-gossip
@@ -110,6 +110,6 @@ mod ticket;
 pub use self::{
     members::{MemberSubscriptions, MemberValue, MemberValues},
     room::{MemberConnection, Room, RoomMember, RoomState},
-    rooms::{ALPN, Error, Rooms},
+    rooms::{ALPN, Error, RoomService},
     ticket::{RoomId, RoomTicket},
 };

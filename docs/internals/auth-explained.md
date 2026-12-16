@@ -489,8 +489,8 @@ else in the libraries publishes with `Granted`, the default of
 
 ### Calls
 
-`Calls::new` publishes the node's call side at `live/<its id>/call` with
-`Audience::Peers` over an empty set. Nobody sees it. `Calls::ring(peer)` adds
+`CallService::new` publishes the node's call side at `live/<its id>/call` with
+`Audience::Peers` over an empty set. Nobody sees it. `CallService::ring(peer)` adds
 the peer to the set and dials it if no session exists:
 
 ```rust,ignore
@@ -515,7 +515,7 @@ path disappears at once.
 
 Both halves of access control are at work in a call. The caller's audience
 decides who is offered the call side. The callee's policy decides whether
-the caller's announcement enters its route table. That is why `Calls`
+the caller's announcement enters its route table. That is why `CallService`
 requires each node to let the other publish at `live/<peer id>/call`, as
 `NodeConfig::with_publish_own_paths()` does.
 
@@ -557,7 +557,7 @@ through a media relay, so it never sees a `Peers` publication.
 
 A policy could also express a membership list: give each member a subscribe
 prefix for the path, and call `Node::reauthorize` when the list changes. The
-audience stays for three reasons. It is local: `Calls` and `Room` set it up
+audience stays for three reasons. It is local: `CallService` and `Room` set it up
 themselves, and need nothing from the application beyond a policy that admits
 the peers to their own paths. It keeps a publication off relay links, which bypass the policy
 with a grant of everything. And an audience change takes effect at once,

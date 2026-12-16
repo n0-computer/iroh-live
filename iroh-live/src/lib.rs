@@ -78,7 +78,7 @@ router.shutdown().await?;
 )]
 //!
 //! [`EndpointConfig::apply`] composes with your own endpoint builder, and
-//! [`calls::Calls`] places and answers one-to-one calls.
+//! [`calls::CallService`] places and answers one-to-one calls.
 //!
 //! The main types:
 //!
@@ -87,7 +87,7 @@ router.shutdown().await?;
 //! - [`Publication`]: a published broadcast, from [`Node::publish`].
 //! - [`LivePaths`]: the default `<root>/<peer>/<name>` path convention.
 //! - [`BroadcastTicket`]: a publisher's endpoint id and the path of a broadcast.
-//! - [`calls::Calls`]: one-to-one calls.
+//! - [`calls::CallService`]: one-to-one calls.
 #![cfg_attr(
     feature = "rooms",
     doc = "- [`RoomsNode`]: a node that serves live broadcasts and rooms, bound in one call."
@@ -107,7 +107,7 @@ router.shutdown().await?;
 //! |---|---|---|
 //! | [`EndpointConfig::bind`] | yes | nothing is bound |
 //! | [`Node::subscribe`], [`Node::subscribe_ticket`] | yes | abandons the wait, and a dial it started continues for other callers |
-//! | [`calls::Calls::call`], [`calls::Calls::answer`] | yes | hangs up |
+//! | [`calls::CallService::call`], [`calls::CallService::answer`] | yes | hangs up |
 //! | [`EndpointConfig::apply`] | yes | the builder is lost, nothing is bound |
 //! | [`Node::shutdown`] | no, idempotent | call again to finish |
 //!

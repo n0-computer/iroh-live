@@ -103,9 +103,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 An application that builds its own node and router needs no setting for rooms
 in its config: each room's peer group grants its members their room paths.
-It creates the service with `Rooms::new(&node)`, and mounts it with
-`Rooms::mount` next to `Node::mount`. A node that joins a room without
-`Rooms::mount` logs a warning, since the other members cannot reach its
+It creates the service with `RoomService::new(&node)`, and mounts it with
+`RoomService::mount` next to `Node::mount`. A node that joins a room without
+`RoomService::mount` logs a warning, since the other members cannot reach its
 gossip.
 
 ## Membership

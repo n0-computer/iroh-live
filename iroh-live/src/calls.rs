@@ -1,7 +1,7 @@
 //! One-to-one calls between two nodes.
 //!
 //! Each node publishes one broadcast with its side of every call: its camera
-//! and microphone, for example. [`Calls`] publishes it as [`CALL`] under the
+//! and microphone, for example. [`CallService`] publishes it as [`CALL`] under the
 //! node's path convention, at `live/<its id>/call` by default, and hides it
 //! from every peer at first. To *ring* a peer, the node shows its side to
 //! that peer and dials it. The peer sees the side appear and answers by
@@ -19,14 +19,14 @@
 //! across the hang-up does not ring.
 //!
 //! ```no_run
-//! use iroh_live::{Node, calls::Calls};
+//! use iroh_live::{Node, calls::CallService};
 //! use moq_net::broadcast;
 //!
 //! # async fn run(node: Node, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 //! // To receive calls, build the node with
 //! // NodeConfig::with_publish_own_paths(): a caller rings by publishing its
 //! // side into this node.
-//! let calls: Calls<broadcast::Producer> = Calls::new(&node)?;
+//! let calls: CallService<broadcast::Producer> = CallService::new(&node)?;
 //!
 //! // Place a call: ring, wait for the peer to answer, subscribe.
 //! let call = tokio::time::timeout(std::time::Duration::from_secs(30), calls.call(peer)).await??;
@@ -42,8 +42,8 @@
 //! # }
 //! ```
 //!
-//! [`Calls::call`] and [`Calls::answer`] are cancellation safe: dropping the
-//! future hangs up. [`Call::ended`] and [`Calls::closed`] lose nothing when
+//! [`CallService::call`] and [`CallService::answer`] are cancellation safe: dropping the
+//! future hangs up. [`Call::ended`] and [`CallService::closed`] lose nothing when
 //! dropped.
 
 use std::{
@@ -79,7 +79,7 @@ pub enum HangUpReason {
     Lost,
 }
 
-/// An error from [`Calls`].
+/// An error from [`CallService`].
 #[stack_error(derive, add_meta, from_sources)]
 #[non_exhaustive]
 pub enum Error {
@@ -108,7 +108,7 @@ pub enum Error {
         path: Path,
         publish_prefixes: moq_net::Prefixes,
     },
-    /// The service ended, as [`Calls::closed`] reports, and places and answers no calls.
+    /// The service ended, as [`CallService::closed`] reports, and places and answers no calls.
     #[error("the call service ended")]
     Closed,
     /// The node failed.
@@ -127,12 +127,12 @@ struct CallState {
     active: BTreeSet<EndpointId>,
     /// Peers that were hung up on, until they withdraw their side.
     ended: BTreeSet<EndpointId>,
-    /// Dials started by [`Calls::ring`].
+    /// Dials started by [`CallService::ring`].
     dialing: BTreeMap<EndpointId, AbortOnDropHandle<()>>,
 }
 
 impl CallState {
-    /// Returns the peers that ring, as [`Calls::ringing`] describes.
+    /// Returns the peers that ring, as [`CallService::ringing`] describes.
     fn ringing(&self) -> BTreeSet<EndpointId> {
         self.visible
             .iter()
@@ -146,7 +146,7 @@ impl CallState {
     }
 }
 
-/// The shared state behind every clone of [`Calls`] and every [`Call`].
+/// The shared state behind every clone of [`CallService`] and every [`Call`].
 struct Inner {
     node: Node,
     /// This node's [`Publication`] of its side.
@@ -222,10 +222,10 @@ impl Inner {
 /// ```no_run
 /// # async fn run(node: iroh_live::Node, peer: iroh::EndpointId)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// use iroh_live::calls::Calls;
+/// use iroh_live::calls::CallService;
 /// use moq_net::broadcast;
 ///
-/// let calls: Calls<broadcast::Producer> = Calls::new(&node)?;
+/// let calls: CallService<broadcast::Producer> = CallService::new(&node)?;
 /// let call = calls.call(peer).await?;
 /// // Fill `calls.side()` with tracks and read the peer's side from the call.
 /// # drop(call);
@@ -233,13 +233,13 @@ impl Inner {
 /// # }
 /// ```
 #[derive(derive_more::Debug)]
-#[debug("Calls({})", inner.node.id().fmt_short())]
-pub struct Calls<B> {
+#[debug("CallService({})", inner.node.id().fmt_short())]
+pub struct CallService<B> {
     inner: Arc<Inner>,
     side: Publication<B>,
 }
 
-impl<B> Clone for Calls<B> {
+impl<B> Clone for CallService<B> {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
@@ -248,7 +248,7 @@ impl<B> Clone for Calls<B> {
     }
 }
 
-impl<B> Calls<B> {
+impl<B> CallService<B> {
     /// Publishes this node's side as [`CALL`] under its path convention, and starts the service.
     ///
     /// The side is hidden from every peer until this node rings one. One side

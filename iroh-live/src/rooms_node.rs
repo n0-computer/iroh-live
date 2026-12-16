@@ -2,7 +2,7 @@
 
 use iroh::{Endpoint, protocol::Router};
 use iroh_live_node::{EndpointConfig, EndpointError, Node, NodeConfig};
-use iroh_live_rooms::Rooms;
+use iroh_live_rooms::RoomService;
 use tracing::warn;
 
 /// A node that serves both live broadcasts and rooms, with its router.
@@ -35,7 +35,7 @@ pub struct RoomsNode {
     /// The node, which lets every peer publish into it at the peer's own live paths.
     pub node: Node,
     /// The room service on the node's endpoint.
-    pub rooms: Rooms,
+    pub rooms: RoomService,
     /// The router that accepts the node's sessions and the rooms' gossip.
     pub router: Router,
 }
@@ -63,7 +63,7 @@ impl RoomsNode {
             endpoint.clone(),
             NodeConfig::default().with_publish_own_paths(),
         );
-        let rooms = Rooms::new(&node);
+        let rooms = RoomService::new(&node);
         let router = rooms.mount(node.mount(Router::builder(endpoint))).spawn();
         Self {
             node,
@@ -74,7 +74,7 @@ impl RoomsNode {
 
     /// Leaves every joined room, then shuts the node and the router down.
     ///
-    /// Leaving tells the other members at once, see [`Rooms::leave_all`].
+    /// Leaving tells the other members at once, see [`RoomService::leave_all`].
     /// A room whose last handle dropped is leaving already, and the shutdown
     /// waits for it. The router's shutdown stops the node and the
     /// rooms, then closes the endpoint. Each step is bounded: leaving takes

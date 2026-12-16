@@ -10,7 +10,7 @@ use iroh_live::{
         LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoFrames, VideoRendition,
         VideoSource, video,
     },
-    rooms::{Room, RoomTicket, Rooms},
+    rooms::{Room, RoomService, RoomTicket},
 };
 use iroh_live_node::{
     NodeConfig,
@@ -21,11 +21,11 @@ use n0_tracing_test::traced_test;
 use n0_watcher::Watcher as _;
 
 /// Spawns a node with rooms on the default config, which is all rooms need.
-async fn spawn() -> (TestNode, Rooms) {
+async fn spawn() -> (TestNode, RoomService) {
     let config = NodeConfig::default();
     let mut rooms = None;
     let test = TestNode::spawn_with(config, |node, router| {
-        rooms.insert(Rooms::new(node)).mount(router)
+        rooms.insert(RoomService::new(node)).mount(router)
     })
     .await;
     (test, rooms.expect("mounted"))

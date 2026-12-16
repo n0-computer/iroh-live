@@ -8,7 +8,7 @@ use iroh_live_node::{
     policy::Open,
     test_util::{TestNode, step},
 };
-use iroh_live_rooms::{Room, RoomState, RoomTicket, Rooms};
+use iroh_live_rooms::{Room, RoomService, RoomState, RoomTicket};
 use n0_watcher::Watcher;
 
 /// A [`TestNode`] with rooms, whose router accepts both.
@@ -16,7 +16,7 @@ use n0_watcher::Watcher;
 pub(crate) struct Peer {
     #[deref]
     test: TestNode,
-    pub(crate) rooms: Rooms,
+    pub(crate) rooms: RoomService,
 }
 
 impl Peer {
@@ -51,7 +51,7 @@ impl Peer {
     async fn spawn_with(config: NodeConfig) -> Self {
         let mut rooms = None;
         let test = TestNode::spawn_with(config, |node, router| {
-            rooms.insert(Rooms::new(node)).mount(router)
+            rooms.insert(RoomService::new(node)).mount(router)
         })
         .await;
         Self {

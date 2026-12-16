@@ -367,7 +367,7 @@ as a path that does not parse.
 
 ## The facade
 
-`iroh-live` holds `Calls`, `RoomsNode` (with the `rooms` feature), the
+`iroh-live` holds `CallService`, `RoomsNode` (with the `rooms` feature), the
 extension traits below and the re-exports. It is the only crate that joins
 the media crates to the node. `LivePaths` and `EndpointConfig` live in
 `iroh-live-node`, so a service without media, such as `iroh-live-relay`, uses

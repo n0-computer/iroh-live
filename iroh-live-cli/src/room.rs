@@ -10,7 +10,7 @@ use std::sync::Arc;
 use iroh_live::{
     EndpointConfig, Publication, RoomsNode,
     media::LocalBroadcast,
-    rooms::{Room, RoomTicket, Rooms, chat},
+    rooms::{Room, RoomService, RoomTicket, chat},
 };
 use n0_error::Result;
 use tracing::info;
@@ -69,7 +69,7 @@ async fn setup(args: &RoomArgs) -> Result<Joined> {
 /// Joins the room over `node`, which the caller closes if this fails.
 async fn join(
     node: &SharedNode,
-    rooms: &Rooms,
+    rooms: &RoomService,
     args: &RoomArgs,
     speaker: Option<Speaker>,
 ) -> Result<Joined> {

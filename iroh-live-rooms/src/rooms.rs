@@ -30,7 +30,7 @@ use crate::{
 
 /// The ALPN rooms speak, iroh-gossip's.
 ///
-/// [`Rooms::mount`] mounts the service under it.
+/// [`RoomService::mount`] mounts the service under it.
 pub const ALPN: &[u8] = iroh_gossip::ALPN;
 
 /// An error from a room or the room service.
@@ -61,9 +61,9 @@ pub enum Error {
 /// ```no_run
 /// # async fn run(node: iroh_live_node::Node, ticket: iroh_live_rooms::RoomTicket)
 /// # -> Result<(), iroh_live_rooms::Error> {
-/// use iroh_live_rooms::Rooms;
+/// use iroh_live_rooms::RoomService;
 ///
-/// let rooms = Rooms::new(&node);
+/// let rooms = RoomService::new(&node);
 /// // Mount the service with `rooms.mount(router_builder)` to accept members.
 /// let room = rooms.join(&ticket, Some("ada".into())).await?;
 /// # drop(room);
@@ -72,7 +72,7 @@ pub enum Error {
 /// # }
 /// ```
 #[derive(Debug, Clone)]
-pub struct Rooms {
+pub struct RoomService {
     node: Node,
     gossip: Gossip,
     /// Set once the gossip has shut down, so the router's shutdown does not repeat it.
@@ -101,7 +101,7 @@ pub struct Rooms {
     peer_groups: Arc<Mutex<BTreeMap<RoomId, PeerGroup>>>,
 }
 
-/// A room joined on a [`Rooms`], with the task running its actor.
+/// A room joined on a [`RoomService`], with the task running its actor.
 #[derive(Debug)]
 struct JoinedRoom {
     room: WeakRoom,
@@ -125,7 +125,7 @@ impl JoinedRoom {
     }
 }
 
-impl Rooms {
+impl RoomService {
     /// Creates the room service on `node`'s endpoint, with its own gossip.
     ///
     /// # Panics
@@ -206,7 +206,8 @@ impl Rooms {
     /// `display_name` as its name. If the room is still leaving, the join
     /// waits for the leave, which takes seconds at most. A publication from
     /// an earlier join of the same room that is still alive reaches the
-    /// members of the new join.
+    /// members of the new join and the media relays trusted under the room's
+    /// root. Unpublish or drop it to keep it out of the new join.
     ///
     /// # Errors
     ///
@@ -298,7 +299,7 @@ impl Rooms {
             rooms_closing: self.closing.clone(),
         };
         let span = info_span!("room", room = %room_id, me = %me.fmt_short());
-        // Not aborted with the last handle, but with the last `Rooms` clone:
+        // Not aborted with the last handle, but with the last `RoomService` clone:
         // the actor leaves and stops by itself, within seconds.
         let (joined, dropped) = oneshot::channel();
         let actor = AbortOnDropHandle::new(tokio::spawn(
@@ -319,7 +320,7 @@ impl Rooms {
     }
 }
 
-impl Rooms {
+impl RoomService {
     /// Returns the peer group of room `id`, the one an earlier join left or a new one.
     ///
     /// Forgets the peer groups that no room handle and no publication uses
@@ -351,9 +352,9 @@ impl Rooms {
     }
 }
 
-/// The gossip handler of a [`Rooms`], which shuts the rooms down with the router.
+/// The gossip handler of a [`RoomService`], which shuts the rooms down with the router.
 #[derive(Debug, Clone)]
-struct Handler(Rooms);
+struct Handler(RoomService);
 
 impl ProtocolHandler for Handler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
@@ -379,7 +380,7 @@ mod tests {
             .await
             .expect("binds");
         let node = Node::new(endpoint.clone(), NodeConfig::default());
-        let rooms = Rooms::new(&node);
+        let rooms = RoomService::new(&node);
         assert!(!rooms.mounted.load(Ordering::Relaxed));
 
         let router = rooms.mount(Router::builder(endpoint)).spawn();
@@ -387,7 +388,7 @@ mod tests {
         router.shutdown().await.expect("the router shuts down");
     }
 
-    /// Dropping the last `Rooms` clone aborts a leave still in progress.
+    /// Dropping the last `RoomService` clone aborts a leave still in progress.
     ///
     /// The room's last handle and the service drop together, before the
     /// actor runs its leave, so only the abort can stop it. Waiting on the
@@ -398,7 +399,7 @@ mod tests {
             .await
             .expect("binds");
         let node = Node::new(endpoint, NodeConfig::default());
-        let rooms = Rooms::new(&node);
+        let rooms = RoomService::new(&node);
         let room = rooms
             .join(&RoomTicket::generate(), None)
             .await

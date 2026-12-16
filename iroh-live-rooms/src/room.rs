@@ -94,14 +94,14 @@ pub enum MemberConnection {
     },
 }
 
-/// A joined room, from [`Rooms::join`](crate::Rooms::join).
+/// A joined room, from [`RoomService::join`](crate::RoomService::join).
 ///
 /// Cheap to clone. [`leave`](Self::leave) leaves the room for every clone.
 /// Dropping the last clone leaves it too, in the background: the other
 /// members are told, and this member's room broadcasts reach nobody from
 /// then on. This takes seconds at most, even if every other member is gone.
-/// [`Rooms::leave_all`](crate::Rooms::leave_all) waits for such leaves, and
-/// dropping the last [`Rooms`](crate::Rooms) clone cuts them short.
+/// [`RoomService::leave_all`](crate::RoomService::leave_all) waits for such leaves, and
+/// dropping the last [`RoomService`](crate::RoomService) clone cuts them short.
 #[derive(Debug, Clone)]
 pub struct Room {
     pub(crate) inner: Arc<Inner>,
@@ -298,6 +298,11 @@ impl Room {
     /// the subscriptions made with [`subscribe`](Self::subscribe) end too.
     /// Returns within seconds even if every other member is gone.
     /// Idempotent. Not cancellation safe: call it again to finish.
+    ///
+    /// A room publication this node keeps alive reaches nobody after the
+    /// leave, and reaches the members of a later join of the same room, and
+    /// the media relays trusted under its root, again. Unpublish or drop it to
+    /// end it.
     pub async fn leave(&self) {
         self.inner.leave().await;
     }

@@ -6,7 +6,7 @@ use eframe::egui;
 use iroh::EndpointId;
 use iroh_live::{
     BroadcastTicket,
-    calls::{Call, Calls},
+    calls::{Call, CallService},
     media::{LocalBroadcast, Player, VideoSource},
 };
 use moq_ext_egui::{VideoView, egui_wgpu::RenderState};
@@ -90,7 +90,7 @@ pub(super) struct CallApp {
     /// The local side, published once and offered to one peer per call.
     pub(super) broadcast: LocalBroadcast,
     /// The call service, which rings peers and keeps the local side published.
-    pub(super) calls: Calls<LocalBroadcast>,
+    pub(super) calls: CallService<LocalBroadcast>,
     /// Where the peer's voice plays, and what the microphone cancels.
     pub(super) speaker: Option<Speaker>,
     pub(super) camera: Camera,
@@ -387,7 +387,7 @@ impl CallApp {
 /// Gives up after [`PEER_TIMEOUT`], for a peer that is busy or away.
 /// Dropping the future withdraws the offer.
 pub(super) async fn reach(
-    calls: Calls<LocalBroadcast>,
+    calls: CallService<LocalBroadcast>,
     direction: Direction,
     playback: PlaybackArgs,
     speaker: Option<Speaker>,

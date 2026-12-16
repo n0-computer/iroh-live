@@ -25,7 +25,7 @@ use std::{
 use iroh::protocol::Router;
 use iroh_live::{
     BroadcastTicket, EndpointConfig, Node, NodeConfig, Publication,
-    calls::{Call, Calls},
+    calls::{Call, CallService},
     media::{
         AudioEncoding, AudioMode, AudioSource, Catalog, FrameSender, LocalBroadcast, Player,
         PlayerConfig, RemoteBroadcast, RenditionMode, SubscriptionExt, VideoEncoding, VideoFormat,
@@ -147,7 +147,7 @@ struct SessionHandle {
     /// The call, once it is up. Dropping it hangs up.
     call: Option<Call>,
     /// The call service, which keeps this node's call side published.
-    calls: Option<Calls<LocalBroadcast>>,
+    calls: Option<CallService<LocalBroadcast>>,
     /// Playback of the watched broadcast. Dropping it stops decoding and audio.
     player: Option<Player>,
     /// The speaker, which is also the microphone's echo reference.
@@ -409,7 +409,7 @@ async fn dial_impl(ticket: String, size: Size) -> Result<jlong> {
 
     let output = speaker().await;
     // Published to nobody, then offered to the peer.
-    let calls: Calls<LocalBroadcast> = Calls::new(&node)?;
+    let calls: CallService<LocalBroadcast> = CallService::new(&node)?;
     let broadcast = calls.side().clone();
     let (camera, _preview) = set_camera(&broadcast, size)?;
     set_microphone(&broadcast, output.as_ref()).await;
@@ -461,7 +461,7 @@ async fn answer_impl(size: Size) -> Result<jlong> {
     // Start the camera now, so the preview runs while the ticket is on screen
     // and the peer's first frame does not wait for the device to open.
     let output = speaker().await;
-    let calls: Calls<LocalBroadcast> = Calls::new(&node)?;
+    let calls: CallService<LocalBroadcast> = CallService::new(&node)?;
     let broadcast = calls.side().clone();
     let (camera, preview) = set_camera(&broadcast, size)?;
     set_microphone(&broadcast, output.as_ref()).await;
@@ -494,7 +494,7 @@ async fn answer_impl(size: Size) -> Result<jlong> {
 /// A caller offers its side to this node only, which `calls` lists as
 /// ringing.
 async fn accept_one(
-    calls: Calls<LocalBroadcast>,
+    calls: CallService<LocalBroadcast>,
     output: Option<Engine>,
     session: Weak<Mutex<SessionHandle>>,
 ) -> Result<()> {

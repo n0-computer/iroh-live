@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, time::Duration};
 use iroh::EndpointId;
 use iroh_live::{
     Audience, Grant, LivePaths, NodeConfig, PathConvention, Publication, RelayConfig, Source,
-    calls::{Call, Calls, Error, HangUpReason},
+    calls::{Call, CallService, Error, HangUpReason},
     policy::{Open, Policy},
 };
 use iroh_live_node::test_util::{TestNode, eventually, routed, step};
@@ -106,7 +106,7 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
 /// A [`TestNode`] on the default live paths, with its call service.
 struct Peer {
     test: TestNode,
-    calls: Calls<broadcast::Producer>,
+    calls: CallService<broadcast::Producer>,
 }
 
 impl std::ops::Deref for Peer {
@@ -126,7 +126,7 @@ impl Peer {
     /// Starts a mounted node with `config` and its call service.
     async fn start_with(config: NodeConfig) -> Self {
         let test = TestNode::spawn(config).await;
-        let calls = Calls::new(&test.node).expect("calls");
+        let calls = CallService::new(&test.node).expect("calls");
         Self { test, calls }
     }
 }
@@ -508,7 +508,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
 }
 
 /// Waits until `calls` lists `peer` as ringing if `ringing`, or no longer does if not.
-async fn rings(calls: &Calls<broadcast::Producer>, peer: EndpointId, ringing: bool) {
+async fn rings(calls: &CallService<broadcast::Producer>, peer: EndpointId, ringing: bool) {
     let mut watch = calls.ringing();
     step("the ring turns", async {
         while watch.get().contains(&peer) != ringing {
