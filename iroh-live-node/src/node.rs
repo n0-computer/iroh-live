@@ -927,12 +927,10 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use moq_ext_access::PathOwnership;
+    use moq_ext_access::{PathOwnership, owns_path};
     use moq_net::{Path, Prefixes};
 
     use super::*;
-    use moq_ext_access::owns_path;
-
     use crate::{
         Publication, Reserved, SessionRequest, policy::PeerRequest, test_util::StagePaths,
     };
