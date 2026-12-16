@@ -3677,7 +3677,6 @@ dependencies = [
  "iroh-live-node",
  "iroh-mdns-sd",
  "kio",
- "moq-auth",
  "moq-ext-access",
  "moq-ext-adaptive",
  "moq-ext-json",

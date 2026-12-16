@@ -387,6 +387,7 @@ impl State {
     }
 
     /// Returns the policy's grant of the newest session with `peer` that holds one, expired or not.
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn newest_grant(&self, peer: &EndpointId) -> Option<&Grant> {
         self.links
             .values()
@@ -470,6 +471,11 @@ impl State {
         }
         grant.publish = clamped;
         grant
+    }
+
+    /// Returns whether every admitted peer publishes at its own paths, as on any node outside the media relay role.
+    pub(crate) fn publishes_own_paths(&self) -> bool {
+        self.publish_own_paths
     }
 
     /// Adds one claim on `path` for `peer`, and widens the peer's links to it.
@@ -1356,7 +1362,7 @@ mod tests {
         assert_eq!(state.newest_grant(&peer), None);
     }
 
-    /// A ticket claim widens only a grant the policy stands behind, never a expired or rejected one.
+    /// A claim widens only a grant the policy stands behind, never an expired or rejected one.
     #[test]
     fn an_expired_or_rejected_session_loses_its_claims() {
         let mut state = State::default();
@@ -1613,7 +1619,7 @@ mod tests {
         }
     }
 
-    /// A ticket claim widens nothing at, under or above a peer group's root.
+    /// A claim widens nothing at, under or above a peer group's root.
     #[test]
     fn a_claim_never_widens_a_grant_under_a_peer_group_root() {
         let (host, member, outsider) = (

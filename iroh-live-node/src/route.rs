@@ -18,7 +18,7 @@ use std::{
 };
 
 use iroh::EndpointId;
-use moq_ext_access::{PeerGroupId, may_claim};
+use moq_ext_access::{PeerGroupId, owns_path};
 use moq_net::{
     NodeId, Path, Prefix, Prefixes, broadcast,
     origin::{self, RouteEvent, RouteKind},
@@ -31,7 +31,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, info, info_span};
 
 use crate::{
-    Error, LinkId, Node, PathClaim, ServingLink, Session, ValueReader,
+    Error, LinkId, Node, ServingLink, Session, ValueReader,
+    claim::PathClaim,
     node::Shared,
     publish::check_path,
     state::{LinkEntry, State},
@@ -267,10 +268,11 @@ impl IntoFuture for SubscribeBuilder<'_> {
                 root,
                 redial: self.redial,
             };
-            // `Node::subscribe` says when a read claims its path.
+            // On a node in the media relay role, which turns own paths off,
+            // the read lets its publisher announce the one path it reads.
             let claim = match mode.publisher() {
-                Some(peer) if may_claim(&*shared.paths, &peer, path.as_str()) => {
-                    Some(node.claim_path(peer, &path)?)
+                Some(peer) if owns_path(&*shared.paths, &peer, path.as_str()) => {
+                    node.claim_path(peer, &path)?
                 }
                 _ => None,
             };

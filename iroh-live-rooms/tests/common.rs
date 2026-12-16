@@ -25,7 +25,7 @@ impl Peer {
     /// Room paths need no grant: each room's peer group lets its members
     /// publish at their own room paths.
     pub(crate) async fn spawn() -> Self {
-        Self::spawn_with(NodeConfig::default().with_publish_own_paths()).await
+        Self::spawn_with(NodeConfig::default()).await
     }
 
     /// Spawns a peer that lets every peer publish under each of `prefixes`, and at its own live paths.
@@ -39,12 +39,7 @@ impl Peer {
                 grant.with_publish_prefix(prefix)
             })
             .expect("prefixes");
-        Self::spawn_with(
-            NodeConfig::default()
-                .with_policy(Open(grant))
-                .with_publish_own_paths(),
-        )
-        .await
+        Self::spawn_with(NodeConfig::default().with_policy(Open(grant))).await
     }
 
     /// Spawns a peer with `config`.

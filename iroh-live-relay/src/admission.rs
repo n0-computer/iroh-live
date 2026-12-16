@@ -28,7 +28,7 @@ use iroh_live_node::{
     policy::{self, DynPolicy, Event, PeerRequest, Rejection},
 };
 use moq_ext_access::{
-    may_claim,
+    owns_path,
     policy::{Chain, decide_within},
 };
 use moq_net::{Prefix, Prefixes};
@@ -305,7 +305,7 @@ fn raw_name(path: &str) -> &str {
 /// # Errors
 ///
 /// Fails with [`Error::NotOwner`] for a ticket whose peer may not claim its
-/// path under `paths`, see [`may_claim`]. Pulling it would let one peer's
+/// path under `paths`, see [`owns_path`]. Pulling it would let one peer's
 /// broadcast pass for another's.
 pub(crate) fn requested_ticket(
     path: &str,
@@ -324,7 +324,7 @@ pub(crate) fn requested_ticket(
             (name, ticket)
         }
     };
-    if !may_claim(paths, &ticket.publisher(), ticket.path().as_str()) {
+    if !owns_path(paths, &ticket.publisher(), ticket.path().as_str()) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
             peer: ticket.publisher(),

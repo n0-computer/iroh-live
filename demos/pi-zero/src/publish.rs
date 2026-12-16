@@ -58,10 +58,7 @@ pub(crate) async fn cmd_publish(opts: PublishOpts) -> n0_error::Result {
     // The ticket carries only the endpoint id. A viewer on the same network
     // finds the Pi over mDNS, a viewer elsewhere over pkarr and DNS.
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = &Node::new(
-        endpoint.clone(),
-        NodeConfig::default().with_publish_own_paths(),
-    );
+    let node = &Node::new(endpoint.clone(), NodeConfig::default());
     // Accepts the viewers that dial the Pi directly.
     let router = node.mount(Router::builder(endpoint)).spawn();
 

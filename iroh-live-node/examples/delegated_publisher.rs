@@ -76,15 +76,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Alice's node admitted the device with the chain's capability. It may
     // take a moment for the session to register on alice's side.
     // The session grant is the policy's, cut to the node's ownership rule.
+    // Until the policy decides, the session grants nothing.
     let grant = loop {
-        let decided = alice.policy_grant_for(device.id()).is_some();
-        if let Some(session) = alice
+        if let Some(grant) = alice
             .sessions()
             .get()
             .into_iter()
-            .find(|session| decided && session.peer() == device.id())
+            .filter(|session| session.peer() == device.id())
+            .map(|session| session.grant())
+            .find(|grant| !grant.subscribe.is_empty())
         {
-            break session.grant();
+            break grant;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     };

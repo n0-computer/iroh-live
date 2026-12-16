@@ -1,4 +1,5 @@
-//! Path claims: how a subscription widens its publisher's grant to the path it reads.
+//! Grants and path claims: what a peer may publish into a node, and how a read on a node in the
+//! media relay role widens its publisher's grant to the path it reads.
 
 mod common;
 
@@ -13,40 +14,49 @@ use common::{
 };
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, MediaRelayConfig, NodeConfig, Session, Via,
+    Audience, Direction, Error, Grant, LivePaths, MediaRelayConfig, NodeConfig, Session, Via,
     policy::{self, PeerRequest, Rejection},
+    test_util::claim,
 };
+use moq_ext_access::owns_path;
 use moq_net::{Path, Prefix, Prefixes};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
-/// Returns a node whose default policy lets every peer subscribe and publish nothing.
+/// Returns a node in the media relay role, whose default policy lets every peer subscribe and publish nothing.
+///
+/// Such a node grants no own paths, so its reads claim their paths.
 async fn viewer() -> Peer {
-    Peer::bare(NodeConfig::default()).await
+    Peer::bare(NodeConfig::default().with_media_relay_role()).await
 }
 
-/// Returns a node whose policy grants what `current` holds.
+/// Returns a node in the media relay role whose policy grants what `current` holds.
 ///
 /// While `current` holds `None`, the policy grants [`common::own_paths`].
 async fn switchable(current: Arc<Mutex<Option<Grant>>>) -> Peer {
+    switchable_with(NodeConfig::default().with_media_relay_role(), current).await
+}
+
+/// Returns a node with `config` whose policy grants what `current` holds.
+async fn switchable_with(config: NodeConfig, current: Arc<Mutex<Option<Grant>>>) -> Peer {
     let policy = policy::from_fn(move |request: &PeerRequest| {
         let grant = current.lock().expect("poisoned").clone();
         Ok(grant.unwrap_or_else(|| common::own_paths(*request.peer())))
     });
-    Peer::bare(NodeConfig::default().with_policy(policy)).await
+    Peer::bare(config.with_policy(policy)).await
 }
 
 /// Returns the grant `node`'s policy gave the peer of `session`, without its claims.
 fn policy_grant(node: &Peer, session: &Session) -> Grant {
     node.node
-        .policy_grant_for(session.peer())
+        .decided_grant(session.peer())
         .unwrap_or_else(Grant::nothing)
 }
 
 /// Waits until `node` holds `grant` as the policy grant of `peer`.
 async fn until_granted(node: &Peer, peer: EndpointId, grant: &Grant) {
     eventually("the policy grant changes", || {
-        node.node.policy_grant_for(peer).as_ref() == Some(grant)
+        node.node.decided_grant(peer).as_ref() == Some(grant)
     })
     .await;
 }
@@ -198,61 +208,6 @@ async fn a_default_viewer_claims_only_what_the_publisher_owns() {
         .expect_err("the default grant lets alice publish nothing beside her own paths");
     assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
 
-    let claim = bob.node.claim_path(alice.id(), &shared);
-    assert!(
-        matches!(claim, Err(Error::NotOwner { .. })),
-        "a path alice does not own takes no claim"
-    );
-
-    alice.shutdown().await;
-    bob.shutdown().await;
-}
-
-#[tokio::test]
-#[traced_test]
-async fn a_claim_widens_a_session_bob_accepted() {
-    let alice = Peer::spawn().await;
-    let bob = viewer().await;
-    let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
-    let session = step("dial", alice.node.connect(bob.endpoint.addr()))
-        .await
-        .expect("alice dials bob");
-    assert_eq!(session.direction(), Direction::Dialed);
-    // Alice's dial returns before bob registers his side, and a subscribe that
-    // finds no session with alice dials one of its own.
-    let accepted = step("bob accepts", session_with(&bob.node, alice.id())).await;
-    assert_eq!(accepted.direction(), Direction::Accepted);
-
-    let _claim = bob
-        .node
-        .claim_path(alice.id(), publication.path())
-        .expect("claim");
-    // The live session applies the wider grant a moment after the claim, so a
-    // read that starts at once can still be refused. Retry until it is let in.
-    let deadline = tokio::time::Instant::now() + common::TIMEOUT;
-    let subscription = loop {
-        let subscription = step("subscribe", bob.node.subscribe(publication.path()))
-            .await
-            .expect("subscribe over the accepted session");
-        let track = subscription
-            .broadcast()
-            .track("video")
-            .expect("track")
-            .subscribe(common::subscription())
-            .await;
-        if let Ok(mut track) = track
-            && matches!(track.recv_group().await, Ok(Some(_)))
-        {
-            break subscription;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "never let in");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    assert_eq!(
-        subscription.session().expect("a session").direction(),
-        Direction::Accepted
-    );
-
     alice.shutdown().await;
     bob.shutdown().await;
 }
@@ -262,6 +217,7 @@ async fn a_claim_widens_a_session_bob_accepted() {
 async fn a_forged_path_is_refused() {
     let alice = Peer::spawn().await;
     let bob = viewer().await;
+    let rule = LivePaths::default();
 
     for forged in [
         bob.path("cam"),
@@ -273,12 +229,7 @@ async fn a_forged_path_is_refused() {
                 .to_ascii_lowercase()
         ),
     ] {
-        let path = Path::new(&forged).expect("path");
-        let err = bob
-            .node
-            .claim_path(alice.id(), &path)
-            .expect_err("alice does not own it");
-        assert!(matches!(err, Error::NotOwner { .. }), "{forged}: {err:#}");
+        assert!(!owns_path(&rule, &alice.id(), &forged), "{forged}");
     }
     // The live paths give alice everything under `live/<alice>`, whatever ids
     // the rest of the path holds.
@@ -286,8 +237,7 @@ async fn a_forged_path_is_refused() {
         format!("live/{}/{}/cam", alice.id(), bob.id()),
         format!("live/{}/{}", alice.id(), alice.id()),
     ] {
-        let path = Path::new(&own).expect("path");
-        bob.node.claim_path(alice.id(), &path).expect(&own);
+        assert!(owns_path(&rule, &alice.id(), &own), "{own}");
     }
 
     alice.shutdown().await;
@@ -351,8 +301,8 @@ async fn dropping_the_last_claim_narrows_the_grant_again() {
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
     let path = publication.path();
 
-    let first = bob.node.claim_path(alice.id(), path).expect("claim");
-    let second = bob.node.claim_path(alice.id(), path).expect("claim again");
+    let first = claim(&bob.node, alice.id(), path).expect("claim");
+    let second = claim(&bob.node, alice.id(), path).expect("claim again");
     let subscription = step("subscribe", bob.node.subscribe(path))
         .await
         .expect("subscribe");
@@ -390,7 +340,7 @@ async fn a_narrower_policy_grant_leaves_claimed_paths_alone() {
         .await
         .expect("connect");
 
-    let _claim = bob.node.claim_path(alice.id(), path).expect("claim");
+    let _claim = claim(&bob.node, alice.id(), path).expect("claim");
     *policy_grant.lock().expect("poisoned") = Some(Grant::nothing());
     bob.node.reauthorize(alice.id());
     until_granted(&bob, alice.id(), &Grant::nothing()).await;
@@ -437,8 +387,10 @@ async fn reauthorize_decides_every_session_of_the_peer() {
     for _ in 0..PAIRS {
         let alice_grant = Arc::new(Mutex::new(None));
         let bob_grant = Arc::new(Mutex::new(None));
-        let alice = switchable(alice_grant.clone()).await;
-        let bob = switchable(bob_grant.clone()).await;
+        // Both nodes accept, so neither is in the media relay role, and each
+        // grant below keeps the peer's own paths, which such a node always adds.
+        let alice = switchable_with(NodeConfig::default(), alice_grant.clone()).await;
+        let bob = switchable_with(NodeConfig::default(), bob_grant.clone()).await;
         let (at_alice, at_bob) = step("both dial at once", async {
             tokio::join!(
                 alice.node.connect(bob.endpoint.addr()),
@@ -459,10 +411,15 @@ async fn reauthorize_decides_every_session_of_the_peer() {
             assert_eq!(first.grant(), common::own_paths(peer.id()));
             assert_eq!(first.grant(), second.grant());
 
+            let own = format!("live/{}", peer.id());
+            let nothing_else = Grant::nothing()
+                .with_publish_prefix(&own)
+                .expect("a prefix");
             let studio = Grant::subscribe_only()
                 .with_publish_prefix("studio")
+                .and_then(|grant| grant.with_publish_prefix(&own))
                 .expect("a prefix");
-            for grant in [Grant::nothing(), studio] {
+            for grant in [nothing_else, studio] {
                 *policy_grant.lock().expect("poisoned") = Some(grant.clone());
                 node.node.reauthorize(peer.id());
                 eventually("both sessions take the new grant", || {
@@ -490,20 +447,15 @@ async fn a_peer_holds_a_bounded_number_of_claims() {
 
     let claims: Vec<_> = (0..64)
         .map(|n| {
-            bob.node
-                .claim_path(alice.id(), &path_of(&alice, &format!("cam{n}")))
+            claim(&bob.node, alice.id(), &path_of(&alice, &format!("cam{n}")))
                 .expect("within the limit")
         })
         .collect();
-    let err = bob
-        .node
-        .claim_path(alice.id(), &path_of(&alice, "one-too-many"))
-        .expect_err("over the limit");
-    assert!(matches!(err, Error::TooManyClaims { .. }), "{err:#}");
+    let err =
+        claim(&bob.node, alice.id(), &path_of(&alice, "one-too-many")).expect_err("over the limit");
+    assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
     drop(claims);
-    bob.node
-        .claim_path(alice.id(), &path_of(&alice, "one-too-many"))
-        .expect("room again");
+    claim(&bob.node, alice.id(), &path_of(&alice, "one-too-many")).expect("room again");
 
     alice.shutdown().await;
     bob.shutdown().await;
@@ -523,7 +475,7 @@ async fn a_claim_stays_on_its_peers_links() {
         .expect("connect");
 
     let path = path_of(&alice, "cam");
-    let _claim = bob.node.claim_path(alice.id(), &path).expect("claim");
+    let _claim = claim(&bob.node, alice.id(), &path).expect("claim");
     assert!(with_alice.grant().allows_publish(path.as_str()));
     assert_eq!(with_carol.grant(), policy_grant(&bob, &with_carol));
 
@@ -545,7 +497,7 @@ async fn concurrent_claims_all_land() {
         .map(|n| {
             let node = bob.node.clone();
             let (peer, path) = (alice.id(), path_of(&alice, &format!("cam{n}")));
-            tokio::spawn(async move { node.claim_path(peer, &path).expect("claim") })
+            tokio::spawn(async move { claim(&node, peer, &path).expect("claim") })
         })
         .collect();
     let mut claims = Vec::new();
@@ -574,16 +526,11 @@ async fn claims_are_capped_by_bytes_and_repeats_are_free() {
         path_of(&alice, &name)
     };
     let held: Vec<_> = (0..5)
-        .map(|n| bob.node.claim_path(alice.id(), &long(n)).expect("room"))
+        .map(|n| claim(&bob.node, alice.id(), &long(n)).expect("room"))
         .collect();
-    let err = bob
-        .node
-        .claim_path(alice.id(), &long(5))
-        .expect_err("over 16 KiB");
-    assert!(matches!(err, Error::TooManyClaims { .. }), "{err:#}");
-    bob.node
-        .claim_path(alice.id(), &long(0))
-        .expect("a held path repeats freely");
+    let err = claim(&bob.node, alice.id(), &long(5)).expect_err("over 16 KiB");
+    assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
+    claim(&bob.node, alice.id(), &long(0)).expect("a held path repeats freely");
     drop(held);
 
     alice.shutdown().await;
@@ -599,12 +546,10 @@ async fn a_forged_claim_reaches_nothing() {
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
     let mut announces = bob.node.route_table().announced();
 
-    bob.node
-        .claim_path(mallory.id(), publication.path())
-        .expect_err("alice's path is not mallory's");
-    let session = step("dial", mallory.node.connect(bob.endpoint.addr()))
+    claim(&bob.node, mallory.id(), publication.path()).expect_err("alice's path is not mallory's");
+    let session = step("dial", bob.node.connect(mallory.endpoint.addr()))
         .await
-        .expect("mallory dials bob");
+        .expect("bob dials mallory");
     let forged = publish(&mallory.node, alice.path("cam"), Audience::Granted);
     drop(forged);
     stays_pending(
@@ -613,7 +558,7 @@ async fn a_forged_claim_reaches_nothing() {
         announced(&mut announces, publication.path().as_str()),
     )
     .await;
-    assert_eq!(session.grant(), policy_grant(&mallory, &session));
+    assert_eq!(session.grant(), policy_grant(&bob, &session));
 
     alice.shutdown().await;
     mallory.shutdown().await;
@@ -912,10 +857,7 @@ async fn a_claim_after_shutdown_fails() {
     let bob = viewer().await;
     bob.node.shutdown().await;
 
-    let err = bob
-        .node
-        .claim_path(alice.id(), &path_of(&alice, "cam"))
-        .expect_err("shut down");
+    let err = claim(&bob.node, alice.id(), &path_of(&alice, "cam")).expect_err("shut down");
     assert!(matches!(err, Error::ShutDown { .. }), "{err:#}");
 
     alice.shutdown().await;
@@ -932,28 +874,9 @@ async fn a_claim_on_the_nodes_own_path_widens_nothing() {
         .expect("connect");
 
     let path = path_of(&bob, "cam");
-    let claim = bob.node.claim_path(bob.id(), &path).expect("a no-op claim");
-    assert_eq!(claim.peer(), bob.id());
-    assert_eq!(claim.path(), &path);
+    let _claim = claim(&bob.node, bob.id(), &path).expect("a no-op claim");
     assert!(!session.grant().allows_publish(path.as_str()));
     assert_eq!(session.grant(), policy_grant(&bob, &session));
-
-    alice.shutdown().await;
-    bob.shutdown().await;
-}
-
-#[tokio::test]
-#[traced_test]
-async fn a_path_that_is_no_literal_cannot_be_claimed() {
-    let alice = Peer::spawn().await;
-    let bob = viewer().await;
-
-    let wildcard = Path::new(&alice.path("*")).expect("path");
-    let err = bob
-        .node
-        .claim_path(alice.id(), &wildcard)
-        .expect_err("a wildcard names no one path");
-    assert!(matches!(err, Error::InvalidPath { .. }), "{err:#}");
 
     alice.shutdown().await;
     bob.shutdown().await;

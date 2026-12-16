@@ -37,10 +37,7 @@ fn serve(node: &Node) -> Router {
 
 /// Creates a node on the default live paths.
 async fn node() -> Node {
-    Node::new(
-        endpoint().await,
-        iroh_live::NodeConfig::default().with_publish_own_paths(),
-    )
+    Node::new(endpoint().await, iroh_live::NodeConfig::default())
 }
 
 /// Publishes a new media broadcast as `name` on `node`.

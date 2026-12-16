@@ -19,8 +19,7 @@ use serial_test::serial;
 
 /// Starts a node that serves `live/<its id>/<name>` while the returned publication lives.
 async fn publisher(name: &str) -> (TestNode, Publication) {
-    let publisher =
-        TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    let publisher = TestNode::spawn(iroh_live::NodeConfig::default()).await;
     let publication = publisher.node.publish(name).build().expect("publish");
     (publisher, publication)
 }
@@ -76,8 +75,7 @@ async fn a_pull_of_another_peers_path_is_refused() {
 #[serial]
 async fn a_path_outside_the_publishers_own_paths_is_refused() {
     let (cluster, _driver) = cluster();
-    let publisher =
-        TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    let publisher = TestNode::spawn(iroh_live::NodeConfig::default()).await;
     let id = publisher.node.id();
     let pulls =
         Pulls::new(endpoint().await, cluster.clone(), default_paths()).expect("a valid rule");
@@ -172,8 +170,7 @@ async fn a_pull_dials_the_publisher_in_the_media_relay_role() {
 async fn a_relay_rooted_elsewhere_pulls_its_own_paths() {
     let (cluster, _driver) = cluster();
     let eu = LivePaths::with_root("live/eu".parse().expect("a prefix"));
-    let publisher =
-        TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    let publisher = TestNode::spawn(iroh_live::NodeConfig::default()).await;
     let path = eu.path_for(publisher.node.id(), "cam").expect("a path");
     let _cam: Publication = publisher
         .node

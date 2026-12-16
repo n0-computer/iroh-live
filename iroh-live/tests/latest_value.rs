@@ -13,10 +13,7 @@ use n0_tracing_test::traced_test;
 #[tokio::test]
 #[traced_test]
 async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
-    let publisher = Node::new(
-        endpoint().await,
-        iroh_live::NodeConfig::default().with_publish_own_paths(),
-    );
+    let publisher = Node::new(endpoint().await, iroh_live::NodeConfig::default());
     let _router = publisher
         .mount(Router::builder(publisher.endpoint().clone()))
         .spawn();
@@ -43,10 +40,7 @@ async fn a_late_reader_gets_the_newest_value_and_then_the_next() {
             .expect("write");
     }
 
-    let subscriber = Node::new(
-        endpoint().await,
-        iroh_live::NodeConfig::default().with_publish_own_paths(),
-    );
+    let subscriber = Node::new(endpoint().await, iroh_live::NodeConfig::default());
     let subscription = step(
         "subscribed in time",
         subscriber.subscribe(&path).from(publisher.id()),

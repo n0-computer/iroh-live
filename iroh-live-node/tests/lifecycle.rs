@@ -1,4 +1,4 @@
-//! Node identity and lifecycle: `id`, `policy_grant_for` and `closed`.
+//! Node identity and lifecycle: `id`, `decided_grant` and `closed`.
 
 mod common;
 
@@ -39,32 +39,28 @@ async fn closed_resolves_when_the_last_handle_drops() {
 
 #[tokio::test]
 #[traced_test]
-async fn policy_grant_for_reports_the_policy_grant_not_the_session_grant() {
+async fn decided_grant_reports_the_policy_grant_not_the_session_grant() {
     let alice =
         Peer::bare(NodeConfig::default().with_policy(policy::Open(Grant::everything()))).await;
     assert_eq!(alice.node.id(), alice.id());
     let bob = Peer::bare(NodeConfig::default()).await;
-    assert_eq!(
-        alice.node.policy_grant_for(bob.id()),
-        None,
-        "no session yet"
-    );
+    assert_eq!(alice.node.decided_grant(bob.id()), None, "no session yet");
 
     let session = step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("connect");
     assert_eq!(
-        alice.node.policy_grant_for(bob.id()),
+        alice.node.decided_grant(bob.id()),
         Some(Grant::everything())
     );
     // The session may publish at bob's own paths alone.
     let granted = session.grant();
     assert!(granted.allows_publish(&format!("live/{}/cam", bob.id())));
     assert!(!granted.allows_publish(&format!("live/{}/cam", alice.id())));
-    // Bob's default policy lets alice subscribe and publish nothing.
+    // Bob's default policy lets alice subscribe, and adds her own paths after it decides.
     let at_bob = step("bob registers alice", async {
         loop {
-            if let Some(grant) = bob.node.policy_grant_for(alice.id()) {
+            if let Some(grant) = bob.node.decided_grant(alice.id()) {
                 return grant;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -75,7 +71,7 @@ async fn policy_grant_for_reports_the_policy_grant_not_the_session_grant() {
 
     session.close(SessionError::Cancel.into());
     step("the policy grant goes with the session", async {
-        while alice.node.policy_grant_for(bob.id()).is_some() {
+        while alice.node.decided_grant(bob.id()).is_some() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })

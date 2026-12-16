@@ -124,10 +124,7 @@ mod app {
         // network without internet.
         let endpoint = EndpointConfig::from_env()?.bind().await?;
         // Only dials, so it needs no router.
-        let node = Node::new(
-            endpoint.clone(),
-            NodeConfig::default().with_publish_own_paths(),
-        );
+        let node = Node::new(endpoint.clone(), NodeConfig::default());
         let result = watch_with(&node, opts).await;
         node.shutdown().await;
         endpoint.close().await;

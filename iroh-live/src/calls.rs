@@ -23,9 +23,8 @@
 //! use moq_net::broadcast;
 //!
 //! # async fn run(node: Node, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
-//! // To receive calls, build the node with
-//! // NodeConfig::with_publish_own_paths(): a caller rings by publishing its
-//! // side into this node.
+//! // Any peer the node admits can ring it, since a node lets each peer
+//! // publish its side at its own paths.
 //! let calls: CallService<broadcast::Producer> = CallService::new(&node)?;
 //!
 //! // Place a call: ring, wait for the peer to answer, subscribe.
@@ -100,7 +99,7 @@ pub enum Error {
     /// `publish_prefixes` lists where the peer may publish now.
     #[error(
         "this node does not let {} publish its call side at {path}. \
-         Build the node with NodeConfig::with_publish_own_paths()",
+         A node in the media relay role grants no own paths",
         peer.fmt_short()
     )]
     NotGranted {
@@ -255,11 +254,10 @@ impl<B> CallService<B> {
     /// serves every call in turn, so a camera and a preview keep running
     /// between calls.
     ///
-    /// To receive calls, the node has to let callers publish their side into
-    /// it, for example with
-    /// [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths).
-    /// Placing and answering a call needs no such setting: subscribing to the
-    /// peer's side lets the peer publish there while the call lasts.
+    /// Any peer the node's policy admits can ring it, since the node lets each
+    /// peer publish its side at its own paths. A node in the
+    /// [media relay role](crate::NodeConfig::with_media_relay_role) grants no
+    /// own paths and accepts no sessions, so it receives no calls.
     ///
     /// # Errors
     ///

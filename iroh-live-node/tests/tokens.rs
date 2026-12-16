@@ -1,4 +1,4 @@
-//! Tokens: what a delegated rcan capability or a JWT lets a peer publish into a node.
+//! Tokens: what a delegated rcan capability lets a peer publish into a node.
 
 mod common;
 
@@ -10,14 +10,14 @@ use std::{
     time::Duration,
 };
 
-use common::{Peer, eventually, publish, read_counter, session_with, step};
+use common::{Peer, eventually, publish, read_counter, step};
 use ed25519_dalek::SigningKey;
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, ConnectOpts, Error, Grant, LivePaths, Node, NodeConfig, PeerGroupRoots,
+    Audience, ConnectOpts, Error, Grant, Node, NodeConfig,
     policy::{Decision, Open, PeerRequest, Policy},
 };
-use moq_ext_access::policy::{Chain, JwtVerifier, MoqCapability, RcanVerifier, Verify};
+use moq_ext_access::policy::{Chain, MoqCapability, RcanVerifier, Verify};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -79,12 +79,10 @@ async fn connect_with_token(from: &Peer, to: &Peer, token: String) -> Result<(),
 /// Waits until `node` stores a policy grant for `peer`, and returns it.
 async fn admitted(node: &Peer, peer: &Peer) -> Grant {
     eventually("the session registers", || {
-        node.node.policy_grant_for(peer.id()).is_some()
+        node.node.decided_grant(peer.id()).is_some()
     })
     .await;
-    node.node
-        .policy_grant_for(peer.id())
-        .expect("a policy grant")
+    node.node.decided_grant(peer.id()).expect("a policy grant")
 }
 
 #[tokio::test]
@@ -131,7 +129,7 @@ async fn a_chain_presented_by_another_device_is_refused() {
         Err(err) => assert!(matches!(err, Error::Refused { .. }), "{err:#}"),
         Ok(()) => {
             eventually("alice drops mallory", || {
-                alice.node.policy_grant_for(mallory.id()).is_none()
+                alice.node.decided_grant(mallory.id()).is_none()
                     && alice
                         .node
                         .sessions()
@@ -160,7 +158,7 @@ async fn an_expired_delegation_narrows_the_device_to_the_fallback() {
     assert!(grant.expires.is_some(), "the chain's expiry is kept");
 
     eventually("the grant narrows to the fallback", || {
-        alice.node.policy_grant_for(bob.id()) == Some(Grant::subscribe_only())
+        alice.node.decided_grant(bob.id()) == Some(Grant::subscribe_only())
     })
     .await;
     assert!(
@@ -211,7 +209,7 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
     let dialed = step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("a dial carries no token, so the fallback admits");
-    assert_eq!(dialed.grant(), Grant::subscribe_only());
+    assert_eq!(dialed.grant(), common::own_paths(bob.id()));
 
     // Bob's device opens a session of its own with the chain.
     let tokened = Node::new(bob.endpoint.clone(), NodeConfig::default());
@@ -240,7 +238,11 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
     .await;
     let with_token = with_token().expect("the session with the chain");
     assert!(with_token.grant().allows_publish("spaces/alice/bob/cam"));
-    assert_eq!(dialed.grant(), Grant::subscribe_only(), "the dial stays");
+    assert_eq!(
+        dialed.grant(),
+        common::own_paths(bob.id()),
+        "the dial stays"
+    );
 
     let before = decisions.load(Ordering::SeqCst);
     alice.node.reauthorize(bob.id());
@@ -252,54 +254,9 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
         with_token.grant().allows_publish("spaces/alice/bob/cam"),
         "the re-decide verified the chain again"
     );
-    assert_eq!(dialed.grant(), Grant::subscribe_only());
+    assert_eq!(dialed.grant(), common::own_paths(bob.id()));
 
     tokened.shutdown().await;
-    alice.shutdown().await;
-    bob.shutdown().await;
-}
-
-/// A JWT for every path names no room, so a peer that dials a room with it publishes in no room.
-#[tokio::test]
-#[traced_test]
-async fn a_jwt_dialed_at_a_room_publishes_in_no_room() {
-    let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
-    let keys = moq_auth::KeySet::new([Arc::new(key)]).expect("one key");
-    let everything = moq_auth::Claims::default()
-        .with_publish([moq_auth::Prefix::all()])
-        .with_subscribe([moq_auth::Prefix::all()]);
-    let token = keys.sign(&everything).expect("signed");
-    let rooms = PeerGroupRoots::new("rooms".parse().expect("a prefix"));
-    let config = NodeConfig::default()
-        .with_policy(Verify::new(JwtVerifier::new(keys)))
-        .with_paths((LivePaths::default(), rooms))
-        .expect("a convention the clamp enforces");
-    let alice = Peer::bare(config).await;
-    let bob = Peer::spawn().await;
-
-    let options = ConnectOpts::default()
-        .with_token(token.parse().expect("a token"))
-        .with_path("/rooms/abc");
-    step(
-        "bob dials the room",
-        bob.node.connect_with_opts(alice.endpoint.addr(), options),
-    )
-    .await
-    .expect("admitted");
-    let grant = step("alice registers bob", session_with(&alice.node, bob.id()))
-        .await
-        .grant();
-    let bob_id = bob.id();
-    assert!(
-        grant.allows_publish(&format!("live/{bob_id}/cam")),
-        "{grant:?}"
-    );
-    assert!(
-        !grant.allows_publish(&format!("rooms/abc/{bob_id}/cam")),
-        "{grant:?}"
-    );
-    assert!(grant.allows_subscribe("rooms/xyz/carol/cam"), "{grant:?}");
-
     alice.shutdown().await;
     bob.shutdown().await;
 }

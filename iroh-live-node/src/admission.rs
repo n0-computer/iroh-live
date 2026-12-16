@@ -1,6 +1,6 @@
 //! Admission: who gets a session, and what it may do once it has one.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use iroh::{EndpointId, endpoint::Connection};
 /// What a session may subscribe to from this node, and publish into it.
@@ -11,11 +11,11 @@ pub use moq_ext_access::Grant;
 pub use moq_ext_access::SessionRequest;
 use moq_net::{SessionError, auth::Token, origin};
 use n0_error::e;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::{
     Direction, Error,
-    handshake::{SessionParts, authorize_direct, node_id, subscriber},
+    handshake::{SessionParts, authorize_direct, node_id, peer_limits, subscriber},
     node::Shared,
     policy::{Event, PeerRequest, Rejection},
     state::served,
@@ -28,8 +28,6 @@ use crate::{
 pub struct ConnectOpts {
     /// The token presented in the MoQ SETUP, set by [`with_token`](Self::with_token).
     pub(crate) token: Option<Token>,
-    /// The path the SETUP requests, set by [`with_path`](Self::with_path).
-    pub(crate) path: Option<String>,
     /// The cost added to every route learned over the link, set by [`with_cost`](Self::with_cost).
     pub(crate) cost: Option<u64>,
     /// iroh's options for the QUIC dial, set by [`with_quic`](Self::with_quic).
@@ -46,16 +44,6 @@ impl ConnectOpts {
     #[must_use]
     pub fn with_token(mut self, token: Token) -> Self {
         self.token = Some(token);
-        self
-    }
-
-    /// Returns these options with `path`, without a query, requested in the SETUP.
-    ///
-    /// The accepting node reads it as [`SessionRequest::path`]. Without one
-    /// the SETUP requests the root.
-    #[must_use]
-    pub fn with_path(mut self, path: impl Into<String>) -> Self {
-        self.path = Some(path.into());
         self
     }
 
@@ -97,7 +85,9 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     let transport = transport::Transport::new(connection.clone())?;
     let opened = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
-        moq_net::Server::new().handshake(moq_net::clock::Instant::now(), transport),
+        moq_net::Server::new()
+            .with_limits(peer_limits())
+            .handshake(moq_net::clock::Instant::now(), transport),
     )
     .await;
     let handshake = match opened {
@@ -109,6 +99,19 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
             }));
         }
     };
+    if shared.media_relay_role {
+        // A peer that dials in is offered what its audiences allow, which a
+        // node that passes on what it reads must never see.
+        if shared.warned_refused_accept.swap(true, Ordering::Relaxed) {
+            debug!(peer = %peer.fmt_short(), "a node in the media relay role refused an accepted session");
+        } else {
+            warn!(peer = %peer.fmt_short(), "a node in the media relay role refused an accepted session, do not mount it on a router");
+        }
+        let rejection = Rejection::new("a node in the media relay role accepts no sessions")
+            .with_code(SessionError::Unauthorized);
+        handshake.close(rejection.code().clone().into());
+        return Err(e!(Error::Rejected { source: rejection }));
+    }
     let request = SessionRequest::from_handshake(&handshake);
     let media_relay_role = request.is_media_relay();
     debug!(peer = %peer.fmt_short(), path = request.path(), media_relay_role, "session requested");

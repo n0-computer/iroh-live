@@ -100,7 +100,7 @@ pub enum MemberConnection {
 /// Dropping the last clone leaves it too, in the background: the other
 /// members are told, and this member's room broadcasts reach nobody from
 /// then on. This takes seconds at most, even if every other member is gone.
-/// [`RoomService::leave_all`](crate::RoomService::leave_all) waits for such leaves, and
+/// [`RoomService::shutdown`](crate::RoomService::shutdown) waits for such leaves, and
 /// dropping the last [`RoomService`](crate::RoomService) clone cuts them short.
 #[derive(Debug, Clone)]
 pub struct Room {

@@ -90,18 +90,12 @@
 //! reads a peer's broadcast must let that peer publish it. The node's
 //! [`policy`] decides the grant when a session opens, in either direction,
 //! and again when the grant expires and on [`Node::reauthorize`]. Without a
-//! policy, every peer may read anything and publish nothing. The node then
-//! cuts what the grant lets a peer publish down to the ownership rule: inside
-//! `live/`, only the peer's own paths remain.
-//! [`NodeConfig::with_publish_own_paths`] adds each peer's own paths to its
-//! grant.
-//!
-//! Reading a peer's path lets the peer publish it. Unless it reads from media
-//! relays only, a subscription to `live/<bob>/camera` takes a [`PathClaim`]
-//! for Bob on that path, which adds the path to Bob's grant for as long as
-//! the subscription lives. So the read works with the default policy too. A
-//! peer can claim only paths it owns, so a claim never lets one peer stand in
-//! for another. [`Node::claim_path`] takes a claim directly.
+//! policy, every peer may read anything. Every admitted peer also publishes
+//! at its own paths, such as `live/<its id>/...`, whatever the policy
+//! grants, so two nodes on the default config read each other with no
+//! further setting. The node then cuts what the grant lets a peer publish
+//! down to the ownership rule: inside `live/`, only the peer's own paths
+//! remain, so one peer never stands in for another.
 //!
 //! The [`Audience`] of a publication says who sees it: every peer whose grant
 //! lets it read the path ([`Audience::Granted`], the default), a set of
@@ -201,7 +195,6 @@ pub use moq_transport_iroh::{ALPN, HANDSHAKE_TIMEOUT};
 pub use self::endpoint::Mdns;
 pub use self::{
     admission::{ConnectOpts, Grant, SessionRequest},
-    claim::PathClaim,
     crypto::{MinimalPreset, crypto_provider},
     endpoint::{EndpointConfig, EndpointError, load_or_create_secret_key},
     error::Error,

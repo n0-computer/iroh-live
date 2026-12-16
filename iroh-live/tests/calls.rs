@@ -83,7 +83,6 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
         NodeConfig::default()
             .with_paths(Versioned(LivePaths::default()))
             .unwrap()
-            .with_publish_own_paths()
     };
     let (a, b) = (
         Peer::start_with(config()).await,
@@ -120,7 +119,7 @@ impl std::ops::Deref for Peer {
 impl Peer {
     /// Starts a mounted node with its call service.
     async fn start() -> Self {
-        Self::start_with(iroh_live::NodeConfig::default().with_publish_own_paths()).await
+        Self::start_with(iroh_live::NodeConfig::default()).await
     }
 
     /// Starts a mounted node with `config` and its call service.
@@ -133,7 +132,7 @@ impl Peer {
 
 /// Starts a mounted node on the default live paths, with no call service.
 async fn raw() -> TestNode {
-    TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await
+    TestNode::spawn(iroh_live::NodeConfig::default()).await
 }
 
 /// Places a call from `a` to `b`, which answers once it rings.
@@ -251,7 +250,6 @@ async fn a_call_connects_on_another_root() {
         NodeConfig::default()
             .with_paths(LivePaths::with_root("fleet".parse().expect("a prefix")))
             .expect("a valid convention")
-            .with_publish_own_paths()
     };
     let (a, b) = (
         Peer::start_with(config()).await,
@@ -527,12 +525,7 @@ async fn a_contacts_only_callee_refuses_strangers_and_drops_removed_contacts() {
     let known = contacts.clone();
     let policy =
         Open(Grant::subscribe_only()).filter(move |request| known.get().contains(request.peer()));
-    let bob = Peer::start_with(
-        NodeConfig::default()
-            .with_policy(policy)
-            .with_publish_own_paths(),
-    )
-    .await;
+    let bob = Peer::start_with(NodeConfig::default().with_policy(policy)).await;
 
     // Bob's policy refuses carol's session, so her ring never reaches him.
     let refused = step("a stranger's call", carol.calls.call(bob.id())).await;
@@ -549,7 +542,7 @@ async fn a_contacts_only_callee_refuses_strangers_and_drops_removed_contacts() {
         step("the call ends", call_alice.ended()).await,
         HangUpReason::Lost
     );
-    assert!(bob.node.policy_grant_for(alice.id()).is_none());
+    assert!(bob.node.decided_grant(alice.id()).is_none());
 
     for peer in [alice, bob, carol] {
         peer.shutdown().await;

@@ -856,12 +856,14 @@ async fn the_router_shuts_the_node_down() {
     alice.shutdown().await;
 }
 
-/// A peer publishes into this node only within its grant, and a subscribe outside it fails.
+/// A peer publishes into a node without own paths only within its grant.
 #[tokio::test]
 #[traced_test]
 async fn a_grant_bounds_what_a_peer_publishes() {
     let queue = Queue::new(16);
-    let alice = Peer::with_config(queued(&queue)).await;
+    // The media relay role turns own paths off, which would let bob publish
+    // all of `live/<bob>`.
+    let alice = Peer::with_config(queued(&queue).with_media_relay_role()).await;
     let bob = Peer::spawn().await;
     let allowed = publish(&bob.node, bob.path("allowed"), Audience::Granted).expect("publish");
     let other = publish(&bob.node, bob.path("other"), Audience::Granted).expect("publish");
@@ -872,10 +874,10 @@ async fn a_grant_bounds_what_a_peer_publishes() {
             pending.admit(Grant::publish_under(within.clone()));
         }
     }));
-    step("bob connects", bob.node.connect(alice.endpoint.addr()))
+    // A node in the media relay role accepts no sessions, so alice dials.
+    step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("connect");
-    step("alice sees bob", session_with(&alice.node, bob.id())).await;
 
     let subscription = step("within the grant", alice.node.subscribe(allowed.path()))
         .await
@@ -896,6 +898,26 @@ async fn a_grant_bounds_what_a_peer_publishes() {
     .await;
 
     alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A node in the media relay role refuses every session dialed to it and keeps no session with the peer.
+#[tokio::test]
+#[traced_test]
+async fn a_media_relay_node_refuses_an_accepted_session() {
+    let relay = Peer::bare(NodeConfig::default().with_media_relay_role()).await;
+    let bob = Peer::spawn().await;
+    common::dial_refused(step("bob dials", bob.node.connect(relay.endpoint.addr())).await).await;
+    assert!(!has_session_with(&relay.node, bob.id()));
+    // The node still dials out.
+    step(
+        "the relay dials bob",
+        relay.node.connect(bob.endpoint.addr()),
+    )
+    .await
+    .expect("connect");
+
+    relay.shutdown().await;
     bob.shutdown().await;
 }
 
@@ -964,7 +986,14 @@ async fn a_dial_grant_holds_from_the_start_and_widens_on_reauthorize() {
         let current = current.clone();
         policy::from_fn(move |_: &PeerRequest| Ok(current.lock().expect("poisoned").clone()))
     };
-    let alice = Peer::with_config(NodeConfig::default().with_policy(policy)).await;
+    // The media relay role turns own paths off, which would let bob publish
+    // all of `live/<bob>`.
+    let alice = Peer::with_config(
+        NodeConfig::default()
+            .with_media_relay_role()
+            .with_policy(policy),
+    )
+    .await;
 
     // Both cursors start before the dial, so they see whatever the session
     // lets into the table from its first moment.

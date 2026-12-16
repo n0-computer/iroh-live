@@ -119,10 +119,7 @@ pub(crate) async fn bind_node_with(config: EndpointConfig, inbound: Inbound) -> 
         Inbound::Refuse => Mdns::Lookup,
     };
     let endpoint = config.with_mdns(mdns).bind().await?;
-    let node = Node::new(
-        endpoint.clone(),
-        NodeConfig::default().with_publish_own_paths(),
-    );
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     let router = Router::builder(endpoint);
     let router = match inbound {
         Inbound::Accept => node.mount(router),

@@ -74,7 +74,7 @@ Without such a relay, `Via::Any` reads directly and `Via::Relays`
 fails with `NoRoute`.
 
 Under the root the peer group decides alone what each peer may publish,
-whatever the node's policy or a ticket claim grants there: a member
+whatever the node's policy or a claim grants there: a member
 publishes under `<root>/<its id>/`, and any other peer nothing. The root is
 part of the node's domain, so a policy grant *above* it, such as
 `Grant::everything()`, keeps only the peer's own paths beneath it.

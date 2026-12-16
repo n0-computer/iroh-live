@@ -59,10 +59,7 @@ impl RoomsNode {
     /// Panics when called outside a Tokio runtime.
     #[must_use]
     pub fn new(endpoint: Endpoint) -> Self {
-        let node = Node::new(
-            endpoint.clone(),
-            NodeConfig::default().with_publish_own_paths(),
-        );
+        let node = Node::new(endpoint.clone(), NodeConfig::default());
         let rooms = RoomService::new(&node);
         let router = rooms.mount(node.mount(Router::builder(endpoint))).spawn();
         Self {
@@ -74,7 +71,7 @@ impl RoomsNode {
 
     /// Leaves every joined room, then shuts the node and the router down.
     ///
-    /// Leaving tells the other members at once, see [`RoomService::leave_all`].
+    /// Leaving tells the other members at once, see [`RoomService::shutdown`].
     /// A room whose last handle dropped is leaving already, and the shutdown
     /// waits for it. The router's shutdown stops the node and the
     /// rooms, then closes the endpoint. Each step is bounded: leaving takes
@@ -86,7 +83,6 @@ impl RoomsNode {
     /// around it, can leave the endpoint dropped without being closed, so
     /// let it finish.
     pub async fn shutdown(&self) {
-        self.rooms.leave_all().await;
         if let Err(err) = self.router.shutdown().await {
             warn!(error = %err, "the router failed to shut down");
         }

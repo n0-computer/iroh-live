@@ -40,7 +40,7 @@ with `Error::InvalidName`, so `node.publish("live/studio")` never lands at
 ## A convention of your own
 
 `PathConvention` names a publisher's broadcast, and its `PathOwnership` half
-is the node's ownership rule: it checks ticket claims, opens peers' own
+is the node's ownership rule: it checks claims, opens peers' own
 paths, and cuts every grant inside its domain to the holder's own paths.
 
 This program puts every peer's broadcasts at `stage/<endpoint id>/<name>`.
@@ -86,9 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
     // publish(name), calls and ticket_for use stage/<id>/<name>, and peers may
     // publish into this node at their own stage paths.
-    let config = NodeConfig::default()
-        .with_paths(StagePaths)?
-        .with_publish_own_paths();
+    let config = NodeConfig::default().with_paths(StagePaths)?;
     let node = Node::new(endpoint.clone(), config);
     let router = node.mount(Router::builder(endpoint)).spawn();
     println!("our id: {}", node.id());

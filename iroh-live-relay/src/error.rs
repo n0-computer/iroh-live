@@ -14,16 +14,6 @@ use n0_error::{AnyError, stack_error};
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum Error {
-    /// The ticket's peer may not publish the ticket's path.
-    ///
-    /// The peer does not own the path, already holds too many claims, or the
-    /// media relay's node has shut down.
-    #[error("cannot claim {path} for its publisher")]
-    Claim {
-        path: Path,
-        #[error(source, std_err)]
-        source: Box<iroh_live_node::Error>,
-    },
     /// The media relay could not reach the ticket's publisher.
     #[error("failed to reach the publisher {}", peer.fmt_short())]
     Connect {

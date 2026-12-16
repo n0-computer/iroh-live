@@ -1,8 +1,7 @@
 # Control access
 
 Check the defaults first: a node built with `NodeConfig::default()` lets every
-peer read, and publish nothing. `with_publish_own_paths()` lets each peer
-publish under its own id too. Each section below is a recipe
+peer read, and publish only under its own id. Each section below is a recipe
 for a different policy. [Access control](../concepts/access.md) explains the
 model.
 
@@ -18,9 +17,7 @@ The types are in `iroh_live::node::policy`, and its
 # fn run(contacts: BTreeSet<EndpointId>) {
 // Admits only contacts, each to read everything and publish at its own live paths.
 let policy = Open(Grant::subscribe_only()).filter(move |request| contacts.contains(request.peer()));
-let config = NodeConfig::default()
-    .with_policy(policy)
-    .with_publish_own_paths();
+let config = NodeConfig::default().with_policy(policy);
 # drop(config);
 # }
 ```
@@ -35,16 +32,13 @@ use iroh_live::{Grant, NodeConfig, node::policy};
 
 fn open_lan() -> Result<NodeConfig, Box<dyn std::error::Error>> {
     let grant = Grant::subscribe_only().with_publish_prefix("studio")?;
-    Ok(NodeConfig::default()
-        .with_policy(policy::Open(grant))
-        .with_publish_own_paths())
+    Ok(NodeConfig::default().with_policy(policy::Open(grant)))
 }
 ```
 
 ## Live broadcasts, rooms and your own paths
 
-`NodeConfig::default().with_publish_own_paths()` lets each peer publish under
-`live/<endpoint id>/`. Rooms need nothing here: each room's peer group lets
+`NodeConfig::default()` lets each peer publish under `live/<endpoint id>/`. Rooms need nothing here: each room's peer group lets
 its members publish at their own room paths.
 The node's convention is also its ownership rule, and the node cuts every
 grant to it: inside the rule's domain, `live` by default, a peer publishes
@@ -52,8 +46,8 @@ only at its own paths, whatever the policy grants. A prefix above the
 domain, such as the empty one of `Grant::everything()`, keeps only the
 peer's own paths, since a prefix set cannot leave a subtree out. To let peers
 publish elsewhere, grant prefixes beside the domain, such as `studio` above.
-`with_publish_own_paths()` adds each admitted peer's own paths to whatever
-the policy grants, so it composes with any policy. A rule of your own
+The node adds each admitted peer's own paths to whatever the policy grants,
+so they compose with any policy. A node in the media relay role adds none. A rule of your own
 implements `PathOwnership`, as in [Publish at your own path](custom-paths.md).
 
 ## Contacts only
@@ -75,9 +69,7 @@ fn contacts_only(endpoint: Endpoint) -> (Node, Watchable<BTreeSet<EndpointId>>) 
     let known = contacts.clone();
     let policy =
         Open(Grant::subscribe_only()).filter(move |request| known.get().contains(request.peer()));
-    let config = NodeConfig::default()
-        .with_policy(policy)
-        .with_publish_own_paths();
+    let config = NodeConfig::default().with_policy(policy);
     let node = Node::new(endpoint, config);
     (node, contacts)
 }

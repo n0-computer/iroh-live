@@ -14,9 +14,8 @@ irl call <TICKET>    # on the other machine
 ```rust,no_run
 # use iroh_live::{Node, calls::CallService, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
 # async fn run(node: &Node) -> Result<(), Box<dyn std::error::Error>> {
-// To be rung, the node needs NodeConfig::with_publish_own_paths(): a
-// caller publishes its side into it. `calls.side()` is this side, which only the peer in a
-// call reads.
+// A caller rings by publishing its side into the node, at its own path.
+// `calls.side()` is this side, which only the peer in a call reads.
 let calls: CallService<LocalBroadcast> = CallService::new(node)?;
 println!("call me: {}", calls.ticket());
 let peer = calls.next_ring().await.ok_or("the call service ended")?;
@@ -41,9 +40,8 @@ call. Every capture flag of `irl publish` applies to what this side sends.
 
 `CallService::new` publishes this side at `live/<endpoint id>/call`, visible to
 nobody until a call. A caller rings this node by publishing its side into
-it, so a node that should be rung needs
-`NodeConfig::with_publish_own_paths()`. `call` and `answer` need no grant,
-since their read of the peer's side claims it. `CallService::call(peer)` rings the peer and waits until it answers, with no
+it, at the caller's own path, which every node lets a peer publish.
+`CallService::call(peer)` rings the peer and waits until it answers, with no
 time limit, so bound it with a timeout. Two peers that ring each other at once
 get one `Call` on each side.
 
@@ -64,7 +62,7 @@ use iroh_live::{
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), NodeConfig::default().with_publish_own_paths());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     // The peer dials in to read our side.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
@@ -113,9 +111,8 @@ Dropping the `Call`, or `Call::hang_up`, takes this side's path away from the
 peer, which ends the peer's read. The broadcast keeps running for the next
 call.
 
-A node that should be rung must let callers publish their `call` path, as
-`NodeConfig::with_publish_own_paths()` does for every peer the policy admits.
-A filter on the policy, such as a contact list, keeps strangers from ringing, see
+Every peer the policy admits can ring the node, since each may publish its
+own `call` path. A filter on the policy, such as a contact list, keeps strangers from ringing, see
 [Control access](../advanced/control-access.md#contacts-only).
 
 ## Where to go next

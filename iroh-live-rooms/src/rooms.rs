@@ -52,9 +52,9 @@ pub enum Error {
 ///
 /// Owns the gossip instance all rooms on the endpoint share, and the tasks
 /// behind the rooms joined here. Cheap to clone, and
-/// [`shutdown`](Self::shutdown) ends it for every clone. Dropping the last
-/// clone stops every room joined here at once, including a leave still in
-/// progress, so call [`leave_all`](Self::leave_all) first.
+/// [`shutdown`](Self::shutdown) leaves every room and ends it for every
+/// clone. Dropping the last clone stops every room joined here at once,
+/// including a leave still in progress, so shut it down first.
 ///
 /// # Examples
 ///
@@ -77,7 +77,7 @@ pub struct RoomService {
     gossip: Gossip,
     /// Set once the gossip has shut down, so the router's shutdown does not repeat it.
     shut_down: Arc<OnceCell<()>>,
-    /// Set when [`shutdown`](Self::shutdown) starts.
+    /// Set when [`shutdown`](Self::shutdown) has left the rooms and stops the gossip.
     ///
     /// The rooms joined here read it, so the gossip map ending under them is
     /// a clean stop and not a failure.
@@ -88,7 +88,7 @@ pub struct RoomService {
     warned_unmounted: Arc<AtomicBool>,
     /// Held across a join, so two joins of one room cannot both start it.
     joining: Arc<tokio::sync::Mutex<()>>,
-    /// The rooms joined here, for [`leave_all`](Self::leave_all).
+    /// The rooms joined here, which [`shutdown`](Self::shutdown) leaves.
     ///
     /// Owns every room's actor task: dropping the last clone aborts those
     /// still running, and an entry goes once its actor has stopped.
@@ -167,13 +167,7 @@ impl RoomService {
     }
 
     /// Leaves every room joined here, and waits for the leaves in progress.
-    ///
-    /// Tells the other members at once, as [`Room::leave`] does for one room.
-    /// The rooms are left concurrently. A room whose last handle dropped is
-    /// leaving already, and this waits until it is done. Call it before
-    /// [`shutdown`](Self::shutdown), which would cut those leaves short. Not
-    /// cancellation safe: call it again to finish.
-    pub async fn leave_all(&self) {
+    async fn leave_all(&self) {
         let rooms: Vec<Arc<Inner>> = {
             let mut joined = self.joined.lock().expect("poisoned");
             joined.retain(|room| !room.is_gone());
@@ -182,15 +176,20 @@ impl RoomService {
         join_all(rooms.iter().map(|room| room.leave())).await;
     }
 
-    /// Shuts the gossip down for every clone.
+    /// Leaves every room joined here, then shuts the gossip down for every clone.
     ///
-    /// Leaves every gossip topic, so the rooms joined here stop. Call
-    /// [`leave_all`](Self::leave_all) first to tell the other members at
-    /// once. Idempotent, and concurrent calls wait for the same shutdown.
+    /// Leaving tells the other members at once, as [`Room::leave`] does for
+    /// one room. The rooms are left concurrently, and a room whose last
+    /// handle dropped is leaving already, so the shutdown waits until it is
+    /// done. Each leave takes seconds at most, even with every other member
+    /// gone. The router's shutdown calls this when the service is
+    /// [mounted](Self::mount). Idempotent, and concurrent calls wait for the
+    /// same shutdown. Not cancellation safe: call it again to finish.
     pub async fn shutdown(&self) {
-        self.closing.store(true, Ordering::Relaxed);
         self.shut_down
             .get_or_init(|| async {
+                self.leave_all().await;
+                self.closing.store(true, Ordering::Relaxed);
                 if let Err(err) = self.gossip.shutdown().await {
                     warn!(error = %err, "failed to shut down the rooms' gossip");
                 }

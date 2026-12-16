@@ -249,8 +249,7 @@ async fn publish_into(relay: &TestRelay, end: End) -> (String, Box<dyn std::any:
             )
         }
         End::Iroh => {
-            let node =
-                TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+            let node = TestNode::spawn(iroh_live::NodeConfig::default()).await;
             let broadcast = publish_video(&node.node, "relay-test");
             let session = step("timeout", node.node.connect(relay.iroh_id))
                 .await
@@ -367,7 +366,7 @@ async fn start_publisher(
     iroh_live::Publication<iroh_live::media::LocalBroadcast>,
     iroh_live::BroadcastTicket,
 ) {
-    let node = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    let node = TestNode::spawn(iroh_live::NodeConfig::default()).await;
     let broadcast = publish_video(&node.node, name);
     let ticket = LivePaths::default()
         .ticket_for(node.id(), name)
@@ -899,7 +898,7 @@ async fn losing_the_direct_session_moves_a_subscription_to_the_relay() {
         node: alice,
         router: _alice_router,
         ..
-    } = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    } = TestNode::spawn(iroh_live::NodeConfig::default()).await;
     let publication = alice
         .publish_at(live_path(alice.id(), "cam"))
         .build::<moq_net::broadcast::Producer>()
@@ -987,7 +986,7 @@ async fn a_relay_cannot_splice_a_forgery_into_a_direct_subscription() {
         endpoint: alice_endpoint,
         node: alice,
         router: _alice_router,
-    } = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    } = TestNode::spawn(iroh_live::NodeConfig::default()).await;
     let publication = alice
         .publish_at(live_path(alice.id(), "cam"))
         .build::<moq_net::broadcast::Producer>()
@@ -1065,7 +1064,7 @@ async fn a_session_subscription_never_reads_a_relay_copying_the_identity() {
         endpoint: alice_endpoint,
         node: alice,
         router: _alice_router,
-    } = TestNode::spawn(iroh_live::NodeConfig::default().with_publish_own_paths()).await;
+    } = TestNode::spawn(iroh_live::NodeConfig::default()).await;
     let publication: iroh_live_node::Publication = alice
         .publish_at(live_path(alice.id(), "cam"))
         .audience(Audience::Granted)

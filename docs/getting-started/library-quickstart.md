@@ -42,7 +42,7 @@ use iroh_live::{
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Reads the key from `IROH_SECRET`, so the ticket survives a restart.
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    // Peers may read from this node, and publish nothing into it.
+    // Peers may read from this node, and publish into it only at their own paths.
     let node = Node::new(endpoint.clone(), NodeConfig::default());
     // Accepts the viewers. Dropping the router stops accepting.
     let router = node.mount(Router::builder(endpoint)).spawn();

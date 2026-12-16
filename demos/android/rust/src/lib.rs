@@ -119,10 +119,7 @@ const PEER_TIMEOUT: Duration = Duration::from_secs(20);
 /// no key, so without `IROH_SECRET` every screen gets a new endpoint id.
 async fn bind_node() -> Result<(Node, Router)> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(
-        endpoint.clone(),
-        NodeConfig::default().with_publish_own_paths(),
-    );
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     let router = node.mount(Router::builder(endpoint)).spawn();
     Ok((node, router))
 }

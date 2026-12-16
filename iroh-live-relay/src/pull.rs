@@ -3,9 +3,10 @@
 //! The media relay's [`Node`] uses the cluster origin as its route table. When a
 //! session names a valid [`BroadcastTicket`], the node subscribes to the
 //! ticket's broadcast, and the publisher's session announces it straight into
-//! the cluster at its own path. The node's base grant is nothing, and each
-//! pull holds a [`PathClaim`] that lets the publisher announce the pulled path
-//! and the paths beneath it, so its other broadcasts stay out. Only a path the
+//! the cluster at its own path. The node's base grant is nothing, and it
+//! grants no own paths, since it is in the media relay role. Each pull's read
+//! lets the publisher announce the pulled path and the paths beneath it while
+//! the read lasts, so its other broadcasts stay out. Only a path the
 //! ticket's peer owns by [`Config::paths`](crate::Config::paths) is pulled
 //! (see [`Error::NotOwner`]). The session reads the broadcast under the name
 //! it asked for through [`mounted`].
@@ -43,10 +44,10 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, Grant, LivePaths, Node, NodeConfig, PathClaim, PathConvention, PathOwnership,
-    Subscription, Via, policy,
+    BroadcastTicket, Error as NodeError, Grant, LivePaths, Node, NodeConfig, PathConvention,
+    PathOwnership, Subscription, Via, policy,
 };
-use moq_ext_access::may_claim;
+use moq_ext_access::owns_path;
 use moq_net::{Path, Prefix, Prefixes, SessionError};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
@@ -269,8 +270,8 @@ pub struct Pulls {
 ///
 /// A node needs a convention to name the broadcasts it publishes. The pull
 /// node publishes none, so [`LivePaths`] fills that part, and only the
-/// relay's rule matters: it decides which ticket paths the node may claim for
-/// a publisher.
+/// relay's rule matters: it decides which ticket paths a pull reads from a
+/// publisher.
 #[derive(Debug)]
 struct PullPaths(Arc<dyn PathOwnership<EndpointId>>);
 
@@ -486,7 +487,7 @@ impl Pulls {
     ///
     /// # Errors
     ///
-    /// Fails as [`start`](Self::start) does, then with [`Error::Claim`] if
+    /// Fails as [`start`](Self::start) does, then with [`Error::NotOwner`] if
     /// the ticket's peer does not own its path, [`Error::Connect`] or
     /// [`Error::Subscribe`] if the publisher cannot be reached or refuses the
     /// path, and [`Error::Timeout`] if it does not announce the broadcast
@@ -614,21 +615,20 @@ impl Pulls {
 }
 
 impl Shared {
-    /// Resolves the ticket's broadcast, and returns it with the publisher's claim.
+    /// Resolves the ticket's broadcast, and returns it with the pull's share in the publisher's session.
     async fn establish(
         &self,
         ticket: &BroadcastTicket,
         local_name: &str,
-    ) -> Result<(Subscription, PublisherClaim), Error> {
+    ) -> Result<(Subscription, PublisherShare), Error> {
         info!(
             peer = %ticket.publisher().fmt_short(),
             path = %ticket.path(),
             "pulling remote broadcast"
         );
-        // Held for the whole of the pull, dial included: it grants the
-        // publisher its path, and a retiring pull cannot close the session
-        // this one is about to use.
-        let publisher = PublisherClaim::new(self, ticket)?;
+        // Held for the whole of the pull, dial included, so a retiring pull
+        // cannot close the session this one is about to use.
+        let publisher = PublisherShare::new(self, ticket)?;
         let subscription = self.resolve(ticket).await?;
         info!(
             %local_name,
@@ -641,35 +641,33 @@ impl Shared {
 
     /// Waits for the publisher to announce the ticket's broadcast into the cluster.
     ///
-    /// The caller's [`PublisherClaim`] already lets the publisher announce
-    /// the path, so a session dialed now is authorized for it before its
-    /// handshake. The path resolves through that session, so no other peer
-    /// can stand in for the publisher.
+    /// The read claims the ticket's path for the publisher before it dials,
+    /// since the node is in the media relay role and grants no own paths, so
+    /// the session is authorized for the path before its handshake and for
+    /// as long as the subscription lives. The path resolves through that
+    /// session, so no other peer can stand in for the publisher.
     async fn resolve(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         // A publisher that never announces the path to us would keep the
         // subscription waiting forever.
         tokio::time::timeout(SUBSCRIBE_TIMEOUT, async {
-            // Dialing first tells a publisher that cannot be reached apart
-            // from one that does not serve the path.
-            self.node
-                .connect(ticket.publisher())
-                .await
-                .map_err(|source| {
-                    e!(Error::Connect {
-                        peer: ticket.publisher(),
-                        source: Box::new(source)
-                    })
-                })?;
             self.node
                 .subscribe(ticket.path().clone())
                 .from(ticket.publisher())
                 .via(Via::Direct)
                 .await
-                .map_err(|source| {
-                    e!(Error::Subscribe {
+                .map_err(|source| match source {
+                    // The dial failed, as against a publisher that does not
+                    // serve the path.
+                    NodeError::Transport { .. }
+                    | NodeError::Refused { .. }
+                    | NodeError::Rejected { .. } => e!(Error::Connect {
+                        peer: ticket.publisher(),
+                        source: Box::new(source)
+                    }),
+                    source => e!(Error::Subscribe {
                         path: ticket.path().clone(),
                         source: Box::new(source)
-                    })
+                    }),
                 })
         })
         .await
@@ -694,7 +692,7 @@ impl Shared {
         local_name: String,
         pull: Arc<Pull>,
         mut current: Subscription,
-        publisher: PublisherClaim,
+        publisher: PublisherShare,
     ) {
         loop {
             let broadcast_ended = tokio::select! {
@@ -722,7 +720,8 @@ impl Shared {
                 }
             }
         }
-        // Closes the publisher's session if this was its last pull.
+        // Closes the publisher's session if this was its last pull, before
+        // the subscription's claim on the path goes with `current`.
         drop(publisher);
     }
 
@@ -793,41 +792,31 @@ fn remove_current(pulls: &mut HashMap<PullKey, Arc<Pull>>, key: &PullKey, pull: 
 /// How many pulls each publisher has.
 type Publishers = Arc<Mutex<HashMap<EndpointId, usize>>>;
 
-/// One pull's share in the session with a publisher, and the claim on its path.
+/// One pull's share in the session with a publisher.
 ///
-/// Dropping it takes the path out of the cluster. Dropping the last share of
-/// a publisher closes every session the media relay's node has with it.
-struct PublisherClaim {
+/// Dropping the last share of a publisher closes every session the media
+/// relay's node has with it. The path itself is held by the pull's
+/// subscription, whose read claims it.
+struct PublisherShare {
     publisher: EndpointId,
-    /// The count this claim is part of, kept in [`Shared`].
+    /// The count this share is part of, kept in [`Shared`].
     publishers: Publishers,
     node: Node,
-    /// Released after [`Drop::drop`] closes the session, as fields drop after it.
-    _path: PathClaim,
 }
 
-impl PublisherClaim {
-    /// Claims the ticket's path for its peer, if the peer owns it.
+impl PublisherShare {
+    /// Takes a share in the session with the ticket's peer, if the peer owns the ticket's path.
     fn new(shared: &Shared, ticket: &BroadcastTicket) -> Result<Self, Error> {
         let publisher = ticket.publisher();
-        // Claim only a path the relay's rule gives the publisher. A path
+        // Pull only a path the relay's rule gives the publisher. A path
         // elsewhere that names it, such as `demo/<peer>/x` under a public
         // area, would let the publisher announce where no grant lets it.
-        if !may_claim(&*shared.paths, &publisher, ticket.path().as_str()) {
+        if !owns_path(&*shared.paths, &publisher, ticket.path().as_str()) {
             return Err(e!(Error::NotOwner {
                 path: ticket.path().clone(),
                 peer: publisher,
             }));
         }
-        let path = shared
-            .node
-            .claim_path(publisher, ticket.path())
-            .map_err(|source| {
-                e!(Error::Claim {
-                    path: ticket.path().clone(),
-                    source: Box::new(source)
-                })
-            })?;
         *shared
             .publishers
             .lock()
@@ -838,14 +827,13 @@ impl PublisherClaim {
             publisher,
             publishers: Arc::clone(&shared.publishers),
             node: shared.node.clone(),
-            _path: path,
         })
     }
 }
 
-impl Drop for PublisherClaim {
+impl Drop for PublisherShare {
     fn drop(&mut self) {
-        // Decided and done under the lock a new claim takes, so a pull that
+        // Decided and done under the lock a new share takes, so a pull that
         // starts now either counts before this and keeps the session, or
         // counts after the close and dials anew.
         let mut publishers = self.publishers.lock().expect("poisoned");
@@ -917,7 +905,7 @@ mod tests {
         let room = iroh_live::rooms::RoomTicket::generate().room_id();
         let room_path = path(&format!("rooms/{room}/{peer}/cam"));
         assert_eq!(owner(&room_path), Some(peer));
-        assert!(!may_claim(&*paths, &peer, room_path.as_str()));
+        assert!(!owns_path(&*paths, &peer, room_path.as_str()));
         assert_eq!(owner(&path(&format!("rooms/{peer}/{room}/cam"))), None);
         assert_eq!(owner(&path("fleet/robot/cam")), None);
         assert_eq!(owner(&path(&format!("live/{peer}"))), None);

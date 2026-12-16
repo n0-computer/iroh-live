@@ -12,6 +12,7 @@ These docs use each term below in one meaning only.
 | Call ticket | A broadcast ticket for a peer's `call` path, as `irl call` prints it. See [Paths and tickets](../concepts/paths.md#broadcast-tickets) |
 | Capability chain | An rcan chain: links from a principal to the key that holds it, each the same grant or a narrower one. A token for iroh clients. See [Use tokens](../advanced/tokens.md#delegate-with-rcan) |
 | Catalog | The track that describes a broadcast's other tracks: codec, size, bitrate |
+| Claim | On a node in the media relay role, a path the publisher owns, and every path beneath it, that a subscription lets the publisher publish while it lives. See [Access control](../concepts/access.md) |
 | Clamp | The last step of every grant on a node or media relay: inside the domain, publish is cut to the holder's own paths |
 | Domain | The prefixes an ownership rule governs: inside them a peer publishes only its own paths, outside them the grant stands |
 | Endpoint | iroh's QUIC socket with a key pair. One node runs on one endpoint |
@@ -50,11 +51,10 @@ These docs use each term below in one meaning only.
 | Rung | A rendition's place in the ladder, as in "one rung down". Say "rendition" for the rendition itself |
 | Serving link | The session or relay link that serves a subscription now, from `Subscription::serving_link()` |
 | Session | A MoQ connection with one peer: another node, or a media relay that dialed in to pull. See [Nodes, sessions and routes](../advanced/nodes.md#sessions) |
-| Session grant | A peer's grant on one session: the policy's grant plus ticket claims and peer group membership, after the clamp |
+| Session grant | A peer's grant on one session: the policy's grant plus own paths or claims and peer group membership, after the clamp |
 | Simulcast | Encoding one source as several renditions at once, which makes a ladder |
 | Via | Which routes may serve a `Node::subscribe`: any, only the publisher's own sessions, or only attached media relays. See [Nodes, sessions and routes](../advanced/nodes.md#sources) |
 | Ticket | A string that names a broadcast (`BroadcastTicket`) or a room (`RoomTicket`). A call ticket is a broadcast ticket. See [Paths and tickets](../concepts/paths.md#broadcast-tickets) |
-| Ticket claim | A path, and every path beneath it, that `Node::subscribe_ticket` lets a ticket's publisher publish, while the subscription lives. See [Access control](../concepts/access.md) |
 | Track | One stream inside a broadcast: a rendition, the audio, or data |
 | Trusted media relay | A media relay attached with `MediaRelayConfig::with_trusted_root(root)`, which the node trusts to keep each publisher to its own paths under the peer group roots it names too. It serves reads of members' paths under those roots and sees the publications of peer groups there. See [Peer groups](../concepts/peer-groups.md#trusted-media-relays) |
 | Unidentified client | A client of a media relay known only by the token it presents, such as a browser. See [Access](relay.md#access) |
