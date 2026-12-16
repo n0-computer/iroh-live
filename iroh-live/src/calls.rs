@@ -127,7 +127,7 @@ struct CallState {
     active: BTreeSet<EndpointId>,
     /// Peers that were hung up on, until they withdraw their side.
     ended: BTreeSet<EndpointId>,
-    /// Dials started by [`CallService::ring`].
+    /// Dials started by ringing a peer.
     dialing: BTreeMap<EndpointId, AbortOnDropHandle<()>>,
 }
 
@@ -307,12 +307,8 @@ impl<B> CallService<B> {
     ///
     /// Returns at once, and ringing a peer twice does nothing more. The peer
     /// sees the side appear and can [`answer`](Self::answer). Does nothing
-    /// once the service ended.
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
-    pub fn ring(&self, peer: EndpointId) {
+    /// once the service ended. Must run inside a Tokio runtime.
+    fn ring(&self, peer: EndpointId) {
         // The audience changes under the state lock, as in `withdraw`, so a
         // ring and a hang-up at once cannot lose either update.
         let mut state = self.inner.lock();

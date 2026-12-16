@@ -73,7 +73,7 @@ impl Node {
     ///
     /// - A claim for this node itself is a no-op.
     /// - A claim on a path the peer owns under the node's
-    ///   [`paths`](crate::NodeConfig::paths), such as `live/<peer>/cam`, as
+    ///   [`paths`](crate::NodeConfig::with_paths), such as `live/<peer>/cam`, as
     ///   [`may_claim`](moq_ext_access::may_claim) checks. The claim is
     ///   recorded even while the peer's grant already lets it publish there,
     ///   so the peer keeps the path if a new policy decision narrows the

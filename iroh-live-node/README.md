@@ -89,8 +89,8 @@ let config = NodeConfig::default().with_policy(policy::Open(Grant::everything())
 To decide in the application, set a `policy::Queue` as the node's policy. Each
 request waits in the queue until the application admits or rejects the
 `Pending` that `Queue::next` yields. The node gives up on a decision after
-`NodeConfig::decide_timeout`, 10 seconds by default, so raise it when a person
-answers. `policy::Verify` lets a token decide, with JWT and rcan verifiers
+the timeout `NodeConfig::with_decide_timeout` sets, 10 seconds by default, so
+raise it when a person answers. `policy::Verify` lets a token decide, with JWT and rcan verifiers
 behind features.
 
 [Access control](../docs/concepts/access.md) covers the policies, tokens and the
@@ -102,7 +102,7 @@ trust model.
 an `iroh://` URL, and redials it with backoff. A node attaches to media relays
 over iroh only. The link runs moq-net's connect policy (`moq_net::Reconnect`),
 which also follows a media relay's GOAWAY. `MediaRelayConfig::iroh(id)` builds the
-`iroh://` URL from an endpoint id. `MediaRelayConfig::tokens` are the tokens the
+`iroh://` URL from an endpoint id. `MediaRelayConfig::with_token` adds a token the
 link presents on every dial, and `MediaRelayLink::tokens()` replaces them on a live
 link. Publications with the `Granted` audience go to the media relay, and the
 media relay's routes join the route table at a higher cost than a direct
@@ -134,7 +134,7 @@ statistics. `Node::accepted()` yields each accepted session once.
 `MoqPreset` is iroh's N0 preset with BBR3 congestion control, so the send-rate
 estimate moq-net gives subscribers tracks the link. `Congestion` names BBR3,
 CUBIC and NewReno, for a dial that compares controllers through
-`ConnectOpts::quic`.
+`ConnectOpts::with_quic`.
 
 The `crypto-aws-lc-rs` (default), `crypto-ring` and `crypto-rind` features
 pick the rustls crypto provider that iroh and moq's transports share.

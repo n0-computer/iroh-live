@@ -47,7 +47,7 @@ Access control is split along two questions, and each has one owner.
 
 The **policy** answers per session. It sees the peer and its request, and it
 returns a grant: the paths the peer may subscribe to, and the paths it may
-publish. The node configures one policy, in `NodeConfig::policy`.
+publish. The node configures one policy, in `NodeConfig::with_policy`.
 
 The **audience** answers per publication. Whoever publishes a broadcast picks
 who sees it. That choice narrows the grant further. It never widens it.
@@ -117,7 +117,7 @@ node is attached to.
 publication, and only if their grant also covers the path. The set is a
 `Watchable`, so the publisher can change it later through a clone. A `Peers`
 publication never goes to a media relay, even if the media relay's id is in the set.
-`PeerGroup`, from `.to_peer_group(&group)`, works like `Peers` over the peer
+`PeerGroup`, from `PeerGroup::publish`, works like `Peers` over the peer
 group's member list, and goes to a media relay only if it is attached as
 trusted, see [Peer groups](../concepts/peer-groups.md#trusted-media-relays).
 
@@ -186,8 +186,8 @@ decided grants, and a token counts only for the session that presented it.
 
 ### The decide timeout
 
-The node gives the policy `NodeConfig::decide_timeout`, 10 seconds by
-default, through `decide_within`. A first decision that takes longer
+The node gives the policy the timeout `NodeConfig::with_decide_timeout` sets,
+10 seconds by default, through `decide_within`. A first decision that takes longer
 rejects the session with `moq_net::Error::Timeout`. The node drops the
 policy's future at that point, so a policy must tolerate cancellation at any
 await.
@@ -322,7 +322,7 @@ by wildcard, so that rule cannot list a peer's paths: its `owned_paths` is
 empty, and `owned_paths` gives `rooms/<room id>/<peer>` beneath a grant
 prefix that names the room, and nothing beneath `rooms` or `""`.
 
-The node's convention, `NodeConfig::paths`, is its ownership rule, and the
+The node's convention, `NodeConfig::with_paths`, is its ownership rule, and the
 node cuts every session grant to it: the policy's grant, ticket claims and
 peer group membership together. This *clamp* is `moq_ext_access::clamp_publish`,
 the same function the media relay runs. The rule's domain and every peer group
@@ -451,7 +451,7 @@ so a chain may carry grants for other services alongside.
 
 ### How a token travels
 
-`ConnectOpts::token` goes in the MoQ SETUP of moq-lite-07, the only version
+`ConnectOpts::with_token` goes in the MoQ SETUP of moq-lite-07, the only version
 iroh peers speak, as an out-of-band token. Clients outside iroh on older
 versions, which have no token field in their SETUP, put it in the setup path
 as `?jwt=` or `?token=` instead.
@@ -521,7 +521,7 @@ requires each node to let the other publish at `live/<peer id>/call`, as
 A room is a gossip topic on a peer group. Its members announce themselves,
 and the room sets the peer group's member list from the announcements.
 `Room::publish(name)` places a broadcast at `rooms/<room id>/<me>/<name>`
-with `.to_peer_group(..)` on the room's peer group, so its audience is the peer group's
+through the room's `PeerGroup::publish`, so its audience is the peer group's
 members. A member who joins sees every room publication, and a member who
 leaves loses all of them. The peer group lets each member publish under
 `rooms/<room id>/<its id>/`, so the rooms crate never touches the node's
@@ -572,7 +572,7 @@ decision. The media relay sees every `Granted` publication and no `Peers`
 one, and peer group publications only when it is attached as trusted. The node accepts the media relay's announcements for any path, since a
 media relay is trusted with the paths it forwards. Attach only media relays
 that keep each publisher to its own paths. The node presents tokens to the
-media relay through `MediaRelayConfig::tokens` on every dial. `MediaRelayLink::tokens()`
+media relay, added with `MediaRelayConfig::with_token`, on every dial. `MediaRelayLink::tokens()`
 returns moq-net's `auth::Tokens`, whose `set` replaces them on the live link
 before the old ones expire.
 
@@ -656,7 +656,7 @@ Which type to use for each goal:
 | give rights that end at a set time | return a `Grant` with `with_expires(..)` |
 | show a broadcast to every granted session, media relays included | `Audience::Granted` |
 | show a broadcast to a few peers, and never to a media relay | `Audience::Peers(watchable)` |
-| show a broadcast to a peer group's members | `.to_peer_group(&group)`, experimental |
+| show a broadcast to a peer group's members | `group.publish(name)`, experimental |
 | change who sees a broadcast | update the `Peers` set, or `Publication::set_audience` |
 | play a ticket under any policy | `Node::subscribe_ticket` |
-| present a token when dialing | `ConnectOpts::token`, or `MediaRelayConfig::tokens` for a media relay |
+| present a token when dialing | `ConnectOpts::with_token`, or `MediaRelayConfig::with_token` for a media relay |

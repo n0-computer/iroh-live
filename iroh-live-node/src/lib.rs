@@ -136,7 +136,7 @@
 //! Under the root of a [peer group](PeerGroup), a read never takes a route that
 //! another peer or an untrusted media relay announced. It reads over the
 //! session of the member that owns the path, or of a media relay
-//! [trusted](MediaRelayConfig::trusted_roots) under the root.
+//! [trusted](MediaRelayConfig::with_trusted_root) under the root.
 //!
 //! Every link runs a connection monitor. [`Subscription::serving_link`]
 //! returns the link that serves a subscription, with its latest

@@ -41,7 +41,7 @@ by its ticket, see [Watch in a browser](browsers.md).
 
 `Node::attach_relay` returns a `MediaRelayLink`. Every publication with the
 `Granted` audience, the default of `Node::publish`, is then visible to the
-media relay. One limited with `.to_peers(..)` never is. A publisher that does
+media relay. One limited with `.audience(Audience::peers(..))` never is. A publisher that does
 not need the media relay's other routes sets `MediaRelayMode::PublishOnly`.
 
 A stock `iroh-live-relay` accepts a client's pushes at its own paths only:

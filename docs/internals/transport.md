@@ -154,7 +154,7 @@ After the peer's setup, the node asks its policy whether to admit the
 session, and with which grant. It asks the same before it dials a
 peer, and a rejection then fails the dial with `Error::Rejected`. Without a
 policy, every session is admitted with `Grant::subscribe_only()`. Each
-decision may take up to `NodeConfig::decide_timeout`.
+decision may take up to the timeout `NodeConfig::with_decide_timeout` sets.
 
 The node keeps the policy's grant for each session. The *session grant* is
 that grant plus the peer's own paths with `with_publish_own_paths()`, its
@@ -214,14 +214,14 @@ attaches.
 `MediaRelayLink::status()` watches its `MediaRelayStatus`.
 
 Publications with the `Granted` audience go to the media relay.
-`MediaRelayConfig::mode` defaults to `MediaRelayMode::PublishAndRead`, which
-feeds every route the media relay knows into the node's route table. A node
+The link's mode, from `MediaRelayConfig::with_mode`, defaults to
+`MediaRelayMode::PublishAndRead`, which feeds every route the media relay knows into the node's route table. A node
 that only publishes through the media relay sets `MediaRelayMode::PublishOnly`,
 and the media relay then may publish nothing into the node. In
 `MediaRelayMode::ReadOnly` the node offers the media relay nothing.
 
-`MediaRelayConfig::tokens` are presented on every dial, the first in the MoQ SETUP
-as the connection credential. A `jwt` already in the URL wins.
+The tokens `MediaRelayConfig::with_token` adds are presented on every dial,
+the first in the MoQ SETUP as the connection credential. A `jwt` already in the URL wins.
 `MediaRelayLink::tokens()` returns the link's tokens, and `Tokens::set` replaces them for the live session and every later dial. A media
 relay that refused the old tokens is dialed again at once. The link presents
 new tokens on the live session in band, on AUTH streams.

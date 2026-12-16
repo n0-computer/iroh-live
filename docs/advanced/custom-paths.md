@@ -9,7 +9,7 @@ a space that a token grants. [Paths and tickets](../concepts/paths.md) explains 
 
 ```rust,no_run
 # use iroh::EndpointId;
-# use iroh_live::{LivePaths, Node, PathConvention, Publication, media::LocalBroadcast};
+# use iroh_live::{Audience, LivePaths, Node, PathConvention, Publication, media::LocalBroadcast};
 # fn run(node: &Node, other: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 // studio/a/<this node's id>/monitor, to every granted session.
 let monitor: Publication<LocalBroadcast> = node
@@ -18,7 +18,7 @@ let monitor: Publication<LocalBroadcast> = node
 // Exactly this path, visible to `other` only.
 let shared: Publication<LocalBroadcast> = node
     .publish_at("spaces/alice/bob/cam")
-    .to_peers([other])
+    .audience(Audience::peers([other]))
     .build()?;
 # drop((monitor, shared));
 # Ok(())
@@ -50,7 +50,7 @@ Run `stage publish <viewer endpoint id>` on one machine and `stage watch
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, Node, NodeConfig, PathConvention, PathOwnership, Publication, media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
+    Audience, EndpointConfig, Node, NodeConfig, PathConvention, PathOwnership, Publication, media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
     moq_net::{Path, Prefix, Prefixes},
 };
 
@@ -102,7 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("publish") => {
             // stage/<our id>/main, visible to `other` only.
             let main: Publication<LocalBroadcast> =
-                node.publish("main").to_peers([other]).build()?;
+                node.publish("main").audience(Audience::peers([other])).build()?;
             main.broadcast().set_media(MediaSpec::test()).await?;
             tokio::signal::ctrl_c().await?;
         }
@@ -148,8 +148,8 @@ let cam: Publication<LocalBroadcast> = device.publish_at("spaces/alice/bob/cam")
 
 ## Changing the audience
 
-`.to_peers(set)` fixes the set. To change it later, publish with
-`.audience(Audience::Peers(set))` and keep a clone of the
+`.audience(Audience::peers(set))` fixes the set. To change it later, publish
+with `.audience(Audience::Peers(set))` and keep a clone of the
 `n0_watcher::Watchable` set. A peer taken out of the set loses the path at
 once. `Publication::set_audience` replaces the audience of a running
 publication.

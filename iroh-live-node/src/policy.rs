@@ -18,7 +18,7 @@
 //!
 //! To decide in the application, as a person who answers a call does, use a
 //! [`Queue`] and answer each [`Pending`] it yields. Raise
-//! [`NodeConfig::decide_timeout`](crate::NodeConfig::decide_timeout) then,
+//! [`NodeConfig::with_decide_timeout`](crate::NodeConfig::with_decide_timeout) then,
 //! since the node rejects a session whose decision takes longer.
 //!
 //! To admit the peers that present a token, wrap a [`TokenVerifier`] in a

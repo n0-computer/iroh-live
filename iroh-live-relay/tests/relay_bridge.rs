@@ -1557,11 +1557,7 @@ async fn room_members_fan_out_through_a_trusted_relay_at_their_own_paths() {
 
     let alice_group = alice.peer_group(room).expect("a peer group");
     alice_group.set_members([bob.id()]);
-    let cam: iroh_live_node::Publication = alice
-        .publish("cam")
-        .to_peer_group(&alice_group)
-        .build()
-        .expect("publish");
+    let cam: iroh_live_node::Publication = alice_group.publish("cam").build().expect("publish");
     let _writer = counter(cam.broadcast(), 0);
     let _alice_link = alice
         .attach_relay(trusted_with_room_token(&relay, &keys, room))

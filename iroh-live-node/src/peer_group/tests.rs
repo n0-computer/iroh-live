@@ -30,7 +30,7 @@ async fn another_nodes_peer_group_is_refused() {
     let result = a
         .node
         .publish("cam")
-        .to_peer_group(&group_b)
+        .in_peer_group(&group_b)
         .build::<moq_net::broadcast::Producer>();
     assert!(
         matches!(result, Err(Error::PeerGroupMismatch { .. })),
@@ -99,7 +99,7 @@ async fn a_pending_read_ends_when_a_peer_group_comes_to_cover_its_path() {
 async fn a_read_of_an_own_peer_group_publication_stays_open() {
     let a = TestNode::open().await;
     let group = a.node.peer_group(ROOT).unwrap();
-    let publication: Publication = a.node.publish("cam").to_peer_group(&group).build().unwrap();
+    let publication: Publication = a.node.publish("cam").in_peer_group(&group).build().unwrap();
     let sub = a.node.subscribe(publication.path().clone()).await.unwrap();
     let ended = tokio::time::timeout(Duration::from_millis(250), sub.closed()).await;
     assert!(!publication.is_withdrawn());
@@ -138,7 +138,7 @@ fn member_cam(
     let cam: Publication = member
         .node
         .publish("cam")
-        .to_peer_group(&groups[1])
+        .in_peer_group(&groups[1])
         .build()
         .expect("publish");
     let path = cam.path().clone();
@@ -278,7 +278,7 @@ async fn a_second_peer_group_at_a_root_is_refused_while_the_first_lives() {
     let node = TestNode::open().await;
     let group = node.node.peer_group(ROOT).expect("a peer group");
     let err = node.node.peer_group(ROOT).expect_err("the root is taken");
-    assert!(matches!(err, Error::PeerGroupExists { .. }), "{err:#}");
+    assert!(matches!(err, Error::RootOverlap { .. }), "{err:#}");
     let first = group.id();
     drop(group);
     let again = node
@@ -354,7 +354,7 @@ async fn a_forging_member_never_answers_a_read_of_another_member() {
     let _forged: Publication = carol
         .node
         .publish_at(&path)
-        .to_peer_group(&groups[2])
+        .in_peer_group(&groups[2])
         .build()
         .expect("carol publishes at bob's path");
     let err = step(
@@ -368,7 +368,7 @@ async fn a_forging_member_never_answers_a_read_of_another_member() {
     let _cam: Publication = bob
         .node
         .publish("cam")
-        .to_peer_group(&groups[1])
+        .in_peer_group(&groups[1])
         .build()
         .expect("publish");
     let read = step("alice reads bob's broadcast", alice.node.subscribe(&path))
@@ -451,7 +451,7 @@ async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
         let _forged: Publication = carol
             .node
             .publish_at(&path)
-            .to_peer_group(&groups[2])
+            .in_peer_group(&groups[2])
             .build()
             .expect("carol publishes at bob's path");
         let err = step(
@@ -497,7 +497,7 @@ async fn a_read_of_a_member_never_resolves_another_route() {
     let _local: Publication = alice
         .node
         .publish_at(&path)
-        .to_peer_group(&groups[0])
+        .in_peer_group(&groups[0])
         .build()
         .expect("alice publishes at bob's path");
     routed(&alice.node, path.as_str()).await;
@@ -525,7 +525,7 @@ async fn a_media_relay_node_is_never_offered_a_peer_group_publication() {
     let cam: Publication = publisher
         .node
         .publish("cam")
-        .to_peer_group(&groups[1])
+        .in_peer_group(&groups[1])
         .build()
         .expect("publish");
     step(
@@ -747,7 +747,7 @@ async fn only_a_relay_trusted_under_the_root_is_offered_peer_group_publications(
     let cam: Publication = node
         .node
         .publish("cam")
-        .to_peer_group(&group)
+        .in_peer_group(&group)
         .build()
         .expect("publish");
     let relay = || SecretKey::generate().public();

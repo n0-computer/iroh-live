@@ -44,7 +44,7 @@ pub(crate) struct Peer(TestNode);
 impl Peer {
     /// Spawns a node whose peers may publish only under `live/<their id>/`.
     pub(crate) async fn spawn() -> Self {
-        Self::with_config(NodeConfig::default()).await
+        Self::bare(NodeConfig::default().with_policy(own_paths_policy())).await
     }
 
     /// Returns `live/<this node's id>/<name>`.
@@ -52,12 +52,8 @@ impl Peer {
         format!("live/{}/{name}", self.id())
     }
 
-    /// Spawns a node with `config`, filling in the policy `spawn` gives.
+    /// Spawns a node with `config`, which sets its own policy.
     pub(crate) async fn with_config(config: NodeConfig) -> Self {
-        let config = match config.policy {
-            Some(_) => config,
-            None => config.with_policy(own_paths_policy()),
-        };
         Self::bare(config).await
     }
 

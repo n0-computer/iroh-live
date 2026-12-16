@@ -96,7 +96,7 @@ while it exists.
   node can subscribe to broadcasts on it. `MediaRelayConfig::with_mode` picks
   `MediaRelayMode::PublishOnly` for a node that only publishes, or `ReadOnly`
   for one that only reads and offers the media relay nothing.
-- A relay link presents tokens on every dial, from `MediaRelayConfig::tokens`.
+- A relay link presents the tokens `MediaRelayConfig::with_token` adds on every dial.
   An `iroh://` link reports `MediaRelayStatus::Refused` when the media relay
   refuses them, and keeps redialing.
 

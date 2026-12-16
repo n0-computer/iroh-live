@@ -101,7 +101,7 @@ Each root and its publications stay with one peer group:
   publish builder and `Publication::set_audience` fail with
   `PeerGroupMismatch` otherwise.
 - A root takes one peer group at a time. `Node::peer_group` fails with
-  `PeerGroupExists` while one lives there, and with `PeerGroupMismatch`
+  `RootOverlap` while one lives there, and with `PeerGroupMismatch`
   while a publication of an ended one is still alive under the root.
 
 ## Trust
@@ -120,5 +120,5 @@ A peer group rests on these assumptions:
 Each room runs on a peer group at `rooms/<room id>`, and sets the member
 list from its gossip announcements. `Room::publish` publishes into that peer
 group. Do not create a peer group of your own under `rooms`, since it fails
-the room's joins with `RootOverlap` or `PeerGroupExists`. See
+the room's joins with `RootOverlap`. See
 [Run a room](../guides/rooms.md).

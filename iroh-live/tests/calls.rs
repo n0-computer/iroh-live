@@ -21,7 +21,7 @@ async fn a_closed_service_places_no_calls() {
     let (a, b) = (Peer::start().await, Peer::start().await);
     a.calls.side().close();
     step("closed", a.calls.closed()).await;
-    b.calls.ring(a.id());
+    let _ringing = ring(&b.calls, a.id());
     let result = tokio::time::timeout(Duration::from_secs(3), a.calls.call(b.id())).await;
     assert!(
         matches!(result, Ok(Err(Error::Closed { .. }))),
@@ -89,7 +89,7 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
         Peer::start_with(config()).await,
         Peer::start_with(config()).await,
     );
-    a.calls.ring(b.id());
+    let _ringing = ring(&a.calls, b.id());
     let _read = step(
         "read the side",
         b.node
@@ -337,7 +337,7 @@ async fn a_hung_up_peer_rings_again_only_after_withdrawing() {
     // The announcement listing can miss a withdrawal that a new offer follows
     // at once, so give the withdrawal time to arrive.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    a.calls.ring(b.id());
+    let _ringing = ring(&a.calls, b.id());
     eventually("a rings again", || {
         b.calls.ringing().get().contains(&a.id())
     })
@@ -493,7 +493,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
     .await;
     let _side: Publication = raw
         .publish("call")
-        .to_peers([a.id()])
+        .audience(Audience::peers([a.id()]))
         .build()
         .expect("publish the raw side");
     step("raw subscribes", raw.subscribe(a_side).via(Via::Direct))
@@ -656,7 +656,7 @@ async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
             .path()
     );
 
-    a.calls.ring(ticket.publisher());
+    let _ringing = ring(&a.calls, ticket.publisher());
     let ringing = step("b rings", b.calls.next_ring()).await;
     assert_eq!(ringing, Some(a.id()));
 }
@@ -692,4 +692,13 @@ async fn a_relays_route_to_a_call_path_never_rings() {
 
     relay.shutdown().await;
     a.shutdown().await;
+}
+
+/// Rings `peer` from `calls` with a call that waits for the answer in the background.
+fn ring(
+    calls: &CallService<broadcast::Producer>,
+    peer: EndpointId,
+) -> tokio::task::JoinHandle<Result<Call, Error>> {
+    let calls = calls.clone();
+    tokio::spawn(async move { calls.call(peer).await })
 }

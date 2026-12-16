@@ -66,10 +66,10 @@ convention of your own.
 ## Who sees it
 
 By default every session whose grant covers the path sees the broadcast,
-attached media relays included. `.to_peers(peers)` shows it to those peers
-only, and never to a media relay. `.to_peer_group(&group)` shows it to a
-peer group's members and places the name under its root. The audience
-chosen last places the name. `.audience(Audience::Peers(set))` takes a set the
+attached media relays included. `.audience(Audience::peers(peers))` shows it
+to those peers only, and never to a media relay. `group.publish(name)` shows
+it to a peer group's members and places the name under its root.
+`.audience(Audience::Peers(set))` takes a set the
 caller keeps changing, as calls and rooms do.
 [Access control](access.md#audience) explains the audiences.
 

@@ -61,7 +61,7 @@ const RELAY_COST: u64 = 10;
 /// [`Via::Direct`](crate::Via::Direct) proves who published a broadcast.
 /// Under a peer group's root, [`Node::subscribe`] reads from the member
 /// directly, or from a media relay trusted under that root, see
-/// [`MediaRelayConfig::trusted_roots`].
+/// [`MediaRelayConfig::with_trusted_root`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MediaRelayMode {
@@ -100,41 +100,63 @@ impl MediaRelayMode {
 
 /// How to attach to a media relay.
 ///
-/// Its `Debug` output and the link's logs show [`url`](Self::url) without its
-/// query and fragment, which may hold a token.
+/// Its `Debug` output and the link's logs show the media relay's URL without
+/// its query and fragment, which may hold a token.
 #[derive(derive_more::Debug, Clone)]
 #[non_exhaustive]
 pub struct MediaRelayConfig {
-    /// The media relay to dial over iroh: `iroh://<endpoint-id>/<path>`.
+    /// The media relay to dial, set by [`new`](Self::new).
+    #[debug("{}", redacted(url))]
+    pub(crate) url: Url,
+    /// The tokens the node presents, set by [`with_token`](Self::with_token).
+    pub(crate) tokens: Vec<Token>,
+    /// Which way media flows over the link, set by [`with_mode`](Self::with_mode).
+    pub(crate) mode: MediaRelayMode,
+    /// The peer group roots under which the node trusts the media relay, set by [`with_trusted_root`](Self::with_trusted_root).
+    pub(crate) trusted_roots: Prefixes,
+}
+
+impl MediaRelayConfig {
+    /// Creates a config for the media relay at `url`, which publishes to it and reads from it.
     ///
-    /// Attaching fails with [`Error::InvalidRelayUrl`] for any other scheme.
+    /// Attaching fails with [`Error::InvalidRelayUrl`] for any scheme but
+    /// `iroh://<endpoint-id>/<path>`.
     ///
     /// The path and query are the ones the session requests, such as a
     /// ticket the media relay pulls. A `jwt` in the query is the connection
-    /// credential, ahead of [`tokens`](Self::tokens). The path does not
-    /// narrow what a token grants: a token for every path, dialed at
-    /// `/rooms/abc`, grants every path. Narrow the token instead.
-    #[debug("{}", redacted(url))]
-    pub url: Url,
-    /// The tokens the node presents to the media relay, the first as the connection credential.
-    ///
-    /// Every dial presents the first in the MoQ SETUP. Replace them on a live
-    /// link through [`MediaRelayLink::tokens`], before the old ones expire.
-    pub tokens: Vec<Token>,
-    /// Which way media flows over the link, [`PublishAndRead`](MediaRelayMode::PublishAndRead) by default.
+    /// credential, ahead of the tokens [`with_token`](Self::with_token) adds.
+    /// The path does not narrow what a token grants: a token for every path,
+    /// dialed at `/rooms/abc`, grants every path. Narrow the token instead.
+    #[must_use]
+    pub fn new(url: Url) -> Self {
+        Self {
+            url,
+            tokens: Vec::new(),
+            mode: MediaRelayMode::default(),
+            trusted_roots: Prefixes::new(),
+        }
+    }
+
+    /// Returns this config with the link in `mode`, [`PublishAndRead`](MediaRelayMode::PublishAndRead) by default.
     ///
     /// See [`MediaRelayMode`] for what reading from a media relay trusts it with.
-    pub mode: MediaRelayMode,
-    /// The [peer group](crate::PeerGroup) roots under which the node trusts the media relay.
+    #[must_use]
+    pub fn with_mode(mut self, mode: MediaRelayMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Returns this config with the media relay trusted under `root` and the peer group roots beneath it.
     ///
-    /// Empty by default. A prefix here covers every peer group root beneath
-    /// it, so `rooms/<room id>` names one room and `rooms` names every room.
+    /// The media relay is trusted under no [peer group](crate::PeerGroup)
+    /// root by default. A root here covers every peer group root beneath it,
+    /// so `rooms/<room id>` names one room and `rooms` names every room.
     /// Under a root it covers, the media relay:
     ///
     /// - serves reads of the members' paths with
     ///   [`Via::Any`](crate::Via::Any) and
     ///   [`Via::Relays`](crate::Via::Relays) over its session, if the
-    ///   [mode](Self::mode) reads from it.
+    ///   [mode](Self::with_mode) reads from it.
     /// - is offered this node's publications for the peer group, and forwards
     ///   them to the peers it admits there, if the mode publishes to it.
     ///
@@ -147,33 +169,6 @@ pub struct MediaRelayConfig {
     /// any member to every node that trusts the media relay there. The node
     /// trusts the media relay and its operator with the peer group's media,
     /// including the choice of who may read it through the media relay.
-    pub trusted_roots: Prefixes,
-}
-
-impl MediaRelayConfig {
-    /// Creates a config for the media relay at `url`, which publishes to it and reads from it.
-    #[must_use]
-    pub fn new(url: Url) -> Self {
-        Self {
-            url,
-            tokens: Vec::new(),
-            mode: MediaRelayMode::default(),
-            trusted_roots: Prefixes::new(),
-        }
-    }
-
-    /// Returns this config with the link in `mode`.
-    ///
-    /// See [`MediaRelayMode`].
-    #[must_use]
-    pub fn with_mode(mut self, mode: MediaRelayMode) -> Self {
-        self.mode = mode;
-        self
-    }
-
-    /// Returns this config with the media relay trusted under `root` and the roots beneath it.
-    ///
-    /// See [`trusted_roots`](Self::trusted_roots).
     ///
     /// # Examples
     ///
@@ -183,8 +178,7 @@ impl MediaRelayConfig {
     /// let relay = iroh::SecretKey::generate().public();
     /// // Trusted with the room at rooms/abc, and no other.
     /// let config = MediaRelayConfig::iroh(relay).with_trusted_root("rooms/abc".parse()?);
-    /// assert!(config.trusted_roots.matches("rooms/abc"));
-    /// assert!(!config.trusted_roots.matches("rooms/xyz"));
+    /// # drop(config);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -202,10 +196,11 @@ impl MediaRelayConfig {
         Self::new(url)
     }
 
-    /// Returns this config with `token` added to [`tokens`](Self::tokens).
+    /// Returns this config with `token` added to the tokens the node presents to the media relay.
     ///
     /// The first token added is the connection credential, presented in the
-    /// MoQ SETUP of every dial.
+    /// MoQ SETUP of every dial. Replace the tokens on a live link through
+    /// [`MediaRelayLink::tokens`], before the old ones expire.
     ///
     /// # Examples
     ///
@@ -216,8 +211,7 @@ impl MediaRelayConfig {
     /// let config = MediaRelayConfig::iroh(relay)
     ///     .with_token("a.signed.jwt".parse().expect("not empty"))
     ///     .with_token("another.signed.jwt".parse().expect("not empty"));
-    /// assert_eq!(config.tokens.len(), 2);
-    /// assert_eq!(config.tokens[0].as_str(), "a.signed.jwt");
+    /// # drop(config);
     /// ```
     #[must_use]
     pub fn with_token(mut self, token: Token) -> Self {
@@ -329,7 +323,7 @@ impl MediaRelayLink {
         self.inner.link
     }
 
-    /// Returns the tokens the link presents, seeded from [`MediaRelayConfig::tokens`].
+    /// Returns the tokens the link presents, seeded from [`MediaRelayConfig::with_token`].
     ///
     /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial
     /// and redials at once after a refusal. Set new ones before the old ones

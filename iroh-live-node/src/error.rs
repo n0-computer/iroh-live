@@ -171,12 +171,9 @@ pub enum Error {
     /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
     #[error("invalid broadcast ticket: {reason}")]
     InvalidTicket { reason: &'static str },
-    /// A peer group already exists at this root.
-    #[error("a peer group exists at {root}")]
-    PeerGroupExists { root: Path },
     /// A new peer group's root overlaps a root that is already in use.
     ///
-    /// `root` lies above or below `other`, which is another peer group's
+    /// `root` lies above, below or at `other`, which is another peer group's
     /// root, or a root of the node's path convention, such as `live` under
     /// the default one.
     #[error("the peer group root {root} overlaps the root {other}")]

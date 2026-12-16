@@ -20,7 +20,7 @@
 //! `live/` and `rooms/` only at its own paths, and an unidentified client not
 //! at all.
 //! So an iroh-live node can trust the relay with a room, see
-//! [`MediaRelayConfig::trusted_roots`](iroh_live_node::MediaRelayConfig::trusted_roots).
+//! [`MediaRelayConfig::with_trusted_root`](iroh_live_node::MediaRelayConfig::with_trusted_root).
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`].

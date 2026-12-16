@@ -17,7 +17,7 @@ use crate::PeerId;
 /// A request that finds the queue full is rejected at once with
 /// [`moq_net::SessionError::TooManyRequests`], so a slow application does not pile up
 /// sessions whose peers wait. A node also gives up on a decision after its
-/// decide timeout, such as `NodeConfig::decide_timeout` in iroh-live-node,
+/// decide timeout, such as `NodeConfig::with_decide_timeout` in iroh-live-node,
 /// which is 10 seconds there by default. Raise it when a person answers.
 ///
 /// # Examples

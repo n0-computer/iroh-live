@@ -5,7 +5,7 @@ These docs use each term below in one meaning only.
 | Term | Meaning |
 |---|---|
 | Access mode | Whether a media relay is *open*, verifying no tokens, or *private*, admitting token holders and its public area. See [Access](relay.md#access) |
-| Audience | Who sees one publication: every granted session (`Audience::Granted`, the default), a set of peers (`Audience::Peers`, or `.to_peers(..)` on the publish builder), or a peer group's members (`Audience::PeerGroup`, or `.to_peer_group(..)`). See [Access control](../concepts/access.md#audience) |
+| Audience | Who sees one publication: every granted session (`Audience::Granted`, the default), a set of peers (`Audience::Peers`), or a peer group's members (`Audience::PeerGroup`, from `PeerGroup::publish`). See [Access control](../concepts/access.md#audience) |
 | Authorization | Deciding what a peer may read and publish: a policy returns a grant for each session |
 | Bootstrap member | A member listed in a room ticket, through which a new member joins the room |
 | Broadcast | A named set of tracks that one node publishes, such as a camera's video and audio. See [Broadcasts](../advanced/broadcasts.md) |

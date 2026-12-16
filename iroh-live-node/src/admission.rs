@@ -26,36 +26,22 @@ use crate::{
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct ConnectOpts {
-    /// A token to present in the MoQ SETUP.
-    ///
-    /// The accepting node reads it as [`SessionRequest::token`]. Its `Debug`
-    /// shows only its length.
-    pub token: Option<Token>,
-    /// The path the SETUP requests, without a query.
-    ///
-    /// The accepting node reads it as [`SessionRequest::path`]. `None` requests
-    /// the root.
-    pub path: Option<String>,
-    /// The cost added to every route learned over this link.
-    ///
-    /// `None` keeps moq's default of one.
-    pub cost: Option<u64>,
-    /// iroh's options for the QUIC dial.
-    ///
-    /// Set a transport config here to dial with another
-    /// [`Congestion`](crate::Congestion) controller. The default keeps the
-    /// endpoint's transport config, which runs BBR3 under
-    /// [`MoqPreset`](crate::MoqPreset). It applies to a direct dial only: a
-    /// session that already exists keeps its connection, so close it first to
-    /// dial again with other options. A relay link ignores it.
-    pub quic: iroh::endpoint::ConnectOptions,
+    /// The token presented in the MoQ SETUP, set by [`with_token`](Self::with_token).
+    pub(crate) token: Option<Token>,
+    /// The path the SETUP requests, set by [`with_path`](Self::with_path).
+    pub(crate) path: Option<String>,
+    /// The cost added to every route learned over the link, set by [`with_cost`](Self::with_cost).
+    pub(crate) cost: Option<u64>,
+    /// iroh's options for the QUIC dial, set by [`with_quic`](Self::with_quic).
+    pub(crate) quic: iroh::endpoint::ConnectOptions,
 }
 
 impl ConnectOpts {
-    /// Returns these options with `token` presented to the peer.
+    /// Returns these options with `token` presented to the peer in the MoQ SETUP.
     ///
-    /// The token reaches the peer only on a new session: a connect that joins
-    /// a live session or a dial in flight keeps that session's token (see
+    /// The accepting node reads it as [`SessionRequest::token`]. The token
+    /// reaches the peer only on a new session: a connect that joins a live
+    /// session or a dial in flight keeps that session's token (see
     /// [`Node::connect_with_opts`](crate::Node::connect_with_opts)).
     #[must_use]
     pub fn with_token(mut self, token: Token) -> Self {
@@ -63,7 +49,10 @@ impl ConnectOpts {
         self
     }
 
-    /// Returns these options with `path` requested in the SETUP.
+    /// Returns these options with `path`, without a query, requested in the SETUP.
+    ///
+    /// The accepting node reads it as [`SessionRequest::path`]. Without one
+    /// the SETUP requests the root.
     #[must_use]
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
@@ -71,6 +60,8 @@ impl ConnectOpts {
     }
 
     /// Returns these options with `cost` added to every route learned over the link.
+    ///
+    /// Without one, moq's default of one applies.
     #[must_use]
     pub fn with_cost(mut self, cost: u64) -> Self {
         self.cost = Some(cost);
@@ -78,6 +69,13 @@ impl ConnectOpts {
     }
 
     /// Returns these options with iroh's `quic` options for the dial.
+    ///
+    /// Set a transport config here to dial with another
+    /// [`Congestion`](crate::Congestion) controller. The default keeps the
+    /// endpoint's transport config, which runs BBR3 under
+    /// [`MoqPreset`](crate::MoqPreset). It applies to a direct dial only: a
+    /// session that already exists keeps its connection, so close it first to
+    /// dial again with other options. A relay link ignores it.
     #[must_use]
     pub fn with_quic(mut self, quic: iroh::endpoint::ConnectOptions) -> Self {
         self.quic = quic;
@@ -185,12 +183,12 @@ pub(crate) async fn authorize(
     Ok((decide(shared, &request).await?, reauthorized))
 }
 
-/// Asks the node's policy about `request`, within [`NodeConfig::decide_timeout`].
+/// Asks the node's policy about `request`, within [`NodeConfig::with_decide_timeout`].
 ///
 /// See [`decide_within`](moq_ext_access::policy::decide_within) for what it
 /// rejects on its own.
 ///
-/// [`NodeConfig::decide_timeout`]: crate::NodeConfig::decide_timeout
+/// [`NodeConfig::with_decide_timeout`]: crate::NodeConfig::with_decide_timeout
 pub(crate) async fn decide(shared: &Shared, request: &PeerRequest) -> Result<Grant, Rejection> {
     moq_ext_access::policy::decide_within(&*shared.policy, request, shared.decide_timeout).await
 }

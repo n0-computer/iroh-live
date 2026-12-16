@@ -68,14 +68,14 @@ narrows it for one broadcast:
 - `Audience::Granted`, the default, reaches every session whose grant covers
   the path, attached media relays included.
 - `Audience::Peers(set)` reaches only the peers in the set, and never a
-  media relay. The builder's `.to_peers(peers)` sets one, and calls and
+  media relay. The builder's `.audience(Audience::peers(peers))` sets one, and calls and
   rooms use one they keep changing. An iroh-live media relay pulls in the
   media relay role, and a publisher on this version never offers a session
   in that role a `Peers` publication. Still, do not put a media relay's endpoint id in the
   set: another media relay may dial the publisher as an ordinary peer, or reach
   an older publisher, and then serve the broadcast to every session it
   admits.
-- `Audience::PeerGroup`, from `.to_peer_group(&group)`, reaches the members
+- `Audience::PeerGroup`, from `PeerGroup::publish`, reaches the members
   of a peer group, and never a media relay. Peer groups are experimental,
   see [Peer groups](peer-groups.md).
 

@@ -211,7 +211,7 @@ same keys an iroh client's JWT is. An unidentified client cannot present an
 rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first
-of the client's `MediaRelayConfig::tokens`, and a chain needs an `iroh://` relay
+token the client added with `MediaRelayConfig::with_token`, and a chain needs an `iroh://` relay
 link.
 
 An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is

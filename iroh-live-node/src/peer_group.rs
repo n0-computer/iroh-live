@@ -32,7 +32,7 @@ use crate::{
 /// Reads under the root trust fewer links than other reads.
 /// [`Node::subscribe`] reads a member's path only over the member's own
 /// session, or over the session of a media relay
-/// [trusted](crate::MediaRelayConfig::trusted_roots) under the root. A route that
+/// [trusted](crate::MediaRelayConfig::with_trusted_root) under the root. A route that
 /// another peer or another media relay announced under the root never serves
 /// the read. A trusted media relay is also offered this node's publications
 /// for the peer group, so it can fan them out to a large group.
@@ -112,11 +112,11 @@ impl PeerGroup {
 
     /// Returns a builder that publishes this node's broadcast `name` to the members only.
     ///
-    /// The broadcast goes to `<root>/<this node's id>/<name>`.
-    ///
-    /// The same as `node.publish(name).to_peer_group(&group)`.
+    /// The broadcast goes to `<root>/<this node's id>/<name>`. A media relay
+    /// sees it only if it is
+    /// [trusted](crate::MediaRelayConfig::with_trusted_root) under the root.
     pub fn publish(&self, name: &str) -> PublishBuilder<'_> {
-        self.inner.node.publish(name).to_peer_group(self)
+        self.inner.node.publish(name).in_peer_group(self)
     }
 
     /// Returns the path of `member`'s broadcast `name`, `<root>/<member>/<name>`.
@@ -167,7 +167,8 @@ pub(crate) fn create(node: &Node, root: Path) -> Result<PeerGroup, Error> {
         // Only counts the handles: an upgraded one could be the last, and
         // its drop would take the lock this call holds.
         if existing.group.strong_count() > 0 {
-            return Err(e!(Error::PeerGroupExists { root }));
+            let other = existing.paths.root().clone();
+            return Err(e!(Error::RootOverlap { root, other }));
         }
         // The last handle is dropping and has not removed its entry yet.
         state.remove_peer_group(id);
