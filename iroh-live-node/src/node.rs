@@ -381,6 +381,12 @@ impl Node {
         self.shared.id
     }
 
+    /// Reports whether the node is in the [media relay role](NodeConfig::with_media_relay_role).
+    #[must_use]
+    pub fn is_media_relay_role(&self) -> bool {
+        self.shared.media_relay_role
+    }
+
     /// Returns the grant the policy decided for the newest session with `peer` that holds one.
     ///
     /// This is the policy's own decision, before the node adds the paths it

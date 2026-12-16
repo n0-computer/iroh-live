@@ -3,8 +3,8 @@
 //! The media relay's [`Node`] uses the cluster origin as its route table. When a
 //! session names a valid [`BroadcastTicket`], the node subscribes to the
 //! ticket's broadcast, and the publisher's session announces it straight into
-//! the cluster at its own path. The node's base grant is nothing, and it
-//! grants no own paths, since it is in the media relay role. Each pull's read
+//! the cluster at its own path. The node's base grant is nothing, so a
+//! publisher announces only what the node reads from it: each pull's read
 //! lets the publisher announce the pulled path and the paths beneath it while
 //! the read lasts, so its other broadcasts stay out. Only a path the
 //! ticket's peer owns by [`Config::paths`](crate::Config::paths) is pulled
@@ -643,9 +643,9 @@ impl Shared {
     /// Waits for the publisher to announce the ticket's broadcast into the cluster.
     ///
     /// The read claims the ticket's path for the publisher before it dials,
-    /// since the node is in the media relay role and grants no own paths, so
-    /// the session is authorized for the path before its handshake and for
-    /// as long as the subscription lives. The path resolves through that
+    /// since the node's base grant is nothing, so the session is authorized
+    /// for the path before its handshake and for as long as the subscription
+    /// lives. The path resolves through that
     /// session, so no other peer can stand in for the publisher.
     async fn resolve(&self, ticket: &BroadcastTicket) -> Result<Subscription, Error> {
         // A publisher that never announces the path to us would keep the

@@ -4,7 +4,7 @@
 //! its publisher owns claims that path for the publisher for as long as it
 //! reads, so two nodes read each other whatever their policies grant.
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 
 use iroh::EndpointId;
 use moq_net::Path;
@@ -30,11 +30,12 @@ impl Drop for PathClaim {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
-        // A panic elsewhere may have poisoned the lock. Do not panic again.
-        if let Ok(mut state) = shared.state.lock() {
-            state.release_path(&self.peer, &self.path);
-            debug!(peer = %self.peer.fmt_short(), path = %self.path, "read claim released");
-        }
+        // A panic elsewhere may have poisoned the lock. Release the claim
+        // anyway, without panicking again, or it would widen the peer's
+        // sessions for the node's lifetime.
+        let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.release_path(&self.peer, &self.path);
+        debug!(peer = %self.peer.fmt_short(), path = %self.path, "read claim released");
     }
 }
 

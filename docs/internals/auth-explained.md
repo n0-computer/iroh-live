@@ -509,8 +509,10 @@ decides who is offered the call side. The callee's policy decides whether
 the caller's announcement enters its route table. A node takes a peer's
 announcement only when it reads the path or its policy grants it, so while a
 `CallService` runs, it reads `live/<peer id>/call` from every peer with a
-session. The read claims that one path, waits until the peer announces it,
-and ends with the session or the service.
+session. The read goes over that session only, so it never dials. It claims
+the path, and the paths beneath it, waits until the peer announces it, and
+ends with the session or the service. A node in the media relay role runs no
+such reads, so it is never rung.
 
 ### Rooms
 
@@ -618,8 +620,8 @@ pulls by itself. `--auth-open-pulls` lets any session pull that the media relay
 admits to read the ticket's path, a JWT holder included. Without it, a
 media relay with no `--rcan-principal` pulls nothing. The pull node runs with
 `Open(Grant::nothing())`, so no publisher may announce anything by default.
-The pull node runs in the media relay role, so each pull's read claims the
-ticket's path, and the pull node's ownership rule, `Config::paths` (by default `default_paths()`), checks that the ticket's peer owns it. A ticket
+Each pull's read claims the ticket's path, as any node's read of a path its
+publisher owns does, and the pull node's ownership rule, `Config::paths` (by default `default_paths()`), checks that the ticket's peer owns it. A ticket
 for a path the peer does not own fails with `NotOwner`.
 
 ## What isn't there yet

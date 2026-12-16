@@ -17,9 +17,10 @@
 //! A peer announces into a node only what the node reads from it, or what
 //! the node's policy grants. So while the service runs, it reads the side of
 //! each peer that holds a session with the node, which lets that peer, and
-//! only it, announce its side, and nothing else. That read waits for the
-//! side, never dials, and ends with the session. Once the service ends, no
-//! peer can ring the node.
+//! only it, announce its side, and nothing else. That read goes over the
+//! session only, so it never dials, waits for the side, and ends with the
+//! session. Once the service ends, no peer can ring the node. A node in the
+//! media relay role reads no peer's side, so no peer can ring it.
 //!
 //! After a call ends, the peer rings this node again only once its side
 //! disappears from this node and appears again. A side that stays visible
@@ -52,17 +53,18 @@
 //! dropped.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, btree_map},
+    collections::{BTreeMap, BTreeSet, HashSet, btree_map},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, BroadcastTicket, Node, Publication, Session, Subscription, Via, WeakPublication,
+    Audience, BroadcastTicket, Grant, Node, Publication, Session, Subscription, Via,
+    WeakPublication,
 };
 use moq_net::{
-    Path, broadcast,
-    origin::{RouteEvent, RouteKind},
+    Path, Prefix, Prefixes, broadcast,
+    origin::{self, RouteEvent, RouteKind},
 };
 use n0_error::{e, stack_error};
 use n0_future::task::AbortOnDropHandle;
@@ -262,8 +264,9 @@ impl<B> CallService<B> {
     /// Any peer the node's policy admits can ring it while the service runs:
     /// the service lets each peer with a session announce its side, as the
     /// [module docs](self) describe. A node in the
-    /// [media relay role](crate::NodeConfig::with_media_relay_role) accepts no
-    /// sessions, so it receives no calls.
+    /// [media relay role](crate::NodeConfig::with_media_relay_role) receives
+    /// no calls: it accepts no sessions, and reads no side over the sessions
+    /// it dials, since its route table is often a cluster's shared origin.
     ///
     /// # Errors
     ///
@@ -602,23 +605,49 @@ async fn run(inner: Weak<Inner>, side: WeakPublication, node: Node) {
 /// A peer announces into a node only what the node reads from it or its
 /// policy grants. So for each peer this keeps one read of the peer's side
 /// running on one of its sessions, which lets the peer announce exactly that
-/// path. The read ends with its session, and a read that fails is tried
-/// again on the next change of the sessions. So the reads are bounded by the
-/// sessions, and each peer holds one claimed path for them.
+/// path. The read ends with its session. A read that fails otherwise, such
+/// as on an expired grant, is tried again on a later change of the sessions
+/// once its session's grant changed, or once that session ends, on another
+/// session with the peer. So the
+/// reads are bounded by the sessions, and each peer holds one claimed path
+/// for them.
+///
+/// A node in the media relay role reads no side, since its route table is
+/// often a cluster's shared origin, so no peer can ring it.
 async fn admit_sides(node: Node) {
+    if node.is_media_relay_role() {
+        debug!("in the media relay role, so no peer can ring this node");
+        node.closed().await;
+        return;
+    }
     let mut sessions = node.sessions();
-    let mut reads: BTreeMap<EndpointId, (Session, AbortOnDropHandle<()>)> = BTreeMap::new();
+    let mut reads: BTreeMap<EndpointId, SideRead> = BTreeMap::new();
     loop {
         let open: Vec<Session> = sessions
             .get()
             .into_iter()
             .filter(|session| session.connection().close_reason().is_none())
             .collect();
-        reads.retain(|_, (session, read)| !read.is_finished() && open.contains(session));
+        let open_ids: HashSet<usize> = open
+            .iter()
+            .map(|session| session.connection().stable_id())
+            .collect();
+        reads.retain(|_, read| {
+            if !open_ids.contains(&read.session.connection().stable_id()) {
+                return false;
+            }
+            if !read.task.is_finished() {
+                return true;
+            }
+            // A failed read is tried again only once its session's grant
+            // changed, not on every change of the sessions.
+            read.failed
+                .get()
+                .is_some_and(|grant| *grant == read.session.grant())
+        });
         for session in open {
             if let btree_map::Entry::Vacant(entry) = reads.entry(session.peer()) {
-                let read = tokio::spawn(admit_side(node.clone(), session.clone()));
-                entry.insert((session, AbortOnDropHandle::new(read)));
+                entry.insert(SideRead::spawn(&node, session));
             }
         }
         if sessions.updated().await.is_err() {
@@ -627,40 +656,86 @@ async fn admit_sides(node: Node) {
     }
 }
 
-/// Reads the side of `session`'s peer while `session` lasts, so the peer may announce it.
-///
-/// The read waits until the peer announces its side, follows it until the
-/// peer withdraws it, and then waits for the next one. It runs only while
-/// `session` is open, so it finds a session to read over and never dials.
-async fn admit_side(node: Node, session: Session) {
-    let peer = session.peer();
-    let path = match node.path_for(peer, CALL) {
-        Ok(path) => path,
-        Err(err) => {
-            debug!(peer = %peer.fmt_short(), error = %err, "no call side path for the peer");
-            return;
-        }
-    };
-    let reads = async {
-        loop {
-            if session.connection().close_reason().is_some() {
-                return;
-            }
-            match node.subscribe(path.clone()).via(Via::Direct).await {
-                Ok(side) => side.closed().await,
-                // Another session with the peer ended before the peer announced its side.
-                Err(iroh_live_node::Error::NotAnnounced { .. }) => {}
-                Err(err) => {
-                    debug!(peer = %peer.fmt_short(), error = %err, "the peer cannot ring this node");
+/// The read of one peer's side in [`admit_sides`].
+struct SideRead {
+    session: Session,
+    task: AbortOnDropHandle<()>,
+    /// The session's grant once the read failed for a reason other than the session ending.
+    failed: Arc<OnceLock<Grant>>,
+}
+
+impl SideRead {
+    /// Starts reading the side of `session`'s peer over `session`.
+    fn spawn(node: &Node, session: Session) -> Self {
+        let failed = Arc::new(OnceLock::new());
+        let task = {
+            let (node, session, failed) = (node.clone(), session.clone(), failed.clone());
+            async move {
+                let err = select! {
+                    _ = session.closed() => return,
+                    err = admit_side(&node, &session) => err,
+                };
+                if session.connection().close_reason().is_some() {
                     return;
                 }
+                debug!(peer = %session.peer().fmt_short(), error = %err, "the peer cannot ring this node");
+                failed.set(session.grant()).ok();
+            }
+        };
+        Self {
+            session,
+            task: AbortOnDropHandle::new(tokio::spawn(task)),
+            failed,
+        }
+    }
+}
+
+/// Reads the side of `session`'s peer over `session`, so the peer may announce it, until a read fails.
+///
+/// The read waits until the peer announces its side, follows it until the
+/// peer withdraws it, and then waits for the next one. It goes over
+/// `session` only, so it never dials. The next read starts as soon as the
+/// route of the side ends, while the previous one still holds its claim on
+/// the path, so a peer that withdraws and announces its side again keeps
+/// the claim and does not widen and narrow its sessions each time.
+async fn admit_side(node: &Node, session: &Session) -> iroh_live_node::Error {
+    let path = match node.path_for(session.peer(), CALL) {
+        Ok(path) => path,
+        Err(err) => return err,
+    };
+    let mut routes = path
+        .as_str()
+        .parse::<Prefix>()
+        .ok()
+        .and_then(|prefix| node.route_table().scope("", &Prefixes::from(prefix)).ok())
+        .map(|table| table.routes());
+    let mut held: Option<Subscription> = None;
+    loop {
+        let side = match node.subscribe(path.clone()).over(session).await {
+            Ok(side) => side,
+            Err(err) => return err,
+        };
+        // Drops the previous read only now that the next one is set up.
+        let side = held.insert(side);
+        select! {
+            () = side.closed() => {}
+            () = route_ends(&mut routes, &path) => {}
+        }
+    }
+}
+
+/// Waits until the route serving `path` ends, or forever without `routes`.
+async fn route_ends(routes: &mut Option<origin::Routes>, path: &Path) {
+    if let Some(routes) = routes {
+        while let Some(event) = routes.next().await {
+            if event.announce.prefix == *path
+                && matches!(event.kind, RouteKind::End | RouteKind::Offline)
+            {
+                return;
             }
         }
-    };
-    select! {
-        _ = session.closed() => {}
-        () = reads => {}
     }
+    std::future::pending().await
 }
 
 /// Watches the route table for rings, until the node or the call side ends.
