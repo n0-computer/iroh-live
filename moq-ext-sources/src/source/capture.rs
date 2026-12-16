@@ -117,13 +117,6 @@ pub(super) struct Camera {
     dropped: &'static Releases,
 }
 
-impl Camera {
-    /// Returns a token that is cancelled once the capture thread has closed the device.
-    pub(super) fn released(&self) -> CancellationToken {
-        self.task.released()
-    }
-}
-
 impl Drop for Camera {
     fn drop(&mut self) {
         // Registered before the task's own drop stops the thread, so an open
