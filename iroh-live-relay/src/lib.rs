@@ -215,7 +215,7 @@ pub struct AuthConfig {
         value_enum,
         default_value_t
     )]
-    pub own_paths: OwnPaths,
+    pub own_paths: OwnPathsFor,
 
     /// Lets sessions without a token publish under these prefixes, and makes the relay private.
     ///
@@ -271,7 +271,7 @@ pub struct AuthConfig {
 /// that names the room.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
-pub enum OwnPaths {
+pub enum OwnPathsFor {
     /// No client: a token grants what it states, cut to own paths under `live/` and in named rooms.
     #[default]
     None,
@@ -453,7 +453,7 @@ mod tests {
         let config = parse(&["--auth-public-subscribe", "anon,demo"]).expect("prefixes");
         assert_eq!(config.auth.public_subscribe.len(), 2);
         let config = parse(&["--auth-own-paths", "everyone"]).expect("a value");
-        assert_eq!(config.auth.own_paths, OwnPaths::Everyone);
+        assert_eq!(config.auth.own_paths, OwnPathsFor::Everyone);
         let config = parse(&["--max-token-lifetime", "never"]).expect("never");
         assert_eq!(config.auth.max_token_lifetime, Duration::MAX);
         let config = parse(&["--max-session", "90m"]).expect("a duration");
@@ -468,7 +468,7 @@ mod tests {
     fn the_default_config_is_the_empty_command_line() {
         let config = Config::default();
         assert_eq!(config.bind, "[::]:4443".parse().unwrap());
-        assert!(config.auth.key.is_none() && config.auth.own_paths == OwnPaths::None);
+        assert!(config.auth.key.is_none() && config.auth.own_paths == OwnPathsFor::None);
         assert_eq!(
             config.auth.max_session,
             parse(&[]).unwrap().auth.max_session

@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tracing::info;
 
 use crate::{
-    Config, Error, OwnPaths,
+    Config, Error, OwnPathsFor,
     admission::{ANON, Anonymous, identified_policy},
     paths::domain_roots,
     tokens::IrohTokens,
@@ -174,7 +174,7 @@ impl Access {
         let anonymous = Anonymous::new(
             mode == AccessMode::Open,
             config.anonymous(),
-            config.auth.own_paths == OwnPaths::Everyone,
+            config.auth.own_paths == OwnPathsFor::Everyone,
             config.paths.clone(),
         );
         let default_iroh = identified_policy(anonymous.clone(), tokens.clone());
@@ -274,7 +274,7 @@ impl Config {
     fn has_private_setting(&self) -> bool {
         let auth = &self.auth;
         auth.key.is_some()
-            || auth.own_paths != OwnPaths::None
+            || auth.own_paths != OwnPathsFor::None
             || !auth.public_publish.is_empty()
             || !auth.public_subscribe.is_empty()
             || !auth.rcan_principals.is_empty()

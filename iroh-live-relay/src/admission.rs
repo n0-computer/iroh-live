@@ -95,7 +95,7 @@ impl Anonymous {
     // path in every room too.
     pub(crate) fn grant(&self, peer: Option<EndpointId>) -> Option<Grant> {
         let own = peer
-            .map(|peer| self.paths.owned_paths(&peer))
+            .map(|peer| self.paths.owned_paths(&peer, &Prefixes::all()))
             .unwrap_or_default();
         if self.open {
             let publish = match peer {
@@ -352,7 +352,8 @@ mod tests {
     fn the_open_rule_is_one_for_both_kinds() {
         let open = Anonymous::new(true, Grant::nothing(), false, paths::default_paths());
         let peer = iroh::SecretKey::generate().public();
-        let relay = Grant::publish_under(paths::default_paths().owned_paths(&peer));
+        let relay =
+            Grant::publish_under(paths::default_paths().owned_paths(&peer, &Prefixes::all()));
         assert_eq!(open.grant(Some(peer)), Some(relay.clone()));
         assert!(
             !relay.allows_publish(&format!("rooms/abc/{peer}/cam")),

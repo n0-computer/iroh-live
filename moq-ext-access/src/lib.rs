@@ -67,6 +67,9 @@ impl<T: Clone + Eq + Ord + Hash + Debug + Display + Send + Sync + 'static> PeerI
 /// covers the path and every path beneath it, and the empty prefix covers
 /// everything. Nodes and media relays cut the publish half down to the peer's
 /// own paths with [`clamp_publish`].
+///
+/// This is the policy-level grant. A node derives moq's grant for each link
+/// from it and from the audiences of its publications.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
     /// The paths the peer may subscribe to.
@@ -525,7 +528,8 @@ pub enum Viewer<'a, P: PeerId> {
 /// there. A rule describes such a convention for the paths under its
 /// [`domain`](Self::domain), here `live`. [`owner_of`](Self::owner_of) names
 /// the peer whose id follows `live/`, and [`owned_paths`](Self::owned_paths)
-/// returns `live/<peer id>` for each peer: its *own paths*.
+/// returns `live/<peer id>` for each peer, cut to the prefixes it is asked
+/// about: its *own paths*.
 ///
 /// Inside the domain a peer publishes only at its own paths, whatever its
 /// grant says, since nodes and media relays cut every publish grant with
@@ -535,9 +539,8 @@ pub enum Viewer<'a, P: PeerId> {
 /// An implementation must keep two promises:
 ///
 /// - The methods agree: [`owner_of`](Self::owner_of) of a path that
-///   [`owned_paths`](Self::owned_paths) or
-///   [`owned_paths_in`](Self::owned_paths_in) gives a peer names that peer
-///   or no one.
+///   [`owned_paths`](Self::owned_paths) gives a peer names that peer or
+///   no one.
 /// - Ownership extends to sub-paths: every path beneath a path a peer owns
 ///   belongs to that peer or to no one. A grant is a set of prefixes, so a
 ///   peer that may publish at a path may publish beneath it too. A rule that
@@ -564,8 +567,9 @@ pub enum Viewer<'a, P: PeerId> {
 ///         Prefixes::from("live".parse::<Prefix>().expect("a prefix"))
 ///     }
 ///
-///     fn owned_paths(&self, peer: &String) -> Prefixes {
+///     fn owned_paths(&self, peer: &String, within: &Prefixes) -> Prefixes {
 ///         Prefixes::from(format!("live/{peer}").parse::<Prefix>().expect("a prefix"))
+///             .intersect(within)
 ///     }
 ///
 ///     fn owner_of(&self, path: &str) -> Option<String> {
@@ -577,7 +581,11 @@ pub enum Viewer<'a, P: PeerId> {
 /// let bob = "bob".to_owned();
 /// assert_eq!(Live.owner_of("live/bob/cam"), Some(bob.clone()));
 /// let publish: Prefixes = ["live".parse()?, "studio".parse()?].into_iter().collect();
-/// let kept = clamp_publish(&publish, &Live.domain(), &Live.owned_paths(&bob));
+/// let kept = clamp_publish(
+///     &publish,
+///     &Live.domain(),
+///     &Live.owned_paths(&bob, &Prefixes::all()),
+/// );
 /// assert!(kept.matches("live/bob/cam") && kept.matches("studio/cam"));
 /// assert!(!kept.matches("live/carol/cam"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -586,26 +594,22 @@ pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
     /// Returns the prefixes under which this rule decides who owns a path.
     fn domain(&self) -> Prefixes;
 
-    /// Returns the prefixes `peer` owns, all inside the [`domain`](Self::domain).
+    /// Returns the prefixes `peer` owns inside `within`, all inside the [`domain`](Self::domain).
     ///
-    /// Leaves out own paths that no prefix set can list, which
-    /// [`owned_paths_in`](Self::owned_paths_in) returns.
-    fn owned_paths(&self, peer: &P) -> Prefixes;
+    /// A rule whose own paths need a root, such as `rooms/<room id>/<peer
+    /// id>` in every room, gives them only beneath a prefix of `within` that
+    /// names the root: `rooms/abc` yields `rooms/abc/<peer id>`, and
+    /// [`Prefixes::all`] yields none there. Nodes and media relays pass a
+    /// peer's publish grant as `within`, and pass [`Prefixes::all`] to ask
+    /// for the own paths that need no root.
+    fn owned_paths(&self, peer: &P, within: &Prefixes) -> Prefixes;
 
-    /// Returns the prefixes `peer` owns beneath the prefixes of `within`.
+    /// Returns [`owned_paths`](Self::owned_paths) cut to the [`domain`](Self::domain).
     ///
-    /// Nodes and media relays pass the peer's publish grant as `within`. This
-    /// matters for a rule that cannot list a peer's own paths, such as
-    /// `rooms/<room id>/<peer id>`, where a peer owns a path in every room
-    /// and a prefix set holds no wildcard for the room. Such a rule returns
-    /// nothing from [`owned_paths`](Self::owned_paths), and here returns
-    /// `rooms/abc/<peer id>` for a grant that names `rooms/abc`.
-    ///
-    /// The result lies inside `within` and the [`domain`](Self::domain). The
-    /// default returns the part of [`owned_paths`](Self::owned_paths) beneath
-    /// `within`.
-    fn owned_paths_in(&self, peer: &P, within: &Prefixes) -> Prefixes {
-        self.owned_paths(peer).intersect(within)
+    /// Grants extend with this, so a rule that names own paths outside its
+    /// domain, which the clamp would leave uncut, fails closed.
+    fn owned_paths_in_domain(&self, peer: &P, within: &Prefixes) -> Prefixes {
+        self.owned_paths(peer, within).intersect(&self.domain())
     }
 
     /// Returns the peer that owns `path`, or `None` if no peer does or it lies outside the domain.
@@ -626,12 +630,8 @@ impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
         (**self).domain()
     }
 
-    fn owned_paths(&self, peer: &P) -> Prefixes {
-        (**self).owned_paths(peer)
-    }
-
-    fn owned_paths_in(&self, peer: &P, within: &Prefixes) -> Prefixes {
-        (**self).owned_paths_in(peer, within)
+    fn owned_paths(&self, peer: &P, within: &Prefixes) -> Prefixes {
+        (**self).owned_paths(peer, within)
     }
 
     fn owner_of(&self, path: &str) -> Option<P> {
@@ -656,15 +656,9 @@ impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (
         domain
     }
 
-    fn owned_paths(&self, peer: &P) -> Prefixes {
-        let mut owned = self.0.owned_paths(peer);
-        owned.extend(self.1.owned_paths(peer).iter().cloned());
-        owned
-    }
-
-    fn owned_paths_in(&self, peer: &P, within: &Prefixes) -> Prefixes {
-        let mut owned = self.0.owned_paths_in(peer, within);
-        owned.extend(self.1.owned_paths_in(peer, within).iter().cloned());
+    fn owned_paths(&self, peer: &P, within: &Prefixes) -> Prefixes {
+        let mut owned = self.0.owned_paths(peer, within);
+        owned.extend(self.1.owned_paths(peer, within).iter().cloned());
         owned
     }
 
@@ -712,13 +706,15 @@ pub enum RuleError {
 ///
 /// [`clamp_publish`] cuts grants only inside the rule's domain, so the domain
 /// must cover every path the rule gives a peer. The check looks at the own
-/// paths of `sample`, any peer id, and so misses a rule that gives other
-/// peers paths of another shape. A pair must also combine rules whose domains
-/// do not overlap.
+/// paths of one `peer`, so it catches a rule whose own paths have the same
+/// shape for every peer. Grants gain only the own paths inside the domain
+/// ([`PathOwnership::owned_paths_in_domain`]), so a rule that gives another
+/// peer paths outside it fails closed. A pair must also combine rules whose
+/// domains do not overlap.
 ///
 /// # Errors
 ///
-/// Fails with [`RuleError::OwnPathsOutsideDomain`] if `sample` owns paths
+/// Fails with [`RuleError::OwnPathsOutsideDomain`] if `peer` owns paths
 /// outside the domain, and with [`RuleError::OverlappingParts`] if the
 /// domains of a pair overlap.
 ///
@@ -738,9 +734,12 @@ pub enum RuleError {
 /// ```
 pub fn check_rule<P: PeerId>(
     rule: &(impl PathOwnership<P> + ?Sized),
-    sample: &P,
+    peer: &P,
 ) -> Result<(), RuleError> {
-    if !rule.domain().covers(&rule.owned_paths(sample)) {
+    if !rule
+        .domain()
+        .covers(&rule.owned_paths(peer, &Prefixes::all()))
+    {
         return Err(n0_error::e!(RuleError::OwnPathsOutsideDomain));
     }
     if let Some((first, second)) = rule.overlapping_parts() {
@@ -773,7 +772,7 @@ impl<P: PeerId> PathOwnership<P> for Reserved {
         Prefixes::from(self.0.clone())
     }
 
-    fn owned_paths(&self, _peer: &P) -> Prefixes {
+    fn owned_paths(&self, _peer: &P, _within: &Prefixes) -> Prefixes {
         Prefixes::new()
     }
 
@@ -791,12 +790,13 @@ impl<P: PeerId> PathOwnership<P> for Reserved {
 /// peer's [`owned_paths`](PathOwnership::owned_paths).
 ///
 /// The second condition leaves out the paths that only
-/// [`owned_paths_in`](PathOwnership::owned_paths_in) returns, such as a
+/// [`owned_paths`](PathOwnership::owned_paths) returns, such as a
 /// member's path under `rooms/<room id>`. A member publishes there over its
 /// own session, never through a claim.
 #[must_use]
 pub fn may_claim<P: PeerId>(rule: &(impl PathOwnership<P> + ?Sized), peer: &P, path: &str) -> bool {
-    rule.owner_of(path).as_ref() == Some(peer) && rule.owned_paths(peer).matches(path)
+    rule.owner_of(path).as_ref() == Some(peer)
+        && rule.owned_paths(peer, &Prefixes::all()).matches(path)
 }
 
 /// Returns `publish` cut so that, inside `domain`, it covers only `own`.
@@ -895,12 +895,13 @@ mod tests {
             Prefixes::from(self.0.parse::<Prefix>().expect("prefix"))
         }
 
-        fn owned_paths(&self, peer: &String) -> Prefixes {
+        fn owned_paths(&self, peer: &String, within: &Prefixes) -> Prefixes {
             Prefixes::from(
                 format!("{}/{peer}", self.0)
                     .parse::<Prefix>()
                     .expect("prefix"),
             )
+            .intersect(within)
         }
 
         fn owner_of(&self, path: &str) -> Option<String> {
@@ -914,7 +915,7 @@ mod tests {
     fn a_pair_of_rules_is_their_union() {
         let both = (Under("live"), Arc::new(Under("rooms")));
         let bob = "bob".to_owned();
-        let scope = both.owned_paths(&bob);
+        let scope = both.owned_paths(&bob, &Prefixes::all());
         assert!(scope.matches("live/bob/cam"));
         assert!(scope.matches("rooms/bob/cam"));
         assert!(!scope.matches("live/carol/cam"));
@@ -941,7 +942,7 @@ mod tests {
     fn the_clamp_keeps_each_peer_to_its_own_paths_inside_the_domain() {
         let rule = (Under("live"), Reserved("rooms".parse().expect("prefix")));
         let domain = rule.domain();
-        let own = rule.owned_paths(&"bob".to_owned());
+        let own = rule.owned_paths(&"bob".to_owned(), &Prefixes::all());
         let prefixes = |list: &[&str]| -> Prefixes {
             list.iter()
                 .map(|prefix| prefix.parse::<Prefix>().expect("prefix"))
@@ -976,7 +977,7 @@ mod tests {
             Prefixes::from(self.0.parse::<Prefix>().expect("prefix"))
         }
 
-        fn owned_paths(&self, _peer: &String) -> Prefixes {
+        fn owned_paths(&self, _peer: &String, _within: &Prefixes) -> Prefixes {
             Prefixes::new()
         }
 
@@ -1011,15 +1012,15 @@ mod tests {
         let bob = "bob".to_owned();
         let live = Under("live");
         assert_eq!(
-            live.owned_paths_in(&bob, &Prefixes::all()),
+            live.owned_paths(&bob, &Prefixes::all()),
             prefix_set(&["live/bob"])
         );
         assert_eq!(
-            live.owned_paths_in(&bob, &prefix_set(&["live/bob/cam", "studio"])),
+            live.owned_paths(&bob, &prefix_set(&["live/bob/cam", "studio"])),
             prefix_set(&["live/bob/cam"])
         );
         assert!(
-            live.owned_paths_in(&bob, &prefix_set(&["live/carol"]))
+            live.owned_paths(&bob, &prefix_set(&["live/carol"]))
                 .is_empty()
         );
     }
@@ -1031,7 +1032,11 @@ mod tests {
         assert!(domain.matches("live/x") && domain.matches("rooms/x"));
         assert!(!domain.matches("other/x"));
         assert_eq!(both.owner_of("rooms/bob/cam"), None);
-        assert!(!both.owned_paths(&"bob".to_owned()).matches("rooms/bob/cam"));
+        assert!(
+            !both
+                .owned_paths(&"bob".to_owned(), &Prefixes::all())
+                .matches("rooms/bob/cam")
+        );
     }
 
     #[test]

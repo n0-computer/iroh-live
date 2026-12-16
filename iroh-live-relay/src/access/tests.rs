@@ -521,8 +521,9 @@ impl PathOwnership<EndpointId> for StrayPaths {
         moq_net::Prefixes::from("live".parse::<Prefix>().expect("a prefix"))
     }
 
-    fn owned_paths(&self, peer: &EndpointId) -> moq_net::Prefixes {
+    fn owned_paths(&self, peer: &EndpointId, within: &moq_net::Prefixes) -> moq_net::Prefixes {
         moq_net::Prefixes::from(format!("stray/{peer}").parse::<Prefix>().expect("a prefix"))
+            .intersect(within)
     }
 
     fn owner_of(&self, _path: &str) -> Option<EndpointId> {

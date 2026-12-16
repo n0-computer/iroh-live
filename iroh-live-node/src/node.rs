@@ -973,8 +973,10 @@ mod tests {
             Prefixes::new()
         }
 
-        fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
-            StagePaths.owned_paths(peer)
+        fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
+            StagePaths
+                .owned_paths(peer, &Prefixes::all())
+                .intersect(within)
         }
 
         fn owner_of(&self, path: &str) -> Option<EndpointId> {

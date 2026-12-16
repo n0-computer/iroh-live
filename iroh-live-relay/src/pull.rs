@@ -284,12 +284,8 @@ impl PathOwnership<EndpointId> for PullPaths {
         self.0.domain()
     }
 
-    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
-        self.0.owned_paths(peer)
-    }
-
-    fn owned_paths_in(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
-        self.0.owned_paths_in(peer, within)
+    fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
+        self.0.owned_paths(peer, within)
     }
 
     fn owner_of(&self, path: &str) -> Option<EndpointId> {

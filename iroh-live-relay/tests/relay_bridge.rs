@@ -24,7 +24,7 @@ use iroh_live_node::{
     test_util::{TIMEOUT, TestNode, announcement, endpoint, retracted, step},
 };
 use iroh_live_relay::{
-    Config, OwnPaths, Relay, default_paths,
+    Config, OwnPathsFor, Relay, default_paths,
     pull::{Client, Pulls},
 };
 use moq_auth::{Algorithm, Key, KeySet};
@@ -2354,7 +2354,7 @@ async fn public_own_paths_admit_publishing_and_no_reads() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let mut config = Config::default();
-    config.auth.own_paths = OwnPaths::Everyone;
+    config.auth.own_paths = OwnPathsFor::Everyone;
     let relay = TestRelay::with_config(config).keys(&keys).start().await;
 
     let (_endpoint, client) = relay_node().await;
@@ -2537,7 +2537,7 @@ async fn a_token_for_every_path_publishes_only_at_its_own_live_paths() {
 /// Returns the config of a private relay that takes a custom iroh policy, where clients publish at their own paths.
 fn for_a_custom_policy() -> Config {
     let mut config = Config::default();
-    config.auth.own_paths = OwnPaths::Everyone;
+    config.auth.own_paths = OwnPathsFor::Everyone;
     config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
     config
 }

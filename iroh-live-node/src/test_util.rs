@@ -201,8 +201,9 @@ impl PathOwnership<EndpointId> for StagePaths {
         Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
     }
 
-    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
+    fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
         Prefixes::from(format!("stage/{peer}").parse::<Prefix>().expect("a prefix"))
+            .intersect(within)
     }
 
     fn owner_of(&self, path: &str) -> Option<EndpointId> {

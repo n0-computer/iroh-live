@@ -302,11 +302,8 @@ names its publisher.
 pub trait PathOwnership<P: PeerId> {
     /// The prefixes this rule governs.
     fn domain(&self) -> Prefixes;
-    /// The prefixes of the paths `peer` owns, inside the domain.
-    fn owned_paths(&self, peer: &P) -> Prefixes;
-    /// The paths `peer` owns beneath any of `within`; by default
-    /// `owned_paths` cut to `within`.
-    fn owned_paths_in(&self, peer: &P, within: &Prefixes) -> Prefixes { .. }
+    /// The prefixes `peer` owns inside `within`, all inside the domain.
+    fn owned_paths(&self, peer: &P, within: &Prefixes) -> Prefixes;
     /// The peer that owns `path`, or `None` for a path no peer owns.
     fn owner_of(&self, path: &str) -> Option<P>;
 }
@@ -322,7 +319,7 @@ rule on a node: each room runs on a peer group, which grants each member
 uses `PeerGroupRoots(rooms)`, where each `rooms/<room id>` is a root and a
 member owns `rooms/<room id>/<its id>`. A grant cannot name a path segment
 by wildcard, so that rule cannot list a peer's paths: its `owned_paths` is
-empty, and `owned_paths_in` gives `rooms/<room id>/<peer>` beneath a grant
+empty, and `owned_paths` gives `rooms/<room id>/<peer>` beneath a grant
 prefix that names the room, and nothing beneath `rooms` or `""`.
 
 The node's convention, `NodeConfig::paths`, is its ownership rule, and the
@@ -334,7 +331,7 @@ whatever the policy grants. A publish prefix above the domain, such as the
 empty prefix of `Grant::everything()`, keeps only the own paths, since a
 prefix set cannot leave a subtree out. Prefixes beside the domain, such as
 `studio`, stay as granted. The own paths are `owned_paths`, plus
-`owned_paths_in` beneath the grant's own prefixes, so a grant that names a
+`owned_paths` beneath the grant's own prefixes, so a grant that names a
 room keeps the holder's paths in it. `Reserved(prefix)` areas are domain with
 no owner, so no peer publishes there.
 

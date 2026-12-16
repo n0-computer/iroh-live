@@ -444,14 +444,14 @@ impl State {
     /// whole root.
     pub(crate) fn clamp(&self, peer: &EndpointId, mut grant: Grant) -> Grant {
         let mut domain = self.paths.domain();
-        let mut own = self.paths.owned_paths(peer);
+        let mut own = self.paths.owned_paths_in_domain(peer, &Prefixes::all());
         if self.publish_own_paths {
             grant.publish.extend(own.iter().cloned());
         }
         for peer_group in self.peer_groups.values() {
             let root = peer_group.paths.domain();
             if peer_group.members.contains(peer) {
-                let mine = peer_group.paths.owned_paths(peer);
+                let mine = peer_group.paths.owned_paths(peer, &Prefixes::all());
                 own.extend(mine.iter().cloned());
                 grant.publish.extend(mine);
                 grant.subscribe.extend(root.iter().cloned());
@@ -460,7 +460,7 @@ impl State {
         }
         // Adds the own paths the rule cannot list up front, such as those
         // under a `PeerGroupRoots` area, beneath the prefixes the grant names.
-        own.extend(self.paths.owned_paths_in(peer, &grant.publish));
+        own.extend(self.paths.owned_paths_in_domain(peer, &grant.publish));
         let clamped = moq_ext_access::clamp_publish(&grant.publish, &domain, &own);
         if clamped != grant.publish {
             // Trace level, since this runs for every link on each publication
@@ -940,6 +940,49 @@ mod tests {
     struct Table {
         producer: origin::Producer,
         _driver: AbortOnDropHandle<()>,
+    }
+
+    /// Gives every peer `live/<peer>`, and also `stray/<peer>`, outside the domain.
+    #[derive(Debug)]
+    struct Stray;
+
+    impl PathOwnership<EndpointId> for Stray {
+        fn domain(&self) -> Prefixes {
+            Prefixes::from("live".parse::<Prefix>().expect("a prefix"))
+        }
+
+        fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
+            [format!("live/{peer}"), format!("stray/{peer}")]
+                .iter()
+                .map(|path| path.parse::<Prefix>().expect("a prefix"))
+                .collect::<Prefixes>()
+                .intersect(within)
+        }
+
+        fn owner_of(&self, _path: &str) -> Option<EndpointId> {
+            None
+        }
+    }
+
+    impl PathConvention for Stray {
+        fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
+            Ok(Path::new(&format!("live/{publisher}/{name}"))?)
+        }
+    }
+
+    #[test]
+    fn own_paths_outside_the_domain_are_never_granted() {
+        let state = State::new(Arc::new(Stray), true);
+        let peer = SecretKey::generate().public();
+        let grant = state.clamp(&peer, Grant::subscribe_only());
+        assert!(
+            grant.allows_publish(&format!("live/{peer}/cam")),
+            "{grant:?}"
+        );
+        assert!(
+            !grant.allows_publish(&format!("stray/{peer}/cam")),
+            "{grant:?}"
+        );
     }
 
     impl Table {

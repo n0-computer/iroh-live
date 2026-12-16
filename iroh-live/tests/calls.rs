@@ -75,8 +75,8 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
         fn domain(&self) -> moq_net::Prefixes {
             self.0.domain()
         }
-        fn owned_paths(&self, peer: &EndpointId) -> moq_net::Prefixes {
-            self.0.owned_paths(peer)
+        fn owned_paths(&self, peer: &EndpointId, within: &moq_net::Prefixes) -> moq_net::Prefixes {
+            self.0.owned_paths(peer, within)
         }
     }
     let config = || {

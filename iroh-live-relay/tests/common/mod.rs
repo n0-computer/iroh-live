@@ -27,7 +27,7 @@ use iroh_live_node::{
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{
-    Access, Config, OwnPaths, Relay, ShutdownTrigger,
+    Access, Config, OwnPathsFor, Relay, ShutdownTrigger,
     pull::{Client, Limits, Pulls},
 };
 use moq_auth::{Algorithm, Claims, Key, KeySet};

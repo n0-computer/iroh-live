@@ -37,7 +37,7 @@ pub(crate) fn domain_roots(rule: &dyn PathOwnership<EndpointId>, conjunction: &s
 /// path under it is dropped. `own` holds the client's own paths, and is
 /// empty for an unidentified client.
 ///
-/// Work `own` out with [`owned_paths_in`](PathOwnership::owned_paths_in)
+/// Work `own` out with [`owned_paths`](PathOwnership::owned_paths)
 /// from the absolute grant the policy decided, never from a grant relative
 /// to the dialed path. A token for every path, read at `/rooms/abc`, grants
 /// `rooms/abc` there although it names no room, so own paths taken from that
@@ -76,7 +76,7 @@ mod tests {
         let id = peer(1);
         let rule = default_paths();
         let own: Vec<String> = rule
-            .owned_paths(&id)
+            .owned_paths(&id, &Prefixes::all())
             .iter()
             .map(|p| p.to_string())
             .collect();
@@ -99,7 +99,7 @@ mod tests {
         peer: Option<EndpointId>,
         named: &Prefixes,
     ) -> Prefixes {
-        peer.map(|peer| rule.owned_paths_in(&peer, named))
+        peer.map(|peer| rule.owned_paths(&peer, named))
             .unwrap_or_default()
     }
 
