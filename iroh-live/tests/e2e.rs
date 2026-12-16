@@ -144,7 +144,7 @@ async fn a_subscriber_decodes_frames_in_order() {
     subscriber.shutdown().await;
 }
 
-/// A publisher and a viewer on the default config, with no publish grant, play over a ticket.
+/// A viewer on the default config, which lets no peer publish into it, plays a ticket's broadcast.
 #[tokio::test]
 #[traced_test]
 async fn a_default_config_publisher_serves_a_ticket_viewer() {

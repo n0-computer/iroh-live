@@ -69,8 +69,8 @@ both sides as complete programs, with their imports.
 - `examples/publish.rs` publishes a camera and a microphone, with a simulcast
   ladder behind `--simulcast`. Needs `capture`.
 - `examples/publish-pi.rs` publishes a Raspberry Pi camera. Needs `rpicam`.
-- `examples/moq_only.rs` serves a broadcast at a path of its own with `Node`
-  alone.
+- `examples/moq_only.rs` serves a broadcast at a path outside the default
+  convention, with `Node::publish_at`.
 - `examples/contacts_only.rs` admits only a node's contacts, and drops one on
   `Node::reauthorize`.
 - `examples/subscribe_test.rs` is the helper the browser test suite runs.

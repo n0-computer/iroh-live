@@ -20,7 +20,7 @@ use moq_net::SessionError;
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher as _;
 
-/// A node with rooms, on the default config: each room's peer group grants its members.
+/// Spawns a node with rooms on the default config, which is all rooms need.
 async fn spawn() -> (TestNode, Rooms) {
     let config = NodeConfig::default();
     let mut rooms = None;

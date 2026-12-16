@@ -89,7 +89,7 @@ pub(super) struct CallApp {
     pub(super) qr: Option<TicketQr>,
     /// The local side, published once and offered to one peer per call.
     pub(super) broadcast: LocalBroadcast,
-    /// Who the local side is offered to.
+    /// The call service, which rings peers and keeps the local side published.
     pub(super) calls: Calls<LocalBroadcast>,
     /// Where the peer's voice plays, and what the microphone cancels.
     pub(super) speaker: Option<Speaker>,

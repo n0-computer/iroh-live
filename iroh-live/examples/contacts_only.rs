@@ -1,8 +1,9 @@
 //! A node that admits only its contacts.
 //!
-//! Alice's policy lets every peer subscribe, narrowed by a filter over her
-//! contact list, and her node lets each admitted peer publish at its own paths.
-//! Bob is a contact and connects. Carol is not, and alice refuses her.
+//! Alice's policy admits only the peers on her contact list, and lets them
+//! subscribe. `with_publish_own_paths` also lets each admitted peer publish
+//! into her node at its own paths, `live/<its id>/...`. Bob is a contact and
+//! connects. Carol is not, and alice refuses her.
 //! When alice removes bob from her contacts, she asks the node to decide about
 //! him again, and the node closes his session.
 //!

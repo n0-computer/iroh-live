@@ -7,10 +7,10 @@ use tracing::warn;
 
 /// A node that serves both live broadcasts and rooms, with its router.
 ///
-/// The node lets every peer publish at its own
-/// [`LivePaths`](iroh_live_node::LivePaths), which calls need. The router
-/// accepts the node's sessions and the rooms' gossip, so other members can
-/// reach this one.
+/// The node lets every peer publish into it at the peer's own paths,
+/// `live/<peer id>/...`, so peers can [call](crate::calls) it. Rooms need no
+/// such setting. The router accepts the node's sessions and the rooms'
+/// gossip, so other members can reach this one.
 ///
 /// # Examples
 ///
@@ -32,7 +32,7 @@ use tracing::warn;
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct RoomsNode {
-    /// The node, which lets every peer publish at its own live paths.
+    /// The node, which lets every peer publish into it at the peer's own live paths.
     pub node: Node,
     /// The room service on the node's endpoint.
     pub rooms: Rooms,

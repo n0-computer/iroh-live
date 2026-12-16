@@ -35,8 +35,9 @@ pub trait RoomExt: sealed::Sealed {
     /// the member lists `name`, however long that takes, and again after
     /// each end of the subscription while the member still lists it, such
     /// as when the member restarts its broadcast or the session with it
-    /// fails. Players switch to each new subscription, and to each broadcast
-    /// a subscription moves to, and adapt to the link that serves it.
+    /// fails. Players switch to each new subscription, and to each new
+    /// broadcast within a subscription, such as one over another session.
+    /// They adapt to the link that serves the broadcast.
     ///
     /// The broadcast closes once the member stops listing `name` after it
     /// did, the room is left, or the room's last handle drops: the watched
@@ -84,7 +85,7 @@ impl RoomExt for Room {
     }
 }
 
-/// The broadcasts of a member's subscriptions, each subscription's in turn.
+/// The broadcasts of each of a member's subscriptions in turn.
 struct Feed {
     subscriptions: BoxStream<Subscription>,
     /// The broadcasts of the subscription that serves now.
@@ -93,7 +94,7 @@ struct Feed {
 }
 
 impl Feed {
-    /// Returns the next broadcast, of the current subscription or the next one.
+    /// Returns the next broadcast of the current subscription, or of the next subscription.
     ///
     /// Returns `None` once the subscriptions end, even while the current one
     /// is still open.
@@ -106,7 +107,8 @@ impl Feed {
                 }
             };
             tokio::select! {
-                // Waits for the current subscription to close before the next.
+                // `MemberSubscriptions` yields the next subscription only once
+                // the current one has closed.
                 subscription = self.subscriptions.next() => {
                     let Some(subscription) = subscription else {
                         debug!("the member stopped listing the broadcast, or the room was left");

@@ -208,10 +208,11 @@ async fn a_call_outlives_the_service_handle() {
     b.shutdown().await;
 }
 
-/// A node on the default config places a call, since its read claims the callee's side, but never hears a ring.
+/// A node on the default config can place a call, but never hears a ring.
 ///
-/// It lets no peer publish into it unasked, so a caller's side, which rings
-/// it, never reaches it.
+/// Subscribing to the callee's side lets the callee publish it, so the call
+/// connects. The node lets no peer publish into it unasked, so a caller's
+/// side, which would ring it, never reaches it.
 #[tokio::test]
 #[traced_test]
 async fn a_default_config_node_calls_out_but_hears_no_ring() {
@@ -242,7 +243,7 @@ async fn a_default_config_node_calls_out_but_hears_no_ring() {
     c.shutdown().await;
 }
 
-/// Two nodes on another root place their call sides there, and connect a call.
+/// Two nodes whose path convention has another root place their call sides there and connect.
 #[tokio::test]
 #[traced_test]
 async fn a_call_connects_on_another_root() {
@@ -395,8 +396,10 @@ async fn a_cancelled_call_withdraws_the_ring() {
     b.shutdown().await;
 }
 
-/// A call reads the callee's side only over its session, so an attached media
-/// relay does not keep an unanswered call waiting once the session ends.
+/// An unanswered call fails once the session ends, even with a media relay attached.
+///
+/// A call reads the callee's side only over a session with the callee, so
+/// the call never waits for the relay.
 #[tokio::test]
 #[traced_test]
 async fn an_unanswered_call_fails_when_the_session_ends_despite_a_media_relay() {

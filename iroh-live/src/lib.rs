@@ -9,15 +9,21 @@
 //! The moq crates are pinned to a git rev of moq-dev/moq `main`, so this crate
 //! is not on crates.io yet.
 //!
-//! [`Node::publish`] puts a broadcast `name` at `live/<this node's id>/<name>`,
-//! the default convention, [`LivePaths`]. [`NodeConfig::with_paths`] sets
-//! another convention, and [`Node::publish_at`] takes any path. The
-//! [`Publication`] it returns keeps the broadcast published while it lives.
+//! Every broadcast lives at a path. [`Node::publish`] puts a broadcast `name`
+//! at `live/<this node's id>/<name>`, as the default path convention,
+//! [`LivePaths`], places it. [`NodeConfig::with_paths`] sets another
+//! convention, and [`Node::publish_at`] takes any path. Both return a
+//! [`PublishBuilder`], whose [`Publication`] keeps the broadcast published
+//! while it lives.
 //!
-//! A [`BroadcastTicket`] names a peer and the path it publishes at.
-//! [`Node::subscribe_ticket`] grants the ticket's publisher that one path
-//! while the subscription lives, if the viewer's convention names the
-//! publisher as the path's owner, as two nodes on the same convention do.
+//! A [`BroadcastTicket`] holds a publisher's endpoint id and the path of one
+//! of its broadcasts, and [`Node::subscribe_ticket`] reads that broadcast. In
+//! MoQ the publisher sends its broadcast into the reader's node, and a node
+//! accepts a broadcast from a peer only at paths it lets that peer publish.
+//! The subscription lets the publisher publish at the ticket's path for as
+//! long as it lives, if the path belongs to the publisher under the reader's
+//! path convention. That holds when both nodes use the same convention, such
+//! as the default.
 #![cfg_attr(
     all(feature = "player", feature = "publisher"),
     doc = r#"
@@ -70,8 +76,7 @@ router.shutdown().await?;
 )]
 //!
 //! [`EndpointConfig::apply`] composes with your own endpoint builder, and
-//! [`calls::Calls`] places and answers one-to-one calls under the node's
-//! path convention.
+//! [`calls::Calls`] places and answers one-to-one calls.
 //!
 //! The main types:
 //!

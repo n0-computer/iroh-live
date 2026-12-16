@@ -34,7 +34,7 @@ pub(crate) fn run(args: CallArgs, rt: &tokio::runtime::Runtime) -> Result {
 struct Local {
     node: SharedNode,
     broadcast: LocalBroadcast,
-    /// Who this node's side is offered to. Keeps the side published.
+    /// The call service, which rings peers and keeps the side published.
     calls: Calls<LocalBroadcast>,
     speaker: Option<Speaker>,
     ticket: String,

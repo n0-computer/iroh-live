@@ -187,7 +187,7 @@ impl Teardown {
         self
     }
 
-    /// Keeps `publication` published until the teardown, then closes its broadcast before the node.
+    /// Keeps `publication` published until the teardown, which closes its broadcast before the node.
     pub(crate) fn with_publication(mut self, publication: Publication<LocalBroadcast>) -> Self {
         self.broadcast = Some(publication.broadcast().clone());
         self.publication = Some(publication);

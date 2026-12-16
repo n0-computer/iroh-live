@@ -575,8 +575,6 @@ async fn publish_impl(name: String, size: Size) -> Result<jlong> {
     session.camera = Some(camera);
     session.ticket = Some(ticket);
     session.broadcast = Some(broadcast);
-    // Dropping the last publication handle withdraws the broadcast, so the
-    // session keeps it for as long as it lives.
     session._publication = Some(publication);
     session.router = Some(router);
     Ok(register(session.into_shared()))
