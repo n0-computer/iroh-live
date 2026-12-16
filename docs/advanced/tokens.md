@@ -46,6 +46,10 @@ The grant is what the token names, whatever path the peer dialed. The dialed
 path only admits or refuses: a token that grants nothing there is refused.
 To scope a peer to one room, issue a token that names the room.
 
+moq-auth does not check a JWT's `aud` claim, so every node and media relay
+that shares a key accepts the tokens issued for the others. Give each
+service its own key when their tokens must not cross.
+
 Each prefix covers its path and every path beneath it. moq-auth writes a
 prefix as the pattern `foo/**`, and reads `foo/**` and `foo` alike, so a
 claim that names a bare path grants its whole subtree. A claim with any other

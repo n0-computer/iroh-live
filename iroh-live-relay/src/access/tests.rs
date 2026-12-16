@@ -645,13 +645,11 @@ fn a_jwt_dialed_at_a_room_reaches_it_only_where_the_token_names_it() {
             ("", "rooms/xyz", "/rooms"),
         ] {
             let case = format!("{name}: root {root:?}, publish {publish:?}, dialed {dialed}");
-            // A token that grants nothing at the dialed path is refused, which reaches no room either.
-            if let Ok(grant) = leased(&keys.token(root, publish), dialed) {
-                assert!(
-                    !grant.publish.path.overlaps("rooms/abc"),
-                    "{case}: {grant:?}"
-                );
-            }
+            let grant = leased(&keys.token(root, publish), dialed).expect(&case);
+            assert!(
+                !grant.publish.path.overlaps("rooms/abc"),
+                "{case}: {grant:?}"
+            );
         }
     }
 }

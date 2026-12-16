@@ -109,6 +109,15 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   for, a SETUP token of another kind, and one that is not UTF-8. A new session that presents a credential never falls back
   to the public area, so a client that expects its token to be checked never
   ends up anonymous.
+- An iroh client's token grants what it names, whatever path the client
+  dialed. The dialed path only admits or refuses: a token that grants
+  nothing there is refused. So a node that attaches the media relay at
+  `iroh://<relay>/rooms/abc` with a token for every path publishes its
+  `Granted` publications at its own `live/<id>/` paths and reads every path
+  the token names, not only `rooms/abc`. An unidentified client's token is
+  read at the path it dialed, as moq-relay reads it, so the same token
+  dialed at `/rooms/abc` from a browser reaches `rooms/abc` only. To keep a
+  client to one room, issue a token that names the room.
 - A session without any credential gets exactly the `--auth-public-*`
   prefixes, rooted at `/`, for both kinds of client alike. Without
   prefixes it is refused.
@@ -320,10 +329,12 @@ A session that names a ticket but may not pull it still reads the ticket's
 path, if it may read there. It then gets what the publisher pushed, and waits
 for a publisher that has not pushed yet.
 
-An iroh client that names a ticket gets two decisions. Its own rights, what
-it may publish, are decided at the path it dialed, the ticket's string.
-Whether it reads the pulled broadcast is decided at the ticket's path. So a
-token for `live/<id>/cam` lets it read that ticket and nothing else.
+An iroh client that names a ticket gets two decisions. It is admitted at the
+path it dialed, the ticket's string, and then granted what its token names.
+A token that grants nothing at the ticket's string gives it no rights of its
+own. Whether it reads the pulled broadcast is decided at the ticket's path.
+So a token for `live/<id>/cam` lets it read that ticket and nothing else,
+and a token for every path reads and publishes as it would at `/`.
 
 The media relay serves only a ticket whose path is its peer's own, such as
 `live/<peer>/<name>`. It refuses a session

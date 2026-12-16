@@ -40,5 +40,8 @@ rcan = [
 ]
 
 [dev-dependencies]
+# Sign the hand-written JWTs of the verifier tests.
+data-encoding = "2.11.1"
+ed25519-dalek = "3"
 # A runtime with paused time, for `Policy::timeout` and `decide_within`.
 tokio = { version = "1.54.1", features = ["macros", "rt", "time", "test-util"] }

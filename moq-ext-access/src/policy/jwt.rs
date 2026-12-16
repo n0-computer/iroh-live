@@ -62,7 +62,7 @@ impl JwtVerifier {
     ///
     /// Fails with the moq-auth error if no key verifies the token, the token
     /// expired, or its root does not overlap `path`.
-    pub fn verify_grant(
+    pub fn verify_grant_relative_to(
         &self,
         token: &str,
         path: &str,
@@ -266,11 +266,13 @@ mod tests {
             let rejection = verify(&verifier, &token, "/").expect_err("rejected");
             assert_eq!(rejection.code(), &SessionError::Unauthorized);
             assert!(rejection.reason().contains("rate"), "{rejection}");
-            let grant = verifier.verify_grant(&token, "/").expect("verified");
+            let grant = verifier
+                .verify_grant_relative_to(&token, "/")
+                .expect("verified");
             assert_eq!(
                 grant.publish.rate.or(grant.subscribe.rate),
                 Some(rate),
-                "verify_grant reports the cap"
+                "verify_grant_relative_to reports the cap"
             );
         }
     }
@@ -281,16 +283,16 @@ mod tests {
         let verifier = JwtVerifier::new(keys.clone());
         let token = sign(&keys, &claims());
         let grant = verifier
-            .verify_grant(&token, "spaces/alice")
+            .verify_grant_relative_to(&token, "spaces/alice")
             .expect("admitted");
         assert!(grant.publish.path.matches("bob/cam"));
         assert!(!grant.publish.path.matches("spaces/alice/bob/cam"));
         assert_eq!(grant.expires, None);
         verifier
-            .verify_grant(&token, "spaces/eve")
+            .verify_grant_relative_to(&token, "spaces/eve")
             .expect_err("another root");
         verifier
-            .verify_grant("garbage", "spaces/alice")
+            .verify_grant_relative_to("garbage", "spaces/alice")
             .expect_err("not a token");
     }
 
@@ -299,7 +301,6 @@ mod tests {
     /// Returns the token and a key set that verifies it. moq-auth only signs
     /// claims it would read back, so a token spelled as an earlier release
     /// wrote it is signed here with an Ed25519 key.
-    #[cfg(feature = "rcan")]
     fn sign_raw(payload: &str) -> (KeySet, String) {
         use data_encoding::BASE64URL_NOPAD;
         use ed25519_dalek::{Signer, SigningKey};
@@ -322,7 +323,6 @@ mod tests {
         (keys, format!("{signed}.{signature}"))
     }
 
-    #[cfg(feature = "rcan")]
     #[test]
     fn a_subtree_claim_grants_its_subtree_and_another_wildcard_rejects() {
         let (keys, token) = sign_raw(r#"{"root":"spaces/alice","publish":["bob/**"]}"#);
