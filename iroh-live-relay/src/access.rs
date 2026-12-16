@@ -104,11 +104,11 @@ impl Access {
     /// Build on [`default_iroh_policy`](Self::default_iroh_policy) to keep the
     /// token checks. Pulls are still decided by the relay's tokens.
     ///
-    /// A policy that verifies JWTs itself sees each token's grant relative to
-    /// the dialed path. A token for every path, dialed at `/rooms/abc`, then
-    /// lets the client publish in that room, although the token names no
-    /// room. The default policy lets a client publish in a room only with a
-    /// token that names it.
+    /// A client publishes in a room only where the decided grant names the
+    /// room, so a policy that builds a grant from the dialed path lets a
+    /// client publish in every room it dials.
+    /// [`JwtVerifier`](moq_ext_access::policy::JwtVerifier) grants what a
+    /// token names, whatever path the client dialed.
     ///
     /// # Errors
     ///

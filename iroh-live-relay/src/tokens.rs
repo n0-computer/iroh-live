@@ -7,9 +7,8 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::PathOwnership;
-use moq_ext_access::{
-    clamp_publish,
-    policy::{Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier},
+use moq_ext_access::policy::{
+    Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier,
 };
 
 use crate::{Config, OwnPaths, watched::KeyFile};
@@ -64,12 +63,9 @@ impl IrohTokens {
         }
     }
 
-    /// Verifies a JWT with the key file, and cuts its publish grant to the client's own paths.
+    /// Verifies a JWT with the key file, and returns what it names at the root.
     ///
-    /// A token's grant is relative to the dialed path, so a token for every
-    /// path, dialed at `/rooms/abc`, grants `rooms/abc` as if it named the
-    /// room. The own paths therefore come from the token's grant at `/`,
-    /// which names a room only where the token itself does.
+    /// The session's lease cuts the grant to the client's own paths.
     fn verify_jwt(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
         let keys = self
             .keys
@@ -80,18 +76,7 @@ impl IrohTokens {
                 "a JWT never makes this relay pull; an rcan chain with the use verb does",
             ));
         }
-        // One verifier for both checks, so a key reload between them cannot
-        // turn a valid token into a refusal with the wrong code.
-        let verifier = keys.verifier(request.event())?;
-        let mut grant = verifier.verify(token, request)?;
-        let named = verifier
-            .verify_grant(token, "")
-            .map_err(|err| Rejection::new(format!("invalid token: {err}")))?
-            .publish
-            .path;
-        let own = self.paths.owned_paths_in(request.peer(), &named);
-        grant.publish = clamp_publish(&grant.publish, &self.paths.domain(), &own);
-        Ok(grant)
+        keys.verifier(request.event())?.verify(token, request)
     }
 
     /// Verifies a chain with the principal that issued it.

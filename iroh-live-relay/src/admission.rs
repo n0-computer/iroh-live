@@ -197,7 +197,7 @@ impl Access {
             .ok_or_else(|| Rejection::new("this relay verifies no JWTs"))?;
         let grant = keys
             .verifier(event)?
-            .verify_grant(token, path)
+            .verify_grant_relative_to(token, path)
             .map_err(|err| Rejection::new(format!("invalid token: {err}")))?;
         check_token_expiry(grant.expires.map(SystemTime::from), self.max_token_lifetime)
             .map_err(Rejection::new)?;

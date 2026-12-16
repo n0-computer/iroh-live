@@ -1,4 +1,4 @@
-//! Tokens: a device publishes into another node's space on a delegated rcan capability.
+//! Tokens: what a delegated rcan capability or a JWT lets a peer publish into a node.
 
 mod common;
 
@@ -10,14 +10,14 @@ use std::{
     time::Duration,
 };
 
-use common::{Peer, eventually, publish, read_counter, step};
+use common::{Peer, eventually, publish, read_counter, session_with, step};
 use ed25519_dalek::SigningKey;
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, ConnectOptions, Error, Grant, Node, NodeConfig,
+    Audience, ConnectOptions, Error, Grant, LivePaths, Node, NodeConfig, PeerGroupRoots,
     policy::{Decision, Open, PeerRequest, Policy},
 };
-use moq_ext_access::policy::{Chain, MoqCapability, RcanVerifier, Verify};
+use moq_ext_access::policy::{Chain, JwtVerifier, MoqCapability, RcanVerifier, Verify};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -255,6 +255,51 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
     assert_eq!(dialed.grant(), Grant::subscribe_only());
 
     tokened.shutdown().await;
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A JWT for every path names no room, so a peer that dials a room with it publishes in no room.
+#[tokio::test]
+#[traced_test]
+async fn a_jwt_dialed_at_a_room_publishes_in_no_room() {
+    let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+    let keys = moq_auth::KeySet::new([Arc::new(key)]).expect("one key");
+    let everything = moq_auth::Claims::default()
+        .with_publish([moq_auth::Prefix::all()])
+        .with_subscribe([moq_auth::Prefix::all()]);
+    let token = keys.sign(&everything).expect("signed");
+    let rooms = PeerGroupRoots::new("rooms".parse().expect("a prefix"));
+    let config = NodeConfig::default()
+        .with_policy(Verify::new(JwtVerifier::new(keys)))
+        .with_paths((LivePaths::default(), rooms))
+        .expect("a convention the clamp enforces");
+    let alice = Peer::bare(config).await;
+    let bob = Peer::spawn().await;
+
+    let options = ConnectOptions::default()
+        .with_token(token.parse().expect("a token"))
+        .with_path("/rooms/abc");
+    step(
+        "bob dials the room",
+        bob.node.connect_with(alice.endpoint.addr(), options),
+    )
+    .await
+    .expect("admitted");
+    let grant = step("alice registers bob", session_with(&alice.node, bob.id()))
+        .await
+        .grant();
+    let bob_id = bob.id();
+    assert!(
+        grant.allows_publish(&format!("live/{bob_id}/cam")),
+        "{grant:?}"
+    );
+    assert!(
+        !grant.allows_publish(&format!("rooms/abc/{bob_id}/cam")),
+        "{grant:?}"
+    );
+    assert!(grant.allows_subscribe("rooms/xyz/carol/cam"), "{grant:?}");
+
     alice.shutdown().await;
     bob.shutdown().await;
 }

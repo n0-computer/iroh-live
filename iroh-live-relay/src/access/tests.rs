@@ -3,9 +3,11 @@ use iroh_live_node::{
     SessionRequest,
     policy::{Event, Open, PeerRequest},
 };
+use moq_ext_access::policy::JwtVerifier;
 use moq_net::SessionError;
 
 use super::*;
+use crate::iroh_sessions::leased_grant;
 
 #[derive(Parser)]
 struct Cli {
@@ -51,6 +53,11 @@ impl KeysFile {
                 .expect("after 1970"),
         );
         self.key.sign(&claims).expect("signed")
+    }
+
+    /// Returns the key set that verifies this file's tokens.
+    fn key_set(&self) -> moq_auth::KeySet {
+        moq_auth::KeySet::new([Arc::new(self.key.clone())]).expect("one key")
     }
 
     fn arg(&self) -> &str {
@@ -586,45 +593,63 @@ fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
 
 /// An iroh client's JWT reaches a room only where the token names it, whatever path the client dials.
 ///
-/// A token for every path or for `rooms`, dialed at `/rooms/abc`, grants
-/// `rooms/abc` there, but names no room, so nothing under `rooms/` stays.
+/// A token for every path or for `rooms`, dialed at `/rooms/abc`, names no
+/// room, so its lease keeps nothing under `rooms/`. This holds for the
+/// default policy and for a custom one built on `JwtVerifier`.
 #[test]
 fn a_jwt_dialed_at_a_room_reaches_it_only_where_the_token_names_it() {
     let keys = KeysFile::new();
     let access = load(&["--auth-key", keys.arg()]).expect("private");
+    let custom: Arc<dyn DynPolicy<EndpointId>> =
+        Arc::new(Verify::new(JwtVerifier::new(keys.key_set())));
     let peer = iroh::SecretKey::generate().public();
     let other = iroh::SecretKey::generate().public();
-    let decide = |token: &str, dialed: &str| {
-        let session = SessionRequest::new(dialed).with_token(token);
-        let request = PeerRequest::new(peer, session, Event::Connect);
-        n0_future::future::block_on(DynPolicy::decide(&*access.default_iroh_policy(), &request))
-    };
     let own = format!("rooms/abc/{peer}/cam");
-    for (root, publish, dialed) in [
-        ("", "rooms/abc", "/"),
-        ("", "rooms/abc", "/rooms/abc"),
-        ("rooms/abc", "", "/rooms/abc"),
-        ("rooms", "abc", "/rooms/abc"),
+    for (name, policy) in [
+        ("default", access.default_iroh_policy()),
+        ("custom", custom),
     ] {
-        let case = format!("root {root:?}, publish {publish:?}, dialed {dialed}");
-        let grant = decide(&keys.token(root, publish), dialed).expect(&case);
-        assert!(grant.allows_publish(&own), "{case}: {grant:?}");
-        assert!(
-            !grant.allows_publish(&format!("rooms/abc/{other}/cam")),
-            "{case}"
-        );
-    }
-    for (root, publish, dialed) in [
-        ("", "", "/rooms/abc"),
-        ("", "rooms", "/rooms/abc"),
-        ("", "", "/rooms"),
-        ("rooms", "", "/rooms/abc"),
-        ("", "rooms/xyz", "/rooms"),
-    ] {
-        let case = format!("root {root:?}, publish {publish:?}, dialed {dialed}");
-        // A grant left with nothing is refused, which reaches no room either.
-        if let Ok(grant) = decide(&keys.token(root, publish), dialed) {
-            assert!(!grant.publish.overlaps("rooms/abc"), "{case}: {grant:?}");
+        let leased = |token: &str, dialed: &str| {
+            let session = SessionRequest::new(dialed).with_token(token);
+            let request = PeerRequest::new(peer, session, Event::Connect);
+            let decided = n0_future::future::block_on(DynPolicy::decide(&*policy, &request))?;
+            Ok::<_, moq_ext_access::policy::Rejection>(leased_grant(
+                access.paths(),
+                &decided,
+                peer,
+                None,
+            ))
+        };
+        for (root, publish, dialed) in [
+            ("", "rooms/abc", "/"),
+            ("", "rooms/abc", "/rooms/abc"),
+            ("rooms/abc", "", "/rooms/abc"),
+            ("rooms", "abc", "/rooms/abc"),
+        ] {
+            let case = format!("{name}: root {root:?}, publish {publish:?}, dialed {dialed}");
+            let grant = leased(&keys.token(root, publish), dialed).expect(&case);
+            assert!(grant.publish.path.matches(&own), "{case}: {grant:?}");
+            assert!(
+                !grant
+                    .publish
+                    .path
+                    .matches(&format!("rooms/abc/{other}/cam")),
+                "{case}"
+            );
+        }
+        for (root, publish, dialed) in [
+            ("", "", "/rooms/abc"),
+            ("", "rooms", "/rooms/abc"),
+            ("", "", "/rooms"),
+            ("rooms", "", "/rooms/abc"),
+            ("", "rooms/xyz", "/rooms"),
+        ] {
+            let case = format!("{name}: root {root:?}, publish {publish:?}, dialed {dialed}");
+            let grant = leased(&keys.token(root, publish), dialed).expect(&case);
+            assert!(
+                !grant.publish.path.overlaps("rooms/abc"),
+                "{case}: {grant:?}"
+            );
         }
     }
 }
