@@ -546,7 +546,14 @@ async fn a_forged_claim_reaches_nothing() {
     let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
     let mut announces = bob.node.route_table().announced();
 
-    claim(&bob.node, mallory.id(), publication.path()).expect_err("alice's path is not mallory's");
+    // A read that names mallory as the publisher of alice's path claims nothing for her.
+    let err = step(
+        "a forged read",
+        bob.node.subscribe(publication.path()).from(mallory.id()),
+    )
+    .await
+    .expect_err("alice's path is not mallory's");
+    assert!(matches!(err, Error::PublisherMismatch { .. }), "{err:#}");
     let session = step("dial", bob.node.connect(mallory.endpoint.addr()))
         .await
         .expect("bob dials mallory");
@@ -788,6 +795,8 @@ async fn a_policy_grant_holds_in_both_directions() {
                 .expect("prefix"),
         )
     };
+    // The session grant adds the peer's own paths to what the policy decides.
+    let session_grant = |peer: &iroh::EndpointId| fleet(peer).union(&common::own_paths(*peer));
     let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
         move |request: &PeerRequest| Ok(fleet(request.peer())),
     )))
@@ -816,7 +825,8 @@ async fn a_policy_grant_holds_in_both_directions() {
     .expect("the policy lets bob publish under fleet");
     let session = from_bob.session().expect("a session");
     assert_eq!(session.direction(), Direction::Dialed);
-    assert_eq!(session.grant(), fleet(&bob.id()));
+    assert_eq!(session.grant(), session_grant(&bob.id()));
+    assert_eq!(alice.node.decided_grant(bob.id()), Some(fleet(&bob.id())));
     reading(&from_bob.broadcast()).await;
 
     // Carol dials alice: the same policy decides the accepted session.
@@ -832,7 +842,11 @@ async fn a_policy_grant_holds_in_both_directions() {
     )
     .await;
     assert_eq!(accepted.direction(), Direction::Accepted);
-    assert_eq!(accepted.grant(), fleet(&carol.id()));
+    assert_eq!(accepted.grant(), session_grant(&carol.id()));
+    assert_eq!(
+        alice.node.decided_grant(carol.id()),
+        Some(fleet(&carol.id()))
+    );
     let from_carol = step(
         "alice subscribes over the accepted session",
         alice.node.subscribe(carol_cam.path()).from(carol.id()),

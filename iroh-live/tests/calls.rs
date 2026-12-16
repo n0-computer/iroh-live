@@ -207,18 +207,14 @@ async fn a_call_outlives_the_service_handle() {
     b.shutdown().await;
 }
 
-/// A node on the default config can place a call, but never hears a ring.
+/// A node on the default config places a call and, while in it, hears another admitted peer ring.
 ///
-/// Subscribing to the callee's side lets the callee publish it, so the call
-/// connects. The node lets no peer publish into it unasked, so a caller's
-/// side, which would ring it, never reaches it.
+/// Every admitted peer may publish at its own paths, so a caller's side
+/// reaches the callee and rings it without any grant from the callee's policy.
 #[tokio::test]
 #[traced_test]
-async fn a_default_config_node_calls_out_but_hears_no_ring() {
-    let (a, b) = (
-        Peer::start_with(NodeConfig::default()).await,
-        Peer::start().await,
-    );
+async fn a_default_config_node_calls_out_and_hears_a_ring() {
+    let (a, b) = (Peer::start().await, Peer::start().await);
 
     let (call_a, call_b) = connect(&a, &b).await;
     assert_eq!(call_a.peer(), b.id());
@@ -230,11 +226,7 @@ async fn a_default_config_node_calls_out_but_hears_no_ring() {
         let peer = a.id();
         tokio::spawn(async move { calls.call(peer).await })
     };
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(
-        !a.calls.ringing().get().contains(&c.id()),
-        "a heard c ring without letting c publish"
-    );
+    rings(&a.calls, c.id(), true).await;
     ringing.abort();
 
     a.shutdown().await;

@@ -257,9 +257,11 @@ async fn a_member_that_vanishes_is_marked_disconnected() {
         .expect("subscribe");
     wait_for_state(&room_b, "b sees a connected", connected(a, true)).await;
 
-    // The process ends without leaving the room.
-    peer_a.shutdown().await;
+    // The process ends without leaving the room: its endpoint closes under
+    // it. A shutdown would leave the room first, which removes the member.
+    peer_a.endpoint.close().await;
     drop(room_a);
+    drop(peer_a);
     let state = tokio::time::timeout(
         DISCONNECT_NOTICE,
         wait_for_state(&room_b, "b sees a disconnected", connected(a, false)),
