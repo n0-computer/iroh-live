@@ -107,10 +107,10 @@ goes into a log of the last 512, which `Player::video_timing(timestamp)`
 searches.
 `PlayoutTiming::decode_time()` is the span from `arrived_at` to `decoded_at`, and
 `queued()` the span the playout clock held the picture.
-`Player::take_latest_video()` pairs the two for a consumer that samples at
-its own rate: the newest picture since its last call, with its timing.
 `Player::video_backlog(capacity)` returns a `VideoBacklog`, whose `take()`
-returns every picture presented since the last take, with its timing.
+returns every picture presented since the last take, with its timing. A
+capacity of 1 keeps only the newest, for a consumer that samples at its own
+rate.
 `arrived_at` comes from the decoder, which reports when the access unit behind
 each picture landed on this node.
 

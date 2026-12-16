@@ -10,10 +10,7 @@
 //! (`moq_ext_adaptive::Switcher`). The audio task decodes into the output and
 //! reports how much it has buffered. The video waits on that figure.
 
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use moq_ext_sources::{
     ByPtr, Error, SlotState, send_if_changed,
@@ -276,8 +273,6 @@ pub(crate) struct Controls {
 pub struct Player {
     broadcast: RemoteBroadcast,
     frames: VideoFrames,
-    /// The cursor of [`Player::take_latest_video`].
-    latest: Mutex<VideoFrames>,
     audio_frames: broadcast::Sender<AudioFrame>,
     status: watch::Sender<PlayerStatus>,
     controls: Arc<Controls>,
@@ -380,7 +375,6 @@ impl Player {
 
         Ok(Self {
             broadcast,
-            latest: Mutex::new(frames.clone()),
             frames,
             audio_frames,
             status,
@@ -602,46 +596,6 @@ impl Player {
     #[must_use]
     pub fn video_backlog(&self, capacity: usize) -> VideoBacklog {
         self.stats.video_backlogs.open(capacity)
-    }
-
-    /// Returns the newest presented picture since the last call, with its timing.
-    ///
-    /// For a consumer that samples the video at its own rate, such as an
-    /// analysis loop or a thumbnailer, instead of reading every picture from
-    /// [`video_frames`](Self::video_frames). Pictures presented between two
-    /// calls are skipped. Returns `None` if nothing was presented since the
-    /// last call. The player keeps one cursor for this method, so two callers
-    /// take turns at the same pictures. A reader that needs its own cursor
-    /// can use a [`video_backlog`](Self::video_backlog) of capacity 1.
-    ///
-    /// [`PlayoutTiming::arrived_at`] tells the time on the network from the time
-    /// in the decoder. It is `None` for a picture the decoder could not match
-    /// to one access unit, and then `decoded_at` is the earliest instant the
-    /// player knows of.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # async fn run(player: moq_ext_player::Player) {
-    /// let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
-    /// loop {
-    ///     tick.tick().await;
-    ///     if let Some((frame, timing)) = player.take_latest_video() {
-    ///         let age = timing.presented_at.elapsed();
-    ///         println!("{} picture, presented {age:?} ago", frame.size());
-    ///     }
-    /// }
-    /// # }
-    /// ```
-    #[must_use]
-    pub fn take_latest_video(&self) -> Option<(Arc<moq_video::Frame>, PlayoutTiming)> {
-        let frame = self.latest.lock().expect("poisoned").try_next()?;
-        // A picture's timing is logged before the picture is handed out.
-        let timing = self
-            .stats
-            .video_log
-            .find(crate::duration(frame.timestamp))?;
-        Some((frame, timing))
     }
 }
 
