@@ -21,10 +21,10 @@
 //!
 //! ```no_run
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
-//! use moq_ext_sources::spec::{OpenOptions, VideoSourceSpec};
+//! use moq_ext_sources::spec::{OpenOpts, VideoSourceSpec};
 //!
 //! let spec: VideoSourceSpec = "test:gradient".parse()?;
-//! let source = spec.open(&OpenOptions::default()).await?;
+//! let source = spec.open(&OpenOpts::default()).await?;
 //! # drop(source);
 //! # Ok(())
 //! # }
@@ -377,20 +377,20 @@ fn split_once(spec: &str) -> (&str, Option<&str>) {
 /// Either lets the user pick in the desktop portal's screen-sharing dialog.
 pub const PORTAL: &str = "portal";
 
-/// The size of a test pattern without [`OpenOptions::with_size`].
+/// The size of a test pattern without [`OpenOpts::with_size`].
 const TEST_SIZE: video::Size = video::Size {
     width: 1280,
     height: 720,
 };
 
-/// The capture size of the Raspberry Pi camera without [`OpenOptions::with_size`].
+/// The capture size of the Raspberry Pi camera without [`OpenOpts::with_size`].
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 const RPICAM_SIZE: video::Size = video::Size {
     width: 640,
     height: 360,
 };
 
-/// The frame rate of a generated source without [`OpenOptions::framerate`].
+/// The frame rate of a generated source without [`OpenOpts::framerate`].
 const GENERATED_FPS: u32 = 30;
 
 /// The frequency of the continuous test tone, in hertz.
@@ -410,7 +410,7 @@ const TEST_TONE_LAYOUT: audio::Layout = audio::Layout::Stereo;
 /// too: a held file, and with the `aec` feature, echo cancellation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct OpenOptions {
+pub struct OpenOpts {
     /// The picture width to ask a device or a generator for.
     pub width: Option<u32>,
     /// The picture height to ask a device or a generator for.
@@ -433,7 +433,7 @@ pub struct OpenOptions {
     canceller: Option<HeldCanceller>,
 }
 
-/// The canceller [`OpenOptions::with_echo_cancellation`] holds, equal to its clones only.
+/// The canceller [`OpenOpts::with_echo_cancellation`] holds, equal to its clones only.
 #[cfg(feature = "aec")]
 #[derive(Clone)]
 struct HeldCanceller(std::sync::Arc<audio::aec::Control>);
@@ -455,7 +455,7 @@ impl PartialEq for HeldCanceller {
 #[cfg(feature = "aec")]
 impl Eq for HeldCanceller {}
 
-/// The file [`OpenOptions::with_file`] holds, equal to the clones of the same open file.
+/// The file [`OpenOpts::with_file`] holds, equal to the clones of the same open file.
 #[cfg(feature = "file")]
 #[derive(Debug, Clone)]
 struct HeldFile(crate::MediaFile);
@@ -470,7 +470,7 @@ impl PartialEq for HeldFile {
 #[cfg(feature = "file")]
 impl Eq for HeldFile {}
 
-impl Default for OpenOptions {
+impl Default for OpenOpts {
     fn default() -> Self {
         Self {
             width: None,
@@ -487,7 +487,7 @@ impl Default for OpenOptions {
     }
 }
 
-impl OpenOptions {
+impl OpenOpts {
     /// Asks for pictures of `size`.
     #[must_use]
     pub fn with_size(mut self, size: video::Size) -> Self {
@@ -647,7 +647,7 @@ impl VideoSourceSpec {
     /// [`VideoSource::capture`], so the default camera follows its rules. The
     /// default display is [`screen_source`](crate::screen_source), the
     /// desktop portal on Wayland with the `pipewire` feature. The portal asks
-    /// on each open unless [`OpenOptions::with_portal_grants`] keeps its
+    /// on each open unless [`OpenOpts::with_portal_grants`] keeps its
     /// grants. A test pattern defaults to 1280x720 at 30 fps.
     ///
     /// Cancellation safe, as [`VideoSource::capture`] is.
@@ -663,8 +663,8 @@ impl VideoSourceSpec {
     ///
     /// A file decodes through [`MediaFile::video`](crate::MediaFile::video),
     /// at its own size and rate, which the options do not change. It plays
-    /// the file [`OpenOptions::with_file`] holds if the paths match.
-    pub async fn open(&self, options: &OpenOptions) -> Result<VideoSource, Error> {
+    /// the file [`OpenOpts::with_file`] holds if the paths match.
+    pub async fn open(&self, options: &OpenOpts) -> Result<VideoSource, Error> {
         match self {
             Self::Test(pattern) => test_pattern(*pattern, options),
             #[cfg(feature = "file")]
@@ -727,7 +727,7 @@ enum PortalKind {
 
 /// Opens `source` through [`VideoSource::capture`] with the hints in `options`.
 #[cfg(feature = "capture")]
-async fn capture(source: CaptureSource, options: &OpenOptions) -> Result<VideoSource, Error> {
+async fn capture(source: CaptureSource, options: &OpenOpts) -> Result<VideoSource, Error> {
     use video::capture::{DisplaySelection, Source};
     let source = match source {
         CaptureSource::Camera(id) => Source::Camera(id),
@@ -753,7 +753,7 @@ async fn capture(source: CaptureSource, options: &OpenOptions) -> Result<VideoSo
 /// Fails, since this build has no capture.
 #[cfg(not(feature = "capture"))]
 #[expect(clippy::unused_async, reason = "the capture build awaits")]
-async fn capture(source: CaptureSource, _options: &OpenOptions) -> Result<VideoSource, Error> {
+async fn capture(source: CaptureSource, _options: &OpenOpts) -> Result<VideoSource, Error> {
     Err(Error::invalid(format!(
         "opening {source:?} needs a build with the `capture` feature"
     )))
@@ -761,7 +761,7 @@ async fn capture(source: CaptureSource, _options: &OpenOptions) -> Result<VideoS
 
 /// Returns the capture source of the default display, keeping its portal grant as `options` ask.
 #[cfg(feature = "capture")]
-fn screen(options: &OpenOptions) -> video::capture::Source {
+fn screen(options: &OpenOpts) -> video::capture::Source {
     let source = crate::screen_source();
     #[cfg(all(target_os = "linux", feature = "pipewire"))]
     if matches!(source, video::capture::Source::Portal(_)) {
@@ -778,13 +778,13 @@ fn screen(options: &OpenOptions) -> video::capture::Source {
     clippy::unnecessary_wraps,
     reason = "the build without a portal fails here"
 )]
-fn portal(kind: PortalKind, options: &OpenOptions) -> Result<video::capture::Source, Error> {
+fn portal(kind: PortalKind, options: &OpenOpts) -> Result<video::capture::Source, Error> {
     Ok(portal_selection(kind, options))
 }
 
 /// Returns a portal selection for `kind`, seeded from the grant `options` keep.
 #[cfg(all(feature = "capture", target_os = "linux", feature = "pipewire"))]
-fn portal_selection(kind: PortalKind, options: &OpenOptions) -> video::capture::Source {
+fn portal_selection(kind: PortalKind, options: &OpenOpts) -> video::capture::Source {
     use video::capture::portal::{Kind, Selection};
     let kind = match kind {
         PortalKind::Screen => Kind::Screen,
@@ -813,7 +813,7 @@ fn portal_selection(kind: PortalKind, options: &OpenOptions) -> video::capture::
     feature = "capture",
     not(all(target_os = "linux", feature = "pipewire"))
 ))]
-fn portal(kind: PortalKind, _options: &OpenOptions) -> Result<video::capture::Source, Error> {
+fn portal(kind: PortalKind, _options: &OpenOpts) -> Result<video::capture::Source, Error> {
     Err(Error::invalid(format!(
         "the desktop portal's {kind:?} picker needs a Linux build with the `pipewire` feature"
     )))
@@ -821,7 +821,7 @@ fn portal(kind: PortalKind, _options: &OpenOptions) -> Result<video::capture::So
 
 /// Starts the test pattern `pattern` names, at the size and rate in `options`.
 #[cfg(feature = "pattern")]
-fn test_pattern(pattern: TestPattern, options: &OpenOptions) -> Result<VideoSource, Error> {
+fn test_pattern(pattern: TestPattern, options: &OpenOpts) -> Result<VideoSource, Error> {
     let size = options.size_or(TEST_SIZE);
     let rate = options.generated_rate();
     match pattern {
@@ -833,7 +833,7 @@ fn test_pattern(pattern: TestPattern, options: &OpenOptions) -> Result<VideoSour
 
 /// Fails, since this build has no generated pictures.
 #[cfg(not(feature = "pattern"))]
-fn test_pattern(_pattern: TestPattern, options: &OpenOptions) -> Result<VideoSource, Error> {
+fn test_pattern(_pattern: TestPattern, options: &OpenOpts) -> Result<VideoSource, Error> {
     let _ = (options.size_or(TEST_SIZE), options.generated_rate());
     Err(Error::invalid(
         "a test pattern needs a build with the `pattern` feature",
@@ -844,9 +844,9 @@ impl AudioSourceSpec {
     /// Opens the source this specifier names.
     ///
     /// A microphone opens with the default capture config, and cancels the
-    /// echo of the speaker that [`OpenOptions::with_echo_cancellation`]
+    /// echo of the speaker that [`OpenOpts::with_echo_cancellation`]
     /// names. The test tones are stereo. A file plays the one
-    /// [`OpenOptions::with_file`] holds if the paths match, and shares its
+    /// [`OpenOpts::with_file`] holds if the paths match, and shares its
     /// clock. The other options are video hints and do not apply.
     ///
     /// Cancellation safe.
@@ -857,7 +857,7 @@ impl AudioSourceSpec {
     /// open, such as a microphone without the `capture` feature or a file
     /// without the `file` feature, and with [`Error::Device`] if the device
     /// or the file does not open.
-    pub async fn open(&self, options: &OpenOptions) -> Result<AudioSource, Error> {
+    pub async fn open(&self, options: &OpenOpts) -> Result<AudioSource, Error> {
         open_audio(self, options).await
     }
 }
@@ -874,7 +874,7 @@ impl AudioSourceSpec {
         reason = "only a microphone and a file read the options"
     )
 )]
-async fn open_audio(spec: &AudioSourceSpec, options: &OpenOptions) -> Result<AudioSource, Error> {
+async fn open_audio(spec: &AudioSourceSpec, options: &OpenOpts) -> Result<AudioSource, Error> {
     match spec {
         #[cfg(feature = "capture")]
         AudioSourceSpec::Microphone(id) => {
@@ -920,9 +920,9 @@ mod tests {
     #[tokio::test]
     async fn a_test_pattern_opens_at_the_size_asked_for() {
         let spec: VideoSourceSpec = "test:gradient".parse().unwrap();
-        let source = spec.open(&OpenOptions::default()).await.unwrap();
+        let source = spec.open(&OpenOpts::default()).await.unwrap();
         assert_eq!(source.format().size, TEST_SIZE);
-        let options = OpenOptions {
+        let options = OpenOpts {
             width: Some(320),
             height: Some(240),
             ..Default::default()
@@ -936,7 +936,7 @@ mod tests {
     #[tokio::test]
     async fn the_bounce_pattern_runs_as_a_source() {
         let spec: VideoSourceSpec = "test:bounce".parse().unwrap();
-        let options = OpenOptions {
+        let options = OpenOpts {
             width: Some(320),
             height: Some(180),
             ..Default::default()
@@ -961,10 +961,10 @@ mod tests {
     #[cfg(feature = "aec")]
     #[test]
     fn no_speaker_cancels_no_echo() {
-        let options = OpenOptions::default()
+        let options = OpenOpts::default()
             .with_echo_cancellation(None)
             .expect("nothing to fail");
-        assert_eq!(options, OpenOptions::default());
+        assert_eq!(options, OpenOpts::default());
         let config = options.microphone_config(audio::capture::Source::default());
         assert!(config.aec.is_none());
     }
@@ -985,7 +985,7 @@ mod tests {
     async fn the_test_tones_open() {
         for spec in ["test", "test:tone"] {
             let spec: AudioSourceSpec = spec.parse().unwrap();
-            assert!(spec.open(&OpenOptions::default()).await.is_ok(), "{spec}");
+            assert!(spec.open(&OpenOpts::default()).await.is_ok(), "{spec}");
         }
     }
 
@@ -1198,7 +1198,7 @@ mod tests {
         let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/source/test_data");
         let clip = data.join("clip.mp4");
         let held = crate::MediaFile::open(&clip).await.expect("the clip opens");
-        let options = OpenOptions::default().with_file(held.clone());
+        let options = OpenOpts::default().with_file(held.clone());
         let again = options
             .open_file(&clip, crate::FileEnd::Restart)
             .await

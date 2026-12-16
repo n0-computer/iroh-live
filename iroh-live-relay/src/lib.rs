@@ -20,7 +20,7 @@
 //! `live/` and `rooms/` only at its own paths, and an unidentified client not
 //! at all.
 //! So an iroh-live node can trust the relay with a room, see
-//! [`RelayConfig::trusted_roots`](iroh_live_node::RelayConfig::trusted_roots).
+//! [`MediaRelayConfig::with_trusted_root`](iroh_live_node::MediaRelayConfig::with_trusted_root).
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`].
@@ -161,14 +161,6 @@ pub struct Config {
     #[command(flatten)]
     pub auth: AuthConfig,
 
-    /// Lets any session that may read a ticket's path pull it.
-    ///
-    /// A pull makes the relay dial an endpoint the client chose, so without
-    /// this flag only an rcan chain that grants pulling may. Meant for local
-    /// and development use.
-    #[arg(long)]
-    pub open_pulls: bool,
-
     /// Bounds the pulls the media relay holds and starts.
     #[arg(skip)]
     pub pull_limits: PullLimits,
@@ -205,6 +197,14 @@ pub struct AuthConfig {
     #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
     pub key: Option<PathBuf>,
 
+    /// Lets any session that may read a ticket's path pull it.
+    ///
+    /// A pull makes the relay dial an endpoint the client chose, so without
+    /// this flag only an rcan chain that grants pulling may. Meant for local
+    /// and development use.
+    #[arg(id = "auth_open_pulls", long = "auth-open-pulls")]
+    pub open_pulls: bool,
+
     /// Lets iroh clients also publish at their own paths, `live/<id>/...` by default.
     ///
     /// Any value but `none` makes the relay private.
@@ -215,7 +215,7 @@ pub struct AuthConfig {
         value_enum,
         default_value_t
     )]
-    pub own_paths: OwnPaths,
+    pub own_paths: OwnPathsFor,
 
     /// Lets sessions without a token publish under these prefixes, and makes the relay private.
     ///
@@ -271,7 +271,7 @@ pub struct AuthConfig {
 /// that names the room.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
-pub enum OwnPaths {
+pub enum OwnPathsFor {
     /// No client: a token grants what it states, cut to own paths under `live/` and in named rooms.
     #[default]
     None,
@@ -453,7 +453,7 @@ mod tests {
         let config = parse(&["--auth-public-subscribe", "anon,demo"]).expect("prefixes");
         assert_eq!(config.auth.public_subscribe.len(), 2);
         let config = parse(&["--auth-own-paths", "everyone"]).expect("a value");
-        assert_eq!(config.auth.own_paths, OwnPaths::Everyone);
+        assert_eq!(config.auth.own_paths, OwnPathsFor::Everyone);
         let config = parse(&["--max-token-lifetime", "never"]).expect("never");
         assert_eq!(config.auth.max_token_lifetime, Duration::MAX);
         let config = parse(&["--max-session", "90m"]).expect("a duration");
@@ -468,7 +468,7 @@ mod tests {
     fn the_default_config_is_the_empty_command_line() {
         let config = Config::default();
         assert_eq!(config.bind, "[::]:4443".parse().unwrap());
-        assert!(config.auth.key.is_none() && config.auth.own_paths == OwnPaths::None);
+        assert!(config.auth.key.is_none() && config.auth.own_paths == OwnPathsFor::None);
         assert_eq!(
             config.auth.max_session,
             parse(&[]).unwrap().auth.max_session

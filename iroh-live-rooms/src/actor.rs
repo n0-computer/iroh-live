@@ -90,7 +90,7 @@ pub(crate) struct Actor {
     pub(crate) sessions: BTreeSet<EndpointId>,
     /// The members the replay after a resubscription has shown so far.
     pub(crate) resync: Option<BTreeSet<EndpointId>>,
-    /// Set once the [`Rooms`](crate::Rooms) this room belongs to shut down.
+    /// Set once the [`RoomService`](crate::RoomService) this room belongs to shut down.
     pub(crate) rooms_closing: Arc<AtomicBool>,
 }
 
@@ -134,7 +134,7 @@ impl Actor {
         // This member's room broadcasts are the node's publications under its
         // own room paths, so a change there changes the announcement. Yields
         // the current set first.
-        let mut publications = self.inner.node.publications().stream();
+        let mut publications = self.inner.node.published_paths().stream();
         // Yields the current list first.
         let mut sessions = self.inner.node.sessions().stream();
         let mut display_name = self.inner.display_name.watch();
@@ -199,7 +199,7 @@ impl Actor {
                 }
             }
         };
-        // Closing the inbox marks the room as leaving. `Rooms::join` then joins
+        // Closing the inbox marks the room as leaving. `RoomService::join` then joins
         // anew and does not return this room, and later leave requests wait
         // on `done`.
         drop(inbox);
@@ -217,7 +217,7 @@ impl Actor {
         }
     }
 
-    /// Returns whether the [`Rooms`](crate::Rooms) this room belongs to are shutting down.
+    /// Returns whether the [`RoomService`](crate::RoomService) this room belongs to are shutting down.
     fn closing(&self) -> bool {
         self.rooms_closing.load(Ordering::Relaxed)
     }

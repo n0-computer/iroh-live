@@ -125,7 +125,7 @@ async fn wait_for_announcement(updates: &mut announce::Consumer, path: &str, act
 /// Panics if no route serves `path` within [`TIMEOUT`].
 pub async fn routed(node: &Node, path: &str) {
     step("the route table routes the path", async {
-        while node.origin().request(path, None).await.is_err() {
+        while node.route_table().request(path, None).await.is_err() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -201,8 +201,9 @@ impl PathOwnership<EndpointId> for StagePaths {
         Prefixes::from("stage".parse::<Prefix>().expect("a prefix"))
     }
 
-    fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
+    fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
         Prefixes::from(format!("stage/{peer}").parse::<Prefix>().expect("a prefix"))
+            .intersect(within)
     }
 
     fn owner_of(&self, path: &str) -> Option<EndpointId> {

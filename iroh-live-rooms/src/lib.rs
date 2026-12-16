@@ -6,8 +6,8 @@
 //! member's broadcasts and publish into the room, so share it only with the
 //! people you want in the room, over a channel you trust.
 //!
-//! [`Rooms`] is the room service of one [`Node`](iroh_live_node::Node), and
-//! [`Rooms::join`] returns a [`Room`]. With it a member:
+//! [`RoomService`] is the room service of one [`Node`](iroh_live_node::Node), and
+//! [`RoomService::join`] returns a [`Room`]. With it a member:
 //!
 //! - publishes broadcasts for the other members, with [`Room::publish`],
 //! - watches who is in the room and what each member publishes, with
@@ -19,15 +19,15 @@
 //! broadcast as audio and video. Two kinds of data are built in. [`chat`] is a
 //! text chat. A broadcast with one latest-value JSON track holds state the
 //! members share, such as presence: `room.publish(name)?.build_value(track)`
-//! publishes it and [`Room::read_values`] reads it from every member.
+//! publishes it and [`Room::member_values`] reads it from every member.
 //!
 //! ```no_run
 //! # async fn example(node: iroh_live_node::Node)
 //! # -> Result<(), Box<dyn std::error::Error>> {
 //! use iroh_live_node::Publication;
-//! use iroh_live_rooms::{RoomTicket, Rooms};
+//! use iroh_live_rooms::{RoomService, RoomTicket};
 //!
-//! let rooms = Rooms::new(&node);
+//! let rooms = RoomService::new(&node);
 //! // Mount the service with `rooms.mount(router_builder)`.
 //! let room = rooms
 //!     .join(&RoomTicket::generate(), Some("ada".into()))
@@ -52,7 +52,7 @@
 //! The members find each other over an [iroh-gossip] topic that only ticket
 //! holders know. Each member announces its display name and the names of its
 //! broadcasts there, and renews the announcement every thirty seconds.
-//! [`Rooms::mount`] adds the gossip protocol to the node's router, so other
+//! [`RoomService::mount`] adds the gossip protocol to the node's router, so other
 //! members can reach this one. A member drops out of [`RoomState`] at once
 //! when it leaves. A member that vanishes without leaving drops out two
 //! minutes after its last renewal, give or take ten seconds. Its
@@ -73,7 +73,7 @@
 //! [`Room::subscribe`] reads a member's broadcast over a direct session with
 //! that member. A large room can use a media relay instead: a server that
 //! receives each broadcast once and sends it on to every member. Attach it
-//! with [`RelayConfig::with_trusted_root`] and [`RoomId::prefix`]. The node
+//! with [`MediaRelayConfig::with_trusted_root`] and [`RoomId::prefix`]. The node
 //! then sends its room broadcasts to the media relay, and reads the other
 //! members' broadcasts through it. Trust a media relay this way only if it
 //! lets each client publish at that client's own paths and nowhere else.
@@ -88,15 +88,15 @@
 //! the broadcast. [`Room::subscriptions`] does this, and
 //! `iroh_live::media::RoomExt::watch` builds on it for media.
 //!
-//! [`Rooms::join`] and [`Room::subscribe`] are cancellation safe: a dropped
+//! [`RoomService::join`] and [`Room::subscribe`] are cancellation safe: a dropped
 //! `join` leaves the topic, and a dropped `subscribe` leaves its dial running.
-//! [`Room::leave`] and [`Rooms::shutdown`] are not. Both are idempotent, so
-//! call them again to finish. Concurrent calls of [`Rooms::shutdown`] wait for
+//! [`Room::leave`] and [`RoomService::shutdown`] are not. Both are idempotent, so
+//! call them again to finish. Concurrent calls of [`RoomService::shutdown`] wait for
 //! the same shutdown.
 //!
 //! [iroh-gossip]: https://docs.rs/iroh-gossip
-//! [`PeerGroup`]: iroh_live_node::peer_group::PeerGroup
-//! [`RelayConfig::with_trusted_root`]: iroh_live_node::RelayConfig::with_trusted_root
+//! [`PeerGroup`]: iroh_live_node::PeerGroup
+//! [`MediaRelayConfig::with_trusted_root`]: iroh_live_node::MediaRelayConfig::with_trusted_root
 
 #![forbid(unsafe_code)]
 
@@ -110,6 +110,6 @@ mod ticket;
 pub use self::{
     members::{MemberSubscriptions, MemberValue, MemberValues},
     room::{MemberConnection, Room, RoomMember, RoomState},
-    rooms::{ALPN, Error, Rooms},
+    rooms::{ALPN, Error, RoomService},
     ticket::{RoomId, RoomTicket},
 };

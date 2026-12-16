@@ -327,7 +327,7 @@ mod tests {
     use super::*;
     use crate::{
         args::{AudioCodecArg, DEFAULT_AUDIO, DEFAULT_VIDEO, VideoCodecArg},
-        backend::Backend,
+        backend::CodecBackend,
         source_spec::{SourceArg, VideoSourceSpec},
     };
 
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(send.video.to_string(), DEFAULT_VIDEO);
         assert!(send.audio.is_none());
         assert_eq!(send.audio_arg().to_string(), DEFAULT_AUDIO);
-        assert_eq!(send.encoder, Backend::Auto);
+        assert_eq!(send.encoder, CodecBackend::Auto);
         assert_eq!(send.codec, VideoCodecArg::H264);
         assert_eq!(send.audio_codec, AudioCodecArg::Opus);
         assert!(send.renditions.is_empty());
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(capture.video, VideoSourceSpec::Display(None).into());
         assert_eq!(capture.audio, Some(SourceArg::None));
         assert_eq!(capture.codec, VideoCodecArg::H265);
-        assert_eq!(capture.encoder, Backend::Named("vaapi"));
+        assert_eq!(capture.encoder, CodecBackend::Named("vaapi"));
         assert_eq!(capture.renditions, ["low:320x180", "720p"]);
         assert_eq!(capture.bitrate, Some(3_000_000));
         assert!(capture.no_cursor);

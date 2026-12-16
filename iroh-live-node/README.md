@@ -10,8 +10,8 @@ media relays it is attached to. A path resolves to its cheapest route. When that
 route dies, moq moves to another route of the same instance without ending the
 subscription, and `Subscription::closed` asks the table again for any other.
 `Node::subscribe(path)` returns a builder that dials the path's owner, and
-its `Source` says which routes may serve the path: any route, only the
-publisher's own sessions (`Source::Direct`), or only attached media relays.
+its `Via` says which routes may serve the path: any route, only the
+publisher's own sessions (`Via::Direct`), or only attached media relays.
 `Node::publish(name)` returns a builder, and the `Publication` it builds stays
 published while any clone of it lives. `build_value` publishes a latest-value
 JSON track that `Subscription::value_track` reads, and its `ValueWriter`
@@ -89,8 +89,8 @@ let config = NodeConfig::default().with_policy(policy::Open(Grant::everything())
 To decide in the application, set a `policy::Queue` as the node's policy. Each
 request waits in the queue until the application admits or rejects the
 `Pending` that `Queue::next` yields. The node gives up on a decision after
-`NodeConfig::decide_timeout`, 10 seconds by default, so raise it when a person
-answers. `policy::Verify` lets a token decide, with JWT and rcan verifiers
+the timeout `NodeConfig::with_decide_timeout` sets, 10 seconds by default, so
+raise it when a person answers. `policy::Verify` lets a token decide, with JWT and rcan verifiers
 behind features.
 
 [Access control](../docs/concepts/access.md) covers the policies, tokens and the
@@ -98,25 +98,25 @@ trust model.
 
 ## Media relays
 
-`Node::attach_relay(RelayConfig::new(url))` stays attached to a media relay at
+`Node::attach_relay(MediaRelayConfig::new(url))` stays attached to a media relay at
 an `iroh://` URL, and redials it with backoff. A node attaches to media relays
 over iroh only. The link runs moq-net's connect policy (`moq_net::Reconnect`),
-which also follows a media relay's GOAWAY. `RelayConfig::iroh(id)` builds the
-`iroh://` URL from an endpoint id. `RelayConfig::tokens` are the tokens the
-link presents on every dial, and `RelayLink::tokens()` replaces them on a live
+which also follows a media relay's GOAWAY. `MediaRelayConfig::iroh(id)` builds the
+`iroh://` URL from an endpoint id. `MediaRelayConfig::with_token` adds a token the
+link presents on every dial, and `MediaRelayLink::tokens()` replaces them on a live
 link. Publications with the `Granted` audience go to the media relay, and the
 media relay's routes join the route table at a higher cost than a direct
 route. A node that only publishes through the media relay sets
-`RelayConfig::consume` to false.
+`MediaRelayMode::PublishOnly`.
 
 A media relay is trusted with every path it forwards. On a media relay where anyone may
 publish anywhere, a peer can publish `live/<victim>/cam`, and a subscriber whose
 media relay route arrives before its direct one reads the forgery. Attach only media relays
 that keep each publisher to its own paths, as `iroh-live-relay` and moq-relay's
 tokens do.
-A reader that trusts no media relay subscribes with `Source::Direct`. Under a
+A reader that trusts no media relay subscribes with `Via::Direct`. Under a
 peer group's root every read goes over the member's session or that of a
-media relay attached with `RelayConfig::with_trusted_root` for that root,
+media relay attached with `MediaRelayConfig::with_trusted_root` for that root,
 and only such a media relay sees the peer group's publications.
 
 ## Links
@@ -134,7 +134,7 @@ statistics. `Node::accepted()` yields each accepted session once.
 `MoqPreset` is iroh's N0 preset with BBR3 congestion control, so the send-rate
 estimate moq-net gives subscribers tracks the link. `Congestion` names BBR3,
 CUBIC and NewReno, for a dial that compares controllers through
-`ConnectOptions::quic`.
+`ConnectOpts::with_quic`.
 
 The `crypto-aws-lc-rs` (default), `crypto-ring` and `crypto-rind` features
 pick the rustls crypto provider that iroh and moq's transports share.

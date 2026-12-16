@@ -9,7 +9,7 @@ use n0_error::{Result, anyerr};
 use serde::Deserialize;
 
 use crate::{
-    backend::Backend,
+    backend::CodecBackend,
     record::RecordFormat,
     source_spec::{AudioSourceSpec, SourceArg, TestPattern, TestTone, VideoSourceSpec},
     transport::Inbound,
@@ -172,7 +172,7 @@ pub(crate) struct CaptureArgs {
     /// Encoder backend. A named backend has no fallback.
     #[arg(long, value_parser = crate::backend::encoder_parser(), default_value = "auto")]
     #[serde(deserialize_with = "crate::backend::deserialize_encoder")]
-    pub(crate) encoder: Backend,
+    pub(crate) encoder: CodecBackend,
 
     /// Simulcast ladder, comma-separated. Default: one unscaled rendition.
     ///
@@ -241,7 +241,7 @@ impl Default for CaptureArgs {
             no_reencode: false,
             test_source: false,
             codec: VideoCodecArg::default(),
-            encoder: Backend::default(),
+            encoder: CodecBackend::default(),
             renditions: Vec::new(),
             keyframe_interval: DEFAULT_KEYFRAME_SECONDS,
             bitrate: None,
@@ -277,7 +277,7 @@ impl CaptureArgs {
         let own_audio = self.audio.is_none();
         [
             (self.codec != VideoCodecArg::H264, "--codec"),
-            (self.encoder != Backend::Auto, "--encoder"),
+            (self.encoder != CodecBackend::Auto, "--encoder"),
             (!self.renditions.is_empty(), "--renditions"),
             (
                 self.keyframe_interval != DEFAULT_KEYFRAME_SECONDS,
@@ -413,7 +413,7 @@ pub(crate) struct PublishArgs {
 pub(crate) struct PlaybackArgs {
     /// Decoder backend. A named backend has no fallback.
     #[arg(long, value_parser = crate::backend::decoder_parser(), default_value = "auto")]
-    pub(crate) decoder: Backend,
+    pub(crate) decoder: CodecBackend,
 
     /// Trade between delay and smooth playback.
     #[arg(long, value_enum, default_value_t = LatencyArg::default())]
@@ -486,7 +486,7 @@ pub(crate) struct CallArgs {
 /// Arguments for `irl room`.
 #[derive(Args, Debug)]
 pub(crate) struct RoomArgs {
-    /// Ticket another participant's `irl room` printed. Omit to open a new room.
+    /// Ticket another member's `irl room` printed. Omit to open a new room.
     pub(crate) ticket: Option<RoomTicket>,
 
     #[command(flatten)]
@@ -495,7 +495,7 @@ pub(crate) struct RoomArgs {
     #[command(flatten)]
     pub(crate) playback: PlaybackArgs,
 
-    /// Name shown to other participants. Default: the short endpoint id.
+    /// Name shown to other members. Default: the short endpoint id.
     #[arg(long)]
     pub(crate) display_name: Option<String>,
 
@@ -620,7 +620,7 @@ pub(crate) struct RcanGrantArgs {
     #[arg(long, value_name = "PREFIX", value_parser = prefix_arg)]
     pub(crate) publish: Vec<moq_net::Prefix>,
 
-    /// Lets the holder have a relay pull tickets under its --subscribe prefixes.
+    /// Lets the holder have a media relay pull broadcast tickets under its --subscribe prefixes.
     ///
     /// Needs --subscribe or --subscribe-all.
     #[arg(long)]

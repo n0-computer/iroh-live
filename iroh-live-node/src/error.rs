@@ -68,7 +68,7 @@ pub enum Error {
     },
     /// A publication already exists at this path.
     #[error("a broadcast is already published at {path}")]
-    Duplicate { path: Path },
+    AlreadyPublished { path: Path },
     /// A path convention cannot be the node's ownership rule.
     ///
     /// Returned by [`NodeConfig::with_paths`](crate::NodeConfig::with_paths).
@@ -107,13 +107,27 @@ pub enum Error {
         peer: EndpointId,
         publish_prefixes: moq_net::Prefixes,
     },
-    /// The peer does not own the path.
-    ///
-    /// Returned when a path is claimed for a peer that does not own it, and
-    /// when [`SubscribeBuilder::from`](crate::SubscribeBuilder::from) names a
-    /// publisher other than the path's owner.
+    /// The peer does not own the path a claim names.
     #[error("{} does not own {path}", peer.fmt_short())]
     NotOwner { path: Path, peer: EndpointId },
+    /// The read names a publisher other than the path's owner.
+    ///
+    /// Returned when [`SubscribeBuilder::from`](crate::SubscribeBuilder::from),
+    /// or a ticket, names another peer than the one that owns the path under
+    /// this node's path convention or a peer group's root.
+    #[error("{path} belongs to {} under this node's path convention, not {}", owner.fmt_short(), publisher.fmt_short())]
+    PublisherMismatch {
+        path: Path,
+        owner: EndpointId,
+        publisher: EndpointId,
+    },
+    /// The read asks to redial, but never dials.
+    ///
+    /// Returned for [`SubscribeBuilder::redial`](crate::SubscribeBuilder::redial)
+    /// on a read with [`Via::Relays`](crate::Via::Relays), on a read without
+    /// a publisher, and on a read of this node's own path.
+    #[error("a read of {path} never dials, so it cannot redial")]
+    CannotRedial { path: Path },
     /// The peer already holds as many claimed paths as the node allows.
     #[error("too many claimed paths for {}", peer.fmt_short())]
     TooManyClaims { peer: EndpointId },
@@ -122,11 +136,11 @@ pub enum Error {
     NotAnnounced { path: Path },
     /// No link may serve the path.
     ///
-    /// The read's [`Source`](crate::Source) rules out every way to reach the
+    /// The read's [`Via`](crate::Via) rules out every way to reach the
     /// path. For example, the read:
     ///
     /// - has no publisher to read from, such as
-    ///   [`Source::Direct`](crate::Source::Direct) on a path no peer owns,
+    ///   [`Via::Direct`](crate::Via::Direct) on a path no peer owns,
     ///   without a publisher named.
     /// - reads from media relays only, and no media relay that may serve the
     ///   path is attached.
@@ -157,12 +171,9 @@ pub enum Error {
     /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
     #[error("invalid broadcast ticket: {reason}")]
     InvalidTicket { reason: &'static str },
-    /// A peer group already exists at this root.
-    #[error("a peer group exists at {root}")]
-    PeerGroupExists { root: Path },
     /// A new peer group's root overlaps a root that is already in use.
     ///
-    /// `root` lies above or below `other`, which is another peer group's
+    /// `root` lies above, below or at `other`, which is another peer group's
     /// root, or a root of the node's path convention, such as `live` under
     /// the default one.
     #[error("the peer group root {root} overlaps the root {other}")]
@@ -170,7 +181,7 @@ pub enum Error {
     /// A publication's path and its peer group audience do not match.
     ///
     /// A path under a peer group's root must have that peer group as its
-    /// audience, [`PeerGroup::audience`](crate::peer_group::PeerGroup::audience).
+    /// audience, [`PeerGroup::audience`](crate::PeerGroup::audience).
     /// A peer group audience needs a path under its peer group's root. `root`
     /// is the root that covers the path, or `None` when no peer group's root
     /// does.

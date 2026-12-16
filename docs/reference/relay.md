@@ -46,7 +46,7 @@ second signal ends the media relay at once.
 | `--max-session <DURATION>` | `24h` | Bounds how long a session admitted with a token lasts |
 | `--max-token-lifetime <DURATION>` | `30d` | Refuses JWTs and chains that stay valid for longer, from when they are presented. `never` accepts any lifetime, and tokens that never expire |
 | `--drain-timeout <DURATION>` | `10s` | Bounds how long a session stays after its GOAWAY, at shutdown or when asked to reconnect |
-| `--open-pulls` | off | Lets any session that may read a ticket's path make the media relay pull it, see [Pulls](#pulls) |
+| `--auth-open-pulls` | off | Lets any session that may read a ticket's path make the media relay pull it, see [Pulls](#pulls) |
 | `-h`, `--help` | | Prints the flags |
 
 The prefix flags take a comma-separated list, such as `anon,demo`. A prefix
@@ -170,7 +170,7 @@ each other:
 ### Rooms
 
 Each room runs on a peer group at `rooms/<room id>`, and a member that
-attaches the media relay with `RelayConfig::with_trusted_root(root)` for the
+attaches the media relay with `MediaRelayConfig::with_trusted_root(root)` for the
 room's root, `rooms/<room id>` (`RoomId::prefix`), sends its room broadcasts
 there, so the media relay fans them out to large rooms. A member publishes in
 a room only with a token that names the room: a JWT that publishes
@@ -193,7 +193,7 @@ read prefix that overlaps `rooms/`. A member removed from a room keeps
 reading through the media relay until its token expires or is revoked.
 
 A node that attaches the media relay as trusted sends its room broadcasts
-there even with `RelayConfig::with_consume(false)`. It offers a peer group's
+there even in `MediaRelayMode::PublishOnly`. It offers a peer group's
 publications only to the media relays it trusts under that peer group's
 root, so a media relay trusted with one room never receives the node's other
 rooms. Under a trust of all of `rooms`, the media relay's per-room publish
@@ -211,7 +211,7 @@ same keys an iroh client's JWT is. An unidentified client cannot present an
 rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first
-of the client's `RelayConfig::tokens`, and a chain needs an `iroh://` relay
+token the client added with `MediaRelayConfig::with_token`, and a chain needs an `iroh://` relay
 link.
 
 An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is
@@ -315,16 +315,16 @@ of its own. The media relay pulls only for:
 
 - a session with a chain that grants `read` and `use` on the ticket's path,
   or
-- with `--open-pulls`, a session the media relay admits to read the ticket's
+- with `--auth-open-pulls`, a session the media relay admits to read the ticket's
   path. On an open media relay that is every session. On a private one it is
   a token holder, or a session without a token whose public prefixes reach
   the path.
 
 JWT claims cannot tell reading from pulling, so a JWT never pulls without
-`--open-pulls`. On a private media relay, `--auth-key` with `--open-pulls`
+`--auth-open-pulls`. On a private media relay, `--auth-key` with `--auth-open-pulls`
 lets a JWT that reads the ticket's path pull it.
 
-A media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
+A media relay that verifies no tokens and lacks `--auth-open-pulls` pulls nothing.
 A session that names a ticket but may not pull it still reads the ticket's
 path, if it may read there. It then gets what the publisher pushed, and waits
 for a publisher that has not pushed yet.
@@ -444,7 +444,7 @@ the file is readable by its user only.
 Run an open media relay for local development, which pulls any ticket:
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
+cargo run -p iroh-live-relay -- --auth-open --auth-open-pulls --bind 127.0.0.1:4443
 ```
 
 Run a private media relay for token holders, with its key in a persistent

@@ -81,7 +81,7 @@ announces its path. The node keeps every route it learns in its route table,
 and a subscription reads from the best route there.
 
 A *relay link* is a session with a media relay that the node keeps open.
-`Node::attach_relay(RelayConfig::iroh(relay_id))` creates one, and it redials
+`Node::attach_relay(MediaRelayConfig::iroh(relay_id))` creates one, and it redials
 with backoff when the session drops. A node attaches to media relays over
 iroh only, such as `iroh-live-relay`. The media relay's routes enter
 the same table at a higher cost than a direct session, so a direct route wins
@@ -93,10 +93,11 @@ while it exists.
   publisher as an ordinary peer, though, so never put a media relay's
   endpoint id in a `Peers` set.
 - By default the media relay's routes join the node's route table, so the
-  node can subscribe to broadcasts on it. A node that only publishes sets
-  `RelayConfig::with_consume(false)`.
-- A relay link presents tokens on every dial, from `RelayConfig::tokens`.
-  An `iroh://` link reports `RelayStatus::Refused` when the media relay
+  node can subscribe to broadcasts on it. `MediaRelayConfig::with_mode` picks
+  `MediaRelayMode::PublishOnly` for a node that only publishes, or `ReadOnly`
+  for one that only reads and offers the media relay nothing.
+- A relay link presents the tokens `MediaRelayConfig::with_token` adds on every dial.
+  An `iroh://` link reports `MediaRelayStatus::Refused` when the media relay
   refuses them, and keeps redialing.
 
 [iroh relays and media relays](../concepts/relays.md) explains iroh relays and media relays.
@@ -106,19 +107,23 @@ while it exists.
 `Node::subscribe(path)` returns a `SubscribeBuilder`, and awaiting it
 resolves the path. The publisher to dial is the path's owner, such as
 `<peer>` in `live/<peer>/cam`; `.from(id)` names it for a path no peer owns.
-`.from(id)` guarantees which links answer the read. On an owned path the
-ownership clamp keeps other peers off it, so a media relay you trust there may
-answer too. On a path no peer owns, any peer granted the path may publish there,
-so only that peer's own sessions answer, as with `Source::Direct`, and the read
-fails with `NoRoute` under `Source::Relays`. A peer that forwards broadcasts of
-others vouches for what it serves. A ticket reads like `.from` the ticket's peer.
-`.source(..)` says which routes may serve the path:
+`.from(id)` requires that `id` published the broadcast. On an owned path the
+owner is the publisher, and `.from(other)` fails with `PublisherMismatch`. On
+an owned path the ownership clamp keeps other peers off it, so a media relay
+you trust there may vouch for the owner. On a path no peer owns, any peer
+granted the path may publish there, so only that peer's own sessions answer,
+as with `Via::Direct`, and the read fails with `NoRoute` under `Via::Relays`.
+A peer that forwards broadcasts of others vouches for what it serves. A ticket
+reads like `.from` the ticket's publisher. Only `Via::Direct` proves who
+published a broadcast: over a media relay the guarantee is the relay's
+ownership clamp, which a media relay with `--auth-url` or a plain moq-relay
+does not apply. `.via(..)` says which carriers may bring the broadcast:
 
-| `Source` | Effect |
+| `Via` | Effect |
 |---|---|
-| `Source::Any` (default) | Any route the table holds answers. Otherwise dial the publisher and wait on attached media relays, and move between them without a restart |
-| `Source::Direct` | Only the publisher's own sessions with this node, never a media relay or another peer |
-| `Source::Relays` | Never dial the publisher. Read over the session of an attached media relay that consumes, once one serves the path, never over a route a direct peer announced |
+| `Via::Any` (default) | Any route the table holds answers. Otherwise dial the publisher and wait on attached media relays, and move between them without a restart |
+| `Via::Direct` | Only the publisher's own sessions with this node, never a media relay or another peer |
+| `Via::Relays` | Never dial the publisher. Read over the session of an attached media relay that the node reads from, once one serves the path, never over a route a direct peer announced |
 
 `Node::subscribe_ticket` returns the same builder, with the ticket's
 publisher and its claim on the path. A plain `subscribe` that may dial the
@@ -131,18 +136,21 @@ once the publisher may no longer publish it here, such as when its grant
 narrows or its claim is released.
 `.redial()` makes the node dial the publisher once when that happens, and
 the subscription ends only if that dial fails or the new session does not
-serve the path within two seconds.
+serve the path within two seconds. A route-table read redials the same way
+when no route serves the path any more, at most once every 30 seconds.
+Awaiting a read that never dials with `.redial()`, such as one with
+`Via::Relays` or one without a publisher, fails with `CannotRedial`.
 
 Under a peer group's root every source reads over a session: the member's
 own, or that of a media relay trusted under that root with
-`RelayConfig::with_trusted_root`. `Source::Any` takes whichever serves
+`MediaRelayConfig::with_trusted_root`. `Via::Any` takes whichever serves
 first, waits a few seconds for such a relay if the member cannot serve the
-path, and is `Source::Direct` while none is attached. `Source::Relays` reads
+path, and is `Via::Direct` while none is attached. `Via::Relays` reads
 only through such media relays. [Peer groups](../concepts/peer-groups.md) explains why.
 
 ## Switching routes
 
-A subscription with `Source::Any`, outside peer group roots, follows its
+A subscription with `Via::Any`, outside peer group roots, follows its
 path, not one route. One announcement of a
 broadcast by its publisher is an *instance*, which can reach the node over
 several routes. When the serving route goes, the subscription moves to

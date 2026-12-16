@@ -6,8 +6,8 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, Grant, LivePaths, NodeConfig, PathConvention, Publication, RelayConfig, Source,
-    calls::{Call, Calls, Error, HangUpReason},
+    Audience, Grant, LivePaths, MediaRelayConfig, NodeConfig, PathConvention, Publication, Via,
+    calls::{Call, CallService, Error, HangUpReason},
     policy::{Open, Policy},
 };
 use iroh_live_node::test_util::{TestNode, eventually, routed, step};
@@ -21,7 +21,7 @@ async fn a_closed_service_places_no_calls() {
     let (a, b) = (Peer::start().await, Peer::start().await);
     a.calls.side().close();
     step("closed", a.calls.closed()).await;
-    b.calls.ring(a.id());
+    let _ringing = ring(&b.calls, a.id());
     let result = tokio::time::timeout(Duration::from_secs(3), a.calls.call(b.id())).await;
     assert!(
         matches!(result, Ok(Err(Error::Closed { .. }))),
@@ -75,8 +75,8 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
         fn domain(&self) -> moq_net::Prefixes {
             self.0.domain()
         }
-        fn owned_paths(&self, peer: &EndpointId) -> moq_net::Prefixes {
-            self.0.owned_paths(peer)
+        fn owned_paths(&self, peer: &EndpointId, within: &moq_net::Prefixes) -> moq_net::Prefixes {
+            self.0.owned_paths(peer, within)
         }
     }
     let config = || {
@@ -89,12 +89,12 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
         Peer::start_with(config()).await,
         Peer::start_with(config()).await,
     );
-    a.calls.ring(b.id());
+    let _ringing = ring(&a.calls, b.id());
     let _read = step(
         "read the side",
         b.node
             .subscribe(a.calls.ticket().path())
-            .source(Source::Direct)
+            .via(Via::Direct)
             .into_future(),
     )
     .await
@@ -106,7 +106,7 @@ async fn a_call_side_rings_at_any_path_of_the_convention() {
 /// A [`TestNode`] on the default live paths, with its call service.
 struct Peer {
     test: TestNode,
-    calls: Calls<broadcast::Producer>,
+    calls: CallService<broadcast::Producer>,
 }
 
 impl std::ops::Deref for Peer {
@@ -126,7 +126,7 @@ impl Peer {
     /// Starts a mounted node with `config` and its call service.
     async fn start_with(config: NodeConfig) -> Self {
         let test = TestNode::spawn(config).await;
-        let calls = Calls::new(&test.node).expect("calls");
+        let calls = CallService::new(&test.node).expect("calls");
         Self { test, calls }
     }
 }
@@ -195,12 +195,12 @@ async fn a_call_outlives_the_service_handle() {
 
     drop(calls);
     assert!(
-        a.node.publications().get().contains(&side),
+        a.node.published_paths().get().contains(&side),
         "the call keeps the side"
     );
     drop(call_a);
     assert!(
-        !a.node.publications().get().contains(&side),
+        !a.node.published_paths().get().contains(&side),
         "the last call unpublished it"
     );
 
@@ -337,7 +337,7 @@ async fn a_hung_up_peer_rings_again_only_after_withdrawing() {
     // The announcement listing can miss a withdrawal that a new offer follows
     // at once, so give the withdrawal time to arrive.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    a.calls.ring(b.id());
+    let _ringing = ring(&a.calls, b.id());
     eventually("a rings again", || {
         b.calls.ringing().get().contains(&a.id())
     })
@@ -407,7 +407,10 @@ async fn an_unanswered_call_fails_when_the_session_ends_despite_a_media_relay() 
     // A media relay that never connects, so it never routes b's side.
     let stranger = iroh::SecretKey::generate().public();
     let url = format!("iroh://{stranger}/").parse().expect("a URL");
-    let _relay = a.node.attach_relay(RelayConfig::new(url)).expect("attach");
+    let _relay = a
+        .node
+        .attach_relay(MediaRelayConfig::new(url))
+        .expect("attach");
 
     let calls = a.calls.clone();
     let peer = b.id();
@@ -454,7 +457,7 @@ async fn calls_interoperate_with_a_raw_path_caller() {
 
     // The raw side reads b's side once b rang it back.
     let path = live_paths.path_for(b.id(), "call").expect("a path");
-    step("raw subscribes", raw.subscribe(path).source(Source::Direct))
+    step("raw subscribes", raw.subscribe(path).via(Via::Direct))
         .await
         .expect("raw subscribe");
 
@@ -477,7 +480,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
 
     // The raw side sees a's side appear, publishes its own, and reads a's.
     let a_side = live_paths.path_for(a.id(), "call").expect("a path");
-    let mut announced = raw.origin().announced();
+    let mut announced = raw.route_table().announced();
     step("ring", async {
         while let Some(event) = announced.next().await {
             if let moq_net::announce::Event::Present(announce) = event
@@ -490,15 +493,12 @@ async fn calls_interoperate_with_a_raw_path_callee() {
     .await;
     let _side: Publication = raw
         .publish("call")
-        .to_peers([a.id()])
+        .audience(Audience::peers([a.id()]))
         .build()
         .expect("publish the raw side");
-    step(
-        "raw subscribes",
-        raw.subscribe(a_side).source(Source::Direct),
-    )
-    .await
-    .expect("raw subscribe");
+    step("raw subscribes", raw.subscribe(a_side).via(Via::Direct))
+        .await
+        .expect("raw subscribe");
 
     let call = step("call", placed).await.expect("task").expect("call");
     assert_eq!(call.peer(), raw.id());
@@ -508,7 +508,7 @@ async fn calls_interoperate_with_a_raw_path_callee() {
 }
 
 /// Waits until `calls` lists `peer` as ringing if `ringing`, or no longer does if not.
-async fn rings(calls: &Calls<broadcast::Producer>, peer: EndpointId, ringing: bool) {
+async fn rings(calls: &CallService<broadcast::Producer>, peer: EndpointId, ringing: bool) {
     let mut watch = calls.ringing();
     step("the ring turns", async {
         while watch.get().contains(&peer) != ringing {
@@ -647,7 +647,7 @@ async fn the_call_service_closes_with_its_node() {
 async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
     let (a, b) = (Peer::start().await, Peer::start().await);
     let ticket = b.calls.ticket();
-    assert_eq!(ticket.peer(), b.id());
+    assert_eq!(ticket.publisher(), b.id());
     assert_eq!(
         ticket.path(),
         b.node
@@ -656,7 +656,7 @@ async fn next_ring_returns_the_caller_and_the_ticket_names_the_side() {
             .path()
     );
 
-    a.calls.ring(ticket.peer());
+    let _ringing = ring(&a.calls, ticket.publisher());
     let ringing = step("b rings", b.calls.next_ring()).await;
     assert_eq!(ringing, Some(a.id()));
 }
@@ -681,7 +681,7 @@ async fn a_relays_route_to_a_call_path_never_rings() {
         .expect("publish");
     let _link = a
         .node
-        .attach_relay(RelayConfig::iroh(relay.id()))
+        .attach_relay(MediaRelayConfig::iroh(relay.id()))
         .expect("attach");
     routed(&a.node, forged.as_str()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -692,4 +692,13 @@ async fn a_relays_route_to_a_call_path_never_rings() {
 
     relay.shutdown().await;
     a.shutdown().await;
+}
+
+/// Rings `peer` from `calls` with a call that waits for the answer in the background.
+fn ring(
+    calls: &CallService<broadcast::Producer>,
+    peer: EndpointId,
+) -> tokio::task::JoinHandle<Result<Call, Error>> {
+    let calls = calls.clone();
+    tokio::spawn(async move { calls.call(peer).await })
 }

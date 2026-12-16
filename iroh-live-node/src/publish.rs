@@ -21,9 +21,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, debug, debug_span, info};
 
 use crate::{
-    BroadcastTicket, Error, LivePaths, Node, PathConvention,
+    BroadcastTicket, Error, LivePaths, Node, PathConvention, PeerGroupId,
     node::Shared,
-    peer_group::{PeerGroup, PeerGroupId},
+    peer_group::PeerGroup,
     state::{PublicationEntry, State},
 };
 
@@ -33,12 +33,12 @@ use crate::{
 pub type Audience = moq_ext_access::Audience<EndpointId>;
 
 /// An [`Audience`] as the registry keeps it: the current set, not its watcher.
-pub(crate) type AudienceKind = moq_ext_access::AudienceKind<EndpointId>;
+pub(crate) type ResolvedAudience = moq_ext_access::ResolvedAudience<EndpointId>;
 
 /// A builder for a single publication, from [`Node::publish`] or [`Node::publish_at`].
 ///
 /// By default the broadcast goes to `live/<this node's id>/<name>`, or
-/// wherever the node's [convention](crate::NodeConfig::paths) puts the name.
+/// wherever the node's [convention](crate::NodeConfig::with_paths) puts the name.
 /// Its audience is then [`Audience::Granted`]: every session whose grant
 /// covers the path sees it, attached media relays included.
 ///
@@ -47,11 +47,13 @@ pub(crate) type AudienceKind = moq_ext_access::AudienceKind<EndpointId>;
 /// ```no_run
 /// # fn run(node: iroh_live_node::Node, viewer: iroh::EndpointId)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// use iroh_live_node::{Publication, moq_net::broadcast};
+/// use iroh_live_node::{Audience, Publication, moq_net::broadcast};
 ///
 /// // live/<this node's id>/preview, to one peer only.
-/// let preview: Publication<broadcast::Producer> =
-///     node.publish("preview").to_peers([viewer]).build()?;
+/// let preview: Publication<broadcast::Producer> = node
+///     .publish("preview")
+///     .audience(Audience::peers([viewer]))
+///     .build()?;
 /// // Exactly this path, such as a space a token grants.
 /// let shared: Publication = node.publish_at("spaces/alice/bob/cam").build()?;
 /// # drop((preview, shared));
@@ -99,36 +101,20 @@ impl<'a> PublishBuilder<'a> {
         }
     }
 
-    /// Shows the broadcast only to `peers`.
+    /// Publishes into `peer_group` at `<root>/<this node's id>/<name>`, for [`PeerGroup::publish`].
     ///
-    /// The node never offers it to a media relay, which would forward it to
-    /// anyone. Do not put a media relay's endpoint id in the set either, see
-    /// [`Audience::Peers`].
-    pub fn to_peers(self, peers: impl IntoIterator<Item = EndpointId>) -> Self {
-        self.audience(Audience::peers(peers))
-    }
-
-    /// Publishes into `peer_group` at `<root>/<this node's id>/<name>`, for its members only.
-    ///
-    /// A media relay sees the publication only if it is
-    /// [trusted](crate::RelayConfig::trusted_roots) under the peer group's
-    /// root.
-    ///
-    /// The audience set last decides where a name goes. A later
-    /// [`to_peers`](Self::to_peers) or [`audience`](Self::audience) replaces
-    /// the peer group, and the node's convention places the name again. On a
-    /// [`publish_at`](Node::publish_at) builder the path must lie under the
-    /// peer group's root.
-    pub fn to_peer_group(self, peer_group: &PeerGroup) -> Self {
+    /// A later [`audience`](Self::audience) replaces the peer group, and the
+    /// node's convention places the name again.
+    pub(crate) fn in_peer_group(self, peer_group: &PeerGroup) -> Self {
         let mut builder = self.audience(peer_group.audience());
         builder.peer_group = Some(peer_group.paths().clone());
         builder
     }
 
-    /// Shows the broadcast to `audience`, such as a set the caller keeps changing.
+    /// Shows the broadcast to `audience`, such as a set of peers the caller keeps changing.
     ///
-    /// Replaces an earlier [`to_peer_group`](Self::to_peer_group), so a name
-    /// goes where the node's convention puts it.
+    /// On a [`PeerGroup::publish`] builder it replaces the peer group, so the
+    /// name goes where the node's convention puts it.
     pub fn audience(mut self, audience: Audience) -> Self {
         self.audience = audience;
         self.peer_group = None;
@@ -144,7 +130,7 @@ impl<'a> PublishBuilder<'a> {
     /// # Errors
     ///
     /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
-    /// `/`, [`Error::Duplicate`] if another publication has the path,
+    /// `/`, [`Error::AlreadyPublished`] if another publication has the path,
     /// [`Error::InvalidPath`] or [`Error::Moq`] for a path that cannot be
     /// published, [`Error::PeerGroupMismatch`] if the path and a peer group
     /// audience do not match, [`Error::Fill`] if `B` cannot be built, and
@@ -529,7 +515,7 @@ fn apply_peers(state: &mut State, id: u64, generation: u64, peers: BTreeSet<Endp
         return false;
     }
     debug!(path = %entry.path, generation, peers = peers.len(), "audience peers set");
-    state.set_audience(id, AudienceKind::Peers(peers));
+    state.set_audience(id, ResolvedAudience::Peers(peers));
     true
 }
 
@@ -644,7 +630,7 @@ fn free_path(state: &mut State, path: &Path) -> Result<(), Error> {
         // An ended broadcast's closed task may not have run yet. Not a clash.
         let entry = &state.publications[&existing];
         if !entry.publication.broadcast().consume().is_closed() {
-            return Err(e!(Error::Duplicate { path: path.clone() }));
+            return Err(e!(Error::AlreadyPublished { path: path.clone() }));
         }
         state.remove_publication(existing);
     }
@@ -725,7 +711,7 @@ mod tests {
     }
 
     /// Returns the audience the registry keeps for the publication at `path`.
-    fn audience_at(node: &Node, path: &Path) -> Option<AudienceKind> {
+    fn audience_at(node: &Node, path: &Path) -> Option<ResolvedAudience> {
         let state = node.shared.state.lock().expect("poisoned");
         let id = state.publication_at(path)?;
         Some(state.publications[&id].audience.clone())
@@ -759,8 +745,11 @@ mod tests {
         let node = node(NodeConfig::default()).await;
         let cam: Publication = node.publish("cam").build().expect("publish");
         assert_eq!(cam.path().as_str(), format!("live/{}/cam", node.id()));
-        assert_eq!(audience_at(&node, cam.path()), Some(AudienceKind::Granted));
-        assert_eq!(cam.ticket().peer(), node.id());
+        assert_eq!(
+            audience_at(&node, cam.path()),
+            Some(ResolvedAudience::Granted)
+        );
+        assert_eq!(cam.ticket().publisher(), node.id());
         assert_eq!(cam.ticket().path(), cam.path());
         assert_eq!(
             node.ticket_for(node.id(), "cam").expect("a ticket"),
@@ -781,17 +770,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn to_peers_limits_the_audience() {
+    async fn a_peers_audience_limits_who_sees_it() {
         let node = node(NodeConfig::default()).await;
         let viewer = SecretKey::generate().public();
         let preview: Publication = node
             .publish("preview")
-            .to_peers([viewer])
+            .audience(Audience::peers([viewer]))
             .build()
             .expect("publish");
         assert_eq!(
             audience_at(&node, preview.path()),
-            Some(AudienceKind::Peers(BTreeSet::from([viewer])))
+            Some(ResolvedAudience::Peers(BTreeSet::from([viewer])))
         );
         node.shutdown().await;
     }
@@ -806,8 +795,8 @@ mod tests {
         );
         let in_second: Publication = node
             .publish("cam")
-            .to_peer_group(&first)
-            .to_peer_group(&second)
+            .in_peer_group(&first)
+            .in_peer_group(&second)
             .build()
             .expect("publish");
         assert_eq!(
@@ -819,8 +808,8 @@ mod tests {
         let viewer = SecretKey::generate().public();
         let to_viewer: Publication = node
             .publish("cam")
-            .to_peer_group(&first)
-            .to_peers([viewer])
+            .in_peer_group(&first)
+            .audience(Audience::peers([viewer]))
             .build()
             .expect("publish");
         assert_eq!(to_viewer.path().as_str(), format!("live/{}/cam", node.id()));
@@ -837,7 +826,7 @@ mod tests {
         drop(cam);
         let again: Publication = node
             .publish("cam")
-            .to_peer_group(&group)
+            .in_peer_group(&group)
             .build()
             .expect("publish");
         assert_eq!(again.path(), &path);
@@ -865,7 +854,7 @@ mod tests {
     #[tokio::test]
     async fn the_body_exists_before_the_broadcast_is_announced() {
         let node = node(NodeConfig::default()).await;
-        let mut announced = node.origin().announced();
+        let mut announced = node.route_table().announced();
         let publication = node
             .publish("catalog")
             .build_with(|producer| {
@@ -899,7 +888,7 @@ mod tests {
             .publish("cam")
             .build::<broadcast::Producer>()
             .expect_err("the clone holds the path");
-        assert!(matches!(err, Error::Duplicate { .. }), "{err:#}");
+        assert!(matches!(err, Error::AlreadyPublished { .. }), "{err:#}");
 
         drop(kept);
         assert!(weak.is_withdrawn(), "the last handle unpublished");
@@ -922,7 +911,7 @@ mod tests {
     #[tokio::test]
     async fn publications_follow_publish_and_unpublish() {
         let node = node(NodeConfig::default()).await;
-        let mut publications = node.publications();
+        let mut publications = node.published_paths();
         assert!(publications.get().is_empty());
         let cam: Publication = node.publish("cam").build().expect("publish");
         assert_eq!(publications.get(), BTreeSet::from([cam.path().clone()]));
@@ -958,7 +947,10 @@ mod tests {
         {
             let mut state = node.shared.state.lock().expect("poisoned");
             assert!(!apply_peers(&mut state, id, 0, old), "the old task wrote");
-            assert_eq!(state.publications[&id].audience, AudienceKind::Peers(new));
+            assert_eq!(
+                state.publications[&id].audience,
+                ResolvedAudience::Peers(new)
+            );
         }
         node.shutdown().await;
     }

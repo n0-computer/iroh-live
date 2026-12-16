@@ -17,7 +17,7 @@ use tokio::{
 use tracing::{Instrument, debug, error, info, info_span, warn};
 
 use crate::{
-    ConnectOptions, Error, Grant, LinkId, Session,
+    ConnectOpts, Error, Grant, LinkId, Session,
     admission::decide,
     handshake::{SessionParts, dial_session, node_id},
     link::{self, LatestSample},
@@ -25,7 +25,7 @@ use crate::{
     policy::{Event, PeerRequest, Rejection},
     reauth::Reauth,
     session::SessionInner,
-    state::{Authorized, LinkEntry, LinkRole},
+    state::{Authorized, LinkEntry, LinkState},
 };
 
 /// The result of one re-decide: the session's link, and the decision.
@@ -38,7 +38,7 @@ pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 pub(crate) enum ActorMessage {
     Connect {
         peer: EndpointAddr,
-        options: ConnectOptions,
+        options: ConnectOpts,
         reply: oneshot::Sender<Result<Session, Error>>,
     },
     Register {
@@ -201,7 +201,7 @@ impl Actor {
     fn connect(
         &mut self,
         peer: EndpointAddr,
-        options: ConnectOptions,
+        options: ConnectOpts,
         reply: oneshot::Sender<Result<Session, Error>>,
     ) {
         let id = peer.id;
@@ -285,8 +285,8 @@ impl Actor {
         }
         let mut state = self.shared.state.lock().expect("poisoned");
         for link in expired {
-            info!(%link, "the session's authorization expired, narrowing it until the policy decides again");
-            state.lapse(link);
+            info!(%link, "the session's grant expired, narrowing it until the policy decides again");
+            state.expire(link);
         }
     }
 
@@ -325,7 +325,7 @@ impl Actor {
     /// A new grant replaces the session's. A rejection removes the session's
     /// rights at once and closes it with the rejection's code. A
     /// decision that timed out or found a full queue keeps the session's
-    /// authorization and runs again later.
+    /// grant and runs again later.
     fn redecided(&mut self, decided: Result<(tokio::task::Id, Redecided), tokio::task::JoinError>) {
         let (link, decision) = match decided {
             Ok((id, decided)) => {
@@ -354,7 +354,7 @@ impl Actor {
                 %link,
                 reason = rejection.reason(),
                 ?wait,
-                "the policy did not decide, keeping the session's authorization and asking again later",
+                "the policy did not decide, keeping the session's grant and asking again later",
             );
             return;
         }
@@ -411,10 +411,10 @@ impl Actor {
     fn add_link(&mut self, parts: SessionParts) -> (Session, moq_net::Driver) {
         let SessionParts {
             peer,
-            forwarder,
+            media_relay_role,
             connection,
             direction,
-            authorization,
+            grant,
             reauthorized,
             request,
             moq,
@@ -445,10 +445,10 @@ impl Actor {
         state.add_link(
             link,
             LinkEntry {
-                role: LinkRole::Direct {
+                role: LinkState::Direct {
                     peer,
-                    forwarder,
-                    authorized: (!stale).then(|| Authorized::new(authorization.clone())),
+                    media_relay_role,
+                    authorized: (!stale).then(|| Authorized::new(grant.clone())),
                 },
                 hop,
                 auth,
@@ -463,7 +463,7 @@ impl Actor {
         } else {
             self.reauth.decided(
                 &link,
-                &authorization,
+                &grant,
                 tokio::time::Instant::now().into_std(),
                 SystemTime::now(),
             );
@@ -578,7 +578,7 @@ impl Actor {
 /// Reports whether a re-decide's `rejection` only means the policy could not decide now.
 ///
 /// A timeout and a full queue say nothing about the peer, so the session
-/// keeps its authorization and is asked again. An expiry still narrows it on
+/// keeps its grant and is asked again. An expiry still narrows it on
 /// time.
 fn undecided(rejection: &Rejection) -> bool {
     matches!(

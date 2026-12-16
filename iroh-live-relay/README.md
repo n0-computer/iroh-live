@@ -11,11 +11,11 @@ media relay pulls a broadcast from its publisher when a session names its ticket
 ## Running
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
+cargo run -p iroh-live-relay -- --auth-open --auth-open-pulls --bind 127.0.0.1:4443
 ```
 
 Then open `http://localhost:4443/?name=<TICKET>`, over `http`, not `https`.
-`--open-pulls` lets any session the media relay admits to read a ticket's
+`--auth-open-pulls` lets any session the media relay admits to read a ticket's
 path make it pull that ticket. On this open media relay that is every
 session, which suits a media relay on your own machine only.
 

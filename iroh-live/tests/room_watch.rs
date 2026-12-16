@@ -1,4 +1,4 @@
-//! Watching a room member's broadcast across subscriptions with `RoomExt::watch`.
+//! Watching a room member's broadcast across subscriptions with `RoomExt::remote_broadcast`.
 
 #![cfg(all(feature = "rooms", feature = "player", feature = "publisher"))]
 
@@ -10,7 +10,7 @@ use iroh_live::{
         LocalBroadcast, PlayerConfig, RoomExt, VideoEncoding, VideoFrames, VideoRendition,
         VideoSource, video,
     },
-    rooms::{Room, RoomTicket, Rooms},
+    rooms::{Room, RoomService, RoomTicket},
 };
 use iroh_live_node::{
     NodeConfig,
@@ -21,11 +21,11 @@ use n0_tracing_test::traced_test;
 use n0_watcher::Watcher as _;
 
 /// Spawns a node with rooms on the default config, which is all rooms need.
-async fn spawn() -> (TestNode, Rooms) {
+async fn spawn() -> (TestNode, RoomService) {
     let config = NodeConfig::default();
     let mut rooms = None;
     let test = TestNode::spawn_with(config, |node, router| {
-        rooms.insert(Rooms::new(node)).mount(router)
+        rooms.insert(RoomService::new(node)).mount(router)
     })
     .await;
     (test, rooms.expect("mounted"))
@@ -75,7 +75,7 @@ async fn a_watched_broadcast_follows_the_member() {
     let a = peer_a.id();
 
     // Watched before the member publishes, so the first subscription waits.
-    let watched = room_b.watch(a, "cam");
+    let watched = room_b.remote_broadcast(a, "cam");
     let player = watched.play(PlayerConfig::default()).expect("play");
     let mut frames = player.video_frames();
 

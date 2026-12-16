@@ -6,12 +6,12 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::PathOwnership;
+use iroh_live_node::{PathOwnership, moq_net::Prefixes};
 use moq_ext_access::policy::{
     Chain, Decision, PeerRequest, Purpose, RcanVerifier, Rejection, TokenVerifier,
 };
 
-use crate::{Config, OwnPaths, watched::KeyFile};
+use crate::{Config, OwnPathsFor, watched::KeyFile};
 
 /// The relay's [`TokenVerifier`] for iroh clients: JWTs with a key file, chains with principals.
 ///
@@ -44,7 +44,7 @@ impl IrohTokens {
         Self {
             keys,
             // `everyone` gets them without a token, so with one too.
-            own_paths: config.auth.own_paths == OwnPaths::Everyone,
+            own_paths: config.auth.own_paths == OwnPathsFor::Everyone,
             paths: config.paths.clone(),
             principals,
             max_lifetime: config.auth.max_token_lifetime,
@@ -148,9 +148,10 @@ impl TokenVerifier<EndpointId> for IrohTokens {
         check_token_expiry(grant.expires, self.max_lifetime).map_err(Rejection::new)?;
         // Own paths are for publishing, which a pull's decision does not grant.
         if self.own_paths && !self.pulls {
-            grant
-                .publish
-                .extend(self.paths.owned_paths(request.peer()).iter().cloned());
+            grant.publish.extend(
+                self.paths
+                    .owned_paths_in_domain(request.peer(), &Prefixes::all()),
+            );
         }
         Ok(grant)
     }
@@ -194,7 +195,7 @@ mod tests {
         let mut config = Config::default();
         config.auth.rcan_principals = principals.to_vec();
         if own_paths {
-            config.auth.own_paths = OwnPaths::Everyone;
+            config.auth.own_paths = OwnPathsFor::Everyone;
         }
         config
     }

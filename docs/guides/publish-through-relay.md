@@ -13,10 +13,10 @@ irl publish --relay <RELAY_ENDPOINT_ID>
 
 ```rust,no_run
 # use iroh::EndpointId;
-# use iroh_live::{Node, Publication, RelayConfig, media::LocalBroadcast};
+# use iroh_live::{MediaRelayConfig, MediaRelayMode, Node, Publication, media::LocalBroadcast};
 # fn run(node: &Node, relay: EndpointId) -> Result<(), Box<dyn std::error::Error>> {
 // Pushes the node's publications to the media relay, and redials when it drops.
-let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
+let link = node.attach_relay(MediaRelayConfig::iroh(relay).with_mode(MediaRelayMode::PublishOnly))?;
 let publication: Publication<LocalBroadcast> = node.publish("pattern").build()?;
 # drop((link, publication));
 # Ok(())
@@ -39,10 +39,10 @@ by its ticket, see [Watch in a browser](browsers.md).
 
 ## From Rust
 
-`Node::attach_relay` returns a `RelayLink`. Every publication with the
+`Node::attach_relay` returns a `MediaRelayLink`. Every publication with the
 `Granted` audience, the default of `Node::publish`, is then visible to the
-media relay. One limited with `.to_peers(..)` never is. A publisher that does
-not need the media relay's other routes sets `with_consume(false)`.
+media relay. One limited with `.audience(Audience::peers(..))` never is. A publisher that does
+not need the media relay's other routes sets `MediaRelayMode::PublishOnly`.
 
 A stock `iroh-live-relay` accepts a client's pushes at its own paths only:
 `live/<id>/...`, and `rooms/<room id>/<id>/...` in a room its token names.
@@ -55,7 +55,7 @@ grants their paths.
 ```rust,no_run
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, Node, NodeConfig, Publication, RelayConfig,
+    EndpointConfig, MediaRelayConfig, MediaRelayMode, Node, NodeConfig, Publication,
     media::{LocalBroadcast, MediaSpec},
 };
 
@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // and close the endpoint itself.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
-    let link = node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?;
+    let link = node.attach_relay(MediaRelayConfig::iroh(relay).with_mode(MediaRelayMode::PublishOnly))?;
 
     let publication: Publication<LocalBroadcast> = node.publish("pattern").build()?;
     publication.broadcast().set_media(MediaSpec::test()).await?;
@@ -84,31 +84,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`RelayLink::status()` watches whether the link is connected, and reports
-`RelayStatus::Refused` when the media relay refuses its token. A private
+`MediaRelayLink::status()` watches whether the link is connected, and reports
+`MediaRelayStatus::Refused` when the media relay refuses its token. A private
 media relay, started with `--auth-key` or `--rcan-principal`, needs a token,
 a JWT or an rcan chain, which the link presents through
-`RelayConfig::with_token`. With `irl publish --relay`, pass it with
+`MediaRelayConfig::with_token`. With `irl publish --relay`, pass it with
 `--relay-token-file`. See [Use tokens](../advanced/tokens.md#tokens-for-a-relay-link).
 
 ## Reading from a media relay
 
 A viewer with a media relay attached with the default config reaches a
-broadcast on it with `Source::Relays`, or with the default `Source::Any` to
+broadcast on it with `Via::Relays`, or with the default `Via::Any` to
 also try a direct session with the publisher the path names:
 
 ```rust,no_run
 use iroh::EndpointId;
-use iroh_live::{Node, Source, RelayConfig, Subscription, node::RelayLink};
+use iroh_live::{Node, Via, MediaRelayConfig, Subscription, node::MediaRelayLink};
 
 async fn read_via_relay(
     node: &Node,
     relay: EndpointId,
     path: &str,
-) -> Result<(RelayLink, Subscription), Box<dyn std::error::Error>> {
+) -> Result<(MediaRelayLink, Subscription), Box<dyn std::error::Error>> {
     // Stays attached until `detach` or the node shuts down.
-    let link = node.attach_relay(RelayConfig::iroh(relay))?;
-    let subscription = node.subscribe(path).source(Source::Relays).await?;
+    let link = node.attach_relay(MediaRelayConfig::iroh(relay))?;
+    let subscription = node.subscribe(path).via(Via::Relays).await?;
     Ok((link, subscription))
 }
 ```

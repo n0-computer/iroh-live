@@ -18,7 +18,7 @@ publications, since they reach nobody once its last handle drops:
 
 ```rust,no_run
 use iroh::EndpointId;
-use iroh_live::{Node, Publication, node::peer_group::PeerGroup};
+use iroh_live::{Node, Publication, node::PeerGroup};
 
 /// The peer group and this member's camera in it, kept together.
 struct Party {
@@ -47,7 +47,7 @@ resolves its own publication.
 A media relay's route proves nothing about who published it, so by default
 a peer group's paths never come from one. Large peer groups still need media
 relays to fan their media out. Attach such a relay with
-`RelayConfig::iroh(relay).with_trusted_root(root)` when it keeps each
+`MediaRelayConfig::iroh(relay).with_trusted_root(root)` when it keeps each
 publisher to its own paths under the peer group's root too: it admits an announcement
 at `<root>/<id>/...` only from `<id>`'s own authenticated session. The node
 cannot check that, so it trusts the relay and its operator with it, under
@@ -59,18 +59,18 @@ long as no unidentified client may publish under `rooms/` (see
 a root:
 
 - serves reads of the current members' paths under that root over its
-  session, with `Source::Any`, which takes the member's session or the
-  relay's, whichever serves first, and with `Source::Relays`. A route an
+  session, with `Via::Any`, which takes the member's session or the
+  relay's, whichever serves first, and with `Via::Relays`. A route an
   untrusted media relay brings to the same path never answers.
 - is offered the node's publications in the peer groups under that root,
-  even with `with_consume(false)`, and serves them to everyone it admits.
+  even in `MediaRelayMode::PublishOnly`, and serves them to everyone it admits.
 
 The relay's ownership clamp limits who may publish as whom, not who reads.
 It serves the peer group's media to any client whose subscribe grant covers
 the root, so its operator has to keep those grants to the members, see
 [the media relay's Rooms section](../reference/relay.md#rooms).
 
-Without such a relay, `Source::Any` reads directly and `Source::Relays`
+Without such a relay, `Via::Any` reads directly and `Via::Relays`
 fails with `NoRoute`.
 
 Under the root the peer group decides alone what each peer may publish,
@@ -101,7 +101,7 @@ Each root and its publications stay with one peer group:
   publish builder and `Publication::set_audience` fail with
   `PeerGroupMismatch` otherwise.
 - A root takes one peer group at a time. `Node::peer_group` fails with
-  `PeerGroupExists` while one lives there, and with `PeerGroupMismatch`
+  `RootOverlap` while one lives there, and with `PeerGroupMismatch`
   while a publication of an ended one is still alive under the root.
 
 ## Trust
@@ -120,5 +120,5 @@ A peer group rests on these assumptions:
 Each room runs on a peer group at `rooms/<room id>`, and sets the member
 list from its gossip announcements. `Room::publish` publishes into that peer
 group. Do not create a peer group of your own under `rooms`, since it fails
-the room's joins with `RootOverlap` or `PeerGroupExists`. See
+the room's joins with `RootOverlap`. See
 [Run a room](../guides/rooms.md).

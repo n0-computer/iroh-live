@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tracing::info;
 
 use crate::{
-    Config, Error, OwnPaths,
+    Config, Error, OwnPathsFor,
     admission::{ANON, Anonymous, identified_policy},
     paths::domain_roots,
     tokens::IrohTokens,
@@ -57,7 +57,7 @@ pub struct Access {
     default_iroh: Arc<dyn DynPolicy<EndpointId>>,
     /// Decides iroh clients now, as set by [`set_iroh_policy`](Self::set_iroh_policy).
     iroh: Arc<RwLock<Arc<dyn DynPolicy<EndpointId>>>>,
-    /// Decides which iroh clients may pull without `--open-pulls`.
+    /// Decides which iroh clients may pull without `--auth-open-pulls`.
     pub(crate) pull_tokens: Option<Arc<dyn DynPolicy<EndpointId>>>,
     /// Whether any session that may read a ticket's path may pull it.
     pub(crate) open_pulls: bool,
@@ -174,7 +174,7 @@ impl Access {
         let anonymous = Anonymous::new(
             mode == AccessMode::Open,
             config.anonymous(),
-            config.auth.own_paths == OwnPaths::Everyone,
+            config.auth.own_paths == OwnPathsFor::Everyone,
             config.paths.clone(),
         );
         let default_iroh = identified_policy(anonymous.clone(), tokens.clone());
@@ -192,7 +192,7 @@ impl Access {
             iroh: Arc::new(RwLock::new(default_iroh.clone())),
             default_iroh,
             pull_tokens,
-            open_pulls: config.open_pulls,
+            open_pulls: config.auth.open_pulls,
             max_session: config.auth.max_session,
             max_token_lifetime: config.auth.max_token_lifetime,
             key_file,
@@ -274,7 +274,7 @@ impl Config {
     fn has_private_setting(&self) -> bool {
         let auth = &self.auth;
         auth.key.is_some()
-            || auth.own_paths != OwnPaths::None
+            || auth.own_paths != OwnPathsFor::None
             || !auth.public_publish.is_empty()
             || !auth.public_subscribe.is_empty()
             || !auth.rcan_principals.is_empty()
@@ -432,9 +432,9 @@ impl Config {
                 .public_subscribe
                 .iter()
                 .any(|prefix| self.paths.domain().overlaps(prefix.as_str()));
-        if self.open_pulls && anonymous_pulls {
+        if auth.open_pulls && anonymous_pulls {
             warnings.push(
-                "--open-pulls: sessions without a token may make the relay dial any iroh endpoint"
+                "--auth-open-pulls: sessions without a token may make the relay dial any iroh endpoint"
                     .to_owned(),
             );
         }

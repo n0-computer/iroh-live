@@ -38,9 +38,9 @@ use eframe::egui;
 use iroh::{EndpointId, Watcher as _, protocol::Router};
 use iroh_live::{
     BroadcastTicket, EndpointConfig, Node, NodeConfig,
-    calls::{self, Call, Calls, HangUpReason},
+    calls::{self, Call, CallService, HangUpReason},
     media::{
-        AudioMode, LocalBroadcast, MediaSpec, OpenOptions, Player, PlayerConfig,
+        AudioMode, LocalBroadcast, MediaSpec, OpenOpts, Player, PlayerConfig,
         SubscriptionExt, VideoEncoding, VideoRendition, audio::playback::Engine,
     },
 };
@@ -77,7 +77,7 @@ fn main() -> Result<(), Error> {
 /// This node's side of every call.
 struct Side {
     /// The call service, which keeps this side published.
-    calls: Calls<LocalBroadcast>,
+    calls: CallService<LocalBroadcast>,
     speaker: Engine,
 }
 
@@ -86,13 +86,13 @@ async fn start() -> Result<(Router, Side), Error> {
     let node = Node::new(endpoint.clone(), NodeConfig::default().with_publish_own_paths());
     // The peer dials in to read this side.
     let router = node.mount(Router::builder(endpoint)).spawn();
-    let calls: Calls<LocalBroadcast> = Calls::new(&node)?;
+    let calls: CallService<LocalBroadcast> = CallService::new(&node)?;
     let broadcast = calls.side();
 
     let speaker = Engine::open(Default::default()).await?;
     // Removes what the speaker plays from the microphone, so the peer does
     // not hear itself.
-    let options = OpenOptions::default().with_echo_cancellation(Some(&speaker))?;
+    let options = OpenOpts::default().with_echo_cancellation(Some(&speaker))?;
     let spec = MediaSpec::camera()
         .with_video_encoding(VideoEncoding::single(VideoRendition::p720()))
         .with_options(options);
@@ -116,7 +116,7 @@ enum State {
     },
 }
 
-fn wait(ctx: &egui::Context, calls: &Calls<LocalBroadcast>) -> State {
+fn wait(ctx: &egui::Context, calls: &CallService<LocalBroadcast>) -> State {
     let calls = calls.clone();
     State::Waiting(Pending::spawn(ctx, async move { calls.next_ring().await }))
 }
@@ -140,7 +140,7 @@ impl App {
             Some(ticket) => {
                 let calls = side.calls.clone();
                 State::Connecting(Pending::spawn(ctx, async move {
-                    calls.call(ticket.peer()).await
+                    calls.call(ticket.publisher()).await
                 }))
             }
             None => wait(ctx, &side.calls),
@@ -262,7 +262,7 @@ impl eframe::App for App {
 
 ## How it works
 
-**The side.** `Calls::new` publishes this node's side of a call at
+**The side.** `CallService::new` publishes this node's side of a call at
 `live/<endpoint id>/call`, visible to nobody, and keeps it published while
 the service lives. `calls.side()` returns it as a `LocalBroadcast`. The peer
 rings this node by publishing its side into it, which is why the node is
@@ -272,15 +272,15 @@ turn, so the camera and the preview keep running between calls.
 `LocalBroadcast::video_source()` hands the camera back for the preview.
 
 **Echo cancellation.** The speaker is a `playback::Engine`, and every player
-that plays into it is mixed. `OpenOptions::with_echo_cancellation` builds a
+that plays into it is mixed. `OpenOpts::with_echo_cancellation` builds a
 canceller that knows what the speaker plays, and the microphone the spec
 opens attaches to it. The broadcast keeps the options, so a microphone
 switch later in the call cancels the echo too. Without it, the peer hears its own voice come back
 from your speaker.
 
-**Ringing and answering.** `Calls::call(peer)` rings the peer and resolves
-once it answers. On the other side, `Calls::next_ring()` resolves when a peer
-rings, and `Calls::answer(peer)` takes the call. `Calls::ringing()` lists
+**Ringing and answering.** `CallService::call(peer)` rings the peer and resolves
+once it answers. On the other side, `CallService::next_ring()` resolves when a peer
+rings, and `CallService::answer(peer)` takes the call. `CallService::ringing()` lists
 every peer that rings now, which the program uses to notice a caller who
 gave up. `Call::ended()` resolves when the peer hangs up or the connection
 is lost, and dropping the `Call` hangs up.
@@ -296,7 +296,7 @@ reach the GPU without a copy on Linux.
 
 - [Make a one-to-one call](call.md) covers the call convention and access
   control for calls.
-- For more than two people, a room replaces `Calls`: each member publishes
+- For more than two people, a room replaces `CallService`: each member publishes
   one broadcast to the room and plays the others'. See
   [Run a room](rooms.md).
 - [Publish a camera, screen or file](publish.md) picks other cameras, the

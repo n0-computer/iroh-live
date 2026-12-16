@@ -108,7 +108,7 @@ their timestamps from `MediaFile::encoded_video`. On a Raspberry Pi,
 
 `set_media` sits on top of the setters. It takes a `MediaSpec`, whose
 fields are all optional: a video specifier, an audio specifier, a video
-and an audio encoding, and the `OpenOptions` for the size, the frame rate,
+and an audio encoding, and the `OpenOpts` for the size, the frame rate,
 a held file and echo cancellation. What the spec leaves out stays as the
 broadcast has it. `set_media` opens every source before it sets any, so a
 source that fails to open leaves the broadcast as it was. Then it calls
@@ -127,7 +127,7 @@ source that fails to open leaves the broadcast as it was. Then it calls
   audio, which decodes both of the file's tracks. When the video and the
   audio name the same file, it opens once and both share its clock, and a
   track that cannot go out is left out with its slot failed. An audio
-  source of the file `OpenOptions::with_file` holds shares that file's
+  source of the file `OpenOpts::with_file` holds shares that file's
   clock too.
 - `rpicam` publishes the H.264 the Pi encodes, sized by the options.
 - Each slot counts the calls that change it. `set_media` notes the count
@@ -168,7 +168,7 @@ For echo cancellation, the config's `aec` holds the canceller of the speaker's
 `playback::Engine`, from `Engine::canceller` (needs the `aec` feature). The
 microphone attaches to it when its publication opens the device, after a
 publication it replaces has let go. A spec's microphone gets the canceller
-from `OpenOptions::with_echo_cancellation(speaker)`, which builds it once.
+from `OpenOpts::with_echo_cancellation(speaker)`, which builds it once.
 The broadcast keeps those options, so a later microphone switch shares the
 canceller without options of its own. A PCM source fans out to
 every broadcast through a buffer of 100 frames. A broadcast that falls
@@ -228,7 +228,7 @@ for the same picture, so a subscriber that switches sees no jump.
 A subscriber only ever sees broadcast timestamps. A publisher that measures
 a round trip, such as the latency from capture to a result that a subscriber
 reports back, needs to map an echoed timestamp to its own frame.
-`VideoEncoding::with_record_timing(true)` keeps a small record for that,
+`VideoEncoding::with_timing(true)` keeps a small record for that,
 and `LocalBroadcast::video_timing` reads it back: the source timestamp, and
 when the frame was captured and encoded.
 
@@ -428,7 +428,7 @@ clean finish.
   and demand.
 - `moq-ext-sources/src/`: `VideoSource`, `AudioSource`, the switch and the
   release tokens.
-- `VideoEncoding::with_record_timing` and `LocalBroadcast::video_timing`:
+- `VideoEncoding::with_timing` and `LocalBroadcast::video_timing`:
   the timing record, 64 bytes for each of the last 512 pictures.
 - `moq-ext-publisher/src/publish/timings.rs`: the `Timings` stream that the
   audio and video timings share.

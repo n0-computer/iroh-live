@@ -91,7 +91,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         state.updated().await?;
     };
-    let player = room.watch(peer, &name).play(PlayerConfig::default())?;
+    let player = room.remote_broadcast(peer, &name).play(PlayerConfig::default())?;
     let mut frames = player.video_frames();
     while let Some(frame) = frames.next().await {
         println!("{peer} {name}: {}", frame.size());
@@ -103,9 +103,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 An application that builds its own node and router needs no setting for rooms
 in its config: each room's peer group grants its members their room paths.
-It creates the service with `Rooms::new(&node)`, and mounts it with
-`Rooms::mount` next to `Node::mount`. A node that joins a room without
-`Rooms::mount` logs a warning, since the other members cannot reach its
+It creates the service with `RoomService::new(&node)`, and mounts it with
+`RoomService::mount` next to `Node::mount`. A node that joins a room without
+`RoomService::mount` logs a warning, since the other members cannot reach its
 gossip.
 
 ## Membership
@@ -156,7 +156,7 @@ announcement while the `Publication` lives.
 
 `room.publish(name)?.build_value::<T>(track)` publishes state the members share,
 such as presence or a game, as a broadcast with one latest-value JSON track
-and no media catalog. `Room::read_values::<T>(name, track)` reads it from
+and no media catalog. `Room::member_values::<T>(name, track)` reads it from
 every member that publishes it, as `MemberValue { member, value }` updates,
 with `None` once a member stops. It reads a member again when its
 subscription ends, skips a value that does not decode, and stops reading a
@@ -179,12 +179,12 @@ It ends once the member stops listing the name.
 
 `Room::for_each_member(name, task)` runs a task for each member that
 publishes `name`, aborts it once the member no longer does, and returns the
-handle that keeps the tasks running. `read_values` and the chat build on it
+handle that keeps the tasks running. `member_values` and the chat build on it
 and on `subscriptions`, and an application can read its own tracks the same
 way. None of these keep the room joined: they stop once its last `Room`
 handle drops.
 
-For media, `room.watch(peer, name)`, from `iroh_live::media::RoomExt`, returns
+For media, `room.remote_broadcast(peer, name)`, from `iroh_live::media::RoomExt`, returns
 a `RemoteBroadcast` at once, without waiting for the member. A member can end
 a broadcast and publish it again before its announcement changes, and a
 session with it can fail, while the room state stays the same. The watched
@@ -206,7 +206,7 @@ such as one of `build_value`, apart from one whose catalog is late.
   media to each other member, so such rooms suit small groups.
 - Members send room broadcasts only to media relays they attached as
   trusted under the room's root
-  (`RelayConfig::with_trusted_root(ticket.room_id().prefix())`), which
+  (`MediaRelayConfig::with_trusted_root(ticket.room_id().prefix())`), which
   fan them out to larger
   rooms. Reads under the room's root then take the member's session or a
   trusted relay's, never a route another media relay announces at a room

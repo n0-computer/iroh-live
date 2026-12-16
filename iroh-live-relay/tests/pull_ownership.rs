@@ -137,10 +137,10 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
     publisher.shutdown().await;
 }
 
-/// A pull dials the publisher as a forwarder, so it is offered only `Granted` publications.
+/// A pull dials the publisher in the media relay role, so it is offered only `Granted` publications.
 #[tokio::test]
 #[serial]
-async fn a_pull_dials_the_publisher_as_a_forwarder() {
+async fn a_pull_dials_the_publisher_in_the_media_relay_role() {
     let (cluster, _driver) = cluster();
     let (publisher, cam) = publisher("cam").await;
     let relay = endpoint().await;
@@ -158,7 +158,7 @@ async fn a_pull_dials_the_publisher_as_a_forwarder() {
         .iter()
         .find(|session| session.peer() == relay.id())
         .expect("the relay's session");
-    assert!(session.request().is_forwarder());
+    assert!(session.request().is_media_relay());
 
     publisher.shutdown().await;
 }

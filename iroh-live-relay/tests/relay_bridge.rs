@@ -20,11 +20,11 @@ use iroh_live::{
     media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
 };
 use iroh_live_node::{
-    Audience, Error, LinkKind, Refusal, RelayConfig, RelayStatus, Source,
+    Audience, Error, LinkKind, MediaRelayConfig, MediaRelayMode, MediaRelayStatus, Refusal, Via,
     test_util::{TIMEOUT, TestNode, announcement, endpoint, retracted, step},
 };
 use iroh_live_relay::{
-    Config, OwnPaths, Relay, default_paths,
+    Config, OwnPathsFor, Relay, default_paths,
     pull::{Client, Pulls},
 };
 use moq_auth::{Algorithm, Key, KeySet};
@@ -168,10 +168,10 @@ async fn bridge(publisher: End, subscriber: End) {
             let sub_ep = endpoint().await;
             let node = iroh_live::Node::new(sub_ep.clone(), iroh_live::NodeConfig::default());
             let _link = node
-                .attach_relay(RelayConfig::iroh(relay.iroh_id))
+                .attach_relay(MediaRelayConfig::iroh(relay.iroh_id))
                 .expect("attach");
             let broadcast = step("subscribe timeout", async {
-                let subscription = node.subscribe(path.as_str()).source(Source::Relays).await?;
+                let subscription = node.subscribe(path.as_str()).via(Via::Relays).await?;
                 Ok::<_, iroh_live::node::Error>(subscription.remote_broadcast())
             })
             .await
@@ -304,7 +304,9 @@ async fn an_iroh_relay_url_requests_its_path() {
     let url = format!("iroh://{}/{name}", relay.iroh_id)
         .parse()
         .expect("a valid URL");
-    let link = node.attach_relay(RelayConfig::new(url)).expect("attach");
+    let link = node
+        .attach_relay(MediaRelayConfig::new(url))
+        .expect("attach");
     assert!(
         wait_for_broadcast(&pulled(&relay.cluster, &name), &name, true).await,
         "the relay did not pull the ticket the link URL names",
@@ -601,7 +603,7 @@ async fn a_relay_link_publishes_and_consumes() {
 
     let subscription = step(
         "subscribe timeout",
-        node.subscribe("anon/browser-stream").source(Source::Relays),
+        node.subscribe("anon/browser-stream").via(Via::Relays),
     )
     .await
     .expect("subscribe through the relay");
@@ -610,7 +612,7 @@ async fn a_relay_link_publishes_and_consumes() {
     let serving = subscription.serving_link().expect("a serving link");
     assert_eq!(serving.kind, LinkKind::Relay);
     // Detaching withdraws what the relay taught the route table.
-    let mut updates = node.origin().announced();
+    let mut updates = node.route_table().announced();
     let route = step("the relay's route never reached the table", async {
         loop {
             let update = updates.next().await.expect("origin closed");
@@ -623,7 +625,7 @@ async fn a_relay_link_publishes_and_consumes() {
     .await;
     assert!(route.cost().value() >= 10, "{route:?}");
     link.detach().await;
-    assert_eq!(link.status().get(), RelayStatus::Detached);
+    assert_eq!(link.status().get(), MediaRelayStatus::Detached);
     retracted(&mut updates, "anon/browser-stream").await;
 
     drop(broadcast);
@@ -680,7 +682,7 @@ async fn an_aborted_relay_stops_serving_iroh_clients() {
 
     let (client_endpoint, client) = relay_node().await;
     let (path, _cam) = publish_own(&client, "cam");
-    let link = connected(&client, RelayConfig::iroh(relay_id)).await;
+    let link = connected(&client, MediaRelayConfig::iroh(relay_id)).await;
     routed(&cluster.origin.consume(), &path).await;
     assert!(greeted(&client_endpoint, relay_id).await);
 
@@ -689,7 +691,7 @@ async fn an_aborted_relay_stops_serving_iroh_clients() {
     // The live session closes, and the link's redials are refused.
     let mut status = link.status();
     step("the relay session outlived its relay", async {
-        while status.get() == RelayStatus::Connected {
+        while status.get() == MediaRelayStatus::Connected {
             status.updated().await.expect("link gone");
         }
     })
@@ -697,7 +699,7 @@ async fn an_aborted_relay_stops_serving_iroh_clients() {
     assert!(!connects_soon(&link).await, "a redial got back in");
     let (_late_endpoint, late) = relay_node().await;
     let late_link = late
-        .attach_relay(RelayConfig::iroh(relay_id))
+        .attach_relay(MediaRelayConfig::iroh(relay_id))
         .expect("attach");
     assert!(!connects_soon(&late_link).await, "a new session got in");
     // The caller's own protocol still answers on the same router.
@@ -708,10 +710,10 @@ async fn an_aborted_relay_stops_serving_iroh_clients() {
 }
 
 /// Reports whether `link` connects within two seconds.
-async fn connects_soon(link: &iroh_live_node::RelayLink) -> bool {
+async fn connects_soon(link: &iroh_live_node::MediaRelayLink) -> bool {
     let mut status = link.status();
     tokio::time::timeout(Duration::from_secs(2), async {
-        while status.get() != RelayStatus::Connected {
+        while status.get() != MediaRelayStatus::Connected {
             status.updated().await.expect("link gone");
         }
     })
@@ -720,16 +722,19 @@ async fn connects_soon(link: &iroh_live_node::RelayLink) -> bool {
 }
 
 /// Attaches `node` to `relay` and waits for the link to connect.
-async fn attached(node: &iroh_live::Node, relay: &TestRelay) -> iroh_live_node::RelayLink {
-    connected(node, RelayConfig::iroh(relay.iroh_id)).await
+async fn attached(node: &iroh_live::Node, relay: &TestRelay) -> iroh_live_node::MediaRelayLink {
+    connected(node, MediaRelayConfig::iroh(relay.iroh_id)).await
 }
 
 /// Attaches `node` to the relay `config` names and waits for the link to connect.
-async fn connected(node: &iroh_live::Node, config: RelayConfig) -> iroh_live_node::RelayLink {
+async fn connected(
+    node: &iroh_live::Node,
+    config: MediaRelayConfig,
+) -> iroh_live_node::MediaRelayLink {
     let link = node.attach_relay(config).expect("attach");
     let mut status = link.status();
     step("the relay link never connected", async {
-        while status.get() != RelayStatus::Connected {
+        while status.get() != MediaRelayStatus::Connected {
             status.updated().await.expect("link gone");
         }
     })
@@ -763,7 +768,7 @@ async fn a_relay_served_subscription_carries_link_samples() {
         .expect("a valid broadcast name");
     let subscription = step(
         "subscribe timeout",
-        viewer.subscribe(ticket.path()).source(Source::Relays),
+        viewer.subscribe(ticket.path()).via(Via::Relays),
     )
     .await
     .expect("subscribe through the relay");
@@ -859,14 +864,14 @@ async fn shutdown_detaches_relay_links() {
     let (_endpoint, node) = relay_node().await;
     let link = attached(&node, &relay).await;
     let consume_only = node
-        .attach_relay(RelayConfig::iroh(relay.iroh_id).with_consume(false))
+        .attach_relay(MediaRelayConfig::iroh(relay.iroh_id).with_mode(MediaRelayMode::PublishOnly))
         .expect("attach");
 
     link.detach().await;
     // The detached link feeds nothing, so a relay subscribe fails.
     let err = step(
         "a relay subscribe with no consuming relay waited",
-        node.subscribe("anything").source(Source::Relays),
+        node.subscribe("anything").via(Via::Relays),
     )
     .await
     .expect_err("resolved without a relay");
@@ -875,7 +880,7 @@ async fn shutdown_detaches_relay_links() {
     let mut status = consume_only.status();
     step("shutdown hung", node.shutdown()).await;
     step("a relay link outlived its node's shutdown", async {
-        while status.get() != RelayStatus::Detached {
+        while status.get() != MediaRelayStatus::Detached {
             status.updated().await.expect("link gone");
         }
     })
@@ -1069,7 +1074,7 @@ async fn a_session_subscription_never_reads_a_relay_copying_the_identity() {
     let _writer = counter(publication.broadcast(), 0);
     let _alice_link = attached(&alice, &relay).await;
     let path = publication.path().as_str();
-    let identity = step("alice's identity", alice.origin().request(path, None))
+    let identity = step("alice's identity", alice.route_table().request(path, None))
         .await
         .expect("alice serves her path")
         .info()
@@ -1118,7 +1123,7 @@ async fn a_session_subscription_never_reads_a_relay_copying_the_identity() {
         "subscribe timeout",
         bob.subscribe(path)
             .from(alice_endpoint.id())
-            .source(Source::Direct),
+            .via(Via::Direct),
     )
     .await
     .expect("subscribe");
@@ -1234,9 +1239,7 @@ async fn the_shipped_relay_refuses_forged_paths() {
     group.finish().expect("finish");
     let subscription = step(
         "subscribe timeout",
-        viewer
-            .subscribe("anon/browser-stream")
-            .source(Source::Relays),
+        viewer.subscribe("anon/browser-stream").via(Via::Relays),
     )
     .await
     .expect("subscribe through the relay");
@@ -1501,7 +1504,7 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
 
     // Alice consumes through the relay, and the forged route is in her table.
     let link = attached(&alice.node, &relay).await;
-    routed(&alice.node.origin(), cam_path.as_str()).await;
+    routed(&alice.node.route_table(), cam_path.as_str()).await;
 
     let room_b = bob
         .rooms
@@ -1531,9 +1534,9 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
 }
 
 /// Returns the config of `relay` as a trusted media relay, with a token that publishes and reads under `room`.
-fn trusted_with_room_token(relay: &TestRelay, keys: &KeySet, room: &str) -> RelayConfig {
+fn trusted_with_room_token(relay: &TestRelay, keys: &KeySet, room: &str) -> MediaRelayConfig {
     let token = jwt(keys, claims(&[room], &[room]));
-    RelayConfig::iroh(relay.iroh_id)
+    MediaRelayConfig::iroh(relay.iroh_id)
         .with_trusted_root(room.parse().expect("a prefix"))
         .with_token(token.parse().expect("not empty"))
 }
@@ -1554,11 +1557,7 @@ async fn room_members_fan_out_through_a_trusted_relay_at_their_own_paths() {
 
     let alice_group = alice.peer_group(room).expect("a peer group");
     alice_group.set_members([bob.id()]);
-    let cam: iroh_live_node::Publication = alice
-        .publish("cam")
-        .to_peer_group(&alice_group)
-        .build()
-        .expect("publish");
+    let cam: iroh_live_node::Publication = alice_group.publish("cam").build().expect("publish");
     let _writer = counter(cam.broadcast(), 0);
     let _alice_link = alice
         .attach_relay(trusted_with_room_token(&relay, &keys, room))
@@ -1575,7 +1574,7 @@ async fn room_members_fan_out_through_a_trusted_relay_at_their_own_paths() {
     assert_eq!(cam_path, *cam.path());
     let subscription = step(
         "subscribe timeout",
-        bob.subscribe(cam_path).source(Source::Relays),
+        bob.subscribe(cam_path).via(Via::Relays),
     )
     .await
     .expect("subscribe through the trusted relay");
@@ -1629,7 +1628,9 @@ async fn an_iroh_url_presents_the_token_in_its_query() {
     )
     .parse()
     .expect("a url");
-    let _link = holder.attach_relay(RelayConfig::new(url)).expect("attach");
+    let _link = holder
+        .attach_relay(MediaRelayConfig::new(url))
+        .expect("attach");
     routed(&relay.cluster.origin.consume(), "tokens/cam").await;
 
     holder.shutdown().await;
@@ -1748,7 +1749,7 @@ async fn a_browser_with_a_signed_token_publishes_where_it_allows() {
 /// A client of either transport that publishes `studio/<name>-<transport>` with a JWT, kept while this lives.
 struct Studio {
     /// The iroh client's relay link, `None` for a browser.
-    link: Option<iroh_live_node::RelayLink>,
+    link: Option<iroh_live_node::MediaRelayLink>,
     _keep: Box<dyn std::any::Any>,
 }
 
@@ -1828,7 +1829,7 @@ async fn the_key_file_decides_both_transports_alike() {
     first.to_file(file.path()).expect("writes the set");
     tokio::time::sleep(FILE_CHECK + Duration::from_secs(1)).await;
     let live_link = live[1].link.as_ref().expect("an iroh client");
-    assert_eq!(live_link.status().get(), RelayStatus::Connected);
+    assert_eq!(live_link.status().get(), MediaRelayStatus::Connected);
 
     // The natural rotation: a set with the old key and a new one.
     let second = keyed();
@@ -1847,7 +1848,7 @@ async fn the_key_file_decides_both_transports_alike() {
     let stale = studios(&relay, "stale", &token(&first)).await;
     let stale_link = stale[1].link.as_ref().expect("an iroh client");
     let stale_statuses = record_statuses(stale_link);
-    status_becomes(stale_link, RelayStatus::Reconnecting).await;
+    status_becomes(stale_link, MediaRelayStatus::Reconnecting).await;
     for path in studio_paths("stale") {
         assert!(!routed_soon(&relay.cluster.origin, &path).await, "{path}");
     }
@@ -1862,7 +1863,7 @@ async fn the_key_file_decides_both_transports_alike() {
     for path in studio_paths("live") {
         gone(&relay, &path).await;
     }
-    status_becomes(live_link, RelayStatus::Reconnecting).await;
+    status_becomes(live_link, MediaRelayStatus::Reconnecting).await;
     let _gone = browser_publishing(&relay, "studio/gone", &token(&first)).await;
     assert!(!routed_soon(&relay.cluster.origin, "studio/gone").await);
 
@@ -1873,7 +1874,7 @@ async fn the_key_file_decides_both_transports_alike() {
     assert!(
         !seen
             .iter()
-            .any(|status| matches!(status, RelayStatus::Refused(_))),
+            .any(|status| matches!(status, MediaRelayStatus::Refused(_))),
         "a key file the relay could not use looked like a refusal: {seen:?}"
     );
 
@@ -1898,7 +1899,7 @@ async fn the_key_file_decides_both_transports_alike() {
         "the public reader was closed"
     );
     let after_link = after[1].link.as_ref().expect("an iroh client");
-    status_becomes(after_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    status_becomes(after_link, MediaRelayStatus::Refused(Refusal::Unauthorized)).await;
     let _new = studios(&relay, "new", &token(&rotated)).await;
     for path in studio_paths("new") {
         routed(&origin(), &path).await;
@@ -1931,7 +1932,7 @@ async fn an_iroh_clients_session_closes_when_its_token_expires() {
     // The redial presents the same expired token, which the relay refuses.
     retracted(&mut updates, "tokens/cam").await;
     assert!(!routed_soon(&relay.cluster.origin, "tokens/cam").await);
-    status_becomes(&link, RelayStatus::Refused(Refusal::Expired)).await;
+    status_becomes(&link, MediaRelayStatus::Refused(Refusal::Expired)).await;
 
     holder.shutdown().await;
 }
@@ -1988,15 +1989,17 @@ const DRAIN: Duration = Duration::from_secs(3);
 /// Asserts that `link` still serves `tokens/cam` through `relay`, and never dropped or was refused.
 async fn moved_without_a_drop(
     relay: &TestRelay,
-    link: &iroh_live_node::RelayLink,
+    link: &iroh_live_node::MediaRelayLink,
     statuses: &Statuses,
 ) {
     routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-    assert_eq!(link.status().get(), RelayStatus::Connected);
+    assert_eq!(link.status().get(), MediaRelayStatus::Connected);
     let seen = statuses.seen();
     assert!(
-        seen.iter()
-            .all(|status| matches!(status, RelayStatus::Connecting | RelayStatus::Connected)),
+        seen.iter().all(|status| matches!(
+            status,
+            MediaRelayStatus::Connecting | MediaRelayStatus::Connected
+        )),
         "the link dropped or was refused on its GOAWAY: {seen:?}"
     );
 }
@@ -2020,7 +2023,7 @@ async fn a_relay_link_keeps_its_session_when_the_node_publishes_outside_its_gran
         &relay,
         Some(jwt(&keys, claims(&["tokens"], &[""]))),
     );
-    status_becomes(&link, RelayStatus::Connected).await;
+    status_becomes(&link, MediaRelayStatus::Connected).await;
     routed(&relay.cluster.origin.consume(), "tokens/cam").await;
     assert!(
         !routed_soon(&relay.cluster.origin, "other/cam").await,
@@ -2043,7 +2046,7 @@ async fn a_relay_link_keeps_its_session_when_the_node_publishes_outside_its_gran
         "the relay link changed status: {:?}",
         status.get()
     );
-    assert_eq!(status.get(), RelayStatus::Connected);
+    assert_eq!(status.get(), MediaRelayStatus::Connected);
 
     holder.shutdown().await;
 }
@@ -2076,12 +2079,12 @@ async fn a_renewed_token_moves_an_iroh_link_without_a_refusal() {
     // Past the first token's expiry and the drain after it.
     tokio::time::sleep(Duration::from_secs(10)).await;
     routed(&relay.cluster.origin.consume(), "tokens/cam").await;
-    status_becomes(&link, RelayStatus::Connected).await;
+    status_becomes(&link, MediaRelayStatus::Connected).await;
     let seen = statuses.seen();
     assert!(
         !seen
             .iter()
-            .any(|status| matches!(status, RelayStatus::Refused(_))),
+            .any(|status| matches!(status, MediaRelayStatus::Refused(_))),
         "a renewed token's link reported a refusal: {seen:?}"
     );
     holder.shutdown().await;
@@ -2103,11 +2106,11 @@ async fn a_relay_link_waits_for_a_relay_that_is_down_at_attach() {
         .expect("publish");
     let _cam = counter(cam.broadcast(), 0);
     let link = holder
-        .attach_relay(RelayConfig::iroh(secret_key.public()))
+        .attach_relay(MediaRelayConfig::iroh(secret_key.public()))
         .expect("attach");
     let mut status = link.status();
     step("the first dial fails", async {
-        while status.get() != RelayStatus::Reconnecting {
+        while status.get() != MediaRelayStatus::Reconnecting {
             status.updated().await.expect("link gone");
         }
     })
@@ -2115,7 +2118,7 @@ async fn a_relay_link_waits_for_a_relay_that_is_down_at_attach() {
 
     let relay = TestRelay::shipped().secret_key(secret_key).start().await;
     step("the relay link connects once the relay is up", async {
-        while status.get() != RelayStatus::Connected {
+        while status.get() != MediaRelayStatus::Connected {
             status.updated().await.expect("link gone");
         }
     })
@@ -2148,7 +2151,7 @@ async fn a_private_relay_refuses_sessions_without_a_token() {
     let (_endpoint, client) = relay_node().await;
     let (own, _own) = publish_own(&client, "cam");
     let link = attach_with_token(&client, &relay, None);
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    status_becomes(&link, MediaRelayStatus::Refused(Refusal::Unauthorized)).await;
     assert!(!routed_soon(&relay.cluster.origin, &own).await);
     client.shutdown().await;
 }
@@ -2177,7 +2180,7 @@ async fn browser_at(
         .and_then(Result::ok)
 }
 
-/// With `--open-pulls` and a key, a browser pulls a ticket only with a token that reads the ticket's path.
+/// With `--auth-open-pulls` and a key, a browser pulls a ticket only with a token that reads the ticket's path.
 #[tokio::test]
 async fn a_browser_pulls_under_a_key_only_with_a_token_for_the_path() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2226,7 +2229,9 @@ async fn an_iroh_client_pulls_nothing_from_a_relay_without_a_key() {
     let url = format!("iroh://{}/{name}?jwt=anything", relay.iroh_id)
         .parse()
         .expect("a valid URL");
-    let _link = client.attach_relay(RelayConfig::new(url)).expect("attach");
+    let _link = client
+        .attach_relay(MediaRelayConfig::new(url))
+        .expect("attach");
     assert!(
         !routed_soon(&relay.cluster.origin, ticket.path().as_str()).await,
         "the relay pulled for an unverified token"
@@ -2296,7 +2301,7 @@ async fn reads(node: &iroh_live::Node, path: &str) -> bool {
 
 /// Reports whether `node` reads `path` through its media relay within `limit`.
 async fn reads_within(node: &iroh_live::Node, path: &str, limit: Duration) -> bool {
-    tokio::time::timeout(limit, node.subscribe(path).source(Source::Relays))
+    tokio::time::timeout(limit, node.subscribe(path).via(Via::Relays))
         .await
         .is_ok_and(|subscription| subscription.is_ok())
 }
@@ -2313,7 +2318,7 @@ async fn a_public_area_serves_sessions_without_a_token() {
     let (_publisher_endpoint, publisher) = relay_node().await;
     let _stage = publish_at(&publisher, "demo/stage");
     let (own, _own) = publish_own(&publisher, "cam");
-    let _publisher_link = connected(&publisher, RelayConfig::iroh(relay.iroh_id)).await;
+    let _publisher_link = connected(&publisher, MediaRelayConfig::iroh(relay.iroh_id)).await;
     routed(&relay.cluster.origin.consume(), "demo/stage").await;
     assert!(
         !routed_soon(&relay.cluster.origin, &own).await,
@@ -2342,7 +2347,7 @@ async fn a_public_area_serves_sessions_without_a_token() {
 
     // An iroh reader without a token reads the area and nothing else.
     let (_reader_endpoint, viewer) = relay_node().await;
-    let _viewer_link = connected(&viewer, RelayConfig::iroh(relay.iroh_id)).await;
+    let _viewer_link = connected(&viewer, MediaRelayConfig::iroh(relay.iroh_id)).await;
     assert!(reads(&viewer, "demo/stage").await);
     assert!(!reads_soon(&viewer, &own).await);
 
@@ -2356,13 +2361,13 @@ async fn public_own_paths_admit_publishing_and_no_reads() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let mut config = Config::default();
-    config.auth.own_paths = OwnPaths::Everyone;
+    config.auth.own_paths = OwnPathsFor::Everyone;
     let relay = TestRelay::with_config(config).keys(&keys).start().await;
 
     let (_endpoint, client) = relay_node().await;
     let (own, _own) = publish_own(&client, "cam");
     let _elsewhere = publish_at(&client, "demo/cam");
-    let _link = connected(&client, RelayConfig::iroh(relay.iroh_id)).await;
+    let _link = connected(&client, MediaRelayConfig::iroh(relay.iroh_id)).await;
     routed(&relay.cluster.origin.consume(), &own).await;
     assert!(!routed_soon(&relay.cluster.origin, "demo/cam").await);
 
@@ -2539,7 +2544,7 @@ async fn a_token_for_every_path_publishes_only_at_its_own_live_paths() {
 /// Returns the config of a private relay that takes a custom iroh policy, where clients publish at their own paths.
 fn for_a_custom_policy() -> Config {
     let mut config = Config::default();
-    config.auth.own_paths = OwnPaths::Everyone;
+    config.auth.own_paths = OwnPathsFor::Everyone;
     config.auth.public_subscribe = vec!["demo".parse().expect("a prefix")];
     config
 }
@@ -2577,13 +2582,17 @@ async fn a_custom_iroh_policy_closes_the_sessions_it_refuses() {
     contacts.write().expect("poisoned").remove(&alice.id());
     access.reauthorize_all();
     retracted(&mut updates, &alice_path).await;
-    status_becomes(&alice_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
-    assert_eq!(bob_link.status().get(), RelayStatus::Connected);
+    status_becomes(
+        &alice_link,
+        MediaRelayStatus::Refused(Refusal::Unauthorized),
+    )
+    .await;
+    assert_eq!(bob_link.status().get(), MediaRelayStatus::Connected);
 
     // A new policy decides the live sessions again by itself.
     access.set_iroh_policy(Closed).expect("a private relay");
     retracted(&mut updates, &bob_path).await;
-    status_becomes(&bob_link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    status_becomes(&bob_link, MediaRelayStatus::Refused(Refusal::Unauthorized)).await;
     alice.shutdown().await;
     bob.shutdown().await;
 }
@@ -2644,7 +2653,7 @@ async fn a_slow_decision_does_not_stall_a_live_session() {
         routed_soon(&relay.cluster.origin, &second).await,
         "the session stalled while its policy decided"
     );
-    assert_eq!(link.status().get(), RelayStatus::Connected);
+    assert_eq!(link.status().get(), MediaRelayStatus::Connected);
     client.shutdown().await;
 }
 
@@ -2672,7 +2681,7 @@ async fn a_new_expiry_alone_ends_a_live_session() {
     *expires.write().expect("poisoned") = Some(SystemTime::now() + Duration::from_secs(1));
     access.reauthorize_all();
     retracted(&mut updates, &path).await;
-    status_becomes(&link, RelayStatus::Refused(Refusal::Expired)).await;
+    status_becomes(&link, MediaRelayStatus::Refused(Refusal::Expired)).await;
     client.shutdown().await;
 }
 
@@ -2716,11 +2725,11 @@ fn attach_at_ticket(
     relay: &TestRelay,
     name: &str,
     token: Option<String>,
-) -> iroh_live_node::RelayLink {
+) -> iroh_live_node::MediaRelayLink {
     let url = format!("iroh://{}/{name}", relay.iroh_id)
         .parse()
         .expect("a valid URL");
-    let mut config = RelayConfig::new(url);
+    let mut config = MediaRelayConfig::new(url);
     if let Some(token) = token {
         config = config.with_token(token.parse().expect("not empty"));
     }
@@ -2752,7 +2761,7 @@ async fn an_iroh_client_pulls_with_a_token_for_the_ticket_path_only() {
     let _chain_link = attach_at_ticket(&chain_holder, &relay, &name, Some(chain));
     let subscription = step(
         "subscribe through the ticket",
-        chain_holder.subscribe(name.clone()).source(Source::Relays),
+        chain_holder.subscribe(name.clone()).via(Via::Relays),
     )
     .await
     .expect("the chain holder reads the mounted broadcast");
@@ -2841,7 +2850,7 @@ async fn a_session_policy_that_narrows_reads_keeps_a_chain_from_pulling() {
         .with_pull(prefix(&path));
     let chain = delegated_chain(&team, client.id(), capability, Duration::from_secs(600));
     let link = attach_at_ticket(&client, &relay, &name, Some(chain));
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    status_becomes(&link, MediaRelayStatus::Refused(Refusal::Unauthorized)).await;
     assert!(
         !routed_soon(&relay.cluster.origin, &path).await,
         "the relay pulled for a session its policy lets read nothing"
@@ -2916,7 +2925,7 @@ async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
 
     let (_endpoint, client) = relay_node().await;
     // Next to the pulled broadcast, which `live` covers when decided at the root.
-    let forged = live_path(ticket.peer(), "forged");
+    let forged = live_path(ticket.publisher(), "forged");
     let _forged = publish_at(&client, &forged);
     let _foreign = publish_at(
         &client,
@@ -2926,7 +2935,7 @@ async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
     let _link = attach_at_ticket(&client, &relay, &name, Some(token));
     let subscription = step(
         "subscribe through the ticket",
-        client.subscribe(name.clone()).source(Source::Relays),
+        client.subscribe(name.clone()).via(Via::Relays),
     )
     .await
     .expect("the client reads the mounted broadcast");
@@ -2968,7 +2977,7 @@ async fn a_ticket_session_with_a_token_for_every_path_gets_its_whole_grant() {
     publisher.shutdown().await;
 }
 
-/// With `--open-pulls` on a private relay, a session pulls only where the relay admits it to read.
+/// With `--auth-open-pulls` on a private relay, a session pulls only where the relay admits it to read.
 #[tokio::test]
 async fn open_pulls_on_a_private_relay_need_admission() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -3119,7 +3128,7 @@ async fn a_bad_token_never_falls_back_to_the_public_area() {
     let (_endpoint, client) = relay_node().await;
     let _cam = publish_at(&client, "demo/forged");
     let link = attach_with_token(&client, &relay, Some(forged));
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    status_becomes(&link, MediaRelayStatus::Refused(Refusal::Unauthorized)).await;
     assert!(!routed_soon(&relay.cluster.origin, "demo/forged").await);
     anonymous.shutdown().await;
     client.shutdown().await;
@@ -3173,7 +3182,7 @@ async fn a_chain_for_another_device_is_refused() {
 
     let _stolen_cam = publish_at(&thief, "tokens/stolen");
     let stolen = attach_with_token(&thief, &relay, Some(chain.clone()));
-    status_becomes(&stolen, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    status_becomes(&stolen, MediaRelayStatus::Refused(Refusal::Unauthorized)).await;
     assert!(!routed_soon(&relay.cluster.origin, "tokens/stolen").await);
     let _owned_cam = publish_at(&owner, "tokens/owned");
     let _owned = attach_with_token(&owner, &relay, Some(chain));
@@ -3229,7 +3238,7 @@ async fn a_ticket_whose_peer_does_not_own_its_path_is_refused() {
     let (path, _published) = publish_own(&mallory, "cam");
     let _push = connected(
         &mallory,
-        RelayConfig::iroh(relay.iroh_id).with_consume(false),
+        MediaRelayConfig::iroh(relay.iroh_id).with_mode(MediaRelayMode::PublishOnly),
     )
     .await;
     routed(&relay.cluster.origin.consume(), &path).await;
@@ -3241,8 +3250,10 @@ async fn a_ticket_whose_peer_does_not_own_its_path_is_refused() {
     let url = format!("iroh://{}/{name}", relay.iroh_id)
         .parse()
         .expect("a valid URL");
-    let link = viewer.attach_relay(RelayConfig::new(url)).expect("attach");
-    status_becomes(&link, RelayStatus::Refused(Refusal::Unauthorized)).await;
+    let link = viewer
+        .attach_relay(MediaRelayConfig::new(url))
+        .expect("attach");
+    status_becomes(&link, MediaRelayStatus::Refused(Refusal::Unauthorized)).await;
 
     let browser = moq_tokio::origin::spawn();
     let mut url = relay.url();

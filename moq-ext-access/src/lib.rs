@@ -6,9 +6,9 @@
 //! - [`Audience`]: who may see a publication, generic over the peer id.
 //! - [`PeerGroupId`]: identifies a peer group, a member list that shares the
 //!   paths under a root such as `rooms/<room id>`.
-//! - [`AudienceKind`]: a snapshot of an [`Audience`], with the current set of
+//! - [`ResolvedAudience`]: a snapshot of an [`Audience`], with the current set of
 //!   peers.
-//! - [`visible_paths`]: the paths a link may see, given its [`Viewer`].
+//! - [`visible_paths`]: the paths a link may see, given its [`LinkRole`].
 //! - [`policy`]: who may hold a session, and with which [`Grant`].
 //! - [`PathOwnership`]: says which peer owns a path, such as
 //!   `live/<peer id>/cam`.
@@ -16,8 +16,8 @@
 //! - [`check_rule`]: checks a [`PathOwnership`] rule before a node uses it.
 //! - [`may_claim`]: reports whether a node may let a peer publish at a path
 //!   beyond its grant.
-//! - [`FORWARDER_ROLE`]: marks a session that a forwarder dials, a peer that
-//!   passes what it reads on to other peers.
+//! - [`MEDIA_RELAY_ROLE`]: marks a session that a media relay dials, which
+//!   passes what it reads on to its clients.
 //!
 //! Many paths name their publisher, and a viewer takes a broadcast at
 //! `live/<peer id>/cam` as that peer's. A [`PathOwnership`] rule describes
@@ -67,6 +67,9 @@ impl<T: Clone + Eq + Ord + Hash + Debug + Display + Send + Sync + 'static> PeerI
 /// covers the path and every path beneath it, and the empty prefix covers
 /// everything. Nodes and media relays cut the publish half down to the peer's
 /// own paths with [`clamp_publish`].
+///
+/// This is the policy-level grant. A node derives moq's grant for each link
+/// from it and from the audiences of its publications.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
     /// The paths the peer may subscribe to.
@@ -340,10 +343,13 @@ impl SessionRequest {
             .map(|(_, value)| value.as_str())
     }
 
-    /// Reports whether the peer dialed as a [forwarder](FORWARDER_ROLE).
+    /// Reports whether the peer dialed with the [media relay role](MEDIA_RELAY_ROLE).
     #[must_use]
-    pub fn is_forwarder(&self) -> bool {
-        self.query(FORWARDER_ROLE.0) == Some(FORWARDER_ROLE.1)
+    pub fn is_media_relay(&self) -> bool {
+        matches!(
+            self.query(ROLE_QUERY_KEY),
+            Some(MEDIA_RELAY_ROLE | LEGACY_MEDIA_RELAY_ROLE)
+        )
     }
 
     /// Returns the token the peer presented.
@@ -370,15 +376,21 @@ impl SessionRequest {
     }
 }
 
-/// The query key and value, `role=forwarder`, that a forwarder adds to its SETUP path.
+/// The query key of the role a peer dials with, as in `role=media-relay` on its SETUP path.
+pub const ROLE_QUERY_KEY: &str = "role";
+
+/// The role value a node with the media relay role dials with.
 ///
-/// A *forwarder* is a peer that passes the broadcasts it reads on to other
-/// peers, as a media relay does. It would serve a publication meant for
-/// chosen peers to everyone it admits, so a node offers a forwarder's session
-/// only its [`Audience::Granted`] publications (see [`Viewer::Forwarder`]). A
-/// media relay that pulls the broadcast a ticket names dials the publisher
-/// with this role. [`SessionRequest::is_forwarder`] reads it.
-pub const FORWARDER_ROLE: (&str, &str) = ("role", "forwarder");
+/// A media relay passes the broadcasts it reads on to every client it
+/// admits. It would serve a publication meant for chosen peers to all of
+/// them, so a node offers a session dialed with this role only its
+/// [`Audience::Granted`] publications (see [`LinkRole::MediaRelay`]). A media
+/// relay that pulls the broadcast a ticket names dials the publisher with
+/// this role. [`SessionRequest::is_media_relay`] reads it.
+pub const MEDIA_RELAY_ROLE: &str = "media-relay";
+
+/// The earlier value of [`MEDIA_RELAY_ROLE`], which receivers still accept.
+pub const LEGACY_MEDIA_RELAY_ROLE: &str = "forwarder";
 
 /// Identifies a peer group on the node that holds it.
 ///
@@ -402,13 +414,13 @@ pub enum Audience<P: PeerId> {
     ///
     /// The publication holds the set: change it through a clone of the
     /// watchable. A node never offers such a publication to a media relay or
-    /// a [forwarder](FORWARDER_ROLE), since either serves what it reads to
+    /// a session with the [media relay role](MEDIA_RELAY_ROLE), since either serves what it reads to
     /// everyone it admits.
     ///
     /// Still, never put a media relay's endpoint id in the set. A relay that
     /// dials as an ordinary peer would then see the publication, and so would
-    /// a forwarder that reads from an older publisher that does not know the
-    /// forwarder role.
+    /// a media relay that reads from an older publisher that does not know
+    /// the [`MEDIA_RELAY_ROLE`] value.
     Peers(n0_watcher::Watchable<BTreeSet<P>>),
     /// Only the current members of the peer group with this id.
     ///
@@ -443,16 +455,16 @@ impl<P: PeerId> Default for Audience<P> {
     }
 }
 
-/// An [`Audience`] as a registry keeps it: the current set, not its watcher.
+/// An [`Audience`] resolved as of now: its current peer set, not the watcher that changes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AudienceKind<P: PeerId> {
+pub enum ResolvedAudience<P: PeerId> {
     /// See [`Audience::Granted`].
     Granted,
     /// The current peers of an [`Audience::Peers`] or members of an [`Audience::PeerGroup`].
     Peers(BTreeSet<P>),
 }
 
-impl<P: PeerId> AudienceKind<P> {
+impl<P: PeerId> ResolvedAudience<P> {
     /// Returns a snapshot of `audience`, with `members` looking up a peer group's members.
     ///
     /// `members` is called only for an [`Audience::PeerGroup`], with its id.
@@ -464,14 +476,14 @@ impl<P: PeerId> AudienceKind<P> {
     /// ```
     /// use std::collections::BTreeSet;
     ///
-    /// use moq_ext_access::{Audience, AudienceKind, PeerGroupId};
+    /// use moq_ext_access::{Audience, PeerGroupId, ResolvedAudience};
     ///
     /// let audience: Audience<&str> = Audience::peers(["bob"]);
-    /// let kind = AudienceKind::of(&audience, |_| BTreeSet::new());
-    /// assert_eq!(kind, AudienceKind::Peers(BTreeSet::from(["bob"])));
+    /// let kind = ResolvedAudience::of(&audience, |_| BTreeSet::new());
+    /// assert_eq!(kind, ResolvedAudience::Peers(BTreeSet::from(["bob"])));
     /// let group: Audience<&str> = Audience::PeerGroup(PeerGroupId(1));
-    /// let kind = AudienceKind::of(&group, |_| BTreeSet::from(["alice"]));
-    /// assert_eq!(kind, AudienceKind::Peers(BTreeSet::from(["alice"])));
+    /// let kind = ResolvedAudience::of(&group, |_| BTreeSet::from(["alice"]));
+    /// assert_eq!(kind, ResolvedAudience::Peers(BTreeSet::from(["alice"])));
     /// ```
     #[must_use]
     pub fn of(audience: &Audience<P>, members: impl FnOnce(&PeerGroupId) -> BTreeSet<P>) -> Self {
@@ -506,16 +518,17 @@ pub enum LinkKind {
 /// The link that [`visible_paths`] works out the visible publications for.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum Viewer<'a, P: PeerId> {
+pub enum LinkRole<'a, P: PeerId> {
     /// A session with this peer, dialed or accepted.
     Direct(&'a P),
-    /// A media relay, which gets the [`Audience::Granted`] publications.
-    Relay,
-    /// A session this peer dialed as a [forwarder](FORWARDER_ROLE).
+    /// A media relay this node attached, which gets the [`Audience::Granted`] publications.
+    MediaRelayLink,
+    /// A session that this peer, a media relay, dialed with the [media relay role](MEDIA_RELAY_ROLE).
     ///
-    /// It sees only [`Audience::Granted`] publications, as a media relay
-    /// does, and only within the session's grant.
-    Forwarder(&'a P),
+    /// It is a direct session ([`LinkKind::Direct`]) that sees only
+    /// [`Audience::Granted`] publications, as a media relay link does, and
+    /// only within the session's grant.
+    MediaRelay(&'a P),
 }
 
 /// Says which peer owns a path, and which paths each peer owns.
@@ -525,7 +538,8 @@ pub enum Viewer<'a, P: PeerId> {
 /// there. A rule describes such a convention for the paths under its
 /// [`domain`](Self::domain), here `live`. [`owner_of`](Self::owner_of) names
 /// the peer whose id follows `live/`, and [`owned_paths`](Self::owned_paths)
-/// returns `live/<peer id>` for each peer: its *own paths*.
+/// returns `live/<peer id>` for each peer, cut to the prefixes it is asked
+/// about: its *own paths*.
 ///
 /// Inside the domain a peer publishes only at its own paths, whatever its
 /// grant says, since nodes and media relays cut every publish grant with
@@ -535,9 +549,8 @@ pub enum Viewer<'a, P: PeerId> {
 /// An implementation must keep two promises:
 ///
 /// - The methods agree: [`owner_of`](Self::owner_of) of a path that
-///   [`owned_paths`](Self::owned_paths) or
-///   [`owned_paths_in`](Self::owned_paths_in) gives a peer names that peer
-///   or no one.
+///   [`owned_paths`](Self::owned_paths) gives a peer names that peer or
+///   no one.
 /// - Ownership extends to sub-paths: every path beneath a path a peer owns
 ///   belongs to that peer or to no one. A grant is a set of prefixes, so a
 ///   peer that may publish at a path may publish beneath it too. A rule that
@@ -564,8 +577,9 @@ pub enum Viewer<'a, P: PeerId> {
 ///         Prefixes::from("live".parse::<Prefix>().expect("a prefix"))
 ///     }
 ///
-///     fn owned_paths(&self, peer: &String) -> Prefixes {
+///     fn owned_paths(&self, peer: &String, within: &Prefixes) -> Prefixes {
 ///         Prefixes::from(format!("live/{peer}").parse::<Prefix>().expect("a prefix"))
+///             .intersect(within)
 ///     }
 ///
 ///     fn owner_of(&self, path: &str) -> Option<String> {
@@ -577,7 +591,11 @@ pub enum Viewer<'a, P: PeerId> {
 /// let bob = "bob".to_owned();
 /// assert_eq!(Live.owner_of("live/bob/cam"), Some(bob.clone()));
 /// let publish: Prefixes = ["live".parse()?, "studio".parse()?].into_iter().collect();
-/// let kept = clamp_publish(&publish, &Live.domain(), &Live.owned_paths(&bob));
+/// let kept = clamp_publish(
+///     &publish,
+///     &Live.domain(),
+///     &Live.owned_paths(&bob, &Prefixes::all()),
+/// );
 /// assert!(kept.matches("live/bob/cam") && kept.matches("studio/cam"));
 /// assert!(!kept.matches("live/carol/cam"));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -586,26 +604,22 @@ pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
     /// Returns the prefixes under which this rule decides who owns a path.
     fn domain(&self) -> Prefixes;
 
-    /// Returns the prefixes `peer` owns, all inside the [`domain`](Self::domain).
+    /// Returns the prefixes `peer` owns inside `within`, all inside the [`domain`](Self::domain).
     ///
-    /// Leaves out own paths that no prefix set can list, which
-    /// [`owned_paths_in`](Self::owned_paths_in) returns.
-    fn owned_paths(&self, peer: &P) -> Prefixes;
+    /// A rule whose own paths need a root, such as `rooms/<room id>/<peer
+    /// id>` in every room, gives them only beneath a prefix of `within` that
+    /// names the root: `rooms/abc` yields `rooms/abc/<peer id>`, and
+    /// [`Prefixes::all`] yields none there. Nodes and media relays pass a
+    /// peer's publish grant as `within`, and pass [`Prefixes::all`] to ask
+    /// for the own paths that need no root.
+    fn owned_paths(&self, peer: &P, within: &Prefixes) -> Prefixes;
 
-    /// Returns the prefixes `peer` owns beneath the prefixes of `within`.
+    /// Returns [`owned_paths`](Self::owned_paths) cut to the [`domain`](Self::domain).
     ///
-    /// Nodes and media relays pass the peer's publish grant as `within`. This
-    /// matters for a rule that cannot list a peer's own paths, such as
-    /// `rooms/<room id>/<peer id>`, where a peer owns a path in every room
-    /// and a prefix set holds no wildcard for the room. Such a rule returns
-    /// nothing from [`owned_paths`](Self::owned_paths), and here returns
-    /// `rooms/abc/<peer id>` for a grant that names `rooms/abc`.
-    ///
-    /// The result lies inside `within` and the [`domain`](Self::domain). The
-    /// default returns the part of [`owned_paths`](Self::owned_paths) beneath
-    /// `within`.
-    fn owned_paths_in(&self, peer: &P, within: &Prefixes) -> Prefixes {
-        self.owned_paths(peer).intersect(within)
+    /// Grants extend with this, so a rule that names own paths outside its
+    /// domain, which the clamp would leave uncut, fails closed.
+    fn owned_paths_in_domain(&self, peer: &P, within: &Prefixes) -> Prefixes {
+        self.owned_paths(peer, within).intersect(&self.domain())
     }
 
     /// Returns the peer that owns `path`, or `None` if no peer does or it lies outside the domain.
@@ -626,12 +640,8 @@ impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
         (**self).domain()
     }
 
-    fn owned_paths(&self, peer: &P) -> Prefixes {
-        (**self).owned_paths(peer)
-    }
-
-    fn owned_paths_in(&self, peer: &P, within: &Prefixes) -> Prefixes {
-        (**self).owned_paths_in(peer, within)
+    fn owned_paths(&self, peer: &P, within: &Prefixes) -> Prefixes {
+        (**self).owned_paths(peer, within)
     }
 
     fn owner_of(&self, path: &str) -> Option<P> {
@@ -656,15 +666,9 @@ impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (
         domain
     }
 
-    fn owned_paths(&self, peer: &P) -> Prefixes {
-        let mut owned = self.0.owned_paths(peer);
-        owned.extend(self.1.owned_paths(peer).iter().cloned());
-        owned
-    }
-
-    fn owned_paths_in(&self, peer: &P, within: &Prefixes) -> Prefixes {
-        let mut owned = self.0.owned_paths_in(peer, within);
-        owned.extend(self.1.owned_paths_in(peer, within).iter().cloned());
+    fn owned_paths(&self, peer: &P, within: &Prefixes) -> Prefixes {
+        let mut owned = self.0.owned_paths(peer, within);
+        owned.extend(self.1.owned_paths(peer, within).iter().cloned());
         owned
     }
 
@@ -712,13 +716,15 @@ pub enum RuleError {
 ///
 /// [`clamp_publish`] cuts grants only inside the rule's domain, so the domain
 /// must cover every path the rule gives a peer. The check looks at the own
-/// paths of `sample`, any peer id, and so misses a rule that gives other
-/// peers paths of another shape. A pair must also combine rules whose domains
-/// do not overlap.
+/// paths of one `peer`, so it catches a rule whose own paths have the same
+/// shape for every peer. Grants gain only the own paths inside the domain
+/// ([`PathOwnership::owned_paths_in_domain`]), so a rule that gives another
+/// peer paths outside it fails closed. A pair must also combine rules whose
+/// domains do not overlap.
 ///
 /// # Errors
 ///
-/// Fails with [`RuleError::OwnPathsOutsideDomain`] if `sample` owns paths
+/// Fails with [`RuleError::OwnPathsOutsideDomain`] if `peer` owns paths
 /// outside the domain, and with [`RuleError::OverlappingParts`] if the
 /// domains of a pair overlap.
 ///
@@ -738,9 +744,12 @@ pub enum RuleError {
 /// ```
 pub fn check_rule<P: PeerId>(
     rule: &(impl PathOwnership<P> + ?Sized),
-    sample: &P,
+    peer: &P,
 ) -> Result<(), RuleError> {
-    if !rule.domain().covers(&rule.owned_paths(sample)) {
+    if !rule
+        .domain()
+        .covers(&rule.owned_paths(peer, &Prefixes::all()))
+    {
         return Err(n0_error::e!(RuleError::OwnPathsOutsideDomain));
     }
     if let Some((first, second)) = rule.overlapping_parts() {
@@ -773,7 +782,7 @@ impl<P: PeerId> PathOwnership<P> for Reserved {
         Prefixes::from(self.0.clone())
     }
 
-    fn owned_paths(&self, _peer: &P) -> Prefixes {
+    fn owned_paths(&self, _peer: &P, _within: &Prefixes) -> Prefixes {
         Prefixes::new()
     }
 
@@ -791,12 +800,13 @@ impl<P: PeerId> PathOwnership<P> for Reserved {
 /// peer's [`owned_paths`](PathOwnership::owned_paths).
 ///
 /// The second condition leaves out the paths that only
-/// [`owned_paths_in`](PathOwnership::owned_paths_in) returns, such as a
+/// [`owned_paths`](PathOwnership::owned_paths) returns, such as a
 /// member's path under `rooms/<room id>`. A member publishes there over its
 /// own session, never through a claim.
 #[must_use]
 pub fn may_claim<P: PeerId>(rule: &(impl PathOwnership<P> + ?Sized), peer: &P, path: &str) -> bool {
-    rule.owner_of(path).as_ref() == Some(peer) && rule.owned_paths(peer).matches(path)
+    rule.owner_of(path).as_ref() == Some(peer)
+        && rule.owned_paths(peer, &Prefixes::all()).matches(path)
 }
 
 /// Returns `publish` cut so that, inside `domain`, it covers only `own`.
@@ -833,13 +843,13 @@ pub fn clamp_publish(publish: &Prefixes, domain: &Prefixes, own: &Prefixes) -> P
         .collect()
 }
 
-/// Returns the paths of `publications` that `viewer` may see, as prefixes.
+/// Returns the paths of `publications` that the link with `role` may see, as prefixes.
 ///
 /// A publication is visible when the link's `grant` covers its path and its
-/// audience includes the link. A media relay or a forwarder sees only
+/// audience includes the link. A media relay, attached or dialing, sees only
 /// `Granted` publications, and a direct link is in a `Peers` audience when
 /// its peer is in the set. A peer group's audience arrives here as `Peers`,
-/// see [`AudienceKind::of`].
+/// see [`ResolvedAudience::of`].
 ///
 /// A moq grant is a set of prefixes, each covering its whole subtree, so a
 /// visible publication with a hidden one beneath it is left out too: listing
@@ -851,13 +861,13 @@ pub fn clamp_publish(publish: &Prefixes, domain: &Prefixes, own: &Prefixes) -> P
 /// granted them one by one.
 #[must_use]
 pub fn visible_paths<'a, P: PeerId>(
-    publications: impl IntoIterator<Item = (&'a str, &'a AudienceKind<P>)>,
+    publications: impl IntoIterator<Item = (&'a str, &'a ResolvedAudience<P>)>,
     grant: &Grant,
-    viewer: Viewer<'_, P>,
+    role: LinkRole<'_, P>,
 ) -> Prefixes {
     let (shown, hidden): (Vec<_>, Vec<_>) = publications
         .into_iter()
-        .partition(|(path, audience)| visible(path, audience, grant, &viewer));
+        .partition(|(path, audience)| visible(path, audience, grant, &role));
     shown
         .into_iter()
         .filter_map(|(path, _)| path.parse::<Prefix>().ok())
@@ -868,17 +878,17 @@ pub fn visible_paths<'a, P: PeerId>(
 /// Reports whether a publication at `path` for `audience` belongs on a link.
 fn visible<P: PeerId>(
     path: &str,
-    audience: &AudienceKind<P>,
+    audience: &ResolvedAudience<P>,
     grant: &Grant,
-    viewer: &Viewer<'_, P>,
+    role: &LinkRole<'_, P>,
 ) -> bool {
     if !grant.allows_subscribe(path) {
         return false;
     }
-    match (audience, viewer) {
-        (AudienceKind::Granted, _) => true,
-        (AudienceKind::Peers(peers), Viewer::Direct(peer)) => peers.contains(*peer),
-        (AudienceKind::Peers(_), Viewer::Relay | Viewer::Forwarder(_)) => false,
+    match (audience, role) {
+        (ResolvedAudience::Granted, _) => true,
+        (ResolvedAudience::Peers(peers), LinkRole::Direct(peer)) => peers.contains(*peer),
+        (ResolvedAudience::Peers(_), LinkRole::MediaRelayLink | LinkRole::MediaRelay(_)) => false,
     }
 }
 
@@ -895,12 +905,13 @@ mod tests {
             Prefixes::from(self.0.parse::<Prefix>().expect("prefix"))
         }
 
-        fn owned_paths(&self, peer: &String) -> Prefixes {
+        fn owned_paths(&self, peer: &String, within: &Prefixes) -> Prefixes {
             Prefixes::from(
                 format!("{}/{peer}", self.0)
                     .parse::<Prefix>()
                     .expect("prefix"),
             )
+            .intersect(within)
         }
 
         fn owner_of(&self, path: &str) -> Option<String> {
@@ -914,7 +925,7 @@ mod tests {
     fn a_pair_of_rules_is_their_union() {
         let both = (Under("live"), Arc::new(Under("rooms")));
         let bob = "bob".to_owned();
-        let scope = both.owned_paths(&bob);
+        let scope = both.owned_paths(&bob, &Prefixes::all());
         assert!(scope.matches("live/bob/cam"));
         assert!(scope.matches("rooms/bob/cam"));
         assert!(!scope.matches("live/carol/cam"));
@@ -941,7 +952,7 @@ mod tests {
     fn the_clamp_keeps_each_peer_to_its_own_paths_inside_the_domain() {
         let rule = (Under("live"), Reserved("rooms".parse().expect("prefix")));
         let domain = rule.domain();
-        let own = rule.owned_paths(&"bob".to_owned());
+        let own = rule.owned_paths(&"bob".to_owned(), &Prefixes::all());
         let prefixes = |list: &[&str]| -> Prefixes {
             list.iter()
                 .map(|prefix| prefix.parse::<Prefix>().expect("prefix"))
@@ -976,7 +987,7 @@ mod tests {
             Prefixes::from(self.0.parse::<Prefix>().expect("prefix"))
         }
 
-        fn owned_paths(&self, _peer: &String) -> Prefixes {
+        fn owned_paths(&self, _peer: &String, _within: &Prefixes) -> Prefixes {
             Prefixes::new()
         }
 
@@ -1011,15 +1022,15 @@ mod tests {
         let bob = "bob".to_owned();
         let live = Under("live");
         assert_eq!(
-            live.owned_paths_in(&bob, &Prefixes::all()),
+            live.owned_paths(&bob, &Prefixes::all()),
             prefix_set(&["live/bob"])
         );
         assert_eq!(
-            live.owned_paths_in(&bob, &prefix_set(&["live/bob/cam", "studio"])),
+            live.owned_paths(&bob, &prefix_set(&["live/bob/cam", "studio"])),
             prefix_set(&["live/bob/cam"])
         );
         assert!(
-            live.owned_paths_in(&bob, &prefix_set(&["live/carol"]))
+            live.owned_paths(&bob, &prefix_set(&["live/carol"]))
                 .is_empty()
         );
     }
@@ -1031,7 +1042,11 @@ mod tests {
         assert!(domain.matches("live/x") && domain.matches("rooms/x"));
         assert!(!domain.matches("other/x"));
         assert_eq!(both.owner_of("rooms/bob/cam"), None);
-        assert!(!both.owned_paths(&"bob".to_owned()).matches("rooms/bob/cam"));
+        assert!(
+            !both
+                .owned_paths(&"bob".to_owned(), &Prefixes::all())
+                .matches("rooms/bob/cam")
+        );
     }
 
     #[test]
@@ -1044,13 +1059,14 @@ mod tests {
     }
 
     #[test]
-    fn the_forwarder_role_rides_the_setup_path() {
-        assert!(SessionRequest::new("/?role=forwarder").is_forwarder());
-        assert!(SessionRequest::new("/studio?jwt=t&role=forwarder").is_forwarder());
-        assert!(!SessionRequest::new("/studio?role=viewer").is_forwarder());
-        assert!(!SessionRequest::new("/studio").is_forwarder());
-        let (key, value) = FORWARDER_ROLE;
-        assert!(SessionRequest::new(&format!("/studio?{key}={value}")).is_forwarder());
+    fn the_media_relay_role_rides_the_setup_path() {
+        assert!(SessionRequest::new("/?role=media-relay").is_media_relay());
+        assert!(SessionRequest::new("/studio?jwt=t&role=media-relay").is_media_relay());
+        assert!(SessionRequest::new("/studio?role=forwarder").is_media_relay());
+        assert!(!SessionRequest::new("/studio?role=viewer").is_media_relay());
+        assert!(!SessionRequest::new("/studio").is_media_relay());
+        let url = format!("/studio?{ROLE_QUERY_KEY}={MEDIA_RELAY_ROLE}");
+        assert!(SessionRequest::new(&url).is_media_relay());
     }
 
     #[test]
@@ -1128,48 +1144,48 @@ mod tests {
     #[test]
     fn visibility_follows_grant_audience_and_link() {
         let grant = Grant::everything();
-        let granted = AudienceKind::<String>::Granted;
-        let peers = AudienceKind::Peers(BTreeSet::from(["a".to_string()]));
+        let granted = ResolvedAudience::<String>::Granted;
+        let peers = ResolvedAudience::Peers(BTreeSet::from(["a".to_string()]));
         let a = "a".to_string();
         let b = "b".to_string();
-        assert!(visible("p", &granted, &grant, &Viewer::Direct(&b)));
-        assert!(visible("p", &peers, &grant, &Viewer::Direct(&a)));
-        assert!(!visible("p", &peers, &grant, &Viewer::Direct(&b)));
-        assert!(visible("p", &granted, &grant, &Viewer::Relay));
-        assert!(!visible("p", &peers, &grant, &Viewer::Relay));
+        assert!(visible("p", &granted, &grant, &LinkRole::Direct(&b)));
+        assert!(visible("p", &peers, &grant, &LinkRole::Direct(&a)));
+        assert!(!visible("p", &peers, &grant, &LinkRole::Direct(&b)));
+        assert!(visible("p", &granted, &grant, &LinkRole::MediaRelayLink));
+        assert!(!visible("p", &peers, &grant, &LinkRole::MediaRelayLink));
         let none = Grant::nothing();
-        assert!(!visible("p", &granted, &none, &Viewer::Direct(&a)));
+        assert!(!visible("p", &granted, &none, &LinkRole::Direct(&a)));
     }
 
     #[test]
-    fn a_forwarder_sees_granted_but_never_peers_publications() {
+    fn a_media_relay_role_sees_granted_but_never_peers_publications() {
         let grant = Grant::everything();
         let a = "a".to_string();
-        let peers = AudienceKind::Peers(BTreeSet::from([a.clone()]));
-        assert!(!visible("p", &peers, &grant, &Viewer::Forwarder(&a)));
+        let peers = ResolvedAudience::Peers(BTreeSet::from([a.clone()]));
+        assert!(!visible("p", &peers, &grant, &LinkRole::MediaRelay(&a)));
         assert!(visible(
             "p",
-            &AudienceKind::Granted,
+            &ResolvedAudience::Granted,
             &grant,
-            &Viewer::Forwarder(&a)
+            &LinkRole::MediaRelay(&a)
         ));
         assert!(!visible(
             "p",
-            &AudienceKind::Granted,
+            &ResolvedAudience::Granted,
             &Grant::nothing(),
-            &Viewer::Forwarder(&a)
+            &LinkRole::MediaRelay(&a)
         ));
     }
 
     #[test]
     fn visible_paths_list_exactly_what_a_link_sees() {
-        let granted = AudienceKind::<String>::Granted;
-        let peers = AudienceKind::Peers(BTreeSet::from(["a".to_string()]));
+        let granted = ResolvedAudience::<String>::Granted;
+        let peers = ResolvedAudience::Peers(BTreeSet::from(["a".to_string()]));
         let publications = [("live/x/public", &granted), ("live/x/secret", &peers)];
         let grant = Grant::everything();
         let (a, b) = ("a".to_string(), "b".to_string());
 
-        let for_a = visible_paths(publications, &grant, Viewer::Direct(&a));
+        let for_a = visible_paths(publications, &grant, LinkRole::Direct(&a));
         assert!(for_a.matches("live/x/public"));
         assert!(for_a.matches("live/x/secret"));
         assert!(
@@ -1177,19 +1193,19 @@ mod tests {
             "a path nobody published here"
         );
 
-        let for_b = visible_paths(publications, &grant, Viewer::Direct(&b));
+        let for_b = visible_paths(publications, &grant, LinkRole::Direct(&b));
         assert!(for_b.matches("live/x/public"));
         assert!(!for_b.matches("live/x/secret"));
 
-        let relay = visible_paths(publications, &grant, Viewer::Relay);
+        let relay = visible_paths(publications, &grant, LinkRole::MediaRelayLink);
         assert!(relay.matches("live/x/public"));
         assert!(!relay.matches("live/x/secret"));
     }
 
     #[test]
     fn visible_paths_leave_out_a_publication_above_a_hidden_one() {
-        let granted = AudienceKind::<String>::Granted;
-        let peers = AudienceKind::Peers(BTreeSet::from(["a".to_string()]));
+        let granted = ResolvedAudience::<String>::Granted;
+        let peers = ResolvedAudience::Peers(BTreeSet::from(["a".to_string()]));
         let publications = [
             ("live/x", &granted),
             ("live/x/secret", &peers),
@@ -1198,10 +1214,10 @@ mod tests {
         let grant = Grant::everything();
         let (a, b) = ("a".to_string(), "b".to_string());
 
-        let for_a = visible_paths(publications, &grant, Viewer::Direct(&a));
+        let for_a = visible_paths(publications, &grant, LinkRole::Direct(&a));
         assert!(for_a.matches("live/x") && for_a.matches("live/x/secret"));
 
-        let for_b = visible_paths(publications, &grant, Viewer::Direct(&b));
+        let for_b = visible_paths(publications, &grant, LinkRole::Direct(&b));
         assert!(
             !for_b.matches("live/x"),
             "its prefix would cover the hidden path"

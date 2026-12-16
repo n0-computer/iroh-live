@@ -104,22 +104,22 @@ impl RoomId {
 
     /// Returns `rooms/<room id>` as a [`Prefix`], to trust a media relay with the room.
     ///
-    /// Pass it to [`RelayConfig::with_trusted_root`] to send the room's
+    /// Pass it to [`MediaRelayConfig::with_trusted_root`] to send the room's
     /// broadcasts through that media relay, as the [crate docs](crate)
     /// describe.
     ///
-    /// [`RelayConfig::with_trusted_root`]: iroh_live_node::RelayConfig::with_trusted_root
+    /// [`MediaRelayConfig::with_trusted_root`]: iroh_live_node::MediaRelayConfig::with_trusted_root
     ///
     /// # Examples
     ///
     /// ```
-    /// use iroh_live_node::RelayConfig;
+    /// use iroh_live_node::MediaRelayConfig;
     /// use iroh_live_rooms::RoomTicket;
     ///
     /// let relay = iroh::SecretKey::generate().public();
     /// let room_id = RoomTicket::generate().room_id();
-    /// let config = RelayConfig::iroh(relay).with_trusted_root(room_id.prefix());
-    /// assert!(config.trusted_roots.matches(room_id.root().as_str()));
+    /// let config = MediaRelayConfig::iroh(relay).with_trusted_root(room_id.prefix());
+    /// # drop(config);
     /// ```
     #[must_use]
     pub fn prefix(&self) -> Prefix {

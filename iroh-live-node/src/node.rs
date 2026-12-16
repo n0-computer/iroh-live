@@ -23,8 +23,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, trace, warn};
 
 use crate::{
-    BroadcastTicket, ConnectOptions, Direction, Error, Grant, LinkId, LivePaths, PathConvention,
-    PublishBuilder, RelayConfig, RelayLink, Session, SubscribeBuilder,
+    BroadcastTicket, ConnectOpts, Direction, Error, Grant, LinkId, LivePaths, MediaRelayConfig,
+    MediaRelayLink, PathConvention, PublishBuilder, Session, SubscribeBuilder,
     actor::{Actor, ActorMessage},
     admission,
     handshake::SessionParts,
@@ -47,49 +47,20 @@ const ACTOR_INBOX: usize = 16;
 #[derive(Clone, derive_more::Debug)]
 #[non_exhaustive]
 pub struct NodeConfig {
-    /// Decides which peers may hold a session with the node, and with which grant.
-    ///
-    /// The node asks it when it accepts a session, after the peer's MoQ
-    /// SETUP, and before it dials a peer. A rejection closes an accepted
-    /// session with the rejection's code, and fails a dial with
-    /// [`Error::Rejected`]. Each session is decided on its own, with the
-    /// request and token it opened with, so a peer's second session asks
-    /// the policy again.
-    ///
-    /// The node asks again about a live session when its authorization
-    /// expires and on [`Node::reauthorize`], with
-    /// [`Event::Reauthorize`](policy::Event::Reauthorize). An expired
-    /// session may do nothing until the new decision applies.
-    ///
-    /// `None` is [`policy::Open`] with [`Grant::subscribe_only`]: every peer
-    /// may subscribe to anything and publish nothing.
-    pub policy: Option<Arc<dyn DynPolicy<EndpointId>>>,
-    /// How long the node waits for each decision of its policy.
-    ///
-    /// A decision that takes longer is a rejection with
-    /// [`moq_net::SessionError::Timeout`]. The default is [`DECIDE_TIMEOUT`]. Raise it
-    /// when a person answers, as with a [`policy::Queue`].
-    ///
-    /// When the node asks again about a live session, a timeout or a full
-    /// queue ([`moq_net::SessionError::TooManyRequests`]) is no rejection: the
-    /// session keeps its authorization, and the node asks again later.
-    pub decide_timeout: Duration,
-    /// A route table to use instead of a new one, such as a media relay's cluster origin.
-    ///
-    /// The caller runs its driver. The node serves its links only the table's
-    /// local view, which hides the routes of handles tagged
-    /// [`Link::Peer`](origin::Link::Peer) or
-    /// [`Link::Upstream`](origin::Link::Upstream). `None` creates a new table
-    /// with a moq node id of its own.
+    /// Decides which peers may hold a session with the node, set by [`with_policy`](Self::with_policy).
+    policy: Option<Arc<dyn DynPolicy<EndpointId>>>,
+    /// How long the node waits for each decision of its policy, set by [`with_decide_timeout`](Self::with_decide_timeout).
+    decide_timeout: Duration,
+    /// A route table to use instead of a new one, set by [`with_route_table`](Self::with_route_table).
     #[debug("{}", table.is_some())]
-    pub table: Option<origin::Producer>,
+    table: Option<origin::Producer>,
     /// The convention that names this node's broadcasts, set by [`with_paths`](Self::with_paths).
     #[debug("{paths:?}")]
     paths: Arc<dyn PathConvention>,
-    /// Whether every admitted peer may also publish at its own paths, such as `live/<its id>/...`.
-    pub publish_own_paths: bool,
-    /// Whether every session this node dials is a forwarder session, set by [`with_forwarder`](Self::with_forwarder).
-    forwarder: bool,
+    /// Whether every admitted peer may also publish at its own paths, set by [`with_publish_own_paths`](Self::with_publish_own_paths).
+    publish_own_paths: bool,
+    /// Whether every session this node dials is in the media relay role, set by [`with_media_relay_role`](Self::with_media_relay_role).
+    media_relay_role: bool,
 }
 
 impl Default for NodeConfig {
@@ -100,7 +71,7 @@ impl Default for NodeConfig {
             table: None,
             paths: Arc::new(LivePaths::default()),
             publish_own_paths: false,
-            forwarder: false,
+            media_relay_role: false,
         }
     }
 }
@@ -116,6 +87,22 @@ impl NodeConfig {
     ///
     /// A subscription to a peer's own path lets the peer publish there,
     /// whatever the policy grants, as [`Node::subscribe`] describes.
+    ///
+    /// The node asks it when it accepts a session, after the peer's MoQ
+    /// SETUP, and before it dials a peer. A rejection closes an accepted
+    /// session with the rejection's code, and fails a dial with
+    /// [`Error::Rejected`]. Each session is decided on its own, with the
+    /// request and token it opened with, so a peer's second session asks
+    /// the policy again.
+    ///
+    /// The node asks again about a live session when its grant
+    /// expires and on [`Node::reauthorize`], with
+    /// [`Event::Reauthorize`](policy::Event::Reauthorize). An expired
+    /// session may do nothing until the new decision applies.
+    ///
+    /// Without one, the policy is [`policy::Open`] with
+    /// [`Grant::subscribe_only`]: every peer may subscribe to anything and
+    /// publish nothing.
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -124,18 +111,28 @@ impl NodeConfig {
 
     /// Returns this configuration with `timeout` bounding each decision of the policy.
     ///
-    /// See [`decide_timeout`](Self::decide_timeout).
+    /// A decision that takes longer is a rejection with
+    /// [`moq_net::SessionError::Timeout`]. The default is [`DECIDE_TIMEOUT`]. Raise it
+    /// when a person answers, as with a [`policy::Queue`].
+    ///
+    /// When the node asks again about a live session, a timeout or a full
+    /// queue ([`moq_net::SessionError::TooManyRequests`]) is no rejection: the
+    /// session keeps its grant, and the node asks again later.
     #[must_use]
     pub fn with_decide_timeout(mut self, timeout: Duration) -> Self {
         self.decide_timeout = timeout;
         self
     }
 
-    /// Returns this configuration with `table` as the node's route table.
+    /// Returns this configuration with `table` as the node's route table, instead of a new one.
     ///
-    /// See [`table`](Self::table).
+    /// Use it for a table that outlives the node, such as a media relay's
+    /// cluster origin. The caller runs its driver. The node serves its links
+    /// only the table's local view, which hides the routes of handles tagged
+    /// [`Link::Peer`](origin::Link::Peer) or
+    /// [`Link::Upstream`](origin::Link::Upstream).
     #[must_use]
-    pub fn with_table(mut self, table: origin::Producer) -> Self {
+    pub fn with_route_table(mut self, table: origin::Producer) -> Self {
         self.table = Some(table);
         self
     }
@@ -187,14 +184,6 @@ impl NodeConfig {
         Ok(self)
     }
 
-    /// Returns the convention that names this node's broadcasts.
-    ///
-    /// See [`with_paths`](Self::with_paths).
-    #[must_use]
-    pub fn paths(&self) -> &dyn PathConvention {
-        &*self.paths
-    }
-
     /// Returns this configuration with every admitted peer allowed to publish at the paths it owns.
     ///
     /// With the default [`LivePaths`] these are `live/<its id>/...`, added to
@@ -206,21 +195,23 @@ impl NodeConfig {
         self
     }
 
-    /// Returns this configuration for a node that passes what it reads on to other peers.
+    /// Returns this configuration for a node in the media relay role.
     ///
-    /// Such a node is a *forwarder*, as a media relay is (see
-    /// [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE)). Every session it
-    /// dials says so, and the peer then offers on that session only its
+    /// A media relay passes what it reads on to other peers. Every session
+    /// such a node dials says so in its SETUP path (see
+    /// [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)), and the peer
+    /// then offers on that session only its
     /// [`Audience::Granted`](crate::Audience::Granted) publications, never one
     /// meant for chosen peers or a peer group.
     ///
-    /// Only the sessions this node dials are marked. Peers that dial a
-    /// forwarder still offer it everything their audiences allow, so do not
-    /// mount a forwarder on a router. A media relay that pulls the broadcast
-    /// a ticket names uses a forwarder node to dial the publisher.
+    /// Only the sessions this node dials are marked. Peers that dial a node
+    /// in the media relay role still offer it everything their audiences
+    /// allow, so do not mount such a node on a router. A media relay that
+    /// pulls the broadcast a ticket names dials the publisher from a node in
+    /// this role.
     #[must_use]
-    pub fn with_forwarder(mut self) -> Self {
-        self.forwarder = true;
+    pub fn with_media_relay_role(mut self) -> Self {
+        self.media_relay_role = true;
         self
     }
 }
@@ -271,8 +262,8 @@ pub(crate) struct Shared {
     pub(crate) id: EndpointId,
     pub(crate) policy: Arc<dyn DynPolicy<EndpointId>>,
     pub(crate) decide_timeout: Duration,
-    /// Whether the node dials every session as a forwarder, see [`NodeConfig::with_forwarder`].
-    pub(crate) forwarder: bool,
+    /// Whether the node dials every session in the media relay role, see [`NodeConfig::with_media_relay_role`].
+    pub(crate) media_relay_role: bool,
     /// The peers whose sessions the application asked to re-decide, until the actor takes them.
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
@@ -339,7 +330,7 @@ impl Node {
             id,
             policy,
             decide_timeout: config.decide_timeout,
-            forwarder: config.forwarder,
+            media_relay_role: config.media_relay_role,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
             paths: config.paths.clone(),
@@ -412,7 +403,7 @@ impl Node {
     ///
     /// Call it when state the policy reads changes, such as a
     /// [`filter`](Policy::filter) predicate. The decisions run in the
-    /// background: a new authorization replaces a session's, and a
+    /// background: a new grant replaces a session's, and a
     /// rejection closes that session with its code.
     ///
     /// A session with any peer whose first decision is still running at the
@@ -551,7 +542,7 @@ impl Node {
 
     /// Returns the convention that names this node's broadcasts.
     ///
-    /// See [`NodeConfig::paths`].
+    /// See [`NodeConfig::with_paths`].
     #[must_use]
     pub fn paths(&self) -> &dyn PathConvention {
         &*self.shared.paths
@@ -559,7 +550,7 @@ impl Node {
 
     /// Returns the paths this node publishes, as they change.
     #[must_use]
-    pub fn publications(&self) -> n0_watcher::Direct<BTreeSet<Path>> {
+    pub fn published_paths(&self) -> n0_watcher::Direct<BTreeSet<Path>> {
         self.shared
             .state
             .lock()
@@ -588,10 +579,11 @@ impl Node {
 
     /// Returns a builder that subscribes to the broadcast at `path` when awaited.
     ///
-    /// By default the builder dials the path's owner, such as Bob for
-    /// `live/<bob>/cam`, and reads from any route to the path.
-    /// [`SubscribeBuilder::from`] names another publisher, and
-    /// [`SubscribeBuilder::source`] limits the routes to a [`Source`].
+    /// By default the publisher is the path's owner, such as Bob for
+    /// `live/<bob>/cam`, and the read takes any carrier allowed for it.
+    /// [`SubscribeBuilder::from`] names the publisher of a path nobody owns,
+    /// and [`SubscribeBuilder::via`] limits the carriers. [`Via`] lists the
+    /// outcome of every combination.
     /// Awaiting the builder is cancellation safe: a dial it started continues
     /// for other callers.
     ///
@@ -600,8 +592,8 @@ impl Node {
     /// path under the node's convention, the subscription
     /// [claims](Self::claim_path) the path for the publisher until the
     /// subscription ends, even where the
-    /// [policy](crate::NodeConfig::policy) grants the publisher nothing. It
-    /// takes no claim with [`Source::Relays`], or under a peer group's root,
+    /// [policy](crate::NodeConfig::with_policy) grants the publisher nothing. It
+    /// takes no claim with [`Via::Relays`], or under a peer group's root,
     /// and the claim never widens a session that the policy rejected or whose
     /// grant expired.
     ///
@@ -613,10 +605,14 @@ impl Node {
     ///
     /// - [`Error::Moq`] or [`Error::InvalidPath`] for a path that cannot be
     ///   published, as [`publish`](Self::publish) does.
-    /// - [`Error::NoRoute`] if the source allows no way to reach the path,
-    ///   such as [`Source::Direct`] on a path with no owner and no named
-    ///   publisher, [`Source::Relays`] without an attached media relay that
-    ///   may serve the path, or [`Source::Relays`] on a path no peer owns when
+    /// - [`Error::PublisherMismatch`] if [`SubscribeBuilder::from`] names a
+    ///   peer other than the path's owner.
+    /// - [`Error::CannotRedial`] for [`SubscribeBuilder::redial`] on a read
+    ///   that never dials.
+    /// - [`Error::NoRoute`] if the [`Via`] allows no way to reach the path,
+    ///   such as [`Via::Direct`] on a path with no owner and no named
+    ///   publisher, [`Via::Relays`] without an attached media relay that
+    ///   may serve the path, or [`Via::Relays`] on a path no peer owns when
     ///   the read names its publisher.
     /// - [`Error::Transport`] if the publisher cannot be dialed and no media
     ///   relay can stand in.
@@ -627,9 +623,9 @@ impl Node {
     /// - [`Error::Unresolved`] if the route table refuses the path.
     /// - [`Error::ShutDown`] once the node has shut down.
     ///
-    /// [`Source`]: crate::Source
-    /// [`Source::Direct`]: crate::Source::Direct
-    /// [`Source::Relays`]: crate::Source::Relays
+    /// [`Via`]: crate::Via
+    /// [`Via::Direct`]: crate::Via::Direct
+    /// [`Via::Relays`]: crate::Via::Relays
     pub fn subscribe(
         &self,
         path: impl TryInto<Path, Error: Into<moq_net::Error>>,
@@ -639,21 +635,29 @@ impl Node {
 
     /// Returns a builder that subscribes to the broadcast `ticket` names, from the ticket's peer.
     ///
-    /// The same as `node.subscribe(ticket.path()).from(ticket.peer())`.
-    /// [`SubscribeBuilder::from`] says which routes may then serve the read,
-    /// and when the read claims the path for the peer.
+    /// The same as `node.subscribe(ticket.path()).from(ticket.publisher())`,
+    /// so this node's path convention decides the outcome:
+    ///
+    /// - If the convention gives the ticket's path to another peer, the read
+    ///   fails with [`Error::PublisherMismatch`].
+    /// - If it gives the path to the ticket's publisher, the publisher may
+    ///   publish there as its own path, and media relays may vouch for it.
+    /// - If the path is outside the convention, the read goes over the
+    ///   publisher's sessions only, and this node's policy must let the
+    ///   publisher publish there.
     ///
     /// # Errors
     ///
     /// Awaiting the builder fails as [`claim_path`](Self::claim_path) and
     /// [`subscribe`](Self::subscribe) do.
     pub fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> SubscribeBuilder<'_> {
-        self.subscribe(ticket.path().clone()).from(ticket.peer())
+        self.subscribe(ticket.path().clone())
+            .from(ticket.publisher())
     }
 
     /// Returns the peer whose direct session announced the routes tagged with `hop`.
     ///
-    /// Every route in the [route table](Self::origin) records the link it
+    /// Every route in the [route table](Self::route_table) records the link it
     /// arrived on as its hop,
     /// [`RouteInfo::peer_node`](origin::RouteInfo::peer_node). The node sets
     /// the hop itself, so a peer cannot forge it. Use this to check who
@@ -677,7 +681,7 @@ impl Node {
     /// came from. Where it matters, a reader of the table itself checks
     /// [`direct_peer`](Self::direct_peer) of the route's hop.
     #[must_use]
-    pub fn origin(&self) -> origin::Consumer {
+    pub fn route_table(&self) -> origin::Consumer {
         self.shared.table.consume()
     }
 
@@ -697,7 +701,7 @@ impl Node {
     /// longer than [`HANDSHAKE_TIMEOUT`](crate::HANDSHAKE_TIMEOUT) fails with
     /// [`Error::Moq`].
     pub async fn connect(&self, peer: impl Into<EndpointAddr>) -> Result<Session, Error> {
-        self.connect_with(peer, ConnectOptions::default()).await
+        self.connect_with_opts(peer, ConnectOpts::default()).await
     }
 
     /// Returns the session with `peer`, dialing with `options` if there is none.
@@ -709,27 +713,26 @@ impl Node {
     /// # Errors
     ///
     /// As [`connect`](Self::connect).
-    pub async fn connect_with(
+    pub async fn connect_with_opts(
         &self,
         peer: impl Into<EndpointAddr>,
-        options: ConnectOptions,
+        options: ConnectOpts,
     ) -> Result<Session, Error> {
         self.shared.connect(peer.into(), options).await
     }
 
     /// Creates a peer group that shares the paths under `root`, such as `rooms/abc`.
     ///
-    /// A [peer group](crate::peer_group) is a member list, such as the
-    /// participants of a call. Each member may read everything under the root
+    /// A [peer group](crate::PeerGroup) is a member list, as a room or a call
+    /// keeps one. Each member may read everything under the root
     /// and publish under `<root>/<its id>/`, and no other peer may publish
     /// under the root. A root holds one peer group at a time.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::RootOverlap`] when `root` covers or lies under
+    /// Fails with [`Error::RootOverlap`] when `root` covers, lies under or is
     /// another peer group's root or the domain of the node's path convention,
     /// such as `live`,
-    /// [`Error::PeerGroupExists`] while a peer group exists at `root`,
     /// [`Error::PeerGroupMismatch`] when a publication already exists
     /// under `root`, such as one for a peer group that ended, and
     /// [`Error::InvalidPath`] when `root` leaves no room for a member's id
@@ -830,7 +833,7 @@ impl Node {
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    pub fn attach_relay(&self, config: RelayConfig) -> Result<RelayLink, Error> {
+    pub fn attach_relay(&self, config: MediaRelayConfig) -> Result<MediaRelayLink, Error> {
         relay::attach(self, config)
     }
 
@@ -878,11 +881,11 @@ impl ProtocolHandler for Node {
 }
 
 impl Shared {
-    /// Returns the session with `peer`, dialing if there is none, for [`Node::connect_with`].
+    /// Returns the session with `peer`, dialing if there is none, for [`Node::connect_with_opts`].
     pub(crate) async fn connect(
         &self,
         peer: EndpointAddr,
-        options: ConnectOptions,
+        options: ConnectOpts,
     ) -> Result<Session, Error> {
         if self.shutdown.is_cancelled() {
             return Err(e!(Error::ShutDown));
@@ -960,8 +963,10 @@ mod tests {
             Prefixes::new()
         }
 
-        fn owned_paths(&self, peer: &EndpointId) -> Prefixes {
-            StagePaths.owned_paths(peer)
+        fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
+            StagePaths
+                .owned_paths(peer, &Prefixes::all())
+                .intersect(within)
         }
 
         fn owner_of(&self, path: &str) -> Option<EndpointId> {

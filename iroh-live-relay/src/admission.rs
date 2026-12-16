@@ -85,9 +85,9 @@ impl Anonymous {
     /// identified client with `--auth-own-paths everyone`. `None` refuses the
     /// session.
     ///
-    /// Own paths here are those [`PathOwnership::owned_paths`] lists, which
-    /// leave out every room: a client publishes in a room only with a token
-    /// that names it.
+    /// Own paths here are those [`PathOwnership::owned_paths_in_domain`]
+    /// lists, which leave out every room: a client publishes in a room only
+    /// with a token that names it.
     // TODO(upstream): moq-relay checks an announcement only against the
     // grant's prefixes, and no prefix set covers a client's path in every
     // room. If moq-relay could check an announcement by its owner, an open
@@ -95,7 +95,7 @@ impl Anonymous {
     // path in every room too.
     pub(crate) fn grant(&self, peer: Option<EndpointId>) -> Option<Grant> {
         let own = peer
-            .map(|peer| self.paths.owned_paths(&peer))
+            .map(|peer| self.paths.owned_paths_in_domain(&peer, &Prefixes::all()))
             .unwrap_or_default();
         if self.open {
             let publish = match peer {
@@ -206,7 +206,7 @@ impl Access {
 
     /// Starts and holds the pull of `ticket`, named `name`, if the session may pull.
     ///
-    /// The session must read the ticket's path. Unless `--open-pulls` is set,
+    /// The session must read the ticket's path. Unless `--auth-open-pulls` is set,
     /// the pull policy must also accept `request`, which takes an rcan chain;
     /// browsers pass `None` since a JWT never pulls. Returns `None` when the
     /// session may read but not pull. The session must not outlive the
@@ -324,10 +324,10 @@ pub(crate) fn requested_ticket(
             (name, ticket)
         }
     };
-    if !may_claim(paths, &ticket.peer(), ticket.path().as_str()) {
+    if !may_claim(paths, &ticket.publisher(), ticket.path().as_str()) {
         return Err(e!(Error::NotOwner {
             path: ticket.path().clone(),
-            peer: ticket.peer(),
+            peer: ticket.publisher(),
         }));
     }
     Ok(Some((name, ticket)))
@@ -352,7 +352,8 @@ mod tests {
     fn the_open_rule_is_one_for_both_kinds() {
         let open = Anonymous::new(true, Grant::nothing(), false, paths::default_paths());
         let peer = iroh::SecretKey::generate().public();
-        let relay = Grant::publish_under(paths::default_paths().owned_paths(&peer));
+        let relay =
+            Grant::publish_under(paths::default_paths().owned_paths(&peer, &Prefixes::all()));
         assert_eq!(open.grant(Some(peer)), Some(relay.clone()));
         assert!(
             !relay.allows_publish(&format!("rooms/abc/{peer}/cam")),
@@ -470,7 +471,7 @@ mod tests {
         let (_, found) = requested_ticket(&format!("/{ticket}"), &*paths::default_paths())
             .expect("an owned ticket")
             .expect("a ticket");
-        assert_eq!(found.peer(), peer);
+        assert_eq!(found.publisher(), peer);
 
         let forged = BroadcastTicket::at(mallory, own);
         let err = requested_ticket(&format!("/{forged}"), &*paths::default_paths())

@@ -8,7 +8,7 @@
 //!
 //! The node then cuts what the grant lets a peer publish down to its
 //! ownership rule, as the [crate docs](crate) explain. A member of a
-//! [peer group](crate::peer_group) may always publish its own paths under the
+//! [peer group](crate::PeerGroup) may always publish its own paths under the
 //! group's root, so reject the member's session to keep it out.
 //!
 //! A subscription of this node widens a grant too: it lets the publisher
@@ -18,7 +18,7 @@
 //!
 //! To decide in the application, as a person who answers a call does, use a
 //! [`Queue`] and answer each [`Pending`] it yields. Raise
-//! [`NodeConfig::decide_timeout`](crate::NodeConfig::decide_timeout) then,
+//! [`NodeConfig::with_decide_timeout`](crate::NodeConfig::with_decide_timeout) then,
 //! since the node rejects a session whose decision takes longer.
 //!
 //! To admit the peers that present a token, wrap a [`TokenVerifier`] in a

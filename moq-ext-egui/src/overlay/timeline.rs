@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use moq_ext_player::{FrameTiming, MediaKind};
+use moq_ext_player::{MediaKind, PlayoutTiming};
 
 use super::{
     BG_ALPHA, COLOR_BAD, COLOR_DIM, COLOR_GOOD, COLOR_WARN, DebugOverlay,
@@ -112,14 +112,14 @@ impl Canvas {
     }
 
     /// Paints HOLD: the time from decode to screen, per frame.
-    fn hold_lane(&self, rect: egui::Rect, video: &[&FrameTiming]) {
+    fn hold_lane(&self, rect: egui::Rect, video: &[&PlayoutTiming]) {
         self.label(rect, "HOLD", COLOR_DIM);
         let holds: Vec<(f32, f32)> = video
             .iter()
             .map(|timing| {
                 (
-                    self.lanes.x(timing.presented),
-                    signed_ms(timing.presented, timing.decoded),
+                    self.lanes.x(timing.presented_at),
+                    signed_ms(timing.presented_at, timing.decoded_at),
                 )
             })
             .collect();
@@ -149,11 +149,11 @@ impl Canvas {
     }
 
     /// Paints VIDEO: one box per frame, colored by its gap to the previous frame.
-    fn video_lane(&self, rect: egui::Rect, video: &[&FrameTiming]) {
+    fn video_lane(&self, rect: egui::Rect, video: &[&PlayoutTiming]) {
         self.label(rect, "VIDEO", COLOR_DIM);
         let mut gaps: Vec<f32> = video
             .windows(2)
-            .map(|pair| signed_ms(pair[1].presented, pair[0].presented))
+            .map(|pair| signed_ms(pair[1].presented_at, pair[0].presented_at))
             .collect();
         let expected = if gaps.len() >= 2 {
             gaps.sort_by(f32::total_cmp);
@@ -162,14 +162,14 @@ impl Canvas {
             1000.0 / 30.0
         };
         for (index, timing) in video.iter().enumerate() {
-            let x = self.lanes.x(timing.presented);
+            let x = self.lanes.x(timing.presented_at);
             let next = video
                 .get(index + 1)
-                .map_or(x + 6.0, |next| self.lanes.x(next.presented));
+                .map_or(x + 6.0, |next| self.lanes.x(next.presented_at));
             let width = (next - x - 1.0).clamp(3.0, 20.0);
             let gap = match index {
                 0 => expected,
-                _ => signed_ms(timing.presented, video[index - 1].presented),
+                _ => signed_ms(timing.presented_at, video[index - 1].presented_at),
             };
             let frame = egui::Rect::from_min_size(
                 egui::pos2(x, rect.min.y + 7.0),
@@ -183,15 +183,15 @@ impl Canvas {
     /// Paints AUDIO: one box per audio block, red if it played late.
     ///
     /// A block plays late more than 100 ms after it was decoded.
-    fn audio_lane(&self, rect: egui::Rect, audio: &[&FrameTiming]) {
+    fn audio_lane(&self, rect: egui::Rect, audio: &[&PlayoutTiming]) {
         self.label(rect, "AUDIO", COLOR_AUDIO);
         for (index, timing) in audio.iter().enumerate() {
-            let x = self.lanes.x(timing.presented);
+            let x = self.lanes.x(timing.presented_at);
             let next = audio
                 .get(index + 1)
-                .map_or(x + 4.0, |next| self.lanes.x(next.presented));
+                .map_or(x + 4.0, |next| self.lanes.x(next.presented_at));
             let width = (next - x - 0.5).clamp(2.0, 10.0);
-            let color = if signed_ms(timing.presented, timing.decoded) > 100.0 {
+            let color = if signed_ms(timing.presented_at, timing.decoded_at) > 100.0 {
                 COLOR_BAD
             } else {
                 COLOR_AUDIO
@@ -207,7 +207,7 @@ impl Canvas {
     /// Paints A/V: how much later each frame was presented than its audio.
     ///
     /// `audio_by_pts` is the audio sorted by timestamp.
-    fn av_lane(&self, rect: egui::Rect, video: &[&FrameTiming], audio_by_pts: &[&FrameTiming]) {
+    fn av_lane(&self, rect: egui::Rect, video: &[&PlayoutTiming], audio_by_pts: &[&PlayoutTiming]) {
         // The offset at which the line reaches the lane's edge.
         const AV_RANGE_MS: f32 = 80.0;
         let zero = rect.center().y;
@@ -221,7 +221,7 @@ impl Canvas {
             .iter()
             .filter_map(|timing| {
                 Some((
-                    self.lanes.x(timing.presented),
+                    self.lanes.x(timing.presented_at),
                     av_offset(timing, audio_by_pts)?,
                 ))
             })
@@ -312,7 +312,7 @@ impl DebugOverlay {
         &mut self,
         ui: &mut egui::Ui,
         rect: egui::Rect,
-        timeline: &[FrameTiming],
+        timeline: &[PlayoutTiming],
     ) {
         let painter = ui.painter().clone();
         painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(BG_ALPHA));
@@ -347,16 +347,16 @@ impl DebugOverlay {
         };
         let lanes = &canvas.lanes;
 
-        let visible: Vec<&FrameTiming> = timeline
+        let visible: Vec<&PlayoutTiming> = timeline
             .iter()
-            .filter(|timing| lanes.shows(timing.presented))
+            .filter(|timing| lanes.shows(timing.presented_at))
             .collect();
-        let video: Vec<&FrameTiming> = visible
+        let video: Vec<&PlayoutTiming> = visible
             .iter()
             .copied()
             .filter(|timing| timing.kind == MediaKind::Video)
             .collect();
-        let audio: Vec<&FrameTiming> = visible
+        let audio: Vec<&PlayoutTiming> = visible
             .iter()
             .copied()
             .filter(|timing| timing.kind == MediaKind::Audio)

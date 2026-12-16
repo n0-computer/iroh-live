@@ -78,7 +78,7 @@ router.shutdown().await?;
 )]
 //!
 //! [`EndpointConfig::apply`] composes with your own endpoint builder, and
-//! [`calls::Calls`] places and answers one-to-one calls.
+//! [`calls::CallService`] places and answers one-to-one calls.
 //!
 //! The main types:
 //!
@@ -87,7 +87,7 @@ router.shutdown().await?;
 //! - [`Publication`]: a published broadcast, from [`Node::publish`].
 //! - [`LivePaths`]: the default `<root>/<peer>/<name>` path convention.
 //! - [`BroadcastTicket`]: a publisher's endpoint id and the path of a broadcast.
-//! - [`calls::Calls`]: one-to-one calls.
+//! - [`calls::CallService`]: one-to-one calls.
 #![cfg_attr(
     feature = "rooms",
     doc = "- [`RoomsNode`]: a node that serves live broadcasts and rooms, bound in one call."
@@ -107,7 +107,7 @@ router.shutdown().await?;
 //! |---|---|---|
 //! | [`EndpointConfig::bind`] | yes | nothing is bound |
 //! | [`Node::subscribe`], [`Node::subscribe_ticket`] | yes | abandons the wait, and a dial it started continues for other callers |
-//! | [`calls::Calls::call`], [`calls::Calls::answer`] | yes | hangs up |
+//! | [`calls::CallService::call`], [`calls::CallService::answer`] | yes | hangs up |
 //! | [`EndpointConfig::apply`] | yes | the builder is lost, nothing is bound |
 //! | [`Node::shutdown`] | no, idempotent | call again to finish |
 //!
@@ -168,9 +168,9 @@ pub mod media {
     #[cfg(feature = "player")]
     pub use moq_ext_player::{
         Adaptation, AudioFrame, AudioFrames, AudioMode, AudioPlaybackStats, Catalog,
-        DEFAULT_LATENCY, Delay, FrameTiming, IMMEDIATE_LATENCY, MediaKind, NetworkSample,
-        PlaybackStats, Player, PlayerConfig, PlayerStatus, RemoteBroadcast, RenditionMode,
-        VideoBacklog, VideoPlaybackStats, video_rendition,
+        DEFAULT_LATENCY, Delay, IMMEDIATE_LATENCY, MediaKind, NetworkSample, PlaybackStats, Player,
+        PlayerConfig, PlayerStatus, PlayoutTiming, RemoteBroadcast, RenditionMode, VideoBacklog,
+        VideoPlaybackStats, video_rendition,
     };
     #[cfg(feature = "publisher")]
     pub use moq_ext_publisher::{
@@ -183,8 +183,8 @@ pub mod media {
     #[cfg(any(feature = "capture", all(feature = "pipewire", feature = "publisher")))]
     pub use moq_ext_sources::screen_source;
     pub use moq_ext_sources::{
-        AudioFormat, Backend, Error, SlotState, SourceClosed, UnknownBackend, VideoFormat,
-        VideoFrames,
+        AudioFormat, CodecBackend, Error, SlotState, SourceClosed, UnknownCodecBackend,
+        VideoFormat, VideoFrames,
     };
     #[cfg(feature = "file")]
     pub use moq_ext_sources::{AudioInfo, MediaFile, MediaInfo, VideoFileConfig, VideoInfo};
@@ -192,7 +192,7 @@ pub mod media {
     pub use moq_ext_sources::{
         AudioRing, AudioSource, BouncePattern, EncodedAudio, EncodedFrame, EncodedVideo, FileEnd,
         FrameSender, PushError, VideoSource, spec,
-        spec::{AudioSourceSpec, OpenOptions, VideoSourceSpec},
+        spec::{AudioSourceSpec, OpenOpts, VideoSourceSpec},
     };
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
     pub use moq_ext_sources::{RpicamConfig, rpicam_h264};
@@ -216,11 +216,12 @@ pub use iroh_live_node::Mdns;
 /// The moq-net this crate builds against.
 pub use iroh_live_node::moq_net;
 pub use iroh_live_node::{
-    Audience, BroadcastTicket, Congestion, ConnectOptions, EndpointConfig, EndpointError, Grant,
-    LinkKind, LivePaths, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample,
-    Node, NodeConfig, PathConvention, PathOwnership, PeerGroupRoots, Publication, PublishBuilder,
-    RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session, Source, Subscription,
-    Token, ValueError, ValueOpts, ValueReader, ValueWriter, WeakPublication, crypto_provider,
+    Audience, BroadcastTicket, Congestion, ConnectOpts, EndpointConfig, EndpointError, Grant,
+    LinkKind, LivePaths, MediaRelayConfig, MediaRelayLink, MediaRelayMode, MediaRelayStatus,
+    MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node, NodeConfig,
+    PathConvention, PathOwnership, PeerGroup, PeerGroupId, PeerGroupRoots, Publication,
+    PublishBuilder, Reserved, ServingLink, Session, SubscribeBuilder, Subscription, Token,
+    ValueError, ValueOpts, ValueReader, ValueWriter, Via, WeakPublication, crypto_provider,
     load_or_create_secret_key, policy,
 };
 #[cfg(feature = "rooms")]
@@ -238,7 +239,7 @@ pub use iroh_live_rooms as rooms;
 /// track, and [`Subscription::value_track`] reads it with a [`ValueReader`]
 /// that follows the subscription to a restarted publisher. In a room,
 /// `room.publish(name)?.build_value(track)` publishes one to the members, and
-/// `Room::read_values` reads it from each of them. A track next to media
+/// `Room::member_values` reads it from each of them. A track next to media
 /// goes through `LocalBroadcast::value_track`, and any other through
 /// [`ValueWriter::new`] in the fill of [`PublishBuilder::build_with`]. This
 /// publishes a latency in milliseconds and reads it back:

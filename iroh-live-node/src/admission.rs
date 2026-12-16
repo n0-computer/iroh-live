@@ -22,48 +22,37 @@ use crate::{
     transport::{self, HANDSHAKE_TIMEOUT},
 };
 
-/// How to dial a peer with [`Node::connect_with`](crate::Node::connect_with).
+/// How to dial a peer with [`Node::connect_with_opts`](crate::Node::connect_with_opts).
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
-pub struct ConnectOptions {
-    /// A token to present in the MoQ SETUP.
-    ///
-    /// The accepting node reads it as [`SessionRequest::token`]. Its `Debug`
-    /// shows only its length.
-    pub token: Option<Token>,
-    /// The path the SETUP requests, without a query.
-    ///
-    /// The accepting node reads it as [`SessionRequest::path`]. `None` requests
-    /// the root.
-    pub path: Option<String>,
-    /// The cost added to every route learned over this link.
-    ///
-    /// `None` keeps moq's default of one.
-    pub cost: Option<u64>,
-    /// iroh's options for the QUIC dial.
-    ///
-    /// Set a transport config here to dial with another
-    /// [`Congestion`](crate::Congestion) controller. The default keeps the
-    /// endpoint's transport config, which runs BBR3 under
-    /// [`MoqPreset`](crate::MoqPreset). It applies to a direct dial only: a
-    /// session that already exists keeps its connection, so close it first to
-    /// dial again with other options. A relay link ignores it.
-    pub quic: iroh::endpoint::ConnectOptions,
+pub struct ConnectOpts {
+    /// The token presented in the MoQ SETUP, set by [`with_token`](Self::with_token).
+    pub(crate) token: Option<Token>,
+    /// The path the SETUP requests, set by [`with_path`](Self::with_path).
+    pub(crate) path: Option<String>,
+    /// The cost added to every route learned over the link, set by [`with_cost`](Self::with_cost).
+    pub(crate) cost: Option<u64>,
+    /// iroh's options for the QUIC dial, set by [`with_quic`](Self::with_quic).
+    pub(crate) quic: iroh::endpoint::ConnectOptions,
 }
 
-impl ConnectOptions {
-    /// Returns these options with `token` presented to the peer.
+impl ConnectOpts {
+    /// Returns these options with `token` presented to the peer in the MoQ SETUP.
     ///
-    /// The token reaches the peer only on a new session: a connect that joins
-    /// a live session or a dial in flight keeps that session's token (see
-    /// [`Node::connect_with`](crate::Node::connect_with)).
+    /// The accepting node reads it as [`SessionRequest::token`]. The token
+    /// reaches the peer only on a new session: a connect that joins a live
+    /// session or a dial in flight keeps that session's token (see
+    /// [`Node::connect_with_opts`](crate::Node::connect_with_opts)).
     #[must_use]
     pub fn with_token(mut self, token: Token) -> Self {
         self.token = Some(token);
         self
     }
 
-    /// Returns these options with `path` requested in the SETUP.
+    /// Returns these options with `path`, without a query, requested in the SETUP.
+    ///
+    /// The accepting node reads it as [`SessionRequest::path`]. Without one
+    /// the SETUP requests the root.
     #[must_use]
     pub fn with_path(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
@@ -71,6 +60,8 @@ impl ConnectOptions {
     }
 
     /// Returns these options with `cost` added to every route learned over the link.
+    ///
+    /// Without one, moq's default of one applies.
     #[must_use]
     pub fn with_cost(mut self, cost: u64) -> Self {
         self.cost = Some(cost);
@@ -78,6 +69,13 @@ impl ConnectOptions {
     }
 
     /// Returns these options with iroh's `quic` options for the dial.
+    ///
+    /// Set a transport config here to dial with another
+    /// [`Congestion`](crate::Congestion) controller. The default keeps the
+    /// endpoint's transport config, which runs BBR3 under
+    /// [`MoqPreset`](crate::MoqPreset). It applies to a direct dial only: a
+    /// session that already exists keeps its connection, so close it first to
+    /// dial again with other options. A relay link ignores it.
     #[must_use]
     pub fn with_quic(mut self, quic: iroh::endpoint::ConnectOptions) -> Self {
         self.quic = quic;
@@ -87,9 +85,10 @@ impl ConnectOptions {
 
 /// Admits one incoming connection if the policy does, for the protocol handler.
 ///
-/// A peer that sends [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE) in
-/// its SETUP path opens a forwarder session, which sees only `Granted`
-/// publications. An older peer never sends it, and opens a plain session.
+/// A peer that sends the media relay role in its SETUP path (see
+/// [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)) opens a media relay
+/// session, which sees only `Granted` publications. The role value older
+/// peers send is accepted as well.
 pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Result<(), Error> {
     if shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
@@ -111,8 +110,8 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         }
     };
     let request = SessionRequest::from_handshake(&handshake);
-    let forwarder = request.is_forwarder();
-    debug!(peer = %peer.fmt_short(), path = request.path(), forwarder, "session requested");
+    let media_relay_role = request.is_media_relay();
+    debug!(peer = %peer.fmt_short(), path = request.path(), media_relay_role, "session requested");
     let decided = tokio::select! {
         decided = authorize(shared, peer, &request, Direction::Accepted) => decided,
         _ = shared.shutdown.cancelled() => {
@@ -120,7 +119,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
             return Err(e!(Error::ShutDown));
         }
     };
-    let (authorization, reauthorized) = match decided {
+    let (grant, reauthorized) = match decided {
         Ok(decided) => decided,
         Err(rejection) => {
             info!(
@@ -137,9 +136,9 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         handshake.close(SessionError::Cancel.into());
         return Err(e!(Error::ShutDown));
     }
-    info!(peer = %peer.fmt_short(), grant = ?authorization, "admitting session");
+    info!(peer = %peer.fmt_short(), grant = ?grant, "admitting session");
     let auth = handshake.auth();
-    authorize_direct(shared, &auth, peer, forwarder, &authorization);
+    authorize_direct(shared, &auth, peer, media_relay_role, &grant);
     let handshake = handshake
         .with_publisher(served(&shared.table, origin::Link::Peer))
         .with_peer_node(node_id(&peer))
@@ -154,10 +153,10 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         .map_err(|source| e!(Error::Moq { source }))?;
     let parts = SessionParts {
         peer,
-        forwarder,
+        media_relay_role,
         connection,
         direction: Direction::Accepted,
-        authorization,
+        grant,
         reauthorized,
         request,
         moq,
@@ -170,7 +169,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
 
 /// Decides a new session with `peer`, opened in `direction`.
 ///
-/// Returns the authorization and the count of `Node::reauthorize` calls
+/// Returns the grant and the count of `Node::reauthorize` calls
 /// before the decision started, which the session compares when it
 /// registers.
 pub(crate) async fn authorize(
@@ -184,12 +183,12 @@ pub(crate) async fn authorize(
     Ok((decide(shared, &request).await?, reauthorized))
 }
 
-/// Asks the node's policy about `request`, within [`NodeConfig::decide_timeout`].
+/// Asks the node's policy about `request`, within [`NodeConfig::with_decide_timeout`].
 ///
 /// See [`decide_within`](moq_ext_access::policy::decide_within) for what it
 /// rejects on its own.
 ///
-/// [`NodeConfig::decide_timeout`]: crate::NodeConfig::decide_timeout
+/// [`NodeConfig::with_decide_timeout`]: crate::NodeConfig::with_decide_timeout
 pub(crate) async fn decide(shared: &Shared, request: &PeerRequest) -> Result<Grant, Rejection> {
     moq_ext_access::policy::decide_within(&*shared.policy, request, shared.decide_timeout).await
 }
@@ -200,7 +199,7 @@ mod tests {
 
     #[test]
     fn connect_options_debug_hides_the_token() {
-        let options = ConnectOptions::default().with_token("secret.jwt".parse().expect("a token"));
+        let options = ConnectOpts::default().with_token("secret.jwt".parse().expect("a token"));
         let debug = format!("{options:?}");
         assert!(!debug.contains("secret"), "{debug}");
     }

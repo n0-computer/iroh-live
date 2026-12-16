@@ -254,7 +254,7 @@ impl VideoSource {
     /// feature, the user picks the screen in the desktop portal's dialog,
     /// since Wayland refuses a direct display capture. The portal asks on
     /// each call; see
-    /// [`OpenOptions::with_portal_grants`](crate::spec::OpenOptions::with_portal_grants)
+    /// [`OpenOpts::with_portal_grants`](crate::spec::OpenOpts::with_portal_grants)
     /// to keep the grant.
     ///
     /// # Errors

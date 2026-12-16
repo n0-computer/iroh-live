@@ -7,7 +7,7 @@ use std::time::Duration;
 use clap::Parser;
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    EndpointConfig, Node, NodeConfig, Publication, RelayConfig,
+    EndpointConfig, MediaRelayConfig, MediaRelayMode, Node, NodeConfig, Publication,
     media::{LocalBroadcast, Rate, RpicamConfig, rpicam_h264, video::Size},
 };
 use n0_error::StdResultExt;
@@ -86,7 +86,9 @@ pub(crate) async fn cmd_publish(opts: PublishOpts) -> n0_error::Result {
     let _relay = match opts.relay {
         Some(relay) => {
             info!(%relay, "pushing to relay");
-            Some(node.attach_relay(RelayConfig::iroh(relay).with_consume(false))?)
+            Some(node.attach_relay(
+                MediaRelayConfig::iroh(relay).with_mode(MediaRelayMode::PublishOnly),
+            )?)
         }
         None => None,
     };

@@ -17,7 +17,7 @@ use std::{
 use common::{Peer, endpoint, ends, eventually, has_session_with, publish, reading, step};
 use iroh::{Endpoint, EndpointId};
 use iroh_live_node::{
-    Audience, ConnectOptions, Direction, Error, Grant, Node, NodeConfig, Session,
+    Audience, ConnectOpts, Direction, Error, Grant, Node, NodeConfig, Session,
     policy::{self, Decision, Event, PeerRequest, Policy, Rejection},
 };
 use moq_net::SessionError;
@@ -375,8 +375,8 @@ async fn a_session_decided_before_a_rejection_does_not_undo_it() {
         let slow = slow.clone();
         let addr = alice.endpoint.addr();
         async move {
-            let options = ConnectOptions::default().with_path("slow");
-            slow.connect_with(addr, options).await
+            let options = ConnectOpts::default().with_path("slow");
+            slow.connect_with_opts(addr, options).await
         }
     });
     step("the slow decision starts", policy.started.notified()).await;

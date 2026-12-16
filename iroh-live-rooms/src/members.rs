@@ -161,7 +161,7 @@ impl Room {
     ///
     /// ```no_run
     /// # async fn run(room: iroh_live_rooms::Room) {
-    /// let mut presence = room.read_values::<String>("presence", "status");
+    /// let mut presence = room.member_values::<String>("presence", "status");
     /// while let Some(update) = presence.recv().await {
     ///     let member = update.member.fmt_short();
     ///     match update.value {
@@ -173,7 +173,7 @@ impl Room {
     /// ```
     ///
     /// [`PublishBuilder::build_value`]: iroh_live_node::PublishBuilder::build_value
-    pub fn read_values<T>(&self, name: &str, track: &str) -> MemberValues<T>
+    pub fn member_values<T>(&self, name: &str, track: &str) -> MemberValues<T>
     where
         T: DeserializeOwned + Send + 'static,
     {
@@ -360,7 +360,7 @@ pub struct MemberValue<T> {
     pub value: Option<Timed<T>>,
 }
 
-/// The values of one track across every member, from [`Room::read_values`].
+/// The values of one track across every member, from [`Room::member_values`].
 ///
 /// Dropping it stops every reader.
 pub struct MemberValues<T> {

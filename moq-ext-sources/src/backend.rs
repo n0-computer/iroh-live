@@ -16,15 +16,18 @@ use crate::video::{decode, encode};
 /// # Examples
 ///
 /// ```
-/// use moq_ext_sources::Backend;
+/// use moq_ext_sources::CodecBackend;
 ///
-/// assert_eq!(Backend::parse_encoder("hw"), Ok(Backend::Hardware));
-/// let backend: moq_video::encode::Backend = Backend::Software.into();
+/// assert_eq!(
+///     CodecBackend::parse_encoder("hw"),
+///     Ok(CodecBackend::Hardware)
+/// );
+/// let backend: moq_video::encode::Backend = CodecBackend::Software.into();
 /// assert_eq!(backend, moq_video::encode::Backend::Software);
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, derive_more::Display)]
 #[display("{}", self.name())]
-pub enum Backend {
+pub enum CodecBackend {
     /// Tries the hardware backends in turn, then software.
     #[default]
     Auto,
@@ -39,11 +42,11 @@ pub enum Backend {
 /// An error from parsing a backend name that is no strategy and no known backend.
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
 #[display("unknown backend '{_0}': expected auto, hardware, software, or one of [{}]", _1.join(", "))]
-pub struct UnknownBackend(String, &'static [&'static str]);
+pub struct UnknownCodecBackend(String, &'static [&'static str]);
 
-impl std::error::Error for UnknownBackend {}
+impl std::error::Error for UnknownCodecBackend {}
 
-impl Backend {
+impl CodecBackend {
     /// Returns every encoder choice: the strategies, then each encoder backend by name.
     pub fn encoders() -> impl Iterator<Item = Self> {
         Self::choices(encode::NAMES)
@@ -62,7 +65,7 @@ impl Backend {
     /// # Errors
     ///
     /// Fails for any other value, with a message that lists the names.
-    pub fn parse_encoder(value: &str) -> Result<Self, UnknownBackend> {
+    pub fn parse_encoder(value: &str) -> Result<Self, UnknownCodecBackend> {
         Self::parse(value, encode::NAMES)
     }
 
@@ -74,7 +77,7 @@ impl Backend {
     /// # Errors
     ///
     /// Fails for any other value, with a message that lists the names.
-    pub fn parse_decoder(value: &str) -> Result<Self, UnknownBackend> {
+    pub fn parse_decoder(value: &str) -> Result<Self, UnknownCodecBackend> {
         Self::parse(value, decode::NAMES)
     }
 
@@ -107,7 +110,7 @@ impl Backend {
     }
 
     /// Parses a strategy, its short alias, or a name in `names`, ignoring case.
-    fn parse(value: &str, names: &'static [&'static str]) -> Result<Self, UnknownBackend> {
+    fn parse(value: &str, names: &'static [&'static str]) -> Result<Self, UnknownCodecBackend> {
         match value.to_lowercase().as_str() {
             "auto" => Ok(Self::Auto),
             "hardware" | "hw" => Ok(Self::Hardware),
@@ -116,29 +119,29 @@ impl Backend {
                 .iter()
                 .find(|name| **name == other)
                 .map(|name| Self::Named(name))
-                .ok_or_else(|| UnknownBackend(value.to_string(), names)),
+                .ok_or_else(|| UnknownCodecBackend(value.to_string(), names)),
         }
     }
 }
 
-impl From<Backend> for encode::Backend {
-    fn from(backend: Backend) -> Self {
+impl From<CodecBackend> for encode::Backend {
+    fn from(backend: CodecBackend) -> Self {
         match backend {
-            Backend::Auto => Self::Auto,
-            Backend::Hardware => Self::Hardware,
-            Backend::Software => Self::Software,
-            Backend::Named(name) => Self::Named(name.to_string()),
+            CodecBackend::Auto => Self::Auto,
+            CodecBackend::Hardware => Self::Hardware,
+            CodecBackend::Software => Self::Software,
+            CodecBackend::Named(name) => Self::Named(name.to_string()),
         }
     }
 }
 
-impl From<Backend> for decode::Backend {
-    fn from(backend: Backend) -> Self {
+impl From<CodecBackend> for decode::Backend {
+    fn from(backend: CodecBackend) -> Self {
         match backend {
-            Backend::Auto => Self::Auto,
-            Backend::Hardware => Self::Hardware,
-            Backend::Software => Self::Software,
-            Backend::Named(name) => Self::Named(name.to_string()),
+            CodecBackend::Auto => Self::Auto,
+            CodecBackend::Hardware => Self::Hardware,
+            CodecBackend::Software => Self::Software,
+            CodecBackend::Named(name) => Self::Named(name.to_string()),
         }
     }
 }
@@ -149,11 +152,20 @@ mod tests {
 
     #[test]
     fn strategies_aliases_and_names_parse() {
-        assert_eq!(Backend::parse_encoder("HW"), Ok(Backend::Hardware));
-        assert_eq!(Backend::parse_decoder("sw"), Ok(Backend::Software));
-        assert_eq!(Backend::parse_decoder("nvdec"), Ok(Backend::Named("nvdec")));
         assert_eq!(
-            encode::Backend::from(Backend::Named("vaapi")),
+            CodecBackend::parse_encoder("HW"),
+            Ok(CodecBackend::Hardware)
+        );
+        assert_eq!(
+            CodecBackend::parse_decoder("sw"),
+            Ok(CodecBackend::Software)
+        );
+        assert_eq!(
+            CodecBackend::parse_decoder("nvdec"),
+            Ok(CodecBackend::Named("nvdec"))
+        );
+        assert_eq!(
+            encode::Backend::from(CodecBackend::Named("vaapi")),
             encode::Backend::Named("vaapi".to_string())
         );
     }
@@ -161,21 +173,21 @@ mod tests {
     /// An encoder name is no decoder, and the error lists what would parse.
     #[test]
     fn a_name_of_the_other_kind_is_rejected() {
-        assert!(Backend::parse_encoder("nvdec").is_err());
-        assert!(Backend::parse_decoder("nvenc").is_err());
-        let err = Backend::parse_encoder("x264").unwrap_err();
+        assert!(CodecBackend::parse_encoder("nvdec").is_err());
+        assert!(CodecBackend::parse_decoder("nvenc").is_err());
+        let err = CodecBackend::parse_encoder("x264").unwrap_err();
         assert!(err.to_string().contains("openh264"), "{err}");
     }
 
     #[test]
     fn every_choice_parses_back_from_its_name() {
-        for choice in Backend::encoders() {
-            assert_eq!(Backend::parse_encoder(&choice.to_string()), Ok(choice));
+        for choice in CodecBackend::encoders() {
+            assert_eq!(CodecBackend::parse_encoder(&choice.to_string()), Ok(choice));
         }
-        for choice in Backend::decoders() {
-            assert_eq!(Backend::parse_decoder(&choice.to_string()), Ok(choice));
+        for choice in CodecBackend::decoders() {
+            assert_eq!(CodecBackend::parse_decoder(&choice.to_string()), Ok(choice));
             if let Some(alias) = choice.alias() {
-                assert_eq!(Backend::parse_decoder(alias), Ok(choice));
+                assert_eq!(CodecBackend::parse_decoder(alias), Ok(choice));
             }
         }
     }

@@ -13,10 +13,10 @@ cargo run -p iroh-live-relay -- --auth-key keys.jwk   # a private media relay fo
 
 ```rust,no_run
 # use iroh::EndpointId;
-# use iroh_live::{Node, RelayConfig};
+# use iroh_live::{Node, MediaRelayConfig};
 # fn run(node: &Node, relay: EndpointId, token: &str) -> Result<(), Box<dyn std::error::Error>> {
 // Presents the token to the media relay on every dial.
-let link = node.attach_relay(RelayConfig::iroh(relay).with_token(token.parse()?))?;
+let link = node.attach_relay(MediaRelayConfig::iroh(relay).with_token(token.parse()?))?;
 # drop(link);
 # Ok(())
 # }
@@ -129,7 +129,7 @@ let cam: Publication<LocalBroadcast> = device.publish_at("spaces/alice/bob/cam")
 # }
 ```
 
-The device presents the encoded chain with `ConnectOptions::with_token` when it
+The device presents the encoded chain with `ConnectOpts::with_token` when it
 dials. [`iroh-live-node/examples/delegated_publisher.rs`](../../iroh-live-node/examples/delegated_publisher.rs)
 issues, delegates and presents a chain, with both sides in one process:
 
@@ -140,7 +140,7 @@ cargo run -p iroh-live-node --example delegated_publisher
 ## Tokens for a relay link
 
 A relay link presents its tokens on every dial, the first as the connection
-credential. A JWT and an rcan chain travel the same way. `RelayLink::tokens().set`
+credential. A JWT and an rcan chain travel the same way. `MediaRelayLink::tokens().set`
 replaces them on a live link, before the old ones expire. A session keeps
 the token it opened with, so renewing it is a reconnect: when the old token
 expires, `iroh-live-relay` asks the link to reconnect, and the link dials
@@ -148,14 +148,14 @@ with the new token without reporting a refusal:
 
 ```rust,no_run
 use iroh::EndpointId;
-use iroh_live::{Node, RelayConfig};
+use iroh_live::{Node, MediaRelayConfig};
 
 fn attach_with_token(
     node: &Node,
     relay: EndpointId,
     token: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let link = node.attach_relay(RelayConfig::iroh(relay).with_token(token.parse()?))?;
+    let link = node.attach_relay(MediaRelayConfig::iroh(relay).with_token(token.parse()?))?;
     // Later, with a fresh token:
     link.tokens().set(vec![token.parse()?]);
     Ok(())
@@ -168,7 +168,7 @@ bound with the key its last link names, through
 `EndpointConfig::with_secret_key`.
 
 When the media relay refuses the token, the link reports
-`RelayStatus::Refused(Refusal::Unauthorized)`, or `Refusal::Expired` for an
+`MediaRelayStatus::Refused(Refusal::Unauthorized)`, or `Refusal::Expired` for an
 expired one, and keeps redialing with backoff. Set a fresh token to get back
 in.
 

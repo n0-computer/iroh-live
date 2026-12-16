@@ -6,7 +6,7 @@ use eframe::egui;
 use iroh::EndpointId;
 use iroh_live::{
     BroadcastTicket,
-    calls::{Call, Calls},
+    calls::{Call, CallService},
     media::{LocalBroadcast, Player, VideoSource},
 };
 use moq_ext_egui::{VideoView, egui_wgpu::RenderState};
@@ -38,7 +38,7 @@ pub(super) fn run(local: Local, args: CallArgs) -> Result {
         speaker,
         ticket,
     } = local;
-    let teardown = Teardown::new(node).with_broadcast(broadcast.clone());
+    let teardown = Teardown::new(node).with_call_service(calls.clone());
     crate::ui::run_window("irl call", args.fullscreen, teardown.clone(), move |cc| {
         let ctx = &cc.egui_ctx;
         let ringing = calls.ringing();
@@ -90,7 +90,7 @@ pub(super) struct CallApp {
     /// The local side, published once and offered to one peer per call.
     pub(super) broadcast: LocalBroadcast,
     /// The call service, which rings peers and keeps the local side published.
-    pub(super) calls: Calls<LocalBroadcast>,
+    pub(super) calls: CallService<LocalBroadcast>,
     /// Where the peer's voice plays, and what the microphone cancels.
     pub(super) speaker: Option<Speaker>,
     pub(super) camera: Camera,
@@ -326,7 +326,7 @@ impl CallApp {
     /// Leaves the scan screen first, so the publisher gets its camera back
     /// while the dial runs.
     pub(super) fn dial(&mut self, ctx: &egui::Context, ticket: BroadcastTicket) {
-        let peer = ticket.peer();
+        let peer = ticket.publisher();
         info!(peer = %peer.fmt_short(), "dialing");
         self.leave_scan();
         self.discard_pending();
@@ -387,7 +387,7 @@ impl CallApp {
 /// Gives up after [`PEER_TIMEOUT`], for a peer that is busy or away.
 /// Dropping the future withdraws the offer.
 pub(super) async fn reach(
-    calls: Calls<LocalBroadcast>,
+    calls: CallService<LocalBroadcast>,
     direction: Direction,
     playback: PlaybackArgs,
     speaker: Option<Speaker>,

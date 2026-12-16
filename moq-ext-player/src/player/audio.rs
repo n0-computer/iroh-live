@@ -19,7 +19,7 @@ use super::{Controls, PlaybackRecorder, PlayerStatus, PlayoutClock, clock::Audio
 use crate::{
     RemoteBroadcast,
     clean_close::CleanClose as _,
-    stats::{AudioPlaybackStats, FrameTiming, MediaKind},
+    stats::{AudioPlaybackStats, MediaKind, PlayoutTiming},
 };
 
 /// How long after audio ended or failed the catalog is read again.
@@ -454,12 +454,12 @@ impl Job {
                 }
             }
             self.share(frame.timestamp, &samples);
-            self.stats.audio_log.push(FrameTiming {
+            self.stats.audio_log.push(PlayoutTiming {
                 kind: MediaKind::Audio,
                 pts: crate::duration(frame.timestamp),
-                arrived: None,
-                decoded,
-                presented: Instant::now() + buffered,
+                arrived_at: None,
+                decoded_at: decoded,
+                presented_at: Instant::now() + buffered,
             });
             let peak = self.peak();
             let rms = self.level.rms();

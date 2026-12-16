@@ -12,12 +12,12 @@ irl call <TICKET>    # on the other machine
 ```
 
 ```rust,no_run
-# use iroh_live::{Node, calls::Calls, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
+# use iroh_live::{Node, calls::CallService, media::{LocalBroadcast, PlayerConfig, SubscriptionExt}};
 # async fn run(node: &Node) -> Result<(), Box<dyn std::error::Error>> {
 // To be rung, the node needs NodeConfig::with_publish_own_paths(): a
 // caller publishes its side into it. `calls.side()` is this side, which only the peer in a
 // call reads.
-let calls: Calls<LocalBroadcast> = Calls::new(node)?;
+let calls: CallService<LocalBroadcast> = CallService::new(node)?;
 println!("call me: {}", calls.ticket());
 let peer = calls.next_ring().await.ok_or("the call service ended")?;
 let call = calls.answer(peer).await?;
@@ -39,11 +39,11 @@ call. Every capture flag of `irl publish` applies to what this side sends.
 
 ## From Rust
 
-`Calls::new` publishes this side at `live/<endpoint id>/call`, visible to
+`CallService::new` publishes this side at `live/<endpoint id>/call`, visible to
 nobody until a call. A caller rings this node by publishing its side into
 it, so a node that should be rung needs
 `NodeConfig::with_publish_own_paths()`. `call` and `answer` need no grant,
-since their read of the peer's side claims it. `Calls::call(peer)` rings the peer and waits until it answers, with no
+since their read of the peer's side claims it. `CallService::call(peer)` rings the peer and waits until it answers, with no
 time limit, so bound it with a timeout. Two peers that ring each other at once
 get one `Call` on each side.
 
@@ -57,7 +57,7 @@ use std::time::Duration;
 use iroh::protocol::Router;
 use iroh_live::{
     BroadcastTicket, EndpointConfig, Node, NodeConfig,
-    calls::Calls,
+    calls::CallService,
     media::{LocalBroadcast, MediaSpec, PlayerConfig, SubscriptionExt},
 };
 
@@ -68,12 +68,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The peer dials in to read our side.
     let router = node.mount(Router::builder(endpoint)).spawn();
 
-    let calls: Calls<LocalBroadcast> = Calls::new(&node)?;
+    let calls: CallService<LocalBroadcast> = CallService::new(&node)?;
     calls.side().set_media(MediaSpec::test()).await?;
 
     let call = match std::env::args().nth(1) {
         Some(ticket) => {
-            let peer = ticket.parse::<BroadcastTicket>()?.peer();
+            let peer = ticket.parse::<BroadcastTicket>()?.publisher();
             tokio::time::timeout(Duration::from_secs(60), calls.call(peer)).await??
         }
         None => {
@@ -103,10 +103,10 @@ cancellation.
 ## Answering
 
 A node learns that a peer rings when the peer's `call` path appears in its
-route table. `Calls::next_ring()` waits for the first peer that rings, as in
-the program above, and `Calls::ringing()` watches every peer that rings now,
-for a list to pick from. `Calls::answer(peer)` takes one of their calls.
-`Calls::ticket()` names this side, as text or a QR code for the caller.
+route table. `CallService::next_ring()` waits for the first peer that rings, as in
+the program above, and `CallService::ringing()` watches every peer that rings now,
+for a list to pick from. `CallService::answer(peer)` takes one of their calls.
+`CallService::ticket()` names this side, as text or a QR code for the caller.
 
 `Call::ended()` resolves with a `HangUpReason` that says why the call ended.
 Dropping the `Call`, or `Call::hang_up`, takes this side's path away from the

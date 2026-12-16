@@ -9,10 +9,10 @@ use n0_watcher::Watcher;
 
 use super::{PeerGroup, PeerGroupId};
 use crate::{
-    Audience, Error, Grant, LinkKind, NodeConfig, Publication, RelayConfig, RelayLink, RelayStatus,
-    Source,
+    Audience, Error, Grant, LinkKind, MediaRelayConfig, MediaRelayLink, MediaRelayStatus,
+    NodeConfig, Publication, Via,
     policy::Open,
-    publish::AudienceKind,
+    publish::ResolvedAudience,
     test_util::{TestNode, eventually, routed, step},
 };
 
@@ -30,7 +30,7 @@ async fn another_nodes_peer_group_is_refused() {
     let result = a
         .node
         .publish("cam")
-        .to_peer_group(&group_b)
+        .in_peer_group(&group_b)
         .build::<moq_net::broadcast::Producer>();
     assert!(
         matches!(result, Err(Error::PeerGroupMismatch { .. })),
@@ -62,7 +62,7 @@ async fn a_pending_relay_read_ends_with_its_peer_group() {
     let path = group.path_for(owner, "cam").unwrap();
     let _trusted = attach_trusted(&a, &relay);
     let _other = attach(&a, &other);
-    let mut read = a.node.subscribe(&path).source(Source::Relays).into_future();
+    let mut read = a.node.subscribe(&path).via(Via::Relays).into_future();
     assert!(
         tokio::time::timeout(Duration::from_millis(100), &mut read)
             .await
@@ -99,7 +99,7 @@ async fn a_pending_read_ends_when_a_peer_group_comes_to_cover_its_path() {
 async fn a_read_of_an_own_peer_group_publication_stays_open() {
     let a = TestNode::open().await;
     let group = a.node.peer_group(ROOT).unwrap();
-    let publication: Publication = a.node.publish("cam").to_peer_group(&group).build().unwrap();
+    let publication: Publication = a.node.publish("cam").in_peer_group(&group).build().unwrap();
     let sub = a.node.subscribe(publication.path().clone()).await.unwrap();
     let ended = tokio::time::timeout(Duration::from_millis(250), sub.closed()).await;
     assert!(!publication.is_withdrawn());
@@ -138,7 +138,7 @@ fn member_cam(
     let cam: Publication = member
         .node
         .publish("cam")
-        .to_peer_group(&groups[1])
+        .in_peer_group(&groups[1])
         .build()
         .expect("publish");
     let path = cam.path().clone();
@@ -212,7 +212,7 @@ async fn overlapping_roots_and_foreign_audiences_are_refused() {
                 .iter()
                 .all(|(path, peer_group, audience)| match path.as_str() {
                     "party/me/mic" => *peer_group == Some(group.id()),
-                    _ => *audience == AudienceKind::Granted,
+                    _ => *audience == ResolvedAudience::Granted,
                 }),
             "a refused change keeps the audience: {audiences:?}"
         );
@@ -278,7 +278,7 @@ async fn a_second_peer_group_at_a_root_is_refused_while_the_first_lives() {
     let node = TestNode::open().await;
     let group = node.node.peer_group(ROOT).expect("a peer group");
     let err = node.node.peer_group(ROOT).expect_err("the root is taken");
-    assert!(matches!(err, Error::PeerGroupExists { .. }), "{err:#}");
+    assert!(matches!(err, Error::RootOverlap { .. }), "{err:#}");
     let first = group.id();
     drop(group);
     let again = node
@@ -354,7 +354,7 @@ async fn a_forging_member_never_answers_a_read_of_another_member() {
     let _forged: Publication = carol
         .node
         .publish_at(&path)
-        .to_peer_group(&groups[2])
+        .in_peer_group(&groups[2])
         .build()
         .expect("carol publishes at bob's path");
     let err = step(
@@ -363,12 +363,12 @@ async fn a_forging_member_never_answers_a_read_of_another_member() {
     )
     .await
     .expect_err("carol may not announce bob's path to alice");
-    assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+    assert!(matches!(err, Error::PublisherMismatch { .. }), "{err:#}");
 
     let _cam: Publication = bob
         .node
         .publish("cam")
-        .to_peer_group(&groups[1])
+        .in_peer_group(&groups[1])
         .build()
         .expect("publish");
     let read = step("alice reads bob's broadcast", alice.node.subscribe(&path))
@@ -451,7 +451,7 @@ async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
         let _forged: Publication = carol
             .node
             .publish_at(&path)
-            .to_peer_group(&groups[2])
+            .in_peer_group(&groups[2])
             .build()
             .expect("carol publishes at bob's path");
         let err = step(
@@ -460,7 +460,10 @@ async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
         )
         .await
         .expect_err("carol may not announce bob's path to alice");
-        assert!(matches!(err, Error::NotOwner { .. }), "{above:?}: {err:#}");
+        assert!(
+            matches!(err, Error::PublisherMismatch { .. }),
+            "{above:?}: {err:#}"
+        );
         // The read refused before dialing, so check the grant of a session.
         step("alice dials carol", alice.node.connect(carol.id()))
             .await
@@ -471,7 +474,7 @@ async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
         assert!(carols.publish.matches(own.as_str()), "{above:?}");
         let err = step(
             "alice reads the path from relays",
-            alice.node.subscribe(&path).source(Source::Relays),
+            alice.node.subscribe(&path).via(Via::Relays),
         )
         .await
         .expect_err("no media relay carries a peer group's broadcast");
@@ -494,7 +497,7 @@ async fn a_read_of_a_member_never_resolves_another_route() {
     let _local: Publication = alice
         .node
         .publish_at(&path)
-        .to_peer_group(&groups[0])
+        .in_peer_group(&groups[0])
         .build()
         .expect("alice publishes at bob's path");
     routed(&alice.node, path.as_str()).await;
@@ -507,32 +510,32 @@ async fn a_read_of_a_member_never_resolves_another_route() {
     }
 }
 
-/// A forwarder node dials forwarder sessions, on which a peer offers no peer group publication.
+/// A node in the media relay role is offered no peer group publication on the sessions it dials.
 #[tokio::test]
 #[traced_test]
-async fn a_forwarder_node_is_never_offered_a_peer_group_publication() {
-    let forwarder = TestNode::spawn(
+async fn a_media_relay_node_is_never_offered_a_peer_group_publication() {
+    let relay = TestNode::spawn(
         NodeConfig::default()
-            .with_forwarder()
+            .with_media_relay_role()
             .with_policy(Open(Grant::everything())),
     )
     .await;
     let publisher = TestNode::open().await;
-    let groups = peer_groups(&[&forwarder, &publisher]);
+    let groups = peer_groups(&[&relay, &publisher]);
     let cam: Publication = publisher
         .node
         .publish("cam")
-        .to_peer_group(&groups[1])
+        .in_peer_group(&groups[1])
         .build()
         .expect("publish");
     step(
-        "dial as a forwarder",
-        forwarder.node.connect(publisher.id()),
+        "dial in the media relay role",
+        relay.node.connect(publisher.id()),
     )
     .await
     .expect("connect");
-    eventually("the publisher registers the forwarder's session", || {
-        link_grant(&publisher, forwarder.id()).is_some()
+    eventually("the publisher registers the relay's session", || {
+        link_grant(&publisher, relay.id()).is_some()
     })
     .await;
     let session = publisher
@@ -540,15 +543,15 @@ async fn a_forwarder_node_is_never_offered_a_peer_group_publication() {
         .sessions()
         .get()
         .into_iter()
-        .find(|session| session.peer() == forwarder.id())
-        .expect("the forwarder's session");
-    assert!(session.request().is_forwarder());
-    let grant = link_grant(&publisher, forwarder.id()).expect("a grant");
+        .find(|session| session.peer() == relay.id())
+        .expect("the relay's session");
+    assert!(session.request().is_media_relay());
+    let grant = link_grant(&publisher, relay.id()).expect("a grant");
     assert!(
         !grant.subscribe.matches(cam.path().as_str()),
-        "the publisher offers a forwarder a member's broadcast"
+        "the publisher offers a relay a member's broadcast"
     );
-    forwarder.shutdown().await;
+    relay.shutdown().await;
     publisher.shutdown().await;
 }
 
@@ -556,19 +559,20 @@ async fn a_forwarder_node_is_never_offered_a_peer_group_publication() {
 ///
 /// A node serves its own publications to whoever dials it, so a publication
 /// on `relay` at a member's path is what a media relay would forward there.
-fn attach(node: &TestNode, relay: &TestNode) -> RelayLink {
+fn attach(node: &TestNode, relay: &TestNode) -> MediaRelayLink {
     node.node
-        .attach_relay(RelayConfig::iroh(relay.id()))
+        .attach_relay(MediaRelayConfig::iroh(relay.id()))
         .expect("attach")
 }
 
 /// Attaches `node` to `relay`, as [`attach`] does, trusted under [`ROOT`].
-fn attach_trusted(node: &TestNode, relay: &TestNode) -> RelayLink {
-    let config = RelayConfig::iroh(relay.id()).with_trusted_root(ROOT.parse().expect("a prefix"));
+fn attach_trusted(node: &TestNode, relay: &TestNode) -> MediaRelayLink {
+    let config =
+        MediaRelayConfig::iroh(relay.id()).with_trusted_root(ROOT.parse().expect("a prefix"));
     node.node.attach_relay(config).expect("attach")
 }
 
-/// A trusted media relay serves a member's path, with the default source and with `Source::Relays`.
+/// A trusted media relay serves a member's path, with the default source and with `Via::Relays`.
 #[tokio::test]
 #[traced_test]
 async fn a_trusted_relay_serves_a_members_path() {
@@ -581,10 +585,10 @@ async fn a_trusted_relay_serves_a_members_path() {
     let _cam = publish_at(&relay, path.as_str(), Audience::Granted).expect("publish");
     let link = attach_trusted(&alice, &relay);
 
-    for source in [None, Some(Source::Relays)] {
+    for source in [None, Some(Via::Relays)] {
         let builder = alice.node.subscribe(&path);
         let builder = match source {
-            Some(source) => builder.source(source),
+            Some(source) => builder.via(source),
             None => builder,
         };
         let read = step("alice reads bob's path through the relay", builder)
@@ -621,10 +625,10 @@ async fn an_untrusted_relay_never_serves_a_members_path() {
     let _trusted = attach_trusted(&alice, &trusted);
     routed(&alice.node, path.as_str()).await;
 
-    for source in [Source::Any, Source::Relays] {
+    for source in [Via::Any, Via::Relays] {
         let read = tokio::time::timeout(
             Duration::from_secs(3),
-            alice.node.subscribe(&path).source(source),
+            alice.node.subscribe(&path).via(source),
         )
         .await;
         assert!(
@@ -695,7 +699,7 @@ async fn a_read_moves_to_a_trusted_relay_attached_later() {
     let link = attach_trusted(&alice, &relay);
     let mut status = link.status();
     step("the trusted media relay connects", async {
-        while status.get() != RelayStatus::Connected {
+        while status.get() != MediaRelayStatus::Connected {
             status.updated().await.expect("the link lives");
         }
     })
@@ -743,25 +747,28 @@ async fn only_a_relay_trusted_under_the_root_is_offered_peer_group_publications(
     let cam: Publication = node
         .node
         .publish("cam")
-        .to_peer_group(&group)
+        .in_peer_group(&group)
         .build()
         .expect("publish");
     let relay = || SecretKey::generate().public();
     let trusted = node
         .node
-        .attach_relay(RelayConfig::iroh(relay()).with_trusted_root(ROOT.parse().expect("a prefix")))
+        .attach_relay(
+            MediaRelayConfig::iroh(relay()).with_trusted_root(ROOT.parse().expect("a prefix")),
+        )
         .expect("attach");
     let untrusted = node
         .node
-        .attach_relay(RelayConfig::iroh(relay()))
+        .attach_relay(MediaRelayConfig::iroh(relay()))
         .expect("attach");
     let elsewhere = node
         .node
         .attach_relay(
-            RelayConfig::iroh(relay()).with_trusted_root("elsewhere".parse().expect("a prefix")),
+            MediaRelayConfig::iroh(relay())
+                .with_trusted_root("elsewhere".parse().expect("a prefix")),
         )
         .expect("attach");
-    let offered = |link: &RelayLink| {
+    let offered = |link: &MediaRelayLink| {
         let state = node.node.shared.state.lock().expect("poisoned");
         let entry = state.links.get(&link.id()).expect("a link");
         state
@@ -851,7 +858,7 @@ async fn a_read_from_relays_never_takes_a_direct_route() {
 
     let read = tokio::time::timeout(
         Duration::from_secs(3),
-        alice.node.subscribe(cam.path()).source(Source::Relays),
+        alice.node.subscribe(cam.path()).via(Via::Relays),
     )
     .await;
     assert!(
@@ -862,7 +869,7 @@ async fn a_read_from_relays_never_takes_a_direct_route() {
     let _copy = publish_at(&relay, cam.path().as_str(), Audience::Granted).expect("publish");
     let read = step(
         "alice reads the relay's copy",
-        alice.node.subscribe(cam.path()).source(Source::Relays),
+        alice.node.subscribe(cam.path()).via(Via::Relays),
     )
     .await
     .expect("subscribe");

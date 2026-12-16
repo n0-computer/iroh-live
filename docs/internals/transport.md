@@ -49,7 +49,7 @@ means no link: the path is the node's own publication, or no route is
 announced yet. A media relay that declares a hop of its own is matched to
 its relay link only while exactly one relay link feeds the table.
 
-A `Source::Direct` subscription reads a path over the publisher's session
+A `Via::Direct` subscription reads a path over the publisher's session
 only. moq-lite-07 identities are claimed text, so any peer or media relay granted a
 path can announce it under another publisher's identity, and the table ranks
 such a route like any other. A direct read therefore never reads through the
@@ -64,7 +64,7 @@ Every read under a peer group's root, rooms included, reads over one session
 too: the member's, or that of a media relay attached as trusted (see
 [Peer groups](../concepts/peer-groups.md#trusted-media-relays)).
 
-Outside peer group roots, `Node::subscribe` with the default `Source::Any`
+Outside peer group roots, `Node::subscribe` with the default `Via::Any`
 reads through the table instead, so once
 the direct session goes it moves to a relay route of the same identity. That
 route is trusted by its identity claim alone.
@@ -89,7 +89,7 @@ broadcasts is its job. Attach only media relays that keep each publisher to its
 own paths.
 
 `Node::subscribe(path)` resolves a path in the table. If there is no route
-yet, it reaches out as its `Source` says: dial the publisher, wait for a
+yet, it reaches out as its `Via` says: dial the publisher, wait for a
 media relay, or both.
 
 ## Publications and audiences
@@ -154,7 +154,7 @@ After the peer's setup, the node asks its policy whether to admit the
 session, and with which grant. It asks the same before it dials a
 peer, and a rejection then fails the dial with `Error::Rejected`. Without a
 policy, every session is admitted with `Grant::subscribe_only()`. Each
-decision may take up to `NodeConfig::decide_timeout`.
+decision may take up to the timeout `NodeConfig::with_decide_timeout` sets.
 
 The node keeps the policy's grant for each session. The *session grant* is
 that grant plus the peer's own paths with `with_publish_own_paths()`, its
@@ -199,7 +199,7 @@ returns a `NetworkPath` summary of each open path, the selected one first.
 
 ## Relay links
 
-`Node::attach_relay(RelayConfig::new(url))` attaches to a media relay at an
+`Node::attach_relay(MediaRelayConfig::new(url))` attaches to a media relay at an
 `iroh://` URL, dialing it through the node's own endpoint. A node attaches to
 media relays over iroh only and refuses any other scheme with
 `Error::InvalidRelayUrl`.
@@ -211,23 +211,25 @@ media relay, or when the media relay refuses tokens that have not changed
 since. The link then starts it again after a pause that doubles from
 1 s to 30 s, so it stays attached to a media relay that is down when it
 attaches.
-`RelayLink::status()` watches its `RelayStatus`.
+`MediaRelayLink::status()` watches its `MediaRelayStatus`.
 
 Publications with the `Granted` audience go to the media relay.
-`RelayConfig::consume` defaults to true, which feeds every route the media relay
-knows into the node's route table. A node that only publishes through the
-media relay sets `RelayConfig::with_consume(false)`.
+The link's mode, from `MediaRelayConfig::with_mode`, defaults to
+`MediaRelayMode::PublishAndRead`, which feeds every route the media relay knows into the node's route table. A node
+that only publishes through the media relay sets `MediaRelayMode::PublishOnly`,
+and the media relay then may publish nothing into the node. In
+`MediaRelayMode::ReadOnly` the node offers the media relay nothing.
 
-`RelayConfig::tokens` are presented on every dial, the first in the MoQ SETUP
-as the connection credential. A `jwt` already in the URL wins.
-`RelayLink::tokens()` returns the link's tokens, and `Tokens::set` replaces them for the live session and every later dial. A media
+The tokens `MediaRelayConfig::with_token` adds are presented on every dial,
+the first in the MoQ SETUP as the connection credential. A `jwt` already in the URL wins.
+`MediaRelayLink::tokens()` returns the link's tokens, and `Tokens::set` replaces them for the live session and every later dial. A media
 relay that refused the old tokens is dialed again at once. The link presents
 new tokens on the live session in band, on AUTH streams.
 `iroh-live-relay` takes no in-band tokens on its iroh sessions and answers
 them as unsupported, so the link keeps its session and presents the new
 tokens on the redial the relay asks for when the old token expires.
 
-`NodeConfig::table` hands the node an existing route table instead of a new
+`NodeConfig::with_route_table` hands the node an existing route table instead of a new
 one. `iroh-live-relay` gives its pull node the cluster origin this way, so a
 pulled broadcast lands in the cluster when the publisher's session announces
 it. The node still serves only the table's local view within each session's
@@ -346,7 +348,7 @@ as a path that does not parse.
 ## Where in the code
 
 - `iroh-live-node/src/route.rs`: the route table, hops and costs, the
-  subscribe builder and its `Source`, and the 100 ms re-ask (`REASK_PAUSE`).
+  subscribe builder and its `Via`, and the 100 ms re-ask (`REASK_PAUSE`).
 - `iroh-live-node/src/state.rs`: the policy's grant per session, the session
   and link grants with the clamp, and the `reauthorize` counter.
 - `iroh-live-node/src/reauth.rs`: the deadline that re-decides a session when
@@ -367,7 +369,7 @@ as a path that does not parse.
 
 ## The facade
 
-`iroh-live` holds `Calls`, `RoomsNode` (with the `rooms` feature), the
+`iroh-live` holds `CallService`, `RoomsNode` (with the `rooms` feature), the
 extension traits below and the re-exports. It is the only crate that joins
 the media crates to the node. `LivePaths` and `EndpointConfig` live in
 `iroh-live-node`, so a service without media, such as `iroh-live-relay`, uses
@@ -381,7 +383,7 @@ without waiting for the catalog. It works for a subscription from a ticket, a
 room or `Node::subscribe`. The broadcast follows the path through the route
 table and carries the serving link's measurements. So `remote.play(config)`
 starts a player that adapts with nothing further to wire.
-`room.watch(peer, name)`, from `iroh_live::media::RoomExt`, does the same for
+`room.remote_broadcast(peer, name)`, from `iroh_live::media::RoomExt`, does the same for
 a room member's broadcast and subscribes again while the member lists it,
 handing each new subscription to `RemoteBroadcast::from_consumers`.
 

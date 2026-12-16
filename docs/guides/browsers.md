@@ -9,7 +9,7 @@ explains the model.
 ## In short
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443   # a relay on this machine
+cargo run -p iroh-live-relay -- --auth-open --auth-open-pulls --bind 127.0.0.1:4443   # a relay on this machine
 irl publish                                                                    # then open http://localhost:4443/?name=<TICKET>
 ```
 
@@ -18,10 +18,10 @@ irl publish                                                                    #
 The media relay can *pull* a broadcast by its ticket: it dials the publisher
 over iroh, and the publisher does nothing extra. For a media relay on your
 own machine, open it with `--auth-open`, which lets anyone who reaches it read
-every broadcast, and allow pulls with `--open-pulls`:
+every broadcast, and allow pulls with `--auth-open-pulls`:
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --open-pulls --bind 127.0.0.1:4443
+cargo run -p iroh-live-relay -- --auth-open --auth-open-pulls --bind 127.0.0.1:4443
 irl publish
 ```
 
@@ -38,11 +38,11 @@ UDP port 4443. The browser allows that only from an `http:` page. Opening
 received a record that exceeded the maximum permissible length".
 
 Do not use `--auth-open` on a media relay that others can reach: anyone
-could read every broadcast on it, and with `--open-pulls` make the media
-relay dial any endpoint. Use `--auth-key` with `--open-pulls` instead. The
+could read every broadcast on it, and with `--auth-open-pulls` make the media
+relay dial any endpoint. Use `--auth-key` with `--auth-open-pulls` instead. The
 key makes the media relay private, so only a session that may read the
 ticket's path makes it pull. Give each viewer a JWT that grants reading
-the ticket's path. Without `--open-pulls` a JWT never pulls, and its viewer
+the ticket's path. Without `--auth-open-pulls` a JWT never pulls, and its viewer
 reads only what the publisher pushed. A browser presents the token as `?jwt=<token>` on its
 WebTransport URL. The bundled viewer and publish page do not add a token to
 that URL, so a private media relay needs your own page that does. Browsers
@@ -69,7 +69,7 @@ reads what the publisher pushed there.
 
 The media relay also serves a publish page, which publishes the browser's
 camera and microphone under `anon/`, by default at `anon/hello`. A Rust node
-reads it by attaching to the media relay and subscribing with `Source::Relays`,
+reads it by attaching to the media relay and subscribing with `Via::Relays`,
 as [`iroh-live/examples/subscribe_test.rs`](../../iroh-live/examples/subscribe_test.rs)
 does. `irl watch` cannot, since a ticket names an iroh publisher, and a
 browser has no endpoint id.

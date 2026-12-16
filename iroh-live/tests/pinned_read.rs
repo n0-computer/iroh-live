@@ -16,12 +16,7 @@ async fn a_members_media_closes_with_the_read() {
         group.set_members([alice.id(), bob.id()]);
         group
     });
-    let cam: Publication = bob
-        .node
-        .publish("cam")
-        .to_peer_group(&groups[1])
-        .build()
-        .expect("publish");
+    let cam: Publication = groups[1].publish("cam").build().expect("publish");
 
     let read = step(
         "alice reads bob's broadcast",

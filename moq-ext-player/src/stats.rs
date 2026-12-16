@@ -107,7 +107,7 @@ pub struct AudioPlaybackStats {
     pub frames: u64,
 }
 
-/// Which medium a [`FrameTiming`] describes.
+/// Which medium a [`PlayoutTiming`] describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKind {
     /// A decoded picture.
@@ -122,12 +122,12 @@ pub enum MediaKind {
 /// of playback, [`Player::video_timing`](crate::Player::video_timing) for one
 /// picture, [`Player::take_latest_video`](crate::Player::take_latest_video)
 /// with the newest picture, or [`VideoBacklog::take`](crate::VideoBacklog::take)
-/// with every picture. From `arrived` to `decoded` is the time in the
-/// decoder, and from `decoded` to `presented` the time the playout clock held
+/// with every picture. From `arrived_at` to `decoded_at` is the time in the
+/// decoder, and from `decoded_at` to `presented_at` the time the playout clock held
 /// the frame. Pictures and audio with the same timestamp should be presented
 /// together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrameTiming {
+pub struct PlayoutTiming {
     /// The medium.
     pub kind: MediaKind,
     /// The frame's presentation timestamp on the broadcast clock.
@@ -142,31 +142,31 @@ pub struct FrameTiming {
     /// [`arrival`](moq_video::decode::Consumer::arrival). It is `None` for
     /// audio, and for a picture the decoder could not match to one access
     /// unit.
-    pub arrived: Option<Instant>,
+    pub arrived_at: Option<Instant>,
     /// When the decoder handed the frame over.
-    pub decoded: Instant,
+    pub decoded_at: Instant,
     /// When the frame was presented.
     ///
     /// A picture is presented when it is handed to the player's frames. Audio
     /// is presented when it reaches the speaker: when it was written plus the
     /// audio already queued ahead of it.
-    pub presented: Instant,
+    pub presented_at: Instant,
 }
 
-impl FrameTiming {
-    /// Returns how long the frame spent in the decoder, from `arrived` to `decoded`.
+impl PlayoutTiming {
+    /// Returns how long the frame spent in the decoder, from `arrived_at` to `decoded_at`.
     ///
     /// `None` when the arrival is not known.
     #[must_use]
     pub fn decode_time(&self) -> Option<Duration> {
-        self.arrived
-            .map(|arrived| self.decoded.saturating_duration_since(arrived))
+        self.arrived_at
+            .map(|arrived| self.decoded_at.saturating_duration_since(arrived))
     }
 
-    /// Returns how long the playout clock held the frame, from `decoded` to `presented`.
+    /// Returns how long the playout clock held the frame, from `decoded_at` to `presented_at`.
     #[must_use]
     pub fn queued(&self) -> Duration {
-        self.presented.saturating_duration_since(self.decoded)
+        self.presented_at.saturating_duration_since(self.decoded_at)
     }
 }
 
@@ -177,11 +177,11 @@ const TIMELINE_LEN: usize = 512;
 
 /// The last frames of one medium, oldest first, written by the presenting task.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct FrameLog(SharedCell<VecDeque<FrameTiming>>);
+pub(crate) struct FrameLog(SharedCell<VecDeque<PlayoutTiming>>);
 
 impl FrameLog {
     /// Records one frame, dropping the oldest once full.
-    pub(crate) fn push(&self, timing: FrameTiming) {
+    pub(crate) fn push(&self, timing: PlayoutTiming) {
         self.0.update(|frames| {
             if frames.len() >= TIMELINE_LEN {
                 frames.pop_front();
@@ -191,7 +191,7 @@ impl FrameLog {
     }
 
     /// Returns a copy of every frame kept, oldest first.
-    pub(crate) fn snapshot(&self) -> VecDeque<FrameTiming> {
+    pub(crate) fn snapshot(&self) -> VecDeque<PlayoutTiming> {
         self.0.get()
     }
 
@@ -199,12 +199,12 @@ impl FrameLog {
     pub(crate) fn last_decoded(&self) -> Option<Instant> {
         let mut decoded = None;
         self.0
-            .update(|frames| decoded = frames.back().map(|timing| timing.decoded));
+            .update(|frames| decoded = frames.back().map(|timing| timing.decoded_at));
         decoded
     }
 
     /// Returns the newest frame kept at `pts`, without copying the log.
-    pub(crate) fn find(&self, pts: Duration) -> Option<FrameTiming> {
+    pub(crate) fn find(&self, pts: Duration) -> Option<PlayoutTiming> {
         let mut found = None;
         self.0.update(|frames| {
             found = frames
@@ -225,16 +225,16 @@ mod tests {
     #[test]
     fn a_timing_splits_into_decode_time_and_queued() {
         let arrived = Instant::now();
-        let mut timing = FrameTiming {
+        let mut timing = PlayoutTiming {
             kind: MediaKind::Video,
             pts: Duration::ZERO,
-            arrived: Some(arrived),
-            decoded: arrived + Duration::from_millis(5),
-            presented: arrived + Duration::from_millis(45),
+            arrived_at: Some(arrived),
+            decoded_at: arrived + Duration::from_millis(5),
+            presented_at: arrived + Duration::from_millis(45),
         };
         assert_eq!(timing.decode_time(), Some(Duration::from_millis(5)));
         assert_eq!(timing.queued(), Duration::from_millis(40));
-        timing.arrived = None;
+        timing.arrived_at = None;
         assert_eq!(timing.decode_time(), None);
     }
 

@@ -26,8 +26,8 @@ export async function startRelay(): Promise<RelayInfo> {
   const proc = spawn(
     relayBin,
     // No `--http-bind`: HTTP then shares the QUIC port, which the page connects to.
-    // `--auth-open` and `--open-pulls`, since the tests read and pull tickets without a token.
-    ["--bind", "[::]:0", "--auth-open", "--open-pulls"],
+    // `--auth-open` and `--auth-open-pulls`, since the tests read and pull tickets without a token.
+    ["--bind", "[::]:0", "--auth-open", "--auth-open-pulls"],
     {
       env: { ...process.env, IROH_LIVE_RELAY_DATA: dataDir },
       stdio: ["pipe", "pipe", "pipe"],

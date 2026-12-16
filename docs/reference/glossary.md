@@ -5,7 +5,7 @@ These docs use each term below in one meaning only.
 | Term | Meaning |
 |---|---|
 | Access mode | Whether a media relay is *open*, verifying no tokens, or *private*, admitting token holders and its public area. See [Access](relay.md#access) |
-| Audience | Who sees one publication: every granted session (`Audience::Granted`, the default), a set of peers (`Audience::Peers`, or `.to_peers(..)` on the publish builder), or a peer group's members (`Audience::PeerGroup`, or `.to_peer_group(..)`). See [Access control](../concepts/access.md#audience) |
+| Audience | Who sees one publication: every granted session (`Audience::Granted`, the default), a set of peers (`Audience::Peers`), or a peer group's members (`Audience::PeerGroup`, from `PeerGroup::publish`). See [Access control](../concepts/access.md#audience) |
 | Authorization | Deciding what a peer may read and publish: a policy returns a grant for each session |
 | Bootstrap member | A member listed in a room ticket, through which a new member joins the room |
 | Broadcast | A named set of tracks that one node publishes, such as a camera's video and audio. See [Broadcasts](../advanced/broadcasts.md) |
@@ -24,6 +24,7 @@ These docs use each term below in one meaning only.
 | iroh relay | A server of iroh's that forwards encrypted QUIC packets between two endpoints that cannot reach each other directly. iroh uses one by itself when hole punching fails. It cannot read the media. See [iroh relays and media relays](../concepts/relays.md) |
 | Ladder | The renditions of one source |
 | Media relay | A MoQ server that receives a broadcast once and forwards it to many viewers, browsers included. `iroh-live-relay` is iroh-live's, and moq-relay is another. It reads the media it forwards. See [iroh relays and media relays](../concepts/relays.md) |
+| Media relay role | What a node that passes what it reads on to others, such as a media relay pulling a ticket, says in the SETUP path of the sessions it dials (`role=media-relay`). A publisher then offers that session only its `Granted` publications. Set with `NodeConfig::with_media_relay_role` |
 | Member | A node in a room. Not "participant". See [Calls and rooms](../guides/calls-and-rooms.md#rooms) |
 | MoQ | Media over QUIC, the publish and subscribe protocol iroh-live speaks |
 | Node | The iroh-live state on one endpoint: route table, publications, sessions, policy |
@@ -51,10 +52,10 @@ These docs use each term below in one meaning only.
 | Session | A MoQ connection with one peer: another node, or a media relay that dialed in to pull. See [Nodes, sessions and routes](../advanced/nodes.md#sessions) |
 | Session grant | A peer's grant on one session: the policy's grant plus ticket claims and peer group membership, after the clamp |
 | Simulcast | Encoding one source as several renditions at once, which makes a ladder |
-| Source | Which routes may serve a `Node::subscribe`: any, only the publisher's own sessions, or only attached media relays. See [Nodes, sessions and routes](../advanced/nodes.md#sources) |
+| Via | Which routes may serve a `Node::subscribe`: any, only the publisher's own sessions, or only attached media relays. See [Nodes, sessions and routes](../advanced/nodes.md#sources) |
 | Ticket | A string that names a broadcast (`BroadcastTicket`) or a room (`RoomTicket`). A call ticket is a broadcast ticket. See [Paths and tickets](../concepts/paths.md#broadcast-tickets) |
 | Ticket claim | A path, and every path beneath it, that `Node::subscribe_ticket` lets a ticket's publisher publish, while the subscription lives. See [Access control](../concepts/access.md) |
 | Track | One stream inside a broadcast: a rendition, the audio, or data |
-| Trusted media relay | A media relay attached with `RelayConfig::with_trusted_root(root)`, which the node trusts to keep each publisher to its own paths under the peer group roots it names too. It serves reads of members' paths under those roots and sees the publications of peer groups there. See [Peer groups](../concepts/peer-groups.md#trusted-media-relays) |
+| Trusted media relay | A media relay attached with `MediaRelayConfig::with_trusted_root(root)`, which the node trusts to keep each publisher to its own paths under the peer group roots it names too. It serves reads of members' paths under those roots and sees the publications of peer groups there. See [Peer groups](../concepts/peer-groups.md#trusted-media-relays) |
 | Unidentified client | A client of a media relay known only by the token it presents, such as a browser. See [Access](relay.md#access) |
 | Viewer | A person or program that watches a broadcast. "Subscriber" is the node-level role, and "reader" reads a data track |

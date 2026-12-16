@@ -39,7 +39,7 @@
 //! [`PortalGrant`] keeps the desktop portal's grant in a file, so a later run
 //! can skip the picker (Linux, `pipewire` feature).
 //!
-//! [`Backend`] is a choice of video encoder or decoder backend, as a
+//! [`CodecBackend`] is a choice of video encoder or decoder backend, as a
 //! `--encoder` or `--decoder` flag takes it.
 //!
 //! [`spec`] parses text specifiers such as `cam:2` or `test:gradient`, as a
@@ -108,7 +108,7 @@ pub use self::source::{AudioInfo, MediaFile, MediaInfo, VideoFileConfig, VideoIn
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 pub use self::source::{RpicamConfig, rpicam_h264};
 pub use self::{
-    backend::{Backend, UnknownBackend},
+    backend::{CodecBackend, UnknownCodecBackend},
     bounce::BouncePattern,
     encoded::{EncodedAudio, EncodedFrame, EncodedVideo},
     error::{Error, SourceClosed},

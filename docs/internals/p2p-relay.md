@@ -49,12 +49,12 @@ relay answers with the open grant or the browser's JWT. The
 The media relay does not need to know a publisher in advance. A session
 may ask for a name that parses as a `BroadcastTicket`. If its token allows
 the pull, with a chain that grants `read` and `use` on the ticket's path,
-or the media relay runs with `--open-pulls` and admits the session to
+or the media relay runs with `--auth-open-pulls` and admits the session to
 read the path, the media relay subscribes to the ticket's broadcast
 through a node of its own (`src/pull.rs`). `pull::Limits`, public as
 `PullLimits`, caps the pulls in total and per client, and rate-limits
 each client's new dials. That node uses the cluster origin as its route
-table (`NodeConfig::table`), so the publisher's session announces the
+table (`NodeConfig::with_route_table`), so the publisher's session announces the
 broadcast straight into the cluster at its own path, with no copy. The
 media relay pulls only a ticket whose path is the publisher's canonical
 `live/<peer>/<name>` path, and refuses any other ticket with `NotOwner`. The session that named the ticket is

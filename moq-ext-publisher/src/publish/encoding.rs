@@ -25,7 +25,7 @@ pub struct VideoEncoding {
     /// for a round-trip measurement such as capture-to-result latency. It
     /// keeps 64 bytes for each of the last 512 frames, no pixels. Off by
     /// default.
-    pub record_timing: bool,
+    pub timing: bool,
 }
 
 impl VideoEncoding {
@@ -40,14 +40,14 @@ impl VideoEncoding {
     pub fn ladder(renditions: impl IntoIterator<Item = VideoRendition>) -> Self {
         Self {
             renditions: renditions.into_iter().collect(),
-            record_timing: false,
+            timing: false,
         }
     }
 
-    /// Returns this encoding with [`record_timing`](Self::record_timing) set to `record`.
+    /// Returns this encoding with the timing record on or off, see [`timing`](Self::timing).
     #[must_use]
-    pub fn with_record_timing(mut self, record: bool) -> Self {
-        self.record_timing = record;
+    pub fn with_timing(mut self, on: bool) -> Self {
+        self.timing = on;
         self
     }
 
@@ -456,7 +456,7 @@ mod tests {
         assert_eq!(rendition.name, "video");
         assert_eq!(rendition.size, None);
         assert_eq!(rendition.rate, None);
-        assert!(!encoding.record_timing);
+        assert!(!encoding.timing);
         assert!(encoding.validate(fps(30)).is_ok());
         let source = moq_video::Size::new(854, 480);
         let config = rendition.encode_config(source, fps(24), None);

@@ -44,16 +44,16 @@ encoding. `startH264` sends the camera through MediaCodec to a local broadcast
 and back, which tests the codec without a peer.
 
 A call uses `iroh_live::calls` as `irl call` does, so a phone and a desktop
-can call each other. Each side creates its broadcast with `Calls::new`, which
+can call each other. Each side creates its broadcast with `CallService::new`, which
 publishes it as `iroh_live::calls::CALL` to nobody until it rings a peer, and
 the session keeps the service, and with it the side, while the call runs. The
 JNI bridge gives the Kotlin app two call entry points:
 
-- `dial` calls the ticket's peer with `Calls::call`, which rings it and
+- `dial` calls the ticket's peer with `CallService::call`, which rings it and
   returns once the peer answers.
 - `answer` opens this side and returns at once, so the QR code can go on
   screen. A task then waits for the first peer that rings with
-  `Calls::next_ring` and answers it with `Calls::answer`. The screen polls
+  `CallService::next_ring` and answers it with `CallService::answer`. The screen polls
   `callConnected` to learn when a caller arrived.
 
 ## Prerequisites

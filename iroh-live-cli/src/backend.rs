@@ -1,37 +1,37 @@
 //! The clap parsers and serde form of `--encoder` and `--decoder`.
 //!
-//! The choice itself is [`Backend`], which parses a strategy or a moq-video
+//! The choice itself is [`CodecBackend`], which parses a strategy or a moq-video
 //! backend name. Here clap learns the names, so `--help` lists them and a
 //! wrong one fails while the arguments parse.
 
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
-pub(crate) use iroh_live::media::Backend;
-use iroh_live::media::UnknownBackend;
+pub(crate) use iroh_live::media::CodecBackend;
+use iroh_live::media::UnknownCodecBackend;
 use serde::{Deserialize, Deserializer};
 
 /// Returns the clap parser for `--encoder`.
-pub(crate) fn encoder_parser() -> impl TypedValueParser<Value = Backend> {
-    parser(Backend::encoders(), Backend::parse_encoder)
+pub(crate) fn encoder_parser() -> impl TypedValueParser<Value = CodecBackend> {
+    parser(CodecBackend::encoders(), CodecBackend::parse_encoder)
 }
 
 /// Returns the clap parser for `--decoder`.
-pub(crate) fn decoder_parser() -> impl TypedValueParser<Value = Backend> {
-    parser(Backend::decoders(), Backend::parse_decoder)
+pub(crate) fn decoder_parser() -> impl TypedValueParser<Value = CodecBackend> {
+    parser(CodecBackend::decoders(), CodecBackend::parse_decoder)
 }
 
 /// Deserializes an encoder choice from an `irl run` session file.
 pub(crate) fn deserialize_encoder<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Backend, D::Error> {
+) -> Result<CodecBackend, D::Error> {
     let value = String::deserialize(deserializer)?;
-    Backend::parse_encoder(&value).map_err(serde::de::Error::custom)
+    CodecBackend::parse_encoder(&value).map_err(serde::de::Error::custom)
 }
 
 /// Returns a clap parser that accepts exactly `choices`, each by name and alias.
 fn parser(
-    choices: impl Iterator<Item = Backend>,
-    parse: fn(&str) -> Result<Backend, UnknownBackend>,
-) -> impl TypedValueParser<Value = Backend> {
+    choices: impl Iterator<Item = CodecBackend>,
+    parse: fn(&str) -> Result<CodecBackend, UnknownCodecBackend>,
+) -> impl TypedValueParser<Value = CodecBackend> {
     let values = choices.map(|choice| {
         let value = PossibleValue::new(choice.name());
         match choice.alias() {
@@ -53,9 +53,9 @@ mod tests {
     #[derive(Parser)]
     struct Flags {
         #[arg(long, value_parser = encoder_parser(), default_value = "auto")]
-        encoder: Backend,
+        encoder: CodecBackend,
         #[arg(long, value_parser = decoder_parser(), default_value = "auto")]
-        decoder: Backend,
+        decoder: CodecBackend,
     }
 
     /// Parses `args` as if typed after `irl`.
@@ -66,11 +66,11 @@ mod tests {
     #[test]
     fn strategies_and_backend_names_parse() {
         let flags = parse(&["--encoder", "hw", "--decoder", "nvdec"]).expect("valid choices");
-        assert_eq!(flags.encoder, Backend::Hardware);
-        assert_eq!(flags.decoder, Backend::Named("nvdec"));
-        assert_eq!(parse(&[]).expect("defaults").encoder, Backend::Auto);
+        assert_eq!(flags.encoder, CodecBackend::Hardware);
+        assert_eq!(flags.decoder, CodecBackend::Named("nvdec"));
+        assert_eq!(parse(&[]).expect("defaults").encoder, CodecBackend::Auto);
         assert_eq!(
-            encode::Backend::from(Backend::Named("vaapi")),
+            encode::Backend::from(CodecBackend::Named("vaapi")),
             encode::Backend::Named("vaapi".to_string())
         );
     }

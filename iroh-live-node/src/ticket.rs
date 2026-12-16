@@ -73,8 +73,11 @@ impl BroadcastTicket {
     }
 
     /// Returns the publisher's endpoint id.
+    ///
+    /// A reader's path convention decides whether the publisher owns the
+    /// ticket's path, see [`Node::subscribe_ticket`](crate::Node::subscribe_ticket).
     #[must_use]
-    pub fn peer(&self) -> EndpointId {
+    pub fn publisher(&self) -> EndpointId {
         self.peer
     }
 
@@ -252,7 +255,10 @@ mod tests {
             data_encoding::BASE32_NOPAD.encode(peer.as_bytes()),
         ] {
             let text = format!("ILV1:{spelling}/{path}");
-            assert_eq!(text.parse::<BroadcastTicket>().expect(&text).peer(), peer);
+            assert_eq!(
+                text.parse::<BroadcastTicket>().expect(&text).publisher(),
+                peer
+            );
         }
     }
 

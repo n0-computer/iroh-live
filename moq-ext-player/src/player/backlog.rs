@@ -6,17 +6,17 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-use crate::stats::FrameTiming;
+use crate::stats::PlayoutTiming;
 
 /// The pictures one [`VideoBacklog`] holds until its next take, oldest first.
 struct Ring {
-    pictures: VecDeque<(Arc<moq_video::Frame>, FrameTiming)>,
+    pictures: VecDeque<(Arc<moq_video::Frame>, PlayoutTiming)>,
     capacity: usize,
 }
 
 impl Ring {
     /// Keeps `picture`, dropping the oldest once full.
-    fn push(&mut self, picture: (Arc<moq_video::Frame>, FrameTiming)) {
+    fn push(&mut self, picture: (Arc<moq_video::Frame>, PlayoutTiming)) {
         if self.pictures.len() == self.capacity {
             self.pictures.pop_front();
         }
@@ -53,7 +53,7 @@ impl VideoBacklogs {
     }
 
     /// Hands a presented picture to every live handle, and forgets the dropped ones.
-    pub(crate) fn record(&self, frame: &Arc<moq_video::Frame>, timing: FrameTiming) {
+    pub(crate) fn record(&self, frame: &Arc<moq_video::Frame>, timing: PlayoutTiming) {
         let mut backlogs = self.0.lock().expect("poisoned");
         if backlogs.is_empty() {
             return;
@@ -97,7 +97,7 @@ impl VideoBacklog {
     ///
     /// The backlog is empty afterwards.
     #[must_use]
-    pub fn take(&self) -> Vec<(Arc<moq_video::Frame>, FrameTiming)> {
+    pub fn take(&self) -> Vec<(Arc<moq_video::Frame>, PlayoutTiming)> {
         // Moves the queue out so the copy happens outside the lock.
         let pictures = std::mem::take(&mut self.ring.lock().expect("poisoned").pictures);
         pictures.into()
@@ -112,7 +112,7 @@ mod tests {
     use crate::stats::MediaKind;
 
     /// Returns a picture stamped `ms`, with its timing.
-    fn picture(ms: u64) -> (Arc<moq_video::Frame>, FrameTiming) {
+    fn picture(ms: u64) -> (Arc<moq_video::Frame>, PlayoutTiming) {
         let timestamp = moq_net::Timestamp::from_micros(ms * 1000).expect("a valid timestamp");
         let i420 =
             moq_video::I420::new(moq_video::Size::new(2, 2), vec![0; 6]).expect("a 2x2 I420");
@@ -121,18 +121,18 @@ mod tests {
             moq_video::Surface::I420(i420),
         ));
         let now = Instant::now();
-        let timing = FrameTiming {
+        let timing = PlayoutTiming {
             kind: MediaKind::Video,
             pts: Duration::from_millis(ms),
-            arrived: None,
-            decoded: now,
-            presented: now,
+            arrived_at: None,
+            decoded_at: now,
+            presented_at: now,
         };
         (frame, timing)
     }
 
     /// Returns the timestamps of `pictures` in ms.
-    fn stamps(pictures: &[(Arc<moq_video::Frame>, FrameTiming)]) -> Vec<u128> {
+    fn stamps(pictures: &[(Arc<moq_video::Frame>, PlayoutTiming)]) -> Vec<u128> {
         pictures
             .iter()
             .map(|(_, timing)| timing.pts.as_millis())

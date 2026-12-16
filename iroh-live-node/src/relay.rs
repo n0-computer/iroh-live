@@ -35,7 +35,7 @@ use crate::{
     handshake::node_id,
     link::{self, LatestSample},
     node::{Shared, Tasks},
-    state::{LinkEntry, LinkRole, served},
+    state::{LinkEntry, LinkState, served},
     transport,
 };
 
@@ -45,63 +45,120 @@ use crate::{
 /// exists.
 const RELAY_COST: u64 = 10;
 
+/// Which way media flows over a media relay link.
+///
+/// The node trusts a media relay it reads from with every path the media
+/// relay announces. The node's ownership rule, which keeps each peer to its
+/// own paths such as `live/<peer>/...` (see
+/// [`NodeConfig::with_paths`](crate::NodeConfig::with_paths)), applies to
+/// direct sessions only. A media relay forwards the broadcasts of many
+/// publishers, and nothing tells the node who published one. A route the
+/// media relay announces at `live/<peer>/cam` thus reads as that peer's
+/// broadcast. Read only from media relays that keep every publisher to its
+/// own paths. A media relay vouches for a publisher only through that rule:
+/// a media relay whose grants skip it, such as one with an external auth
+/// service, or a plain moq-relay, which has none, cannot vouch, and only
+/// [`Via::Direct`](crate::Via::Direct) proves who published a broadcast.
+/// Under a peer group's root, [`Node::subscribe`] reads from the member
+/// directly, or from a media relay trusted under that root, see
+/// [`MediaRelayConfig::with_trusted_root`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MediaRelayMode {
+    /// Offers the media relay this node's publications, and reads what it announces.
+    ///
+    /// The media relay is offered every publication whose audience is
+    /// [`Granted`](crate::Audience::Granted), since a media relay link's grant
+    /// covers every path. Publish to [`Peers`](crate::Audience::Peers) to keep
+    /// a publication off it.
+    #[default]
+    PublishAndRead,
+    /// Offers the media relay this node's publications, and reads nothing from it.
+    ///
+    /// For a node that only publishes through the media relay. Its routes stay
+    /// out of the route table, and the media relay may publish nothing into
+    /// the node.
+    PublishOnly,
+    /// Reads what the media relay announces, and offers it nothing.
+    ///
+    /// The media relay is offered no publication, not even one for a peer
+    /// group it is trusted under.
+    ReadOnly,
+}
+
+impl MediaRelayMode {
+    /// Returns whether the node offers the media relay its publications.
+    pub fn publishes(self) -> bool {
+        matches!(self, Self::PublishAndRead | Self::PublishOnly)
+    }
+
+    /// Returns whether the media relay's routes enter the node's route table.
+    pub fn reads(self) -> bool {
+        matches!(self, Self::PublishAndRead | Self::ReadOnly)
+    }
+}
+
 /// How to attach to a media relay.
 ///
-/// Its `Debug` output and the link's logs show [`url`](Self::url) without its
-/// query and fragment, which may hold a token.
+/// Its `Debug` output and the link's logs show the media relay's URL without
+/// its query and fragment, which may hold a token.
 #[derive(derive_more::Debug, Clone)]
 #[non_exhaustive]
-pub struct RelayConfig {
-    /// The media relay to dial over iroh: `iroh://<endpoint-id>/<path>`.
+pub struct MediaRelayConfig {
+    /// The media relay to dial, set by [`new`](Self::new).
+    #[debug("{}", redacted(url))]
+    pub(crate) url: Url,
+    /// The tokens the node presents, set by [`with_token`](Self::with_token).
+    pub(crate) tokens: Vec<Token>,
+    /// Which way media flows over the link, set by [`with_mode`](Self::with_mode).
+    pub(crate) mode: MediaRelayMode,
+    /// The peer group roots under which the node trusts the media relay, set by [`with_trusted_root`](Self::with_trusted_root).
+    pub(crate) trusted_roots: Prefixes,
+}
+
+impl MediaRelayConfig {
+    /// Creates a config for the media relay at `url`, which publishes to it and reads from it.
     ///
-    /// Attaching fails with [`Error::InvalidRelayUrl`] for any other scheme.
+    /// Attaching fails with [`Error::InvalidRelayUrl`] for any scheme but
+    /// `iroh://<endpoint-id>/<path>`.
     ///
     /// The path and query are the ones the session requests, such as a
     /// ticket the media relay pulls. A `jwt` in the query is the connection
-    /// credential, ahead of [`tokens`](Self::tokens). The path does not
-    /// narrow what a token grants: a token for every path, dialed at
-    /// `/rooms/abc`, grants every path. Narrow the token instead.
-    #[debug("{}", redacted(url))]
-    pub url: Url,
-    /// The tokens the node presents to the media relay, the first as the connection credential.
+    /// credential, ahead of the tokens [`with_token`](Self::with_token) adds.
+    /// The path does not narrow what a token grants: a token for every path,
+    /// dialed at `/rooms/abc`, grants every path. Narrow the token instead.
+    #[must_use]
+    pub fn new(url: Url) -> Self {
+        Self {
+            url,
+            tokens: Vec::new(),
+            mode: MediaRelayMode::default(),
+            trusted_roots: Prefixes::new(),
+        }
+    }
+
+    /// Returns this config with the link in `mode`, [`PublishAndRead`](MediaRelayMode::PublishAndRead) by default.
     ///
-    /// Every dial presents the first in the MoQ SETUP. Replace them on a live
-    /// link through [`RelayLink::tokens`], before the old ones expire.
-    pub tokens: Vec<Token>,
-    /// Whether the routes the media relay announces enter the node's route table.
+    /// See [`MediaRelayMode`] for what reading from a media relay trusts it with.
+    #[must_use]
+    pub fn with_mode(mut self, mode: MediaRelayMode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Returns this config with the media relay trusted under `root` and the peer group roots beneath it.
     ///
-    /// On by default. Turn it off for a node that only publishes through the
-    /// media relay. Either way, the media relay is offered every publication
-    /// whose audience is [`Granted`](crate::Audience::Granted), since a media
-    /// relay link's grant covers every path. Publish to
-    /// [`Peers`](crate::Audience::Peers) to keep a publication off it. With
-    /// `consume` off, the node still offers the media relay the peer group
-    /// publications under [`trusted_roots`](Self::trusted_roots).
-    ///
-    /// The node trusts a consumed media relay with every path it announces.
-    /// The node's ownership rule, which keeps each peer to its own paths such
-    /// as `live/<peer>/...` (see
-    /// [`NodeConfig::with_paths`](crate::NodeConfig::with_paths)), applies to
-    /// direct sessions only. A media relay forwards the broadcasts of many
-    /// publishers, and nothing tells the node who published one. A route the
-    /// media relay announces at `live/<peer>/cam` thus reads as that peer's
-    /// broadcast. Consume only media relays that keep every publisher to its
-    /// own paths. Under a peer group's root, [`Node::subscribe`] reads from
-    /// the member directly, or from a media relay trusted under that root,
-    /// see [`trusted_roots`](Self::trusted_roots).
-    pub consume: bool,
-    /// The [peer group](crate::peer_group) roots under which the node trusts the media relay.
-    ///
-    /// Empty by default. A prefix here covers every peer group root beneath
-    /// it, so `rooms/<room id>` names one room and `rooms` names every room.
+    /// The media relay is trusted under no [peer group](crate::PeerGroup)
+    /// root by default. A root here covers every peer group root beneath it,
+    /// so `rooms/<room id>` names one room and `rooms` names every room.
     /// Under a root it covers, the media relay:
     ///
     /// - serves reads of the members' paths with
-    ///   [`Source::Any`](crate::Source::Any) and
-    ///   [`Source::Relays`](crate::Source::Relays) over its session, if it
-    ///   [consumes](Self::consume) routes.
+    ///   [`Via::Any`](crate::Via::Any) and
+    ///   [`Via::Relays`](crate::Via::Relays) over its session, if the
+    ///   [mode](Self::with_mode) reads from it.
     /// - is offered this node's publications for the peer group, and forwards
-    ///   them to the peers it admits there.
+    ///   them to the peers it admits there, if the mode publishes to it.
     ///
     /// Name a root only for a media relay that accepts an announcement at
     /// `<root>/<id>/...` only from the authenticated session of `<id>`.
@@ -112,44 +169,16 @@ pub struct RelayConfig {
     /// any member to every node that trusts the media relay there. The node
     /// trusts the media relay and its operator with the peer group's media,
     /// including the choice of who may read it through the media relay.
-    pub trusted_roots: Prefixes,
-}
-
-impl RelayConfig {
-    /// Creates a config for the media relay at `url`, consuming what the media relay routes.
-    #[must_use]
-    pub fn new(url: Url) -> Self {
-        Self {
-            url,
-            tokens: Vec::new(),
-            consume: true,
-            trusted_roots: Prefixes::new(),
-        }
-    }
-
-    /// Returns this config with `consume` saying whether the media relay's routes enter the route table.
-    ///
-    /// See [`consume`](Self::consume).
-    #[must_use]
-    pub fn with_consume(mut self, consume: bool) -> Self {
-        self.consume = consume;
-        self
-    }
-
-    /// Returns this config with the media relay trusted under `root` and the roots beneath it.
-    ///
-    /// See [`trusted_roots`](Self::trusted_roots).
     ///
     /// # Examples
     ///
     /// ```
-    /// use iroh_live_node::RelayConfig;
+    /// use iroh_live_node::MediaRelayConfig;
     ///
     /// let relay = iroh::SecretKey::generate().public();
     /// // Trusted with the room at rooms/abc, and no other.
-    /// let config = RelayConfig::iroh(relay).with_trusted_root("rooms/abc".parse()?);
-    /// assert!(config.trusted_roots.matches("rooms/abc"));
-    /// assert!(!config.trusted_roots.matches("rooms/xyz"));
+    /// let config = MediaRelayConfig::iroh(relay).with_trusted_root("rooms/abc".parse()?);
+    /// # drop(config);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -167,21 +196,26 @@ impl RelayConfig {
         Self::new(url)
     }
 
-    /// Presents `token` as the connection credential.
+    /// Returns this config with `token` added to the tokens the node presents to the media relay.
+    ///
+    /// The first token added is the connection credential, presented in the
+    /// MoQ SETUP of every dial. Replace the tokens on a live link through
+    /// [`MediaRelayLink::tokens`], before the old ones expire.
     ///
     /// # Examples
     ///
     /// ```
-    /// use iroh_live_node::RelayConfig;
+    /// use iroh_live_node::MediaRelayConfig;
     ///
     /// let relay = iroh::SecretKey::generate().public();
-    /// let token = "a.signed.jwt".parse().expect("not empty");
-    /// let config = RelayConfig::iroh(relay).with_token(token);
-    /// assert_eq!(config.tokens.len(), 1);
+    /// let config = MediaRelayConfig::iroh(relay)
+    ///     .with_token("a.signed.jwt".parse().expect("not empty"))
+    ///     .with_token("another.signed.jwt".parse().expect("not empty"));
+    /// # drop(config);
     /// ```
     #[must_use]
     pub fn with_token(mut self, token: Token) -> Self {
-        self.tokens = vec![token];
+        self.tokens.push(token);
         self
     }
 }
@@ -189,7 +223,7 @@ impl RelayConfig {
 /// The state of a relay link.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum RelayStatus {
+pub enum MediaRelayStatus {
     /// Dialing for the first time.
     #[default]
     Connecting,
@@ -201,19 +235,19 @@ pub enum RelayStatus {
     ///
     /// A relay that only renews a session sends a GOAWAY instead, which is
     /// no refusal. The link keeps redialing with backoff and the tokens set
-    /// through [`RelayLink::tokens`], since the relay's keys may change.
+    /// through [`MediaRelayLink::tokens`], since the relay's keys may change.
     Refused(Refusal),
     /// The link was detached, or the node shut down.
     Detached,
 }
 
-/// Why a relay refused a link, as [`RelayStatus::Refused`] reports it.
+/// Why a relay refused a link, as [`MediaRelayStatus::Refused`] reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Refusal {
     /// The relay does not admit the tokens, or a link without tokens.
     Unauthorized,
-    /// A token expired. Set a fresh one through [`RelayLink::tokens`].
+    /// A token expired. Set a fresh one through [`MediaRelayLink::tokens`].
     Expired,
 }
 
@@ -241,12 +275,12 @@ impl Refusal {
 /// ```no_run
 /// # async fn run(node: iroh_live_node::Node, relay: iroh::EndpointId)
 /// # -> Result<(), iroh_live_node::Error> {
-/// use iroh_live_node::{RelayConfig, RelayStatus};
+/// use iroh_live_node::{MediaRelayConfig, MediaRelayStatus};
 /// use n0_watcher::Watcher;
 ///
-/// let link = node.attach_relay(RelayConfig::iroh(relay))?;
+/// let link = node.attach_relay(MediaRelayConfig::iroh(relay))?;
 /// let mut status = link.status();
-/// while status.get() != RelayStatus::Connected {
+/// while status.get() != MediaRelayStatus::Connected {
 ///     status.updated().await.ok();
 /// }
 /// link.detach().await;
@@ -254,17 +288,17 @@ impl Refusal {
 /// # }
 /// ```
 #[derive(Debug, Clone)]
-pub struct RelayLink {
+pub struct MediaRelayLink {
     inner: Arc<RelayInner>,
 }
 
-/// What every clone of a [`RelayLink`] shares.
+/// What every clone of a [`MediaRelayLink`] shares.
 #[derive(derive_more::Debug)]
 struct RelayInner {
     link: LinkId,
     /// The relay's URL without its query and fragment, for logs.
     url: Url,
-    status: Watchable<RelayStatus>,
+    status: Watchable<MediaRelayStatus>,
     #[debug(skip)]
     tokens: auth::Tokens,
     /// Stops the link's task when cancelled.
@@ -276,10 +310,10 @@ struct RelayInner {
     tasks: Weak<Tasks>,
 }
 
-impl RelayLink {
+impl MediaRelayLink {
     /// Returns the media relay's status, as it changes.
     #[must_use]
-    pub fn status(&self) -> n0_watcher::Direct<RelayStatus> {
+    pub fn status(&self) -> n0_watcher::Direct<MediaRelayStatus> {
         self.inner.status.watch()
     }
 
@@ -289,7 +323,7 @@ impl RelayLink {
         self.inner.link
     }
 
-    /// Returns the tokens the link presents, seeded from [`RelayConfig::tokens`].
+    /// Returns the tokens the link presents, seeded from [`MediaRelayConfig::with_token`].
     ///
     /// [`Tokens::set`](auth::Tokens::set) replaces them for every later dial
     /// and redials at once after a refusal. Set new ones before the old ones
@@ -321,14 +355,14 @@ impl RelayLink {
                 .expect("poisoned")
                 .remove_link(self.inner.link);
         }
-        self.inner.status.set(RelayStatus::Detached).ok();
+        self.inner.status.set(MediaRelayStatus::Detached).ok();
     }
 }
 
 /// A relay link's task, and the status it reports.
 pub(crate) struct RelayTask {
     task: AbortOnDropHandle<()>,
-    status: Watchable<RelayStatus>,
+    status: Watchable<MediaRelayStatus>,
 }
 
 impl Tasks {
@@ -352,7 +386,7 @@ impl Tasks {
         let relays = std::mem::take(&mut *self.relays.lock().expect("poisoned"));
         for (_, relay) in relays {
             drop(relay.task);
-            relay.status.set(RelayStatus::Detached).ok();
+            relay.status.set(MediaRelayStatus::Detached).ok();
         }
     }
 
@@ -376,12 +410,12 @@ impl RelayTask {
         {
             warn!("relay task did not stop in time, aborting");
         }
-        self.status.set(RelayStatus::Detached).ok();
+        self.status.set(MediaRelayStatus::Detached).ok();
     }
 }
 
 /// Attaches `node` to a media relay, for [`Node::attach_relay`].
-pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Error> {
+pub(crate) fn attach(node: &Node, config: MediaRelayConfig) -> Result<MediaRelayLink, Error> {
     let shared = &node.shared;
     if shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
@@ -389,17 +423,18 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
     let relay = iroh_relay(&config.url)?;
     let hop = node_id(&relay);
     let subscriber = config
-        .consume
+        .mode
+        .reads()
         .then(|| shared.table.clone().with_link(Link::Upstream));
     let stop = CancellationToken::new();
-    // The authorization every session of the link shares.
+    // The grant every session of the link shares.
     let tokens = auth::Tokens::new(config.tokens.clone());
     let latest_sample = LatestSample::default();
     let link = register(
         shared,
         LinkEntry {
-            role: LinkRole::Relay {
-                consume: config.consume,
+            role: LinkState::Relay {
+                mode: config.mode,
                 trusted: config.trusted_roots.clone(),
                 session: None,
             },
@@ -409,8 +444,8 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
         },
     )?;
     let url = redacted(&config.url);
-    info!(%url, consume = config.consume, trusted_roots = ?config.trusted_roots, "attaching relay");
-    let status = Watchable::new(RelayStatus::Connecting);
+    info!(%url, mode = ?config.mode, trusted_roots = ?config.trusted_roots, "attaching relay");
+    let status = Watchable::new(MediaRelayStatus::Connecting);
     let span = info_span!("relay", %url, %link);
     let parts = LinkParts {
         shared: shared.clone(),
@@ -435,7 +470,7 @@ pub(crate) fn attach(node: &Node, config: RelayConfig) -> Result<RelayLink, Erro
         node.tasks.detach_relays();
         return Err(e!(Error::ShutDown));
     }
-    Ok(RelayLink {
+    Ok(MediaRelayLink {
         inner: Arc::new(RelayInner {
             link,
             url,
@@ -502,14 +537,14 @@ fn register(shared: &Shared, entry: LinkEntry) -> Result<LinkId, Error> {
 /// What a relay link's uplink task owns.
 struct LinkParts {
     shared: Arc<Shared>,
-    config: RelayConfig,
-    /// The tokens the link's sessions present, and the authorization they share.
+    config: MediaRelayConfig,
+    /// The tokens the link's sessions present, and the grant they share.
     tokens: auth::Tokens,
     /// Where the media relay's announcements go, if the link consumes them.
     subscriber: Option<origin::Producer>,
     link: LinkId,
     latest_sample: LatestSample,
-    status: Watchable<RelayStatus>,
+    status: Watchable<MediaRelayStatus>,
 }
 
 /// The first pause before redialing a media relay.
@@ -614,7 +649,7 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
             }
         };
         status
-            .set(refusal.map_or(RelayStatus::Reconnecting, RelayStatus::Refused))
+            .set(refusal.map_or(MediaRelayStatus::Reconnecting, MediaRelayStatus::Refused))
             .ok();
         tokio::select! {
             _ = stop.cancelled() => break,
@@ -624,7 +659,7 @@ async fn iroh_uplink(parts: LinkParts, relay: EndpointId, stop: CancellationToke
         pause = (pause * 2).min(REDIAL_MAX);
     }
     uplink.offline();
-    status.set(RelayStatus::Detached).ok();
+    status.set(MediaRelayStatus::Detached).ok();
     shared.state.lock().expect("poisoned").remove_link(link);
 }
 
@@ -668,7 +703,7 @@ struct IrohUplink {
     client: moq_net::Client,
     latest_sample: LatestSample,
     sampler: link::SharedSampler,
-    status: Watchable<RelayStatus>,
+    status: Watchable<MediaRelayStatus>,
     /// Reads the live session into `latest_sample`.
     monitor: Option<AbortOnDropHandle<()>>,
     /// The drivers of the live session and of one draining after a GOAWAY.
@@ -724,7 +759,7 @@ impl IrohUplink {
                 Action::Established(_) => {
                     debug!("the relay accepted the session");
                     self.established = Some(tokio::time::Instant::now());
-                    self.status.set(RelayStatus::Connected).ok();
+                    self.status.set(MediaRelayStatus::Connected).ok();
                 }
                 Action::Migrating => info!("the relay sent a GOAWAY, migrating"),
                 Action::Retired => debug!("the drained relay session ended"),
@@ -740,18 +775,19 @@ impl IrohUplink {
                         (None, _) => warn!("relay session dropped, redialing"),
                     }
                     self.offline();
-                    let status = refusal.map_or(RelayStatus::Reconnecting, RelayStatus::Refused);
+                    let status =
+                        refusal.map_or(MediaRelayStatus::Reconnecting, MediaRelayStatus::Refused);
                     self.status.set(status).ok();
                 }
                 Action::Retrying(err) => {
                     let status = match err.refusal() {
                         Some(refusal) => {
                             warn!(error = %err, "the relay refused the link's tokens, redialing");
-                            RelayStatus::Refused(refusal)
+                            MediaRelayStatus::Refused(refusal)
                         }
                         None => {
                             warn!(error = %err, "relay dial failed, redialing");
-                            RelayStatus::Reconnecting
+                            MediaRelayStatus::Reconnecting
                         }
                     };
                     self.status.set(status).ok();
@@ -897,7 +933,7 @@ mod tests {
     #[test]
     fn iroh_config_names_the_endpoint_id() {
         let id = SecretKey::generate().public();
-        let config = RelayConfig::iroh(id);
+        let config = MediaRelayConfig::iroh(id);
         assert_eq!(config.url.scheme(), "iroh");
         assert_eq!(config.url.host_str(), Some(id.to_string().as_str()));
     }
@@ -948,7 +984,7 @@ mod tests {
             let err = iroh_relay(&url).expect_err("an invalid relay URL");
             assert!(!err.to_string().contains("secret"), "{err}");
         }
-        let config = RelayConfig::new(url);
+        let config = MediaRelayConfig::new(url);
         let debug = format!("{config:?}");
         assert!(!debug.contains("secret"), "{debug}");
         assert!(debug.contains("/live"), "{debug}");

@@ -454,7 +454,7 @@ pub(crate) fn leased_grant(
     peer: EndpointId,
     mounted: Option<(&str, &BroadcastTicket)>,
 ) -> moq_auth::Grant {
-    let own = rule.owned_paths_in(&peer, &grant.publish);
+    let own = rule.owned_paths(&peer, &grant.publish);
     let own_publish = paths::own_publish(rule, &grant.publish, "", &own);
     let mut leased = moq_auth::Grant::new(own_publish, grant.subscribe.clone());
     leased.root = Some(String::new());

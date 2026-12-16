@@ -534,7 +534,7 @@ async fn a_member_that_leaves_loses_the_paths() {
         .expect("timed out subscribing")
         .expect("subscribe");
     let path = subscription.path().to_owned();
-    let mut updates = peer_b.node.origin().announced();
+    let mut updates = peer_b.node.route_table().announced();
     until_announced(&mut updates, path.as_str(), true).await;
 
     room_b.leave().await;
@@ -575,7 +575,7 @@ async fn a_rejoined_room_publishes_a_dropped_name_again() {
     let ticket = RoomTicket::generate();
     let room = peer.join(&ticket, "alice").await;
     let path = format!("rooms/{}/{}/cam", ticket.room_id(), peer.id());
-    let mut updates = peer.node.origin().announced();
+    let mut updates = peer.node.route_table().announced();
     let cam = publish_counter(&room, "cam").expect("publish");
     until_announced(&mut updates, &path, true).await;
 
@@ -1047,13 +1047,13 @@ async fn a_published_value_reaches_the_other_member() {
     peer_a.shutdown().await;
 }
 
-/// `read_values` reports a member's value as it publishes it, and the member once it stops.
+/// `member_values` reports a member's value as it publishes it, and the member once it stops.
 #[tokio::test]
 #[traced_test]
 async fn read_values_follows_a_member_until_it_stops() {
     let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
     let a = peer_a.id();
-    let mut presence = room_b.read_values::<String>("presence", "status");
+    let mut presence = room_b.member_values::<String>("presence", "status");
     let status = room_a
         .publish("presence")
         .expect("joined")
@@ -1097,13 +1097,13 @@ enum Wire {
     Text(String),
 }
 
-/// `read_values` skips a value that does not decode and reads the next one.
+/// `member_values` skips a value that does not decode and reads the next one.
 #[tokio::test]
 #[traced_test]
 async fn read_values_skips_a_value_that_does_not_decode() {
     let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
     let a = peer_a.id();
-    let mut presence = room_b.read_values::<String>("presence", "status");
+    let mut presence = room_b.member_values::<String>("presence", "status");
     let status = room_a
         .publish("presence")
         .expect("joined")
@@ -1132,13 +1132,13 @@ async fn read_values_skips_a_value_that_does_not_decode() {
     peer_a.shutdown().await;
 }
 
-/// `read_values` reads nothing from a member whose broadcast lacks the track, and reports it once it stops.
+/// `member_values` reads nothing from a member whose broadcast lacks the track, and reports it once it stops.
 #[tokio::test]
 #[traced_test]
 async fn read_values_skips_a_member_without_the_track() {
     let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
     let a = peer_a.id();
-    let mut presence = room_b.read_values::<String>("presence", "other");
+    let mut presence = room_b.member_values::<String>("presence", "other");
     let status = room_a
         .publish("presence")
         .expect("joined")

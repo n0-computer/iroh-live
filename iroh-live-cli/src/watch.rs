@@ -158,7 +158,7 @@ async fn connect(
             .map_err(|_| {
                 anyerr!(
                     "no answer from {} within {}s: is the publisher running?",
-                    ticket.peer().fmt_short(),
+                    ticket.publisher().fmt_short(),
                     deadline.as_secs()
                 )
             })??,
@@ -424,7 +424,7 @@ mod window {
         previous: Option<Previous>,
     ) -> Connecting {
         info!(
-            peer = %ticket.peer().fmt_short(),
+            peer = %ticket.publisher().fmt_short(),
             broadcast = %ticket.path(),
             "dialing"
         );

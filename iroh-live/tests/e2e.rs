@@ -13,7 +13,7 @@ use std::{
 use iroh::protocol::Router;
 use iroh_live::{
     LivePaths, Node, NodeConfig, Publication,
-    calls::{Calls, HangUpReason},
+    calls::{CallService, HangUpReason},
     media::{
         AudioEncoding, AudioMode, AudioSource, LocalBroadcast, NetworkSample, Player, PlayerConfig,
         Rate, RemoteBroadcast, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, audio,
@@ -181,7 +181,7 @@ async fn closing_a_local_broadcast_withdraws_its_publication() {
 }
 
 /// Waits until `calls` lists `peer` as ringing, or no longer does.
-async fn rings(calls: &Calls<LocalBroadcast>, peer: &Node, ringing: bool) {
+async fn rings(calls: &CallService<LocalBroadcast>, peer: &Node, ringing: bool) {
     tokio::time::timeout(TIMEOUT, async {
         while calls.ringing().get().contains(&peer.id()) != ringing {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -192,8 +192,8 @@ async fn rings(calls: &Calls<LocalBroadcast>, peer: &Node, ringing: bool) {
 }
 
 /// Starts the call service of `node`, with a test pattern on its side.
-fn call_side(node: &Node) -> Calls<LocalBroadcast> {
-    let calls: Calls<LocalBroadcast> = Calls::new(node).expect("failed to start calls");
+fn call_side(node: &Node) -> CallService<LocalBroadcast> {
+    let calls: CallService<LocalBroadcast> = CallService::new(node).expect("failed to start calls");
     set_pattern(calls.side(), Size::new(320, 240));
     calls
 }

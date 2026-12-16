@@ -159,7 +159,7 @@ pub(super) async fn run_raw(
     // Anchors at the first frame any rendition encodes. The clones share the
     // anchor, so every rendition carries the same timestamp for a picture.
     let mut source_clock = SourceClock::new(clock);
-    if encoding.record_timing {
+    if encoding.timing {
         source_clock = source_clock.recording(timestamps);
     }
 
