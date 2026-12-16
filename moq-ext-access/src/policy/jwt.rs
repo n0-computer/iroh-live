@@ -2,7 +2,7 @@
 
 use std::{fmt, sync::Arc, time::SystemTime};
 
-use moq_auth::KeySet;
+use moq_auth::{Claims, KeySet};
 use moq_net::SessionError;
 
 use super::{Decision, PeerRequest, Rejection, TokenVerifier};
@@ -10,10 +10,11 @@ use crate::{Grant, PeerId};
 
 /// A [`TokenVerifier`] of JWTs, which checks them with a moq-auth [`KeySet`] as moq-relay does.
 ///
-/// A valid token grants the prefixes its claims give at the requested path
-/// and expires with its `exp` claim. A token whose root does not overlap the
-/// requested path is rejected, and so is one with a rate cap, which a node
-/// cannot enforce.
+/// A valid token grants the absolute paths its claims name, whatever path
+/// the peer requested, and expires with its `exp` claim. The requested path
+/// only decides admission: a token whose root does not overlap it, or that
+/// grants nothing there, is rejected, and so is one with a rate cap, which a
+/// node cannot enforce.
 ///
 /// A JWT is a bearer credential. When the peer has an iroh key, prefer a
 /// key-bound capability chain.
@@ -52,7 +53,10 @@ impl JwtVerifier {
     /// Verifies `token` and returns what it grants at `path`, as moq-relay reads it.
     ///
     /// The grant's prefixes are relative to `path`, it carries the token's
-    /// rate caps, and it expires with the token.
+    /// rate caps, and it expires with the token. A [`TokenVerifier`] should
+    /// use this type's own impl instead: a grant relative to the requested
+    /// path, made absolute again, covers all of a room the token never names
+    /// when a token for every path is dialed there.
     ///
     /// # Errors
     ///
@@ -63,40 +67,39 @@ impl JwtVerifier {
         token: &str,
         path: &str,
     ) -> Result<moq_auth::Grant, moq_auth::Error> {
-        let claims = self.keys.verify(token)?;
-        let permissions = claims.authorize(path)?;
-        let mut grant = moq_auth::Grant::new(permissions.publish, permissions.subscribe);
-        grant.publish.rate = claims.publish.rate;
-        grant.subscribe.rate = claims.subscribe.rate;
-        grant.expires = claims.expires;
-        Ok(grant)
+        grant_at(&self.keys.verify(token)?, path)
     }
 }
 
 impl<P: PeerId> TokenVerifier<P> for JwtVerifier {
     fn verify(&self, token: &str, request: &PeerRequest<P>) -> Decision {
-        let path = request.path();
-        decision(self.verify_grant(token, path).map_err(rejection)?, path)
+        let claims = self.keys.verify(token).map_err(rejection)?;
+        // The requested path admits or refuses, and never narrows the grant.
+        claims.authorize(request.path()).map_err(rejection)?;
+        decision(grant_at(&claims, "").map_err(rejection)?)
     }
 }
 
-/// Returns the decision for `grant`, a token's grant at `path`.
-fn decision(grant: moq_auth::Grant, path: &str) -> Decision {
+/// Returns what `claims` grant at `path`, relative to it.
+fn grant_at(claims: &Claims, path: &str) -> Result<moq_auth::Grant, moq_auth::Error> {
+    let permissions = claims.authorize(path)?;
+    let mut grant = moq_auth::Grant::new(permissions.publish, permissions.subscribe);
+    grant.publish.rate = claims.publish.rate;
+    grant.subscribe.rate = claims.subscribe.rate;
+    grant.expires = claims.expires;
+    Ok(grant)
+}
+
+/// Returns the decision for `grant`, a token's grant at the root.
+fn decision(grant: moq_auth::Grant) -> Decision {
     if grant.publish.rate.is_some() || grant.subscribe.rate.is_some() {
         return Err(Rejection::new(
             "the token caps a rate, which this node cannot enforce",
         ));
     }
-    // The prefixes are relative to the requested path, and a grant names
-    // absolute paths.
-    let absolute = |prefixes: moq_auth::Prefixes| {
-        prefixes
-            .rooted(path)
-            .map_err(|err| Rejection::new(format!("invalid token path: {err}")))
-    };
     Ok(Grant {
-        subscribe: absolute(grant.subscribe.path)?,
-        publish: absolute(grant.publish.path)?,
+        subscribe: grant.subscribe.path,
+        publish: grant.publish.path,
         expires: grant.expires.map(SystemTime::from),
     })
 }
@@ -156,6 +159,31 @@ mod tests {
             assert!(grant.allows_subscribe("spaces/alice/bob/cam"), "at {path}");
             assert!(!grant.allows_subscribe("spaces/eve/cam"), "at {path}");
         }
+    }
+
+    #[test]
+    fn the_requested_path_never_narrows_the_grant() {
+        let keys = keys();
+        let verifier = JwtVerifier::new(keys.clone());
+        let everything = Claims::default()
+            .with_publish([moq_auth::Prefix::all()])
+            .with_subscribe([moq_auth::Prefix::all()]);
+        let token = sign(&keys, &everything);
+        for path in ["/", "/rooms/abc", "/rooms"] {
+            let grant = verify(&verifier, &token, path).expect("admitted");
+            assert_eq!(grant.publish, moq_net::Prefixes::all(), "at {path}");
+            assert_eq!(grant.subscribe, moq_net::Prefixes::all(), "at {path}");
+        }
+
+        let room = Claims::default().with_publish(["rooms/abc".parse().expect("a prefix")]);
+        let token = sign(&keys, &room);
+        for path in ["/", "/rooms", "/rooms/abc/bob"] {
+            let grant = verify(&verifier, &token, path).expect("admitted");
+            assert!(grant.allows_publish("rooms/abc/bob/cam"), "at {path}");
+            assert!(!grant.allows_publish("rooms/xyz/bob/cam"), "at {path}");
+        }
+        let rejection = verify(&verifier, &token, "/rooms/xyz").expect_err("nothing there");
+        assert_eq!(rejection.code(), &SessionError::Unauthorized);
     }
 
     #[test]

@@ -2893,7 +2893,7 @@ async fn a_pull_ends_when_the_chain_that_granted_it_expires() {
     publisher.shutdown().await;
 }
 
-/// A ticket's session publishes only what the path it dialed allows, and reads only the mount.
+/// A ticket's session whose token grants nothing at the ticket's string gets no rights but reading the mount.
 ///
 /// The decision at the ticket's path adds reading the pulled broadcast and
 /// nothing else, so a token that publishes under `live` cannot publish through
@@ -2933,6 +2933,34 @@ async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
     first_frame(&subscription.broadcast(), "catalog.json").await;
     assert!(!routed_soon(&relay.cluster.origin, &forged).await);
     assert!(!reads_soon(&client, "tokens/elsewhere").await);
+
+    client.shutdown().await;
+    other.shutdown().await;
+    drop(broadcast);
+    publisher.shutdown().await;
+}
+
+/// A ticket's session whose token grants every path gets the whole grant, not only the ticket's string.
+#[tokio::test]
+async fn a_ticket_session_with_a_token_for_every_path_gets_its_whole_grant() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let relay = TestRelay::shipped().keys(&keys).open_pulls().start().await;
+    let (publisher, broadcast, ticket) = start_publisher("whole").await;
+    let name = ticket.to_string();
+
+    let (_other_endpoint, other) = relay_node().await;
+    let _elsewhere = publish_at(&other, "tokens/elsewhere");
+    let _other_link =
+        attach_with_token(&other, &relay, Some(jwt(&keys, claims(&["tokens"], &[""]))));
+    routed(&relay.cluster.origin.consume(), "tokens/elsewhere").await;
+
+    let (_endpoint, client) = relay_node().await;
+    let (own, _own) = publish_own(&client, "cam");
+    let token = jwt(&keys, claims(&[""], &[""]));
+    let _link = attach_at_ticket(&client, &relay, &name, Some(token));
+    routed(&relay.cluster.origin.consume(), &own).await;
+    assert!(reads(&client, "tokens/elsewhere").await);
 
     client.shutdown().await;
     other.shutdown().await;

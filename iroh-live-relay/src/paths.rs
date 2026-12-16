@@ -38,8 +38,8 @@ pub(crate) fn domain_roots(rule: &dyn PathOwnership<EndpointId>, conjunction: &s
 /// empty for an unidentified client.
 ///
 /// Work `own` out with [`owned_paths_in`](PathOwnership::owned_paths_in)
-/// from the grant as decided at `/`, never from the grant relative to the
-/// dialed path. A token for every path, dialed at `/rooms/abc`, grants
+/// from the absolute grant the policy decided, never from a grant relative
+/// to the dialed path. A token for every path, read at `/rooms/abc`, grants
 /// `rooms/abc` there although it names no room, so own paths taken from that
 /// grant would let the client publish in any room it dials.
 pub(crate) fn own_publish(
@@ -140,21 +140,6 @@ mod tests {
         for grant in [&["rooms"][..], &[""], &["live", "rooms"]] {
             let kept = cut(grant, Some(me));
             assert!(!kept.overlaps("rooms"), "{grant:?} kept {kept:?}");
-        }
-    }
-
-    /// A grant dialed at a room reaches it only when the grant as decided at `/` names the room.
-    #[test]
-    fn a_dialed_room_takes_its_own_paths_from_the_grant_at_the_root() {
-        let rule = default_paths();
-        let me = peer(1);
-        let dialed = |named: &[&str]| {
-            let own = own(&*rule, Some(me), &prefixes(named));
-            own_publish(&*rule, &Prefixes::all(), "/rooms/abc", &own)
-        };
-        assert_eq!(dialed(&["rooms/abc"]), prefixes(&[&me.to_string()]));
-        for named in [&[""][..], &["rooms"], &["rooms/xyz"]] {
-            assert!(dialed(named).is_empty(), "{named:?}");
         }
     }
 }

@@ -97,8 +97,10 @@ ed25519-dalek = "3"
 # Turns on `test-util` for this crate's own tests. Default features off, so a
 # build with one crypto backend alone does not gain the default one in tests.
 iroh-live-node = { path = ".", default-features = false, features = ["test-util"] }
-# The rcan verifier, for the delegated-publisher tests.
-moq-ext-access = { workspace = true, features = ["rcan"] }
+# Signs the JWTs of the token tests.
+moq-auth = { workspace = true }
+# The rcan verifier for the delegated-publisher tests, and the JWT verifier.
+moq-ext-access = { workspace = true, features = ["jwt", "rcan"] }
 # `test-support` for `origin::Config::new`, which the origin tests use to give
 # each origin a known node id.
 moq-net = { workspace = true, features = ["test-support"] }

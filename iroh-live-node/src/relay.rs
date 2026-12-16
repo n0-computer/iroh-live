@@ -58,7 +58,9 @@ pub struct RelayConfig {
     ///
     /// The path and query are the ones the session requests, such as a
     /// ticket the media relay pulls. A `jwt` in the query is the connection
-    /// credential, ahead of [`tokens`](Self::tokens).
+    /// credential, ahead of [`tokens`](Self::tokens). The path does not
+    /// narrow what a token grants: a token for every path, dialed at
+    /// `/rooms/abc`, grants every path. Narrow the token instead.
     #[debug("{}", redacted(url))]
     pub url: Url,
     /// The tokens the node presents to the media relay, the first as the connection credential.
