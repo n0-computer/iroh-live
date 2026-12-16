@@ -8,7 +8,10 @@ use std::{collections::BTreeSet, time::Duration};
 
 use common::{Peer, TIMEOUT};
 use iroh::EndpointId;
-use iroh_live_node::{LinkView, SiteContext, SiteId, SiteRule, Subscription};
+use iroh_live_node::{
+    Subscription,
+    site::{LinkView, SiteContext, SiteId, SiteRule},
+};
 use iroh_live_rooms::{JoinOptions, Room, RoomTicket};
 use moq_net::Timestamp;
 use n0_future::task::AbortOnDropHandle;

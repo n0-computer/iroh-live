@@ -177,6 +177,15 @@ mod reauth;
 mod relay;
 mod route;
 mod session;
+pub mod site {
+    //! Site forwarding in a [peer group](crate::PeerGroup), where one member per site pulls each remote member's broadcasts and serves them to the others.
+    //!
+    //! Site forwarding is experimental, and [`PeerGroupOptions::with_site_forwarding`] turns it on.
+
+    pub use crate::peer_group::{
+        DirectLan, HintError, LinkView, PeerGroupOptions, SiteContext, SiteId, SiteRule, SiteView,
+    };
+}
 mod state;
 #[cfg(feature = "test-util")]
 pub mod test_util;
@@ -205,10 +214,7 @@ pub use self::{
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},
     node::{DECIDE_TIMEOUT, Node, NodeConfig},
     peer_area::{PeerArea, PeerAreas},
-    peer_group::{
-        DirectLan, HintError, LinkView, PeerGroup, PeerGroupOptions, SiteContext, SiteId, SiteRule,
-        SiteView,
-    },
+    peer_group::PeerGroup,
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, PublishBuilder, WeakPublication},
     relay::{MediaRelayConfig, MediaRelayLink, MediaRelayMode, MediaRelayStatus, Refusal},

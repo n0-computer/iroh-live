@@ -14,9 +14,9 @@ use bytes::Bytes;
 use common::{MAX_AGE, TestNode, eventually, publish_from, read_counter, reading, step};
 use iroh::EndpointId;
 use iroh_live_node::{
-    Grant, LinkView, NodeConfig, PeerGroup, PeerGroupOptions, Publication, SiteContext, SiteId,
-    SiteRule, Subscription, Via,
+    Grant, NodeConfig, PeerGroup, Publication, Subscription, Via,
     policy::{self, Open, PeerRequest, Rejection},
+    site::{LinkView, PeerGroupOptions, SiteContext, SiteId, SiteRule},
 };
 use moq_net::track;
 use n0_future::task::AbortOnDropHandle;

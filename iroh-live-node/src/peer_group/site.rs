@@ -34,7 +34,7 @@ impl SiteId {
     /// # Examples
     ///
     /// ```
-    /// use iroh_live_node::{SiteId, moq_net::Path};
+    /// use iroh_live_node::{moq_net::Path, site::SiteId};
     ///
     /// let root = Path::new("party")?;
     /// let berlin = SiteId::named(&root, "berlin-office");
@@ -154,7 +154,7 @@ impl<'a> LinkView<'a> {
 /// use std::collections::BTreeMap;
 ///
 /// use iroh::EndpointId;
-/// use iroh_live_node::{LinkView, SiteContext, SiteId, SiteRule};
+/// use iroh_live_node::site::{LinkView, SiteContext, SiteId, SiteRule};
 ///
 /// #[derive(Debug)]
 /// struct Offices {

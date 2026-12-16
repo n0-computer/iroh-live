@@ -136,7 +136,7 @@ sent each hint:
 
 ```rust,no_run
 use iroh::EndpointId;
-use iroh_live::{Node, node::PeerGroupOptions};
+use iroh_live::{Node, node::site::PeerGroupOptions};
 
 fn join(node: &Node, members: Vec<EndpointId>) -> Result<(), Box<dyn std::error::Error>> {
     let options = PeerGroupOptions::default().with_site_forwarding(true);

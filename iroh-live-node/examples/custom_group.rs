@@ -12,8 +12,8 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::{Endpoint, EndpointId, address_lookup::MemoryLookup, protocol::Router};
 use iroh_live_node::{
-    DirectLan, LinkView, MinimalPreset, Node, NodeConfig, PeerGroup, PeerGroupOptions, Publication,
-    SiteContext, SiteId, SiteRule,
+    MinimalPreset, Node, NodeConfig, PeerGroup, Publication,
+    site::{DirectLan, LinkView, PeerGroupOptions, SiteContext, SiteId, SiteRule},
 };
 use n0_future::task::AbortOnDropHandle;
 use n0_watcher::Watcher;

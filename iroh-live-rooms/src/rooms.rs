@@ -14,7 +14,10 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_gossip::Gossip;
-use iroh_live_node::{Node, PeerArea, PeerGroup, PeerGroupOptions, SiteRule};
+use iroh_live_node::{
+    Node, PeerArea, PeerGroup,
+    site::{PeerGroupOptions, SiteRule},
+};
 use iroh_smol_kv::ExpiryConfig;
 use n0_error::{e, stack_error};
 use n0_future::{join_all, task::AbortOnDropHandle};

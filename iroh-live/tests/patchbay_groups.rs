@@ -28,7 +28,7 @@ use iroh::{
 use iroh_live::{
     Grant, MinimalPreset, Node, NodeConfig, PeerGroup, Publication, Subscription,
     moq_net::{self, Path, Timescale, Timestamp, track},
-    node::{PeerGroupOptions, policy::Open},
+    node::{policy::Open, site::PeerGroupOptions},
 };
 use iroh_relay::{
     RelayConfig, RelayMap, RelayQuicConfig,

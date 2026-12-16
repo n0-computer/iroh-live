@@ -32,13 +32,13 @@ use crate::{
     state::PeerGroupEntry,
 };
 
-/// The options of a peer group, for [`Node::peer_group_with`].
+/// The site forwarding options of a peer group, for [`Node::peer_group_with`].
 ///
 /// # Examples
 ///
 /// ```no_run
 /// # fn run(node: iroh_live_node::Node) -> Result<(), iroh_live_node::Error> {
-/// use iroh_live_node::PeerGroupOptions;
+/// use iroh_live_node::site::PeerGroupOptions;
 ///
 /// let group = node.peer_group_with(
 ///     "party",
