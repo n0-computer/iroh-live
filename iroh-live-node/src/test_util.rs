@@ -65,7 +65,7 @@ pub async fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
     .await
 }
 
-/// Returns the announcement `event` carries, and whether it says the path is present.
+/// Returns the announcement in `event`, and whether it says the path is present.
 ///
 /// # Panics
 ///

@@ -15,14 +15,14 @@ use crate::{
     transport,
 };
 
-/// Returns the moq node id a link's session with the node `id` is pinned to, which attributes its routes to the link.
+/// Returns the moq node id that tags the routes of every session with the peer `id`.
 ///
 /// The node hands it to `with_peer_node`, and moq reports it back as
 /// [`RouteInfo::peer_node`](origin::RouteInfo::peer_node) on every route the
-/// session announced. Derived from the id, so every session with one peer
-/// carries the same node id. The first eight bytes of an ed25519 key are
-/// already uniform. Masked below 2^53, since JavaScript clients read node
-/// ids as numbers.
+/// session announced. It is derived from the id, so every session with one
+/// peer has the same node id. The first eight bytes of an ed25519 key are
+/// already uniform. The value is masked below 2^53, since JavaScript clients
+/// read node ids as numbers.
 pub(crate) fn node_id(id: &EndpointId) -> NodeId {
     let bytes: [u8; 8] = id.as_bytes()[..8]
         .try_into()
@@ -35,7 +35,8 @@ pub(crate) fn node_id(id: &EndpointId) -> NodeId {
 ///
 /// Called before the session starts, so its first announcements already keep
 /// to the grant. The node re-authorizes it as its publications change.
-/// `forwarder` tells a session the peer dialed as a forwarder.
+/// `forwarder` is set for a session that the peer dialed as a forwarder,
+/// which sees only `Granted` publications.
 pub(crate) fn authorize_direct(
     shared: &Shared,
     auth: &auth::Handle,
@@ -136,9 +137,9 @@ pub(crate) async fn dial_session(
 /// Completes the MoQ handshake as the client, over a transport this node dialed.
 ///
 /// Offers `publish` to the peer within what `auth` authorizes and, if given,
-/// writes what the peer announces to `subscriber`. As a `forwarder`, the
-/// SETUP path carries [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE).
-/// Fails with
+/// writes what the peer announces to `subscriber`. With `forwarder` set, the
+/// SETUP path includes [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE), so
+/// the peer offers only what a forwarder may pass on. Fails with
 /// [`moq_net::Error::Timeout`] after [`transport::HANDSHAKE_TIMEOUT`], as the
 /// accepting side does.
 pub(crate) async fn client_handshake(

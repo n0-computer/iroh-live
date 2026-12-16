@@ -1,18 +1,26 @@
-//! Peer groups: member lists that share a path root.
+//! Peer groups: member lists that share the paths under a root, such as a call's participants.
 //!
-//! Each member's node creates the peer group with the same root and member
-//! list, which this node trusts as given. A member reads everything under the
-//! root and publishes under `<root>/<member id>/`. The root is part of the
-//! node's ownership domain, so a peer publishes under it only at its own
-//! paths, whatever the policy grants. [`Node::subscribe`] reads a path under
-//! the root only over the session of the member the path names, or of a
-//! media relay [trusted](crate::RelayConfig::trusted_roots) under the root,
-//! never through a route another peer or another media relay announced
-//! there. Such a media relay is also offered the node's publications in the
-//! peer groups under that root, so it can fan them out to large peer groups.
+//! [`Node::peer_group`] creates a peer group at a root such as `rooms/abc`,
+//! and [`PeerGroup::set_members`] sets its members. Each member may read
+//! everything under the root, and publish at `rooms/abc/<its id>/...`. No
+//! other peer may publish under the root, whatever the node's policy grants.
+//! [`PeerGroup::publish`] publishes a broadcast of this node to the members
+//! only.
 //!
-//! A peer group is not a MoQ group, the run of frames in a track. Peer groups
-//! are experimental.
+//! Each member's node creates its own peer group with the same root and
+//! member list. A node trusts the member list it is given, and does not
+//! check it with the other members.
+//!
+//! Reads under the root trust fewer links than other reads.
+//! [`Node::subscribe`] reads a member's path only over the member's own
+//! session, or over the session of a media relay
+//! [trusted](crate::RelayConfig::trusted_roots) under the root. A route that
+//! another peer or another media relay announced under the root never serves
+//! the read. A trusted media relay is also offered this node's publications
+//! for the peer group, so it can fan them out to a large group.
+//!
+//! A peer group is not a MoQ group, which is a run of frames in a track. Peer
+//! groups are experimental.
 
 #[cfg(test)]
 mod tests;
@@ -30,10 +38,11 @@ use crate::{
     state::PeerGroupEntry,
 };
 
-/// A peer group on this node.
+/// A peer group on this node: a member list that shares the paths under a root.
 ///
-/// Cheap to clone. The peer group ends when the last handle drops, and its
-/// audience then includes nobody. A handle keeps its node alive.
+/// See the [module docs](self). Cheap to clone. The peer group ends when the
+/// last handle drops, and its audience then includes nobody. A handle keeps
+/// its node alive.
 ///
 /// # Examples
 ///
@@ -101,7 +110,9 @@ impl PeerGroup {
         state.set_peer_group_members(self.inner.id, members);
     }
 
-    /// Returns a builder that publishes `name` into this peer group from its node.
+    /// Returns a builder that publishes this node's broadcast `name` to the members only.
+    ///
+    /// The broadcast goes to `<root>/<this node's id>/<name>`.
     ///
     /// The same as `node.publish(name).to_peer_group(&group)`.
     pub fn publish(&self, name: &str) -> PublishBuilder<'_> {
@@ -162,8 +173,8 @@ pub(crate) fn create(node: &Node, root: Path) -> Result<PeerGroup, Error> {
         state.remove_peer_group(id);
     }
     state.check_peer_group_root(&root, &shared.paths.domain())?;
-    // Random rather than counted, so the audience of another node's peer
-    // group, or of one that ended, never names this one.
+    // A random id, so the audience of another node's peer group, or of one
+    // that ended, never names this one.
     let id = loop {
         let id = PeerGroupId(rand::random());
         if !state.peer_groups.contains_key(&id) {

@@ -7,11 +7,17 @@ use n0_error::e;
 
 use crate::{BroadcastTicket, Error, publish::check_name};
 
-/// Where a publisher's named broadcasts go, and which peer owns them.
+/// A rule that places each publisher's named broadcasts at paths, and says who owns a path.
 ///
-/// As a [`PathOwnership`] rule the convention tells the node who owns a path.
-/// Publish at paths no peer owns, such as a token space, with
-/// [`Node::publish_at`](crate::Node::publish_at).
+/// [`Node::publish`](crate::Node::publish)`("cam")` asks the node's
+/// convention for the path of its own broadcast `cam`, and
+/// [`Node::path_for`](crate::Node::path_for) asks it for a peer's. As a
+/// [`PathOwnership`] rule, the convention also tells the node who owns a
+/// path: inside the convention's domain, a peer may publish only at the paths
+/// it owns. [`LivePaths`], with `live/<peer>/<name>`, is the default.
+///
+/// Publish at paths that no peer owns, such as a shared space that a token
+/// grants, with [`Node::publish_at`](crate::Node::publish_at).
 ///
 /// # Examples
 ///
@@ -58,8 +64,8 @@ pub trait PathConvention: PathOwnership<EndpointId> {
 /// A pair places names with its first convention.
 ///
 /// As a [`PathOwnership`] rule a pair is the union of both, so
-/// `(LivePaths::default(), Reserved(area))` keeps every peer and every ticket
-/// claim out of `area`.
+/// `(LivePaths::default(), Reserved(area))` keeps every peer and every claim
+/// out of `area`.
 impl<A: PathConvention, B: PathOwnership<EndpointId>> PathConvention for (A, B) {
     fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
         self.0.path_for(publisher, name)
@@ -99,9 +105,9 @@ impl Default for LivePaths {
 impl LivePaths {
     /// Creates the convention under `root`, which may have several segments.
     ///
-    /// A path holds a peer's id and a name beneath the root, so
+    /// Each path adds a peer's id and a name beneath the root, so
     /// [`NodeConfig::with_paths`](crate::NodeConfig::with_paths) refuses a
-    /// root with more than two segments fewer than a path may have.
+    /// root with more than [`Path::MAX_PARTS`] minus two segments.
     ///
     /// # Examples
     ///
@@ -158,7 +164,7 @@ impl LivePaths {
     ///
     /// # Errors
     ///
-    /// Fails like [`path_for`](PathConvention::path_for).
+    /// Fails as [`path_for`](PathConvention::path_for) does.
     pub fn ticket_for(&self, peer: EndpointId, name: &str) -> Result<BroadcastTicket, Error> {
         Ok(BroadcastTicket::at(peer, self.path_for(peer, name)?))
     }
@@ -200,19 +206,21 @@ impl PathOwnership<EndpointId> for LivePaths {
     }
 }
 
-/// A rule for an area of peer group roots, such as `rooms`, each root keeping a member to `<root>/<its id>`.
+/// An ownership rule for an area of peer group roots, such as every room under `rooms`.
 ///
-/// Its domain is the prefix. Every `<prefix>/<group>` beneath it is a peer
-/// group root, and `<prefix>/<group>/<id>/...` belongs to `<id>`.
+/// Every `<prefix>/<group>` beneath the prefix is the root of a
+/// [peer group](crate::peer_group), such as `rooms/abc`, and
+/// `<prefix>/<group>/<id>/...` belongs to the peer `<id>`. The prefix is the
+/// rule's domain, so inside it a peer may publish only at its own paths.
 ///
 /// A grant cannot name every root, so
-/// [`owned_paths`](PathOwnership::owned_paths) lists none, and a peer owns
-/// paths here only beneath a grant that names a root:
-/// [`owned_paths_in`](PathOwnership::owned_paths_in) cuts its
-/// `<prefix>/<group>` to `<prefix>/<group>/<peer>`.
+/// [`owned_paths`](PathOwnership::owned_paths) lists none. A peer owns paths
+/// here only beneath a grant that names a root:
+/// [`owned_paths_in`](PathOwnership::owned_paths_in) cuts a granted
+/// `rooms/abc` to `rooms/abc/<peer>`.
 ///
-/// A media relay that admits room members uses this rule. A node with this
-/// rule hosts no peer group beneath its prefix.
+/// A media relay that admits room members, such as `iroh-live-relay`, uses
+/// this rule. A node with this rule hosts no peer group beneath its prefix.
 ///
 /// # Examples
 ///
@@ -240,7 +248,9 @@ impl PeerGroupRoots {
         Self { prefix }
     }
 
-    /// Returns the convention of the root that `path` lies at or beneath, `None` outside the area or above every root.
+    /// Returns the convention of the root at or above `path`.
+    ///
+    /// Returns `None` outside the area, and for the prefix itself.
     fn root_of(&self, path: &str) -> Option<LivePaths> {
         let rest = match self.prefix.is_empty() {
             true => path,
@@ -266,7 +276,7 @@ impl PathOwnership<EndpointId> for PeerGroupRoots {
         Prefixes::new()
     }
 
-    /// Returns `<root>/<peer>`, cut to each member of `within` at or beneath a root.
+    /// Returns `<root>/<peer>` for each prefix of `within` at or beneath a root, cut to that prefix.
     fn owned_paths_in(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
         within
             .iter()

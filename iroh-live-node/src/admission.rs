@@ -88,8 +88,8 @@ impl ConnectOptions {
 /// Admits one incoming connection if the policy does, for the protocol handler.
 ///
 /// A peer that sends [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE) in
-/// its SETUP path opens a forwarder session. An older peer never sends it,
-/// and opens a plain one.
+/// its SETUP path opens a forwarder session, which sees only `Granted`
+/// publications. An older peer never sends it, and opens a plain session.
 pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Result<(), Error> {
     if shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
