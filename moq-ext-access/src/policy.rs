@@ -134,7 +134,7 @@ impl<P: PeerId> PeerRequest<P> {
 pub enum Event {
     /// A session opens.
     Connect,
-    /// A live session is decided again, because its authorization expired or the application asked.
+    /// A live session is decided again, because its grant expired or the application asked.
     Reauthorize,
 }
 
