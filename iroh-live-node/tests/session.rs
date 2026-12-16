@@ -425,8 +425,8 @@ async fn a_client_sees_only_the_nodes_own_publications() {
 /// alice's path. moq-lite-07 hands the route table one route per path, so only
 /// reading over the session tells the two apart. The read stays on the first
 /// session while it lives, moves to the second when it ends, and ends with the
-/// last. Its [`broadcasts`](iroh_live_node::Subscription::broadcasts) yield
-/// the same moves.
+/// last. [`Subscription::broadcasts`](iroh_live_node::Subscription::broadcasts)
+/// yields the same moves.
 #[tokio::test]
 #[traced_test]
 async fn a_direct_read_moves_to_another_session_with_the_publisher() {
@@ -671,8 +671,9 @@ async fn a_session_waits_for_its_peer_past_an_impostor_that_announced_first() {
 
 /// Returns the config of a node that lets any peer publish at another's live path.
 ///
-/// Its own paths lie under `elsewhere`, so the clamp leaves a grant of `live`
-/// intact, and an impostor's forgery reaches the node's table.
+/// Its own convention lies under `elsewhere`, so the ownership rule does not
+/// cut a grant of `live`, and an impostor's announcement reaches the node's
+/// table.
 fn forgeable() -> NodeConfig {
     let live = Grant::subscribe_only()
         .with_publish_prefix("live")
@@ -749,8 +750,7 @@ async fn try_read_counter(broadcast: &broadcast::Consumer) -> Option<u64> {
     .flatten()
 }
 
-/// A direct read ends once the publisher stops offering the path, while the
-/// session lives on.
+/// A direct read ends once the publisher stops offering the path, while the session lives on.
 #[tokio::test]
 #[traced_test]
 async fn a_direct_read_ends_once_the_publisher_withdraws_the_path() {

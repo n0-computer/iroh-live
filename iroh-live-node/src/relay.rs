@@ -66,46 +66,51 @@ pub struct RelayConfig {
     /// Every dial presents the first in the MoQ SETUP. Replace them on a live
     /// link through [`RelayLink::tokens`], before the old ones expire.
     pub tokens: Vec<Token>,
-    /// Whether the media relay's routes enter the node's route table.
+    /// Whether the routes the media relay announces enter the node's route table.
     ///
-    /// A node that only publishes through the media relay should turn this off.
-    /// Either way the media relay is offered every publication whose audience is
-    /// [`Granted`](crate::Audience::Granted), since a relay link's grant
-    /// covers every path: publish to [`Peers`](crate::Audience::Peers) to
-    /// keep a publication off it. With this off, the node still offers the
-    /// media relay the peer group publications under
-    /// [`trusted_roots`](Self::trusted_roots).
+    /// On by default. Turn it off for a node that only publishes through the
+    /// media relay. Either way, the media relay is offered every publication
+    /// whose audience is [`Granted`](crate::Audience::Granted), since a relay
+    /// link's grant covers every path. Publish to
+    /// [`Peers`](crate::Audience::Peers) to keep a publication off it. With
+    /// `consume` off, the node still offers the media relay the peer group
+    /// publications under [`trusted_roots`](Self::trusted_roots).
     ///
-    /// The node trusts a consumed media relay with the paths it announces:
-    /// the ownership clamp does not reach a relay link, since a relay carries
-    /// every peer's broadcasts and nothing tells the node who published one.
-    /// A route the relay brings at `live/<peer>/...` reads as that peer's,
-    /// so consume only relays that apply the node's ownership rule to every
-    /// publisher. Under a peer group's root [`Node::subscribe`] reads members
-    /// directly, or through a media relay trusted under that root, see
-    /// [`trusted_roots`](Self::trusted_roots).
+    /// The node trusts a consumed media relay with every path it announces.
+    /// The node's ownership rule, which keeps each peer to its own paths such
+    /// as `live/<peer>/...` (see
+    /// [`NodeConfig::with_paths`](crate::NodeConfig::with_paths)), applies to
+    /// direct sessions only. A media relay forwards the broadcasts of many
+    /// publishers, and nothing tells the node who published one. A route the
+    /// media relay announces at `live/<peer>/cam` thus reads as that peer's
+    /// broadcast. Consume only media relays that keep every publisher to its
+    /// own paths. Under a peer group's root, [`Node::subscribe`] reads from
+    /// the member directly, or from a media relay trusted under that root,
+    /// see [`trusted_roots`](Self::trusted_roots).
     pub consume: bool,
-    /// The peer group roots under which the node trusts the media relay with its members' media.
+    /// The [peer group](crate::peer_group) roots under which the node trusts the media relay.
     ///
-    /// Empty by default. A prefix here covers the roots beneath it, so
-    /// `rooms/<room id>` names one room and `rooms` every room. Under a root
-    /// it covers, the media relay:
+    /// Empty by default. A peer group is a member list bound to a path root,
+    /// such as a room at `rooms/<room id>`. A prefix here covers every root
+    /// beneath it, so `rooms/<room id>` names one room and `rooms` names
+    /// every room. Under a root it covers, the media relay:
     ///
     /// - serves reads of the members' paths with
     ///   [`Source::Any`](crate::Source::Any) and
-    ///   [`Source::Relays`](crate::Source::Relays), over its session, when it
-    ///   [consumes](Self::consume),
-    /// - is offered this node's publications for that peer group, which it
-    ///   fans out to whoever it admits there.
+    ///   [`Source::Relays`](crate::Source::Relays) over its session, if it
+    ///   [consumes](Self::consume) routes.
+    /// - is offered this node's publications for the peer group, and forwards
+    ///   them to the peers it admits there.
     ///
-    /// Name a root only for a media relay that admits an announcement at
-    /// `<root>/<id>/...` only from `<id>`'s own authenticated session.
+    /// Name a root only for a media relay that accepts an announcement at
+    /// `<root>/<id>/...` only from the authenticated session of `<id>`.
     /// `iroh-live-relay` does so under `rooms/<room id>` as long as every
     /// client it lets publish there is identified, and so kept to its own
     /// paths. A grant to publish under the root for an unidentified client,
-    /// such as a browser's token, would let that client pose as any member
-    /// to every node that trusts the relay there. The node trusts the relay and its operator with the peer group's
-    /// media, including who may read it through the relay.
+    /// such as a browser with a bearer token, would let that client pose as
+    /// any member to every node that trusts the media relay there. The node
+    /// trusts the media relay and its operator with the peer group's media,
+    /// including the choice of who may read it through the media relay.
     pub trusted_roots: Prefixes,
 }
 
@@ -130,7 +135,7 @@ impl RelayConfig {
         self
     }
 
-    /// Returns this config with the media relay trusted under the peer group roots `root` covers.
+    /// Returns this config with the media relay trusted under `root` and the roots beneath it.
     ///
     /// See [`trusted_roots`](Self::trusted_roots).
     ///

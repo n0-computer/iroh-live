@@ -37,8 +37,9 @@ pub enum Error {
     ///
     /// The fill passed to
     /// [`PublishBuilder::build_with`](crate::PublishBuilder::build_with)
-    /// failed, or the type [`build`](crate::PublishBuilder::build) builds.
-    /// The broadcast was closed and never announced.
+    /// failed, or the type that [`build`](crate::PublishBuilder::build) makes
+    /// could not be built from the broadcast. The broadcast was closed and
+    /// never announced.
     #[error("failed to fill the broadcast")]
     Fill {
         #[error(source, std_err)]
@@ -71,6 +72,8 @@ pub enum Error {
     /// A path convention cannot be the node's ownership rule.
     ///
     /// Returned by [`NodeConfig::with_paths`](crate::NodeConfig::with_paths).
+    /// The node uses its convention to decide which peer owns a path, and the
+    /// source says why this convention cannot do that.
     #[error("the path convention cannot be the node's ownership rule")]
     InvalidConvention {
         #[error(source, std_err)]
@@ -104,7 +107,11 @@ pub enum Error {
         peer: EndpointId,
         publish_prefixes: moq_net::Prefixes,
     },
-    /// The peer does not own the path, so it cannot be claimed for the peer.
+    /// The peer does not own the path.
+    ///
+    /// Returned when a path is claimed for a peer that does not own it, and
+    /// when [`SubscribeBuilder::from`](crate::SubscribeBuilder::from) names a
+    /// publisher other than the path's owner.
     #[error("{} does not own {path}", peer.fmt_short())]
     NotOwner { path: Path, peer: EndpointId },
     /// The peer already holds as many claimed paths as the node allows.
@@ -113,15 +120,23 @@ pub enum Error {
     /// The path was not announced before its only link went away.
     #[error("{path} was not announced before the session ended")]
     NotAnnounced { path: Path },
-    /// No link can serve the path.
+    /// No link may serve the path.
     ///
-    /// The source asks for media relays and none that may serve the path is
-    /// attached or for a path no peer owns with a named publisher, names no
-    /// publisher to read from, or names this node as the
-    /// publisher of a path it does not publish. A read also fails with it when
-    /// a peer group's root comes to cover the path, or the one that covered
-    /// it goes, before a broadcast is found, since that changes which links
-    /// the read may trust.
+    /// The read's [`Source`](crate::Source) rules out every way to reach the
+    /// path. For example, the read:
+    ///
+    /// - has no publisher to read from, such as
+    ///   [`Source::Direct`](crate::Source::Direct) on a path no peer owns,
+    ///   without a publisher named.
+    /// - reads from media relays only, and no media relay that may serve the
+    ///   path is attached.
+    /// - reads from media relays only on a path no peer owns, with a
+    ///   publisher named by [`SubscribeBuilder::from`](crate::SubscribeBuilder::from).
+    /// - names this node as the publisher of a path it does not publish.
+    ///
+    /// A read that waits also fails with it when a peer group's root comes to
+    /// cover the path, or the root that covered it goes away. That changes
+    /// which links the read may trust.
     #[error("no link can reach {path}")]
     NoRoute { path: Path },
     /// The path could not be resolved.
@@ -142,21 +157,23 @@ pub enum Error {
     /// A string is not a [`BroadcastTicket`](crate::BroadcastTicket).
     #[error("invalid broadcast ticket: {reason}")]
     InvalidTicket { reason: &'static str },
-    /// A peer group exists at the root already.
+    /// A peer group already exists at this root.
     #[error("a peer group exists at {root}")]
     PeerGroupExists { root: Path },
-    /// A peer group's root covers or lies under `other`, a root declared already.
+    /// A new peer group's root overlaps a root that is already in use.
     ///
-    /// `other` is another peer group's root, or a root of the node's path
-    /// convention, such as `live` under the default one.
+    /// `root` lies above or below `other`, which is another peer group's
+    /// root, or a root of the node's path convention, such as `live` under
+    /// the default one.
     #[error("the peer group root {root} overlaps the root {other}")]
     RootOverlap { root: Path, other: Prefix },
     /// A publication's path and its peer group audience do not match.
     ///
-    /// A path under a peer group's root, `root`, needs
-    /// [`PeerGroup::audience`](crate::peer_group::PeerGroup::audience). A peer
-    /// group audience needs a path under the root of its peer group, and
-    /// `root` is `None` when the path lies under no peer group's root.
+    /// A path under a peer group's root must have that peer group as its
+    /// audience, [`PeerGroup::audience`](crate::peer_group::PeerGroup::audience).
+    /// A peer group audience needs a path under its peer group's root. `root`
+    /// is the root that covers the path, or `None` when no peer group's root
+    /// does.
     #[error("the publication at {path} does not match its peer group audience")]
     PeerGroupMismatch { path: Path, root: Option<Path> },
     /// The node has shut down.

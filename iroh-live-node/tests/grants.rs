@@ -1,4 +1,4 @@
-//! Ticket claims and ticket subscriptions: a peer's grant, widened to one path.
+//! Path claims: how a subscription widens its publisher's grant to the path it reads.
 
 mod common;
 
@@ -55,7 +55,7 @@ fn path_of(peer: &Peer, name: &str) -> Path {
     Path::new(&peer.path(name)).expect("path")
 }
 
-/// A default viewer reads a peer's own path, which the subscription claims for as long as it lives.
+/// A viewer whose policy lets peers publish nothing still reads a peer's own path, by a claim.
 #[tokio::test]
 #[traced_test]
 async fn a_default_viewer_reads_a_peers_own_path() {
@@ -80,7 +80,7 @@ async fn a_default_viewer_reads_a_peers_own_path() {
     bob.shutdown().await;
 }
 
-/// A subscription that ended gives its claim back, though it is still held.
+/// An ended subscription releases its claim, even while the application still holds it.
 #[tokio::test]
 #[traced_test]
 async fn an_ended_subscription_gives_its_claim_back() {
@@ -106,7 +106,7 @@ async fn an_ended_subscription_gives_its_claim_back() {
     bob.shutdown().await;
 }
 
-/// A ticket for a path its peer does not own resolves as a read of the path from that peer: the session grant decides, and no claim widens it.
+/// A ticket for a path its peer does not own needs the session grant, since no claim widens it.
 #[tokio::test]
 #[traced_test]
 async fn a_ticket_for_an_unowned_path_resolves_through_the_session_grant() {
@@ -115,7 +115,7 @@ async fn a_ticket_for_an_unowned_path_resolves_through_the_session_grant() {
     let bob = Peer::bare(NodeConfig::default().with_policy(policy::Open(desk))).await;
     let granted = publish(&alice.node, "desk/cam", Audience::Granted).expect("publish");
     let ticket = granted.publication.ticket();
-    // Before any session with alice, as after a read of the path.
+    // No session with alice exists yet, so this read dials her.
     let _cold = step(
         "a cold ticket",
         bob.node.subscribe_ticket(&ticket).source(Source::Direct),
@@ -149,7 +149,7 @@ async fn a_ticket_for_an_unowned_path_resolves_through_the_session_grant() {
     bob.shutdown().await;
 }
 
-/// A ticket read from relays alone never reaches the ticket's peer, so it claims nothing.
+/// A ticket read from media relays only never reaches the ticket's peer, so it claims nothing.
 #[tokio::test]
 #[traced_test]
 async fn a_ticket_read_from_relays_claims_nothing() {
@@ -184,7 +184,7 @@ async fn a_ticket_read_from_relays_claims_nothing() {
     bob.shutdown().await;
 }
 
-/// A path no peer owns takes no claim, so a read of it needs the policy's grant.
+/// A read of a path no peer owns claims nothing, so it needs the policy's grant.
 #[tokio::test]
 #[traced_test]
 async fn a_default_viewer_claims_only_what_the_publisher_owns() {
@@ -294,7 +294,7 @@ async fn a_forged_path_is_refused() {
     bob.shutdown().await;
 }
 
-/// A policy grant over the live paths, or over everything, lets a peer announce only its own live paths.
+/// A grant of `live`, or of everything, still lets a peer announce only its own live paths.
 #[tokio::test]
 #[traced_test]
 async fn a_grant_over_the_live_paths_never_lets_a_peer_forge_another() {
@@ -689,7 +689,7 @@ async fn a_cancelled_ticket_subscribe_releases_its_claim() {
     bob.shutdown().await;
 }
 
-/// A ticket claim on a path the policy grant covers holds once the grant narrows.
+/// A claim on a path the grant already covers survives when the grant narrows.
 #[tokio::test]
 #[traced_test]
 async fn a_covered_claim_survives_a_narrower_grant() {
@@ -980,7 +980,7 @@ async fn a_read_that_cannot_be_served_fails_at_once() {
     let member = group.path_for(bob, "cam").expect("a path");
     let board = Path::new("board/cam").expect("a path");
     let ticket = iroh_live_node::BroadcastTicket::at(alice.id(), board.clone());
-    // A media relay that may serve nothing these reads would take.
+    // An attached media relay, which may serve none of these reads.
     let _link = carol
         .node
         .attach_relay(RelayConfig::iroh(iroh::SecretKey::generate().public()))
@@ -1025,7 +1025,7 @@ async fn a_read_that_cannot_be_served_fails_at_once() {
     carol.shutdown().await;
 }
 
-/// A read of a path no peer owns, from alice by `from` or her ticket, takes only alice's broadcast.
+/// A read from alice of a path no peer owns, by `from` or by ticket, takes only her broadcast.
 ///
 /// Bob, granted the path too, publishes there first, and his route is in
 /// carol's table before she reads. The read never takes it: not at first,
@@ -1108,7 +1108,7 @@ async fn a_read_from_the_owner_still_takes_a_media_relays_route() {
     carol.shutdown().await;
 }
 
-/// A read of this node's own path takes only its own publication, never a media relay's copy of it.
+/// A read of this node's own path takes only its own publication, never a media relay's copy.
 #[tokio::test]
 #[traced_test]
 async fn a_read_from_this_node_never_takes_a_media_relays_copy() {
@@ -1140,7 +1140,7 @@ async fn a_read_from_this_node_never_takes_a_media_relays_copy() {
     carol.shutdown().await;
 }
 
-/// A read from media relays reads again over a relay whose first read failed, while its session stays up.
+/// A read from media relays only retries a media relay whose first read failed.
 #[tokio::test]
 #[traced_test]
 async fn a_relay_read_retries_a_relay_that_failed_once() {
