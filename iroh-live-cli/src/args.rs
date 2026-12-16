@@ -486,7 +486,7 @@ pub(crate) struct CallArgs {
 /// Arguments for `irl room`.
 #[derive(Args, Debug)]
 pub(crate) struct RoomArgs {
-    /// Ticket another participant's `irl room` printed. Omit to open a new room.
+    /// Ticket another member's `irl room` printed. Omit to open a new room.
     pub(crate) ticket: Option<RoomTicket>,
 
     #[command(flatten)]
@@ -495,7 +495,7 @@ pub(crate) struct RoomArgs {
     #[command(flatten)]
     pub(crate) playback: PlaybackArgs,
 
-    /// Name shown to other participants. Default: the short endpoint id.
+    /// Name shown to other members. Default: the short endpoint id.
     #[arg(long)]
     pub(crate) display_name: Option<String>,
 
@@ -620,7 +620,7 @@ pub(crate) struct RcanGrantArgs {
     #[arg(long, value_name = "PREFIX", value_parser = prefix_arg)]
     pub(crate) publish: Vec<moq_net::Prefix>,
 
-    /// Lets the holder have a relay pull tickets under its --subscribe prefixes.
+    /// Lets the holder have a media relay pull broadcast tickets under its --subscribe prefixes.
     ///
     /// Needs --subscribe or --subscribe-all.
     #[arg(long)]

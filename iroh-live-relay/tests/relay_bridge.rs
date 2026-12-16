@@ -2184,7 +2184,7 @@ async fn browser_at(
         .and_then(Result::ok)
 }
 
-/// With `--open-pulls` and a key, a browser pulls a ticket only with a token that reads the ticket's path.
+/// With `--auth-open-pulls` and a key, a browser pulls a ticket only with a token that reads the ticket's path.
 #[tokio::test]
 async fn a_browser_pulls_under_a_key_only_with_a_token_for_the_path() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2981,7 +2981,7 @@ async fn a_ticket_session_with_a_token_for_every_path_gets_its_whole_grant() {
     publisher.shutdown().await;
 }
 
-/// With `--open-pulls` on a private relay, a session pulls only where the relay admits it to read.
+/// With `--auth-open-pulls` on a private relay, a session pulls only where the relay admits it to read.
 #[tokio::test]
 async fn open_pulls_on_a_private_relay_need_admission() {
     let _ = tracing_subscriber::fmt::try_init();

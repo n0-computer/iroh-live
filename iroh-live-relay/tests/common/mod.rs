@@ -151,9 +151,9 @@ impl TestRelayBuilder {
         self
     }
 
-    /// Pulls the ticket a session names in its path, as `--open-pulls` does.
+    /// Pulls the ticket a session names in its path, as `--auth-open-pulls` does.
     pub(crate) fn open_pulls(mut self) -> Self {
-        self.iroh_live_config().open_pulls = true;
+        self.iroh_live_config().auth.open_pulls = true;
         self
     }
 

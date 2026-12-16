@@ -326,7 +326,7 @@ impl RoomService {
     /// Forgets the peer groups that no room handle and no publication uses
     /// any more.
     fn peer_group(&self, id: RoomId) -> Result<PeerGroup, Error> {
-        let published = self.node.publications().get();
+        let published = self.node.published_paths().get();
         // Lock order: `joined`, then `peer_groups`, then the node state. The
         // `retain` below takes the node state when it drops the last handle
         // of a peer group. Nothing that holds the node state takes the first

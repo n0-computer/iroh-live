@@ -16,7 +16,7 @@ use crate::{
     state::PeerGroupEntry,
 };
 
-/// A peer group on this node: a member list that shares the paths under a root, such as a call's participants.
+/// A peer group on this node: a member list that shares the paths under a root, as a room or a call keeps one.
 ///
 /// [`Node::peer_group`] creates a peer group at a root such as `rooms/abc`,
 /// and [`set_members`](Self::set_members) sets its members. Each member may read

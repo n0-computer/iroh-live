@@ -23,7 +23,7 @@ use crate::network::{sealed, signals};
 ///
 /// # fn run(room: iroh_live::rooms::Room, peer: iroh::EndpointId)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// let player = room.watch(peer, "cam").play(PlayerConfig::default())?;
+/// let player = room.remote_broadcast(peer, "cam").play(PlayerConfig::default())?;
 /// # drop(player);
 /// # Ok(())
 /// # }
@@ -50,11 +50,11 @@ pub trait RoomExt: sealed::Sealed {
     ///
     /// Panics when called outside a Tokio runtime.
     #[must_use]
-    fn watch(&self, peer: EndpointId, name: &str) -> RemoteBroadcast;
+    fn remote_broadcast(&self, peer: EndpointId, name: &str) -> RemoteBroadcast;
 }
 
 impl RoomExt for Room {
-    fn watch(&self, peer: EndpointId, name: &str) -> RemoteBroadcast {
+    fn remote_broadcast(&self, peer: EndpointId, name: &str) -> RemoteBroadcast {
         let serving = Arc::new(Mutex::new(None::<Subscription>));
         let span = info_span!("watch", peer = %peer.fmt_short(), %name);
         let subscriptions = n0_future::stream::unfold(

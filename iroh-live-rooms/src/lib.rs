@@ -19,7 +19,7 @@
 //! broadcast as audio and video. Two kinds of data are built in. [`chat`] is a
 //! text chat. A broadcast with one latest-value JSON track holds state the
 //! members share, such as presence: `room.publish(name)?.build_value(track)`
-//! publishes it and [`Room::read_values`] reads it from every member.
+//! publishes it and [`Room::member_values`] reads it from every member.
 //!
 //! ```no_run
 //! # async fn example(node: iroh_live_node::Node)

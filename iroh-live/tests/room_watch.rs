@@ -1,4 +1,4 @@
-//! Watching a room member's broadcast across subscriptions with `RoomExt::watch`.
+//! Watching a room member's broadcast across subscriptions with `RoomExt::remote_broadcast`.
 
 #![cfg(all(feature = "rooms", feature = "player", feature = "publisher"))]
 
@@ -75,7 +75,7 @@ async fn a_watched_broadcast_follows_the_member() {
     let a = peer_a.id();
 
     // Watched before the member publishes, so the first subscription waits.
-    let watched = room_b.watch(a, "cam");
+    let watched = room_b.remote_broadcast(a, "cam");
     let player = watched.play(PlayerConfig::default()).expect("play");
     let mut frames = player.video_frames();
 

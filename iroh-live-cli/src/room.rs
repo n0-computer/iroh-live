@@ -3,7 +3,7 @@
 //! Members announce their broadcast names over gossip, and this window plays
 //! each one in a grid. Chat is one more broadcast per member, see
 //! [`iroh_live::rooms::chat`].
-//! Every participant subscribes to every other, so this suits small groups.
+//! Every member subscribes to every other, so this suits small groups.
 
 use std::sync::Arc;
 
@@ -41,7 +41,7 @@ pub(crate) fn run(args: RoomArgs, rt: &tokio::runtime::Runtime) -> Result {
 struct Joined {
     node: SharedNode,
     publication: Publication<LocalBroadcast>,
-    /// The speaker every participant plays on, and what the microphone cancels.
+    /// The speaker every member plays on, and what the microphone cancels.
     speaker: Option<Speaker>,
     room: Room,
     chat: chat::Chat,
@@ -53,7 +53,7 @@ struct Joined {
 async fn setup(args: &RoomArgs) -> Result<Joined> {
     // Opened first so the microphone can cancel its echo.
     let speaker = crate::playback::open_speaker(None).await?;
-    // Rooms always serve, since other participants dial in.
+    // Rooms always serve, since other members dial in.
     let RoomsNode {
         node,
         rooms,
@@ -225,7 +225,7 @@ mod window {
         playback: PlaybackArgs,
     }
 
-    /// One participant's broadcast in the grid.
+    /// One member's broadcast in the grid.
     struct PeerTile {
         remote: EndpointId,
         /// The broadcast name, which tells two tiles of one peer apart.
@@ -438,7 +438,7 @@ mod window {
             dropped
         }
 
-        /// Draws the top bar: the ticket and the participant count.
+        /// Draws the top bar: the ticket and the member count.
         fn bar_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 ui.label("Room ticket");
@@ -446,7 +446,7 @@ mod window {
                     ctx.copy_text(self.ticket.clone());
                 }
                 ui.separator();
-                ui.label(format!("{} participants", self.tiles.len() + 1));
+                ui.label(format!("{} members", self.tiles.len() + 1));
             });
         }
 
@@ -599,7 +599,7 @@ mod window {
         playback: PlaybackArgs,
         speaker: Option<Speaker>,
     ) -> Opening {
-        let broadcast = room.watch(remote, name);
+        let broadcast = room.remote_broadcast(remote, name);
         let mut catalog = broadcast.catalog();
         let mut missing = broadcast.catalog_missing();
         tokio::select! {

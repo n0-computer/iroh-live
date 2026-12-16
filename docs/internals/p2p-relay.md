@@ -49,7 +49,7 @@ relay answers with the open grant or the browser's JWT. The
 The media relay does not need to know a publisher in advance. A session
 may ask for a name that parses as a `BroadcastTicket`. If its token allows
 the pull, with a chain that grants `read` and `use` on the ticket's path,
-or the media relay runs with `--open-pulls` and admits the session to
+or the media relay runs with `--auth-open-pulls` and admits the session to
 read the path, the media relay subscribes to the ticket's broadcast
 through a node of its own (`src/pull.rs`). `pull::Limits`, public as
 `PullLimits`, caps the pulls in total and per client, and rate-limits

@@ -206,7 +206,7 @@ impl Access {
 
     /// Starts and holds the pull of `ticket`, named `name`, if the session may pull.
     ///
-    /// The session must read the ticket's path. Unless `--open-pulls` is set,
+    /// The session must read the ticket's path. Unless `--auth-open-pulls` is set,
     /// the pull policy must also accept `request`, which takes an rcan chain;
     /// browsers pass `None` since a JWT never pulls. Returns `None` when the
     /// session may read but not pull. The session must not outlive the

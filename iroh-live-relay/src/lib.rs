@@ -161,14 +161,6 @@ pub struct Config {
     #[command(flatten)]
     pub auth: AuthConfig,
 
-    /// Lets any session that may read a ticket's path pull it.
-    ///
-    /// A pull makes the relay dial an endpoint the client chose, so without
-    /// this flag only an rcan chain that grants pulling may. Meant for local
-    /// and development use.
-    #[arg(long)]
-    pub open_pulls: bool,
-
     /// Bounds the pulls the media relay holds and starts.
     #[arg(skip)]
     pub pull_limits: PullLimits,
@@ -204,6 +196,14 @@ pub struct AuthConfig {
     /// second, every session whose token no longer verifies.
     #[arg(id = "auth_key", long = "auth-key", value_name = "PATH")]
     pub key: Option<PathBuf>,
+
+    /// Lets any session that may read a ticket's path pull it.
+    ///
+    /// A pull makes the relay dial an endpoint the client chose, so without
+    /// this flag only an rcan chain that grants pulling may. Meant for local
+    /// and development use.
+    #[arg(id = "auth_open_pulls", long = "auth-open-pulls")]
+    pub open_pulls: bool,
 
     /// Lets iroh clients also publish at their own paths, `live/<id>/...` by default.
     ///

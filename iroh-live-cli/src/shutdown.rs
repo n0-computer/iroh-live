@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use iroh_live::{Publication, media::LocalBroadcast, rooms::Room};
+use iroh_live::{Publication, calls::CallService, media::LocalBroadcast, rooms::Room};
 use tracing::{debug, info, warn};
 
 use crate::transport::SharedNode;
@@ -162,6 +162,8 @@ pub(crate) struct Teardown {
     broadcast: Option<LocalBroadcast>,
     /// Keeps the broadcast published until the teardown runs.
     publication: Option<Publication<LocalBroadcast>>,
+    /// Keeps the call service, and its call side, until the teardown runs.
+    call_service: Option<CallService<LocalBroadcast>>,
 }
 
 impl Teardown {
@@ -172,6 +174,7 @@ impl Teardown {
             room: None,
             broadcast: None,
             publication: None,
+            call_service: None,
         }
     }
 
@@ -181,9 +184,10 @@ impl Teardown {
         self
     }
 
-    /// Closes `broadcast` before the node, so its subscribers see it end.
-    pub(crate) fn with_broadcast(mut self, broadcast: LocalBroadcast) -> Self {
-        self.broadcast = Some(broadcast);
+    /// Keeps `calls` until the teardown, which closes its call side before the node.
+    pub(crate) fn with_call_service(mut self, calls: CallService<LocalBroadcast>) -> Self {
+        self.broadcast = Some(calls.side().clone());
+        self.call_service = Some(calls);
         self
     }
 

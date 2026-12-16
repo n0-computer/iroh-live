@@ -144,7 +144,7 @@ impl<'a> PublishBuilder<'a> {
     /// # Errors
     ///
     /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
-    /// `/`, [`Error::Duplicate`] if another publication has the path,
+    /// `/`, [`Error::AlreadyPublished`] if another publication has the path,
     /// [`Error::InvalidPath`] or [`Error::Moq`] for a path that cannot be
     /// published, [`Error::PeerGroupMismatch`] if the path and a peer group
     /// audience do not match, [`Error::Fill`] if `B` cannot be built, and
@@ -644,7 +644,7 @@ fn free_path(state: &mut State, path: &Path) -> Result<(), Error> {
         // An ended broadcast's closed task may not have run yet. Not a clash.
         let entry = &state.publications[&existing];
         if !entry.publication.broadcast().consume().is_closed() {
-            return Err(e!(Error::Duplicate { path: path.clone() }));
+            return Err(e!(Error::AlreadyPublished { path: path.clone() }));
         }
         state.remove_publication(existing);
     }
@@ -902,7 +902,7 @@ mod tests {
             .publish("cam")
             .build::<broadcast::Producer>()
             .expect_err("the clone holds the path");
-        assert!(matches!(err, Error::Duplicate { .. }), "{err:#}");
+        assert!(matches!(err, Error::AlreadyPublished { .. }), "{err:#}");
 
         drop(kept);
         assert!(weak.is_withdrawn(), "the last handle unpublished");
@@ -925,7 +925,7 @@ mod tests {
     #[tokio::test]
     async fn publications_follow_publish_and_unpublish() {
         let node = node(NodeConfig::default()).await;
-        let mut publications = node.publications();
+        let mut publications = node.published_paths();
         assert!(publications.get().is_empty());
         let cam: Publication = node.publish("cam").build().expect("publish");
         assert_eq!(publications.get(), BTreeSet::from([cam.path().clone()]));

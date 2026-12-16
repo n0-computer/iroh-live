@@ -78,8 +78,8 @@ iroh-live-relay --auth-key public.jwk --auth-own-paths everyone
 # iroh members only, with rcan chains that the team key issues.
 iroh-live-relay --rcan-principal <TEAM_KEY>
 
-# Members with a JWT may also have the media relay pull tickets they read.
-iroh-live-relay --auth-key public.jwk --open-pulls
+# Members with a JWT may also have the media relay pull the broadcast tickets they read.
+iroh-live-relay --auth-key public.jwk --auth-open-pulls
 ```
 
 Give browsers JWTs and iroh clients rcan chains: a chain is bound to the
@@ -106,7 +106,7 @@ Before you expose a media relay:
 - Make it private: pass `--auth-key`, `--rcan-principal` or both. An open
   media relay serves every broadcast to anyone who reaches it.
 - Check the startup line and its warnings.
-- Do not use `--open-pulls` unless the public prefixes stay out of `live/`
+- Do not use `--auth-open-pulls` unless the public prefixes stay out of `live/`
   and `rooms/`.
 - Keep the private JWK, principal keys and the iroh secret key private, and
   back up the iroh key.

@@ -42,7 +42,7 @@ pub(crate) struct State {
     /// Whether an admitted peer also publishes at the paths it owns.
     publish_own_paths: bool,
     pub(crate) publications: BTreeMap<u64, PublicationEntry>,
-    /// The paths of [`publications`](Self::publications), for `Node::publications`.
+    /// The paths of [`publications`](Self::publications), for `Node::published_paths`.
     pub(crate) published: Watchable<BTreeSet<Path>>,
     pub(crate) links: BTreeMap<LinkId, LinkEntry>,
     /// Set once the node shuts down. Nothing is added after that.

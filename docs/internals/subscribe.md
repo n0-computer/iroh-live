@@ -21,7 +21,7 @@ stream yields, in turn, and closes when the stream ends. Players see each new
 consumer as a new generation of the broadcast instead of an end.
 `SubscriptionExt::remote_broadcast` feeds it `Subscription::broadcasts()`,
 so the player moves wherever the subscription moves and closes with it, and
-`RoomExt::watch` builds a room member's broadcast the same way. The node asks
+`RoomExt::remote_broadcast` builds a room member's broadcast the same way. The node asks
 its route table again 100 ms after a route goes (see
 [The node and its transport](transport.md#one-route-table-fed-by-every-link)).
 `RemoteBroadcast::from_local(&broadcast)` reads a `LocalBroadcast`

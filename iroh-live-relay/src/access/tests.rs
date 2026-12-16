@@ -102,7 +102,7 @@ fn any_auth_setting_makes_the_relay_private() {
         "--auth-open",
         "--max-session",
         "1h",
-        "--open-pulls",
+        "--auth-open-pulls",
         "--auth-own-paths",
         "none",
     ])
@@ -114,7 +114,7 @@ fn any_auth_setting_makes_the_relay_private() {
 fn a_relay_without_an_access_setting_is_refused() {
     for args in [
         &[][..],
-        &["--open-pulls", "--max-session", "1h"],
+        &["--auth-open-pulls", "--max-session", "1h"],
         &["--auth-own-paths", "none"],
     ] {
         let message = refused(args);
@@ -422,12 +422,12 @@ fn open_pulls_warn_when_anonymous_sessions_read_pullable_paths() {
             &key,
             "--auth-public-subscribe",
             subscribe,
-            "--open-pulls",
+            "--auth-open-pulls",
         ])
         .expect("private")
         .warnings
         .iter()
-        .any(|warning| warning.contains("--open-pulls"))
+        .any(|warning| warning.contains("--auth-open-pulls"))
     };
     assert!(warns(""));
     // A ticket's name may span segments, so a prefix below `live/<id>/<name>` still reaches pulls.

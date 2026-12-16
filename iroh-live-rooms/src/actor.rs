@@ -134,7 +134,7 @@ impl Actor {
         // This member's room broadcasts are the node's publications under its
         // own room paths, so a change there changes the announcement. Yields
         // the current set first.
-        let mut publications = self.inner.node.publications().stream();
+        let mut publications = self.inner.node.published_paths().stream();
         // Yields the current list first.
         let mut sessions = self.inner.node.sessions().stream();
         let mut display_name = self.inner.display_name.watch();

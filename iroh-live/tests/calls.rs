@@ -195,12 +195,12 @@ async fn a_call_outlives_the_service_handle() {
 
     drop(calls);
     assert!(
-        a.node.publications().get().contains(&side),
+        a.node.published_paths().get().contains(&side),
         "the call keeps the side"
     );
     drop(call_a);
     assert!(
-        !a.node.publications().get().contains(&side),
+        !a.node.published_paths().get().contains(&side),
         "the last call unpublished it"
     );
 

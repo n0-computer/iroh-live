@@ -383,7 +383,7 @@ without waiting for the catalog. It works for a subscription from a ticket, a
 room or `Node::subscribe`. The broadcast follows the path through the route
 table and carries the serving link's measurements. So `remote.play(config)`
 starts a player that adapts with nothing further to wire.
-`room.watch(peer, name)`, from `iroh_live::media::RoomExt`, does the same for
+`room.remote_broadcast(peer, name)`, from `iroh_live::media::RoomExt`, does the same for
 a room member's broadcast and subscribes again while the member lists it,
 handing each new subscription to `RemoteBroadcast::from_consumers`.
 

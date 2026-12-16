@@ -12,7 +12,7 @@ member publishes broadcasts for the other members (`Room::publish`), watches who
 (`Room::state`), and reads a member's broadcast (`Room::subscribe`).
 `Room::subscriptions` subscribes to a member's broadcast again each time it
 ends. `chat::Chat` is a text chat, and `room.publish(name)?.build_value(track)`
-with `Room::read_values` shares a latest-value JSON track, for state such as
+with `Room::member_values` shares a latest-value JSON track, for state such as
 presence.
 
 ```rust,no_run

@@ -140,9 +140,9 @@ relay read every broadcast. See [Access](relay.md#access).
 
 The media relay pulls a ticket only for a session whose token lets it pull
 the ticket's path: a chain with `read` and `use` on it, from `irl rcan mint
---pull`. With `--open-pulls` it pulls for any session it admits to read the
+--pull`. With `--auth-open-pulls` it pulls for any session it admits to read the
 path, a JWT holder included. A
-media relay that verifies no tokens and lacks `--open-pulls` pulls nothing.
+media relay that verifies no tokens and lacks `--auth-open-pulls` pulls nothing.
 See [Pulls](relay.md#pulls).
 
 ### `irl publish` says the media relay refused this node

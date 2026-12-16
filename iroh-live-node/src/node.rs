@@ -561,7 +561,7 @@ impl Node {
 
     /// Returns the paths this node publishes, as they change.
     #[must_use]
-    pub fn publications(&self) -> n0_watcher::Direct<BTreeSet<Path>> {
+    pub fn published_paths(&self) -> n0_watcher::Direct<BTreeSet<Path>> {
         self.shared
             .state
             .lock()
@@ -734,8 +734,8 @@ impl Node {
 
     /// Creates a peer group that shares the paths under `root`, such as `rooms/abc`.
     ///
-    /// A [peer group](crate::PeerGroup) is a member list, such as the
-    /// participants of a call. Each member may read everything under the root
+    /// A [peer group](crate::PeerGroup) is a member list, as a room or a call
+    /// keeps one. Each member may read everything under the root
     /// and publish under `<root>/<its id>/`, and no other peer may publish
     /// under the root. A root holds one peer group at a time.
     ///

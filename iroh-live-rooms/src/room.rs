@@ -209,7 +209,7 @@ impl Room {
     /// [`Publication`](iroh_live_node::Publication) that the builder returns
     /// lives. They read a broadcast built with
     /// [`build_value`](PublishBuilder::build_value) with
-    /// [`read_values`](Self::read_values).
+    /// [`member_values`](Self::member_values).
     ///
     /// A media relay the node trusts with the room, as the
     /// [crate docs](crate) describe, receives the broadcast too. It serves the
@@ -362,7 +362,7 @@ impl Inner {
             return BTreeSet::new();
         };
         self.node
-            .publications()
+            .published_paths()
             .get()
             .iter()
             .filter_map(|path| {

@@ -204,7 +204,7 @@ async fn a_path_holds_one_publication_until_its_broadcast_ends() {
     let first = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
     let err = publish(&alice.node, alice.path("cam"), Audience::Granted)
         .expect_err("a second publication at one path");
-    assert!(matches!(err, Error::Duplicate { .. }), "{err:#}");
+    assert!(matches!(err, Error::AlreadyPublished { .. }), "{err:#}");
 
     // A broadcast that ended frees its path at once, before the node has
     // noticed on its own.
@@ -263,7 +263,7 @@ async fn a_fill_runs_outside_the_nodes_lock() {
             Ok::<_, std::convert::Infallible>(())
         })
         .expect_err("a second publication at one path");
-    assert!(matches!(err, Error::Duplicate { .. }), "{err:#}");
+    assert!(matches!(err, Error::AlreadyPublished { .. }), "{err:#}");
     assert!(filled.expect("the fill ran").is_closed());
     assert!(
         !first.is_withdrawn(),

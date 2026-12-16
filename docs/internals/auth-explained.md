@@ -618,7 +618,7 @@ broadcast, but only if the session may. Pulling is a right of its own, since
 it makes the media relay dial an endpoint the client chose. An iroh client's
 chain, checked by a `Verify` with no fallback, has to grant `read` and `use`
 on the ticket's path. A JWT has no pull right in its claims, so it never
-pulls by itself. `--open-pulls` lets any session pull that the media relay
+pulls by itself. `--auth-open-pulls` lets any session pull that the media relay
 admits to read the ticket's path, a JWT holder included. Without it, a
 media relay with no `--rcan-principal` pulls nothing. The pull node runs with
 `Open(Grant::nothing())`, so no publisher may announce anything by default.

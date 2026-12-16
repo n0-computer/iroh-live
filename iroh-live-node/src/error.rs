@@ -68,7 +68,7 @@ pub enum Error {
     },
     /// A publication already exists at this path.
     #[error("a broadcast is already published at {path}")]
-    Duplicate { path: Path },
+    AlreadyPublished { path: Path },
     /// A path convention cannot be the node's ownership rule.
     ///
     /// Returned by [`NodeConfig::with_paths`](crate::NodeConfig::with_paths).

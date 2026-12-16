@@ -38,7 +38,7 @@ pub(super) fn run(local: Local, args: CallArgs) -> Result {
         speaker,
         ticket,
     } = local;
-    let teardown = Teardown::new(node).with_broadcast(broadcast.clone());
+    let teardown = Teardown::new(node).with_call_service(calls.clone());
     crate::ui::run_window("irl call", args.fullscreen, teardown.clone(), move |cc| {
         let ctx = &cc.egui_ctx;
         let ringing = calls.ringing();

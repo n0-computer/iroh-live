@@ -15,7 +15,7 @@ the subscription lives.
 | You | Put into `NodeConfig` |
 |---|---|
 | publish, or watch tickets | nothing |
-| push to a media relay, or hand out relay tickets | nothing |
+| push to a media relay, or have a media relay pull a broadcast ticket | nothing |
 | be rung for one-to-one calls | `with_publish_own_paths()`, since a caller publishes its side into this node |
 | run rooms | nothing: each room's peer group grants its members their room paths |
 | name broadcasts with a convention of your own | `with_paths(convention)` |

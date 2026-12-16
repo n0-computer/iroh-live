@@ -62,8 +62,8 @@
 //! - [`Session`]: a direct session with a peer. Its [`Grant`] says what the
 //!   peer may read from this node and publish into it.
 //! - [`MediaRelayLink`]: a media relay the node stays attached to.
-//! - [`PeerGroup`]: a member list under a path root,
-//!   such as the participants of a call.
+//! - [`PeerGroup`]: a member list under a path root, as a room or a call
+//!   keeps one.
 //! - [`MoqPreset`]: iroh's N0 preset with BBR3 congestion control, to bind the
 //!   node's endpoint with. [`Congestion`] names other controllers to compare
 //!   it with. [`EndpointConfig`] binds an endpoint with the preset, a secret
