@@ -511,18 +511,15 @@ pub enum LinkKind {
 
 /// The link that [`visible_paths`] works out the visible publications for.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum LinkRole<'a, P: PeerId> {
     /// A session with this peer, dialed or accepted.
     Direct(&'a P),
-    /// A media relay this node attached, which gets the [`Audience::Granted`] publications.
-    MediaRelayLink,
-    /// A session that this peer, a media relay, dialed with the [media relay role](MEDIA_RELAY_ROLE).
+    /// A media relay, which gets only the [`Audience::Granted`] publications.
     ///
-    /// It is a direct session ([`LinkKind::Direct`]) that sees only
-    /// [`Audience::Granted`] publications, as a media relay link does, and
-    /// only within the session's grant.
-    MediaRelay(&'a P),
+    /// That is a media relay this node attached, or a session a peer dialed
+    /// with the [media relay role](MEDIA_RELAY_ROLE), which sees them only
+    /// within the session's grant.
+    MediaRelay,
 }
 
 /// Says which peer owns a path, and which paths each peer owns.
@@ -880,7 +877,7 @@ fn visible<P: PeerId>(
     match (audience, role) {
         (ResolvedAudience::Granted, _) => true,
         (ResolvedAudience::Peers(peers), LinkRole::Direct(peer)) => peers.contains(*peer),
-        (ResolvedAudience::Peers(_), LinkRole::MediaRelayLink | LinkRole::MediaRelay(_)) => false,
+        (ResolvedAudience::Peers(_), LinkRole::MediaRelay) => false,
     }
 }
 
@@ -1142,30 +1139,11 @@ mod tests {
         assert!(visible("p", &granted, &grant, &LinkRole::Direct(&b)));
         assert!(visible("p", &peers, &grant, &LinkRole::Direct(&a)));
         assert!(!visible("p", &peers, &grant, &LinkRole::Direct(&b)));
-        assert!(visible("p", &granted, &grant, &LinkRole::MediaRelayLink));
-        assert!(!visible("p", &peers, &grant, &LinkRole::MediaRelayLink));
+        assert!(visible("p", &granted, &grant, &LinkRole::MediaRelay));
+        assert!(!visible("p", &peers, &grant, &LinkRole::MediaRelay));
         let none = Grant::nothing();
         assert!(!visible("p", &granted, &none, &LinkRole::Direct(&a)));
-    }
-
-    #[test]
-    fn a_media_relay_role_sees_granted_but_never_peers_publications() {
-        let grant = Grant::everything();
-        let a = "a".to_string();
-        let peers = ResolvedAudience::Peers(BTreeSet::from([a.clone()]));
-        assert!(!visible("p", &peers, &grant, &LinkRole::MediaRelay(&a)));
-        assert!(visible(
-            "p",
-            &ResolvedAudience::Granted,
-            &grant,
-            &LinkRole::MediaRelay(&a)
-        ));
-        assert!(!visible(
-            "p",
-            &ResolvedAudience::Granted,
-            &Grant::nothing(),
-            &LinkRole::MediaRelay(&a)
-        ));
+        assert!(!visible("p", &granted, &none, &LinkRole::MediaRelay));
     }
 
     #[test]
@@ -1188,7 +1166,7 @@ mod tests {
         assert!(for_b.matches("live/x/public"));
         assert!(!for_b.matches("live/x/secret"));
 
-        let relay = visible_paths(publications, &grant, LinkRole::MediaRelayLink);
+        let relay = visible_paths(publications, &grant, LinkRole::MediaRelay);
         assert!(relay.matches("live/x/public"));
         assert!(!relay.matches("live/x/secret"));
     }

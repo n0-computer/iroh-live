@@ -130,7 +130,7 @@ the `Peers` set of its members:
 match (audience, role) {
     (ResolvedAudience::Granted, _) => true,
     (ResolvedAudience::Peers(peers), LinkRole::Direct(peer)) => peers.contains(*peer),
-    (ResolvedAudience::Peers(_), LinkRole::MediaRelayLink | LinkRole::MediaRelay(_)) => false,
+    (ResolvedAudience::Peers(_), LinkRole::MediaRelay) => false,
 }
 ```
 
@@ -544,7 +544,7 @@ admits. The publisher's set ends at the publisher's node, so offering the
 publication to a media relay would hand it to strangers.
 
 A node's relay links do not go through the policy at all. Their grant is
-`Grant::everything()`, and the `LinkRole::MediaRelayLink` arm of `visible_paths` is the
+`Grant::everything()`, and the `LinkRole::MediaRelay` arm of `visible_paths` is the
 only thing that keeps a publication off them. A relay link attached as
 trusted also sees the node's peer group publications, for fan-out. A browser can reach a node only
 through a media relay, so it never sees a `Peers` publication.
