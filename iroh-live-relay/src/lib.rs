@@ -11,8 +11,16 @@
 //! bearer tokens (JWTs); identified clients present bearer tokens or
 //! key-bound rcan chains. `--auth-open` makes it *open*: no tokens are
 //! verified, every session reads everything, identified clients publish only
-//! at their own paths ([`Config::paths`]) and unidentified ones
-//! only under `anon/`.
+//! at their own paths and unidentified ones only under `anon/`.
+//!
+//! An identified client's *own paths* are those that [`Config::paths`], a
+//! [`PathOwnership`] rule, gives its endpoint id: `live/<id>/...`, and
+//! `rooms/<room id>/<id>/...` in each room its token names. Whatever a token
+//! grants, the default access policies let an identified client publish under
+//! `live/` and `rooms/` only at its own paths, and an unidentified client not
+//! at all.
+//! So an iroh-live node can trust the relay with a room, see
+//! [`RelayConfig::trusted_roots`](iroh_live_node::RelayConfig::trusted_roots).
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`].
@@ -168,9 +176,11 @@ pub struct Config {
     /// Bounds how long a session may stay after its GOAWAY, at shutdown or when asked to reconnect.
     #[arg(long, value_name = "DURATION", default_value = "10s", value_parser = humantime::parse_duration)]
     pub drain_timeout: Duration,
-    /// Which iroh client owns which path: its own paths, where paths name their publisher.
+    /// The rule that says which iroh client owns which path, such as `live/<its id>/...`.
     ///
-    /// See [`default_paths`], the default. Set only in code.
+    /// Inside the rule's domain a client publishes only at its own paths, and
+    /// the relay pulls a ticket only from the peer that owns its path.
+    /// Defaults to [`default_paths`]. No flag sets it, only code.
     #[arg(skip = default_paths())]
     pub paths: Arc<dyn PathOwnership<EndpointId>>,
 }
@@ -210,8 +220,9 @@ pub struct AuthConfig {
     /// Lets sessions without a token publish under these prefixes, and makes the relay private.
     ///
     /// A prefix covers its path and every path beneath it; `""` covers every
-    /// path. Wildcards are refused, and a publish prefix may not reach
-    /// `live/` own paths or the room roots under `rooms/`.
+    /// path. Wildcards are refused, and a publish prefix may not reach under
+    /// `live/` or `rooms/`, where only iroh clients publish, at their own
+    /// paths.
     #[arg(
         id = "auth_public_publish",
         long = "auth-public-publish",
@@ -252,16 +263,16 @@ pub struct AuthConfig {
     pub max_session: Duration,
 }
 
-/// Which iroh clients also publish at their own paths, as `--auth-own-paths` takes it.
+/// Which iroh clients may also publish at their own paths, the value of `--auth-own-paths`.
 ///
-/// Their own paths are the paths [`Config::paths`] gives them,
-/// `live/<id>/...` by default, which name the client's endpoint id. A room
-/// path, `rooms/<room id>/<id>/...`, is no own path here: only a token
-/// that names the room grants it.
+/// A client's own paths are those [`Config::paths`] lists for its endpoint
+/// id, `live/<id>/...` by default. This setting never covers a room path,
+/// `rooms/<room id>/<id>/...`: a client publishes there only with a token
+/// that names the room.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 #[non_exhaustive]
 pub enum OwnPaths {
-    /// No client: a token grants what it states, limited to own paths under `live/` and in the rooms it names.
+    /// No client: a token grants what it states, cut to own paths under `live/` and in named rooms.
     #[default]
     None,
     /// Every client, with or without a token, which lets anyone publish.

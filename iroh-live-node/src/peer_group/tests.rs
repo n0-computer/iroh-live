@@ -227,7 +227,7 @@ async fn overlapping_roots_and_foreign_audiences_are_refused() {
     node.shutdown().await;
 }
 
-/// A root that would cross the node's convention is refused, nested ones included.
+/// A root that overlaps the domain of the node's convention is refused, nested ones included.
 #[tokio::test]
 #[traced_test]
 async fn a_root_that_overlaps_the_nodes_convention_is_refused() {
@@ -482,7 +482,7 @@ async fn a_grant_above_the_root_never_lets_a_member_forge_another() {
     }
 }
 
-/// A read pinned to a member never resolves another route at the member's path, such as this node's own.
+/// A read of a member's path ignores every other route at that path, such as this node's own.
 ///
 /// The table routes this node's publication, which came first, yet the read
 /// resolves over the member's session.
@@ -507,7 +507,7 @@ async fn a_read_of_a_member_never_resolves_another_route() {
     }
 }
 
-/// A forwarder node's sessions are forwarder sessions, which a peer offers no peer group publication.
+/// A forwarder node dials forwarder sessions, on which a peer offers no peer group publication.
 #[tokio::test]
 #[traced_test]
 async fn a_forwarder_node_is_never_offered_a_peer_group_publication() {
@@ -568,7 +568,7 @@ fn attach_trusted(node: &TestNode, relay: &TestNode) -> RelayLink {
     node.node.attach_relay(config).expect("attach")
 }
 
-/// A trusted media relay serves a member's path under the root, by default and relays-only.
+/// A trusted media relay serves a member's path, with the default source and with `Source::Relays`.
 #[tokio::test]
 #[traced_test]
 async fn a_trusted_relay_serves_a_members_path() {
@@ -600,7 +600,7 @@ async fn a_trusted_relay_serves_a_members_path() {
     }
 }
 
-/// A route an untrusted media relay brings to a member's path never serves a read under the root.
+/// A route that an untrusted media relay announces at a member's path never serves a read.
 ///
 /// A trusted media relay is attached too, so the read waits on it and only
 /// its session may answer.
@@ -637,10 +637,10 @@ async fn an_untrusted_relay_never_serves_a_members_path() {
     }
 }
 
-/// A read of a member ends when the member withdraws its broadcast, while an untrusted media relay's route is in the table.
+/// A read of a member ends when the member withdraws its broadcast, beside an untrusted relay's route.
 ///
-/// The subscription's broadcasts end with it and never yield the untrusted
-/// media relay's broadcast at the same path.
+/// The untrusted media relay's route at the same path stays in the table,
+/// and the subscription never yields its broadcast.
 #[tokio::test]
 #[traced_test]
 async fn a_members_broadcasts_end_beside_an_untrusted_relays_route() {
@@ -676,7 +676,7 @@ async fn a_members_broadcasts_end_beside_an_untrusted_relays_route() {
     }
 }
 
-/// A read of a member moves to a trusted media relay attached after it started, once the member stops serving it.
+/// A read of a member moves to a trusted media relay attached later, once the member stops serving it.
 #[tokio::test]
 #[traced_test]
 async fn a_read_moves_to_a_trusted_relay_attached_later() {
@@ -789,7 +789,7 @@ async fn only_a_relay_trusted_under_the_root_is_offered_peer_group_publications(
     node.shutdown().await;
 }
 
-/// A direct read of a member ends when the member leaves, though it is listed again at once.
+/// A read of a member ends when the member leaves, even if it is added back at once.
 #[tokio::test]
 #[traced_test]
 async fn a_direct_read_ends_though_the_member_is_listed_again_at_once() {

@@ -536,7 +536,7 @@ fn the_rules_domain_must_cover_its_own_paths() {
         .expect("the default rule");
 }
 
-/// A pair whose rules govern overlapping domains may disagree on who owns a path there.
+/// The relay refuses a pair of rules whose domains overlap, where they may disagree on an owner.
 #[test]
 fn a_rule_may_not_pair_overlapping_domains() {
     let mut config = parse(&["--auth-open"]);
@@ -586,8 +586,8 @@ fn an_expired_token_leaves_a_live_session_the_public_area_at_most() {
 
 /// An iroh client's JWT reaches a room only where the token names it, whatever path the client dials.
 ///
-/// A token over `""` or `rooms`, dialed at `/rooms/abc`, grants `rooms/abc`
-/// at that path, but names no room, so nothing under `rooms/` stays.
+/// A token for every path or for `rooms`, dialed at `/rooms/abc`, grants
+/// `rooms/abc` there, but names no room, so nothing under `rooms/` stays.
 #[test]
 fn a_jwt_dialed_at_a_room_reaches_it_only_where_the_token_names_it() {
     let keys = KeysFile::new();

@@ -1,7 +1,8 @@
 //! The transport with a path scheme of its own: a `Node` mounted on a router.
 //!
-//! It serves a broadcast at `demo/hello` with `Node::publish_at` to every
-//! session its grant covers.
+//! The node publishes a broadcast at the exact path `demo/hello` with
+//! `Node::publish_at`, outside the default `live/<id>/<name>` convention.
+//! Every peer whose session grant lets it subscribe there can read it.
 //!
 //! Run it with `cargo run -p iroh-live --example moq_only`.
 

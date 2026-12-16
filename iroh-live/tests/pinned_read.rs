@@ -1,4 +1,4 @@
-//! A pinned read's media closes with the read.
+//! Media read under a peer group's root closes with the read.
 
 #![cfg(feature = "player")]
 
@@ -6,7 +6,7 @@ use iroh_live::{Publication, media::SubscriptionExt};
 use iroh_live_node::test_util::{TestNode, step};
 use n0_tracing_test::traced_test;
 
-/// A member's media closes when the member withdraws its broadcast, since the read is pinned to the member's sessions.
+/// A member's media closes when it withdraws its broadcast, since only its sessions serve the read.
 #[tokio::test]
 #[traced_test]
 async fn a_members_media_closes_with_the_read() {

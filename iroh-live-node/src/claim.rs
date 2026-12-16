@@ -1,4 +1,4 @@
-//! Ticket claims: widening a peer's grant to the one path a ticket names.
+//! Path claims, which let a peer publish the one path this node reads from it.
 
 use std::sync::{Arc, Weak};
 
@@ -10,16 +10,17 @@ use tracing::debug;
 
 use crate::{Error, Node, node::Shared, publish::check_path, state::ClaimRefused};
 
-/// A claim on one path of one peer, held for as long as it widens the peer's grant.
+/// A claim that lets a peer publish one path into this node while the claim lives.
 ///
-/// Created by [`Node::claim_path`]. Dropping the last claim on a path narrows
-/// the peer's sessions again. Not `Clone`: share it in an `Arc`.
+/// Created by [`Node::claim_path`], which [`Node::subscribe`] calls for a
+/// path its publisher owns. Dropping the last claim on a path narrows the
+/// peer's sessions again. Not `Clone`: share it in an `Arc`.
 #[derive(derive_more::Debug)]
 #[debug("PathClaim({}, {})", peer.fmt_short(), path)]
 pub struct PathClaim {
     peer: EndpointId,
     path: Path,
-    /// `None` for a claim on the node's own paths, which widens nothing.
+    /// `None` for a claim that widens nothing, which has nothing to release.
     #[debug(skip)]
     shared: Option<Weak<Shared>>,
 }
@@ -52,32 +53,36 @@ impl Drop for PathClaim {
 }
 
 impl Node {
-    /// Widens what `peer` may publish on this node to `path`, for as long as the claim lives.
+    /// Lets `peer` publish at `path` on this node for as long as the returned claim lives.
     ///
-    /// moq grants are prefixes, so the claim covers every path beneath `path`
-    /// too. This is how [`subscribe`](Self::subscribe) and
-    /// [`subscribe_ticket`](Self::subscribe_ticket) read a path the node's
-    /// grant would not let the peer publish. The claim is added on top of each session's
-    /// grant, on every session with the peer, including ones that
-    /// start later. Dropping the last claim on a path narrows the grant again,
-    /// and moq then ends what local readers read at the path from the peer.
+    /// A peer may publish into this node only what its
+    /// [`Grant`](crate::Grant) allows. To read a peer's path, this node needs
+    /// the peer to announce it, so [`subscribe`](Self::subscribe) and
+    /// [`subscribe_ticket`](Self::subscribe_ticket) claim the path for the
+    /// publisher even where the policy grants it nothing. moq grants are path
+    /// prefixes, so the claim covers every path beneath `path` too.
     ///
-    /// A live session applies the wider grant a moment after this returns, so
-    /// a read of the path that starts at once may still be refused.
+    /// The claim widens the grant of every session with the peer, including
+    /// sessions that start later. A live session applies the wider grant a
+    /// moment after this returns, so a read of the path that starts at once
+    /// may still be refused. Dropping the last claim on a path narrows the
+    /// grant again, and moq then ends what local readers read at the path
+    /// from the peer.
     ///
-    /// Which paths a peer may claim:
+    /// Which claims succeed:
     ///
-    /// - A path of this node's own id: the claim is a no-op.
-    /// - A path the peer owns by the node's
-    ///   [`paths`](crate::NodeConfig::paths), as
+    /// - A claim for this node itself is a no-op.
+    /// - A claim on a path the peer owns under the node's
+    ///   [`paths`](crate::NodeConfig::paths), such as `live/<peer>/cam`, as
     ///   [`may_claim`](moq_ext_access::may_claim) checks. The claim is
     ///   recorded even while the peer's grant already lets it publish there,
-    ///   so it keeps the path if a re-decide narrows the grant.
-    /// - A path the peer does not own but may publish at after the ownership
-    ///   clamp: the claim is a no-op.
+    ///   so the peer keeps the path if a new policy decision narrows the
+    ///   grant.
+    /// - A claim on a path the peer does not own, but may publish at within
+    ///   the node's ownership rule, is a no-op.
     ///
-    /// Nothing else is claimable: not a bare `live/<id>`, not a path outside
-    /// the rule's domain, and not a member's path under a
+    /// Nothing else can be claimed: not a bare `live/<id>`, not a path
+    /// outside the convention's domain, and not a member's path under a
     /// [`PeerGroupRoots`](crate::PeerGroupRoots) area.
     ///
     /// # Errors

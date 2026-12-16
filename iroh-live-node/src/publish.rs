@@ -37,8 +37,10 @@ pub(crate) type AudienceKind = moq_ext_access::AudienceKind<EndpointId>;
 
 /// A builder for a single publication, from [`Node::publish`] or [`Node::publish_at`].
 ///
-/// By default the node's convention places the name, and every session whose
-/// grant covers the path sees the broadcast, attached media relays included.
+/// By default the broadcast goes to `live/<this node's id>/<name>`, or
+/// wherever the node's [convention](crate::NodeConfig::paths) puts the name.
+/// Its audience is then [`Audience::Granted`]: every session whose grant
+/// covers the path sees it, attached media relays included.
 ///
 /// # Examples
 ///
@@ -63,7 +65,7 @@ pub struct PublishBuilder<'a> {
     node: &'a Node,
     place: Place,
     audience: Audience,
-    /// The convention of the peer group last chosen as the audience, which places a name.
+    /// The paths of the peer group last chosen as the audience, which then place the name.
     peer_group: Option<LivePaths>,
 }
 
@@ -72,7 +74,7 @@ pub struct PublishBuilder<'a> {
 enum Place {
     /// A name, for the node's convention to place.
     Named(String),
-    /// Exactly this path, or the error that resolving it gave.
+    /// Exactly this path, or the error from parsing it.
     At(Result<Path, Error>),
 }
 
@@ -99,20 +101,24 @@ impl<'a> PublishBuilder<'a> {
 
     /// Shows the broadcast only to `peers`.
     ///
-    /// Never offered to a media relay, which would forward it to anyone. Do
-    /// not put a relay's endpoint id in the set, see [`Audience::Peers`].
+    /// The node never offers it to a media relay, which would forward it to
+    /// anyone. Do not put a media relay's endpoint id in the set either, see
+    /// [`Audience::Peers`].
     pub fn to_peers(self, peers: impl IntoIterator<Item = EndpointId>) -> Self {
         self.audience(Audience::peers(peers))
     }
 
-    /// Publishes into a peer group, at `<root>/<this node's id>/<name>` and to its members only.
+    /// Publishes into `peer_group` at `<root>/<this node's id>/<name>`, for its members only.
     ///
-    /// A media relay sees the publication only when
+    /// A media relay sees the publication only if it is
     /// [trusted](crate::RelayConfig::trusted_roots) under the peer group's
-    /// root. The audience chosen last places the name, so a later
+    /// root.
+    ///
+    /// The audience set last decides where a name goes. A later
     /// [`to_peers`](Self::to_peers) or [`audience`](Self::audience) replaces
-    /// the peer group. On a [`publish_at`](Node::publish_at) builder the path
-    /// has to lie under the peer group's root.
+    /// the peer group, and the node's convention places the name again. On a
+    /// [`publish_at`](Node::publish_at) builder the path must lie under the
+    /// peer group's root.
     pub fn to_peer_group(self, peer_group: &PeerGroup) -> Self {
         let mut builder = self.audience(peer_group.audience());
         builder.peer_group = Some(peer_group.paths().clone());
@@ -121,8 +127,8 @@ impl<'a> PublishBuilder<'a> {
 
     /// Shows the broadcast to `audience`, such as a set the caller keeps changing.
     ///
-    /// A name is then placed with the node's convention, even after
-    /// [`to_peer_group`](Self::to_peer_group).
+    /// Replaces an earlier [`to_peer_group`](Self::to_peer_group), so a name
+    /// goes where the node's convention puts it.
     pub fn audience(mut self, audience: Audience) -> Self {
         self.audience = audience;
         self.peer_group = None;
@@ -140,9 +146,8 @@ impl<'a> PublishBuilder<'a> {
     /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
     /// `/`, [`Error::Duplicate`] if another publication has the path,
     /// [`Error::InvalidPath`] or [`Error::Moq`] for a path that cannot be
-    /// published, [`Error::PeerGroupMismatch`] if the path and the
-    /// audience do not match a peer group's root, [`Error::Fill`] if `B`
-    /// cannot be built, and
+    /// published, [`Error::PeerGroupMismatch`] if the path and a peer group
+    /// audience do not match, [`Error::Fill`] if `B` cannot be built, and
     /// [`Error::ShutDown`] once the node has shut down.
     ///
     /// # Panics
@@ -157,9 +162,11 @@ impl<'a> PublishBuilder<'a> {
 
     /// Publishes, running `fill` on the broadcast before anyone can see it.
     ///
-    /// What `fill` returns becomes the body, so create the tracks a reader needs
-    /// first there, such as a catalog. `fill` runs outside the node's lock and
-    /// may call back into the node.
+    /// What `fill` returns becomes the publication's body, which
+    /// [`Publication::broadcast`] returns. Readers find the broadcast only
+    /// after `fill` returns, so create the tracks they need first in `fill`,
+    /// such as a catalog. `fill` runs outside the node's lock and may call
+    /// back into the node.
     ///
     /// # Errors
     ///
@@ -194,7 +201,7 @@ impl<'a> PublishBuilder<'a> {
         })
     }
 
-    /// Publishes a broadcast whose one track `track` holds a latest value.
+    /// Publishes a broadcast with a single track, `track`, that holds the latest value.
     ///
     /// Each [`update`](ValueWriter::update) replaces the value, and a late
     /// reader gets the current one at once. Readers open the track with
@@ -239,10 +246,11 @@ pub(crate) fn check_name(name: &str) -> Result<(), Error> {
 
 /// A published broadcast, and the body it was built into.
 ///
-/// The last clone to drop unpublishes it, so `let _ =
-/// node.publish("cam").build::<B>()?` unpublishes at once. It also ends with
-/// [`unpublish`](Self::unpublish), when its broadcast closes, and when the
-/// node shuts down. Cheap to clone.
+/// The body is the value [`PublishBuilder::build`] made from the broadcast,
+/// such as the `broadcast::Producer` itself. The last clone to drop
+/// unpublishes the broadcast, so `let _ = node.publish("cam").build::<B>()?`
+/// unpublishes at once. It also ends with [`unpublish`](Self::unpublish),
+/// when its broadcast closes, and when the node shuts down. Cheap to clone.
 ///
 /// # Examples
 ///
@@ -257,7 +265,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), Error> {
 ///     .broadcast()
 ///     .create_track("video", None)
 ///     .ok_or("the track exists")?;
-/// // Narrow it to one peer, who then holds the only route to it.
+/// // Show it to one peer only.
 /// publication.set_audience(Audience::peers([peer]))?;
 /// println!("{}", publication.ticket());
 /// # Ok(())
@@ -289,6 +297,8 @@ impl<B> Drop for Owned<B> {
 }
 
 /// The parts of a publication that do not keep it published.
+///
+/// A [`WeakPublication`] holds them too.
 #[derive(derive_more::Debug)]
 struct Core {
     id: u64,
@@ -357,7 +367,7 @@ impl<B> Publication<B> {
         self.inner.core.ticket()
     }
 
-    /// Returns what the broadcast was built into.
+    /// Returns the body, the value the broadcast was built into.
     ///
     /// For a `Publication<broadcast::Producer>`, the broadcast to fill:
     /// tracks created there are what peers read.
@@ -523,7 +533,7 @@ fn apply_peers(state: &mut State, id: u64, generation: u64, peers: BTreeSet<Endp
     true
 }
 
-/// Publishes a broadcast at `path`, for the [`PublishBuilder`] terminals.
+/// Publishes a broadcast at `path`, for [`PublishBuilder::build_with`].
 ///
 /// Creates the broadcast and runs `fill` before taking the node's lock, so a
 /// fill that panics or calls back into the node cannot poison or deadlock

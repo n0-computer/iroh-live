@@ -1538,7 +1538,7 @@ fn trusted_with_room_token(relay: &TestRelay, keys: &KeySet, room: &str) -> Rela
         .with_token(token.parse().expect("not empty"))
 }
 
-/// Room members fan out through the shipped media relay, each publishing only at its own paths.
+/// Room members reach each other through the shipped media relay, each only at its own paths.
 ///
 /// A token for the room lets each holder publish at `rooms/<room>/<its id>/`
 /// alone, so a third holder cannot announce at a member's path.

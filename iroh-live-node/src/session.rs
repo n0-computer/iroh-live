@@ -75,11 +75,11 @@ impl Session {
 
     /// Returns what the peer may do on this session.
     ///
-    /// That is the grant the policy decided for this session, widened by the
-    /// paths that live ticket subscriptions claimed for the peer (see
-    /// [`Node::claim_path`](crate::Node::claim_path)). It is
-    /// [`Grant::nothing`] after a rejection, once the authorization expired,
-    /// and once the session has ended.
+    /// That is the grant the policy decided for this session, cut to the
+    /// node's ownership rule, plus the paths that live
+    /// [claims](crate::Node::claim_path) add for the peer, such as those of
+    /// subscriptions to its paths. It is [`Grant::nothing`] after a
+    /// rejection, once the grant expired, and once the session has ended.
     #[must_use]
     pub fn grant(&self) -> Grant {
         self.inner
@@ -100,12 +100,12 @@ impl Session {
         &self.inner.request
     }
 
-    /// Reads `path` over this session once the peer serves it, and returns the route table with it.
+    /// Waits until the peer serves `path`, and returns the broadcast read over this session.
     ///
+    /// Also returns the view of the route table that the wait watched.
     /// moq-lite-07 identities are claimed text, so the route table cannot
     /// tell the peer's broadcast from another link's copy. A route at the path
-    /// only prompts the wait to ask the peer for a track listing over the
-    /// session.
+    /// only makes the wait ask the peer for a track list over the session.
     ///
     /// # Errors
     ///

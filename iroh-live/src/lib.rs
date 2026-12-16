@@ -1,23 +1,32 @@
 //! Live audio and video over iroh.
 //!
 //! A [`Node`] publishes and subscribes to broadcasts at paths, over a direct
-//! session with a peer or an attached media relay. [`node`] re-exports
-//! iroh-live-node, the layer under the facade, and [`moq_net`] the moq-net it
-//! builds on. `media` and `rooms` gather the media and rooms crates, each behind
-//! its feature.
+//! session with a peer or through a media relay, a server that fans
+//! broadcasts out to many readers. [`node`] re-exports iroh-live-node, the
+//! layer under the facade, and [`moq_net`] the moq-net it builds on. `media`
+//! and `rooms` gather the media and rooms crates, each behind its feature.
 //!
 //! The moq crates are pinned to a git rev of moq-dev/moq `main`, so this crate
 //! is not on crates.io yet.
 //!
-//! [`Node::publish`] puts a broadcast `name` at `live/<this node's id>/<name>`,
-//! the default convention, [`LivePaths`]. [`NodeConfig::with_paths`] sets
-//! another convention, and [`Node::publish_at`] takes any path. The
-//! [`Publication`] it returns keeps the broadcast published while it lives.
+//! Every broadcast lives at a path. [`Node::publish`] puts a broadcast `name`
+//! at `live/<this node's id>/<name>`, as the default path convention,
+//! [`LivePaths`], places it. [`NodeConfig::with_paths`] sets another
+//! convention, and [`Node::publish_at`] takes any path. Both return a
+//! [`PublishBuilder`], whose [`Publication`] keeps the broadcast published
+//! while it lives.
 //!
-//! A [`BroadcastTicket`] names a peer and the path it publishes at.
-//! [`Node::subscribe_ticket`] grants the ticket's publisher that one path
-//! while the subscription lives, if the viewer's convention names the
-//! publisher as the path's owner, as two nodes on the same convention do.
+//! A [`BroadcastTicket`] holds a publisher's endpoint id and the path of one
+//! of its broadcasts, and [`Node::subscribe_ticket`] reads that broadcast.
+//! Both nodes must use the same path convention, such as the default: the
+//! reader's node lets the publisher send the broadcast in only at a path that
+//! the reader's convention gives the publisher.
+//!
+//! The [`node`] crate docs explain the concepts behind these calls: links and
+//! the route table, the grant of each session, the ownership rule that keeps
+//! each peer to its own paths, path claims, audiences and peer groups. The
+//! rooms crate builds multi-party rooms on peer groups, and iroh-live-relay is
+//! the media relay that serves these broadcasts to iroh nodes and browsers.
 #![cfg_attr(
     all(feature = "player", feature = "publisher"),
     doc = r#"
@@ -39,8 +48,7 @@ let node = Node::new(endpoint.clone(), NodeConfig::default());
 // Accepts the peers that read the broadcast. Keep the router alive.
 let router = node.mount(Router::builder(endpoint)).spawn();
 
-// Created in the node's route table at live/<this node's id>/studio: peers
-// read it without a copy. Published while `publication` lives.
+// Publishes at live/<this node's id>/studio while `publication` lives.
 let publication: Publication<LocalBroadcast> = node.publish("studio").build()?;
 let broadcast = publication.broadcast();
 let source = VideoSource::test_pattern(
@@ -70,8 +78,7 @@ router.shutdown().await?;
 )]
 //!
 //! [`EndpointConfig::apply`] composes with your own endpoint builder, and
-//! [`calls::Calls`] places and answers one-to-one calls under the node's
-//! path convention.
+//! [`calls::Calls`] places and answers one-to-one calls.
 //!
 //! The main types:
 //!
@@ -117,23 +124,20 @@ router.shutdown().await?;
 //! `?` works in a function that returns it.
 //!
 //! `crypto-aws-lc-rs`, `rcan`, `mdns`, `portmapper` and `openh264` are on by
-//! default.
-//! `crypto-rind`, `crypto-ring` and `crypto-aws-lc-rs` pick the rustls backend
-//! that iroh and moq share, see [`crypto_provider`]. With more than one on,
-//! aws-lc-rs wins over ring and both over rind, so `crypto-ring` and
-//! `crypto-rind` need default features off. With none on, the application installs a provider itself, or
-//! binding an endpoint fails.
+//! default. `crypto-rind`, `crypto-ring` and `crypto-aws-lc-rs` pick the
+//! rustls backend that iroh and moq share, see [`crypto_provider`]. With more
+//! than one on, aws-lc-rs wins over ring and both over rind, so `crypto-ring`
+//! and `crypto-rind` need default features off. With none on, the application
+//! installs a provider itself, or binding an endpoint fails.
 //!
 //! `player` builds the receive side of `media`, `publisher` the send side,
 //! and `media` both. Device features turn on their side: `capture`, `file`
 //! and `rpicam` imply `publisher`, `playback`, `render` and `record` imply
 //! `player`. `pipewire`, `pulseaudio`, the hardware codecs and `openh264`
-//! apply to whichever side is on; `pipewire` with `publisher` also builds
-//! device capture.
-//! `full` is the usual app set, and `rooms` re-exports `iroh-live-rooms`
-//! and adds `RoomsNode`.
-//! Without a side the crate is the node, paths, calls and endpoint
-//! setup.
+//! apply to whichever side is on. `pipewire` with `publisher` also builds
+//! device capture. `full` is the usual app set, and `rooms` re-exports
+//! `iroh-live-rooms` and adds `RoomsNode`. Without a side the crate is the
+//! node, paths, calls and endpoint setup.
 //!
 //! `mdns`, on by default, adds `Mdns` and finds peers on the local network
 //! without internet access. `portmapper`, on by default, asks the local router

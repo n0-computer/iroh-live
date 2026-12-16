@@ -10,7 +10,8 @@ use tokio::time::Instant;
 /// A value one task writes and anyone snapshots.
 ///
 /// Clones share the value.
-// Shared with moq-ext-publisher and moq-ext-player, not public API.
+// Hidden because it is a helper that moq-ext-publisher and moq-ext-player
+// share for their stats. It is not part of this crate's API.
 #[doc(hidden)]
 #[derive(Debug, Clone, Default)]
 pub struct SharedCell<T>(Arc<Mutex<T>>);

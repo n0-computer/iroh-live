@@ -16,16 +16,17 @@ const TOPIC_CONTEXT: &str = "iroh-live room gossip topic v1";
 /// The key derivation context of a room's public id.
 const ROOM_ID_CONTEXT: &str = "iroh-live room id v1";
 
-/// A room: its secret, and the peers to contact first.
+/// A ticket to join a room: the room's secret, and the peers to contact first.
 ///
-/// The secret is random. Two values are derived from it: the gossip topic,
-/// which stays secret, and the public [`RoomId`], which names the room in
-/// broadcast paths. A path never reveals the topic.
+/// Whoever holds the ticket can join the room, so treat it as a password.
+/// The secret is random. Two values are derived from it: the room's gossip
+/// topic, which stays secret, and the public [`RoomId`], which appears in the
+/// paths of the room's broadcasts. A path never reveals the topic.
 ///
-/// Its string form is an `iroh_tickets` ticket of kind `room3`. The kind
-/// names the version of the room's gossip messages and paths, which carry no
-/// version of their own, so a ticket of an earlier format fails to parse
-/// instead of joining a room whose messages its peers cannot read.
+/// Its string form is an `iroh_tickets` ticket of kind `room3`. The kind is
+/// the version of the room's gossip messages and paths, which have no version
+/// field of their own. A ticket of an earlier format thus fails to parse,
+/// and never joins a room whose messages its peers cannot read.
 #[derive(Clone, PartialEq, Eq, derive_more::Display)]
 #[display("{}", iroh_tickets::Ticket::encode_string(self))]
 pub struct RoomTicket {
@@ -58,7 +59,7 @@ impl RoomTicket {
         Self::new(rand::random(), [])
     }
 
-    /// Returns the public room id, the path segment of the room's root.
+    /// Returns the room's public id, which names the room in broadcast paths.
     #[must_use]
     pub fn room_id(&self) -> RoomId {
         let key = blake3::derive_key(ROOM_ID_CONTEXT, &self.secret);
@@ -87,23 +88,27 @@ impl RoomTicket {
 
 /// The public id of a room, derived from its ticket's secret.
 ///
-/// It names the room's root, `rooms/<room id>`, and reveals neither the
-/// secret nor the gossip topic. Its string form is 32 lowercase hex digits,
-/// half the length of an endpoint id's, so a room id never parses as one.
+/// The room's broadcasts live under `rooms/<room id>`, and the id reveals
+/// neither the secret nor the gossip topic. Its string form is 32 lowercase
+/// hex digits, half the length of an endpoint id, so a room id never parses
+/// as an endpoint id.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RoomId([u8; 16]);
 
 impl RoomId {
-    /// Returns the root of the room's broadcasts, `rooms/<room id>`.
+    /// Returns the path every broadcast of the room lives under, `rooms/<room id>`.
     #[must_use]
     pub fn root(&self) -> Path {
         Path::new(&format!("{ROOMS_ROOT}/{self}")).expect("a room id is a valid path segment")
     }
 
-    /// Returns the room's root, `rooms/<room id>`, as a [`Prefix`].
+    /// Returns `rooms/<room id>` as a [`Prefix`], to trust a media relay with the room.
     ///
-    /// A media relay attached with this prefix as a trusted root fans out the
-    /// room's broadcasts.
+    /// Pass it to [`RelayConfig::with_trusted_root`] to send the room's
+    /// broadcasts through that media relay, as the [crate docs](crate)
+    /// describe.
+    ///
+    /// [`RelayConfig::with_trusted_root`]: iroh_live_node::RelayConfig::with_trusted_root
     ///
     /// # Examples
     ///
@@ -153,7 +158,7 @@ impl FromStr for RoomTicket {
 }
 
 impl iroh_tickets::Ticket for RoomTicket {
-    /// Bumped from `room2` when the room's secret replaced its topic, and its paths moved to the room id.
+    /// Bumped from `room2` when the secret replaced the topic, and paths took the room id.
     const KIND: &'static str = "room3";
 
     fn encode_bytes(&self) -> Vec<u8> {
@@ -197,7 +202,7 @@ mod tests {
         assert_eq!(parsed.bootstrap(), [peer]);
     }
 
-    /// Two tickets of one secret name one room, and the room id hides the topic.
+    /// Two tickets with one secret name one room, and the room id hides the topic.
     #[test]
     fn one_secret_gives_one_topic_and_one_room_id() {
         let secret = [3; 32];
@@ -215,7 +220,7 @@ mod tests {
         assert!(!root.as_str().contains(&a.topic_id().to_string()));
     }
 
-    /// A room id never parses as an endpoint id, so no path segment under a room root is mistaken for one.
+    /// A room id never parses as an endpoint id, so no path rule reads it as a member id.
     #[test]
     fn a_room_id_is_no_endpoint_id() {
         for _ in 0..64 {

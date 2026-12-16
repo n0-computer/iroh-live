@@ -25,7 +25,7 @@ use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 use tokio::sync::Notify;
 
-/// How long an authorization in these tests lasts before the node asks again.
+/// How long a grant in these tests lasts before the node asks the policy again.
 const SHORT: Duration = Duration::from_millis(400);
 
 /// Returns a grant that lets a peer publish under `board`, a path no peer owns.
@@ -256,7 +256,7 @@ async fn reauthorize_decides_one_peer_again() {
         "bob stays"
     );
 
-    // The rejected peer gets nothing from its old authorization when it comes back.
+    // The rejected peer gets nothing from its old grant when it comes back.
     let again = step(
         "carol dials again",
         carol.node.connect(alice.endpoint.addr()),
@@ -533,7 +533,7 @@ async fn a_rejection_lands_while_the_triggers_keep_coming() {
     bob.shutdown().await;
 }
 
-/// An expired authorization grants nothing before a slow application answers.
+/// An expired grant allows nothing before a slow application answers.
 #[tokio::test]
 #[traced_test]
 async fn an_expired_authorization_narrows_before_a_slow_answer() {
@@ -668,7 +668,7 @@ impl Policy<EndpointId> for SlowOnce {
     }
 }
 
-/// A re-decide that times out keeps the session and its authorization, and runs again.
+/// A re-decide that times out keeps the session and its grant, and runs again.
 #[tokio::test]
 #[traced_test]
 async fn a_redecide_that_times_out_keeps_the_session() {

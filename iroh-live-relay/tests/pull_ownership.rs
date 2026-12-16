@@ -137,7 +137,7 @@ async fn a_ticket_with_reserved_characters_mounts_once() {
     publisher.shutdown().await;
 }
 
-/// A pull dials the publisher as a forwarder, which a publisher offers only its `Granted` publications.
+/// A pull dials the publisher as a forwarder, so it is offered only `Granted` publications.
 #[tokio::test]
 #[serial]
 async fn a_pull_dials_the_publisher_as_a_forwarder() {
@@ -165,9 +165,8 @@ async fn a_pull_dials_the_publisher_as_a_forwarder() {
 
 /// A relay whose rule has another root pulls the paths that rule gives the publisher.
 ///
-/// `live/eu` lies inside the default convention's domain, where the live
-/// paths name no owner, so the pull node's claim has to follow the relay's
-/// rule.
+/// The default `live/<peer>` rule names no owner for `live/eu/<peer>/cam`,
+/// so the pull node's claim has to follow the relay's rule.
 #[tokio::test]
 #[serial]
 async fn a_relay_rooted_elsewhere_pulls_its_own_paths() {

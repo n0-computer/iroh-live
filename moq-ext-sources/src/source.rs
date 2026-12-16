@@ -19,9 +19,10 @@ use tracing::{debug, warn};
 pub use self::media_file::{AudioInfo, MediaFile, MediaInfo, VideoFileConfig, VideoInfo};
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
 pub use self::rpicam::RpicamConfig;
+pub(crate) use self::sender::Demand;
 pub use self::{
     ring::{AudioRing, PushError},
-    sender::{Demand, DemandGuard, FrameSender, PcmFanout, PcmFrame, WeakPcmFanout},
+    sender::{DemandGuard, FrameSender, PcmFanout, PcmFrame, WeakPcmFanout},
     switch::VideoSwitch,
 };
 use crate::{
@@ -486,7 +487,6 @@ impl VideoSource {
     /// The demand lasts until the guard is dropped. A handle from
     /// [`frames`](Self::frames) already holds one, so this is only for a
     /// reader from [`observe`](Self::observe).
-    #[doc(hidden)]
     pub fn want(&self) -> DemandGuard {
         self.inner.demand.acquire()
     }
@@ -616,7 +616,8 @@ impl AudioSource {
     }
 
     /// Registers a broadcast that publishes this source.
-    // Shared with moq-ext-publisher, not public API.
+    // Hidden because only moq-ext-publisher reads an audio source. An
+    // application publishes it with `LocalBroadcast::set_audio`.
     #[doc(hidden)]
     pub fn want(&self) -> DemandGuard {
         self.inner.demand.acquire()
@@ -843,7 +844,8 @@ impl AudioSource {
     }
 
     /// Returns what the source produces.
-    // Shared with moq-ext-publisher, not public API.
+    // Hidden because only moq-ext-publisher reads an audio source. An
+    // application publishes it with `LocalBroadcast::set_audio`.
     #[doc(hidden)]
     #[must_use]
     pub fn kind(&self) -> &AudioKind {

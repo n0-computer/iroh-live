@@ -23,10 +23,10 @@ use n0_future::task::AbortOnDropHandle;
 use n0_tracing_test::traced_test;
 use n0_watcher::{Watchable, Watcher};
 
-/// The crate's and the builders' examples work on default configs: a viewer reads a peer's `path_for`, and a node its own.
+/// The documented examples work with default configs: a node reads a peer's `path_for`, and its own.
 ///
-/// Neither node grants the other anything, so the read relies on the claim a
-/// subscribe takes on the path the publisher owns.
+/// Neither node's policy lets the other publish, so the read relies on the
+/// claim that a subscription takes on the path its publisher owns.
 #[tokio::test]
 #[traced_test]
 async fn the_documented_examples_work_on_default_configs() {
@@ -87,7 +87,7 @@ async fn a_path_resolves_by_dialing_its_publisher() {
     bob.shutdown().await;
 }
 
-/// Returns whether the first path of `session`'s connection runs the controller `C`.
+/// Reports whether the first path of `session`'s connection runs the congestion controller `C`.
 fn runs<C: 'static>(session: &Session) -> bool {
     session
         .connection()

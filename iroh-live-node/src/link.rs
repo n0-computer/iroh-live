@@ -75,8 +75,8 @@ pub(crate) type SharedSampler = Arc<Mutex<LinkSampler>>;
 
 /// Reads a direct session into `latest` until its connection closes.
 ///
-/// A sampler shared across the sessions of one link carries the path
-/// generation on from one to the next. The monitor holds the session's
+/// A sampler shared across the sessions of one link keeps the path
+/// generation from one session to the next. The monitor holds the session's
 /// receive-bandwidth handle while it runs, and that handle asks the peer to
 /// send probes.
 pub(crate) async fn monitor_direct(

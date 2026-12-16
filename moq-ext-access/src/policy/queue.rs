@@ -62,8 +62,8 @@ impl<P: PeerId> Queue<P> {
     ///
     /// A request that finds the queue full is rejected with
     /// [`moq_net::SessionError::TooManyRequests`]. A node treats that as no answer
-    /// when it asks again about a live peer: the peer keeps its
-    /// authorization, and the node asks again later.
+    /// when it asks again about a live peer: the peer keeps its grant, and
+    /// the node asks again later.
     ///
     /// # Panics
     ///

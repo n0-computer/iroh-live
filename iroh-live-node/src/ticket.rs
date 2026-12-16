@@ -29,8 +29,8 @@ const SELF_SEGMENT: &str = "~";
 /// lowercase hex. Serde uses the string form.
 ///
 /// [`Node::subscribe_ticket`](crate::Node::subscribe_ticket) lets the
-/// ticket's peer publish the path only where the viewer's convention gives
-/// the peer that path, or where the viewer's policy grants it already.
+/// ticket's peer publish the path only if the reading node's path convention
+/// says the peer owns it, or if the reading node's policy grants it already.
 ///
 /// # Examples
 ///

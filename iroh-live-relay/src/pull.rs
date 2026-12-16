@@ -6,8 +6,14 @@
 //! the cluster at its own path. The node's base grant is nothing, and each
 //! pull holds a [`PathClaim`] that lets the publisher announce the pulled path
 //! and the paths beneath it, so its other broadcasts stay out. Only a path the
-//! ticket's peer owns is pulled (see [`Error::NotOwner`]). The session reads
-//! the broadcast under the name it asked for through [`mounted`].
+//! ticket's peer owns by [`Config::paths`](crate::Config::paths) is pulled
+//! (see [`Error::NotOwner`]). The session reads the broadcast under the name
+//! it asked for through [`mounted`].
+//!
+//! The node dials each publisher as a forwarder, a peer that passes what it
+//! reads on to others (see [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE)).
+//! A publisher then offers it only the publications that every session with
+//! a grant may see, and never one meant for chosen peers.
 //!
 //! A pull retires once no local session that named the ticket has held its
 //! [`PullGuard`] for the linger window. Its path then leaves the publisher's
@@ -258,10 +264,12 @@ pub struct Pulls {
     tasks: Arc<Mutex<JoinSet<()>>>,
 }
 
-/// The pull node's convention: the relay's ownership rule, with the live paths to name broadcasts.
+/// Wraps the relay's ownership rule as the pull node's [`PathConvention`].
 ///
-/// The pull node publishes nothing by name, so only the rule matters, and it
-/// alone decides the ticket claims.
+/// A node needs a convention to name the broadcasts it publishes. The pull
+/// node publishes none, so [`LivePaths`] fills that part, and only the
+/// relay's rule matters: it decides which ticket paths the node may claim for
+/// a publisher.
 #[derive(Debug)]
 struct PullPaths(Arc<dyn PathOwnership<EndpointId>>);
 
@@ -418,8 +426,9 @@ impl Drop for PullGuard {
 impl Pulls {
     /// Creates the pulls of a media relay, which dial over `endpoint` into `cluster`.
     ///
-    /// A pull claims a ticket's path only for the peer `paths` names its
-    /// owner, see [`Config::paths`](crate::Config::paths).
+    /// `paths` is the relay's ownership rule, see
+    /// [`Config::paths`](crate::Config::paths). A pull serves a ticket only
+    /// when the rule names the ticket's peer as the owner of its path.
     ///
     /// # Errors
     ///
@@ -435,9 +444,9 @@ impl Pulls {
         cluster: Cluster,
         paths: Arc<dyn PathOwnership<EndpointId>>,
     ) -> Result<Self, Error> {
-        // A forwarder: a publisher offers the pull node only what may be
-        // carried on to others, never a `Peers` publication, even one whose
-        // set names this relay. Its claims follow `paths` alone.
+        // As a forwarder the pull node sees only what a publisher lets every
+        // session with a grant see, never a publication for chosen peers, even
+        // one whose set names this relay.
         let config = NodeConfig::default()
             .with_forwarder()
             .with_policy(policy::Open(Grant::nothing()))
@@ -801,9 +810,9 @@ impl PublisherClaim {
     /// Claims the ticket's path for its peer, if the peer owns it.
     fn new(shared: &Shared, ticket: &BroadcastTicket) -> Result<Self, Error> {
         let publisher = ticket.peer();
-        // Only a path the relay's rule gives the publisher. A path elsewhere
-        // that names it, such as `demo/<peer>/x` under a public area, would
-        // let the publisher announce where no grant lets it publish.
+        // Claim only a path the relay's rule gives the publisher. A path
+        // elsewhere that names it, such as `demo/<peer>/x` under a public
+        // area, would let the publisher announce where no grant lets it.
         if !may_claim(&*shared.paths, &publisher, ticket.path().as_str()) {
             return Err(e!(Error::NotOwner {
                 path: ticket.path().clone(),

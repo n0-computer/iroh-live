@@ -1,13 +1,15 @@
-//! Room chat: one more broadcast every member publishes into the room.
+//! Room chat: a text chat between the members of a room.
 //!
-//! The broadcast is named [`NAME`] and carries a `chat` track, a JSON window
-//! of the last ten seconds of messages, which `@moq/room` reads too.
+//! Each member publishes its messages in a broadcast named [`NAME`] in the
+//! room. The broadcast has one `chat` track that holds the member's messages
+//! of the last ten seconds as JSON, in the format `@moq/room` reads too.
 //!
-//! [`Chat`] is the whole thing in one handle: it publishes this member's chat,
-//! reads every other member's, and hands their messages over through
+//! [`Chat`] is the whole chat in one handle. It publishes this member's
+//! messages, reads every other member's, and returns them from
 //! [`Chat::try_recv`] or [`Chat::recv`]. [`Chat::split`] parts it into the
-//! [`Writer`] and the [`Messages`], for an application that sends from one
-//! place and receives in another.
+//! sending half, a [`Publication`] of a [`Writer`], and the receiving half,
+//! [`Messages`], for an application that sends from one place and receives
+//! in another.
 
 use std::{collections::VecDeque, time::Duration};
 
@@ -49,7 +51,7 @@ const RECV_QUEUE: usize = 64;
 /// How many delivered messages a reader remembers to skip replays.
 const REMEMBERED: usize = 64;
 
-/// The pause before listing a member's chat broadcast again after a listing ended while it stayed open.
+/// The pause before a reader lists the tracks of a member's open chat broadcast again.
 const RELIST_PAUSE: Duration = Duration::from_secs(1);
 
 /// A message another member sent.
@@ -104,10 +106,10 @@ impl Chat {
         })
     }
 
-    /// Sends `text` to the room, unless the writer is backed up.
+    /// Sends `text` to the room, or drops it if sixteen messages wait to be written already.
     ///
-    /// Other members' copies come back through [`recv`](Self::recv), this
-    /// member's own do not.
+    /// [`recv`](Self::recv) returns only the other members' messages, never
+    /// this member's own.
     pub fn send(&self, text: impl Into<String>) {
         self.publication.broadcast().send(text);
     }
@@ -124,11 +126,11 @@ impl Chat {
         self.messages.recv().await
     }
 
-    /// Parts the chat into this member's chat publication and its received messages.
+    /// Parts the chat into this member's chat publication and the received messages.
     ///
-    /// Send through `publication.broadcast()`. Dropping the publication
-    /// withdraws this member's chat, and dropping the messages stops the
-    /// readers.
+    /// Send with `publication.broadcast().send(text)`. Dropping the
+    /// publication withdraws this member's chat, and dropping the messages
+    /// stops the readers.
     pub fn split(self) -> (Publication<Writer>, Messages) {
         (self.publication, self.messages)
     }
@@ -157,10 +159,11 @@ impl Messages {
     }
 }
 
-/// This member's chat broadcast, and the task that writes and expires it.
+/// This member's chat broadcast, and the task that writes messages into it and expires them.
 ///
-/// Built by `room.publish(NAME)?.build::<Writer>()`, which creates the track
-/// before the room announces the broadcast, or taken from [`Chat::split`].
+/// Build it with `room.publish(NAME)?.build::<Writer>()`, which creates the
+/// track before the other members can see the broadcast, or take it from
+/// [`Chat::split`].
 #[derive(Debug)]
 pub struct Writer {
     tx: mpsc::Sender<String>,
@@ -177,7 +180,7 @@ impl Drop for ClosesOnDrop {
 }
 
 impl Writer {
-    /// Sends `text` to the room, unless the writer is backed up.
+    /// Sends `text` to the room, or drops it if sixteen messages wait to be written already.
     pub fn send(&self, text: impl Into<String>) {
         if self.tx.try_send(text.into()).is_err() {
             warn!("the chat writer is backed up, dropping a message");
@@ -190,7 +193,8 @@ impl TryFrom<broadcast::Producer> for Writer {
 
     /// Creates the chat track on `producer` and starts writing it.
     ///
-    /// [`Room::publish`] builds a writer this way before it announces the
+    /// [`PublishBuilder::build`](iroh_live_node::PublishBuilder::build)
+    /// builds a writer this way before the other members can see the
     /// broadcast, so no member finds the broadcast without its track.
     ///
     /// # Errors
@@ -255,7 +259,8 @@ async fn read(
             return;
         };
         let mut broadcasts = subscription.broadcasts();
-        // Each broadcast the subscription moves to, until it closes.
+        // The subscription moves to a new broadcast on another session, or
+        // when the member restarts it.
         while let Some(broadcast) = tokio::select! {
             broadcast = broadcasts.next() => broadcast,
             () = tx.closed() => return,
@@ -270,13 +275,13 @@ async fn read(
     }
 }
 
-/// Reads member `from`'s chat from `broadcast` each time the broadcast lists it, until the broadcast ends or `tx` closes.
+/// Reads member `from`'s chat track each time `broadcast` lists it, until the broadcast or `tx` closes.
 ///
-/// A member that restarts its chat over the same session keeps the
-/// broadcast open, but ends the listing that reported the old chat, so a
-/// listing that read a chat is followed by a new one. A listing that ends
-/// without one leaves the broadcast to the next one the subscription moves
-/// to.
+/// A member that restarts its chat over the same session keeps the broadcast
+/// open, but ends the track listing that reported the old chat track. So
+/// after a listing that found a chat track ends, this lists the tracks again.
+/// After a listing that found none, this returns, and the caller reads the
+/// next broadcast the subscription moves to.
 async fn read_broadcast(
     broadcast: &broadcast::Consumer,
     from: EndpointId,
@@ -296,8 +301,8 @@ async fn read_broadcast(
             match event {
                 Ok(Some(TracksEvent::Added { name, .. })) if &*name == TRACK => {
                     read = true;
-                    // The track ending, cleanly or not, leaves the listing
-                    // to report the next one.
+                    // Whether the track ends cleanly or not, the listing
+                    // reports the next chat track.
                     if let Err(err) = read_once(broadcast, from, delivered, tx).await {
                         debug!(peer = %from.fmt_short(), error = %err, "chat track ended");
                     }

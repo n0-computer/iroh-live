@@ -1,27 +1,31 @@
-//! One-to-one calls over the node's `call` path.
+//! One-to-one calls between two nodes.
 //!
-//! [`Calls`] publishes this node's side of its calls as [`CALL`] under the
-//! node's convention, `live/<its id>/call` by default, and offers it to
-//! nobody until [`ring`](Calls::ring) adds a peer to its audience. A peer
-//! learns it is called when that path appears in its route table over a
-//! session with the caller itself, never through a media relay, and answers
-//! by ringing back and subscribing to the caller's side. Two peers that ring
-//! each other at once resolve into one [`Call`] on each side.
+//! Each node publishes one broadcast with its side of every call: its camera
+//! and microphone, for example. [`Calls`] publishes it as [`CALL`] under the
+//! node's path convention, at `live/<its id>/call` by default, and hides it
+//! from every peer at first. To *ring* a peer, the node shows its side to
+//! that peer and dials it. The peer sees the side appear and answers by
+//! ringing back and subscribing to the caller's side, and the caller
+//! subscribes to the answerer's side in turn. Two peers that call each other
+//! at the same moment end up with one [`Call`] on each side.
 //!
-//! Both peers have to name their broadcasts with the same convention, since
-//! each finds the other's side under its own.
+//! Only a side that arrives over a direct session with the caller rings. A
+//! media relay could announce any path, so a path it announces never rings.
+//! Both nodes have to use the same path convention, since each looks for the
+//! other's side at the path its own convention names.
 //!
-//! A peer that was hung up on rings again only once it withdraws its side and
-//! offers it anew. Publishing the side again without a withdrawal in between
-//! is no new offer, since the route table lists the path throughout.
+//! After a call ends, the peer rings this node again only once its side
+//! disappears from this node and appears again. A side that stays visible
+//! across the hang-up does not ring.
 //!
 //! ```no_run
 //! use iroh_live::{Node, calls::Calls};
 //! use moq_net::broadcast;
 //!
 //! # async fn run(node: Node, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
-//! // To be rung, the node needs NodeConfig::with_publish_own_paths(), since
-//! // a caller publishes its side into it.
+//! // To receive calls, build the node with
+//! // NodeConfig::with_publish_own_paths(): a caller rings by publishing its
+//! // side into this node.
 //! let calls: Calls<broadcast::Producer> = Calls::new(&node)?;
 //!
 //! // Place a call: ring, wait for the peer to answer, subscribe.
@@ -90,9 +94,10 @@ pub enum Error {
     NotAnswered { peer: EndpointId },
     /// This node does not let the peer publish its side into it.
     ///
-    /// The node's convention does not give the peer `path`, so the read's
-    /// claim cannot admit it. A policy that lets the peer publish at `path`
-    /// does. `publish_prefixes` are the prefixes the peer may publish.
+    /// The peer's side, at `path`, is not the peer's own path under this
+    /// node's path convention, so subscribing to it cannot allow the peer to
+    /// publish there. A policy that grants the peer `path` fixes this.
+    /// `publish_prefixes` lists where the peer may publish now.
     #[error(
         "this node does not let {} publish its call side at {path}. \
          Build the node with NodeConfig::with_publish_own_paths()",
@@ -103,7 +108,7 @@ pub enum Error {
         path: Path,
         publish_prefixes: moq_net::Prefixes,
     },
-    /// The service ended, as [`Calls::closed`] reports, so it places and answers no calls.
+    /// The service ended, as [`Calls::closed`] reports, and places and answers no calls.
     #[error("the call service ended")]
     Closed,
     /// The node failed.
@@ -114,7 +119,7 @@ pub enum Error {
 /// What the call service keeps under one lock.
 #[derive(Debug, Default)]
 struct CallState {
-    /// Peers whose side is in the route table, served.
+    /// Peers whose side this node sees over a direct session with them.
     visible: BTreeSet<EndpointId>,
     /// Calls being placed.
     pending: BTreeSet<EndpointId>,
@@ -209,8 +214,8 @@ impl Inner {
 
 /// The call service of a node, with this node's side of every call.
 ///
-/// The side is published while any clone of the service or any [`Call`]
-/// lives. Cheap to clone. See the [module](self) for the protocol.
+/// The side stays published while any clone of the service or any [`Call`]
+/// lives. Cheap to clone. The [module docs](self) explain how calls work.
 ///
 /// # Examples
 ///
@@ -244,16 +249,17 @@ impl<B> Clone for Calls<B> {
 }
 
 impl<B> Calls<B> {
-    /// Publishes this node's side as [`CALL`] under its convention, and starts the service.
+    /// Publishes this node's side as [`CALL`] under its path convention, and starts the service.
     ///
-    /// The side is visible to nobody until a peer is rung, and serves every
-    /// call in turn, so a camera and a preview keep running between calls.
+    /// The side is hidden from every peer until this node rings one. One side
+    /// serves every call in turn, so a camera and a preview keep running
+    /// between calls.
     ///
-    /// A node that should be rung has to let callers publish their side into
-    /// it, as
-    /// [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths)
-    /// does. [`call`](Self::call) and [`answer`](Self::answer) need no grant,
-    /// since their read of the peer's side claims it as the peer's own path.
+    /// To receive calls, the node has to let callers publish their side into
+    /// it, for example with
+    /// [`NodeConfig::with_publish_own_paths`](crate::NodeConfig::with_publish_own_paths).
+    /// Placing and answering a call needs no such setting: subscribing to the
+    /// peer's side lets the peer publish there while the call lasts.
     ///
     /// # Errors
     ///
@@ -297,10 +303,11 @@ impl<B> Calls<B> {
         self.side.broadcast()
     }
 
-    /// Rings `peer`: offers it this node's side, and dials it if no session exists.
+    /// Rings `peer`: shows it this node's side, and dials it if no session exists.
     ///
-    /// Non-blocking and idempotent. The peer sees the side appear in its route
-    /// table. Does nothing once the service ended.
+    /// Returns at once, and ringing a peer twice does nothing more. The peer
+    /// sees the side appear and can [`answer`](Self::answer). Does nothing
+    /// once the service ended.
     ///
     /// # Panics
     ///
@@ -342,18 +349,20 @@ impl<B> Calls<B> {
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AlreadyInCall`] if a call with `peer` exists,
-    /// [`Error::NotAnswered`] if the session ends first, [`Error::NotGranted`]
-    /// if the session's grant does not let the peer publish its side,
-    /// [`Error::Closed`] if the service ends before the call connects, and
-    /// [`Error::Node`] otherwise.
+    /// Fails with:
+    ///
+    /// - [`Error::AlreadyInCall`] if a call with `peer` exists or is being placed.
+    /// - [`Error::NotAnswered`] if the session with `peer` ends before it answers.
+    /// - [`Error::NotGranted`] if this node does not let `peer` publish its side.
+    /// - [`Error::Closed`] if the service ends before the call connects.
+    /// - [`Error::Node`] if the node fails otherwise.
     pub async fn call(&self, peer: EndpointId) -> Result<Call, Error> {
         let pending = self.begin(peer, false)?;
         self.ring(peer);
         self.subscribe(pending, peer).await
     }
 
-    /// Answers the call of `peer`: rings it back, and subscribes to its side.
+    /// Answers `peer`'s call: rings it back, and subscribes to its side.
     ///
     /// Dropping the future hangs up.
     ///
@@ -369,27 +378,28 @@ impl<B> Calls<B> {
 
     /// Returns the peers that ring this node now, as they change.
     ///
-    /// These are the peers whose side is visible, in no call, and not hung up
-    /// on since they last offered their side. A peer leaves the set when it
-    /// withdraws its side before an answer, and when this node answers or
-    /// calls it. [`Call::ended`] reports how a call in progress ends.
+    /// A peer rings while this node sees its side, it is in no call with this
+    /// node, and no call with it has ended since its side last appeared. A peer
+    /// leaves the set when it hides its side before an answer, and when this
+    /// node answers or calls it. [`Call::ended`] reports how a call in
+    /// progress ends.
     #[must_use]
     pub fn ringing(&self) -> n0_watcher::Direct<BTreeSet<EndpointId>> {
         self.inner.ringing.watch()
     }
 
-    /// Returns the ticket a peer calls this node with.
+    /// Returns the ticket that a peer uses to call this node.
     ///
-    /// It names this node's side, [`CALL`] under its convention. A peer passes
-    /// its [`peer`](BroadcastTicket::peer) to [`call`](Self::call).
+    /// It names this node's side. The caller passes the ticket's
+    /// [`peer`](BroadcastTicket::peer) to [`call`](Self::call).
     #[must_use]
     pub fn ticket(&self) -> BroadcastTicket {
         self.side.ticket()
     }
 
-    /// Waits until a peer rings, and returns the first that does.
+    /// Waits until a peer rings, and returns it.
     ///
-    /// Returns a peer that rings already at once. Returns `None` once the
+    /// Returns at once if a peer rings already. Returns `None` once the
     /// service ends. Cancellation safe.
     pub async fn next_ring(&self) -> Option<EndpointId> {
         let mut ringing = self.ringing();
@@ -407,7 +417,7 @@ impl<B> Calls<B> {
         }
     }
 
-    /// Waits until the service ends: the node shut down, or the call side was withdrawn.
+    /// Waits until the service ends, when the node shuts down or the call side is withdrawn.
     ///
     /// Cancellation safe.
     pub async fn closed(&self) {
@@ -436,11 +446,12 @@ impl<B> Calls<B> {
         })
     }
 
-    /// Subscribes to the side of `peer`, which it offers once it answers.
+    /// Subscribes to `peer`'s side, which the peer shows this node once it answers.
     ///
-    /// Reads only over a session with the peer: a peer offers its side to the
-    /// peers it rings alone, so no media relay carries it, and a call that is
-    /// not answered fails once the session ends rather than waiting on one.
+    /// Reads only over a session with the peer. A peer shows its side only to
+    /// the peers it rings, so no media relay has it. A call that is not
+    /// answered thus fails once the session ends, and never waits for a media
+    /// relay.
     async fn subscribe(&self, mut pending: Pending, peer: EndpointId) -> Result<Call, Error> {
         let path = self.inner.node.path_for(peer, CALL)?;
         let read = self.inner.node.subscribe(path).source(Source::Direct);
@@ -506,8 +517,8 @@ impl Drop for Pending {
 
 /// A call in progress.
 ///
-/// Dropping it, or [`hang_up`](Self::hang_up), ends the call. See the
-/// [module](self) for when the peer can ring again.
+/// Dropping it, or [`hang_up`](Self::hang_up), ends the call. The
+/// [module docs](self) explain when the peer can ring again.
 #[derive(derive_more::Debug)]
 #[must_use = "dropping a `Call` hangs up"]
 #[debug("Call({})", peer.fmt_short())]
@@ -537,11 +548,11 @@ impl Call {
     ///
     /// Cancellation safe.
     pub async fn ended(&self) -> HangUpReason {
-        // The subscription, not its broadcast, reports the end: a broadcast
-        // read over the session stays open when the peer only withdraws its side.
+        // The subscription reports the end, not its broadcast. A broadcast read
+        // over the session stays open when the peer only withdraws its side.
         let mut sessions = self.inner.node.sessions();
-        // The session is looked up on every pass rather than kept from the
-        // connect, since the node may list it only after the subscribe returns.
+        // The node may list the session only after the subscribe returns, so
+        // look it up on every pass.
         loop {
             match self.inner.session_with(self.peer) {
                 Some(session) => {
@@ -574,7 +585,7 @@ impl Drop for Call {
     }
 }
 
-/// Follows the route table for rings, until the node or the call side ends.
+/// Watches the route table for rings, until the node or the call side ends.
 ///
 /// Holds the service and the side weakly, so dropping every handle stops it.
 async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
@@ -585,8 +596,8 @@ async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
     drop(strong);
     let paths = node.paths();
     let local_id = node.id();
-    // A route that no session reaches stays in the table, unavailable, so a
-    // side counts only while a route serves it.
+    // A route that no session reaches stays in the table as unavailable, so
+    // a side counts only while a route serves it.
     let mut routes = node.origin().routes();
     let node_closed = node.closed();
     tokio::pin!(node_closed);
@@ -610,14 +621,14 @@ async fn watch_rings(inner: Weak<Inner>, side: WeakPublication) {
             RouteKind::End | RouteKind::Offline => false,
             _ => continue,
         };
-        // A ring is the peer's own session announcing its side. A consuming
-        // media relay may announce any path, so its route never rings.
+        // Only the peer's own session announcing its side rings. A media relay
+        // may announce any path, so its route never rings.
         let from = announce
             .route
             .peer_node()
             .and_then(|hop| node.direct_peer(hop));
-        // A peer's side is exactly the path the convention names for it and
-        // `CALL`, which need not end in `CALL`.
+        // A peer's side is exactly the path the convention gives the peer for
+        // `CALL`. That path need not end in `call`.
         let Some(peer) = paths.owner_of(announce.prefix.as_str()) else {
             continue;
         };

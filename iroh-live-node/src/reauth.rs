@@ -17,8 +17,8 @@ pub(crate) const MAX_CONCURRENT: usize = 16;
 
 /// The shortest time between two re-decides of one session that its expiry causes.
 ///
-/// Keeps a policy that returns an authorization already expired from asking
-/// itself in a loop.
+/// Keeps a policy that returns an already expired grant from being asked
+/// again in a loop.
 pub(crate) const MIN_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The re-decides the application asked for, until the actor takes them.
@@ -56,7 +56,7 @@ pub(crate) struct Reauth {
 struct Entry {
     /// When the session is next due: at expiry, or for a retry.
     deadline: Option<Instant>,
-    /// When the session's authorization lapses.
+    /// When the session's grant expires.
     expires: Option<Instant>,
     /// Where the session's next decision stands.
     phase: Phase,
@@ -106,7 +106,7 @@ impl Reauth {
         self.sessions.entry(link).or_default();
     }
 
-    /// Sets the deadline of `link` from the authorization that just applied.
+    /// Sets the deadline of `link` from the grant that just applied.
     pub(crate) fn decided(
         &mut self,
         link: &LinkId,

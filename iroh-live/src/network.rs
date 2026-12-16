@@ -27,9 +27,9 @@ use moq_ext_player::{NetworkSample, RemoteBroadcast};
 pub trait SubscriptionExt: sealed::Sealed {
     /// Returns the media of this subscription.
     ///
-    /// The broadcast follows the subscription's
-    /// [`broadcasts`](Subscription::broadcasts), so a move to another route
-    /// the subscription allows does not end it, and it closes with the
+    /// The broadcast follows the subscription to each new
+    /// [`broadcast`](Subscription::broadcasts), such as one over another
+    /// session, so such a move does not end it. It closes with the
     /// subscription. Its players adapt to the link that serves it. The
     /// catalog arrives later: watch [`RemoteBroadcast::catalog`] for it.
     #[must_use]

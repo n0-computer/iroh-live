@@ -85,13 +85,14 @@ impl Anonymous {
     /// identified client with `--auth-own-paths everyone`. `None` refuses the
     /// session.
     ///
-    /// Own paths here are the listed ones, which leave out every room: a room
-    /// member publishes into a room only with a token that names it.
-    // TODO(upstream): moq-relay checks an announcement against the grant's
-    // prefixes alone, and a grant cannot name a member's paths under every
-    // room root. A publish check by owner there, or per-owner grants without
-    // wildcards, would let an open relay and `--auth-own-paths everyone` give
-    // room members their own paths too.
+    /// Own paths here are those [`PathOwnership::owned_paths`] lists, which
+    /// leave out every room: a client publishes in a room only with a token
+    /// that names it.
+    // TODO(upstream): moq-relay checks an announcement only against the
+    // grant's prefixes, and no prefix set covers a client's path in every
+    // room. If moq-relay could check an announcement by its owner, an open
+    // relay and `--auth-own-paths everyone` could give each client its own
+    // path in every room too.
     pub(crate) fn grant(&self, peer: Option<EndpointId>) -> Option<Grant> {
         let own = peer
             .map(|peer| self.paths.owned_paths(&peer))
@@ -303,8 +304,9 @@ fn raw_name(path: &str) -> &str {
 ///
 /// # Errors
 ///
-/// Fails with [`Error::NotOwner`] for a ticket whose peer does not own its
-/// path, which would let one peer's broadcast pass for another's.
+/// Fails with [`Error::NotOwner`] for a ticket whose peer may not claim its
+/// path under `paths`, see [`may_claim`]. Pulling it would let one peer's
+/// broadcast pass for another's.
 pub(crate) fn requested_ticket(
     path: &str,
     paths: &dyn PathOwnership<EndpointId>,

@@ -141,8 +141,8 @@ impl Actor {
 
     /// Tears the node's state down and reports the shutdown done.
     ///
-    /// Runs from `Drop`, so [`Node::shutdown`](crate::Node::shutdown) returns even if the actor
-    /// panicked.
+    /// Runs from `Drop`, so [`Node::shutdown`](crate::Node::shutdown) returns
+    /// even if the actor panicked.
     fn finish(&mut self) {
         // A panic may have poisoned the lock. Do not panic again while
         // unwinding.
@@ -277,7 +277,7 @@ impl Actor {
         }
     }
 
-    /// Takes the rights of the sessions whose authorization expired, and asks the policy again.
+    /// Removes the rights of the sessions whose grant expired, and asks the policy again.
     fn deadline_passed(&mut self) {
         let expired = self.reauth.expire(tokio::time::Instant::now().into_std());
         if expired.is_empty() {
@@ -322,8 +322,8 @@ impl Actor {
 
     /// Applies a finished re-decide to its session.
     ///
-    /// An authorization replaces the session's. A rejection takes the
-    /// session's rights at once and closes it with the rejection's code. A
+    /// A new grant replaces the session's. A rejection removes the session's
+    /// rights at once and closes it with the rejection's code. A
     /// decision that timed out or found a full queue keeps the session's
     /// authorization and runs again later.
     fn redecided(&mut self, decided: Result<(tokio::task::Id, Redecided), tokio::task::JoinError>) {

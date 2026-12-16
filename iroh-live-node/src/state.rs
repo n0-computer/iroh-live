@@ -4,10 +4,10 @@
 //! `unpublish` are synchronous.
 //!
 //! Whenever a publication, an audience or the set of links changes, the state
-//! works the grants out again and re-authorizes each link's session. What
-//! links announce goes straight into the table, so the state only maps a
-//! route's source back to its link (see [`State::link_for`]). The lock order
-//! is on `Shared::state`.
+//! computes every link's grant again and re-authorizes the link's session.
+//! What links announce goes straight into the route table, so the state only
+//! maps a route's hop back to its link (see [`State::link_with_hop`]). The
+//! lock order is documented on `Shared::state`.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -36,7 +36,7 @@ use crate::{
 #[derive(Debug)]
 pub(crate) struct State {
     next_id: u64,
-    /// The node's ownership rule, which the clamp applies to every session grant.
+    /// The ownership rule that [`clamp`](Self::clamp) applies to every grant.
     paths: Arc<dyn PathConvention>,
     /// Whether an admitted peer also publishes at the paths it owns.
     publish_own_paths: bool,
@@ -46,17 +46,17 @@ pub(crate) struct State {
     pub(crate) links: BTreeMap<LinkId, LinkEntry>,
     /// Set once the node shuts down. Nothing is added after that.
     pub(crate) closed: bool,
-    /// The paths claims widened each peer's grant to, with how many claims hold each.
+    /// The paths each peer may publish through claims, with the number of live claims on each.
     claims: HashMap<EndpointId, BTreeMap<Path, usize>>,
     /// Counts the calls to `Node::reauthorize` and `Node::reauthorize_all`.
     ///
     /// A session whose first decision started before the count moved may
-    /// carry rights from before the call, so it registers with nothing and
-    /// is decided again.
+    /// hold rights from before the call, so it registers with nothing and
+    /// the policy decides about it again.
     pub(crate) reauthorized: u64,
     /// The node's peer groups, by id.
     pub(crate) peer_groups: BTreeMap<PeerGroupId, PeerGroupEntry>,
-    /// Counts the times a link's grant was worked out again, for reads that recheck theirs.
+    /// Counts the changes to links and their grants, for reads over one link that check it again.
     reauthorized_links: watch::Sender<u64>,
 }
 
@@ -67,13 +67,13 @@ impl Default for State {
     }
 }
 
-/// One peer group, as the grants read it.
+/// A single peer group, as the grants use it.
 #[derive(derive_more::Debug)]
 pub(crate) struct PeerGroupEntry {
     pub(crate) root: Path,
     /// Places a member's paths under the root: `<root>/<member>`.
     pub(crate) paths: LivePaths,
-    /// Counts the live handles, so `Node::peer_group` refuses a root whose peer group lives.
+    /// Points to the handles, so `Node::peer_group` refuses a root whose peer group still has one.
     #[debug(skip)]
     pub(crate) group: Weak<PeerGroupInner>,
     pub(crate) members: BTreeSet<EndpointId>,
@@ -161,9 +161,9 @@ impl Drop for PublicationEntry {
 /// One link: a direct session or a media relay.
 #[derive(derive_more::Debug)]
 pub(crate) struct LinkEntry {
-    /// What the link is, with what only that kind of link has.
+    /// The kind of link, with the state only that kind has.
     pub(crate) role: LinkRole,
-    /// The identity the link's routes are attributed to in the route table.
+    /// The moq node id that tags this link's routes in the route table.
     pub(crate) hop: NodeId,
     /// The link's sessions' authorization, which moq enforces on them.
     #[debug(skip)]
@@ -184,17 +184,21 @@ pub(crate) enum LinkRole {
         /// What the policy decided for the session.
         ///
         /// `None` for a session that may do nothing, not even publish at its
-        /// ticket claims: after a rejection, while it closes, and until a stale
-        /// first decision is decided again.
+        /// claims: after a rejection while it closes, and while the policy
+        /// decides again about a first decision that a reauthorize call made
+        /// stale.
         authorized: Option<Authorized>,
     },
     /// A media relay, trusted with every path it forwards.
     Relay {
         /// Whether the media relay's routes enter the route table.
         consume: bool,
-        /// The peer group roots the media relay is trusted under: it serves reads of their members, and is offered their publications.
+        /// The peer group roots the media relay is trusted under.
+        ///
+        /// Under them it serves reads of the members' paths, and is offered
+        /// the node's publications for those peer groups.
         trusted: Prefixes,
-        /// The session with the media relay while one is up, which reads under peer group roots go over.
+        /// The session with the media relay while one is up, for reads that go over it alone.
         session: Option<Box<moq_net::Session>>,
     },
 }
@@ -309,12 +313,12 @@ impl State {
         self.authorize_all();
     }
 
-    /// Returns the pairs of publication `id` and one nested with it, upper
-    /// path first, in which the lower one hides the upper one from some link.
+    /// Returns the pairs of nested publications, one of them `id`, in which the lower hides the upper.
     ///
-    /// A link's grant is a set of prefixes, each covering its subtree, so a
-    /// link the lower publication's audience leaves out cannot see the upper
-    /// one either (see [`moq_ext_access::visible_paths`]).
+    /// Each pair lists the upper path first. A link's grant is a set of
+    /// prefixes, each covering its subtree, so a link the lower publication's
+    /// audience leaves out cannot see the upper one either (see
+    /// [`moq_ext_access::visible_paths`]).
     fn hidden_parents(&self, id: u64) -> Vec<(&Path, &Path)> {
         let Some(entry) = self.publications.get(&id) else {
             return Vec::new();
@@ -362,7 +366,7 @@ impl State {
         }
     }
 
-    /// Takes the rights of the session on link `id`, whose authorization expired.
+    /// Removes the rights of the session on link `id`, whose grant expired.
     ///
     /// The session has no rights until a new decision applies.
     pub(crate) fn lapse(&mut self, id: LinkId) {
@@ -413,8 +417,8 @@ impl State {
 
     /// Returns the session grant of `peer` from `decided`, the policy's grant.
     ///
-    /// The peer's ticket claims widen it, and [`Self::clamp`] then cuts it to
-    /// the ownership rule. `decided` is `None` for a missing, lapsed or
+    /// The peer's claims widen it, and [`Self::clamp`] then cuts it to the
+    /// ownership rule. `decided` is `None` for a missing, lapsed or
     /// rejected grant, which grants nothing at all: a claim widens only a
     /// grant the policy stands behind now.
     pub(crate) fn session_grant_for(&self, peer: &EndpointId, decided: Option<Grant>) -> Grant {
@@ -430,12 +434,14 @@ impl State {
         self.clamp(peer, grant)
     }
 
-    /// Returns `grant` cut to the node's ownership rule for `peer`.
+    /// Returns `grant` with what it lets `peer` publish cut down to the ownership rule.
     ///
-    /// The domain is the node's rule and every peer group's root, see
-    /// [`clamp_publish`](moq_ext_access::clamp_publish). `peer` first gains its
-    /// own paths with `publish_own_paths`, and a member its paths under the
-    /// root and reads of the whole root.
+    /// Inside the domain, the convention's domain and every peer group's
+    /// root, only the paths `peer` owns remain. Outside it the grant stays as
+    /// it is (see [`clamp_publish`](moq_ext_access::clamp_publish)). Before the
+    /// cut, `peer` gains its own paths when `publish_own_paths` is set, and a
+    /// peer group member gains its paths under the root and reads of the
+    /// whole root.
     pub(crate) fn clamp(&self, peer: &EndpointId, mut grant: Grant) -> Grant {
         let mut domain = self.paths.domain();
         let mut own = self.paths.owned_paths(peer);
@@ -452,12 +458,13 @@ impl State {
             }
             domain.extend(root);
         }
-        // Own paths the rule cannot list, such as under a `PeerGroupRoots`
-        // area, beneath the prefixes the grant names.
+        // Adds the own paths the rule cannot list up front, such as those
+        // under a `PeerGroupRoots` area, beneath the prefixes the grant names.
         own.extend(self.paths.owned_paths_in(peer, &grant.publish));
         let clamped = moq_ext_access::clamp_publish(&grant.publish, &domain, &own);
         if clamped != grant.publish {
-            // Runs for every link on each publication or audience change.
+            // Trace level, since this runs for every link on each publication
+            // or audience change.
             trace!(peer = %peer.fmt_short(), granted = ?grant.publish, kept = ?clamped, "publish grant clamped to own paths");
         }
         grant.publish = clamped;
@@ -526,8 +533,8 @@ impl State {
     /// a publication or an audience. That is fine at today's sizes, tens of
     /// each. A node with thousands of either needs an index by path.
     ///
-    /// Signals [`watch_links`](Self::watch_links) once, links or not, since a
-    /// peer group's root that came or went changes what reads may trust.
+    /// Signals [`watch_links`](Self::watch_links) once even without links,
+    /// since a peer group's root that came or went changes what reads trust.
     fn authorize_all(&self) {
         for id in self.links.keys() {
             self.apply_grant(*id);
@@ -557,14 +564,15 @@ impl State {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
-    /// Returns a receiver that changes whenever a link's grant is worked out again, a media relay's session changes, or a link goes.
+    /// Returns a receiver that changes whenever a link, its grant or a media relay's session changes.
     pub(crate) fn watch_links(&self) -> watch::Receiver<u64> {
         self.reauthorized_links.subscribe()
     }
 
-    /// Returns the link grant of link `id`, the moq grant its session applies.
+    /// Returns the moq grant that the session of `link` enforces.
     ///
-    /// A media relay may publish everything, and sees `Granted` publications.
+    /// A media relay may publish everything, and sees the `Granted`
+    /// publications and those of the peer groups it is trusted under.
     pub(crate) fn link_grant(&self, link: &LinkEntry) -> auth::Grant {
         match &link.role {
             // TODO(upstream): a moq grant that carried excluded prefixes
@@ -584,7 +592,7 @@ impl State {
     /// Returns the link grant of a direct session with `peer`.
     ///
     /// A session the peer dialed as a forwarder sees `Granted` publications
-    /// only. The grant carries the authorization's expiry.
+    /// only. The grant includes the expiry of the policy's grant.
     pub(crate) fn direct_link_grant(
         &self,
         peer: &EndpointId,
@@ -601,14 +609,14 @@ impl State {
         grant
     }
 
-    /// Returns the moq grant of `viewer` with `session`, its session grant.
+    /// Returns the moq grant of `viewer`, whose session grant is `session`.
     ///
     /// Its subscribe half lists the paths of the publications whose audience
-    /// includes the viewer, within `session`, and for a media relay the
+    /// includes the viewer, within `session`. A media relay also gets the
     /// publications of each peer group whose root `trusted` covers, which it
-    /// fans out.
-    /// Its publish half is `session`'s for a session, and anything for a
-    /// media relay, which is trusted with what it forwards.
+    /// fans out to the members. Its publish half is `session`'s for a
+    /// session, and everything for a media relay, which is trusted with what
+    /// it forwards.
     fn moq_grant(
         &self,
         viewer: Viewer<'_, EndpointId>,
@@ -787,7 +795,7 @@ impl State {
         self.authorize_all();
     }
 
-    /// Returns the link whose peer carries `hop`, if any.
+    /// Returns the link whose routes are tagged with `hop`, if any.
     pub(crate) fn link_with_hop(&self, hop: NodeId) -> Option<LinkId> {
         self.links
             .iter()
@@ -795,7 +803,7 @@ impl State {
             .map(|(id, _)| *id)
     }
 
-    /// Reports whether link `id` may serve `path` to a read pinned to its session.
+    /// Reports whether link `id` may serve `path` to a read that goes over its session alone.
     ///
     /// A direct session serves what its peer's session grant lets it publish.
     /// A media relay that feeds the route table serves any path outside peer
@@ -823,10 +831,11 @@ impl State {
         }
     }
 
-    /// Reports whether link `id` may serve `path` to a read made under peer group `root`, or outside every root for `None`.
+    /// Reports whether link `id` may serve `path` to a read made under peer group `root`.
     ///
-    /// A read made under one root trusts other links than a read under
-    /// another or none, so once the root at the path changes no link serves it.
+    /// `None` stands for a read made outside every root. A read made under
+    /// one root trusts other links than a read under another root or none, so
+    /// once the root at the path changes, no link serves the read.
     pub(crate) fn may_serve_under(
         &self,
         id: LinkId,
@@ -843,7 +852,7 @@ impl State {
         })
     }
 
-    /// Returns the sessions of the relay links that may serve `path` to a read made under `root`, and are up.
+    /// Returns the live sessions of the relay links that may serve `path` to a read made under `root`.
     pub(crate) fn relay_sessions_for(
         &self,
         path: &Path,
@@ -864,7 +873,7 @@ impl State {
             .collect()
     }
 
-    /// Sets the session of relay link `id` while one is up, or clears it, and wakes the readers of [`watch_links`](Self::watch_links).
+    /// Sets or clears the session of relay link `id`, and wakes the readers of [`watch_links`](Self::watch_links).
     pub(crate) fn set_relay_session(&mut self, id: LinkId, up: Option<moq_net::Session>) {
         if let Some(LinkEntry {
             role: LinkRole::Relay { session, .. },
@@ -879,11 +888,12 @@ impl State {
 
 /// Returns what a link of the node serves its peer: the table's local view, tagged `link`.
 ///
-/// It hides every route the node learned from a peer or a media relay, so the node
-/// never carries traffic between two of its links. A link's grant decides what the
-/// peer sees, and the peer's own grant may be narrower. moq-lite-07 then leaves a
-/// broadcast outside the peer's grant off a dialed session, which it would close
-/// over one published from a [`Link::Local`](origin::Link::Local) handle.
+/// It hides every route the node learned from a peer or a media relay, so the
+/// node never passes traffic between two of its links. A link's grant decides
+/// what the peer sees, and the peer's own grant may be narrower. moq-lite-07
+/// leaves a broadcast outside the peer's grant off a dialed session when it
+/// comes from this handle, while it would close the session over one
+/// published from a [`Link::Local`](origin::Link::Local) handle.
 pub(crate) fn served(table: &origin::Producer, link: origin::Link) -> origin::Consumer {
     table.clone().with_link(link).consume().local()
 }
@@ -904,8 +914,7 @@ fn beneath(path: &Path, upper: &Path) -> bool {
             .is_ok_and(|prefix| prefix.matches(path.as_str()))
 }
 
-/// Reports whether a publication for `lower` beneath one for `upper` hides
-/// the upper one from a link that `upper` admits.
+/// Reports whether a `lower` audience beneath an `upper` one hides the upper publication from some link.
 ///
 /// A media relay sees only `Granted` publications, so a `Peers` one beneath a
 /// `Granted` one always hides it from media relays.
@@ -1437,7 +1446,7 @@ mod tests {
         );
     }
 
-    /// An untrusted media relay may serve a member's path once the root goes, which is why a pinned read records its root.
+    /// An untrusted media relay may serve a member's path once the root goes, so a read records its root.
     #[test]
     fn an_untrusted_relay_serves_a_members_path_once_the_root_goes() {
         let member = SecretKey::generate().public();

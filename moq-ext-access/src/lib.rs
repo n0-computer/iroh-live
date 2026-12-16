@@ -4,19 +4,28 @@
 //! - [`SessionRequest`]: what a peer asked for when it opened a session.
 //! - [`Direction`]: which side opened a session.
 //! - [`Audience`]: who may see a publication, generic over the peer id.
-//! - [`PeerGroupId`]: names a peer group, a member list on a path root.
-//! - [`AudienceKind`]: an [`Audience`] as a registry keeps it, the current set.
+//! - [`PeerGroupId`]: identifies a peer group, a member list that shares the
+//!   paths under a root such as `rooms/<room id>`.
+//! - [`AudienceKind`]: a snapshot of an [`Audience`], with the current set of
+//!   peers.
 //! - [`visible_paths`]: the paths a link may see, given its [`Viewer`].
 //! - [`policy`]: who may hold a session, and with which [`Grant`].
-//! - [`PathOwnership`]: a rule for which peer owns a path, and which paths each
-//!   peer owns.
-//! - [`check_rule`]: checks an ownership rule before a node or media relay
-//!   takes it.
-//! - [`may_claim`]: whether a peer may claim a path, such as for a ticket.
-//! - [`clamp_publish`]: cuts a publish grant to a peer's own paths inside a
-//!   rule's domain.
+//! - [`PathOwnership`]: says which peer owns a path, such as
+//!   `live/<peer id>/cam`.
+//! - [`clamp_publish`]: cuts a publish grant down to the peer's own paths.
+//! - [`check_rule`]: checks a [`PathOwnership`] rule before a node uses it.
+//! - [`may_claim`]: reports whether a node may let a peer publish at a path
+//!   beyond its grant.
+//! - [`FORWARDER_ROLE`]: marks a session that a forwarder dials, a peer that
+//!   passes what it reads on to other peers.
 //!
-//! The default build carries no JWT or crypto stack. The `jwt` feature adds
+//! Many paths name their publisher, and a viewer takes a broadcast at
+//! `live/<peer id>/cam` as that peer's. A [`PathOwnership`] rule describes
+//! such a convention, and nodes and media relays enforce it with
+//! [`clamp_publish`]: whatever a peer's grant says, the peer publishes only
+//! at its own paths inside the rule's domain.
+//!
+//! The default build has no JWT or crypto stack. The `jwt` feature adds
 //! `policy::JwtVerifier` on moq-auth, and the `rcan` feature adds
 //! `policy::RcanVerifier` on ed25519 capability chains in rcan's delegation
 //! format version 2. No `rcan` type is part of the public API.
@@ -53,20 +62,20 @@ impl<T: Clone + Eq + Ord + Hash + Debug + Display + Send + Sync + 'static> PeerI
 
 /// What a session may subscribe to from a node, and publish into it.
 ///
-/// The shape of moq's session grant, so a token means the same thing to a
-/// node and to a media relay. Each member is a path prefix that covers the
-/// path and every path beneath it, and the empty prefix covers everything.
-///
-/// Both clamp the publish half with [`clamp_publish`].
+/// A grant has the shape of moq's session grant, so a token means the same
+/// thing to a node and to a media relay. Each member is a path prefix that
+/// covers the path and every path beneath it, and the empty prefix covers
+/// everything. Nodes and media relays cut the publish half down to the peer's
+/// own paths with [`clamp_publish`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Grant {
     /// The paths the peer may subscribe to.
     pub subscribe: Prefixes,
     /// The paths the peer may publish into the node's route table.
     pub publish: Prefixes,
-    /// When the grant ends and the node decides again, such as when a token expires.
+    /// When the grant ends, such as when the token it came from expires.
     ///
-    /// `None` is never.
+    /// The node then asks its policy again. `None` means the grant never ends.
     pub expires: Option<SystemTime>,
 }
 
@@ -132,7 +141,7 @@ impl Grant {
 
     /// Returns a grant that allows what either this grant or `other` allows.
     ///
-    /// The union ends with the earlier of the two expiries.
+    /// The result ends at the earlier of the two expiries.
     #[must_use]
     pub fn union(&self, other: &Self) -> Self {
         let mut union = self.clone();
@@ -145,7 +154,7 @@ impl Grant {
         union
     }
 
-    /// Returns this grant ending at `expires`.
+    /// Returns this grant with its end set to `expires`.
     #[must_use]
     pub fn with_expires(mut self, expires: SystemTime) -> Self {
         self.expires = Some(expires);
@@ -331,10 +340,7 @@ impl SessionRequest {
             .map(|(_, value)| value.as_str())
     }
 
-    /// Reports whether the peer dialed as a forwarder, with [`FORWARDER_ROLE`] in its SETUP path.
-    ///
-    /// A forwarder carries what it reads on to other peers, so a node offers
-    /// it less than a plain session: see [`Viewer::Forwarder`].
+    /// Reports whether the peer dialed as a [forwarder](FORWARDER_ROLE).
     #[must_use]
     pub fn is_forwarder(&self) -> bool {
         self.query(FORWARDER_ROLE.0) == Some(FORWARDER_ROLE.1)
@@ -364,17 +370,25 @@ impl SessionRequest {
     }
 }
 
-/// The SETUP path query, key and value, that marks a session its dialer opens as a forwarder.
+/// The query key and value, `role=forwarder`, that a forwarder adds to its SETUP path.
 ///
-/// A media relay that pulls a broadcast sends it, since it serves what it
-/// reads to everyone it admits.
+/// A *forwarder* is a peer that passes the broadcasts it reads on to other
+/// peers, as a media relay does. It would serve a publication meant for
+/// chosen peers to everyone it admits, so a node offers a forwarder's session
+/// only its [`Audience::Granted`] publications (see [`Viewer::Forwarder`]). A
+/// media relay that pulls the broadcast a ticket names dials the publisher
+/// with this role. [`SessionRequest::is_forwarder`] reads it.
 pub const FORWARDER_ROLE: (&str, &str) = ("role", "forwarder");
 
-/// Names a peer group, a member list bound to a path root, on the node that holds it.
+/// Identifies a peer group on the node that holds it.
 ///
-/// A node picks each id at random, so an id names one peer group of one
-/// node: an audience for another node's peer group, or for one that ended,
-/// never includes the members of another.
+/// A peer group is a member list that shares the paths under a root, such as
+/// the members of a call under `rooms/<room id>`. A publication for the members only has
+/// the audience [`Audience::PeerGroup`] with the group's id.
+///
+/// A node picks each id at random. So an audience that names a peer group
+/// which has ended, or one on another node, never includes the members of a
+/// different peer group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PeerGroupId(pub u64);
 
@@ -384,20 +398,24 @@ pub struct PeerGroupId(pub u64);
 pub enum Audience<P: PeerId> {
     /// Every session whose grant covers the path, media relays included.
     Granted,
-    /// These peers, as the set changes.
+    /// Only these peers, and the set may change while the publication lives.
     ///
-    /// Never offered to media relays. The publication holds the set: change it
-    /// through a clone of the watchable.
+    /// The publication holds the set: change it through a clone of the
+    /// watchable. A node never offers such a publication to a media relay or
+    /// a [forwarder](FORWARDER_ROLE), since either serves what it reads to
+    /// everyone it admits.
     ///
-    /// Never offered to a forwarder either. Still, do not put a relay's
-    /// endpoint id in the set: a relay that dials as an ordinary peer, or an
-    /// older publisher that ignores the forwarder role, lets the relay read
-    /// the publication and serve it to everyone it admits.
+    /// Still, never put a media relay's endpoint id in the set. A relay that
+    /// dials as an ordinary peer would then see the publication, and so would
+    /// a forwarder that reads from an older publisher that does not know the
+    /// forwarder role.
     Peers(n0_watcher::Watchable<BTreeSet<P>>),
-    /// The members of the peer group with this id, as the node's registry holds them.
+    /// Only the current members of the peer group with this id.
     ///
-    /// Never offered to a media relay by [`visible_paths`]. A node may offer
-    /// it to a media relay it trusts to keep each member to its own paths.
+    /// The node looks the members up in its own record of the peer group.
+    /// [`visible_paths`] never offers such a publication to a media relay,
+    /// but a node may offer it to a media relay it trusts to keep each member
+    /// to its own paths.
     PeerGroup(PeerGroupId),
 }
 
@@ -430,15 +448,16 @@ impl<P: PeerId> Default for Audience<P> {
 pub enum AudienceKind<P: PeerId> {
     /// See [`Audience::Granted`].
     Granted,
-    /// See [`Audience::Peers`], as of now. A peer group's members are kept here too.
+    /// The current peers of an [`Audience::Peers`] or members of an [`Audience::PeerGroup`].
     Peers(BTreeSet<P>),
 }
 
 impl<P: PeerId> AudienceKind<P> {
-    /// Returns `audience` as of now, with `members` naming a peer group's members.
+    /// Returns a snapshot of `audience`, with `members` looking up a peer group's members.
     ///
-    /// `members` is called only for an [`Audience::PeerGroup`], with its id, and
-    /// the peer group becomes a [`Peers`](Self::Peers) set of its members.
+    /// `members` is called only for an [`Audience::PeerGroup`], with its id.
+    /// The snapshot of a peer group is a [`Peers`](Self::Peers) set of its
+    /// members.
     ///
     /// # Examples
     ///
@@ -492,63 +511,111 @@ pub enum Viewer<'a, P: PeerId> {
     Direct(&'a P),
     /// A media relay, which gets the [`Audience::Granted`] publications.
     Relay,
-    /// A session that this peer dialed as a forwarder, to carry what it reads on to others.
+    /// A session this peer dialed as a [forwarder](FORWARDER_ROLE).
     ///
-    /// Sees the [`Audience::Granted`] publications only, as a media relay
-    /// does, and keeps to the session's grant.
+    /// It sees only [`Audience::Granted`] publications, as a media relay
+    /// does, and only within the session's grant.
     Forwarder(&'a P),
 }
 
-/// A rule for which peer owns a path, and which paths each peer owns.
+/// Says which peer owns a path, and which paths each peer owns.
 ///
-/// The halves agree: [`owner_of`](Self::owner_of) a path that
-/// [`owned_paths`](Self::owned_paths) or
-/// [`owned_paths_in`](Self::owned_paths_in) gives a peer names that peer or
-/// no one. A grant holds no wildcard, so a rule such as `<root>/<peer>` under
-/// every `rooms/<room>` leaves those paths out of
-/// [`owned_paths`](Self::owned_paths) and gives them in
-/// [`owned_paths_in`](Self::owned_paths_in).
+/// Many paths name their publisher, and a viewer takes a broadcast at
+/// `live/<peer id>/cam` as that peer's, so only that peer should publish
+/// there. A rule describes such a convention for the paths under its
+/// [`domain`](Self::domain), here `live`. [`owner_of`](Self::owner_of) names
+/// the peer whose id follows `live/`, and [`owned_paths`](Self::owned_paths)
+/// returns `live/<peer id>` for each peer: its *own paths*.
 ///
-/// Ownership must carry down to sub-paths: every path beneath a path a peer
-/// owns is owned by that peer or by no one. A grant is a set of prefixes,
-/// so a peer that may publish at a path it owns, such as through a ticket
-/// claim, may publish beneath it too. A rule whose owner is a later
-/// segment, such as `<name>/<peer>`, breaks this: a claim on `cam/<bob>`
-/// would let Bob publish `cam/<bob>/<carol>`, which names Carol.
+/// Inside the domain a peer publishes only at its own paths, whatever its
+/// grant says, since nodes and media relays cut every publish grant with
+/// [`clamp_publish`]. Outside the domain the rule says nothing, and the grant
+/// alone decides.
 ///
-/// A rule governs the paths of its [`domain`](Self::domain). Inside them, a
-/// path belongs to the peer [`owner_of`](Self::owner_of) names or to no
-/// one, and the paths a peer owns lie inside them. Outside them the rule
-/// says nothing, and other rules decide.
+/// An implementation must keep two promises:
 ///
-/// A pair `(A, B)` is the union of two rules, whose domains must not
-/// overlap: [`check_rule`] refuses a pair that overlaps.
+/// - The methods agree: [`owner_of`](Self::owner_of) of a path that
+///   [`owned_paths`](Self::owned_paths) or
+///   [`owned_paths_in`](Self::owned_paths_in) gives a peer names that peer
+///   or no one.
+/// - Ownership extends to sub-paths: every path beneath a path a peer owns
+///   belongs to that peer or to no one. A grant is a set of prefixes, so a
+///   peer that may publish at a path may publish beneath it too. A rule that
+///   names the owner in the last segment, such as `<name>/<peer id>`, breaks
+///   this: Bob owns `cam/<bob>`, and could then publish `cam/<bob>/<carol>`,
+///   a path that names Carol as its owner.
+///
+/// A pair `(A, B)` is a rule too, made of two rules whose domains do not
+/// overlap, see [`check_rule`].
+///
+/// # Examples
+///
+/// A rule that gives each peer `live/<peer>`, and the grant it leaves Bob:
+///
+/// ```
+/// use moq_ext_access::{PathOwnership, clamp_publish};
+/// use moq_net::{Prefix, Prefixes};
+///
+/// #[derive(Debug)]
+/// struct Live;
+///
+/// impl PathOwnership<String> for Live {
+///     fn domain(&self) -> Prefixes {
+///         Prefixes::from("live".parse::<Prefix>().expect("a prefix"))
+///     }
+///
+///     fn owned_paths(&self, peer: &String) -> Prefixes {
+///         Prefixes::from(format!("live/{peer}").parse::<Prefix>().expect("a prefix"))
+///     }
+///
+///     fn owner_of(&self, path: &str) -> Option<String> {
+///         let (peer, name) = path.strip_prefix("live/")?.split_once('/')?;
+///         (!name.is_empty()).then(|| peer.to_owned())
+///     }
+/// }
+///
+/// let bob = "bob".to_owned();
+/// assert_eq!(Live.owner_of("live/bob/cam"), Some(bob.clone()));
+/// let publish: Prefixes = ["live".parse()?, "studio".parse()?].into_iter().collect();
+/// let kept = clamp_publish(&publish, &Live.domain(), &Live.owned_paths(&bob));
+/// assert!(kept.matches("live/bob/cam") && kept.matches("studio/cam"));
+/// assert!(!kept.matches("live/carol/cam"));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub trait PathOwnership<P: PeerId>: Debug + Send + Sync + 'static {
-    /// Returns the prefixes this rule governs.
+    /// Returns the prefixes under which this rule decides who owns a path.
     fn domain(&self) -> Prefixes;
 
-    /// Returns the prefixes of the paths `peer` owns, all inside the [`domain`](Self::domain).
+    /// Returns the prefixes `peer` owns, all inside the [`domain`](Self::domain).
     ///
-    /// Leaves out own paths that no list can name, which
-    /// [`owned_paths_in`](Self::owned_paths_in) gives.
+    /// Leaves out own paths that no prefix set can list, which
+    /// [`owned_paths_in`](Self::owned_paths_in) returns.
     fn owned_paths(&self, peer: &P) -> Prefixes;
 
-    /// Returns the prefixes of the paths `peer` owns beneath any of `within`, all inside `within` and the [`domain`](Self::domain).
+    /// Returns the prefixes `peer` owns beneath the prefixes of `within`.
     ///
-    /// The default returns what [`owned_paths`](Self::owned_paths) covers
-    /// beneath `within`. A rule that cannot list a peer's own paths gives them
-    /// here beneath the members of `within` that name where they are.
+    /// Nodes and media relays pass the peer's publish grant as `within`. This
+    /// matters for a rule that cannot list a peer's own paths, such as
+    /// `rooms/<room id>/<peer id>`, where a peer owns a path in every room
+    /// and a prefix set holds no wildcard for the room. Such a rule returns
+    /// nothing from [`owned_paths`](Self::owned_paths), and here returns
+    /// `rooms/abc/<peer id>` for a grant that names `rooms/abc`.
+    ///
+    /// The result lies inside `within` and the [`domain`](Self::domain). The
+    /// default returns the part of [`owned_paths`](Self::owned_paths) beneath
+    /// `within`.
     fn owned_paths_in(&self, peer: &P, within: &Prefixes) -> Prefixes {
         self.owned_paths(peer).intersect(within)
     }
 
-    /// Returns the peer that owns `path`, or `None` for a path no peer owns or outside this rule.
+    /// Returns the peer that owns `path`, or `None` if no peer does or it lies outside the domain.
     fn owner_of(&self, path: &str) -> Option<P>;
 
-    /// Returns two overlapping domain prefixes of the rules a composed rule joins, if any.
+    /// Returns two overlapping domain prefixes of the rules this rule combines, if any.
     ///
-    /// A pair's two rules may disagree on who owns a path where their
-    /// domains overlap. A rule that joins no others returns `None`, the default.
+    /// Two combined rules may disagree on who owns a path where their domains
+    /// overlap, so [`check_rule`] refuses such a rule. A rule that combines no
+    /// others returns `None`, the default.
     fn overlapping_parts(&self) -> Option<(Prefix, Prefix)> {
         None
     }
@@ -576,12 +643,12 @@ impl<P: PeerId, T: PathOwnership<P> + ?Sized> PathOwnership<P> for Arc<T> {
     }
 }
 
-/// The union of two rules.
+/// Combines two rules, such as one for `live` and one for `rooms`.
 ///
-/// Keep the domains apart, as [`check_rule`] checks. Where they overlap,
-/// [`owner_of`](PathOwnership::owner_of) takes the first rule's answer while
-/// the own paths unite both, so the two halves may disagree on who owns a
-/// path.
+/// The domain and the own paths are those of both rules, and
+/// [`owner_of`](PathOwnership::owner_of) asks the first rule, then the
+/// second. Where the domains overlap the two answers may disagree, so
+/// [`check_rule`] refuses such a pair.
 impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (A, B) {
     fn domain(&self) -> Prefixes {
         let mut domain = self.0.domain();
@@ -619,17 +686,17 @@ impl<P: PeerId, A: PathOwnership<P>, B: PathOwnership<P>> PathOwnership<P> for (
     }
 }
 
-/// Why [`check_rule`] refuses an ownership rule.
+/// An error returned when [`check_rule`] refuses a [`PathOwnership`] rule.
 #[stack_error(derive, add_meta)]
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum RuleError {
-    /// The rule gives a peer own paths outside its domain, where the clamp does not reach.
+    /// The rule gives a peer own paths outside its domain, where [`clamp_publish`] does not act.
     #[error(
         "the ownership rule gives peers own paths outside its domain; its domain must cover every peer's own paths"
     )]
     OwnPathsOutsideDomain,
-    /// Two rules of a pair govern overlapping domains, where they may disagree on who owns a path.
+    /// The two rules of a pair have overlapping domains, where they may disagree on an owner.
     #[error(
         "the ownership rule pairs rules whose domains {first} and {second} overlap; keep the domains of a pair apart"
     )]
@@ -641,17 +708,19 @@ pub enum RuleError {
     },
 }
 
-/// Checks that `rule` can serve as an ownership rule, as a node or media relay does at construction.
+/// Checks that `rule` is safe to enforce, as nodes and media relays do when configured.
 ///
-/// The rule's domain must cover the own paths it gives `sample`, a peer
-/// that stands for every peer, since the clamp cuts grants only inside the
-/// domain. A rule whose own paths change shape from peer to peer is not
-/// caught. The parts of a pair must govern domains that do not overlap.
+/// [`clamp_publish`] cuts grants only inside the rule's domain, so the domain
+/// must cover every path the rule gives a peer. The check looks at the own
+/// paths of `sample`, any peer id, and so misses a rule that gives other
+/// peers paths of another shape. A pair must also combine rules whose domains
+/// do not overlap.
 ///
 /// # Errors
 ///
-/// Fails with [`RuleError::OwnPathsOutsideDomain`] and
-/// [`RuleError::OverlappingParts`] for the two cases.
+/// Fails with [`RuleError::OwnPathsOutsideDomain`] if `sample` owns paths
+/// outside the domain, and with [`RuleError::OverlappingParts`] if the
+/// domains of a pair overlap.
 ///
 /// # Examples
 ///
@@ -680,10 +749,11 @@ pub fn check_rule<P: PeerId>(
     Ok(())
 }
 
-/// A rule for an area that no peer owns, such as paths a service keeps for itself.
+/// A rule for an area where no peer owns a path, such as paths a service keeps for itself.
 ///
-/// Its domain is the prefix. Nobody owns a path in it, so no ticket claim,
-/// own-path grant or public prefix reaches it through this rule.
+/// Its domain is the prefix. Inside it [`clamp_publish`] cuts every publish
+/// grant to the peer's own paths, and no peer has any, so no grant lets a
+/// peer publish there and [`may_claim`] refuses every path there.
 ///
 /// # Examples
 ///
@@ -712,24 +782,32 @@ impl<P: PeerId> PathOwnership<P> for Reserved {
     }
 }
 
-/// Reports whether `rule` lets `peer` claim `path`, such as for a ticket that names it.
+/// Reports whether `rule` lets `peer` claim `path`.
 ///
-/// `peer` must own `path` by [`owner_of`](PathOwnership::owner_of), and
-/// the path must lie among its listed [`owned_paths`](PathOwnership::owned_paths).
-/// That leaves out own paths no list names, such as a member's under a peer
-/// group root: a member publishes those over its own sessions, never
-/// through a claim.
+/// A node claims a path for a peer to let the peer publish there beyond its
+/// grant. A media relay does so for the publisher of a broadcast ticket it
+/// pulls, such as `live/<publisher>/cam`. The rule must name `peer` the
+/// [owner](PathOwnership::owner_of) of `path`, and `path` must lie under the
+/// peer's [`owned_paths`](PathOwnership::owned_paths).
+///
+/// The second condition leaves out the paths that only
+/// [`owned_paths_in`](PathOwnership::owned_paths_in) returns, such as a
+/// member's path under `rooms/<room id>`. A member publishes there over its
+/// own session, never through a claim.
 #[must_use]
 pub fn may_claim<P: PeerId>(rule: &(impl PathOwnership<P> + ?Sized), peer: &P, path: &str) -> bool {
     rule.owner_of(path).as_ref() == Some(peer) && rule.owned_paths(peer).matches(path)
 }
 
-/// Returns `publish` with every prefix that reaches `domain` cut to `own`.
+/// Returns `publish` cut so that, inside `domain`, it covers only `own`.
 ///
-/// This is the ownership clamp: inside an ownership rule's domain a peer
-/// publishes only at its own paths, whatever its grant says. Prefixes outside
-/// the domain stay. A prefix above the domain, such as `""`, keeps only
-/// `own`, since a prefix set cannot leave a subtree out.
+/// This is how nodes and media relays enforce a [`PathOwnership`] rule:
+/// `domain` is the rule's domain and `own` the peer's own paths, so inside
+/// the domain the peer publishes only at its own paths, whatever its grant
+/// says. A prefix outside the domain stays as it is, and a prefix inside it
+/// keeps only its part within `own`. A prefix above the domain, such as `""`
+/// for every path, also keeps only `own`, since a prefix set cannot cover
+/// everything except one subtree.
 ///
 /// # Examples
 ///
@@ -760,7 +838,8 @@ pub fn clamp_publish(publish: &Prefixes, domain: &Prefixes, own: &Prefixes) -> P
 /// A publication is visible when the link's `grant` covers its path and its
 /// audience includes the link. A media relay or a forwarder sees only
 /// `Granted` publications, and a direct link is in a `Peers` audience when
-/// its peer is in the set. A peer group's audience arrives here as `Peers`.
+/// its peer is in the set. A peer group's audience arrives here as `Peers`,
+/// see [`AudienceKind::of`].
 ///
 /// A moq grant is a set of prefixes, each covering its whole subtree, so a
 /// visible publication with a hidden one beneath it is left out too: listing
