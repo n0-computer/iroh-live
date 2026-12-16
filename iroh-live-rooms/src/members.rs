@@ -141,8 +141,10 @@ impl Room {
 
     /// Reads track `track` of broadcast `name` from every member that publishes it.
     ///
-    /// The counterpart of `room.publish(name)?.build_value(track)`: each member
-    /// reports its newest value, and `None` once it no longer lists `name`.
+    /// Members publish such a track with
+    /// `room.publish(name)?.build_value(track)`, see
+    /// [`PublishBuilder::build_value`]. Each member reports its newest value,
+    /// and `None` once it no longer lists `name`.
     /// A member is read through [`subscriptions`](Self::subscriptions), so
     /// one whose subscription ends while it still lists `name`, such as one
     /// whose session failed, is read again. A value that does not decode is
@@ -169,6 +171,8 @@ impl Room {
     /// }
     /// # }
     /// ```
+    ///
+    /// [`PublishBuilder::build_value`]: iroh_live_node::PublishBuilder::build_value
     pub fn read_values<T>(&self, name: &str, track: &str) -> MemberValues<T>
     where
         T: DeserializeOwned + Send + 'static,

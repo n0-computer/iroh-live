@@ -94,12 +94,12 @@ pub enum MemberConnection {
     },
 }
 
-/// A joined room.
+/// A joined room, from [`Rooms::join`](crate::Rooms::join).
 ///
 /// Cheap to clone. [`leave`](Self::leave) leaves the room for every clone.
 /// Dropping the last clone leaves it too, in the background: the other
-/// members are told and this member's room broadcasts reach nobody from
-/// then on, within seconds even if every other member is gone.
+/// members are told, and this member's room broadcasts reach nobody from
+/// then on. This takes seconds at most, even if every other member is gone.
 /// [`Rooms::leave_all`](crate::Rooms::leave_all) waits for such leaves, and
 /// dropping the last [`Rooms`](crate::Rooms) clone cuts them short.
 #[derive(Debug, Clone)]
@@ -148,9 +148,9 @@ pub(crate) struct Inner {
     #[debug(skip)]
     pub(crate) node: Node,
     pub(crate) state: Watchable<RoomState>,
-    /// The peer group the room runs on, whose members are the room's members.
+    /// The peer group at the room's root, with the room's members as its members.
     ///
-    /// The actor empties its member list as it stops, so the room's
+    /// The actor empties the member list as it stops, so the room's
     /// publications then reach nobody.
     pub(crate) peer_group: PeerGroup,
     /// Asks the actor to leave, and hears back once it did.
@@ -167,10 +167,10 @@ pub(crate) struct Inner {
 }
 
 impl Room {
-    /// Ends the room's gossip map subscription, as smol-kv does with one that falls behind.
+    /// Ends the room's gossip map subscription, as smol-kv does when the room falls behind.
     ///
-    /// Returns once the room has resubscribed. Only for tests of that path,
-    /// which no test can reach otherwise.
+    /// Returns once the room has resubscribed. Only for tests: nothing else
+    /// can make the room resubscribe on demand.
     #[cfg(feature = "test-util")]
     #[doc(hidden)]
     pub async fn restart_map_subscription(&self) {
@@ -192,7 +192,7 @@ impl Room {
         self.inner.state.watch()
     }
 
-    /// Returns the path of `member`'s broadcast `name`: `rooms/<room id>/<member>/<name>`.
+    /// Returns the path of `member`'s broadcast `name`, `rooms/<room id>/<member>/<name>`.
     ///
     /// # Errors
     ///
@@ -202,18 +202,20 @@ impl Room {
         Ok(self.inner.peer_group.path_for(member, name)?)
     }
 
-    /// Publishes `name` into the room, to its members only.
+    /// Returns a builder that publishes `name` into the room, for its members only.
     ///
-    /// The path is `rooms/<room id>/<this member>/<name>`, and the audience
-    /// is the room's membership as it changes. Members read a `build_value`
-    /// track with [`read_values`](Self::read_values). The other members see
-    /// `name` in [`RoomState`] while the
-    /// [`Publication`](iroh_live_node::Publication) lives.
+    /// The broadcast lives at `rooms/<room id>/<this member>/<name>`. Every
+    /// current member may read it, and a member that leaves loses access. The
+    /// other members see `name` in [`RoomState`] while the
+    /// [`Publication`](iroh_live_node::Publication) that the builder returns
+    /// lives. They read a broadcast built with
+    /// [`build_value`](PublishBuilder::build_value) with
+    /// [`read_values`](Self::read_values).
     ///
-    /// A media relay the node attached as
-    /// [trusted](iroh_live_node::RelayConfig::trusted_roots) under the room's
-    /// root receives the broadcast too, and serves it to every client its
-    /// operator lets read the root, which need not be the members only.
+    /// A media relay the node trusts with the room, as the
+    /// [crate docs](crate) describe, receives the broadcast too. It serves the
+    /// broadcast to every client its operator lets read the room, which need
+    /// not be the members only.
     ///
     /// # Errors
     ///
@@ -240,39 +242,39 @@ impl Room {
         Ok(self.inner.peer_group.publish(name))
     }
 
-    /// Resolves `peer`'s broadcast `name` over the session with that member or a trusted media relay.
+    /// Subscribes to member `peer`'s broadcast `name`.
     ///
-    /// No other peer can stand in for the member. A media relay
-    /// [trusted](iroh_live_node::RelayConfig::trusted_roots) under the room's
-    /// root may serve it instead. Waits until [`state`](Self::state) lists
-    /// `peer` and the member or such a relay serves `name`, so bound the wait.
-    /// For this member's own id, reads its own publication at once.
+    /// Reads the broadcast over a direct session with `peer`, or through a
+    /// media relay the node trusts with the room, as the [crate docs](crate)
+    /// describe. No other peer can serve it in the member's place. Waits until
+    /// [`state`](Self::state) lists `peer` and the broadcast is there, however
+    /// long that takes, so bound the wait. For this member's own id, reads its
+    /// own publication at once.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::Left`] once the room is leaving or has left, also
-    /// for a read still waiting then, and with [`Error::Node`] if the read
-    /// fails, such as when the session ends before the member announces
-    /// `name`. With a trusted media relay attached, that fails only once the
-    /// relay has not served `name` within a few seconds either.
+    /// for a call still waiting then. Fails with [`Error::Node`] if the read
+    /// fails, such as when the session with `peer` ends before `peer`
+    /// publishes `name`. With a trusted media relay attached, the read fails
+    /// only after the relay has not served `name` within a few seconds either.
     pub async fn subscribe(&self, peer: EndpointId, name: &str) -> Result<Subscription, Error> {
         let path = self.path_for(peer, name)?;
         let inner = &self.inner;
         let read = async {
-            // The node grants a peer its room paths only while the room lists
-            // it. The state never lists this member, whose own read does not wait.
+            // The node lets a peer publish at its room paths only while the
+            // room lists it. The state never lists this member, so its own
+            // read does not wait.
             let mut state = inner.state.watch();
             while peer != inner.me && !state.get().members.contains_key(&peer) {
                 if state.updated().await.is_err() {
                     std::future::pending::<()>().await;
                 }
             }
-            // Under the room's root the node reads over the session with
-            // `peer`, whom the path names, or with a trusted media relay.
             inner.node.subscribe(path).await
         };
-        // The read belongs to this join: leaving ends it, and a later join at
-        // the same root, which has its own state, cannot complete it.
+        // The read belongs to this join. Leaving ends it, so a later join of
+        // the same room, with its own state, cannot complete it.
         let subscription = tokio::select! {
             biased;
             () = inner.ended() => return Err(e!(Error::Left)),
@@ -291,9 +293,9 @@ impl Room {
 
     /// Leaves the room for every clone of this handle.
     ///
-    /// Tells the other members, and empties the audience of this member's
-    /// room broadcasts. The members lose their grants on this node, so the
-    /// subscriptions made with [`subscribe`](Self::subscribe) end too.
+    /// Tells the other members, and hides this member's room broadcasts from
+    /// everyone. The other members can no longer publish into this node, so
+    /// the subscriptions made with [`subscribe`](Self::subscribe) end too.
     /// Returns within seconds even if every other member is gone.
     /// Idempotent. Not cancellation safe: call it again to finish.
     pub async fn leave(&self) {

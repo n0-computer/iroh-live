@@ -1,49 +1,26 @@
-//! Multi-party rooms over iroh gossip and MoQ.
+//! Multi-party rooms: groups of peers that publish broadcasts to each other.
 //!
-//! A room is a gossip topic. Its members announce themselves and the names of
-//! the broadcasts they publish into the room. [`Rooms`] owns the gossip
-//! instance, and [`Rooms::join`] returns a [`Room`]. Each room runs on a
-//! [`PeerGroup`](iroh_live_node::peer_group::PeerGroup) at `rooms/<room id>`,
-//! and the room sets the peer group's member list. Its membership is a
-//! watched [`RoomState`], and [`Room::subscribe`] reads a member's broadcast
-//! on demand. The rooms know nothing of what the broadcasts carry, apart
-//! from [`chat`], a text chat every member can publish next to its media,
-//! and a broadcast of one latest-value JSON track for state the members
-//! share, which `room.publish(name)?.build_value(track)` publishes and
-//! [`Room::read_values`] reads from every member. Both build on
-//! [`Room::for_each_member`] and [`Room::subscriptions`].
+//! A room is a set of peers that share media or data, such as the people in a
+//! video conference. A peer joins with a [`RoomTicket`], which holds the
+//! room's secret. Anyone who holds the ticket can join the room, read every
+//! member's broadcasts and publish into the room, so share it only with the
+//! people you want in the room, over a channel you trust.
 //!
-//! A member stays in the room while its gossip lease holds. It renews the
-//! lease every thirty seconds, and drops out two minutes after the last
-//! renewal, give or take ten seconds, or at once when it leaves.
+//! [`Rooms`] is the room service of one [`Node`](iroh_live_node::Node), and
+//! [`Rooms::join`] returns a [`Room`]. With it a member:
 //!
-//! A member that goes away without leaving stays listed until its lease runs
-//! out. Its [`MemberConnection`] tells sooner: a member turns
-//! [`Disconnected`](MemberConnection::Disconnected) once the last direct
-//! session between this node and it closes. A member this node never had a
-//! direct session with is [`Unknown`](MemberConnection::Unknown), since only
-//! the lease can tell whether it is still there.
+//! - publishes broadcasts that only the other members can read, with
+//!   [`Room::publish`],
+//! - watches who is in the room and what each member publishes, with
+//!   [`Room::state`],
+//! - reads a member's broadcast, with [`Room::subscribe`].
 //!
-//! Room broadcasts are private to the members. [`Room::publish`] places a
-//! broadcast at `rooms/<room id>/<member>/<name>` with the membership as its
-//! audience, and a member that leaves loses the paths. The [`RoomId`] is
-//! derived from the ticket's secret and reveals neither the secret nor the
-//! gossip topic. [`Room::subscribe`] reads each member over the session with
-//! that member, or with a media relay trusted under the room's root, so no
-//! other peer can stand in for it.
-//!
-//! A room ticket is a bearer secret. Anyone who holds it can join the room,
-//! read every member's broadcasts and publish into the room. Share it only
-//! with the people you want in the room, over a channel you trust.
-//!
-//! The room's peer group lets each member publish at its own room paths,
-//! `rooms/<room id>/<member>/`, so the node needs nothing in its config for
-//! rooms. For larger rooms, attach a media relay
-//! [trusted](iroh_live_node::RelayConfig::trusted_roots) under
-//! [`RoomId::prefix`], such as `iroh-live-relay` with a token for the room,
-//! as long as it lets only identified clients publish under `rooms/`.
-//! Members then send their room broadcasts to it, and it fans them out to
-//! every client its operator lets read the room.
+//! The crate does not know what the broadcasts contain, so an application
+//! fills them with media or data itself. `iroh_live::media` plays a member's
+//! broadcast as audio and video. Two kinds of data are built in. [`chat`] is a
+//! text chat. A broadcast with one latest-value JSON track holds state the
+//! members share, such as presence: `room.publish(name)?.build_value(track)`
+//! publishes it and [`Room::read_values`] reads it from every member.
 //!
 //! ```no_run
 //! # async fn example(node: iroh_live_node::Node)
@@ -73,17 +50,53 @@
 //! # }
 //! ```
 //!
+//! The members find each other over an [iroh-gossip] topic that only ticket
+//! holders know. Each member announces its display name and the names of its
+//! broadcasts there, and renews the announcement every thirty seconds.
+//! [`Rooms::mount`] adds the gossip protocol to the node's router, so other
+//! members can reach this one. A member drops out of [`RoomState`] at once
+//! when it leaves. A member that vanishes without leaving drops out two
+//! minutes after its last renewal, give or take ten seconds. Its
+//! [`MemberConnection`] tells sooner: it turns
+//! [`Disconnected`](MemberConnection::Disconnected) once the last direct
+//! session between this node and the member closes.
+//!
+//! A member's broadcast `cam` lives at the path
+//! `rooms/<room id>/<member id>/cam`. The [`RoomId`] is derived from the
+//! ticket's secret, and reveals neither the secret nor the gossip topic. The
+//! room keeps a [`PeerGroup`] at `rooms/<room id>` whose members are the room's
+//! members. The peer group shows each room broadcast to the members only, and
+//! lets each member publish only at its own paths, so no member can pose as
+//! another. A member that leaves loses access to the paths at once. The node
+//! needs nothing in its config for this.
+//!
+//! [`Room::subscribe`] reads a member's broadcast over a direct session with
+//! that member. A large room can use a media relay instead: a server that
+//! receives each broadcast once and sends it on to every member. Attach it
+//! with [`RelayConfig::with_trusted_root`] and [`RoomId::prefix`]. The node
+//! then sends its room broadcasts to the relay, and reads the other members'
+//! broadcasts through it. Trust a relay this way only if it lets each client
+//! publish at that client's own paths and nowhere else.
+//! `iroh-live-relay` does so while every client it lets publish under
+//! `rooms/` is an identified client, one that connects over iroh with its
+//! endpoint id. The relay serves the room to every client its operator lets
+//! read it, which need not be the members only.
+//!
 //! A member can end a broadcast and publish it again, or briefly drop this
-//! node from its membership, without [`RoomState`] changing. So watch each
+//! node from its membership, without a change in [`RoomState`]. So watch each
 //! subscription for its end, and subscribe again while the state still lists
-//! the broadcast. [`Room::subscriptions`] does this, and for media,
-//! `iroh_live::media::RoomExt::watch` builds on it.
+//! the broadcast. [`Room::subscriptions`] does this, and
+//! `iroh_live::media::RoomExt::watch` builds on it for media.
 //!
 //! [`Rooms::join`] and [`Room::subscribe`] are cancellation safe: a dropped
 //! `join` leaves the topic, and a dropped `subscribe` leaves its dial running.
-//! [`Room::leave`] and [`Rooms::shutdown`] are not. Both are idempotent: call
-//! again to finish. Concurrent calls of [`Rooms::shutdown`] wait for the same
-//! shutdown.
+//! [`Room::leave`] and [`Rooms::shutdown`] are not. Both are idempotent, so
+//! call them again to finish. Concurrent calls of [`Rooms::shutdown`] wait for
+//! the same shutdown.
+//!
+//! [iroh-gossip]: https://docs.rs/iroh-gossip
+//! [`PeerGroup`]: iroh_live_node::peer_group::PeerGroup
+//! [`RelayConfig::with_trusted_root`]: iroh_live_node::RelayConfig::with_trusted_root
 
 #![forbid(unsafe_code)]
 

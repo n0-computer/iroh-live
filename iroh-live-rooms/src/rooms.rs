@@ -40,7 +40,7 @@ pub enum Error {
     /// The room's gossip topic could not be joined.
     #[error(transparent)]
     Gossip(iroh_gossip::Error),
-    /// The node failed a publication, a subscription or a dial.
+    /// The node failed to publish, subscribe or dial.
     #[error(transparent)]
     Node(iroh_live_node::Error),
     /// The room was left.
@@ -93,11 +93,11 @@ pub struct Rooms {
     /// Owns every room's actor task: dropping the last clone aborts those
     /// still running, and an entry goes once its actor has stopped.
     joined: Arc<Mutex<Vec<JoinedRoom>>>,
-    /// The peer group of each room joined here, which outlives a leave.
+    /// The peer group of each room joined here, kept after a leave.
     ///
-    /// A join reuses the peer group a handle or a broadcast of an earlier
-    /// join still uses, since a root takes one peer group at a time. Taken
-    /// after `joined` when both are held.
+    /// The node allows one peer group per root, so a join reuses the peer
+    /// group that a handle or a broadcast of an earlier join still holds.
+    /// Lock it after `joined` when both are held.
     peer_groups: Arc<Mutex<BTreeMap<RoomId, PeerGroup>>>,
 }
 
@@ -119,7 +119,7 @@ impl JoinedRoom {
         }
     }
 
-    /// Reports whether the actor has stopped and no handle keeps the room's peer group.
+    /// Returns whether the actor has stopped and no handle keeps the room's peer group.
     fn is_gone(&self) -> bool {
         self.actor.is_finished() && self.room.inner().is_none()
     }
@@ -204,16 +204,16 @@ impl Rooms {
     /// Subscribes to the room's gossip topic and starts announcing this
     /// member. If this node is in the room already, returns that room, with
     /// `display_name` as its name. If the room is still leaving, the join
-    /// waits for the leave, within seconds. The room reuses the peer group of
-    /// an earlier join while a handle or a broadcast of it lives, so its
-    /// broadcasts reach the members again.
+    /// waits for the leave, which takes seconds at most. A publication from
+    /// an earlier join of the same room that is still alive reaches the
+    /// members of the new join.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::Node`] if the room's peer group cannot be created,
-    /// such as when another peer group or the node's path convention holds
-    /// the room's root, and with [`Error::Gossip`] if the gossip topic cannot
-    /// be joined.
+    /// Fails with [`Error::Node`] if the node cannot create the room's peer
+    /// group, such as when another peer group or the node's path convention
+    /// already uses the path `rooms/<room id>`. Fails with [`Error::Gossip`]
+    /// if the gossip topic cannot be joined.
     pub async fn join(
         &self,
         ticket: &RoomTicket,
@@ -320,14 +320,16 @@ impl Rooms {
 }
 
 impl Rooms {
-    /// Returns the peer group of room `id`: the one an earlier join left, or a new one.
+    /// Returns the peer group of room `id`, the one an earlier join left or a new one.
     ///
-    /// Drops the peer groups that no room handle and no publication uses any more.
+    /// Forgets the peer groups that no room handle and no publication uses
+    /// any more.
     fn peer_group(&self, id: RoomId) -> Result<PeerGroup, Error> {
         let published = self.node.publications().get();
-        // Lock order: `joined`, then `peer_groups`, then the node state, which
-        // dropping the last handle of a peer group in `retain` takes. Nothing
-        // that holds the node state takes either of the first two.
+        // Lock order: `joined`, then `peer_groups`, then the node state. The
+        // `retain` below takes the node state when it drops the last handle
+        // of a peer group. Nothing that holds the node state takes the first
+        // two locks.
         let joined = self.joined.lock().expect("poisoned");
         let mut peer_groups = self.peer_groups.lock().expect("poisoned");
         peer_groups.retain(|kept, peer_group| {

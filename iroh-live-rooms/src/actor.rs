@@ -98,9 +98,9 @@ impl Drop for Actor {
     /// Empties the peer group's member list, then lets [`Room::leave`](crate::Room::leave) return.
     ///
     /// Runs however the actor stops, including a panic or an abort. The
-    /// room's publications stay while their handles live, and reach nobody.
-    /// A join of the same room waits for this, so it never empties the
-    /// member list of the room that follows.
+    /// room's publications stay published while their handles live, but
+    /// reach nobody. A new join of the same room waits for this, so this
+    /// never empties the member list of the room joined next.
     fn drop(&mut self) {
         self.inner.peer_group.set_members([]);
         self.inner.done.set(true).ok();
@@ -132,7 +132,8 @@ impl Actor {
             .in_current_span(),
         ));
         // This member's room broadcasts are the node's publications under its
-        // room paths. Yields the current set first.
+        // own room paths, so a change there changes the announcement. Yields
+        // the current set first.
         let mut publications = self.inner.node.publications().stream();
         // Yields the current list first.
         let mut sessions = self.inner.node.sessions().stream();
@@ -198,8 +199,9 @@ impl Actor {
                 }
             }
         };
-        // Marks the room as leaving: `Rooms::join` then joins anew rather than
-        // returning this room, and further leave requests wait on `done`.
+        // Closing the inbox marks the room as leaving. `Rooms::join` then joins
+        // anew and does not return this room, and later leave requests wait
+        // on `done`.
         drop(inbox);
         // Stopped first, so a refresh cannot write over the announcement that
         // says this member left.
@@ -237,7 +239,7 @@ impl Actor {
         )
     }
 
-    /// Tells the others if `leaving`, and clears the membership.
+    /// Tells the other members if `leaving`, and clears the member list.
     async fn shut_down(&mut self, leaving: bool) {
         if leaving {
             info!("leaving the room");
@@ -408,10 +410,11 @@ impl Actor {
         }
     }
 
-    /// Publishes a changed member list to the peer group, then the state.
+    /// Sets the peer group's member list, then publishes the state.
     ///
     /// The peer group comes first, so a [`Room::subscribe`](crate::Room::subscribe)
-    /// that sees a member in the state finds its grant in place.
+    /// that sees a member in the state finds the member already allowed to
+    /// publish into this node.
     fn publish_members(&self) {
         self.inner
             .peer_group
@@ -419,7 +422,7 @@ impl Actor {
         self.publish_state();
     }
 
-    /// Publishes the members, their broadcasts and connections to the state watcher.
+    /// Publishes the members, their broadcasts and their connections as the room state.
     fn publish_state(&self) {
         self.inner
             .state

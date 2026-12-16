@@ -20,17 +20,18 @@ pub(crate) struct Peer {
 }
 
 impl Peer {
-    /// Spawns a peer whose peers may publish only at their own live paths.
+    /// Spawns a peer that lets other peers publish into it only at their own live paths.
     ///
-    /// Each room's peer group grants its members their own room paths.
+    /// Room paths need no grant: each room's peer group lets its members
+    /// publish at their own room paths.
     pub(crate) async fn spawn() -> Self {
         Self::spawn_with(NodeConfig::default().with_publish_own_paths()).await
     }
 
     /// Spawns a peer that lets every peer publish under each of `prefixes`, and at its own live paths.
     ///
-    /// The node's ownership clamp still keeps peers to their own paths under
-    /// the roots of the rooms it joined, and cuts a prefix above such a root.
+    /// Under the root of a room this peer joined, the node still keeps each
+    /// peer to its own paths, even with a prefix such as `rooms`.
     pub(crate) async fn spawn_granting(prefixes: &[&str]) -> Self {
         let grant = prefixes
             .iter()

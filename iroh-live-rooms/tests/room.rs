@@ -355,7 +355,8 @@ async fn room_broadcasts_are_private() {
         .await
         .expect("a member subscribes");
 
-    // Lets every peer publish under `rooms`, so only a's audience keeps it out.
+    // The outsider lets every peer publish under `rooms`, so only the
+    // audience of a's room broadcast keeps it out.
     let outsider = Peer::spawn_granting(&["rooms"]).await;
     tokio::time::timeout(TIMEOUT, outsider.node.subscribe(public.path()).from(a))
         .await
@@ -371,10 +372,10 @@ async fn room_broadcasts_are_private() {
     peer_b.shutdown().await;
 }
 
-/// Reports whether `publisher` keeps `path` from `peer` for three seconds.
+/// Returns whether `peer` still cannot read `publisher`'s `path` after three seconds.
 ///
-/// Only a timeout counts: the publisher withholds the announcement, while an
-/// error would come from `peer`'s own node.
+/// Only a timeout counts. A publisher hides a path by not announcing it, so
+/// an error would come from `peer`'s own node instead.
 async fn refused(peer: &Peer, path: &str, publisher: EndpointId) -> bool {
     let subscribe = peer.node.subscribe(path).from(publisher);
     tokio::time::timeout(Duration::from_secs(3), subscribe)
@@ -384,9 +385,9 @@ async fn refused(peer: &Peer, path: &str, publisher: EndpointId) -> bool {
 
 /// A member in two rooms shows each room's broadcast to that room's members only.
 ///
-/// Bob and Carol let every peer publish under the other room's root, so their own nodes pass
-/// both paths on, and only the audience of each of Alice's publications
-/// keeps the other room's member out.
+/// Bob and Carol each let every peer publish under the root of the room they
+/// are not in. So their own nodes accept both of Alice's paths, and only the
+/// audience of each of Alice's publications keeps the other room's member out.
 #[tokio::test]
 #[traced_test]
 async fn a_member_in_two_rooms_is_visible_per_room() {
@@ -483,7 +484,7 @@ async fn leaving_through_one_handle_leaves_for_all() {
     peer_b.shutdown().await;
 }
 
-/// A room publication lands at `rooms/<room id>/<member>/<name>`, and the other members list it.
+/// A room publication lives at `rooms/<room id>/<member>/<name>`, and the other members list it.
 #[tokio::test]
 #[traced_test]
 async fn a_room_publication_lands_at_the_room_path() {
@@ -613,10 +614,10 @@ async fn a_publication_held_across_a_rejoin_reaches_the_members() {
     peer_b.shutdown().await;
 }
 
-/// A rejoin while a handle of the left room lives runs on the room's peer group again.
+/// A rejoin while a handle of the left room lives reuses the room's peer group.
 ///
-/// A root takes one peer group at a time, and the left handle keeps the
-/// room's, so a join that made a new one would fail.
+/// The node allows one peer group per root, and the left handle keeps the old
+/// one alive, so a join that created a new peer group would fail.
 #[tokio::test]
 #[traced_test]
 async fn a_rejoin_while_a_left_handle_lives_succeeds() {
@@ -757,8 +758,8 @@ async fn a_rejoin_waits_for_the_dropped_room_to_leave() {
 
 /// Joining a room this node is in returns that room, so dropping either handle keeps it joined.
 ///
-/// Two rooms of one ticket would share the room's peer group, and the one
-/// that leaves would empty its member list under the other.
+/// Two rooms of one ticket would share one peer group, and the room that
+/// leaves would empty the member list of the other.
 #[tokio::test]
 #[traced_test]
 async fn joining_a_joined_room_returns_it() {
@@ -965,8 +966,9 @@ async fn a_chat_message_reaches_the_other_member() {
 
 /// A member that restarts its chat reaches the other member again, over the same session.
 ///
-/// The read of the first chat broadcast stays open over the session after
-/// the member withdraws it, so the reader has to follow the subscription.
+/// After the member withdraws its first chat broadcast, the read of it stays
+/// open over the session. So the reader has to follow the subscription to the
+/// new broadcast.
 #[tokio::test]
 #[traced_test]
 async fn a_restarted_chat_reaches_the_other_member() {
