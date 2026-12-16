@@ -5,7 +5,7 @@
 //! everything under the root, and publish at `rooms/abc/<its id>/...`. No
 //! other peer may publish under the root, whatever the node's policy grants.
 //! [`PeerGroup::publish`] publishes a broadcast of this node to the members
-//! only.
+//! only, and to the media relays trusted under the root, as described below.
 //!
 //! Each member's node creates its own peer group with the same root and
 //! member list. A node trusts the member list it is given, and does not

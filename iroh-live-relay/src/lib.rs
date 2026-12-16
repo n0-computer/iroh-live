@@ -11,8 +11,16 @@
 //! bearer tokens (JWTs); identified clients present bearer tokens or
 //! key-bound rcan chains. `--auth-open` makes it *open*: no tokens are
 //! verified, every session reads everything, identified clients publish only
-//! at their own paths ([`Config::paths`]) and unidentified ones
-//! only under `anon/`.
+//! at their own paths and unidentified ones only under `anon/`.
+//!
+//! An identified client's *own paths* are those that [`Config::paths`], a
+//! [`PathOwnership`] rule, gives its endpoint id: `live/<id>/...`, and
+//! `rooms/<room id>/<id>/...` in each room its token names. Whatever a token
+//! grants, the default access policies let an identified client publish under
+//! `live/` and `rooms/` only at its own paths, and an unidentified client not
+//! at all.
+//! So an iroh-live node can trust the relay with a room, see
+//! [`RelayConfig::trusted_roots`](iroh_live_node::RelayConfig::trusted_roots).
 //!
 //! A session that names a broadcast ticket may have the relay pull it from
 //! its publisher, within the [`PullLimits`].

@@ -450,7 +450,8 @@ impl<B> Calls<B> {
     ///
     /// Reads only over a session with the peer. A peer shows its side only to
     /// the peers it rings, so no media relay has it. A call that is not
-    /// answered thus fails once the session ends, and never waits for a relay.
+    /// answered thus fails once the session ends, and never waits for a media
+    /// relay.
     async fn subscribe(&self, mut pending: Pending, peer: EndpointId) -> Result<Call, Error> {
         let path = self.inner.node.path_for(peer, CALL)?;
         let read = self.inner.node.subscribe(path).source(Source::Direct);

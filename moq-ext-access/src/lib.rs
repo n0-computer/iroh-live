@@ -4,8 +4,8 @@
 //! - [`SessionRequest`]: what a peer asked for when it opened a session.
 //! - [`Direction`]: which side opened a session.
 //! - [`Audience`]: who may see a publication, generic over the peer id.
-//! - [`PeerGroupId`]: identifies a peer group, a set of peers that share a
-//!   path root such as `rooms/<room id>`.
+//! - [`PeerGroupId`]: identifies a peer group, a member list that shares the
+//!   paths under a root such as `rooms/<room id>`.
 //! - [`AudienceKind`]: a snapshot of an [`Audience`], with the current set of
 //!   peers.
 //! - [`visible_paths`]: the paths a link may see, given its [`Viewer`].
@@ -16,6 +16,8 @@
 //! - [`check_rule`]: checks a [`PathOwnership`] rule before a node uses it.
 //! - [`may_claim`]: reports whether a node may let a peer publish at a path
 //!   beyond its grant.
+//! - [`FORWARDER_ROLE`]: marks a session that a forwarder dials, a peer that
+//!   passes what it reads on to other peers.
 //!
 //! Many paths name their publisher, and a viewer takes a broadcast at
 //! `live/<peer id>/cam` as that peer's. A [`PathOwnership`] rule describes
@@ -338,12 +340,7 @@ impl SessionRequest {
             .map(|(_, value)| value.as_str())
     }
 
-    /// Reports whether the peer dialed as a forwarder.
-    ///
-    /// A forwarder, such as a media relay, passes what it reads on to other
-    /// peers. It says so with [`FORWARDER_ROLE`] in the query of its SETUP
-    /// path. A node offers a forwarder only the publications that every
-    /// session with a grant may see, see [`Viewer::Forwarder`].
+    /// Reports whether the peer dialed as a [forwarder](FORWARDER_ROLE).
     #[must_use]
     pub fn is_forwarder(&self) -> bool {
         self.query(FORWARDER_ROLE.0) == Some(FORWARDER_ROLE.1)
@@ -375,15 +372,18 @@ impl SessionRequest {
 
 /// The query key and value, `role=forwarder`, that a forwarder adds to its SETUP path.
 ///
-/// A forwarder passes what it reads on to other peers. A media relay that
-/// pulls a broadcast dials the publisher with this role, since it serves the
-/// broadcast to everyone it admits. See [`SessionRequest::is_forwarder`].
+/// A *forwarder* is a peer that passes the broadcasts it reads on to other
+/// peers, as a media relay does. It would serve a publication meant for
+/// chosen peers to everyone it admits, so a node offers a forwarder's session
+/// only its [`Audience::Granted`] publications (see [`Viewer::Forwarder`]). A
+/// media relay that pulls the broadcast a ticket names dials the publisher
+/// with this role. [`SessionRequest::is_forwarder`] reads it.
 pub const FORWARDER_ROLE: (&str, &str) = ("role", "forwarder");
 
 /// Identifies a peer group on the node that holds it.
 ///
-/// A peer group is a set of peers that share a path root, such as the members
-/// of a call under `rooms/<room id>`. A publication for the members only has
+/// A peer group is a member list that shares the paths under a root, such as
+/// the members of a call under `rooms/<room id>`. A publication for the members only has
 /// the audience [`Audience::PeerGroup`] with the group's id.
 ///
 /// A node picks each id at random. So an audience that names a peer group
@@ -402,7 +402,8 @@ pub enum Audience<P: PeerId> {
     ///
     /// The publication holds the set: change it through a clone of the
     /// watchable. A node never offers such a publication to a media relay or
-    /// a forwarder, since either serves what it reads to everyone it admits.
+    /// a [forwarder](FORWARDER_ROLE), since either serves what it reads to
+    /// everyone it admits.
     ///
     /// Still, never put a media relay's endpoint id in the set. A relay that
     /// dials as an ordinary peer would then see the publication, and so would
@@ -510,7 +511,7 @@ pub enum Viewer<'a, P: PeerId> {
     Direct(&'a P),
     /// A media relay, which gets the [`Audience::Granted`] publications.
     Relay,
-    /// A session this peer dialed as a forwarder, to pass what it reads on to others.
+    /// A session this peer dialed as a [forwarder](FORWARDER_ROLE).
     ///
     /// It sees only [`Audience::Granted`] publications, as a media relay
     /// does, and only within the session's grant.

@@ -70,8 +70,8 @@ pub struct RelayConfig {
     ///
     /// On by default. Turn it off for a node that only publishes through the
     /// media relay. Either way, the media relay is offered every publication
-    /// whose audience is [`Granted`](crate::Audience::Granted), since a relay
-    /// link's grant covers every path. Publish to
+    /// whose audience is [`Granted`](crate::Audience::Granted), since a media
+    /// relay link's grant covers every path. Publish to
     /// [`Peers`](crate::Audience::Peers) to keep a publication off it. With
     /// `consume` off, the node still offers the media relay the peer group
     /// publications under [`trusted_roots`](Self::trusted_roots).
@@ -90,10 +90,9 @@ pub struct RelayConfig {
     pub consume: bool,
     /// The [peer group](crate::peer_group) roots under which the node trusts the media relay.
     ///
-    /// Empty by default. A peer group is a member list bound to a path root,
-    /// such as a room at `rooms/<room id>`. A prefix here covers every root
-    /// beneath it, so `rooms/<room id>` names one room and `rooms` names
-    /// every room. Under a root it covers, the media relay:
+    /// Empty by default. A prefix here covers every peer group root beneath
+    /// it, so `rooms/<room id>` names one room and `rooms` names every room.
+    /// Under a root it covers, the media relay:
     ///
     /// - serves reads of the members' paths with
     ///   [`Source::Any`](crate::Source::Any) and

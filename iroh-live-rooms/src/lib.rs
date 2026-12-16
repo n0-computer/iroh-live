@@ -9,8 +9,7 @@
 //! [`Rooms`] is the room service of one [`Node`](iroh_live_node::Node), and
 //! [`Rooms::join`] returns a [`Room`]. With it a member:
 //!
-//! - publishes broadcasts that only the other members can read, with
-//!   [`Room::publish`],
+//! - publishes broadcasts for the other members, with [`Room::publish`],
 //! - watches who is in the room and what each member publishes, with
 //!   [`Room::state`],
 //! - reads a member's broadcast, with [`Room::subscribe`].
@@ -65,8 +64,9 @@
 //! `rooms/<room id>/<member id>/cam`. The [`RoomId`] is derived from the
 //! ticket's secret, and reveals neither the secret nor the gossip topic. The
 //! room keeps a [`PeerGroup`] at `rooms/<room id>` whose members are the room's
-//! members. The peer group shows each room broadcast to the members only, and
-//! lets each member publish only at its own paths, so no member can pose as
+//! members. The peer group shows each room broadcast to the members only,
+//! unless a trusted media relay is attached as described below. It also lets
+//! each member publish only at its own paths, so no member can pose as
 //! another. A member that leaves loses access to the paths at once. The node
 //! needs nothing in its config for this.
 //!
@@ -74,13 +74,13 @@
 //! that member. A large room can use a media relay instead: a server that
 //! receives each broadcast once and sends it on to every member. Attach it
 //! with [`RelayConfig::with_trusted_root`] and [`RoomId::prefix`]. The node
-//! then sends its room broadcasts to the relay, and reads the other members'
-//! broadcasts through it. Trust a relay this way only if it lets each client
-//! publish at that client's own paths and nowhere else.
+//! then sends its room broadcasts to the media relay, and reads the other
+//! members' broadcasts through it. Trust a media relay this way only if it
+//! lets each client publish at that client's own paths and nowhere else.
 //! `iroh-live-relay` does so while every client it lets publish under
 //! `rooms/` is an identified client, one that connects over iroh with its
-//! endpoint id. The relay serves the room to every client its operator lets
-//! read it, which need not be the members only.
+//! endpoint id. The media relay serves the room to every client its operator
+//! lets read it, which need not be the members only.
 //!
 //! A member can end a broadcast and publish it again, or briefly drop this
 //! node from its membership, without a change in [`RoomState`]. So watch each

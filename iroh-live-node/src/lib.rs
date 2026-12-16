@@ -75,7 +75,8 @@
 //! `live/<this node's id>/camera`, and [`Node::path_for`] returns the same
 //! path for another peer. This *path convention*, [`LivePaths`] unless
 //! [`NodeConfig::with_paths`] sets another, is also the node's *ownership
-//! rule*: a peer owns `live/<its id>` and every path beneath it. Inside
+//! rule*, a [`PathOwnership`]: a peer owns `live/<its id>` and every path
+//! beneath it, its *own paths*. Inside
 //! `live/`, a peer may publish only at the paths it owns, so no peer can
 //! publish a broadcast in the name of another. [`Node::publish_at`] publishes
 //! at a path outside the convention, such as `studio/main`, which no peer

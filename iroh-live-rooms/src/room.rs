@@ -256,7 +256,8 @@ impl Room {
     /// for a call still waiting then. Fails with [`Error::Node`] if the read
     /// fails, such as when the session with `peer` ends before `peer`
     /// publishes `name`. With a trusted media relay attached, the read fails
-    /// only after the relay has not served `name` within a few seconds either.
+    /// only once the media relay has not served `name` within a few seconds
+    /// either.
     pub async fn subscribe(&self, peer: EndpointId, name: &str) -> Result<Subscription, Error> {
         let path = self.path_for(peer, name)?;
         let inner = &self.inner;

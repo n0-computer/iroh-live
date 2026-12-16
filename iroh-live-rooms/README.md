@@ -8,8 +8,7 @@ a member's broadcast as media.
 
 A peer joins a room with a `RoomTicket`, which holds the room's secret, so
 anyone with the ticket can join. `Rooms::join` returns a `Room`. With it a
-member publishes broadcasts that only the other members can read
-(`Room::publish`), watches who is in the room and what each member publishes
+member publishes broadcasts for the other members (`Room::publish`), watches who is in the room and what each member publishes
 (`Room::state`), and reads a member's broadcast (`Room::subscribe`).
 `Room::subscriptions` subscribes to a member's broadcast again each time it
 ends. `chat::Chat` is a text chat, and `room.publish(name)?.build_value(track)`
@@ -32,8 +31,8 @@ let _cam: Publication = room.publish("cam")?.build()?;
 
 A member's broadcast `cam` lives at `rooms/<room id>/<member id>/cam`. The
 room keeps a peer group of `iroh-live-node` at `rooms/<room id>`, which shows
-each broadcast to the members only and lets each member publish only at its
-own paths. The node needs nothing in its config for rooms.
+each broadcast to the members only, unless a trusted media relay is attached,
+and lets each member publish only at its own paths. The node needs nothing in its config for rooms.
 
 `Rooms::leave_all` leaves every joined room and tells the other members at
 once. `Rooms::shutdown`, or the router's shutdown, then stops the gossip and

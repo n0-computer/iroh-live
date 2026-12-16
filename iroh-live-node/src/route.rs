@@ -61,10 +61,8 @@ const RELAY_GRACE: Duration = Duration::from_secs(5);
 
 /// Which links may serve a subscription: the publisher, media relays, or both.
 ///
-/// Set with [`SubscribeBuilder::source`]. A link is a direct session with a
-/// peer, or an attached media relay ([`RelayLink`](crate::RelayLink)), a
-/// server that forwards broadcasts to many peers. The [crate docs](crate)
-/// explain what the node trusts each link with.
+/// Set with [`SubscribeBuilder::source`]. The [crate docs](crate) explain
+/// links, and what the node trusts each link with.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Source {
