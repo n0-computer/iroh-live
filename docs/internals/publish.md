@@ -380,11 +380,12 @@ the audio and video of one file stay in sync whichever starts first.
 
 ### Files
 
-`MediaFile` reads the sample index of an MP4 file with mp4-atom, from the
-`moov` sample tables of a plain file or the `moof` of each fragment, and
-reads each sample from the file when it is due. It applies the edit list:
-empty edits delay a track, and the media edit trims its start and end. A
-track presents from the first keyframe that the edit keeps. Each
+`MediaFile` reads the sample index of an MP4 file with moq-mux's MP4
+reader, from the `moov` sample tables of a plain file or the `moof` of each
+fragment, and reads each sample from the file when it is due. The reader
+applies the edit list: empty edits delay a track, and the media edit trims
+its start and end. A track presents from the first keyframe that the edit
+keeps. Each
 sample is due at its decode time, and a decoded picture at its presentation
 time. The clock starts with the first sample any stream asks for, and a
 stream that starts later joins at the clock's position, at the next

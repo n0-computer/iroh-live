@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 bytes = "1.12.2"
 derive_more = { version = "2.1.1", features = ["display", "debug"] }
+# The codecs of an MP4 file's tracks, as moq-mux's reader describes them.
+hang = { workspace = true, optional = true }
 moq-audio = { workspace = true }
 moq-mux = { workspace = true, optional = true }
 moq-net = { workspace = true }
@@ -30,8 +32,6 @@ tracing = "0.1.44"
 
 # Reads WAV and MP3 files. moq-audio has no container reader.
 symphonia = { version = "0.6", default-features = false, features = ["pcm", "mp3", "wav"], optional = true }
-# Reads MP4 files, plain and fragmented. moq-mux already links it.
-mp4-atom = { version = "0.17.1", default-features = false, optional = true }
 
 [dev-dependencies]
 moq-mux = { workspace = true }
@@ -47,7 +47,7 @@ pattern = ["dep:moq-mux"]
 # decoded or passed through. The video decodes with whichever moq-video
 # backends the build has, so a host without a hardware H.264 decoder needs
 # moq-video's `openh264`, which moq-ext-publisher turns on by default.
-file = ["dep:symphonia", "dep:mp4-atom", "dep:moq-mux"]
+file = ["dep:symphonia", "dep:hang", "dep:moq-mux"]
 # Camera, screen and microphone capture. Off for a build that only publishes
 # frames it makes itself, since the device stack needs V4L2 and ALSA on Linux.
 capture = ["moq-video/capture", "moq-audio/capture"]

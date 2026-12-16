@@ -9,7 +9,7 @@
 //! video stay in sync and loop together.
 
 use std::{
-    io::{Read, Seek, SeekFrom},
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -19,17 +19,16 @@ use std::{
 };
 
 use bytes::Bytes;
+use hang::catalog::{AudioCodec, VideoCodec};
+use moq_mux::container::mp4::{self, Config, Sample, Skipped, Track};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
-use self::mp4::{Codec, Sample, Track};
 use super::{
     AudioFormat, AudioSource, FileEnd, FrameSender, VideoFormat, VideoSource, file::file_error,
     sleep_until,
 };
 use crate::{EncodedAudio, EncodedFrame, EncodedVideo, Error, audio, video};
-
-mod mp4;
 
 /// The frame rate of a video track whose samples have no durations.
 const FALLBACK_FPS: u32 = 30;
@@ -58,12 +57,17 @@ pub struct MediaFile {
 }
 
 /// What every stream of a [`MediaFile`] shares.
-#[derive(Debug)]
+///
+/// The tracks' times are in microseconds.
+#[derive(derive_more::Debug)]
 struct Shared {
     path: PathBuf,
-    file: Mutex<std::fs::File>,
+    #[debug(skip)]
+    reader: Mutex<mp4::Reader<std::fs::File>>,
     video: Option<Track>,
     audio: Option<Track>,
+    /// The tracks the file declares in a codec moq-mux does not read.
+    skipped: Vec<Skipped>,
     info: MediaInfo,
     /// The length of one pass over the file.
     pass: Duration,
@@ -296,22 +300,34 @@ impl MediaFile {
     ///
     /// Fails if the track is missing or in another codec than H.264 or AAC.
     fn codec_record(&self, video: bool) -> Result<Bytes, Error> {
-        let (track, kind, supported) = if video {
-            (&self.shared.video, "video", "H.264")
+        let (track, kind, handler, supported) = if video {
+            (&self.shared.video, "video", b"vide", "H.264")
         } else {
-            (&self.shared.audio, "audio", "AAC")
+            (&self.shared.audio, "audio", b"soun", "AAC")
         };
         let path = self.path().display();
-        let track = track
-            .as_ref()
-            .ok_or_else(|| Error::invalid(format!("{path} has no {kind} track")))?;
-        match (&track.codec, video) {
-            (Codec::H264(record), true) | (Codec::Aac(record), false) => Ok(record.clone()),
-            (codec, _) => Err(Error::invalid(format!(
+        let Some(track) = track else {
+            let skipped = self.shared.skipped.iter().find(|s| &s.handler == handler);
+            return Err(Error::invalid(match skipped {
+                Some(skipped) => format!("{path}: its {kind} is not supported: {}", skipped.error),
+                None => format!("{path} has no {kind} track"),
+            }));
+        };
+        let record = match &track.config {
+            Config::Video(config) if matches!(config.codec, VideoCodec::H264(_)) => {
+                config.description.clone()
+            }
+            Config::Audio(config) if matches!(config.codec, AudioCodec::AAC(_)) => {
+                config.description.clone()
+            }
+            _ => None,
+        };
+        record.ok_or_else(|| {
+            Error::invalid(format!(
                 "{path}: its {kind} is in {}, and only {supported} is supported",
-                codec.name()
-            ))),
-        }
+                codec_name(&track.config)
+            ))
+        })
     }
 
     /// Returns the samples of the video or audio track, each when its decode time is due.
@@ -452,42 +468,50 @@ impl MediaFile {
 impl Shared {
     /// Opens `path` and reads its sample index.
     fn open(path: PathBuf) -> Result<Self, Error> {
-        let mut file = std::fs::File::open(&path).map_err(|err| file_error(&path, err))?;
-        let tracks = mp4::index(&mut file).map_err(|err| file_error(&path, err))?;
+        let file = std::fs::File::open(&path).map_err(|err| file_error(&path, err))?;
+        let reader = mp4::Reader::new(file).map_err(|err| file_error(&path, err))?;
         let mut video = None;
         let mut audio = None;
-        for track in tracks {
-            let slot = if track.video { &mut video } else { &mut audio };
+        for track in reader.tracks() {
+            let slot = match track.config {
+                Config::Video(_) => &mut video,
+                Config::Audio(_) => &mut audio,
+                _ => continue,
+            };
             if slot.is_none() && !track.samples.is_empty() {
-                *slot = Some(track);
+                *slot = Some(in_micros(track.clone()));
             }
         }
+        let skipped = reader.skipped().to_vec();
         if video.is_none() && audio.is_none() {
-            return Err(file_error(&path, "the file has no audio or video samples"));
+            let reason = match skipped.first() {
+                Some(skipped) => {
+                    format!("the file has no audio or video it reads: {}", skipped.error)
+                }
+                None => "the file has no audio or video samples".to_string(),
+            };
+            return Err(file_error(&path, reason));
         }
         let end = video
             .iter()
             .chain(&audio)
             .flat_map(|track| &track.samples)
-            .map(|sample| sample.pts.saturating_add(i64::from(sample.duration)))
+            .map(|sample| sample.pts.saturating_add(u64::from(sample.duration)))
             .max()
             .unwrap_or(0);
-        let pass = Duration::from_micros(u64::try_from(end).unwrap_or(0)).max(MIN_PASS);
+        let pass = Duration::from_micros(end).max(MIN_PASS);
         let info = MediaInfo {
             video: video.as_ref().map(video_info),
-            audio: audio.as_ref().map(|track| AudioInfo {
-                codec: track.codec.name(),
-                sample_rate: track.sample_rate,
-                channels: track.channels,
-            }),
+            audio: audio.as_ref().and_then(audio_info),
             duration: pass,
         };
-        debug!(path = %path.display(), ?video, ?audio, ?pass, "file opened");
+        debug!(path = %path.display(), ?info, skipped = skipped.len(), "file opened");
         Ok(Self {
             path,
-            file: Mutex::new(file),
+            reader: Mutex::new(reader),
             video,
             audio,
+            skipped,
             info,
             pass,
             clock: Clock::default(),
@@ -496,17 +520,16 @@ impl Shared {
 
     /// Reads the data of `sample`, which the index checked to lie within the file.
     fn read(&self, sample: &Sample) -> Result<Bytes, Error> {
-        let mut data = vec![0; sample.size as usize];
-        let mut file = self.file.lock().expect("poisoned");
-        file.seek(SeekFrom::Start(sample.offset))
-            .and_then(|_| file.read_exact(&mut data))
+        self.reader
+            .lock()
+            .expect("poisoned")
+            .read(sample)
             .map_err(|err| {
                 file_error(
                     &self.path,
                     format!("sample at byte {}: {err}", sample.offset),
                 )
-            })?;
-        Ok(data.into())
+            })
     }
 }
 
@@ -533,6 +556,13 @@ pub(super) async fn is_mp4(path: &Path) -> bool {
 /// The rate is the track's average, so a long first frame of a screen
 /// recording does not set it.
 fn video_info(track: &Track) -> VideoInfo {
+    let size = match &track.config {
+        Config::Video(config) => video::Size::new(
+            config.coded_width.unwrap_or(0),
+            config.coded_height.unwrap_or(0),
+        ),
+        _ => video::Size::new(0, 0),
+    };
     let span: i64 = track
         .samples
         .iter()
@@ -557,11 +587,61 @@ fn video_info(track: &Track) -> VideoInfo {
     }
     gop = gop.max(end - last.unwrap_or(0));
     VideoInfo {
-        codec: track.codec.name(),
-        size: video::Size::new(track.width, track.height),
+        codec: codec_name(&track.config),
+        size,
         rate,
         gop: Duration::from_micros(gop.max(0) as u64),
     }
+}
+
+/// Returns the info of an audio track.
+fn audio_info(track: &Track) -> Option<AudioInfo> {
+    let Config::Audio(config) = &track.config else {
+        return None;
+    };
+    Some(AudioInfo {
+        codec: codec_name(&track.config),
+        sample_rate: config.sample_rate,
+        channels: config.channel_count,
+    })
+}
+
+/// Returns the name of a track's codec, for messages.
+fn codec_name(config: &Config) -> &'static str {
+    match config {
+        Config::Video(config) => match config.codec {
+            VideoCodec::H264(_) => "H.264",
+            VideoCodec::H265(_) => "H.265",
+            VideoCodec::VP9(_) => "VP9",
+            VideoCodec::AV1(_) => "AV1",
+            VideoCodec::VP8 => "VP8",
+            _ => "another codec",
+        },
+        Config::Audio(config) => match config.codec {
+            AudioCodec::AAC(_) => "AAC",
+            AudioCodec::Opus => "Opus",
+            AudioCodec::Flac => "FLAC",
+            AudioCodec::Mp3 => "MP3",
+            _ => "another codec",
+        },
+        _ => "another codec",
+    }
+}
+
+/// Returns `track` with its times in microseconds instead of its timescale.
+fn in_micros(mut track: Track) -> Track {
+    let scale = i128::from(track.timescale.as_u64());
+    let micros = |units: i128| units * 1_000_000 / scale;
+    let clamp = |micros: i128| micros.clamp(i64::MIN.into(), i64::MAX.into()) as i64;
+    for sample in &mut track.samples {
+        let dts = micros(i128::from(sample.dts));
+        let end = micros(i128::from(sample.dts) + i128::from(sample.duration));
+        sample.pts = u64::try_from(micros(i128::from(sample.pts))).unwrap_or(u64::MAX);
+        sample.dts = clamp(dts);
+        sample.duration = u32::try_from(end - dts).unwrap_or(u32::MAX);
+    }
+    track.timescale = moq_net::Timescale::MICRO;
+    track
 }
 
 /// Returns a media time as a timestamp, or an error past the timestamp range.
@@ -710,7 +790,7 @@ impl Iterator for Schedule {
         let mut index = self.index.unwrap_or_else(|| {
             let position = shared.clock.position().unwrap_or_default().as_micros() as u64;
             self.pass = position / pass;
-            let offset = (position % pass) as i64;
+            let offset = position % pass;
             track
                 .samples
                 .iter()
@@ -728,12 +808,11 @@ impl Iterator for Schedule {
         let sample = track.samples[index];
         self.index = Some(index + 1);
         let start = self.pass.saturating_mul(pass);
-        let at = |time: i64| Duration::from_micros(start.saturating_add_signed(time));
         Some(Scheduled {
             sample,
             restarted: wrapped && !first,
-            decode_at: at(sample.dts),
-            timestamp: at(sample.pts),
+            decode_at: Duration::from_micros(start.saturating_add_signed(sample.dts)),
+            timestamp: Duration::from_micros(start.saturating_add(sample.pts)),
         })
     }
 }
@@ -917,6 +996,32 @@ mod tests {
         }
         assert_eq!(clock.skipped(), Duration::from_secs(3));
         assert_eq!(clock.position(), Some(Duration::ZERO));
+    }
+
+    /// The SPS sets the picture size where the sample entry disagrees, and a stray line break after the last box is skipped.
+    #[tokio::test]
+    async fn the_sps_sets_the_picture_size() {
+        let mut data = std::fs::read(clip("clip.mp4")).unwrap();
+        let find = |data: &[u8], from: usize, kind: &[u8; 4]| {
+            from + data[from..]
+                .windows(4)
+                .position(|window| window == kind)
+                .expect("the clip has the box")
+        };
+        // The height follows the `avc1` kind after 26 bytes of fields and
+        // the width. The `ftyp` names `avc1` as a brand too, so the search
+        // starts at `stsd`.
+        let height = find(&data, find(&data, 0, b"stsd"), b"avc1") + 4 + 26;
+        assert_eq!(data[height..height + 2], 48u16.to_be_bytes());
+        data[height..height + 2].copy_from_slice(&47u16.to_be_bytes());
+        data.extend_from_slice(b"\r\n");
+        let path =
+            std::env::temp_dir().join(format!("moq-ext-sources-sps-{}.mp4", std::process::id()));
+        std::fs::write(&path, &data).unwrap();
+        let file = MediaFile::open(&path).await;
+        std::fs::remove_file(&path).unwrap();
+        let info = file.expect("the clip opens").info().clone();
+        assert_eq!(info.video.unwrap().size, video::Size::new(64, 48));
     }
 
     #[tokio::test]
