@@ -7,13 +7,13 @@ use iroh_live_node::{LivePaths, PathOwnership, PeerGroupRoots};
 use moq_ext_access::clamp_publish;
 use moq_net::Prefixes;
 
-/// Returns the relay's default ownership rule: `live/<id>/...`, and the room roots under `rooms/`.
+/// Returns the relay's default [`PathOwnership`] rule, for the paths under `live/` and `rooms/`.
 ///
-/// A member owns `rooms/<room id>/<its id>/...`, which a grant reaches only
-/// when it names the room, see [`PeerGroupRoots`](iroh_live_node::PeerGroupRoots).
-/// Inside the rule's domain every grant is cut to the holder's own paths, and
-/// a pull claims a ticket's path only for the peer the rule names, and never
-/// under `rooms/`.
+/// An iroh client owns `live/<its id>/...`, and in each room
+/// `rooms/<room id>/<its id>/...`. The relay cuts every publish grant under
+/// `live/` and `rooms/` to the client's own paths, and a client publishes in
+/// a room only with a grant that names the room, see [`PeerGroupRoots`]. A
+/// pull serves a ticket only under `live/`, from the peer that owns its path.
 #[must_use]
 pub fn default_paths() -> Arc<dyn PathOwnership<EndpointId>> {
     Arc::new((
@@ -22,7 +22,7 @@ pub fn default_paths() -> Arc<dyn PathOwnership<EndpointId>> {
     ))
 }
 
-/// Returns the roots of `rule`'s domain for a message, each with its slash, joined by `conjunction`: `live/ and rooms/`.
+/// Returns the prefixes of `rule`'s domain for a message, as in `live/ and rooms/` for `and`.
 pub(crate) fn domain_roots(rule: &dyn PathOwnership<EndpointId>, conjunction: &str) -> String {
     rule.domain()
         .iter()
@@ -31,14 +31,17 @@ pub(crate) fn domain_roots(rule: &dyn PathOwnership<EndpointId>, conjunction: &s
         .join(&format!(" {conjunction} "))
 }
 
-/// Returns `publish`, relative to `root`, clamped to `own` inside `rule`'s domain.
+/// Returns `publish`, a grant relative to `root`, cut to `own` inside `rule`'s domain.
 ///
-/// `own` is the holder's own paths, empty for an unidentified client. The
-/// caller works them out from the grant as decided at `/`, with
-/// [`owned_paths_in`](PathOwnership::owned_paths_in): a grant relative to a
-/// dialed path names that subtree whatever the token says, so own paths
-/// beneath it would reach any room the client dials. `root` is `""` for an
-/// absolute grant, and a prefix that does not fit under it is dropped.
+/// `root` is `""` for an absolute grant, and a prefix that makes no valid
+/// path under it is dropped. `own` holds the client's own paths, and is
+/// empty for an unidentified client.
+///
+/// Work `own` out with [`owned_paths_in`](PathOwnership::owned_paths_in)
+/// from the grant as decided at `/`, never from the grant relative to the
+/// dialed path. A token for every path, dialed at `/rooms/abc`, grants
+/// `rooms/abc` there although it names no room, so own paths taken from that
+/// grant would let the client publish in any room it dials.
 pub(crate) fn own_publish(
     rule: &dyn PathOwnership<EndpointId>,
     publish: &Prefixes,

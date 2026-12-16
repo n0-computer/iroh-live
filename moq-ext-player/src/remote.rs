@@ -28,9 +28,9 @@ const CATALOG_RETRY_MAX: Duration = Duration::from_secs(2);
 /// The broadcast consumer a player reads, and how many times it has changed.
 #[derive(derive_more::Debug, Clone, Default)]
 pub(crate) struct Epoch {
-    /// Counts the consumers handed out so far, so a reader sees a new route.
+    /// Counts the consumers handed out so far, so a reader notices a new one.
     pub(crate) generation: u64,
-    /// The consumer to read, or `None` while waiting for a route and after the end.
+    /// The consumer to read, or `None` before the first one and after the end.
     #[debug(skip)]
     pub(crate) consumer: Option<moq_net::broadcast::Consumer>,
 }
@@ -192,13 +192,14 @@ impl RemoteBroadcast {
         Player::start(self.clone(), config)
     }
 
-    /// Returns a [`moq_mux::Source`] of the current route, for a moq-mux export.
+    /// Returns a [`moq_mux::Source`] of the current consumer, for a moq-mux export.
     ///
-    /// Waits until the broadcast has a route and a catalog, since an exporter's
-    /// catalog reader does not ask again for a catalog track that is not there
-    /// yet. The source reads one route, so a change of route ends the exports
-    /// that read it. Its route table is empty, so it resolves no sibling
-    /// broadcasts.
+    /// Waits until the broadcast has a consumer and a catalog, since an
+    /// exporter's catalog reader does not ask again for a catalog track that
+    /// is not there yet. The source reads only that consumer, and does not
+    /// move on to the next one that [`from_consumers`](Self::from_consumers)
+    /// hands in. The source's route table is empty, so it resolves no other
+    /// broadcast by path.
     ///
     /// Recording composes this with moq-mux's fragmented MP4 or Matroska
     /// export, which remuxes without decoding:

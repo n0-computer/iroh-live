@@ -102,10 +102,13 @@ impl Access {
     /// Replaces the iroh client policy and rechecks the live sessions.
     ///
     /// Build on [`default_iroh_policy`](Self::default_iroh_policy) to keep the
-    /// token checks. Pulls are still decided by the relay's tokens. A policy
-    /// that verifies JWTs itself grants them at the dialed path, so a token
-    /// for `""` would reach whichever room a client dials. The default policy
-    /// cuts that to the rooms the token names.
+    /// token checks. Pulls are still decided by the relay's tokens.
+    ///
+    /// A policy that verifies JWTs itself sees each token's grant relative to
+    /// the dialed path. A token for every path, dialed at `/rooms/abc`, then
+    /// lets the client publish in that room, although the token names no
+    /// room. The default policy lets a client publish in a room only with a
+    /// token that names it.
     ///
     /// # Errors
     ///
@@ -343,11 +346,10 @@ impl Config {
                 domain_roots(&*self.paths, "and"),
             )));
         }
-        // Grants are cut to the own paths only inside the domain, so own paths
-        // outside it would stay open to token and public publish grants, and
-        // the parts of a pair must not disagree on who owns a path. Checked
-        // with one sample client, so a custom rule whose own paths change
-        // shape per client is not caught.
+        // Grants are cut to own paths only inside the domain, so an own path
+        // outside it would be open to any token or public grant. The check
+        // uses one sample client and misses a rule whose paths differ in shape
+        // from client to client.
         let sample = iroh::SecretKey::from_bytes(&[1; 32]).public();
         if let Err(err) = moq_ext_access::check_rule(&*self.paths, &sample) {
             return Err(config_error(err.to_string()));

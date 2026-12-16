@@ -64,14 +64,12 @@ impl IrohTokens {
         }
     }
 
-    /// Verifies a JWT with the key file.
+    /// Verifies a JWT with the key file, and cuts its publish grant to the client's own paths.
     ///
-    /// The grant is the token's at the dialed path, which names only that
-    /// subtree: a token over `""` dialed at `/rooms/<room>` grants
-    /// `rooms/<room>` as if the token named the room. So inside the rule's
-    /// domain the grant is cut to the own paths beneath the token's own
-    /// prefixes, as decided at `/`, which name a room only where the token
-    /// does.
+    /// A token's grant is relative to the dialed path, so a token for every
+    /// path, dialed at `/rooms/abc`, grants `rooms/abc` as if it named the
+    /// room. The own paths therefore come from the token's grant at `/`,
+    /// which names a room only where the token itself does.
     fn verify_jwt(&self, token: &str, request: &PeerRequest<EndpointId>) -> Decision {
         let keys = self
             .keys

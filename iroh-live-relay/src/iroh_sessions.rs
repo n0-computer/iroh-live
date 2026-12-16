@@ -444,10 +444,10 @@ fn redecided<T>(decision: Result<T, policy::Rejection>) -> Result<Option<T>, lea
 
 /// Returns the lease's grant for a session that `grant` admits, reading `mounted` at its name.
 ///
-/// Under the owned roots the client publishes only at its own paths, those
-/// beneath `grant`'s publish prefixes. `grant` names absolute paths, and the
-/// relay's token verifier already cut a JWT dialed below its own prefixes to
-/// the rooms the token names.
+/// Inside `rule`'s domain the client publishes only at its own paths beneath
+/// `grant`'s publish prefixes. `grant` holds absolute paths. For a JWT, the
+/// relay's token verifier has already limited a room to the rooms the token
+/// names, see `IrohTokens::verify_jwt`.
 fn leased_grant(
     rule: &dyn PathOwnership<EndpointId>,
     grant: &Grant,
