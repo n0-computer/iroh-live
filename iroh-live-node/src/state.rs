@@ -134,14 +134,6 @@ pub(crate) struct PublicationEntry {
     pub(crate) audience: ResolvedAudience,
     /// The peer group whose members `audience` holds, for a `PeerGroup` audience.
     pub(crate) peer_group: Option<PeerGroupId>,
-    /// Follows a `Peers` audience's set.
-    pub(crate) peers_task: Option<AbortOnDropHandle<()>>,
-    /// Counts the audiences set so far.
-    ///
-    /// A `peers_task` writes only while it matches the generation it was
-    /// started for, since aborting a task does not stop one that already
-    /// waits on the lock.
-    pub(crate) audience_generation: u64,
     /// Withdraws the publication once its broadcast ends.
     pub(crate) _closed_task: AbortOnDropHandle<()>,
     /// Cancelled when the entry goes, for [`Publication::withdrawn`](crate::Publication::withdrawn).
@@ -1003,8 +995,6 @@ mod tests {
                 publication,
                 audience,
                 peer_group: None,
-                peers_task: None,
-                audience_generation: 0,
                 _closed_task: AbortOnDropHandle::new(tokio::spawn(async {})),
                 withdrawn: CancellationToken::new(),
             }

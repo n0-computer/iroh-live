@@ -429,14 +429,13 @@ async fn calls_interoperate_with_a_raw_path_caller() {
     let b = Peer::start().await;
     let test = raw().await;
     let raw = &test.node;
-    let ringing = n0_watcher::Watchable::new(BTreeSet::from([b.id()]));
     // Ringing holds a session with the peer, so the raw caller dials first.
     step("dial", raw.connect(b.node.endpoint().addr()))
         .await
         .expect("dial b");
     let side: Publication = raw
         .publish("call")
-        .audience(Audience::Peers(ringing))
+        .audience(Audience::peers([b.id()]))
         .build()
         .expect("publish the raw side");
 

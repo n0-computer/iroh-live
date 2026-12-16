@@ -146,11 +146,9 @@ let cam: Publication<LocalBroadcast> = device.publish_at("spaces/alice/bob/cam")
 
 ## Changing the audience
 
-`.audience(Audience::peers(set))` fixes the set. To change it later, publish
-with `.audience(Audience::Peers(set))` and keep a clone of the
-`n0_watcher::Watchable` set. A peer taken out of the set loses the path at
-once. `Publication::set_audience` replaces the audience of a running
-publication.
+`.audience(Audience::peers(set))` sets the audience when publishing, and
+`Publication::set_audience` replaces it on a running publication. A peer
+taken out of the set loses the path at once.
 
 `PublishBuilder::build_with(fill)` fills the broadcast before it is
 announced, so a reader never sees it empty.

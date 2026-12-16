@@ -404,10 +404,10 @@ pub struct PeerGroupId(pub u64);
 pub enum Audience<P: PeerId> {
     /// Every session whose grant covers the path, media relays included.
     Granted,
-    /// Only these peers, and the set may change while the publication lives.
+    /// Only these peers.
     ///
-    /// The publication holds the set: change it through a clone of the
-    /// watchable. A node never offers such a publication to a media relay or
+    /// The publisher changes the set by setting a new audience. A node never
+    /// offers such a publication to a media relay or
     /// a session with the [media relay role](MEDIA_RELAY_ROLE), since either serves what it reads to
     /// everyone it admits.
     ///
@@ -415,7 +415,7 @@ pub enum Audience<P: PeerId> {
     /// dials as an ordinary peer would then see the publication, and so would
     /// a media relay that reads from an older publisher that does not know
     /// the [`MEDIA_RELAY_ROLE`] value.
-    Peers(n0_watcher::Watchable<BTreeSet<P>>),
+    Peers(BTreeSet<P>),
     /// Only the current members of the peer group with this id.
     ///
     /// The node looks the members up in its own record of the peer group.
@@ -426,7 +426,7 @@ pub enum Audience<P: PeerId> {
 }
 
 impl<P: PeerId> Audience<P> {
-    /// Returns an audience of `peers`, as a set nobody else holds.
+    /// Returns an audience of `peers`.
     ///
     /// ```
     /// use moq_ext_access::Audience;
@@ -435,7 +435,7 @@ impl<P: PeerId> Audience<P> {
     /// ```
     #[must_use]
     pub fn peers(peers: impl IntoIterator<Item = P>) -> Self {
-        Self::Peers(n0_watcher::Watchable::new(peers.into_iter().collect()))
+        Self::Peers(peers.into_iter().collect())
     }
 }
 
@@ -449,7 +449,7 @@ impl<P: PeerId> Default for Audience<P> {
     }
 }
 
-/// An [`Audience`] resolved as of now: its current peer set, not the watcher that changes it.
+/// An [`Audience`] resolved as of now: a peer group resolved to its current members.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedAudience<P: PeerId> {
     /// See [`Audience::Granted`].
@@ -483,7 +483,7 @@ impl<P: PeerId> ResolvedAudience<P> {
     pub fn of(audience: &Audience<P>, members: impl FnOnce(&PeerGroupId) -> BTreeSet<P>) -> Self {
         match audience {
             Audience::Granted => Self::Granted,
-            Audience::Peers(peers) => Self::Peers(peers.get()),
+            Audience::Peers(peers) => Self::Peers(peers.clone()),
             Audience::PeerGroup(id) => Self::Peers(members(id)),
         }
     }

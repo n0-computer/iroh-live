@@ -52,7 +52,6 @@
 //! dropped.
 
 use std::{
-    any::Any,
     collections::{BTreeMap, BTreeSet, btree_map},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
@@ -123,6 +122,8 @@ pub enum Error {
 /// What the call service keeps under one lock.
 #[derive(Debug, Default)]
 struct CallState {
+    /// Who this node's side is offered to.
+    audience: BTreeSet<EndpointId>,
     /// Peers whose side this node sees over a direct session with them.
     visible: BTreeSet<EndpointId>,
     /// Calls being placed.
@@ -153,10 +154,10 @@ impl CallState {
 /// The shared state behind every clone of [`CallService`] and every [`Call`].
 struct Inner {
     node: Node,
-    /// This node's [`Publication`] of its side.
-    _side: Box<dyn Any + Send + Sync>,
-    /// Who this node's side is offered to.
-    audience: Watchable<BTreeSet<EndpointId>>,
+    /// Offers this node's side to a set of peers.
+    ///
+    /// Owns a clone of the side's [`Publication`], which keeps it published.
+    offer_side: Box<dyn Fn(BTreeSet<EndpointId>) + Send + Sync>,
     /// The peers that ring, as [`CallState::ringing`] derives them.
     ringing: Watchable<BTreeSet<EndpointId>>,
     /// Cancelled once the service ends.
@@ -207,9 +208,8 @@ impl Inner {
     ///
     /// Takes `state` so the audience changes under the state lock.
     fn withdraw(&self, peer: EndpointId, state: &mut CallState) {
-        let mut audience = self.audience.get();
-        if audience.remove(&peer) {
-            self.audience.set(audience).ok();
+        if state.audience.remove(&peer) {
+            (self.offer_side)(state.audience.clone());
         }
         state.pending.remove(&peer);
         state.dialing.remove(&peer);
@@ -280,15 +280,16 @@ impl<B> CallService<B> {
             + Sync
             + 'static,
     {
-        let audience = Watchable::new(BTreeSet::new());
-        let side: Publication<B> = node
-            .publish(CALL)
-            .audience(Audience::Peers(audience.clone()))
-            .build()?;
+        let side: Publication<B> = node.publish(CALL).audience(Audience::peers([])).build()?;
+        let offered = side.clone();
+        let offer_side = move |peers| {
+            if let Err(err) = offered.set_audience(Audience::Peers(peers)) {
+                warn!(error = %err, "could not offer the call side");
+            }
+        };
         let inner = Arc::new(Inner {
             node: node.clone(),
-            _side: Box::new(side.clone()),
-            audience,
+            offer_side: Box::new(offer_side),
             ringing: Watchable::new(BTreeSet::new()),
             closed: CancellationToken::new(),
             state: Mutex::new(CallState::default()),
@@ -319,9 +320,8 @@ impl<B> CallService<B> {
         if self.inner.closed.is_cancelled() {
             return;
         }
-        let mut audience = self.inner.audience.get();
-        if audience.insert(peer) {
-            self.inner.audience.set(audience).ok();
+        if state.audience.insert(peer) {
+            (self.inner.offer_side)(state.audience.clone());
         }
         // A session that is closing does not count, or a ring right after a
         // hang-up would skip the redial.

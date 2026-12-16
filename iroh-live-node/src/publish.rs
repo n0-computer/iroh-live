@@ -1,7 +1,6 @@
 //! Publications: a broadcast created at a path in the route table, for an audience.
 
 use std::{
-    collections::BTreeSet,
     fmt,
     sync::{Arc, Weak},
     time::Instant,
@@ -15,10 +14,9 @@ use moq_net::{
 };
 use n0_error::{AnyError, e};
 use n0_future::task::AbortOnDropHandle;
-use n0_watcher::Watcher;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument, debug, debug_span, info};
+use tracing::{debug, info};
 
 use crate::{
     BroadcastTicket, Error, LivePaths, Node, PathConvention, PeerGroupId,
@@ -111,7 +109,9 @@ impl<'a> PublishBuilder<'a> {
         builder
     }
 
-    /// Shows the broadcast to `audience`, such as a set of peers the caller keeps changing.
+    /// Shows the broadcast to `audience`, such as a set of peers.
+    ///
+    /// [`Publication::set_audience`] changes it later.
     ///
     /// On a [`PeerGroup::publish`] builder it replaces the peer group, so the
     /// name goes where the node's convention puts it.
@@ -387,10 +387,6 @@ impl<B> Publication<B> {
     /// audience do not match: a path under a peer group's root takes only
     /// that peer group's audience, and a peer group's audience only a path
     /// under its root. The audience then stays as it was.
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside a Tokio runtime.
     pub fn set_audience(&self, audience: Audience) -> Result<(), Error> {
         let core = &self.inner.core;
         let Some(shared) = core.shared.upgrade() else {
@@ -404,14 +400,6 @@ impl<B> Publication<B> {
         let Some(entry) = state.publications.get_mut(&core.id) else {
             return Ok(());
         };
-        entry.audience_generation += 1;
-        entry.peers_task = peers_task(
-            &audience,
-            core.id,
-            entry.audience_generation,
-            &entry.path,
-            &core.shared,
-        );
         entry.peer_group = peer_group_of(&audience);
         let audience = state.audience_kind(&audience);
         state.set_audience(core.id, audience);
@@ -456,67 +444,6 @@ impl WeakPublication {
     pub fn is_withdrawn(&self) -> bool {
         self.core.is_withdrawn()
     }
-}
-
-/// Returns a task that re-authorizes the node's links as a `Peers` set changes.
-///
-/// `None` for any other audience. A `PeerGroup` audience follows the member
-/// list in the node's registry, which needs no task. Holds the node weakly,
-/// since the task lives in the state it updates. `generation` is the
-/// publication's audience generation the task was started for.
-fn peers_task(
-    audience: &Audience,
-    id: u64,
-    generation: u64,
-    path: &Path,
-    shared: &Weak<Shared>,
-) -> Option<AbortOnDropHandle<()>> {
-    let Audience::Peers(set) = audience else {
-        return None;
-    };
-    let set = set.clone();
-    let shared = shared.clone();
-    let span = debug_span!("audience", %path, generation);
-    let task = async move {
-        let mut peers = set.watch();
-        // Applied once up front too, for a change made while publishing.
-        let mut current = peers.get();
-        loop {
-            {
-                let Some(shared) = shared.upgrade() else {
-                    return;
-                };
-                let mut state = shared.state.lock().expect("poisoned");
-                if !apply_peers(&mut state, id, generation, current) {
-                    return;
-                }
-            }
-            // This task holds `set`, so the watcher stays connected.
-            let Ok(next) = peers.updated().await else {
-                return;
-            };
-            current = next;
-        }
-    };
-    Some(AbortOnDropHandle::new(tokio::spawn(task.instrument(span))))
-}
-
-/// Sets publication `id`'s audience to `peers`, for the peers task of `generation`.
-///
-/// Returns `false`, and changes nothing, once the publication is gone or a
-/// later [`Publication::set_audience`] replaced that task. The task then
-/// ends: it may have been aborted while it waited on the lock.
-fn apply_peers(state: &mut State, id: u64, generation: u64, peers: BTreeSet<EndpointId>) -> bool {
-    let Some(entry) = state.publications.get(&id) else {
-        return false;
-    };
-    if entry.audience_generation != generation {
-        debug!(path = %entry.path, generation, "audience replaced, peers task ends");
-        return false;
-    }
-    debug!(path = %entry.path, generation, peers = peers.len(), "audience peers set");
-    state.set_audience(id, ResolvedAudience::Peers(peers));
-    true
 }
 
 /// Publishes a broadcast at `path`, for [`PublishBuilder::build_with`].
@@ -572,8 +499,6 @@ where
             publication,
             audience: audience_kind,
             peer_group: peer_group_of(&audience),
-            peers_task: peers_task(&audience, id, 0, &path, &weak),
-            audience_generation: 0,
             _closed_task: AbortOnDropHandle::new(closed_task),
             withdrawn: withdrawn.clone(),
         },
@@ -700,6 +625,8 @@ pub(crate) fn check_path(path: &Path) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use iroh::SecretKey;
     use n0_watcher::Watcher;
 
@@ -918,40 +845,6 @@ mod tests {
         let path = cam.path().clone();
         drop(cam);
         assert!(!publications.get().contains(&path));
-        node.shutdown().await;
-    }
-
-    /// A peers task that `set_audience` replaced cannot write its old set back.
-    ///
-    /// Aborting the task does not stop one that already waits on the lock, so
-    /// this calls the step it takes under the lock with its old generation.
-    #[tokio::test]
-    async fn a_replaced_peers_task_does_not_restore_its_set() {
-        let node = node(NodeConfig::default()).await;
-        let (revoked, kept) = (
-            SecretKey::generate().public(),
-            SecretKey::generate().public(),
-        );
-        let old = BTreeSet::from([revoked, kept]);
-        let publication: Publication = node
-            .publish("cam")
-            .audience(Audience::peers(old.clone()))
-            .build()
-            .expect("publish");
-        let new = BTreeSet::from([kept]);
-        publication
-            .set_audience(Audience::peers(new.clone()))
-            .expect("outside any peer group");
-
-        let id = publication.inner.core.id;
-        {
-            let mut state = node.shared.state.lock().expect("poisoned");
-            assert!(!apply_peers(&mut state, id, 0, old), "the old task wrote");
-            assert_eq!(
-                state.publications[&id].audience,
-                ResolvedAudience::Peers(new)
-            );
-        }
         node.shutdown().await;
     }
 }

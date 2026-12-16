@@ -906,13 +906,8 @@ async fn try_read_counter(broadcast: &broadcast::Consumer) -> Option<u64> {
 async fn a_direct_read_ends_once_the_publisher_withdraws_the_path() {
     let alice = Peer::spawn().await;
     let bob = Peer::spawn().await;
-    let audience = n0_watcher::Watchable::new(std::collections::BTreeSet::from([bob.id()]));
-    let publication = publish(
-        &alice.node,
-        alice.path("cam"),
-        Audience::Peers(audience.clone()),
-    )
-    .expect("publish");
+    let publication =
+        publish(&alice.node, alice.path("cam"), Audience::peers([bob.id()])).expect("publish");
 
     let direct = step(
         "bob reads alice directly",
@@ -925,7 +920,9 @@ async fn a_direct_read_ends_once_the_publisher_withdraws_the_path() {
     .expect("the direct subscribe failed");
     read_counter(&direct.broadcast()).await;
 
-    audience.set(Default::default()).ok();
+    publication
+        .set_audience(Audience::peers([]))
+        .expect("outside any peer group");
     step("the read ends with the offer", direct.closed()).await;
     assert!(
         direct.broadcast().is_closed(),
