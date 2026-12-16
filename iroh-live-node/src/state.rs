@@ -39,8 +39,6 @@ pub(crate) struct State {
     next_id: u64,
     /// The ownership rule that [`clamp`](Self::clamp) applies to every grant.
     paths: Arc<dyn PathConvention>,
-    /// Whether an admitted peer also publishes at the paths it owns.
-    publish_own_paths: bool,
     pub(crate) publications: BTreeMap<u64, PublicationEntry>,
     /// The paths of [`publications`](Self::publications), for `Node::published_paths`.
     pub(crate) published: Watchable<BTreeSet<Path>>,
@@ -64,7 +62,7 @@ pub(crate) struct State {
 #[cfg(test)]
 impl Default for State {
     fn default() -> Self {
-        Self::new(Arc::new(LivePaths::default()), false)
+        Self::new(Arc::new(LivePaths::default()))
     }
 }
 
@@ -232,11 +230,10 @@ impl LinkEntry {
 
 impl State {
     /// Returns an empty state under the ownership rule `paths`.
-    pub(crate) fn new(paths: Arc<dyn PathConvention>, publish_own_paths: bool) -> Self {
+    pub(crate) fn new(paths: Arc<dyn PathConvention>) -> Self {
         Self {
             next_id: 0,
             paths,
-            publish_own_paths,
             publications: BTreeMap::new(),
             published: Watchable::default(),
             links: BTreeMap::new(),
@@ -441,15 +438,11 @@ impl State {
     /// Inside the domain, the convention's domain and every peer group's
     /// root, only the paths `peer` owns remain. Outside it the grant stays as
     /// it is (see [`clamp_publish`](moq_ext_access::clamp_publish)). Before the
-    /// cut, `peer` gains its own paths when `publish_own_paths` is set, and a
-    /// peer group member gains its paths under the root and reads of the
-    /// whole root.
+    /// cut, a peer group member gains its paths under the root and reads of
+    /// the whole root.
     pub(crate) fn clamp(&self, peer: &EndpointId, mut grant: Grant) -> Grant {
         let mut domain = self.paths.domain();
         let mut own = self.paths.owned_paths_in_domain(peer, &Prefixes::all());
-        if self.publish_own_paths {
-            grant.publish.extend(own.iter().cloned());
-        }
         for peer_group in self.peer_groups.values() {
             let root = peer_group.paths.domain();
             if peer_group.members.contains(peer) {
@@ -471,11 +464,6 @@ impl State {
         }
         grant.publish = clamped;
         grant
-    }
-
-    /// Returns whether every admitted peer publishes at its own paths, as on any node outside the media relay role.
-    pub(crate) fn publishes_own_paths(&self) -> bool {
-        self.publish_own_paths
     }
 
     /// Adds one claim on `path` for `peer`, and widens the peer's links to it.
@@ -985,10 +973,10 @@ mod tests {
     }
 
     #[test]
-    fn own_paths_outside_the_domain_are_never_granted() {
-        let state = State::new(Arc::new(Stray), true);
+    fn a_domain_grant_keeps_no_owned_path_outside_the_domain() {
+        let state = State::new(Arc::new(Stray));
         let peer = SecretKey::generate().public();
-        let grant = state.clamp(&peer, Grant::subscribe_only());
+        let grant = state.clamp(&peer, Grant::publish_under(state.paths.domain()));
         assert!(
             grant.allows_publish(&format!("live/{peer}/cam")),
             "{grant:?}"

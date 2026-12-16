@@ -57,7 +57,7 @@ async fn decided_grant_reports_the_policy_grant_not_the_session_grant() {
     let granted = session.grant();
     assert!(granted.allows_publish(&format!("live/{}/cam", bob.id())));
     assert!(!granted.allows_publish(&format!("live/{}/cam", alice.id())));
-    // Bob's default policy lets alice subscribe, and adds her own paths after it decides.
+    // Bob's default policy lets alice subscribe and publish nothing.
     let at_bob = step("bob registers alice", async {
         loop {
             if let Some(grant) = bob.node.decided_grant(alice.id()) {

@@ -219,10 +219,9 @@ pub struct HeldClaim(
     #[allow(dead_code, reason = "held for its drop")] Option<crate::claim::PathClaim>,
 );
 
-/// Lets `peer` publish `path` into `node`, as a read does on a node in the media relay role.
+/// Lets `peer` publish `path` into `node`, as a read of the path does.
 ///
-/// A claim needs a node in the media relay role, which turns own paths off.
-/// Elsewhere, and for `node` itself, it holds nothing.
+/// For `node` itself it holds nothing.
 ///
 /// # Errors
 ///

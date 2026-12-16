@@ -76,9 +76,9 @@ impl Session {
     /// Returns what the peer may do on this session.
     ///
     /// That is the grant the policy decided for this session, cut to the
-    /// node's ownership rule. On a node in the
-    /// [media relay role](crate::NodeConfig::with_media_relay_role) it also
-    /// holds the paths of live subscriptions to the peer's own paths. It is [`Grant::nothing`] after a
+    /// node's ownership rule, plus the paths of live subscriptions to paths
+    /// the peer owns, which [`Node::subscribe`](crate::Node::subscribe)
+    /// describes. It is [`Grant::nothing`] after a
     /// rejection, once the grant expired, and once the session has ended.
     #[must_use]
     pub fn grant(&self) -> Grant {

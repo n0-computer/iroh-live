@@ -268,8 +268,8 @@ impl IntoFuture for SubscribeBuilder<'_> {
                 root,
                 redial: self.redial,
             };
-            // On a node in the media relay role, which turns own paths off,
-            // the read lets its publisher announce the one path it reads.
+            // The read lets its publisher announce the one path it reads, for
+            // as long as it reads, including while it waits for the path.
             let claim = match mode.publisher() {
                 Some(peer) if owns_path(&*shared.paths, &peer, path.as_str()) => {
                     node.claim_path(peer, &path)?

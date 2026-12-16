@@ -1,9 +1,8 @@
 //! Path claims, which let a peer publish the one path this node reads from it.
 //!
-//! Every admitted peer publishes at its own paths, so a read needs no claim,
-//! except on a node in the media relay role, which turns own paths off. There
-//! a read of a path its publisher owns claims that path for as long as it
-//! reads.
+//! A peer announces into a node only what its grant allows. A read of a path
+//! its publisher owns claims that path for the publisher for as long as it
+//! reads, so two nodes read each other whatever their policies grant.
 
 use std::sync::{Arc, Weak};
 
@@ -42,8 +41,7 @@ impl Drop for PathClaim {
 impl Node {
     /// Lets `peer` publish at `path`, which it owns, for as long as the returned claim lives.
     ///
-    /// Returns `None` where no claim is needed: on a node whose peers publish
-    /// at their own paths, and for this node itself. The claim covers every
+    /// Returns `None` for this node itself, which needs no claim. The claim covers every
     /// path beneath `path` too, and widens every session with the peer,
     /// including sessions that start later.
     ///
@@ -57,10 +55,10 @@ impl Node {
         if self.shared.shutdown.is_cancelled() {
             return Err(e!(Error::ShutDown));
         }
-        let mut state = self.shared.state.lock().expect("poisoned");
-        if peer == self.shared.id || state.publishes_own_paths() {
+        if peer == self.shared.id {
             return Ok(None);
         }
+        let mut state = self.shared.state.lock().expect("poisoned");
         match state.claim_path(peer, path) {
             Ok(()) => {}
             Err(ClaimRefused::Closed) => return Err(e!(Error::ShutDown)),

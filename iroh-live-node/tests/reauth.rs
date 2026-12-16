@@ -42,9 +42,8 @@ async fn an_expiring_authorization_narrows_the_live_session() {
     // before bob's announcement arrives.
     let expiring = Arc::new(AtomicBool::new(false));
     let arm = expiring.clone();
-    // Without own paths, so the session grant is the policy's alone.
-    let alice = Peer::bare(NodeConfig::default().with_media_relay_role().with_policy(
-        policy::from_fn(move |request: &PeerRequest| {
+    let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
+        move |request: &PeerRequest| {
             seen.lock().expect("poisoned").push(request.event());
             match request.event() {
                 Event::Connect => Ok(board()),
@@ -54,8 +53,8 @@ async fn an_expiring_authorization_narrows_the_live_session() {
                 }),
                 Event::Reauthorize => Ok(Grant::subscribe_only()),
             }
-        }),
-    ))
+        },
+    )))
     .await;
     let bob = Peer::spawn().await;
     // A path bob does not own, so no read claims it for him.
@@ -588,7 +587,7 @@ async fn an_expired_authorization_narrows_before_a_slow_answer() {
     .await
     .expect("the grant lapses at expiry, before the application answers");
     eventually("the application's answer applies", || {
-        session.grant() == common::own_paths(bob.id())
+        session.grant() == Grant::subscribe_only()
     })
     .await;
 

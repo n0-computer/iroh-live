@@ -668,12 +668,12 @@ async fn a_session_waits_for_its_peer_past_an_impostor_that_announced_first() {
 
 /// A peer that announces more paths than a peer session may hold loses the session.
 ///
-/// Every admitted peer may announce its own paths, so a peer session holds
-/// at most 1,024 announcements, not moq's default of 100,000.
+/// A peer session holds at most 1,024 announcements, not moq's default of
+/// 100,000, even for a peer the policy lets publish at all its own paths.
 #[tokio::test]
 #[traced_test]
 async fn a_peer_past_the_announcement_limit_loses_its_session() {
-    let alice = Peer::bare(NodeConfig::default()).await;
+    let alice = Peer::spawn().await;
     let carol = Peer::spawn().await;
     let published = origin(11);
     let _routes: Vec<_> = (0..1_025)
@@ -703,7 +703,7 @@ async fn a_peer_past_the_announcement_limit_loses_its_session() {
 #[tokio::test]
 #[traced_test]
 async fn a_dialed_peer_past_the_announcement_limit_loses_its_session() {
-    let alice = Peer::bare(NodeConfig::default()).await;
+    let alice = Peer::spawn().await;
     let carol = iroh::Endpoint::builder(iroh_live_node::MinimalPreset)
         .address_lookup(test_util::lookup().clone())
         .alpns(vec![iroh_live_node::ALPN.to_vec()])

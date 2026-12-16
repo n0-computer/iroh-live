@@ -90,12 +90,18 @@
 //! reads a peer's broadcast must let that peer publish it. The node's
 //! [`policy`] decides the grant when a session opens, in either direction,
 //! and again when the grant expires and on [`Node::reauthorize`]. Without a
-//! policy, every peer may read anything. Every admitted peer also publishes
-//! at its own paths, such as `live/<its id>/...`, whatever the policy
-//! grants, so two nodes on the default config read each other with no
-//! further setting. The node then cuts what the grant lets a peer publish
-//! down to the ownership rule: inside `live/`, only the peer's own paths
-//! remain, so one peer never stands in for another.
+//! policy, every peer may read anything and publish nothing. The node then
+//! cuts what the grant lets a peer publish down to the ownership rule: inside
+//! `live/`, only the peer's own paths remain, so one peer never stands in for
+//! another.
+//!
+//! Reading a peer's path lets the peer publish it. Unless it reads from media
+//! relays only, a subscription to `live/<bob>/camera` adds that path to Bob's
+//! grant for as long as the subscription lives, so two nodes on the default
+//! config read each other with no further setting, and a peer announces
+//! nothing into a node that the node does not read or its policy does not
+//! grant. A read lets a peer publish only at paths the peer owns, so it never
+//! lets one peer stand in for another.
 //!
 //! The [`Audience`] of a publication says who sees it: every peer whose grant
 //! lets it read the path ([`Audience::Granted`], the default), a set of

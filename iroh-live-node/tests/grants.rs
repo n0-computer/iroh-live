@@ -1,5 +1,5 @@
-//! Grants and path claims: what a peer may publish into a node, and how a read on a node in the
-//! media relay role widens its publisher's grant to the path it reads.
+//! Grants and path claims: what a peer may publish into a node, and how a read widens its
+//! publisher's grant to the path it reads.
 
 mod common;
 
@@ -23,27 +23,20 @@ use moq_net::{Path, Prefix, Prefixes};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
-/// Returns a node in the media relay role, whose default policy lets every peer subscribe and publish nothing.
-///
-/// Such a node grants no own paths, so its reads claim their paths.
+/// Returns a node whose default policy lets every peer subscribe and publish nothing.
 async fn viewer() -> Peer {
-    Peer::bare(NodeConfig::default().with_media_relay_role()).await
+    Peer::bare(NodeConfig::default()).await
 }
 
-/// Returns a node in the media relay role whose policy grants what `current` holds.
+/// Returns a node whose policy grants what `current` holds.
 ///
 /// While `current` holds `None`, the policy grants [`common::own_paths`].
 async fn switchable(current: Arc<Mutex<Option<Grant>>>) -> Peer {
-    switchable_with(NodeConfig::default().with_media_relay_role(), current).await
-}
-
-/// Returns a node with `config` whose policy grants what `current` holds.
-async fn switchable_with(config: NodeConfig, current: Arc<Mutex<Option<Grant>>>) -> Peer {
     let policy = policy::from_fn(move |request: &PeerRequest| {
         let grant = current.lock().expect("poisoned").clone();
         Ok(grant.unwrap_or_else(|| common::own_paths(*request.peer())))
     });
-    Peer::bare(config.with_policy(policy)).await
+    Peer::bare(NodeConfig::default().with_policy(policy)).await
 }
 
 /// Returns the grant `node`'s policy gave the peer of `session`, without its claims.
@@ -205,8 +198,118 @@ async fn a_default_viewer_claims_only_what_the_publisher_owns() {
 
     let err = step("refused", bob.node.subscribe(&shared).from(alice.id()))
         .await
-        .expect_err("the default grant lets alice publish nothing beside her own paths");
+        .expect_err("the default grant lets alice publish nothing");
     assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A default node takes no announcement it does not read, from a session it accepted or dialed.
+#[tokio::test]
+#[traced_test]
+async fn a_default_node_takes_no_announcement_it_does_not_read() {
+    let alice = Peer::spawn().await;
+    let carol = Peer::spawn().await;
+    let bob = viewer().await;
+    let from_alice = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let from_carol = publish(&carol.node, carol.path("cam"), Audience::Granted).expect("publish");
+    let mut to_alice = bob.node.route_table().announced();
+    let mut to_carol = bob.node.route_table().announced();
+
+    step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("connect");
+    let accepted = step("bob accepts", session_with(&bob.node, alice.id())).await;
+    let dialed = step("bob dials carol", bob.node.connect(carol.endpoint.addr()))
+        .await
+        .expect("connect");
+    for session in [&accepted, &dialed] {
+        assert!(session.grant().publish.is_empty(), "{:?}", session.grant());
+    }
+    stays_pending(
+        "alice's broadcast reached bob unasked",
+        Duration::from_millis(500),
+        announced(&mut to_alice, from_alice.path().as_str()),
+    )
+    .await;
+    stays_pending(
+        "carol's broadcast reached bob unasked",
+        Duration::from_millis(500),
+        announced(&mut to_carol, from_carol.path().as_str()),
+    )
+    .await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// Two nodes on the default config read each other over one session.
+#[tokio::test]
+#[traced_test]
+async fn two_default_nodes_read_each_other() {
+    let (alice, bob) = (viewer().await, viewer().await);
+    let alice_cam = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let bob_cam = publish(&bob.node, bob.path("cam"), Audience::Granted).expect("publish");
+
+    let at_bob = step("bob reads alice", bob.node.subscribe(alice_cam.path()))
+        .await
+        .expect("bob subscribes");
+    let at_alice = step("alice reads bob", alice.node.subscribe(bob_cam.path()))
+        .await
+        .expect("alice subscribes");
+    reading(&at_bob.broadcast()).await;
+    reading(&at_alice.broadcast()).await;
+    let session = at_bob.session().expect("a session");
+    assert_eq!(
+        session.grant().publish,
+        Prefixes::from(
+            alice_cam
+                .path()
+                .as_str()
+                .parse::<Prefix>()
+                .expect("a prefix")
+        ),
+        "alice may publish only what bob reads"
+    );
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A read on a default node lets its publisher announce the path over a session the node accepted.
+#[tokio::test]
+#[traced_test]
+async fn a_read_widens_a_session_bob_accepted() {
+    let alice = Peer::spawn().await;
+    let bob = viewer().await;
+    let publication = publish(&alice.node, alice.path("cam"), Audience::Granted).expect("publish");
+    let session = step("dial", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("alice dials bob");
+    assert_eq!(session.direction(), Direction::Dialed);
+    // Alice's dial returns before bob registers his side, and a subscribe that
+    // finds no session with alice dials one of its own.
+    let accepted = step("bob accepts", session_with(&bob.node, alice.id())).await;
+    assert_eq!(accepted.direction(), Direction::Accepted);
+    assert!(!accepted.grant().allows_publish(publication.path().as_str()));
+
+    let subscription = step("subscribe", bob.node.subscribe(publication.path()))
+        .await
+        .expect("subscribe over the accepted session");
+    assert!(accepted.grant().allows_publish(publication.path().as_str()));
+    reading(&subscription.broadcast()).await;
+    assert_eq!(
+        subscription.session().expect("a session").direction(),
+        Direction::Accepted
+    );
+
+    drop(subscription);
+    eventually("the grant narrows once the read ends", || {
+        !accepted.grant().allows_publish(publication.path().as_str())
+    })
+    .await;
 
     alice.shutdown().await;
     bob.shutdown().await;
@@ -387,10 +490,8 @@ async fn reauthorize_decides_every_session_of_the_peer() {
     for _ in 0..PAIRS {
         let alice_grant = Arc::new(Mutex::new(None));
         let bob_grant = Arc::new(Mutex::new(None));
-        // Both nodes accept, so neither is in the media relay role, and each
-        // grant below keeps the peer's own paths, which such a node always adds.
-        let alice = switchable_with(NodeConfig::default(), alice_grant.clone()).await;
-        let bob = switchable_with(NodeConfig::default(), bob_grant.clone()).await;
+        let alice = switchable(alice_grant.clone()).await;
+        let bob = switchable(bob_grant.clone()).await;
         let (at_alice, at_bob) = step("both dial at once", async {
             tokio::join!(
                 alice.node.connect(bob.endpoint.addr()),
@@ -411,15 +512,10 @@ async fn reauthorize_decides_every_session_of_the_peer() {
             assert_eq!(first.grant(), common::own_paths(peer.id()));
             assert_eq!(first.grant(), second.grant());
 
-            let own = format!("live/{}", peer.id());
-            let nothing_else = Grant::nothing()
-                .with_publish_prefix(&own)
-                .expect("a prefix");
             let studio = Grant::subscribe_only()
                 .with_publish_prefix("studio")
-                .and_then(|grant| grant.with_publish_prefix(&own))
                 .expect("a prefix");
-            for grant in [nothing_else, studio] {
+            for grant in [Grant::nothing(), studio] {
                 *policy_grant.lock().expect("poisoned") = Some(grant.clone());
                 node.node.reauthorize(peer.id());
                 eventually("both sessions take the new grant", || {
@@ -795,8 +891,6 @@ async fn a_policy_grant_holds_in_both_directions() {
                 .expect("prefix"),
         )
     };
-    // The session grant adds the peer's own paths to what the policy decides.
-    let session_grant = |peer: &iroh::EndpointId| fleet(peer).union(&common::own_paths(*peer));
     let alice = Peer::bare(NodeConfig::default().with_policy(policy::from_fn(
         move |request: &PeerRequest| Ok(fleet(request.peer())),
     )))
@@ -825,7 +919,7 @@ async fn a_policy_grant_holds_in_both_directions() {
     .expect("the policy lets bob publish under fleet");
     let session = from_bob.session().expect("a session");
     assert_eq!(session.direction(), Direction::Dialed);
-    assert_eq!(session.grant(), session_grant(&bob.id()));
+    assert_eq!(session.grant(), fleet(&bob.id()));
     assert_eq!(alice.node.decided_grant(bob.id()), Some(fleet(&bob.id())));
     reading(&from_bob.broadcast()).await;
 
@@ -842,7 +936,7 @@ async fn a_policy_grant_holds_in_both_directions() {
     )
     .await;
     assert_eq!(accepted.direction(), Direction::Accepted);
-    assert_eq!(accepted.grant(), session_grant(&carol.id()));
+    assert_eq!(accepted.grant(), fleet(&carol.id()));
     assert_eq!(
         alice.node.decided_grant(carol.id()),
         Some(fleet(&carol.id()))

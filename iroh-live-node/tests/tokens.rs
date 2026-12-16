@@ -209,7 +209,7 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
     let dialed = step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("a dial carries no token, so the fallback admits");
-    assert_eq!(dialed.grant(), common::own_paths(bob.id()));
+    assert_eq!(dialed.grant(), Grant::subscribe_only());
 
     // Bob's device opens a session of its own with the chain.
     let tokened = Node::new(bob.endpoint.clone(), NodeConfig::default());
@@ -238,11 +238,7 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
     .await;
     let with_token = with_token().expect("the session with the chain");
     assert!(with_token.grant().allows_publish("spaces/alice/bob/cam"));
-    assert_eq!(
-        dialed.grant(),
-        common::own_paths(bob.id()),
-        "the dial stays"
-    );
+    assert_eq!(dialed.grant(), Grant::subscribe_only(), "the dial stays");
 
     let before = decisions.load(Ordering::SeqCst);
     alice.node.reauthorize(bob.id());
@@ -254,7 +250,7 @@ async fn a_token_widens_only_its_own_session_and_survives_a_reauthorize() {
         with_token.grant().allows_publish("spaces/alice/bob/cam"),
         "the re-decide verified the chain again"
     );
-    assert_eq!(dialed.grant(), common::own_paths(bob.id()));
+    assert_eq!(dialed.grant(), Grant::subscribe_only());
 
     tokened.shutdown().await;
     alice.shutdown().await;

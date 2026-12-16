@@ -856,14 +856,12 @@ async fn the_router_shuts_the_node_down() {
     alice.shutdown().await;
 }
 
-/// A peer publishes into a node without own paths only within its grant.
+/// A peer publishes into this node only within its grant, and the paths this node reads.
 #[tokio::test]
 #[traced_test]
 async fn a_grant_bounds_what_a_peer_publishes() {
     let queue = Queue::new(16);
-    // The media relay role turns own paths off, which would let bob publish
-    // all of `live/<bob>`.
-    let alice = Peer::with_config(queued(&queue).with_media_relay_role()).await;
+    let alice = Peer::with_config(queued(&queue)).await;
     let bob = Peer::spawn().await;
     let allowed = publish(&bob.node, bob.path("allowed"), Audience::Granted).expect("publish");
     let other = publish(&bob.node, bob.path("other"), Audience::Granted).expect("publish");
@@ -874,7 +872,6 @@ async fn a_grant_bounds_what_a_peer_publishes() {
             pending.admit(Grant::publish_under(within.clone()));
         }
     }));
-    // A node in the media relay role accepts no sessions, so alice dials.
     step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("connect");
@@ -986,14 +983,7 @@ async fn a_dial_grant_holds_from_the_start_and_widens_on_reauthorize() {
         let current = current.clone();
         policy::from_fn(move |_: &PeerRequest| Ok(current.lock().expect("poisoned").clone()))
     };
-    // The media relay role turns own paths off, which would let bob publish
-    // all of `live/<bob>`.
-    let alice = Peer::with_config(
-        NodeConfig::default()
-            .with_media_relay_role()
-            .with_policy(policy),
-    )
-    .await;
+    let alice = Peer::with_config(NodeConfig::default().with_policy(policy)).await;
 
     // Both cursors start before the dial, so they see whatever the session
     // lets into the table from its first moment.

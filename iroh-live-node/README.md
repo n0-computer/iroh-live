@@ -62,8 +62,9 @@ as moq-auth's path prefixes. `Audience` and `Grant` come from
 may read anything and publish nothing. The node then cuts every grant to its
 ownership rule, its path convention (`NodeConfig::with_paths`): inside the
 rule's domain, `live/` by default, a peer publishes only at its own paths,
-`live/<endpoint id>/...`, so no peer can stand in for another. The node adds
-those paths to what the policy grants, except in the media relay role.
+`live/<endpoint id>/...`, so no peer can stand in for another. Beyond its
+grant, a peer publishes only the paths the node reads from it, for as long as
+it reads, so two nodes on the default config read each other.
 
 moq enforces it on each live session: the node authorizes every session, dialed
 or accepted, for exactly the publications whose audience includes its peer, and

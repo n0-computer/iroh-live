@@ -136,10 +136,11 @@ pub(crate) async fn dial_session(
 
 /// Returns the bounds on what one peer session may make this node hold.
 ///
-/// Every admitted peer may announce its own paths, and an iroh identity costs
-/// nothing, so a peer session gets far tighter bounds than moq's defaults,
-/// which suit a relay mesh. A peer publishes a handful of broadcasts at its
-/// own paths, so 1,024 announcements leave two orders of magnitude of room.
+/// moq holds a slot for every path a peer announces, inside its grant or
+/// not, and an iroh identity costs nothing, so a peer session gets far
+/// tighter bounds than moq's defaults, which suit a relay mesh. A peer
+/// publishes a handful of broadcasts, so 1,024 announcements leave two
+/// orders of magnitude of room.
 /// 256 KiB of path bytes allows 256 bytes a path at the full count, and
 /// 4,096 tracks a dozen tracks for each of a few hundred broadcasts. A peer
 /// past the announcement bounds loses the session. Media relay links keep
