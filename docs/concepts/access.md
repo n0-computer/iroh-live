@@ -8,22 +8,24 @@ into it?
 ## What goes into `NodeConfig`
 
 Most programs need no setting at all. `NodeConfig::default()` lets every peer
-read everything and publish nothing into the node, and
-`Node::subscribe_ticket` lets a ticket's publisher publish its one path while
-the subscription lives.
+read everything, and publish into the node only what the node reads from it.
 
 | You | Put into `NodeConfig` |
 |---|---|
 | publish, or watch tickets | nothing |
 | push to a media relay, or have a media relay pull a broadcast ticket | nothing |
-| be rung for one-to-one calls | `with_publish_own_paths()`, since a caller publishes its side into this node |
+| be rung for one-to-one calls | nothing: a running `CallService` reads each peer's call side |
 | run rooms | nothing: each room's peer group grants its members their room paths |
 | name broadcasts with a convention of your own | `with_paths(convention)` |
 | admit only some peers, or ask a person | `with_policy(..)`, such as `Open(Grant::subscribe_only()).filter(..)` |
 
-`with_publish_own_paths()` lets each peer publish at the paths it owns: under
-`live/<its id>/` with the default convention. It adds those paths to
-whatever the policy grants, so it works with any policy.
+A subscription to a path its publisher owns, such as `live/<its id>/cam`
+with the default convention, lets the publisher publish that path for as
+long as the subscription lives, whatever the policy grants. So two default
+nodes read each other, and a peer announces nothing into a node that the
+node does not read, unless the policy grants more. That added path is a
+*claim*: a node holds at most 64 claimed paths, and 16 KiB of them, per
+peer.
 
 "Read everything" means every publication with the default audience. A
 broadcast that should reach only some peers uses an audience, below.
@@ -42,17 +44,18 @@ let config = NodeConfig::default()
     .with_policy(
         Open(Grant::subscribe_only())
             .filter(move |request| contacts.get().contains(request.peer())),
-    )
-    .with_publish_own_paths();
+    );
 ```
 
 The node then cuts every grant to its ownership rule, which is its
 convention, `live/<id>/...` by default. Inside the rule's *domain*, `live`
 for the live paths, a peer publishes only at its own paths, whatever the
-policy or a ticket claim grants. A grant prefix above the domain, such as the
+policy or a claim grants. A grant prefix above the domain, such as the
 empty prefix of `Grant::everything()`, keeps only the peer's own paths and
-loses everything else, since a prefix set cannot leave a subtree out. To let peers publish
-elsewhere, grant prefixes beside the domain, such as `studio`.
+loses everything else, since a prefix set cannot leave a subtree out. So a
+policy that grants the domain, `Grant::publish_under("live")`, lets each
+peer publish at all its own paths. To let peers publish elsewhere, grant
+prefixes beside the domain, such as `studio`.
 
 The node's [peer groups](peer-groups.md) add to what the policy grants. A
 member reads under its peer group's root and publishes at its own paths

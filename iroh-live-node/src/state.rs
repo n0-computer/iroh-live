@@ -39,8 +39,6 @@ pub(crate) struct State {
     next_id: u64,
     /// The ownership rule that [`clamp`](Self::clamp) applies to every grant.
     paths: Arc<dyn PathConvention>,
-    /// Whether an admitted peer also publishes at the paths it owns.
-    publish_own_paths: bool,
     pub(crate) publications: BTreeMap<u64, PublicationEntry>,
     /// The paths of [`publications`](Self::publications), for `Node::published_paths`.
     pub(crate) published: Watchable<BTreeSet<Path>>,
@@ -64,7 +62,7 @@ pub(crate) struct State {
 #[cfg(test)]
 impl Default for State {
     fn default() -> Self {
-        Self::new(Arc::new(LivePaths::default()), false)
+        Self::new(Arc::new(LivePaths::default()))
     }
 }
 
@@ -232,11 +230,10 @@ impl LinkEntry {
 
 impl State {
     /// Returns an empty state under the ownership rule `paths`.
-    pub(crate) fn new(paths: Arc<dyn PathConvention>, publish_own_paths: bool) -> Self {
+    pub(crate) fn new(paths: Arc<dyn PathConvention>) -> Self {
         Self {
             next_id: 0,
             paths,
-            publish_own_paths,
             publications: BTreeMap::new(),
             published: Watchable::default(),
             links: BTreeMap::new(),
@@ -387,6 +384,7 @@ impl State {
     }
 
     /// Returns the policy's grant of the newest session with `peer` that holds one, expired or not.
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn newest_grant(&self, peer: &EndpointId) -> Option<&Grant> {
         self.links
             .values()
@@ -440,15 +438,11 @@ impl State {
     /// Inside the domain, the convention's domain and every peer group's
     /// root, only the paths `peer` owns remain. Outside it the grant stays as
     /// it is (see [`clamp_publish`](moq_ext_access::clamp_publish)). Before the
-    /// cut, `peer` gains its own paths when `publish_own_paths` is set, and a
-    /// peer group member gains its paths under the root and reads of the
-    /// whole root.
+    /// cut, a peer group member gains its paths under the root and reads of
+    /// the whole root.
     pub(crate) fn clamp(&self, peer: &EndpointId, mut grant: Grant) -> Grant {
         let mut domain = self.paths.domain();
         let mut own = self.paths.owned_paths_in_domain(peer, &Prefixes::all());
-        if self.publish_own_paths {
-            grant.publish.extend(own.iter().cloned());
-        }
         for peer_group in self.peer_groups.values() {
             let root = peer_group.paths.domain();
             if peer_group.members.contains(peer) {
@@ -979,10 +973,10 @@ mod tests {
     }
 
     #[test]
-    fn own_paths_outside_the_domain_are_never_granted() {
-        let state = State::new(Arc::new(Stray), true);
+    fn a_domain_grant_keeps_no_owned_path_outside_the_domain() {
+        let state = State::new(Arc::new(Stray));
         let peer = SecretKey::generate().public();
-        let grant = state.clamp(&peer, Grant::subscribe_only());
+        let grant = state.clamp(&peer, Grant::publish_under(state.paths.domain()));
         assert!(
             grant.allows_publish(&format!("live/{peer}/cam")),
             "{grant:?}"
@@ -1356,7 +1350,7 @@ mod tests {
         assert_eq!(state.newest_grant(&peer), None);
     }
 
-    /// A ticket claim widens only a grant the policy stands behind, never a expired or rejected one.
+    /// A claim widens only a grant the policy stands behind, never an expired or rejected one.
     #[test]
     fn an_expired_or_rejected_session_loses_its_claims() {
         let mut state = State::default();
@@ -1613,7 +1607,7 @@ mod tests {
         }
     }
 
-    /// A ticket claim widens nothing at, under or above a peer group's root.
+    /// A claim widens nothing at, under or above a peer group's root.
     #[test]
     fn a_claim_never_widens_a_grant_under_a_peer_group_root() {
         let (host, member, outsider) = (

@@ -35,7 +35,7 @@ use iroh_live::{
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let endpoint = EndpointConfig::from_env()?.bind().await?;
-    let node = Node::new(endpoint.clone(), NodeConfig::default().with_publish_own_paths());
+    let node = Node::new(endpoint.clone(), NodeConfig::default());
     let router = node.mount(Router::builder(endpoint)).spawn();
 
     match std::env::args().nth(1) {
@@ -154,8 +154,9 @@ sessions, route table and relay links.
 
 ### Read a broadcast without media
 
-The default `NodeConfig` lets peers read anything and publish nothing, so
-this reader grants the publisher the prefix `demo`. The publishing side is
+The default `NodeConfig` lets peers read anything and publish only the paths
+the node reads that they own, and nobody owns `demo/hello`, so this reader
+grants the publisher the prefix `demo`. The publishing side is
 [`iroh-live/examples/moq_only.rs`](../../iroh-live/examples/moq_only.rs),
 which serves `demo/hello`:
 

@@ -212,3 +212,21 @@ impl PathOwnership<EndpointId> for StagePaths {
         (id.to_string() == peer && !name.is_empty()).then_some(id)
     }
 }
+
+/// A claim that [`claim`] took, which lets its peer publish its path until it drops.
+#[derive(Debug)]
+pub struct HeldClaim(
+    #[allow(dead_code, reason = "held for its drop")] Option<crate::claim::PathClaim>,
+);
+
+/// Lets `peer` publish `path` into `node`, as a read of the path does.
+///
+/// For `node` itself it holds nothing.
+///
+/// # Errors
+///
+/// Fails with [`Error::NotGranted`] once the peer holds 64 claimed paths or
+/// 16 KiB of them, and with [`Error::ShutDown`] once the node has shut down.
+pub fn claim(node: &Node, peer: iroh::EndpointId, path: &Path) -> Result<HeldClaim, Error> {
+    node.claim_path(peer, path).map(HeldClaim)
+}

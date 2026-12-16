@@ -66,8 +66,8 @@ path but not pull it gets the same mount without a pull, so it reads what
 the publisher pushed.
 
 Concurrent pulls for one ticket share one dial, so two browsers that arrive
-together open one upstream session. The media relay claims each pulled path
-through `Node::claim_path`, on a base grant of nothing. The session's grant then lets
+together open one upstream session. The pull node runs in the media relay
+role on a base grant of nothing, so each pull's read claims the pulled path. The session's grant then lets
 the publisher announce only the pulled paths, so the cluster carries only the
 broadcasts the tickets name. The media relay dials with that grant, which the
 session enforces from before its handshake, and a pull that joins a live

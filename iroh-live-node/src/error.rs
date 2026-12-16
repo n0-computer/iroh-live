@@ -107,9 +107,6 @@ pub enum Error {
         peer: EndpointId,
         publish_prefixes: moq_net::Prefixes,
     },
-    /// The peer does not own the path a claim names.
-    #[error("{} does not own {path}", peer.fmt_short())]
-    NotOwner { path: Path, peer: EndpointId },
     /// The read names a publisher other than the path's owner.
     ///
     /// Returned when [`SubscribeBuilder::from`](crate::SubscribeBuilder::from),
@@ -128,9 +125,6 @@ pub enum Error {
     /// a publisher, and on a read of this node's own path.
     #[error("a read of {path} never dials, so it cannot redial")]
     CannotRedial { path: Path },
-    /// The peer already holds as many claimed paths as the node allows.
-    #[error("too many claimed paths for {}", peer.fmt_short())]
-    TooManyClaims { peer: EndpointId },
     /// The path was not announced before its only link went away.
     #[error("{path} was not announced before the session ended")]
     NotAnnounced { path: Path },

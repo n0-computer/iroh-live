@@ -14,8 +14,8 @@
 //!   `live/<peer id>/cam`.
 //! - [`clamp_publish`]: cuts a publish grant down to the peer's own paths.
 //! - [`check_rule`]: checks a [`PathOwnership`] rule before a node uses it.
-//! - [`may_claim`]: reports whether a node may let a peer publish at a path
-//!   beyond its grant.
+//! - [`owns_path`]: reports whether a rule lists a path among a peer's own
+//!   paths.
 //! - [`MEDIA_RELAY_ROLE`]: marks a session that a media relay dials, which
 //!   passes what it reads on to its clients.
 //!
@@ -762,7 +762,7 @@ pub fn check_rule<P: PeerId>(
 ///
 /// Its domain is the prefix. Inside it [`clamp_publish`] cuts every publish
 /// grant to the peer's own paths, and no peer has any, so no grant lets a
-/// peer publish there and [`may_claim`] refuses every path there.
+/// peer publish there and [`owns_path`] holds for no path there.
 ///
 /// # Examples
 ///
@@ -791,20 +791,18 @@ impl<P: PeerId> PathOwnership<P> for Reserved {
     }
 }
 
-/// Reports whether `rule` lets `peer` claim `path`.
+/// Reports whether `rule` lists `path` among `peer`'s own paths, anywhere.
 ///
-/// A node claims a path for a peer to let the peer publish there beyond its
-/// grant. A media relay does so for the publisher of a broadcast ticket it
-/// pulls, such as `live/<publisher>/cam`. The rule must name `peer` the
-/// [owner](PathOwnership::owner_of) of `path`, and `path` must lie under the
-/// peer's [`owned_paths`](PathOwnership::owned_paths).
+/// The rule must name `peer` the [owner](PathOwnership::owner_of) of
+/// `path`, and `path` must lie under the peer's
+/// [`owned_paths`](PathOwnership::owned_paths) within every path. A media
+/// relay pulls a broadcast ticket only from the peer that owns its path in
+/// this sense, such as `live/<publisher>/cam`.
 ///
-/// The second condition leaves out the paths that only
-/// [`owned_paths`](PathOwnership::owned_paths) returns, such as a
-/// member's path under `rooms/<room id>`. A member publishes there over its
-/// own session, never through a claim.
+/// The second condition leaves out the own paths that need a root the
+/// caller names, such as a member's path under `rooms/<room id>`.
 #[must_use]
-pub fn may_claim<P: PeerId>(rule: &(impl PathOwnership<P> + ?Sized), peer: &P, path: &str) -> bool {
+pub fn owns_path<P: PeerId>(rule: &(impl PathOwnership<P> + ?Sized), peer: &P, path: &str) -> bool {
     rule.owner_of(path).as_ref() == Some(peer)
         && rule.owned_paths(peer, &Prefixes::all()).matches(path)
 }
@@ -1010,11 +1008,11 @@ mod tests {
     fn a_claim_needs_a_listed_own_path() {
         let rule = (Under("live"), EachRoot("rooms"));
         let bob = "bob".to_owned();
-        assert!(may_claim(&rule, &bob, "live/bob/cam"));
-        assert!(!may_claim(&rule, &"carol".to_owned(), "live/bob/cam"));
+        assert!(owns_path(&rule, &bob, "live/bob/cam"));
+        assert!(!owns_path(&rule, &"carol".to_owned(), "live/bob/cam"));
         assert_eq!(rule.owner_of("rooms/a/bob/cam"), Some(bob.clone()));
-        assert!(!may_claim(&rule, &bob, "rooms/a/bob/cam"));
-        assert!(!may_claim(&rule, &bob, "studio/bob/cam"));
+        assert!(!owns_path(&rule, &bob, "rooms/a/bob/cam"));
+        assert!(!owns_path(&rule, &bob, "studio/bob/cam"));
     }
 
     #[test]

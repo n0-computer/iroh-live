@@ -4,6 +4,7 @@ mod common;
 
 use std::{
     collections::BTreeSet,
+    future::IntoFuture,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -56,6 +57,55 @@ async fn the_documented_examples_work_on_default_configs() {
     .await
     .expect("subscribe");
     reading(&own.broadcast()).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A read over a given session waits on that session, and fails once it ends instead of dialing.
+#[tokio::test]
+#[traced_test]
+async fn a_read_over_a_session_never_dials() {
+    let alice = Peer::bare(NodeConfig::default()).await;
+    let bob = Peer::bare(NodeConfig::default()).await;
+    step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("connect");
+    let session = step("bob sees the session", session_with(&bob.node, alice.id())).await;
+    let path = bob.node.path_for(alice.id(), "camera").expect("a path");
+
+    // The read waits on the session for a path the peer publishes only later.
+    let read = bob
+        .node
+        .subscribe(path.clone())
+        .over(&session)
+        .into_future();
+    let read = tokio::spawn(read);
+    let _camera = publish(&alice.node, alice.path("camera"), Audience::Granted).expect("publish");
+    let subscription = step("the read resolves", read)
+        .await
+        .expect("the task")
+        .expect("subscribe");
+    reading(&subscription.broadcast()).await;
+    assert_eq!(subscription.session().as_ref(), Some(&session));
+
+    let err = step(
+        "a redial over a session",
+        bob.node.subscribe(path.clone()).over(&session).redial(),
+    )
+    .await
+    .expect_err("a read over a session redialed");
+    assert!(matches!(err, Error::CannotRedial { .. }), "{err:#}");
+
+    session.close(SessionError::Cancel.into());
+    let err = step(
+        "a read over the closed session",
+        bob.node.subscribe(path).over(&session),
+    )
+    .await
+    .expect_err("the read went over another session");
+    // A dial would have found alice's camera.
+    assert!(matches!(err, Error::NotAnnounced { .. }), "{err:#}");
 
     alice.shutdown().await;
     bob.shutdown().await;
@@ -856,7 +906,7 @@ async fn the_router_shuts_the_node_down() {
     alice.shutdown().await;
 }
 
-/// A peer publishes into this node only within its grant, and a subscribe outside it fails.
+/// A peer publishes into this node only within its grant, and the paths this node reads.
 #[tokio::test]
 #[traced_test]
 async fn a_grant_bounds_what_a_peer_publishes() {
@@ -872,10 +922,9 @@ async fn a_grant_bounds_what_a_peer_publishes() {
             pending.admit(Grant::publish_under(within.clone()));
         }
     }));
-    step("bob connects", bob.node.connect(alice.endpoint.addr()))
+    step("alice dials bob", alice.node.connect(bob.endpoint.addr()))
         .await
         .expect("connect");
-    step("alice sees bob", session_with(&alice.node, bob.id())).await;
 
     let subscription = step("within the grant", alice.node.subscribe(allowed.path()))
         .await
@@ -896,6 +945,26 @@ async fn a_grant_bounds_what_a_peer_publishes() {
     .await;
 
     alice.shutdown().await;
+    bob.shutdown().await;
+}
+
+/// A node in the media relay role refuses every session dialed to it and keeps no session with the peer.
+#[tokio::test]
+#[traced_test]
+async fn a_media_relay_node_refuses_an_accepted_session() {
+    let relay = Peer::bare(NodeConfig::default().with_media_relay_role()).await;
+    let bob = Peer::spawn().await;
+    common::dial_refused(step("bob dials", bob.node.connect(relay.endpoint.addr())).await).await;
+    assert!(!has_session_with(&relay.node, bob.id()));
+    // The node still dials out.
+    step(
+        "the relay dials bob",
+        relay.node.connect(bob.endpoint.addr()),
+    )
+    .await
+    .expect("connect");
+
+    relay.shutdown().await;
     bob.shutdown().await;
 }
 

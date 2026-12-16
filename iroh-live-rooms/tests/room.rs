@@ -257,9 +257,11 @@ async fn a_member_that_vanishes_is_marked_disconnected() {
         .expect("subscribe");
     wait_for_state(&room_b, "b sees a connected", connected(a, true)).await;
 
-    // The process ends without leaving the room.
-    peer_a.shutdown().await;
+    // The process ends without leaving the room: its endpoint closes under
+    // it. A shutdown would leave the room first, which removes the member.
+    peer_a.endpoint.close().await;
     drop(room_a);
+    drop(peer_a);
     let state = tokio::time::timeout(
         DISCONNECT_NOTICE,
         wait_for_state(&room_b, "b sees a disconnected", connected(a, false)),
@@ -698,24 +700,23 @@ async fn dropping_the_last_handle_leaves_the_room() {
     peer_b.shutdown().await;
 }
 
-/// `leave_all` waits for the leave of a room whose last handle dropped.
+/// The room service's shutdown waits for the leave of a room whose last handle dropped.
 ///
 /// A room clears its member list once it told the others, and drops its
-/// state once it stopped. A list still filled after `leave_all` would mean
-/// the shutdown that follows cuts the leave short.
+/// state once it stopped. A list still filled after the shutdown would mean
+/// it cut the leave short.
 #[tokio::test]
 #[traced_test]
-async fn leave_all_waits_for_a_dropped_room() {
+async fn shutdown_waits_for_a_dropped_room() {
     let (peer_a, room_a, peer_b, room_b) = two_peers_in_room().await;
     let (a, b) = (peer_a.id(), peer_b.id());
     wait_for_state(&room_a, "a sees b", |state| state.members.contains_key(&b)).await;
     let mut state_a = room_a.state();
 
     drop(room_a);
-    step("timed out leaving", peer_a.rooms.leave_all()).await;
+    step("timed out leaving", peer_a.rooms.shutdown()).await;
     let cleared = state_a.get().members.is_empty();
     assert!(cleared || !state_a.is_connected(), "a's leave is done");
-    peer_a.rooms.shutdown().await;
     wait_for_state(&room_b, "a is gone", |state| {
         !state.members.contains_key(&a)
     })

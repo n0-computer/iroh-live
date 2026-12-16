@@ -5,7 +5,7 @@ use std::sync::Arc;
 use iroh::{EndpointAddr, EndpointId, endpoint::Connection};
 use moq_net::{NodeId, SessionError, auth, origin};
 use n0_error::e;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::{
     ConnectOpts, Direction, Error, Grant, SessionRequest,
@@ -57,7 +57,7 @@ pub(crate) fn authorize_direct(
 ///
 /// That is the route table, tagged [`origin::Link::Peer`] and scoped to
 /// everything: the session's grant is the only gate, so a grant that
-/// widens later, as a ticket claim does, takes effect on the live session.
+/// widens later, as a claim does, takes effect on the live session.
 pub(crate) fn subscriber(shared: &Shared) -> origin::Producer {
     shared.table.clone().with_link(origin::Link::Peer)
 }
@@ -91,7 +91,7 @@ pub(crate) async fn dial_session(
     options: ConnectOpts,
 ) -> Result<SessionParts, Error> {
     let peer_id = peer.id;
-    let request = SessionRequest::new(options.path.as_deref().unwrap_or_default());
+    let request = SessionRequest::new("");
     let (grant, reauthorized) = authorize(&shared, peer_id, &request, Direction::Dialed)
         .await
         .map_err(|source| {
@@ -134,6 +134,31 @@ pub(crate) async fn dial_session(
     })
 }
 
+/// Returns the bounds on what one peer session may make this node hold.
+///
+/// moq holds a slot for every path a peer announces, inside its grant or
+/// not, and an iroh identity costs nothing, so a peer session gets far
+/// tighter bounds than moq's defaults, which suit a relay mesh. A peer
+/// publishes a handful of broadcasts, so 1,024 announcements leave two
+/// orders of magnitude of room.
+/// 256 KiB of path bytes allows 256 bytes a path at the full count, and
+/// 4,096 tracks a dozen tracks for each of a few hundred broadcasts. A peer
+/// past the announcement bounds loses the session. Media relay links keep
+/// moq's defaults, since they carry many publishers.
+///
+/// The bounds hold per session, for every peer whatever its grant, so a
+/// trusted peer with a wide grant hits them too. They do not cap how many
+/// sessions a peer, or all peers together, may open. moq applies the byte
+/// bound only on moq-lite-07, the one version the iroh transport speaks; a
+/// transport on another version would keep the count bound alone.
+pub(crate) fn peer_limits() -> moq_net::session::Limits {
+    let mut limits = moq_net::session::Limits::default();
+    limits.announces = 1_024;
+    limits.announce_bytes = 256 << 10;
+    limits.tracks = 4_096;
+    limits
+}
+
 /// Completes the MoQ handshake as the client, over a transport this node dialed.
 ///
 /// Offers `publish` to the peer within what `auth` authorizes and, if given,
@@ -155,6 +180,7 @@ pub(crate) async fn client_handshake(
     let mut client = moq_net::Client::new()
         .with_publisher(publish.clone())
         .with_peer_node(node_id(&peer))
+        .with_limits(peer_limits())
         .with_auth(auth);
     if let Some(subscriber) = subscriber {
         client = client.with_subscriber(subscriber);
@@ -169,22 +195,13 @@ pub(crate) async fn client_handshake(
     {
         client = client.with_token(token);
     }
-    if options.path.is_some() || media_relay_role {
-        let target = moq_ext_access::token::setup_url(options.path.as_deref().unwrap_or_default());
-        match url::Url::parse(&format!("moqt://iroh{target}")) {
-            Ok(mut url) => {
-                if media_relay_role {
-                    url.query_pairs_mut().append_pair(
-                        moq_ext_access::ROLE_QUERY_KEY,
-                        moq_ext_access::MEDIA_RELAY_ROLE,
-                    );
-                }
-                client = client.with_url(url);
-            }
-            Err(err) => {
-                warn!(error = %err, path = %target, "setup target is no valid URL, requesting the root")
-            }
-        }
+    if media_relay_role {
+        let mut url = url::Url::parse("moqt://iroh/").expect("a valid URL");
+        url.query_pairs_mut().append_pair(
+            moq_ext_access::ROLE_QUERY_KEY,
+            moq_ext_access::MEDIA_RELAY_ROLE,
+        );
+        client = client.with_url(url);
     }
     // The handshake waits for the peer's SETUP and its answer to the connection
     // credential. A peer that never sends it would hold the dial, and every

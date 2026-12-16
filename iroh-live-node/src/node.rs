@@ -57,8 +57,6 @@ pub struct NodeConfig {
     /// The convention that names this node's broadcasts, set by [`with_paths`](Self::with_paths).
     #[debug("{paths:?}")]
     paths: Arc<dyn PathConvention>,
-    /// Whether every admitted peer may also publish at its own paths, set by [`with_publish_own_paths`](Self::with_publish_own_paths).
-    publish_own_paths: bool,
     /// Whether every session this node dials is in the media relay role, set by [`with_media_relay_role`](Self::with_media_relay_role).
     media_relay_role: bool,
 }
@@ -70,7 +68,6 @@ impl Default for NodeConfig {
             decide_timeout: DECIDE_TIMEOUT,
             table: None,
             paths: Arc::new(LivePaths::default()),
-            publish_own_paths: false,
             media_relay_role: false,
         }
     }
@@ -79,14 +76,14 @@ impl Default for NodeConfig {
 impl NodeConfig {
     /// Returns this configuration with `policy` deciding which peers may connect, and their grants.
     ///
-    /// The node then cuts what a grant lets a peer publish down to its
+    /// The node cuts what a grant lets a peer publish down to its
     /// [ownership rule](Self::with_paths). With the default [`LivePaths`],
     /// [`Grant::everything`] lets a peer publish under `live/` only at
-    /// `live/<its id>/...`, and anywhere outside `live/` and the roots of
-    /// peer groups.
-    ///
-    /// A subscription to a peer's own path lets the peer publish there,
-    /// whatever the policy grants, as [`Node::subscribe`] describes.
+    /// `live/<its id>/...`, and anywhere outside `live/` and the roots of peer
+    /// groups. Beyond the grant, a peer publishes the paths this node reads
+    /// from it, as [`Node::subscribe`] describes, and a peer group member its
+    /// paths under the root. Whatever the grant, each peer session may hold
+    /// at most 1,024 announcements.
     ///
     /// The node asks it when it accepts a session, after the peer's MoQ
     /// SETUP, and before it dials a peer. A rejection closes an accepted
@@ -101,8 +98,8 @@ impl NodeConfig {
     /// session may do nothing until the new decision applies.
     ///
     /// Without one, the policy is [`policy::Open`] with
-    /// [`Grant::subscribe_only`]: every peer may subscribe to anything and
-    /// publish nothing.
+    /// [`Grant::subscribe_only`]: every peer may subscribe to anything, and
+    /// publishes only what this node reads from it.
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -127,7 +124,9 @@ impl NodeConfig {
     /// Returns this configuration with `table` as the node's route table, instead of a new one.
     ///
     /// Use it for a table that outlives the node, such as a media relay's
-    /// cluster origin. The caller runs its driver. The node serves its links
+    /// cluster origin. What peers announce into the node, which their grants
+    /// and this node's reads allow, enters the table and passes on to
+    /// whatever else reads it. The caller runs its driver. The node serves its links
     /// only the table's local view, which hides the routes of handles tagged
     /// [`Link::Peer`](origin::Link::Peer) or
     /// [`Link::Upstream`](origin::Link::Upstream).
@@ -143,8 +142,7 @@ impl NodeConfig {
     /// convention, [`LivePaths`] by default. The convention is also the node's
     /// *ownership rule*: inside its
     /// [domain](crate::PathOwnership::domain), such as `live/`, a peer may
-    /// publish only at the paths it owns, whatever the policy grants or a
-    /// [claim](Node::claim_path) asks for.
+    /// publish only at the paths it owns, whatever the policy grants.
     ///
     /// A convention names an owner for each of its paths. Publish at paths
     /// without an owner, such as a shared space that a token grants, with
@@ -184,17 +182,6 @@ impl NodeConfig {
         Ok(self)
     }
 
-    /// Returns this configuration with every admitted peer allowed to publish at the paths it owns.
-    ///
-    /// With the default [`LivePaths`] these are `live/<its id>/...`, added to
-    /// whatever the policy grants. A one-to-one call needs it, since the other
-    /// side publishes its half into this node.
-    #[must_use]
-    pub fn with_publish_own_paths(mut self) -> Self {
-        self.publish_own_paths = true;
-        self
-    }
-
     /// Returns this configuration for a node in the media relay role.
     ///
     /// A media relay passes what it reads on to other peers. Every session
@@ -204,9 +191,10 @@ impl NodeConfig {
     /// [`Audience::Granted`](crate::Audience::Granted) publications, never one
     /// meant for chosen peers or a peer group.
     ///
-    /// Only the sessions this node dials are marked. Peers that dial a node
-    /// in the media relay role still offer it everything their audiences
-    /// allow, so do not mount such a node on a router. A media relay that
+    /// Only the sessions this node dials are marked, since a peer that dials
+    /// in would be offered everything its audiences allow. So such a node
+    /// refuses every session it accepts, with
+    /// [`SessionError::Unauthorized`](moq_net::SessionError::Unauthorized). A media relay that
     /// pulls the broadcast a ticket names dials the publisher from a node in
     /// this role.
     #[must_use]
@@ -284,6 +272,8 @@ pub(crate) struct Shared {
     mounted: AtomicBool,
     /// Set once a publish has warned that no peer can connect.
     warned_unreachable: AtomicBool,
+    /// Set once a node in the media relay role has warned that it refused an accepted session.
+    pub(crate) warned_refused_accept: AtomicBool,
 }
 
 /// The node's tasks, kept apart from [`Shared`] so the tasks can hold it.
@@ -335,13 +325,14 @@ impl Node {
             reauth_notify: Notify::new(),
             paths: config.paths.clone(),
             table,
-            state: Mutex::new(State::new(config.paths, config.publish_own_paths)),
+            state: Mutex::new(State::new(config.paths)),
             sessions: Watchable::new(Vec::new()),
             actor: actor_tx,
             shutdown: CancellationToken::new(),
             done: Watchable::new(false),
             mounted: AtomicBool::new(false),
             warned_unreachable: AtomicBool::new(false),
+            warned_refused_accept: AtomicBool::new(false),
         });
         info!(id = %id.fmt_short(), node = %shared.table.node(), "moq node started");
         let shutdown = shared.shutdown.clone();
@@ -365,7 +356,9 @@ impl Node {
     /// Returns `router` with the node registered for [`ALPN`](crate::ALPN), so peers can connect.
     ///
     /// Without a router, or an accept loop of your own that hands connections
-    /// to the node, the endpoint refuses every incoming connection.
+    /// to the node, the endpoint refuses every incoming connection. A node in
+    /// the [media relay role](NodeConfig::with_media_relay_role) refuses
+    /// every session it accepts, so it has no use for a router.
     #[must_use]
     pub fn mount(&self, router: RouterBuilder) -> RouterBuilder {
         debug_assert_eq!(
@@ -373,6 +366,11 @@ impl Node {
             self.shared.id,
             "the router runs on another endpoint"
         );
+        if self.shared.media_relay_role {
+            warn!(
+                "a node in the media relay role is mounted, but it refuses every session it accepts"
+            );
+        }
         self.shared.mounted.store(true, Ordering::Relaxed);
         router.accept(crate::ALPN, self.clone())
     }
@@ -383,14 +381,21 @@ impl Node {
         self.shared.id
     }
 
-    /// Returns the grant the policy gave the newest session with `peer` that holds one.
-    ///
-    /// This is the policy's own decision, before the node adds the peer's
-    /// [claims](Self::claim_path) and applies its ownership rule. Base access
-    /// checks on [`Session::grant`] instead, which includes both and grants
-    /// nothing once the grant expires.
+    /// Reports whether the node is in the [media relay role](NodeConfig::with_media_relay_role).
     #[must_use]
-    pub fn policy_grant_for(&self, peer: EndpointId) -> Option<Grant> {
+    pub fn is_media_relay_role(&self) -> bool {
+        self.shared.media_relay_role
+    }
+
+    /// Returns the grant the policy decided for the newest session with `peer` that holds one.
+    ///
+    /// This is the policy's own decision, before the node adds the paths it
+    /// reads from the peer and applies its ownership rule. Outside tests, use
+    /// [`Session::grant`], which includes both and grants nothing once the
+    /// grant expires.
+    #[cfg(feature = "test-util")]
+    #[must_use]
+    pub fn decided_grant(&self, peer: EndpointId) -> Option<Grant> {
         self.shared
             .state
             .lock()
@@ -588,14 +593,17 @@ impl Node {
     /// for other callers.
     ///
     /// In MoQ the publisher offers its broadcast by publishing it into this
-    /// node, so the subscription lets it do so. When the publisher owns the
-    /// path under the node's convention, the subscription
-    /// [claims](Self::claim_path) the path for the publisher until the
-    /// subscription ends, even where the
-    /// [policy](crate::NodeConfig::with_policy) grants the publisher nothing. It
-    /// takes no claim with [`Via::Relays`], or under a peer group's root,
-    /// and the claim never widens a session that the policy rejected or whose
-    /// grant expired.
+    /// node, so the publisher's grant must let it publish the path. A
+    /// subscription to a path the publisher owns under the node's convention
+    /// lets the publisher publish that path until the subscription ends,
+    /// even where the [policy](crate::NodeConfig::with_policy) grants it
+    /// nothing. So two nodes read each other with the default policy, and a
+    /// peer announces into this node nothing it does not read, unless the
+    /// policy grants more. That never happens with [`Via::Relays`] or under a
+    /// peer group's root, and never widens a session that the policy rejected
+    /// or whose grant expired. A read with [`Via::Direct`] waits, while the
+    /// session lasts, for a path the publisher has not announced yet, and
+    /// lets the publisher announce it while it waits.
     ///
     /// The [crate docs](crate) explain the trust model.
     ///
@@ -640,16 +648,15 @@ impl Node {
     ///
     /// - If the convention gives the ticket's path to another peer, the read
     ///   fails with [`Error::PublisherMismatch`].
-    /// - If it gives the path to the ticket's publisher, the publisher may
-    ///   publish there as its own path, and media relays may vouch for it.
+    /// - If it gives the path to the ticket's publisher, the read lets the
+    ///   publisher publish there, and media relays may vouch for it.
     /// - If the path is outside the convention, the read goes over the
     ///   publisher's sessions only, and this node's policy must let the
     ///   publisher publish there.
     ///
     /// # Errors
     ///
-    /// Awaiting the builder fails as [`claim_path`](Self::claim_path) and
-    /// [`subscribe`](Self::subscribe) do.
+    /// Awaiting the builder fails as [`subscribe`](Self::subscribe) does.
     pub fn subscribe_ticket(&self, ticket: &BroadcastTicket) -> SubscribeBuilder<'_> {
         self.subscribe(ticket.path().clone())
             .from(ticket.publisher())
@@ -919,7 +926,7 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use moq_ext_access::PathOwnership;
+    use moq_ext_access::{PathOwnership, owns_path};
     use moq_net::{Path, Prefixes};
 
     use super::*;
@@ -929,10 +936,6 @@ mod tests {
 
     fn id() -> EndpointId {
         SecretKey::generate().public()
-    }
-
-    fn path(text: &str) -> Path {
-        Path::new(text).expect("a path")
     }
 
     /// Returns the session grant `node` gives `peer` when it connects, or `None` if the policy rejects it.
@@ -1027,7 +1030,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn with_paths_moves_publish_tickets_and_claims() {
+    async fn with_paths_moves_publish_tickets_and_owners() {
         let node = spawn_node(
             NodeConfig::default()
                 .with_paths(StagePaths)
@@ -1044,24 +1047,34 @@ mod tests {
             .clone();
         assert_eq!(own.as_str(), format!("stage/{peer}/cam"));
 
-        node.claim_path(peer, &own).expect("its own stage path");
-        let err = node
-            .claim_path(other, &own)
-            .expect_err("another peer's stage path");
-        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
-        let err = node
-            .claim_path(peer, &path(&format!("live/{peer}/cam")))
-            .expect_err("outside the convention's domain nobody owns a path");
-        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        let rule = &*node.shared.paths;
+        assert!(owns_path(rule, &peer, own.as_str()), "its own stage path");
+        assert!(
+            !owns_path(rule, &other, own.as_str()),
+            "another peer's stage path"
+        );
+        assert!(
+            !owns_path(rule, &peer, &format!("live/{peer}/cam")),
+            "outside the convention's domain nobody owns a path"
+        );
         node.shutdown().await;
     }
 
     #[tokio::test]
-    async fn publish_own_paths_opens_the_convention_and_nothing_else() {
+    async fn a_default_node_lets_a_peer_publish_nothing() {
+        let node = spawn_node(NodeConfig::default()).await;
+        let grant = session_grant(&node, id()).expect("admitted");
+        assert!(grant.publish.is_empty(), "{grant:?}");
+        assert!(grant.allows_subscribe("anything"));
+        node.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_domain_grant_opens_the_convention_and_nothing_else() {
         let config = NodeConfig::default()
             .with_paths(StagePaths)
             .expect("a valid convention")
-            .with_publish_own_paths();
+            .with_policy(policy::Open(Grant::publish_under(StagePaths.domain())));
         let node = spawn_node(config).await;
         let (peer, other) = (id(), id());
 
@@ -1069,62 +1082,52 @@ mod tests {
         assert!(grant.allows_publish(&format!("stage/{peer}/cam")));
         assert!(!grant.allows_publish(&format!("stage/{other}/cam")));
         assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
-        assert!(grant.allows_subscribe("anything"));
         node.shutdown().await;
-
-        let closed = spawn_node(NodeConfig::default()).await;
-        let grant = session_grant(&closed, peer).expect("admitted");
-        assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
-        closed.shutdown().await;
     }
 
     #[tokio::test]
-    async fn publish_own_paths_adds_to_any_policy_it_admits_with() {
+    async fn a_grant_outside_the_domain_stays_whole() {
         let studio = Grant::subscribe_only()
             .with_publish_prefix("studio")
             .expect("a prefix");
         let config = NodeConfig::default()
-            .with_publish_own_paths()
             .with_policy(policy::Open(studio).filter(|request| request.token().is_none()));
         let node = spawn_node(config).await;
         let (peer, other) = (id(), id());
         let grant = session_grant(&node, peer).expect("admitted");
-        assert!(grant.allows_publish(&format!("live/{peer}/cam")));
         assert!(grant.allows_publish("studio/cam"));
+        assert!(!grant.allows_publish(&format!("live/{peer}/cam")));
         assert!(!grant.allows_publish(&format!("live/{other}/cam")));
         node.shutdown().await;
     }
 
     #[tokio::test]
-    async fn only_the_convention_names_a_claims_owner() {
+    async fn only_the_convention_names_an_owner() {
         let (alice, bob) = (id(), id());
         let node = spawn_node(NodeConfig::default()).await;
+        let rule = &*node.shared.paths;
 
-        let live = path(&format!("live/{bob}/{alice}/cam"));
-        node.claim_path(bob, &live)
-            .expect("the live paths name bob, though a segment is alice's id");
-        let err = node
-            .claim_path(alice, &live)
-            .expect_err("the live paths name bob");
-        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
-
+        let live = format!("live/{bob}/{alice}/cam");
+        assert!(
+            owns_path(rule, &bob, &live),
+            "the live paths name bob, though a segment is alice's id"
+        );
+        assert!(!owns_path(rule, &alice, &live), "the live paths name bob");
         for inside in [format!("live/{bob}"), format!("live/x/{bob}/cam")] {
-            let err = node
-                .claim_path(bob, &path(&inside))
-                .expect_err("inside the live domain, the live paths name no owner");
-            assert!(matches!(err, Error::NotOwner { .. }), "{inside}: {err:#}");
+            assert!(
+                !owns_path(rule, &bob, &inside),
+                "{inside}: inside the live domain, the live paths name no owner"
+            );
         }
-
-        let other = path(&format!("other/{bob}/cam"));
-        let err = node
-            .claim_path(bob, &other)
-            .expect_err("outside the domain nobody owns a path");
-        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
+        assert!(
+            !owns_path(rule, &bob, &format!("other/{bob}/cam")),
+            "outside the domain nobody owns a path"
+        );
         node.shutdown().await;
     }
 
     #[tokio::test]
-    async fn a_reserved_area_takes_no_claims() {
+    async fn a_reserved_area_has_no_owner() {
         let fleet = Reserved("fleet".parse().expect("a prefix"));
         let node = spawn_node(
             NodeConfig::default()
@@ -1133,12 +1136,15 @@ mod tests {
         )
         .await;
         let peer = id();
-        let err = node
-            .claim_path(peer, &path(&format!("fleet/{peer}/cam")))
-            .expect_err("nobody owns the reserved area");
-        assert!(matches!(err, Error::NotOwner { .. }), "{err:#}");
-        node.claim_path(peer, &path(&format!("live/{peer}/cam")))
-            .expect("the live paths still name the peer");
+        let rule = &*node.shared.paths;
+        assert!(
+            !owns_path(rule, &peer, &format!("fleet/{peer}/cam")),
+            "nobody owns the reserved area"
+        );
+        assert!(
+            owns_path(rule, &peer, &format!("live/{peer}/cam")),
+            "the live paths still name the peer"
+        );
         let cam: Publication = node.publish("cam").build().expect("publish");
         assert_eq!(cam.path().as_str(), format!("live/{}/cam", node.id()));
         node.shutdown().await;

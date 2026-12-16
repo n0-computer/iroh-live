@@ -14,16 +14,6 @@ use n0_error::{AnyError, stack_error};
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum Error {
-    /// The ticket's peer may not publish the ticket's path.
-    ///
-    /// The peer does not own the path, already holds too many claims, or the
-    /// media relay's node has shut down.
-    #[error("cannot claim {path} for its publisher")]
-    Claim {
-        path: Path,
-        #[error(source, std_err)]
-        source: Box<iroh_live_node::Error>,
-    },
     /// The media relay could not reach the ticket's publisher.
     #[error("failed to reach the publisher {}", peer.fmt_short())]
     Connect {
@@ -50,6 +40,9 @@ pub enum Error {
     /// as `live/<peer>/<name>`, and never at a room member's path.
     #[error("{} does not own {path}", peer.fmt_short())]
     NotOwner { path: Path, peer: EndpointId },
+    /// A session asked for a ticket that names this relay as the publisher.
+    #[error("the ticket for {path} names this relay")]
+    OwnTicket { path: Path },
     /// The media relay already holds as many pulls as its limits allow.
     #[error("the relay already holds its limit of {limit} pulls")]
     PullLimit { limit: usize },

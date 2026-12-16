@@ -34,9 +34,8 @@ room keeps a peer group of `iroh-live-node` at `rooms/<room id>`, which shows
 each broadcast to the members only, unless a trusted media relay is attached,
 and lets each member publish only at its own paths. The node needs nothing in its config for rooms.
 
-`RoomService::leave_all` leaves every joined room and tells the other members at
-once. `RoomService::shutdown`, or the router's shutdown, then stops the gossip and
-every room joined on it. `iroh_live::RoomsNode` sets up the node, the room
+`RoomService::shutdown`, or the router's shutdown, leaves every joined room,
+which tells the other members at once, then stops the gossip. `iroh_live::RoomsNode` sets up the node, the room
 service and the router in one call, and runs this shutdown. See the crate
 docs and `tests/room.rs` for the rest.
 

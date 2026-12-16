@@ -62,7 +62,8 @@ A *session* is a MoQ connection with one peer, which is another node or a
 media relay. A node opens a session when it dials a peer, or accepts one when a
 peer dials it. Each session carries the peer's announcements into the node's
 *route table*, within what the node's [policy](../concepts/access.md) lets that peer
-publish, clamped to the peer's own paths inside the node's ownership rule.
+publish and the paths the node reads from it, clamped to the peer's own paths
+inside the node's ownership rule.
 In the other direction, the session offers the peer the node's own
 publications that the peer may see.
 
@@ -129,7 +130,10 @@ does not apply. `.via(..)` says which carriers may bring the broadcast:
 publisher and its claim on the path. A plain `subscribe` that may dial the
 publisher claims the path too when the publisher owns it by the node's
 convention, so reading `node.path_for(peer, ..)` works on a default node.
-Both claims last as long as the subscription.
+Both claims last as long as the subscription, and hold while the read waits
+for the publisher to announce the path. A read with `Via::Direct` waits so
+for as long as the session lasts, which is how a call service lets callers
+ring.
 
 A direct read ends once no session with the publisher serves the path, or
 once the publisher may no longer publish it here, such as when its grant

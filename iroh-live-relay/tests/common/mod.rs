@@ -383,10 +383,7 @@ pub(crate) const PULL_LINGER: Duration = Duration::from_millis(200);
 /// It only dials. Mount it with [`serve`] to accept sessions.
 pub(crate) async fn relay_node() -> (iroh::Endpoint, iroh_live::Node) {
     let endpoint = endpoint().await;
-    let node = iroh_live::Node::new(
-        endpoint.clone(),
-        iroh_live::NodeConfig::default().with_publish_own_paths(),
-    );
+    let node = iroh_live::Node::new(endpoint.clone(), iroh_live::NodeConfig::default());
     (endpoint, node)
 }
 

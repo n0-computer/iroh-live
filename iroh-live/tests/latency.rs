@@ -127,10 +127,7 @@ fn offset(received: &[(u64, Instant)], handed: &HashMap<u64, Instant>) -> i128 {
 async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
     let handed: Handed = Arc::default();
 
-    let publisher = Node::new(
-        endpoint().await,
-        iroh_live::NodeConfig::default().with_publish_own_paths(),
-    );
+    let publisher = Node::new(endpoint().await, iroh_live::NodeConfig::default());
     let _router = publisher
         .mount(Router::builder(publisher.endpoint().clone()))
         .spawn();
@@ -147,10 +144,7 @@ async fn measure(latency: Delay) -> (Duration, Vec<Duration>) {
         .expect("failed to set video");
     let ticket = publication.ticket();
 
-    let subscriber = Node::new(
-        endpoint().await,
-        iroh_live::NodeConfig::default().with_publish_own_paths(),
-    );
+    let subscriber = Node::new(endpoint().await, iroh_live::NodeConfig::default());
     let subscribed_at = Instant::now();
     let subscription = subscriber
         .subscribe_ticket(&ticket)

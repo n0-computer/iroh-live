@@ -1,9 +1,8 @@
 //! A node that admits only its contacts.
 //!
 //! Alice's policy admits only the peers on her contact list, and lets them
-//! subscribe. `with_publish_own_paths` also lets each admitted peer publish
-//! into her node at its own paths, `live/<its id>/...`. Bob is a contact and
-//! connects. Carol is not, and alice refuses her.
+//! subscribe. A contact publishes into her node only what she reads from it.
+//! Bob is a contact and connects. Carol is not, and alice refuses her.
 //! When alice removes bob from her contacts, she asks the node to decide about
 //! him again, and the node closes his session.
 //!
@@ -40,9 +39,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let alice_endpoint = EndpointConfig::default().bind().await?;
     let alice = Node::new(
         alice_endpoint.clone(),
-        NodeConfig::default()
-            .with_policy(policy)
-            .with_publish_own_paths(),
+        NodeConfig::default().with_policy(policy),
     );
     let router = alice.mount(Router::builder(alice_endpoint.clone())).spawn();
 
