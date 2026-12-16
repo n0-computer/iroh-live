@@ -476,7 +476,7 @@ impl<P: PeerId> ResolvedAudience<P> {
     /// ```
     /// use std::collections::BTreeSet;
     ///
-    /// use moq_ext_access::{Audience, ResolvedAudience, PeerGroupId};
+    /// use moq_ext_access::{Audience, PeerGroupId, ResolvedAudience};
     ///
     /// let audience: Audience<&str> = Audience::peers(["bob"]);
     /// let kind = ResolvedAudience::of(&audience, |_| BTreeSet::new());

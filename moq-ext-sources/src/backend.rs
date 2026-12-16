@@ -18,7 +18,10 @@ use crate::video::{decode, encode};
 /// ```
 /// use moq_ext_sources::CodecBackend;
 ///
-/// assert_eq!(CodecBackend::parse_encoder("hw"), Ok(CodecBackend::Hardware));
+/// assert_eq!(
+///     CodecBackend::parse_encoder("hw"),
+///     Ok(CodecBackend::Hardware)
+/// );
 /// let backend: moq_video::encode::Backend = CodecBackend::Software.into();
 /// assert_eq!(backend, moq_video::encode::Backend::Software);
 /// ```

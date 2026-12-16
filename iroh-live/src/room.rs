@@ -23,7 +23,9 @@ use crate::network::{sealed, signals};
 ///
 /// # fn run(room: iroh_live::rooms::Room, peer: iroh::EndpointId)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// let player = room.remote_broadcast(peer, "cam").play(PlayerConfig::default())?;
+/// let player = room
+///     .remote_broadcast(peer, "cam")
+///     .play(PlayerConfig::default())?;
 /// # drop(player);
 /// # Ok(())
 /// # }

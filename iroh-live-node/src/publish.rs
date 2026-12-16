@@ -50,8 +50,10 @@ pub(crate) type ResolvedAudience = moq_ext_access::ResolvedAudience<EndpointId>;
 /// use iroh_live_node::{Audience, Publication, moq_net::broadcast};
 ///
 /// // live/<this node's id>/preview, to one peer only.
-/// let preview: Publication<broadcast::Producer> =
-///     node.publish("preview").audience(Audience::peers([viewer])).build()?;
+/// let preview: Publication<broadcast::Producer> = node
+///     .publish("preview")
+///     .audience(Audience::peers([viewer]))
+///     .build()?;
 /// // Exactly this path, such as a space a token grants.
 /// let shared: Publication = node.publish_at("spaces/alice/bob/cam").build()?;
 /// # drop((preview, shared));
