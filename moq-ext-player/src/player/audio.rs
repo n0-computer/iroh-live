@@ -12,7 +12,7 @@ use moq_audio::playback;
 use moq_ext_sources::{AudioFormat, ByPtr, Error, SlotState, send_if_changed};
 use moq_mux::container::Delay;
 use n0_future::task::{AbortOnDropHandle, spawn};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 use tracing::{Instrument, debug, info, info_span, warn};
 
 use super::{Controls, PlaybackRecorder, PlayerStatus, PlayoutClock, clock::AudioClock};
@@ -32,75 +32,16 @@ const RETRY_AFTER: Duration = Duration::from_secs(2);
 #[cfg(feature = "playback")]
 const STRETCH: Duration = Duration::from_secs(2);
 
-/// How many decoded frames an [`AudioFrames`] reader may fall behind before it skips.
-///
-/// One second of 20 ms Opus frames.
-pub(crate) const AUDIO_FRAMES_BACKLOG: usize = 50;
-
 /// How much decoded audio [`AudioPlaybackStats::rms`] is measured across.
 const LEVEL_WINDOW: Duration = Duration::from_millis(100);
 
 /// How long after the last decoded frame the audio level reads as unknown.
 pub(crate) const LEVEL_STALE: Duration = Duration::from_millis(300);
 
-/// One block of decoded audio, from [`Player::audio_frames`](crate::Player::audio_frames).
-#[derive(Debug, Clone)]
-pub struct AudioFrame {
-    /// The presentation timestamp of the first sample, on the publisher's broadcast clock.
-    pub timestamp: moq_net::Timestamp,
-    /// The sample rate and the channel layout of [`samples`](Self::samples).
-    pub format: AudioFormat,
-    /// The samples, interleaved, from -1.0 to 1.0.
-    pub samples: Arc<[f32]>,
-}
-
-impl AudioFrame {
-    /// Returns how long the frame plays.
-    #[must_use]
-    pub fn duration(&self) -> Duration {
-        play_length(self.format, self.samples.len())
-    }
-}
-
 /// Returns how long `samples` interleaved samples of `format` play.
 fn play_length(format: AudioFormat, samples: usize) -> Duration {
     let per_channel = samples / format.layout.channels().max(1) as usize;
     Duration::from_secs_f64(per_channel as f64 / f64::from(format.sample_rate.max(1)))
-}
-
-/// The decoded audio of a player, in the order it decodes.
-///
-/// Returned by [`Player::audio_frames`](crate::Player::audio_frames). Each
-/// handle reads every frame decoded after it was created. A handle that falls
-/// more than a second behind loses the oldest frames, so the decoder never
-/// waits for a reader.
-#[derive(Debug)]
-pub struct AudioFrames {
-    rx: broadcast::Receiver<AudioFrame>,
-}
-
-impl AudioFrames {
-    /// Creates a handle that reads what `tx` sends from now on.
-    pub(crate) fn new(tx: &broadcast::Sender<AudioFrame>) -> Self {
-        Self { rx: tx.subscribe() }
-    }
-
-    /// Waits for the next decoded frame.
-    ///
-    /// Frames decoded before the player was dropped are still returned, up to
-    /// the backlog a handle keeps. Returns `None` once the player is dropped
-    /// and this handle has read them. Cancellation safe.
-    pub async fn next(&mut self) -> Option<AudioFrame> {
-        loop {
-            match self.rx.recv().await {
-                Ok(frame) => return Some(frame),
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    debug!(skipped, "an audio frames reader fell behind and skipped");
-                }
-                Err(broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    }
 }
 
 /// The audio task's inputs.
@@ -109,8 +50,6 @@ pub(crate) struct Inputs {
     /// The speaker, or `None` to decode without playing.
     #[cfg(feature = "playback")]
     pub speaker: Option<playback::Engine>,
-    /// Where each decoded frame goes, for [`AudioFrames`] readers.
-    pub frames: broadcast::Sender<AudioFrame>,
     pub controls: Arc<Controls>,
     pub status: watch::Sender<PlayerStatus>,
     pub clock: PlayoutClock,
@@ -126,7 +65,6 @@ pub(crate) async fn run(inputs: Inputs) {
         broadcast,
         #[cfg(feature = "playback")]
         speaker,
-        frames,
         controls,
         status,
         clock,
@@ -164,7 +102,6 @@ pub(crate) async fn run(inputs: Inputs) {
                     Ok(Job {
                         name: name.clone(),
                         format,
-                        frames: frames.clone(),
                         decoder,
                         #[cfg(feature = "playback")]
                         sink,
@@ -335,8 +272,6 @@ struct Job {
     name: String,
     /// What the decoder delivers: interleaved `f32` at its own rate and layout.
     format: AudioFormat,
-    /// Where each decoded frame goes, for [`AudioFrames`] readers.
-    frames: broadcast::Sender<AudioFrame>,
     decoder: moq_audio::decode::Consumer,
     /// The stream into the speaker, `None` when the audio is only decoded.
     #[cfg(feature = "playback")]
@@ -453,7 +388,6 @@ impl Job {
                     }
                 }
             }
-            self.share(frame.timestamp, &samples);
             self.stats.audio_log.push(PlayoutTiming {
                 kind: MediaKind::Audio,
                 pts: crate::duration(frame.timestamp),
@@ -510,18 +444,6 @@ impl Job {
     fn end_of(&self, frame: &moq_audio::Frame) -> Duration {
         let samples = frame.data.len() / std::mem::size_of::<f32>();
         crate::duration(frame.timestamp) + play_length(self.format, samples)
-    }
-
-    /// Hands the frame at `timestamp` to the [`AudioFrames`] readers, if there are any.
-    fn share(&self, timestamp: moq_net::Timestamp, samples: &[f32]) {
-        if self.frames.receiver_count() == 0 || samples.is_empty() {
-            return;
-        }
-        let _ = self.frames.send(AudioFrame {
-            timestamp,
-            format: self.format,
-            samples: samples.into(),
-        });
     }
 }
 

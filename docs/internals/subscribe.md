@@ -121,7 +121,7 @@ each picture landed on this node.
 application opens the engine with `Engine::open(config)` and passes a clone
 to every `PlayerConfig` that should play there, so several players share one
 device stream. The engine lists and switches devices. `AudioMode::Decode`
-still decodes, for `Player::audio_frames`, headless use and tests, but
+still decodes, for the level in the stats, headless use and tests, but
 nothing paces the audio. `AudioMode::play_or_decode` takes an
 `Option<Engine>` and returns `Play` for `Some` and `Decode` for `None`, for an
 application whose speaker may fail to open. `AudioMode::Off`, the default,
