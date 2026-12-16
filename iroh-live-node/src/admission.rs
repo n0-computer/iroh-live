@@ -87,9 +87,10 @@ impl ConnectOpts {
 
 /// Admits one incoming connection if the policy does, for the protocol handler.
 ///
-/// A peer that sends [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE) in
-/// its SETUP path opens a forwarder session, which sees only `Granted`
-/// publications. An older peer never sends it, and opens a plain session.
+/// A peer that sends the media relay role in its SETUP path (see
+/// [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)) opens a media relay
+/// session, which sees only `Granted` publications. The role value older
+/// peers send is accepted as well.
 pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Result<(), Error> {
     if shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));
@@ -111,8 +112,8 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         }
     };
     let request = SessionRequest::from_handshake(&handshake);
-    let forwarder = request.is_forwarder();
-    debug!(peer = %peer.fmt_short(), path = request.path(), forwarder, "session requested");
+    let media_relay_role = request.is_media_relay();
+    debug!(peer = %peer.fmt_short(), path = request.path(), media_relay_role, "session requested");
     let decided = tokio::select! {
         decided = authorize(shared, peer, &request, Direction::Accepted) => decided,
         _ = shared.shutdown.cancelled() => {
@@ -139,7 +140,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
     }
     info!(peer = %peer.fmt_short(), grant = ?grant, "admitting session");
     let auth = handshake.auth();
-    authorize_direct(shared, &auth, peer, forwarder, &grant);
+    authorize_direct(shared, &auth, peer, media_relay_role, &grant);
     let handshake = handshake
         .with_publisher(served(&shared.table, origin::Link::Peer))
         .with_peer_node(node_id(&peer))
@@ -154,7 +155,7 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         .map_err(|source| e!(Error::Moq { source }))?;
     let parts = SessionParts {
         peer,
-        forwarder,
+        media_relay_role,
         connection,
         direction: Direction::Accepted,
         grant,

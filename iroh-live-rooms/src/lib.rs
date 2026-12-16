@@ -73,7 +73,7 @@
 //! [`Room::subscribe`] reads a member's broadcast over a direct session with
 //! that member. A large room can use a media relay instead: a server that
 //! receives each broadcast once and sends it on to every member. Attach it
-//! with [`RelayConfig::with_trusted_root`] and [`RoomId::prefix`]. The node
+//! with [`MediaRelayConfig::with_trusted_root`] and [`RoomId::prefix`]. The node
 //! then sends its room broadcasts to the media relay, and reads the other
 //! members' broadcasts through it. Trust a media relay this way only if it
 //! lets each client publish at that client's own paths and nowhere else.
@@ -95,8 +95,8 @@
 //! the same shutdown.
 //!
 //! [iroh-gossip]: https://docs.rs/iroh-gossip
-//! [`PeerGroup`]: iroh_live_node::peer_group::PeerGroup
-//! [`RelayConfig::with_trusted_root`]: iroh_live_node::RelayConfig::with_trusted_root
+//! [`PeerGroup`]: iroh_live_node::PeerGroup
+//! [`MediaRelayConfig::with_trusted_root`]: iroh_live_node::MediaRelayConfig::with_trusted_root
 
 #![forbid(unsafe_code)]
 

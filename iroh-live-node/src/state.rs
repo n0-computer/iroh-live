@@ -16,7 +16,7 @@ use std::{
 };
 
 use iroh::EndpointId;
-use moq_ext_access::{PeerGroupId, Viewer};
+use moq_ext_access::{LinkRole, PeerGroupId};
 use moq_net::{NodeId, Path, Prefix, Prefixes, auth, origin};
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
@@ -29,7 +29,8 @@ use crate::{
     Error, Grant, LinkId, LinkKind, LivePaths, PathConvention, PathOwnership,
     link::LatestSample,
     peer_group::PeerGroupInner,
-    publish::{Audience, AudienceKind},
+    publish::{Audience, ResolvedAudience},
+    relay::MediaRelayMode,
 };
 
 /// The node's publications and links.
@@ -132,7 +133,7 @@ pub(crate) struct PublicationEntry {
     /// The broadcast in the route table, and its announcement.
     #[debug(skip)]
     pub(crate) publication: origin::Route,
-    pub(crate) audience: AudienceKind,
+    pub(crate) audience: ResolvedAudience,
     /// The peer group whose members `audience` holds, for a `PeerGroup` audience.
     pub(crate) peer_group: Option<PeerGroupId>,
     /// Follows a `Peers` audience's set.
@@ -162,7 +163,7 @@ impl Drop for PublicationEntry {
 #[derive(derive_more::Debug)]
 pub(crate) struct LinkEntry {
     /// The kind of link, with the state only that kind has.
-    pub(crate) role: LinkRole,
+    pub(crate) role: LinkState,
     /// The moq node id that tags this link's routes in the route table.
     pub(crate) hop: NodeId,
     /// The link's sessions' grant, which moq enforces on them.
@@ -175,12 +176,12 @@ pub(crate) struct LinkEntry {
 
 /// What a link is: a session with a peer, or a media relay.
 #[derive(Debug)]
-pub(crate) enum LinkRole {
+pub(crate) enum LinkState {
     /// A direct session with `peer`, which takes its rights from the policy.
     Direct {
         peer: EndpointId,
-        /// Whether the peer dialed the session as a forwarder, which sees `Granted` publications only.
-        forwarder: bool,
+        /// Whether the peer dialed the session in the media relay role, which sees `Granted` publications only.
+        media_relay_role: bool,
         /// What the policy decided for the session.
         ///
         /// `None` for a session that may do nothing, not even publish at its
@@ -191,8 +192,8 @@ pub(crate) enum LinkRole {
     },
     /// A media relay, trusted with every path it forwards.
     Relay {
-        /// Whether the media relay's routes enter the route table.
-        consume: bool,
+        /// Which way media flows over the link.
+        mode: MediaRelayMode,
         /// The peer group roots the media relay is trusted under.
         ///
         /// Under them it serves reads of the members' paths, and is offered
@@ -207,24 +208,24 @@ impl LinkEntry {
     /// Returns the kind of link this is.
     pub(crate) fn kind(&self) -> LinkKind {
         match self.role {
-            LinkRole::Direct { .. } => LinkKind::Direct,
-            LinkRole::Relay { .. } => LinkKind::Relay,
+            LinkState::Direct { .. } => LinkKind::Direct,
+            LinkState::Relay { .. } => LinkKind::Relay,
         }
     }
 
     /// Returns the peer of a direct link, or `None` for a media relay.
     pub(crate) fn peer(&self) -> Option<&EndpointId> {
         match &self.role {
-            LinkRole::Direct { peer, .. } => Some(peer),
-            LinkRole::Relay { .. } => None,
+            LinkState::Direct { peer, .. } => Some(peer),
+            LinkState::Relay { .. } => None,
         }
     }
 
     /// Returns what the policy decided for a direct link's session.
     fn authorized(&self) -> Option<&Authorized> {
         match &self.role {
-            LinkRole::Direct { authorized, .. } => authorized.as_ref(),
-            LinkRole::Relay { .. } => None,
+            LinkState::Direct { authorized, .. } => authorized.as_ref(),
+            LinkState::Relay { .. } => None,
         }
     }
 }
@@ -300,7 +301,7 @@ impl State {
     }
 
     /// Sets the audience of publication `id`, and re-authorizes every link.
-    pub(crate) fn set_audience(&mut self, id: u64, audience: AudienceKind) {
+    pub(crate) fn set_audience(&mut self, id: u64, audience: ResolvedAudience) {
         let Some(entry) = self.publications.get_mut(&id) else {
             return;
         };
@@ -357,7 +358,7 @@ impl State {
     /// `None` is a rejection: the session may do nothing from now on, its claims included.
     pub(crate) fn decided(&mut self, id: LinkId, grant: Option<Grant>) {
         if let Some(LinkEntry {
-            role: LinkRole::Direct { authorized, .. },
+            role: LinkState::Direct { authorized, .. },
             ..
         }) = self.links.get_mut(&id)
         {
@@ -372,7 +373,7 @@ impl State {
     pub(crate) fn expire(&mut self, id: LinkId) {
         if let Some(LinkEntry {
             role:
-                LinkRole::Direct {
+                LinkState::Direct {
                     authorized: Some(authorized),
                     ..
                 },
@@ -571,61 +572,70 @@ impl State {
 
     /// Returns the moq grant that the session of `link` enforces.
     ///
-    /// A media relay may publish everything, and sees the `Granted`
-    /// publications and those of the peer groups it is trusted under.
+    /// A media relay the node reads from may publish everything. One the node
+    /// publishes to sees the `Granted` publications and those of the peer
+    /// groups it is trusted under.
     pub(crate) fn link_grant(&self, link: &LinkEntry) -> auth::Grant {
         match &link.role {
             // TODO(upstream): a moq grant that carried excluded prefixes
             // could keep the peer-group roots and this node's own paths out
             // of what a relay may announce here.
-            LinkRole::Relay { trusted, .. } => {
-                self.moq_grant(Viewer::Relay, &Grant::everything(), trusted)
+            LinkState::Relay { mode, trusted, .. } => {
+                let mut grant =
+                    self.moq_grant(LinkRole::MediaRelayLink, &Grant::everything(), trusted);
+                if !mode.publishes() {
+                    grant.subscribe = Prefixes::new();
+                }
+                if !mode.reads() {
+                    grant.publish = Prefixes::new();
+                }
+                grant
             }
-            LinkRole::Direct {
+            LinkState::Direct {
                 peer,
-                forwarder,
+                media_relay_role,
                 authorized,
-            } => self.direct_link_grant(peer, *forwarder, authorized.as_ref()),
+            } => self.direct_link_grant(peer, *media_relay_role, authorized.as_ref()),
         }
     }
 
     /// Returns the link grant of a direct session with `peer`.
     ///
-    /// A session the peer dialed as a forwarder sees `Granted` publications
+    /// A session the peer dialed in the media relay role sees `Granted` publications
     /// only. The grant includes the expiry of the policy's grant.
     pub(crate) fn direct_link_grant(
         &self,
         peer: &EndpointId,
-        forwarder: bool,
+        media_relay_role: bool,
         authorized: Option<&Authorized>,
     ) -> auth::Grant {
         let session = self.session_grant_for(peer, admitted(authorized));
-        let viewer = match forwarder {
-            true => Viewer::Forwarder(peer),
-            false => Viewer::Direct(peer),
+        let role = match media_relay_role {
+            true => LinkRole::MediaRelay(peer),
+            false => LinkRole::Direct(peer),
         };
-        let mut grant = self.moq_grant(viewer, &session, &Prefixes::new());
+        let mut grant = self.moq_grant(role, &session, &Prefixes::new());
         grant.expires = authorized.and_then(|authorized| authorized.expires);
         grant
     }
 
-    /// Returns the moq grant of `viewer`, whose session grant is `session`.
+    /// Returns the moq grant of a link in `role`, whose session grant is `session`.
     ///
     /// Its subscribe half lists the paths of the publications whose audience
-    /// includes the viewer, within `session`. A media relay also gets the
+    /// includes the link, within `session`. A media relay also gets the
     /// publications of each peer group whose root `trusted` covers, which it
     /// fans out to the members. Its publish half is `session`'s for a
     /// session, and everything for a media relay, which is trusted with what
     /// it forwards.
     fn moq_grant(
         &self,
-        viewer: Viewer<'_, EndpointId>,
+        role: LinkRole<'_, EndpointId>,
         session: &Grant,
         trusted: &Prefixes,
     ) -> auth::Grant {
-        let publish = match viewer {
-            Viewer::Direct(_) | Viewer::Forwarder(_) => session.publish.clone(),
-            // A media relay. A new viewer kind needs its own arm here, or it
+        let publish = match role {
+            LinkRole::Direct(_) | LinkRole::MediaRelay(_) => session.publish.clone(),
+            // A media relay link. A new role needs its own arm here, or it
             // publishes everything.
             _ => Prefixes::all(),
         };
@@ -641,14 +651,14 @@ impl State {
                         if trusted.matches(peer_group.root.as_str())
                             && !peer_group.members.is_empty() =>
                     {
-                        &AudienceKind::Granted
+                        &ResolvedAudience::Granted
                     }
                     _ => &publication.audience,
                 };
                 (publication.path.as_str(), audience)
             }),
             session,
-            viewer,
+            role,
         );
         let mut grant = auth::Grant::default();
         grant.publish = publish;
@@ -725,8 +735,8 @@ impl State {
     /// Returns `audience` as of now, with a peer group's members from the registry.
     ///
     /// A peer group that does not exist has no members.
-    pub(crate) fn audience_kind(&self, audience: &Audience) -> AudienceKind {
-        AudienceKind::of(audience, |id| self.peer_group_members(id))
+    pub(crate) fn audience_kind(&self, audience: &Audience) -> ResolvedAudience {
+        ResolvedAudience::of(audience, |id| self.peer_group_members(id))
     }
 
     /// Returns the members of peer group `id`, or none if it does not exist.
@@ -742,7 +752,7 @@ impl State {
         let members = self.peer_group_members(&id);
         for entry in self.publications.values_mut() {
             if entry.peer_group == Some(id) {
-                entry.audience = AudienceKind::Peers(members.clone());
+                entry.audience = ResolvedAudience::Peers(members.clone());
             }
         }
     }
@@ -815,11 +825,9 @@ impl State {
             return false;
         };
         match &link.role {
-            LinkRole::Direct { .. } => self.session_grant(id).allows_publish(path.as_str()),
-            LinkRole::Relay {
-                consume, trusted, ..
-            } => {
-                *consume
+            LinkState::Direct { .. } => self.session_grant(id).allows_publish(path.as_str()),
+            LinkState::Relay { mode, trusted, .. } => {
+                mode.reads()
                     && self.peer_group_at(path).is_none_or(|(_, peer_group)| {
                         trusted.matches(peer_group.root.as_str())
                             && peer_group
@@ -848,7 +856,7 @@ impl State {
     /// Reports whether a relay link may serve `path`, connected or not.
     pub(crate) fn has_relays_for(&self, path: &Path) -> bool {
         self.links.iter().any(|(id, link)| {
-            matches!(link.role, LinkRole::Relay { .. }) && self.may_serve(*id, path)
+            matches!(link.role, LinkState::Relay { .. }) && self.may_serve(*id, path)
         })
     }
 
@@ -864,7 +872,7 @@ impl State {
         self.links
             .iter()
             .filter_map(|(id, link)| match &link.role {
-                LinkRole::Relay {
+                LinkState::Relay {
                     session: Some(session),
                     ..
                 } if self.may_serve(*id, path) => Some((*id, (**session).clone())),
@@ -876,7 +884,7 @@ impl State {
     /// Sets or clears the session of relay link `id`, and wakes the readers of [`watch_links`](Self::watch_links).
     pub(crate) fn set_relay_session(&mut self, id: LinkId, up: Option<moq_net::Session>) {
         if let Some(LinkEntry {
-            role: LinkRole::Relay { session, .. },
+            role: LinkState::Relay { session, .. },
             ..
         }) = self.links.get_mut(&id)
         {
@@ -918,11 +926,11 @@ fn beneath(path: &Path, upper: &Path) -> bool {
 ///
 /// A media relay sees only `Granted` publications, so a `Peers` one beneath a
 /// `Granted` one always hides it from media relays.
-fn hides(lower: &AudienceKind, upper: &AudienceKind) -> bool {
+fn hides(lower: &ResolvedAudience, upper: &ResolvedAudience) -> bool {
     match (lower, upper) {
-        (AudienceKind::Granted, _) => false,
-        (AudienceKind::Peers(_), AudienceKind::Granted) => true,
-        (AudienceKind::Peers(lower), AudienceKind::Peers(upper)) => !upper.is_subset(lower),
+        (ResolvedAudience::Granted, _) => false,
+        (ResolvedAudience::Peers(_), ResolvedAudience::Granted) => true,
+        (ResolvedAudience::Peers(lower), ResolvedAudience::Peers(upper)) => !upper.is_subset(lower),
     }
 }
 
@@ -999,7 +1007,7 @@ mod tests {
         }
 
         /// Returns a publication at `path` for `audience`, as `publish` records it.
-        fn publication(&self, path: &str, audience: AudienceKind) -> PublicationEntry {
+        fn publication(&self, path: &str, audience: ResolvedAudience) -> PublicationEntry {
             let path = Path::new(path).expect("a valid path");
             let publication = self
                 .producer
@@ -1035,7 +1043,7 @@ mod tests {
     }
 
     /// Returns a link entry for `role`, with a hop of its own.
-    fn link(role: LinkRole) -> LinkEntry {
+    fn link(role: LinkState) -> LinkEntry {
         LinkEntry {
             role,
             hop: node_id(&SecretKey::generate().public()),
@@ -1053,27 +1061,30 @@ mod tests {
     fn direct_with(peer: EndpointId, grant: Grant) -> LinkEntry {
         LinkEntry {
             hop: node_id(&peer),
-            ..link(LinkRole::Direct {
+            ..link(LinkState::Direct {
                 peer,
-                forwarder: false,
+                media_relay_role: false,
                 authorized: Some(Authorized::new(grant)),
             })
         }
     }
 
-    /// Returns a session that `peer` dialed as a forwarder, whose session holds `grant`.
-    fn forwarder(peer: EndpointId, grant: Grant) -> LinkEntry {
+    /// Returns a session that `peer` dialed in the media relay role, whose session holds `grant`.
+    fn media_relay_role(peer: EndpointId, grant: Grant) -> LinkEntry {
         let mut link = direct_with(peer, grant);
-        if let LinkRole::Direct { forwarder, .. } = &mut link.role {
-            *forwarder = true;
+        if let LinkState::Direct {
+            media_relay_role, ..
+        } = &mut link.role
+        {
+            *media_relay_role = true;
         }
         link
     }
 
     /// Returns a relay link whose routes enter the table.
     fn relay() -> LinkEntry {
-        link(LinkRole::Relay {
-            consume: true,
+        link(LinkState::Relay {
+            mode: MediaRelayMode::PublishAndRead,
             trusted: Prefixes::new(),
             session: None,
         })
@@ -1156,15 +1167,15 @@ mod tests {
         let path = "live/me/cam";
         state.add_publication(
             10,
-            table.publication(path, AudienceKind::Peers(BTreeSet::from([alice_id]))),
+            table.publication(path, ResolvedAudience::Peers(BTreeSet::from([alice_id]))),
         );
         assert!(grant_of(&state, LinkId(1)).subscribe.matches(path));
         assert!(!grant_of(&state, LinkId(2)).subscribe.matches(path));
 
-        state.set_audience(10, AudienceKind::Peers(BTreeSet::new()));
+        state.set_audience(10, ResolvedAudience::Peers(BTreeSet::new()));
         assert!(!grant_of(&state, LinkId(1)).subscribe.matches(path));
 
-        state.set_audience(10, AudienceKind::Granted);
+        state.set_audience(10, ResolvedAudience::Granted);
         assert!(grant_of(&state, LinkId(1)).subscribe.matches(path));
         assert!(grant_of(&state, LinkId(2)).subscribe.matches(path));
     }
@@ -1188,12 +1199,12 @@ mod tests {
             10,
             table.publication(
                 "live/me/private",
-                AudienceKind::Peers(BTreeSet::from([relay_id])),
+                ResolvedAudience::Peers(BTreeSet::from([relay_id])),
             ),
         );
         state.add_publication(
             11,
-            table.publication("live/me/public", AudienceKind::Granted),
+            table.publication("live/me/public", ResolvedAudience::Granted),
         );
         let grant = grant_of(&state, LinkId(1));
         assert!(!grant.subscribe.matches("live/me/private"));
@@ -1210,8 +1221,14 @@ mod tests {
         let mut state = State::default();
         add(&mut state, LinkId(1), direct());
         add(&mut state, LinkId(2), relay());
-        state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
-        state.add_publication(11, table.publication("live/me/mic", AudienceKind::Granted));
+        state.add_publication(
+            10,
+            table.publication("live/me/cam", ResolvedAudience::Granted),
+        );
+        state.add_publication(
+            11,
+            table.publication("live/me/mic", ResolvedAudience::Granted),
+        );
         assert!(grant_of(&state, LinkId(1)).subscribe.matches("live/me/cam"));
 
         let removed = state.remove_publication(10).expect("the publication");
@@ -1246,7 +1263,7 @@ mod tests {
             SecretKey::generate().public(),
             SecretKey::generate().public(),
         );
-        let peers = |set: &[EndpointId]| AudienceKind::Peers(set.iter().copied().collect());
+        let peers = |set: &[EndpointId]| ResolvedAudience::Peers(set.iter().copied().collect());
         let hidden = |state: &State, id| {
             state
                 .hidden_parents(id)
@@ -1256,7 +1273,10 @@ mod tests {
         };
         let pair = vec![("live/me/cam".to_owned(), "live/me/cam/private".to_owned())];
 
-        state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
+        state.add_publication(
+            10,
+            table.publication("live/me/cam", ResolvedAudience::Granted),
+        );
         state.add_publication(11, table.publication("live/me/camx", peers(&[bob])));
         assert!(hidden(&state, 11).is_empty(), "camx is not beneath cam");
         assert!(grant_of(&state, LinkId(1)).subscribe.matches("live/me/cam"));
@@ -1277,7 +1297,7 @@ mod tests {
         state.set_audience(10, peers(&[bob, carol]));
         state.set_audience(12, peers(&[bob]));
         assert_eq!(hidden(&state, 12), pair);
-        state.set_audience(12, AudienceKind::Granted);
+        state.set_audience(12, ResolvedAudience::Granted);
         assert!(hidden(&state, 12).is_empty());
     }
 
@@ -1287,7 +1307,10 @@ mod tests {
         let mut state = State::default();
         add(&mut state, LinkId(1), direct());
         state.decided(LinkId(1), Some(Grant::nothing()));
-        state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
+        state.add_publication(
+            10,
+            table.publication("live/me/cam", ResolvedAudience::Granted),
+        );
         assert!(grant_of(&state, LinkId(1)).subscribe.is_empty());
 
         state.decided(LinkId(1), Some(Grant::subscribe_only()));
@@ -1309,7 +1332,10 @@ mod tests {
             LinkId(2),
             direct_with(peer, Grant::everything()),
         );
-        state.add_publication(10, table.publication("live/me/cam", AudienceKind::Granted));
+        state.add_publication(
+            10,
+            table.publication("live/me/cam", ResolvedAudience::Granted),
+        );
 
         state.decided(LinkId(1), Some(Grant::nothing()));
         assert!(grant_of(&state, LinkId(1)).subscribe.is_empty());
@@ -1512,15 +1538,15 @@ mod tests {
         add(
             &mut state,
             LinkId(1),
-            link(LinkRole::Relay {
-                consume: true,
+            link(LinkState::Relay {
+                mode: MediaRelayMode::PublishAndRead,
                 trusted: Prefixes::from("party".parse::<Prefix>().expect("a prefix")),
                 session: None,
             }),
         );
         let mut cam = table.publication(
             "party/me/cam",
-            AudienceKind::Peers(BTreeSet::from([member])),
+            ResolvedAudience::Peers(BTreeSet::from([member])),
         );
         cam.peer_group = Some(PEER_GROUP);
         state.add_publication(10, cam);
@@ -1535,6 +1561,56 @@ mod tests {
                 .subscribe
                 .matches("party/me/cam")
         );
+    }
+
+    /// A media relay link's mode decides what the node offers it and what it may publish into the node.
+    #[tokio::test]
+    async fn a_media_relay_mode_limits_its_link_grant() {
+        let table = Table::new();
+        let member = SecretKey::generate().public();
+        let mut state = State::default();
+        add_peer_group(&mut state, &[member]);
+        let trusted = Prefixes::from("party".parse::<Prefix>().expect("a prefix"));
+        for (id, mode) in [
+            (1, MediaRelayMode::PublishAndRead),
+            (2, MediaRelayMode::PublishOnly),
+            (3, MediaRelayMode::ReadOnly),
+        ] {
+            add(
+                &mut state,
+                LinkId(id),
+                link(LinkState::Relay {
+                    mode,
+                    trusted: trusted.clone(),
+                    session: None,
+                }),
+            );
+        }
+        state.add_publication(
+            10,
+            table.publication("live/me/cam", ResolvedAudience::Granted),
+        );
+        let mut group_cam = table.publication(
+            "party/me/cam",
+            ResolvedAudience::Peers(BTreeSet::from([member])),
+        );
+        group_cam.peer_group = Some(PEER_GROUP);
+        state.add_publication(11, group_cam);
+
+        for (id, offered, publishes) in [(1, true, true), (2, true, false), (3, false, true)] {
+            let grant = grant_of(&state, LinkId(id));
+            assert_eq!(grant.subscribe.matches("live/me/cam"), offered, "link {id}");
+            assert_eq!(
+                grant.subscribe.matches("party/me/cam"),
+                offered,
+                "link {id}"
+            );
+            assert_eq!(
+                grant.publish.matches("live/other/cam"),
+                publishes,
+                "link {id}"
+            );
+        }
     }
 
     /// A ticket claim widens nothing at, under or above a peer group's root.
@@ -1641,22 +1717,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_forwarder_session_lists_granted_publications_only() {
+    async fn a_media_relay_session_lists_granted_publications_only() {
         let table = Table::new();
         let mut state = State::default();
         let peer = SecretKey::generate().public();
         add_peer_group(&mut state, &[peer]);
-        add(&mut state, LinkId(1), forwarder(peer, Grant::everything()));
+        add(
+            &mut state,
+            LinkId(1),
+            media_relay_role(peer, Grant::everything()),
+        );
         let members = BTreeSet::from([peer]);
         state.add_publication(
             10,
-            table.publication("party/me/cam", AudienceKind::Peers(members.clone())),
+            table.publication("party/me/cam", ResolvedAudience::Peers(members.clone())),
         );
         state.add_publication(
             11,
-            table.publication("private", AudienceKind::Peers(members)),
+            table.publication("private", ResolvedAudience::Peers(members)),
         );
-        state.add_publication(12, table.publication("public", AudienceKind::Granted));
+        state.add_publication(12, table.publication("public", ResolvedAudience::Granted));
         let grant = grant_of(&state, LinkId(1));
         assert!(!grant.subscribe.matches("party/me/cam"));
         assert!(!grant.subscribe.matches("private"));

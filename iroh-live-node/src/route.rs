@@ -59,7 +59,7 @@ const MAX_REPROBE_PAUSE: Duration = Duration::from_secs(30);
 /// How long a read waits for a trusted media relay after the publisher could not serve it.
 ///
 /// Applies under a peer group's root, where a media relay
-/// [trusted](crate::RelayConfig::trusted_roots) there may serve a member's path.
+/// [trusted](crate::MediaRelayConfig::trusted_roots) there may serve a member's path.
 const RELAY_GRACE: Duration = Duration::from_secs(5);
 
 /// Which carriers may bring a read's broadcast: the publisher's own sessions, media relays, or both.
@@ -74,7 +74,7 @@ const RELAY_GRACE: Duration = Duration::from_secs(5);
 /// - Outside peer group roots, on an owned path or without a publisher,
 ///   every media relay attached in a mode that reads.
 /// - Under a root, only the media relays
-///   [trusted](crate::RelayConfig::trusted_roots) there, and only for a
+///   [trusted](crate::MediaRelayConfig::trusted_roots) there, and only for a
 ///   current member's path.
 /// - On a path nobody owns, with a publisher from `from`, none, since any
 ///   granted peer may publish there.
@@ -295,7 +295,7 @@ impl IntoFuture for SubscribeBuilder<'_> {
 ///   time, moves only to another session its [`Via`] allows, and ends
 ///   once none of them serves the path.
 ///
-/// A read also ends at once when the [peer group](crate::peer_group) whose
+/// A read also ends at once when the [peer group](crate::PeerGroup) whose
 /// root covered its path changes, when the member it reads leaves that peer
 /// group, and when a media relay it reads over may no longer serve the path.
 /// Stop reading when [`closed`](Self::closed) resolves: moq cannot close a

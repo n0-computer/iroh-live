@@ -1,26 +1,4 @@
-//! Peer groups: member lists that share the paths under a root, such as a call's participants.
-//!
-//! [`Node::peer_group`] creates a peer group at a root such as `rooms/abc`,
-//! and [`PeerGroup::set_members`] sets its members. Each member may read
-//! everything under the root, and publish at `rooms/abc/<its id>/...`. No
-//! other peer may publish under the root, whatever the node's policy grants.
-//! [`PeerGroup::publish`] publishes a broadcast of this node to the members
-//! only, and to the media relays trusted under the root, as described below.
-//!
-//! Each member's node creates its own peer group with the same root and
-//! member list. A node trusts the member list it is given, and does not
-//! check it with the other members.
-//!
-//! Reads under the root trust fewer links than other reads.
-//! [`Node::subscribe`] reads a member's path only over the member's own
-//! session, or over the session of a media relay
-//! [trusted](crate::RelayConfig::trusted_roots) under the root. A route that
-//! another peer or another media relay announced under the root never serves
-//! the read. A trusted media relay is also offered this node's publications
-//! for the peer group, so it can fan them out to a large group.
-//!
-//! A peer group is not a MoQ group, which is a run of frames in a track. Peer
-//! groups are experimental.
+//! Peer groups, see [`PeerGroup`].
 
 #[cfg(test)]
 mod tests;
@@ -28,7 +6,7 @@ mod tests;
 use std::{collections::BTreeSet, sync::Arc};
 
 use iroh::EndpointId;
-pub use moq_ext_access::PeerGroupId;
+use moq_ext_access::PeerGroupId;
 use moq_net::{Path, Prefix};
 use n0_error::e;
 use tracing::info;
@@ -38,11 +16,33 @@ use crate::{
     state::PeerGroupEntry,
 };
 
-/// A peer group on this node: a member list that shares the paths under a root.
+/// A peer group on this node: a member list that shares the paths under a root, such as a call's participants.
 ///
-/// See the [module docs](self). Cheap to clone. The peer group ends when the
-/// last handle drops, and its audience then includes nobody. A handle keeps
-/// its node alive.
+/// [`Node::peer_group`] creates a peer group at a root such as `rooms/abc`,
+/// and [`set_members`](Self::set_members) sets its members. Each member may read
+/// everything under the root, and publish at `rooms/abc/<its id>/...`. No
+/// other peer may publish under the root, whatever the node's policy grants.
+/// [`publish`](Self::publish) publishes a broadcast of this node to the members
+/// only, and to the media relays trusted under the root, as described below.
+///
+/// Each member's node creates its own peer group with the same root and
+/// member list. A node trusts the member list it is given, and does not
+/// check it with the other members.
+///
+/// Reads under the root trust fewer links than other reads.
+/// [`Node::subscribe`] reads a member's path only over the member's own
+/// session, or over the session of a media relay
+/// [trusted](crate::MediaRelayConfig::trusted_roots) under the root. A route that
+/// another peer or another media relay announced under the root never serves
+/// the read. A trusted media relay is also offered this node's publications
+/// for the peer group, so it can fan them out to a large group.
+///
+/// A peer group is not a MoQ group, which is a run of frames in a track. Peer
+/// groups are experimental.
+///
+/// A handle is cheap to clone. The peer group ends when the last handle
+/// drops, and its audience then includes nobody. A handle keeps its node
+/// alive.
 ///
 /// # Examples
 ///

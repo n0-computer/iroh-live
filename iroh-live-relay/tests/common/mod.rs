@@ -23,7 +23,7 @@ use iroh_live::{
     media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
 };
 use iroh_live_node::{
-    Audience, Error, LinkKind, Refusal, RelayConfig, RelayStatus,
+    Audience, Error, LinkKind, MediaRelayConfig, MediaRelayStatus, Refusal,
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{
@@ -464,8 +464,8 @@ pub(crate) fn attach_with_token(
     node: &iroh_live::Node,
     relay: &TestRelay,
     token: Option<String>,
-) -> iroh_live_node::RelayLink {
-    let mut config = RelayConfig::iroh(relay.iroh_id);
+) -> iroh_live_node::MediaRelayLink {
+    let mut config = MediaRelayConfig::iroh(relay.iroh_id);
     if let Some(token) = token {
         config = config.with_token(token.parse().expect("not empty"));
     }
@@ -523,7 +523,10 @@ pub(crate) fn publish_at(node: &iroh_live::Node, path: &str) -> Box<dyn std::any
 }
 
 /// Waits until `link` reports `status`.
-pub(crate) async fn status_becomes(link: &iroh_live_node::RelayLink, status: RelayStatus) {
+pub(crate) async fn status_becomes(
+    link: &iroh_live_node::MediaRelayLink,
+    status: MediaRelayStatus,
+) {
     let mut watcher = link.status();
     step(
         &format!("the relay link never reported {status:?}"),
@@ -538,19 +541,19 @@ pub(crate) async fn status_becomes(link: &iroh_live_node::RelayLink, status: Rel
 
 /// Every status a relay link reported, recorded while it lives.
 pub(crate) struct Statuses {
-    seen: Arc<std::sync::Mutex<Vec<RelayStatus>>>,
+    seen: Arc<std::sync::Mutex<Vec<MediaRelayStatus>>>,
     _task: AbortOnDropHandle<()>,
 }
 
 impl Statuses {
     /// Returns the statuses recorded so far.
-    pub(crate) fn seen(&self) -> Vec<RelayStatus> {
+    pub(crate) fn seen(&self) -> Vec<MediaRelayStatus> {
         self.seen.lock().expect("poisoned").clone()
     }
 }
 
 /// Starts recording every status `link` reports.
-pub(crate) fn record_statuses(link: &iroh_live_node::RelayLink) -> Statuses {
+pub(crate) fn record_statuses(link: &iroh_live_node::MediaRelayLink) -> Statuses {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut watcher = link.status();
     let record = seen.clone();

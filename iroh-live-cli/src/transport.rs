@@ -4,8 +4,8 @@ use std::{ops::Deref, sync::Arc, time::Duration};
 
 use iroh::{EndpointId, protocol::Router};
 use iroh_live::{
-    BroadcastTicket, EndpointConfig, Mdns, Node, NodeConfig, RelayConfig, RelayLink, RelayStatus,
-    Subscription,
+    BroadcastTicket, EndpointConfig, Mdns, MediaRelayConfig, MediaRelayLink, MediaRelayMode,
+    MediaRelayStatus, Node, NodeConfig, Subscription,
     media::{RemoteBroadcast, SubscriptionExt},
     node::Refusal,
 };
@@ -256,8 +256,8 @@ fn attach_relay(
     relay: EndpointId,
     name: &str,
     token: Option<moq_net::auth::Token>,
-) -> Result<RelayLink> {
-    let mut config = RelayConfig::iroh(relay).with_consume(false);
+) -> Result<MediaRelayLink> {
+    let mut config = MediaRelayConfig::iroh(relay).with_mode(MediaRelayMode::PublishOnly);
     if let Some(token) = token {
         config = config.with_token(token);
     }
@@ -273,12 +273,12 @@ fn attach_relay(
 /// Otherwise a refused link redials silently and looks like a relay that is
 /// down. A relay that cannot read its keys fails the dial instead of
 /// refusing, so a refusal is final.
-fn exit_on_refusal(link: RelayLink, relay: EndpointId) {
+fn exit_on_refusal(link: MediaRelayLink, relay: EndpointId) {
     tokio::spawn(async move {
         let mut status = link.status();
         loop {
             let current = status.get();
-            let RelayStatus::Refused(refusal) = current else {
+            let MediaRelayStatus::Refused(refusal) = current else {
                 if status.updated().await.is_err() {
                     return;
                 }

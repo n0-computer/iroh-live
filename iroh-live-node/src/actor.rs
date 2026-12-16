@@ -25,7 +25,7 @@ use crate::{
     policy::{Event, PeerRequest, Rejection},
     reauth::Reauth,
     session::SessionInner,
-    state::{Authorized, LinkEntry, LinkRole},
+    state::{Authorized, LinkEntry, LinkState},
 };
 
 /// The result of one re-decide: the session's link, and the decision.
@@ -411,7 +411,7 @@ impl Actor {
     fn add_link(&mut self, parts: SessionParts) -> (Session, moq_net::Driver) {
         let SessionParts {
             peer,
-            forwarder,
+            media_relay_role,
             connection,
             direction,
             grant,
@@ -445,9 +445,9 @@ impl Actor {
         state.add_link(
             link,
             LinkEntry {
-                role: LinkRole::Direct {
+                role: LinkState::Direct {
                     peer,
-                    forwarder,
+                    media_relay_role,
                     authorized: (!stale).then(|| Authorized::new(grant.clone())),
                 },
                 hop,

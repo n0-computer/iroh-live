@@ -69,9 +69,9 @@ narrows it for one broadcast:
   the path, attached media relays included.
 - `Audience::Peers(set)` reaches only the peers in the set, and never a
   media relay. The builder's `.to_peers(peers)` sets one, and calls and
-  rooms use one they keep changing. An iroh-live media relay pulls as a
-  forwarder, and a publisher on this version never offers a forwarder a
-  `Peers` publication. Still, do not put a media relay's endpoint id in the
+  rooms use one they keep changing. An iroh-live media relay pulls in the
+  media relay role, and a publisher on this version never offers a session
+  in that role a `Peers` publication. Still, do not put a media relay's endpoint id in the
   set: another media relay may dial the publisher as an ordinary peer, or reach
   an older publisher, and then serve the broadcast to every session it
   admits.

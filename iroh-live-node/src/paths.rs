@@ -210,7 +210,7 @@ impl PathOwnership<EndpointId> for LivePaths {
 /// An ownership rule for an area of peer group roots, such as every room under `rooms`.
 ///
 /// Every `<prefix>/<group>` beneath the prefix is the root of a
-/// [peer group](crate::peer_group), such as `rooms/abc`, and
+/// [peer group](crate::PeerGroup), such as `rooms/abc`, and
 /// `<prefix>/<group>/<id>/...` belongs to the peer `<id>`. The prefix is the
 /// rule's domain, so inside it a peer may publish only at its own paths.
 ///

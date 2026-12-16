@@ -13,7 +13,7 @@ use common::{
 };
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, NodeConfig, RelayConfig, Session, Via,
+    Audience, Direction, Error, Grant, MediaRelayConfig, NodeConfig, Session, Via,
     policy::{self, PeerRequest, Rejection},
 };
 use moq_net::{Path, Prefix, Prefixes};
@@ -162,7 +162,7 @@ async fn a_ticket_read_from_relays_claims_nothing() {
         .expect("a session");
     let _link = bob
         .node
-        .attach_relay(RelayConfig::iroh(relay.id()))
+        .attach_relay(MediaRelayConfig::iroh(relay.id()))
         .expect("attach");
 
     let ticket = publication.ticket();
@@ -983,7 +983,7 @@ async fn a_read_that_cannot_be_served_fails_at_once() {
     // An attached media relay, which may serve none of these reads.
     let _link = carol
         .node
-        .attach_relay(RelayConfig::iroh(iroh::SecretKey::generate().public()))
+        .attach_relay(MediaRelayConfig::iroh(iroh::SecretKey::generate().public()))
         .expect("attach");
 
     let node = &carol.node;
@@ -1107,7 +1107,7 @@ async fn a_read_from_the_owner_still_takes_a_media_relays_route() {
     let _relayed = publish(&relay.node, &path, Audience::Granted).expect("publish");
     let _link = carol
         .node
-        .attach_relay(RelayConfig::iroh(relay.id()))
+        .attach_relay(MediaRelayConfig::iroh(relay.id()))
         .expect("attach");
     routed(&carol.node, &path).await;
 
@@ -1131,7 +1131,7 @@ async fn a_read_from_this_node_never_takes_a_media_relays_copy() {
     let _copy = publish(&relay.node, &path, Audience::Granted).expect("publish");
     let _link = carol
         .node
-        .attach_relay(RelayConfig::iroh(relay.id()))
+        .attach_relay(MediaRelayConfig::iroh(relay.id()))
         .expect("attach");
     routed(&carol.node, &path).await;
 
@@ -1173,7 +1173,7 @@ async fn a_relay_read_retries_a_relay_that_failed_once() {
     }));
     let _link = carol
         .node
-        .attach_relay(RelayConfig::iroh(relay.id()))
+        .attach_relay(MediaRelayConfig::iroh(relay.id()))
         .expect("attach");
     routed(&carol.node, &path).await;
 

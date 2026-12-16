@@ -10,8 +10,9 @@
 //! (see [`Error::NotOwner`]). The session reads the broadcast under the name
 //! it asked for through [`mounted`].
 //!
-//! The node dials each publisher as a forwarder, a peer that passes what it
-//! reads on to others (see [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE)).
+//! The node dials each publisher in the media relay role (see
+//! [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)), since it passes
+//! what it reads on to others.
 //! A publisher then offers it only the publications that every session with
 //! a grant may see, and never one meant for chosen peers.
 //!
@@ -440,11 +441,11 @@ impl Pulls {
         cluster: Cluster,
         paths: Arc<dyn PathOwnership<EndpointId>>,
     ) -> Result<Self, Error> {
-        // As a forwarder the pull node sees only what a publisher lets every
+        // In the media relay role the pull node sees only what a publisher lets every
         // session with a grant see, never a publication for chosen peers, even
         // one whose set names this relay.
         let config = NodeConfig::default()
-            .with_forwarder()
+            .with_media_relay_role()
             .with_policy(policy::Open(Grant::nothing()))
             .with_route_table(cluster.origin.clone())
             .with_paths(PullPaths(paths.clone()))

@@ -18,7 +18,7 @@ publications, since they reach nobody once its last handle drops:
 
 ```rust,no_run
 use iroh::EndpointId;
-use iroh_live::{Node, Publication, node::peer_group::PeerGroup};
+use iroh_live::{Node, Publication, node::PeerGroup};
 
 /// The peer group and this member's camera in it, kept together.
 struct Party {
@@ -47,7 +47,7 @@ resolves its own publication.
 A media relay's route proves nothing about who published it, so by default
 a peer group's paths never come from one. Large peer groups still need media
 relays to fan their media out. Attach such a relay with
-`RelayConfig::iroh(relay).with_trusted_root(root)` when it keeps each
+`MediaRelayConfig::iroh(relay).with_trusted_root(root)` when it keeps each
 publisher to its own paths under the peer group's root too: it admits an announcement
 at `<root>/<id>/...` only from `<id>`'s own authenticated session. The node
 cannot check that, so it trusts the relay and its operator with it, under
@@ -63,7 +63,7 @@ a root:
   relay's, whichever serves first, and with `Via::Relays`. A route an
   untrusted media relay brings to the same path never answers.
 - is offered the node's publications in the peer groups under that root,
-  even with `with_consume(false)`, and serves them to everyone it admits.
+  even in `MediaRelayMode::PublishOnly`, and serves them to everyone it admits.
 
 The relay's ownership clamp limits who may publish as whom, not who reads.
 It serves the peer group's media to any client whose subscribe grant covers

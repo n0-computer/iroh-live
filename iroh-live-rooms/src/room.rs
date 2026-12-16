@@ -7,7 +7,7 @@ use std::{
 };
 
 use iroh::EndpointId;
-use iroh_live_node::{Node, PublishBuilder, Subscription, peer_group::PeerGroup};
+use iroh_live_node::{Node, PeerGroup, PublishBuilder, Subscription};
 use moq_net::Path;
 use n0_error::e;
 use n0_watcher::{Watchable, Watcher};

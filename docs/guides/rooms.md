@@ -206,7 +206,7 @@ such as one of `build_value`, apart from one whose catalog is late.
   media to each other member, so such rooms suit small groups.
 - Members send room broadcasts only to media relays they attached as
   trusted under the room's root
-  (`RelayConfig::with_trusted_root(ticket.room_id().prefix())`), which
+  (`MediaRelayConfig::with_trusted_root(ticket.room_id().prefix())`), which
   fan them out to larger
   rooms. Reads under the room's root then take the member's session or a
   trusted relay's, never a route another media relay announces at a room

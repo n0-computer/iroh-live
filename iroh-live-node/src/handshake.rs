@@ -35,19 +35,19 @@ pub(crate) fn node_id(id: &EndpointId) -> NodeId {
 ///
 /// Called before the session starts, so its first announcements already keep
 /// to the grant. The node re-authorizes it as its publications change.
-/// `forwarder` is set for a session that the peer dialed as a forwarder,
-/// which sees only `Granted` publications.
+/// `media_relay_role` is set for a session that the peer dialed in the media
+/// relay role, which sees only `Granted` publications.
 pub(crate) fn authorize_direct(
     shared: &Shared,
     auth: &auth::Handle,
     peer: EndpointId,
-    forwarder: bool,
+    media_relay_role: bool,
     grant: &Grant,
 ) {
     let authorized = Authorized::new(grant.clone());
     let view = shared.state.lock().expect("poisoned").direct_link_grant(
         &peer,
-        forwarder,
+        media_relay_role,
         Some(&authorized),
     );
     auth.authorize(&view);
@@ -65,8 +65,8 @@ pub(crate) fn subscriber(shared: &Shared) -> origin::Producer {
 /// Everything a session needs to run, produced by a dial or an admission.
 pub(crate) struct SessionParts {
     pub(crate) peer: EndpointId,
-    /// Whether the peer dialed the session as a forwarder.
-    pub(crate) forwarder: bool,
+    /// Whether the peer dialed the session in the media relay role.
+    pub(crate) media_relay_role: bool,
     pub(crate) connection: Connection,
     pub(crate) direction: Direction,
     /// What the policy decided for the session before the handshake.
@@ -107,7 +107,7 @@ pub(crate) async fn dial_session(
     let (moq, driver) = client_handshake(
         transport,
         &options,
-        shared.forwarder,
+        shared.media_relay_role,
         peer_id,
         &served(&shared.table, origin::Link::Peer),
         Some(subscriber(&shared)),
@@ -122,7 +122,7 @@ pub(crate) async fn dial_session(
     })?;
     Ok(SessionParts {
         peer: peer_id,
-        forwarder: false,
+        media_relay_role: false,
         connection,
         direction: Direction::Dialed,
         grant,
@@ -137,15 +137,16 @@ pub(crate) async fn dial_session(
 /// Completes the MoQ handshake as the client, over a transport this node dialed.
 ///
 /// Offers `publish` to the peer within what `auth` authorizes and, if given,
-/// writes what the peer announces to `subscriber`. With `forwarder` set, the
-/// SETUP path includes [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE), so
-/// the peer offers only what a forwarder may pass on. Fails with
+/// writes what the peer announces to `subscriber`. With `media_relay_role`
+/// set, the SETUP path carries
+/// [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE), so the peer offers
+/// only what a media relay may pass on. Fails with
 /// [`moq_net::Error::Timeout`] after [`transport::HANDSHAKE_TIMEOUT`], as the
 /// accepting side does.
 pub(crate) async fn client_handshake(
     transport: transport::Transport,
     options: &ConnectOpts,
-    forwarder: bool,
+    media_relay_role: bool,
     peer: EndpointId,
     publish: &origin::Consumer,
     subscriber: Option<origin::Producer>,
@@ -168,13 +169,15 @@ pub(crate) async fn client_handshake(
     {
         client = client.with_token(token);
     }
-    if options.path.is_some() || forwarder {
+    if options.path.is_some() || media_relay_role {
         let target = moq_ext_access::token::setup_url(options.path.as_deref().unwrap_or_default());
         match url::Url::parse(&format!("moqt://iroh{target}")) {
             Ok(mut url) => {
-                if forwarder {
-                    let (key, value) = moq_ext_access::FORWARDER_ROLE;
-                    url.query_pairs_mut().append_pair(key, value);
+                if media_relay_role {
+                    url.query_pairs_mut().append_pair(
+                        moq_ext_access::ROLE_QUERY_KEY,
+                        moq_ext_access::MEDIA_RELAY_ROLE,
+                    );
                 }
                 client = client.with_url(url);
             }

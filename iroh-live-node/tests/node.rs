@@ -1357,7 +1357,7 @@ async fn attaching_a_relay_with_an_unusable_url_fails() {
         ("moql://relay.example/", "over iroh only"),
         ("ftp://relay.example/", "over iroh only"),
     ] {
-        let config = iroh_live_node::RelayConfig::new(url.parse().expect("a URL"));
+        let config = iroh_live_node::MediaRelayConfig::new(url.parse().expect("a URL"));
         let err = alice.node.attach_relay(config).expect_err(url);
         assert!(
             matches!(&err, Error::InvalidRelayUrl { reason, .. } if reason.contains(why)),

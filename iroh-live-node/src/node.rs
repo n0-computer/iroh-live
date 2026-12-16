@@ -23,8 +23,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, trace, warn};
 
 use crate::{
-    BroadcastTicket, ConnectOpts, Direction, Error, Grant, LinkId, LivePaths, PathConvention,
-    PublishBuilder, RelayConfig, RelayLink, Session, SubscribeBuilder,
+    BroadcastTicket, ConnectOpts, Direction, Error, Grant, LinkId, LivePaths, MediaRelayConfig,
+    MediaRelayLink, PathConvention, PublishBuilder, Session, SubscribeBuilder,
     actor::{Actor, ActorMessage},
     admission,
     handshake::SessionParts,
@@ -88,8 +88,8 @@ pub struct NodeConfig {
     paths: Arc<dyn PathConvention>,
     /// Whether every admitted peer may also publish at its own paths, such as `live/<its id>/...`.
     pub publish_own_paths: bool,
-    /// Whether every session this node dials is a forwarder session, set by [`with_forwarder`](Self::with_forwarder).
-    forwarder: bool,
+    /// Whether every session this node dials is in the media relay role, set by [`with_media_relay_role`](Self::with_media_relay_role).
+    media_relay_role: bool,
 }
 
 impl Default for NodeConfig {
@@ -100,7 +100,7 @@ impl Default for NodeConfig {
             table: None,
             paths: Arc::new(LivePaths::default()),
             publish_own_paths: false,
-            forwarder: false,
+            media_relay_role: false,
         }
     }
 }
@@ -206,21 +206,23 @@ impl NodeConfig {
         self
     }
 
-    /// Returns this configuration for a node that passes what it reads on to other peers.
+    /// Returns this configuration for a node in the media relay role.
     ///
-    /// Such a node is a *forwarder*, as a media relay is (see
-    /// [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE)). Every session it
-    /// dials says so, and the peer then offers on that session only its
+    /// A media relay passes what it reads on to other peers. Every session
+    /// such a node dials says so in its SETUP path (see
+    /// [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)), and the peer
+    /// then offers on that session only its
     /// [`Audience::Granted`](crate::Audience::Granted) publications, never one
     /// meant for chosen peers or a peer group.
     ///
-    /// Only the sessions this node dials are marked. Peers that dial a
-    /// forwarder still offer it everything their audiences allow, so do not
-    /// mount a forwarder on a router. A media relay that pulls the broadcast
-    /// a ticket names uses a forwarder node to dial the publisher.
+    /// Only the sessions this node dials are marked. Peers that dial a node
+    /// in the media relay role still offer it everything their audiences
+    /// allow, so do not mount such a node on a router. A media relay that
+    /// pulls the broadcast a ticket names dials the publisher from a node in
+    /// this role.
     #[must_use]
-    pub fn with_forwarder(mut self) -> Self {
-        self.forwarder = true;
+    pub fn with_media_relay_role(mut self) -> Self {
+        self.media_relay_role = true;
         self
     }
 }
@@ -271,8 +273,8 @@ pub(crate) struct Shared {
     pub(crate) id: EndpointId,
     pub(crate) policy: Arc<dyn DynPolicy<EndpointId>>,
     pub(crate) decide_timeout: Duration,
-    /// Whether the node dials every session as a forwarder, see [`NodeConfig::with_forwarder`].
-    pub(crate) forwarder: bool,
+    /// Whether the node dials every session in the media relay role, see [`NodeConfig::with_media_relay_role`].
+    pub(crate) media_relay_role: bool,
     /// The peers whose sessions the application asked to re-decide, until the actor takes them.
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
@@ -339,7 +341,7 @@ impl Node {
             id,
             policy,
             decide_timeout: config.decide_timeout,
-            forwarder: config.forwarder,
+            media_relay_role: config.media_relay_role,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
             paths: config.paths.clone(),
@@ -732,7 +734,7 @@ impl Node {
 
     /// Creates a peer group that shares the paths under `root`, such as `rooms/abc`.
     ///
-    /// A [peer group](crate::peer_group) is a member list, such as the
+    /// A [peer group](crate::PeerGroup) is a member list, such as the
     /// participants of a call. Each member may read everything under the root
     /// and publish under `<root>/<its id>/`, and no other peer may publish
     /// under the root. A root holds one peer group at a time.
@@ -843,7 +845,7 @@ impl Node {
     /// # Panics
     ///
     /// Panics when called outside a Tokio runtime.
-    pub fn attach_relay(&self, config: RelayConfig) -> Result<RelayLink, Error> {
+    pub fn attach_relay(&self, config: MediaRelayConfig) -> Result<MediaRelayLink, Error> {
         relay::attach(self, config)
     }
 

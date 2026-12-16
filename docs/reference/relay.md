@@ -170,7 +170,7 @@ each other:
 ### Rooms
 
 Each room runs on a peer group at `rooms/<room id>`, and a member that
-attaches the media relay with `RelayConfig::with_trusted_root(root)` for the
+attaches the media relay with `MediaRelayConfig::with_trusted_root(root)` for the
 room's root, `rooms/<room id>` (`RoomId::prefix`), sends its room broadcasts
 there, so the media relay fans them out to large rooms. A member publishes in
 a room only with a token that names the room: a JWT that publishes
@@ -193,7 +193,7 @@ read prefix that overlaps `rooms/`. A member removed from a room keeps
 reading through the media relay until its token expires or is revoked.
 
 A node that attaches the media relay as trusted sends its room broadcasts
-there even with `RelayConfig::with_consume(false)`. It offers a peer group's
+there even in `MediaRelayMode::PublishOnly`. It offers a peer group's
 publications only to the media relays it trusts under that peer group's
 root, so a media relay trusted with one room never receives the node's other
 rooms. Under a trust of all of `rooms`, the media relay's per-room publish
@@ -211,7 +211,7 @@ same keys an iroh client's JWT is. An unidentified client cannot present an
 rcan chain, since it has no key to bind one to. An iroh client's
 JWT goes to the keys of `--auth-key`, and its chain (`rcan2:...`) to the
 `--rcan-principal` keys. The media relay decides an iroh session on the first
-of the client's `RelayConfig::tokens`, and a chain needs an `iroh://` relay
+of the client's `MediaRelayConfig::tokens`, and a chain needs an `iroh://` relay
 link.
 
 An iroh client's JWT that caps a rate, `{"path": [...], "rate": bps}`, is

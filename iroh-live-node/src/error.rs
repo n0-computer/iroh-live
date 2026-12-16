@@ -184,7 +184,7 @@ pub enum Error {
     /// A publication's path and its peer group audience do not match.
     ///
     /// A path under a peer group's root must have that peer group as its
-    /// audience, [`PeerGroup::audience`](crate::peer_group::PeerGroup::audience).
+    /// audience, [`PeerGroup::audience`](crate::PeerGroup::audience).
     /// A peer group audience needs a path under its peer group's root. `root`
     /// is the root that covers the path, or `None` when no peer group's root
     /// does.

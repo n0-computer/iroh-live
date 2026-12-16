@@ -123,14 +123,14 @@ trusted, see [Peer groups](../concepts/peer-groups.md#trusted-media-relays).
 
 The whole check is one function in `moq-ext-access`, `visible_paths`. It keeps
 a publication on a link when the link's grant covers the path and the
-audience includes the link's viewer. A peer group's audience reaches it as
+audience includes the link's role. A peer group's audience reaches it as
 the `Peers` set of its members:
 
 ```rust,ignore
-match (audience, viewer) {
-    (AudienceKind::Granted, _) => true,
-    (AudienceKind::Peers(peers), Viewer::Direct(peer)) => peers.contains(*peer),
-    (AudienceKind::Peers(_), Viewer::Relay | Viewer::Forwarder(_)) => false,
+match (audience, role) {
+    (ResolvedAudience::Granted, _) => true,
+    (ResolvedAudience::Peers(peers), LinkRole::Direct(peer)) => peers.contains(*peer),
+    (ResolvedAudience::Peers(_), LinkRole::MediaRelayLink | LinkRole::MediaRelay(_)) => false,
 }
 ```
 
@@ -545,7 +545,7 @@ admits. The publisher's set ends at the publisher's node, so offering the
 publication to a media relay would hand it to strangers.
 
 A node's relay links do not go through the policy at all. Their grant is
-`Grant::everything()`, and the `Viewer::Relay` arm of `visible_paths` is the
+`Grant::everything()`, and the `LinkRole::MediaRelayLink` arm of `visible_paths` is the
 only thing that keeps a publication off them. A relay link attached as
 trusted also sees the node's peer group publications, for fan-out. A browser can reach a node only
 through a media relay, so it never sees a `Peers` publication.
@@ -572,7 +572,7 @@ decision. The media relay sees every `Granted` publication and no `Peers`
 one, and peer group publications only when it is attached as trusted. The node accepts the media relay's announcements for any path, since a
 media relay is trusted with the paths it forwards. Attach only media relays
 that keep each publisher to its own paths. The node presents tokens to the
-media relay through `RelayConfig::tokens` on every dial. `RelayLink::tokens()`
+media relay through `MediaRelayConfig::tokens` on every dial. `MediaRelayLink::tokens()`
 returns moq-net's `auth::Tokens`, whose `set` replaces them on the live link
 before the old ones expire.
 
@@ -659,4 +659,4 @@ Which type to use for each goal:
 | show a broadcast to a peer group's members | `.to_peer_group(&group)`, experimental |
 | change who sees a broadcast | update the `Peers` set, or `Publication::set_audience` |
 | play a ticket under any policy | `Node::subscribe_ticket` |
-| present a token when dialing | `ConnectOpts::token`, or `RelayConfig::tokens` for a media relay |
+| present a token when dialing | `ConnectOpts::token`, or `MediaRelayConfig::tokens` for a media relay |

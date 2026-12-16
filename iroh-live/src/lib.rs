@@ -217,11 +217,12 @@ pub use iroh_live_node::Mdns;
 pub use iroh_live_node::moq_net;
 pub use iroh_live_node::{
     Audience, BroadcastTicket, Congestion, ConnectOpts, EndpointConfig, EndpointError, Grant,
-    LinkKind, LivePaths, MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample,
-    Node, NodeConfig, PathConvention, PathOwnership, PeerGroupRoots, Publication, PublishBuilder,
-    RelayConfig, RelayLink, RelayStatus, Reserved, ServingLink, Session, SubscribeBuilder,
-    Subscription, Token, ValueError, ValueOpts, ValueReader, ValueWriter, Via, WeakPublication,
-    crypto_provider, load_or_create_secret_key, policy,
+    LinkKind, LivePaths, MediaRelayConfig, MediaRelayLink, MediaRelayMode, MediaRelayStatus,
+    MinimalPreset, MoqPreset, NetworkPath, NetworkPathKind, NetworkSample, Node, NodeConfig,
+    PathConvention, PathOwnership, PeerGroup, PeerGroupId, PeerGroupRoots, Publication,
+    PublishBuilder, Reserved, ServingLink, Session, SubscribeBuilder, Subscription, Token,
+    ValueError, ValueOpts, ValueReader, ValueWriter, Via, WeakPublication, crypto_provider,
+    load_or_create_secret_key, policy,
 };
 #[cfg(feature = "rooms")]
 pub use iroh_live_rooms as rooms;

@@ -199,7 +199,7 @@ returns a `NetworkPath` summary of each open path, the selected one first.
 
 ## Relay links
 
-`Node::attach_relay(RelayConfig::new(url))` attaches to a media relay at an
+`Node::attach_relay(MediaRelayConfig::new(url))` attaches to a media relay at an
 `iroh://` URL, dialing it through the node's own endpoint. A node attaches to
 media relays over iroh only and refuses any other scheme with
 `Error::InvalidRelayUrl`.
@@ -211,16 +211,18 @@ media relay, or when the media relay refuses tokens that have not changed
 since. The link then starts it again after a pause that doubles from
 1 s to 30 s, so it stays attached to a media relay that is down when it
 attaches.
-`RelayLink::status()` watches its `RelayStatus`.
+`MediaRelayLink::status()` watches its `MediaRelayStatus`.
 
 Publications with the `Granted` audience go to the media relay.
-`RelayConfig::consume` defaults to true, which feeds every route the media relay
-knows into the node's route table. A node that only publishes through the
-media relay sets `RelayConfig::with_consume(false)`.
+`MediaRelayConfig::mode` defaults to `MediaRelayMode::PublishAndRead`, which
+feeds every route the media relay knows into the node's route table. A node
+that only publishes through the media relay sets `MediaRelayMode::PublishOnly`,
+and the media relay then may publish nothing into the node. In
+`MediaRelayMode::ReadOnly` the node offers the media relay nothing.
 
-`RelayConfig::tokens` are presented on every dial, the first in the MoQ SETUP
+`MediaRelayConfig::tokens` are presented on every dial, the first in the MoQ SETUP
 as the connection credential. A `jwt` already in the URL wins.
-`RelayLink::tokens()` returns the link's tokens, and `Tokens::set` replaces them for the live session and every later dial. A media
+`MediaRelayLink::tokens()` returns the link's tokens, and `Tokens::set` replaces them for the live session and every later dial. A media
 relay that refused the old tokens is dialed again at once. The link presents
 new tokens on the live session in band, on AUTH streams.
 `iroh-live-relay` takes no in-band tokens on its iroh sessions and answers

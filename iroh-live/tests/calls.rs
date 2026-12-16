@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use iroh::EndpointId;
 use iroh_live::{
-    Audience, Grant, LivePaths, NodeConfig, PathConvention, Publication, RelayConfig, Via,
+    Audience, Grant, LivePaths, MediaRelayConfig, NodeConfig, PathConvention, Publication, Via,
     calls::{Call, CallService, Error, HangUpReason},
     policy::{Open, Policy},
 };
@@ -407,7 +407,10 @@ async fn an_unanswered_call_fails_when_the_session_ends_despite_a_media_relay() 
     // A media relay that never connects, so it never routes b's side.
     let stranger = iroh::SecretKey::generate().public();
     let url = format!("iroh://{stranger}/").parse().expect("a URL");
-    let _relay = a.node.attach_relay(RelayConfig::new(url)).expect("attach");
+    let _relay = a
+        .node
+        .attach_relay(MediaRelayConfig::new(url))
+        .expect("attach");
 
     let calls = a.calls.clone();
     let peer = b.id();
@@ -678,7 +681,7 @@ async fn a_relays_route_to_a_call_path_never_rings() {
         .expect("publish");
     let _link = a
         .node
-        .attach_relay(RelayConfig::iroh(relay.id()))
+        .attach_relay(MediaRelayConfig::iroh(relay.id()))
         .expect("attach");
     routed(&a.node, forged.as_str()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
