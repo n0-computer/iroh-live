@@ -85,9 +85,9 @@ impl Anonymous {
     /// identified client with `--auth-own-paths everyone`. `None` refuses the
     /// session.
     ///
-    /// Own paths here are those [`PathOwnership::owned_paths`] lists, which
-    /// leave out every room: a client publishes in a room only with a token
-    /// that names it.
+    /// Own paths here are those [`PathOwnership::owned_paths_in_domain`]
+    /// lists, which leave out every room: a client publishes in a room only
+    /// with a token that names it.
     // TODO(upstream): moq-relay checks an announcement only against the
     // grant's prefixes, and no prefix set covers a client's path in every
     // room. If moq-relay could check an announcement by its owner, an open
@@ -95,7 +95,7 @@ impl Anonymous {
     // path in every room too.
     pub(crate) fn grant(&self, peer: Option<EndpointId>) -> Option<Grant> {
         let own = peer
-            .map(|peer| self.paths.owned_paths(&peer, &Prefixes::all()))
+            .map(|peer| self.paths.owned_paths_in_domain(&peer, &Prefixes::all()))
             .unwrap_or_default();
         if self.open {
             let publish = match peer {
