@@ -39,9 +39,10 @@ dialing a stranger. See [Control access](../advanced/control-access.md).
 
 ### A subscribe fails with `NotGranted`, or a call with `calls::Error::NotGranted`
 
-A node lets each peer publish only at its own paths unless its policy grants
-more, so a read of `node.path_for(peer, ..)` works, but a path the publisher
-does not own by the node's convention is refused. Grant the path in the
+A node lets a peer publish only the paths it reads that the peer owns, unless
+its policy grants more, so a read of `node.path_for(peer, ..)` works, but a
+path the publisher does not own by the node's convention is refused. A node
+also refuses a read once the peer holds 64 claimed paths there. Grant the path in the
 policy. Two peers on different path conventions
 also refuse each other, since each looks for the other's broadcasts under its
 own.

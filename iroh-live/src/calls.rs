@@ -14,6 +14,13 @@
 //! Both nodes have to use the same path convention, since each looks for the
 //! other's side at the path its own convention names.
 //!
+//! A peer announces into a node only what the node reads from it, or what
+//! the node's policy grants. So while the service runs, it reads the side of
+//! each peer that holds a session with the node, which lets that peer, and
+//! only it, announce its side, and nothing else. That read waits for the
+//! side, never dials, and ends with the session. Once the service ends, no
+//! peer can ring the node.
+//!
 //! After a call ends, the peer rings this node again only once its side
 //! disappears from this node and appears again. A side that stays visible
 //! across the hang-up does not ring.
@@ -23,8 +30,7 @@
 //! use moq_net::broadcast;
 //!
 //! # async fn run(node: Node, peer: iroh::EndpointId) -> Result<(), Box<dyn std::error::Error>> {
-//! // Any peer the node admits can ring it, since a node lets each peer
-//! // publish its side at its own paths.
+//! // Any peer the node admits can ring it while the service runs.
 //! let calls: CallService<broadcast::Producer> = CallService::new(&node)?;
 //!
 //! // Place a call: ring, wait for the peer to answer, subscribe.
@@ -47,7 +53,7 @@
 
 use std::{
     any::Any,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
 };
 
@@ -98,8 +104,7 @@ pub enum Error {
     /// publish there. A policy that grants the peer `path` fixes this.
     /// `publish_prefixes` lists where the peer may publish now.
     #[error(
-        "this node does not let {} publish its call side at {path}. \
-         A node in the media relay role grants no own paths",
+        "this node does not let {} publish its call side at {path}",
         peer.fmt_short()
     )]
     NotGranted {
@@ -157,7 +162,7 @@ struct Inner {
     /// Cancelled once the service ends.
     closed: CancellationToken,
     state: Mutex<CallState>,
-    /// Keeps the announce watcher alive for as long as the service is.
+    /// Keeps the announce watcher and the reads of the peers' sides alive for as long as the service is.
     task: OnceLock<AbortOnDropHandle<()>>,
 }
 
@@ -254,10 +259,11 @@ impl<B> CallService<B> {
     /// serves every call in turn, so a camera and a preview keep running
     /// between calls.
     ///
-    /// Any peer the node's policy admits can ring it, since the node lets each
-    /// peer publish its side at its own paths. A node in the
-    /// [media relay role](crate::NodeConfig::with_media_relay_role) grants no
-    /// own paths and accepts no sessions, so it receives no calls.
+    /// Any peer the node's policy admits can ring it while the service runs:
+    /// the service lets each peer with a session announce its side, as the
+    /// [module docs](self) describe. A node in the
+    /// [media relay role](crate::NodeConfig::with_media_relay_role) accepts no
+    /// sessions, so it receives no calls.
     ///
     /// # Errors
     ///
@@ -289,7 +295,7 @@ impl<B> CallService<B> {
             task: OnceLock::new(),
         });
         // Holds the side and the service weakly, so neither outlives its handles.
-        let task = tokio::spawn(watch_rings(Arc::downgrade(&inner), side.downgrade()));
+        let task = tokio::spawn(run(Arc::downgrade(&inner), side.downgrade(), node.clone()));
         inner.task.set(AbortOnDropHandle::new(task)).ok();
         info!(id = %node.id().fmt_short(), path = %side.path(), "calls started");
         Ok(Self { inner, side })
@@ -576,6 +582,84 @@ impl Drop for Call {
         }
         self.inner.update_ringing(&state);
         info!(peer = %self.peer.fmt_short(), "call ended");
+    }
+}
+
+/// Watches for rings and lets the peers ring, until the node or the call side ends.
+async fn run(inner: Weak<Inner>, side: WeakPublication, node: Node) {
+    let rings = watch_rings(inner, side);
+    tokio::pin!(rings);
+    select! {
+        () = &mut rings => return,
+        () = admit_sides(node) => {}
+    }
+    // The node shut down, which ends the ring watch as well.
+    rings.await;
+}
+
+/// Lets each peer with an open session announce its side into the node, until the node shuts down.
+///
+/// A peer announces into a node only what the node reads from it or its
+/// policy grants. So for each peer this keeps one read of the peer's side
+/// running on one of its sessions, which lets the peer announce exactly that
+/// path. The read ends with its session, and a read that fails is tried
+/// again on the next change of the sessions. So the reads are bounded by the
+/// sessions, and each peer holds one claimed path for them.
+async fn admit_sides(node: Node) {
+    let mut sessions = node.sessions();
+    let mut reads: BTreeMap<EndpointId, (Session, AbortOnDropHandle<()>)> = BTreeMap::new();
+    loop {
+        let open: Vec<Session> = sessions
+            .get()
+            .into_iter()
+            .filter(|session| session.connection().close_reason().is_none())
+            .collect();
+        reads.retain(|_, (session, read)| !read.is_finished() && open.contains(session));
+        for session in open {
+            if let btree_map::Entry::Vacant(entry) = reads.entry(session.peer()) {
+                let read = tokio::spawn(admit_side(node.clone(), session.clone()));
+                entry.insert((session, AbortOnDropHandle::new(read)));
+            }
+        }
+        if sessions.updated().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Reads the side of `session`'s peer while `session` lasts, so the peer may announce it.
+///
+/// The read waits until the peer announces its side, follows it until the
+/// peer withdraws it, and then waits for the next one. It runs only while
+/// `session` is open, so it finds a session to read over and never dials.
+async fn admit_side(node: Node, session: Session) {
+    let peer = session.peer();
+    let path = match node.path_for(peer, CALL) {
+        Ok(path) => path,
+        Err(err) => {
+            debug!(peer = %peer.fmt_short(), error = %err, "no call side path for the peer");
+            return;
+        }
+    };
+    let reads = async {
+        loop {
+            if session.connection().close_reason().is_some() {
+                return;
+            }
+            match node.subscribe(path.clone()).via(Via::Direct).await {
+                Ok(side) => side.closed().await,
+                // Another session with the peer ended before the peer announced its side.
+                Err(iroh_live_node::Error::NotAnnounced { .. }) => {}
+                Err(err) => {
+                    debug!(peer = %peer.fmt_short(), error = %err, "the peer cannot ring this node");
+                    return;
+                }
+            }
+        }
+    };
+    select! {
+        _ = session.closed() => {}
+        () = reads => {}
     }
 }
 

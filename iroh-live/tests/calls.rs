@@ -209,8 +209,9 @@ async fn a_call_outlives_the_service_handle() {
 
 /// A node on the default config places a call and, while in it, hears another admitted peer ring.
 ///
-/// Every admitted peer may publish at its own paths, so a caller's side
-/// reaches the callee and rings it without any grant from the callee's policy.
+/// The call service reads the side of every peer with a session, so a
+/// caller's side reaches the callee and rings it without any grant from the
+/// callee's policy.
 #[tokio::test]
 #[traced_test]
 async fn a_default_config_node_calls_out_and_hears_a_ring() {
@@ -468,27 +469,17 @@ async fn calls_interoperate_with_a_raw_path_callee() {
     let peer = raw.id();
     let placed = tokio::spawn(async move { calls.call(peer).await });
 
-    // The raw side sees a's side appear, publishes its own, and reads a's.
+    // A node without a call service hears a ring by reading the caller's
+    // side, which lets the caller announce it. The read waits for the side.
     let a_side = live_paths.path_for(a.id(), "call").expect("a path");
-    let mut announced = raw.route_table().announced();
-    step("ring", async {
-        while let Some(event) = announced.next().await {
-            if let moq_net::announce::Event::Present(announce) = event
-                && announce.prefix == a_side
-            {
-                return;
-            }
-        }
-    })
-    .await;
+    let _a_side = step("ring", raw.subscribe(a_side).via(Via::Direct))
+        .await
+        .expect("raw reads a's side");
     let _side: Publication = raw
         .publish("call")
         .audience(Audience::peers([a.id()]))
         .build()
         .expect("publish the raw side");
-    step("raw subscribes", raw.subscribe(a_side).via(Via::Direct))
-        .await
-        .expect("raw subscribe");
 
     let call = step("call", placed).await.expect("task").expect("call");
     assert_eq!(call.peer(), raw.id());
@@ -677,6 +668,53 @@ async fn a_relays_route_to_a_call_path_never_rings() {
 
     relay.shutdown().await;
     a.shutdown().await;
+}
+
+/// A node without a call service takes no call side, and a dropped service stops taking them.
+///
+/// A default node lets a peer announce only what it reads, so a ring reaches
+/// it only while its call service reads the peer's side.
+#[tokio::test]
+#[traced_test]
+async fn only_a_running_call_service_takes_rings() {
+    let a = Peer::start().await;
+    let b = raw().await;
+    let a_side = a.calls.ticket().path().clone();
+    let _ringing = ring(&a.calls, b.id());
+    let session = step("a dials b", async {
+        loop {
+            if let Some(session) = b
+                .node
+                .sessions()
+                .get()
+                .into_iter()
+                .find(|session| session.peer() == a.id())
+            {
+                return session;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(!session.grant().allows_publish(a_side.as_str()));
+    let routed_without =
+        tokio::time::timeout(Duration::from_millis(500), routed(&b.node, a_side.as_str())).await;
+    assert!(routed_without.is_err(), "a's side reached b unasked");
+
+    // A call service on b reads a's side, so it rings.
+    let calls: CallService<broadcast::Producer> = CallService::new(&b.node).expect("calls");
+    rings(&calls, a.id(), true).await;
+    assert!(session.grant().allows_publish(a_side.as_str()));
+
+    // Dropping the service ends its reads, and a's side may no longer reach b.
+    drop(calls);
+    eventually("b no longer takes a's side", || {
+        !session.grant().allows_publish(a_side.as_str())
+    })
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
 }
 
 /// Rings `peer` from `calls` with a call that waits for the answer in the background.

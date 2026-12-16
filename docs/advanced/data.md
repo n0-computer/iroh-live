@@ -154,8 +154,9 @@ sessions, route table and relay links.
 
 ### Read a broadcast without media
 
-The default `NodeConfig` lets peers read anything and publish only at their
-own paths, so this reader grants the publisher the prefix `demo`. The publishing side is
+The default `NodeConfig` lets peers read anything and publish only the paths
+the node reads that they own, and nobody owns `demo/hello`, so this reader
+grants the publisher the prefix `demo`. The publishing side is
 [`iroh-live/examples/moq_only.rs`](../../iroh-live/examples/moq_only.rs),
 which serves `demo/hello`:
 

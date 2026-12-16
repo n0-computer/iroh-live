@@ -74,11 +74,11 @@ route is trusted by its identity claim alone.
 A direct session's routes enter the table only within the session's grant.
 The node's policy decides the grant for each peer. The default policy grants
 `Grant::subscribe_only()`: a peer may read anything and publish nothing.
-The node adds the peer's own paths, `live/<peer>/`, and each peer group lets
-its members publish under `<root>/<member>/`. A node in the media relay role
-adds no own paths. On such a node a subscribe that may dial the publisher
-claims the path it reads when the publisher owns it, so that one path enters
-the table.
+Each peer group lets its members publish under `<root>/<member>/`, and a
+subscribe that may dial the publisher claims the path it reads when the
+publisher owns it, so that one path enters the table while the subscription
+lives. Nothing else a peer announces enters the table unless the policy
+grants it.
 
 The table is shared by everything on the node, and answers a ticket without
 dialing. A peer whose grant let it announce another publisher's path could
@@ -157,8 +157,8 @@ policy, every session is admitted with `Grant::subscribe_only()`. Each
 decision may take up to the timeout `NodeConfig::with_decide_timeout` sets.
 
 The node keeps the policy's grant for each session. The *session grant* is
-that grant plus the peer's own paths (or, in the media relay role, its
-claims) and its peer groups' paths, clamped to the ownership rule. The
+that grant plus the peer's claims and its peer groups' paths, clamped to the
+ownership rule. The
 node asks the policy again when the grant expires, and when the application
 calls `Node::reauthorize`. A new decision replaces the grant, and a
 rejection closes the session.

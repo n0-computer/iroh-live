@@ -7,10 +7,11 @@ use tracing::warn;
 
 /// A node that serves both live broadcasts and rooms, with its router.
 ///
-/// The node lets every peer publish into it at the peer's own paths,
-/// `live/<peer id>/...`, so peers can [call](crate::calls) it. Rooms need no
-/// such setting. The router accepts the node's sessions and the rooms'
-/// gossip, so other members can reach this one.
+/// The node uses the default [`NodeConfig`]: room members publish into it
+/// under the room's root, and other peers only what this node reads from
+/// them, such as a caller's side while a [call service](crate::calls) runs.
+/// The router accepts the node's sessions and the rooms' gossip, so other
+/// members can reach this one.
 ///
 /// # Examples
 ///

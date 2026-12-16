@@ -40,8 +40,8 @@ with `Error::InvalidName`, so `node.publish("live/studio")` never lands at
 ## A convention of your own
 
 `PathConvention` names a publisher's broadcast, and its `PathOwnership` half
-is the node's ownership rule: it checks claims, opens peers' own
-paths, and cuts every grant inside its domain to the holder's own paths.
+is the node's ownership rule: it decides which reads claim a path for their
+publisher, and cuts every grant inside its domain to the holder's own paths.
 
 This program puts every peer's broadcasts at `stage/<endpoint id>/<name>`.
 Run `stage publish <viewer endpoint id>` on one machine and `stage watch
