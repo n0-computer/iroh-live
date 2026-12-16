@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let call = match std::env::args().nth(1) {
         Some(ticket) => {
-            let peer = ticket.parse::<BroadcastTicket>()?.peer();
+            let peer = ticket.parse::<BroadcastTicket>()?.publisher();
             tokio::time::timeout(Duration::from_secs(60), calls.call(peer)).await??
         }
         None => {
