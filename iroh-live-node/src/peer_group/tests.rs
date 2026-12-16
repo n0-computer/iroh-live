@@ -604,6 +604,33 @@ async fn a_trusted_relay_serves_a_members_path() {
     }
 }
 
+/// With two media relays attached, a read's serving link is the one whose route serves it.
+#[tokio::test]
+#[traced_test]
+async fn the_serving_link_names_one_of_several_relays() {
+    let (alice, other, relay) = (
+        TestNode::open().await,
+        TestNode::open().await,
+        TestNode::open().await,
+    );
+    let path = "shows/cam";
+    let _cam = publish_at(&relay, path, Audience::Granted).expect("publish");
+    let _other = attach(&alice, &other);
+    let link = attach(&alice, &relay);
+    let read = step(
+        "alice reads the path through the relay",
+        alice.node.subscribe(path).via(Via::Relays),
+    )
+    .await
+    .expect("subscribe");
+    let serving = read.serving_link().expect("a serving link");
+    assert_eq!(serving.id, link.id());
+    assert_eq!(serving.kind, LinkKind::Relay);
+    for node in [alice, other, relay] {
+        node.shutdown().await;
+    }
+}
+
 /// A route that an untrusted media relay announces at a member's path never serves a read.
 ///
 /// A trusted media relay is attached too, so the read waits on it and only
