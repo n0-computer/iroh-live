@@ -13,7 +13,7 @@ use n0_error::{Result, anyerr};
 use n0_future::task::{AbortOnDropHandle, spawn};
 use tracing::{info, warn};
 
-use crate::{backend::Backend, shutdown::Teardown};
+use crate::{backend::CodecBackend, shutdown::Teardown};
 
 /// How long a window may take to close after a Ctrl+C teardown.
 const WINDOW_CLOSE: Duration = Duration::from_secs(1);
@@ -289,7 +289,7 @@ pub(crate) struct RemoteView {
     video: VideoView,
     overlay: DebugOverlay,
     /// The decoder the picker last chose, which may differ from the one running.
-    decoder: Backend,
+    decoder: CodecBackend,
     /// The output gain the slider last set.
     volume: f32,
 }
@@ -302,7 +302,7 @@ impl RemoteView {
         ctx: &egui::Context,
         name: &str,
         player: Player,
-        decoder: Backend,
+        decoder: CodecBackend,
         render_state: Option<&moq_ext_egui::egui_wgpu::RenderState>,
     ) -> Self {
         let video = VideoView::new(ctx, name, player.video_frames(), render_state);
@@ -334,10 +334,10 @@ impl RemoteView {
     /// Switches the video decoder to `choice`.
     ///
     /// The old decoder keeps the picture up until the new one catches up.
-    pub(crate) fn set_decoder(&mut self, choice: Backend) {
+    pub(crate) fn set_decoder(&mut self, choice: CodecBackend) {
         self.decoder = choice;
         info!(decoder = %choice, "decoder selected");
-        self.player.set_decoder(choice.into());
+        self.player.set_decoder(choice);
     }
 
     /// Draws the picture at `size`, or a placeholder when there is no video.
@@ -402,7 +402,7 @@ impl RemoteView {
         egui::ComboBox::from_id_salt(format!("{id}-decoder"))
             .selected_text(label)
             .show_ui(ui, |ui| {
-                for candidate in Backend::decoders() {
+                for candidate in CodecBackend::decoders() {
                     let selected = self.decoder == candidate;
                     if ui
                         .selectable_label(selected, candidate.to_string())

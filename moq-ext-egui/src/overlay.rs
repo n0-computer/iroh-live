@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use moq_ext_player::{FrameTiming, Player};
+use moq_ext_player::{Player, PlayoutTiming};
 use moq_ext_publisher::LocalBroadcast;
 
 use self::{
@@ -225,7 +225,7 @@ impl DebugOverlay {
         ui: &mut egui::Ui,
         video_rect: egui::Rect,
         sections: &[Section],
-        timeline: &[FrameTiming],
+        timeline: &[PlayoutTiming],
     ) {
         self.history.record(sections, Instant::now());
         let font = egui::FontId::monospace(11.0);

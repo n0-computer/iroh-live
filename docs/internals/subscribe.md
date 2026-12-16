@@ -102,16 +102,16 @@ that falls behind skips to the newest one. `try_next()` polls without blocking,
 for a render loop, and `next().await` waits for a picture newer than the last
 one the handle read.
 
-Each presented picture's `FrameTiming` (`arrived`, `decoded`, `presented`)
+Each presented picture's `PlayoutTiming` (`arrived_at`, `decoded_at`, `presented_at`)
 goes into a log of the last 512, which `Player::video_timing(timestamp)`
 searches.
-`FrameTiming::decode_time()` is the span from `arrived` to `decoded`, and
+`PlayoutTiming::decode_time()` is the span from `arrived_at` to `decoded_at`, and
 `queued()` the span the playout clock held the picture.
 `Player::take_latest_video()` pairs the two for a consumer that samples at
 its own rate: the newest picture since its last call, with its timing.
 `Player::video_backlog(capacity)` returns a `VideoBacklog`, whose `take()`
 returns every picture presented since the last take, with its timing.
-`arrived` comes from the decoder, which reports when the access unit behind
+`arrived_at` comes from the decoder, which reports when the access unit behind
 each picture landed on this node.
 
 ## Audio playback

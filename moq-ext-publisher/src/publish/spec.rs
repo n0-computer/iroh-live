@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use moq_ext_sources::{
     AudioSource, EncodedAudio, EncodedVideo, Error, VideoSource,
-    spec::{AudioSourceSpec, OpenOptions, TestPattern, TestTone, VideoSourceSpec},
+    spec::{AudioSourceSpec, OpenOpts, TestPattern, TestTone, VideoSourceSpec},
 };
 #[cfg(feature = "file")]
 use moq_ext_sources::{FileEnd, MediaFile};
@@ -75,7 +75,7 @@ pub struct MediaSpec {
     /// that replaces the last one cancels the echo as the last one did. Given
     /// options replace the kept ones as a whole: build them from the same
     /// base to change one hint and keep the canceller.
-    pub options: Option<OpenOptions>,
+    pub options: Option<OpenOpts>,
 }
 
 impl MediaSpec {
@@ -162,7 +162,7 @@ impl MediaSpec {
 
     /// Returns this spec with the sources opening with `options`, which the broadcast keeps.
     #[must_use]
-    pub fn with_options(mut self, options: OpenOptions) -> Self {
+    pub fn with_options(mut self, options: OpenOpts) -> Self {
         self.options = Some(options);
         self
     }
@@ -224,7 +224,7 @@ impl LocalBroadcast {
     /// same with [`MediaSpec::audio_encoding`]. An encoding without a source
     /// encodes the current raw source again. A microphone opens as
     /// [`AudioSourceSpec::open`] does, cancelling the echo of the speaker that
-    /// `OpenOptions::with_echo_cancellation` names, if any.
+    /// `OpenOpts::with_echo_cancellation` names, if any.
     ///
     /// A `file:` video goes out as it is stored, its H.264 in one rendition,
     /// unless the spec has a video or an audio encoding, which decodes the
@@ -270,12 +270,12 @@ impl LocalBroadcast {
     /// ```no_run
     /// # async fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// use moq_ext_publisher::{LocalBroadcast, MediaSpec, VideoEncoding, VideoRendition};
-    /// use moq_ext_sources::spec::{OpenOptions, VideoSourceSpec};
+    /// use moq_ext_sources::spec::{OpenOpts, VideoSourceSpec};
     ///
     /// let broadcast = LocalBroadcast::new();
     /// let spec = MediaSpec::test()
     ///     .with_video_encoding(VideoEncoding::single(VideoRendition::p360()))
-    ///     .with_options(OpenOptions::default().with_size(moq_video::Size::new(640, 360)));
+    ///     .with_options(OpenOpts::default().with_size(moq_video::Size::new(640, 360)));
     /// broadcast.set_media(spec).await?;
     /// // Another pattern, in the same rendition and with the same beeps.
     /// broadcast
@@ -434,13 +434,13 @@ pub(super) struct Claims {
 #[derive(Debug, Default)]
 pub(super) struct KeptOptions {
     claim: u64,
-    options: OpenOptions,
+    options: OpenOpts,
 }
 
 /// Opens the video and the audio `spec` names with `options`, each `None` if the spec leaves it out.
 async fn open(
     spec: &MediaSpec,
-    options: &OpenOptions,
+    options: &OpenOpts,
 ) -> Result<(Option<Video>, Option<Audio>), Error> {
     #[cfg(feature = "file")]
     if let (
@@ -473,7 +473,7 @@ async fn open(
 async fn open_video(
     video: &VideoSourceSpec,
     spec: &MediaSpec,
-    options: &OpenOptions,
+    options: &OpenOpts,
 ) -> Result<Video, Error> {
     match video {
         #[cfg(feature = "file")]
@@ -502,7 +502,7 @@ async fn open_video(
 #[cfg(feature = "file")]
 async fn open_file(
     spec: &MediaSpec,
-    options: &OpenOptions,
+    options: &OpenOpts,
     path: &Path,
     end: FileEnd,
 ) -> Result<(Video, Audio), Error> {

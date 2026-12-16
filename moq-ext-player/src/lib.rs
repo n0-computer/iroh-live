@@ -81,5 +81,5 @@ pub use self::{
         PlayerConfig, PlayerStatus, RenditionMode, VideoBacklog,
     },
     remote::RemoteBroadcast,
-    stats::{AudioPlaybackStats, FrameTiming, MediaKind, PlaybackStats, VideoPlaybackStats},
+    stats::{AudioPlaybackStats, MediaKind, PlaybackStats, PlayoutTiming, VideoPlaybackStats},
 };

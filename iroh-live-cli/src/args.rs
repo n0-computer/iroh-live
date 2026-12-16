@@ -9,7 +9,7 @@ use n0_error::{Result, anyerr};
 use serde::Deserialize;
 
 use crate::{
-    backend::Backend,
+    backend::CodecBackend,
     record::RecordFormat,
     source_spec::{AudioSourceSpec, SourceArg, TestPattern, TestTone, VideoSourceSpec},
     transport::Inbound,
@@ -172,7 +172,7 @@ pub(crate) struct CaptureArgs {
     /// Encoder backend. A named backend has no fallback.
     #[arg(long, value_parser = crate::backend::encoder_parser(), default_value = "auto")]
     #[serde(deserialize_with = "crate::backend::deserialize_encoder")]
-    pub(crate) encoder: Backend,
+    pub(crate) encoder: CodecBackend,
 
     /// Simulcast ladder, comma-separated. Default: one unscaled rendition.
     ///
@@ -241,7 +241,7 @@ impl Default for CaptureArgs {
             no_reencode: false,
             test_source: false,
             codec: VideoCodecArg::default(),
-            encoder: Backend::default(),
+            encoder: CodecBackend::default(),
             renditions: Vec::new(),
             keyframe_interval: DEFAULT_KEYFRAME_SECONDS,
             bitrate: None,
@@ -277,7 +277,7 @@ impl CaptureArgs {
         let own_audio = self.audio.is_none();
         [
             (self.codec != VideoCodecArg::H264, "--codec"),
-            (self.encoder != Backend::Auto, "--encoder"),
+            (self.encoder != CodecBackend::Auto, "--encoder"),
             (!self.renditions.is_empty(), "--renditions"),
             (
                 self.keyframe_interval != DEFAULT_KEYFRAME_SECONDS,
@@ -413,7 +413,7 @@ pub(crate) struct PublishArgs {
 pub(crate) struct PlaybackArgs {
     /// Decoder backend. A named backend has no fallback.
     #[arg(long, value_parser = crate::backend::decoder_parser(), default_value = "auto")]
-    pub(crate) decoder: Backend,
+    pub(crate) decoder: CodecBackend,
 
     /// Trade between delay and smooth playback.
     #[arg(long, value_enum, default_value_t = LatencyArg::default())]

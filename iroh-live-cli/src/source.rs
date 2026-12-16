@@ -15,12 +15,12 @@ use n0_error::{Result, anyerr};
 use tracing::{info, warn};
 
 #[cfg(all(target_os = "linux", feature = "rpicam"))]
-use crate::{args::VideoCodecArg, backend::Backend, source_spec::RpicamMode};
+use crate::{args::VideoCodecArg, backend::CodecBackend, source_spec::RpicamMode};
 use crate::{
     args::{AudioCodecArg, CaptureArgs},
     playback::Speaker,
     rendition::{self, CaptureFramerate},
-    source_spec::{AudioSourceSpec, OpenOptions, VideoSourceSpec},
+    source_spec::{AudioSourceSpec, OpenOpts, VideoSourceSpec},
 };
 
 /// Capture size of the Raspberry Pi camera without `--width` and `--height`.
@@ -226,7 +226,7 @@ async fn media_file(path: &Path, end: FileEnd) -> Result<MediaFile> {
 fn check_rpicam_flags(args: &CaptureArgs) -> Result<()> {
     let refused: Vec<&str> = [
         (args.codec != VideoCodecArg::H264, "--codec"),
-        (args.encoder != Backend::Auto, "--encoder"),
+        (args.encoder != CodecBackend::Auto, "--encoder"),
         (args.renditions.len() > 1, "a second rendition"),
     ]
     .into_iter()
@@ -265,8 +265,8 @@ fn file_error(path: &Path, err: MediaError) -> n0_error::AnyError {
 }
 
 /// Returns the open options the capture flags ask for.
-fn open_options(args: &CaptureArgs, framerate: CaptureFramerate) -> OpenOptions {
-    let mut options = OpenOptions::default();
+fn open_options(args: &CaptureArgs, framerate: CaptureFramerate) -> OpenOpts {
+    let mut options = OpenOpts::default();
     options.width = args.width;
     options.height = args.height;
     options.framerate = framerate.request().map(|fps| {
@@ -326,7 +326,7 @@ fn rpicam_h264_source(args: &CaptureArgs, framerate: CaptureFramerate) -> Result
     not(feature = "aec"),
     expect(clippy::unnecessary_wraps, reason = "the aec build fails here")
 )]
-fn cancel_echo(options: OpenOptions, speaker: Option<&Speaker>) -> Result<OpenOptions> {
+fn cancel_echo(options: OpenOpts, speaker: Option<&Speaker>) -> Result<OpenOpts> {
     #[cfg(feature = "aec")]
     return options
         .with_echo_cancellation(speaker)

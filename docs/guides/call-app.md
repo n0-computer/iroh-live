@@ -40,7 +40,7 @@ use iroh_live::{
     BroadcastTicket, EndpointConfig, Node, NodeConfig,
     calls::{self, Call, CallService, HangUpReason},
     media::{
-        AudioMode, LocalBroadcast, MediaSpec, OpenOptions, Player, PlayerConfig,
+        AudioMode, LocalBroadcast, MediaSpec, OpenOpts, Player, PlayerConfig,
         SubscriptionExt, VideoEncoding, VideoRendition, audio::playback::Engine,
     },
 };
@@ -92,7 +92,7 @@ async fn start() -> Result<(Router, Side), Error> {
     let speaker = Engine::open(Default::default()).await?;
     // Removes what the speaker plays from the microphone, so the peer does
     // not hear itself.
-    let options = OpenOptions::default().with_echo_cancellation(Some(&speaker))?;
+    let options = OpenOpts::default().with_echo_cancellation(Some(&speaker))?;
     let spec = MediaSpec::camera()
         .with_video_encoding(VideoEncoding::single(VideoRendition::p720()))
         .with_options(options);
@@ -272,7 +272,7 @@ turn, so the camera and the preview keep running between calls.
 `LocalBroadcast::video_source()` hands the camera back for the preview.
 
 **Echo cancellation.** The speaker is a `playback::Engine`, and every player
-that plays into it is mixed. `OpenOptions::with_echo_cancellation` builds a
+that plays into it is mixed. `OpenOpts::with_echo_cancellation` builds a
 canceller that knows what the speaker plays, and the microphone the spec
 opens attaches to it. The broadcast keeps the options, so a microphone
 switch later in the call cancels the echo too. Without it, the peer hears its own voice come back

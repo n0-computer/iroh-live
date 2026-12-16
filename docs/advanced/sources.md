@@ -36,13 +36,13 @@ opens once `set_audio` runs, and a failure then shows in
 
 ## Ask for a size and a frame rate
 
-A `MediaSpec` carries an `OpenOptions` with the size and frame rate to ask
+A `MediaSpec` carries an `OpenOpts` with the size and frame rate to ask
 the device for:
 
 ```rust,no_run
-# use iroh_live::media::{LocalBroadcast, MediaSpec, OpenOptions, video};
+# use iroh_live::media::{LocalBroadcast, MediaSpec, OpenOpts, video};
 # async fn run(broadcast: &LocalBroadcast) -> Result<(), Box<dyn std::error::Error>> {
-let options = OpenOptions::default()
+let options = OpenOpts::default()
     .with_size(video::Size::new(1280, 720))
     .with_framerate(video::FrameRate::new(30, 1).expect("a valid rate"));
 broadcast
@@ -53,7 +53,7 @@ broadcast
 ```
 
 The options also cancel the echo of a speaker in the microphone they open,
-with `OpenOptions::with_echo_cancellation(Some(&speaker))` and the `aec`
+with `OpenOpts::with_echo_cancellation(Some(&speaker))` and the `aec`
 feature, as the [call tutorial](../guides/call-app.md) does. The broadcast
 keeps the last options a spec gave, so a later spec without options opens
 its sources the same way. Options in a later spec replace the kept ones as

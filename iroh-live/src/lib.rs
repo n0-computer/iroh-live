@@ -168,9 +168,9 @@ pub mod media {
     #[cfg(feature = "player")]
     pub use moq_ext_player::{
         Adaptation, AudioFrame, AudioFrames, AudioMode, AudioPlaybackStats, Catalog,
-        DEFAULT_LATENCY, Delay, FrameTiming, IMMEDIATE_LATENCY, MediaKind, NetworkSample,
-        PlaybackStats, Player, PlayerConfig, PlayerStatus, RemoteBroadcast, RenditionMode,
-        VideoBacklog, VideoPlaybackStats, video_rendition,
+        DEFAULT_LATENCY, Delay, IMMEDIATE_LATENCY, MediaKind, NetworkSample, PlaybackStats, Player,
+        PlayerConfig, PlayerStatus, PlayoutTiming, RemoteBroadcast, RenditionMode, VideoBacklog,
+        VideoPlaybackStats, video_rendition,
     };
     #[cfg(feature = "publisher")]
     pub use moq_ext_publisher::{
@@ -183,8 +183,8 @@ pub mod media {
     #[cfg(any(feature = "capture", all(feature = "pipewire", feature = "publisher")))]
     pub use moq_ext_sources::screen_source;
     pub use moq_ext_sources::{
-        AudioFormat, Backend, Error, SlotState, SourceClosed, UnknownBackend, VideoFormat,
-        VideoFrames,
+        AudioFormat, CodecBackend, Error, SlotState, SourceClosed, UnknownCodecBackend,
+        VideoFormat, VideoFrames,
     };
     #[cfg(feature = "file")]
     pub use moq_ext_sources::{AudioInfo, MediaFile, MediaInfo, VideoFileConfig, VideoInfo};
@@ -192,7 +192,7 @@ pub mod media {
     pub use moq_ext_sources::{
         AudioRing, AudioSource, BouncePattern, EncodedAudio, EncodedFrame, EncodedVideo, FileEnd,
         FrameSender, PushError, VideoSource, spec,
-        spec::{AudioSourceSpec, OpenOptions, VideoSourceSpec},
+        spec::{AudioSourceSpec, OpenOpts, VideoSourceSpec},
     };
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
     pub use moq_ext_sources::{RpicamConfig, rpicam_h264};

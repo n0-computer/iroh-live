@@ -198,13 +198,13 @@ const MAX_AHEAD: Duration = Duration::from_secs(1);
 
 /// The number of published video frames whose timestamps a broadcast keeps.
 ///
-/// A broadcast keeps them only with [`VideoEncoding::record_timing`] on.
+/// A broadcast keeps them only with [`VideoEncoding::timing`] on.
 /// The frames cover about 17 s at 30 fps and 8 s at 60 fps, several times what
 /// a subscriber needs to echo a timestamp back. An entry is two timestamps and
 /// two instants, 64 bytes, so a full log takes 32 KiB per broadcast. No pixels
 /// and no encoded data are kept.
 ///
-/// [`VideoEncoding::record_timing`]: crate::VideoEncoding::record_timing
+/// [`VideoEncoding::timing`]: crate::VideoEncoding::timing
 const TIMESTAMP_HISTORY: usize = 512;
 
 /// What a broadcast recorded of one published video frame.
@@ -987,7 +987,7 @@ impl LocalBroadcast {
     /// publisher find its own frame with this, without marking the pixels,
     /// and measure the round trip from capture.
     ///
-    /// It needs [`VideoEncoding::record_timing`] on the encoding the frame was
+    /// It needs [`VideoEncoding::timing`] on the encoding the frame was
     /// published with. Returns `None` without it, for a timestamp this
     /// broadcast did not publish, for one older than the last 512 frames, and
     /// for a pre-encoded source, whose timestamps are published as they are.
@@ -1004,7 +1004,7 @@ impl LocalBroadcast {
     /// ```no_run
     /// # fn example(broadcast: &moq_ext_publisher::LocalBroadcast, echoed: moq_net::Timestamp) {
     /// // `echoed` is the timestamp of a frame a subscriber decoded and
-    /// // reported back, published with `VideoEncoding::record_timing` on.
+    /// // reported back, published with `VideoEncoding::timing` on.
     /// if let Some(timing) = broadcast.video_timing(echoed) {
     ///     if let (Some(captured), Some(encoded)) = (timing.captured_at, timing.encoded_at) {
     ///         println!("{:?} from capture to the track", encoded - captured);

@@ -9,7 +9,7 @@ use std::{
 
 use bytesize::ByteSize;
 use moq_ext_player::{
-    FrameTiming, MediaKind, NetworkSample, PlaybackStats, PlayerStatus, RenditionMode, SlotState,
+    MediaKind, NetworkSample, PlaybackStats, PlayerStatus, PlayoutTiming, RenditionMode, SlotState,
 };
 use moq_ext_publisher::{PublishStats, PublishStatus, RenditionState};
 
@@ -451,14 +451,14 @@ pub(super) fn signed_ms(later: Instant, earlier: Instant) -> f32 {
 ///
 /// The nearest audio is the one with the closest timestamp. Returns `None`
 /// without audio. `audio` must be sorted by timestamp.
-pub(super) fn av_offset(video: &FrameTiming, audio: &[&FrameTiming]) -> Option<f32> {
+pub(super) fn av_offset(video: &PlayoutTiming, audio: &[&PlayoutTiming]) -> Option<f32> {
     let at = audio.partition_point(|timing| timing.pts < video.pts);
     let closest = [at.checked_sub(1), Some(at)]
         .into_iter()
         .flatten()
         .filter_map(|index| audio.get(index))
         .min_by_key(|timing| video.pts.abs_diff(timing.pts))?;
-    Some(signed_ms(video.presented, closest.presented))
+    Some(signed_ms(video.presented_at, closest.presented_at))
 }
 
 /// Grades an A/V offset: under 20 ms nobody notices, past 40 ms lips drift.
@@ -471,12 +471,12 @@ pub(super) fn av_color(offset_ms: f32) -> egui::Color32 {
 }
 
 /// Builds the TIME section of a player from its timeline.
-pub(super) fn time_playback(timeline: &[FrameTiming]) -> Section {
+pub(super) fn time_playback(timeline: &[PlayoutTiming]) -> Section {
     let video = timeline
         .iter()
         .rev()
         .find(|timing| timing.kind == MediaKind::Video);
-    let mut audio: Vec<&FrameTiming> = timeline
+    let mut audio: Vec<&PlayoutTiming> = timeline
         .iter()
         .filter(|timing| timing.kind == MediaKind::Audio)
         .collect();
@@ -484,7 +484,7 @@ pub(super) fn time_playback(timeline: &[FrameTiming]) -> Section {
     let mut parts = Vec::new();
     let mut lines = Vec::new();
     if let Some(video) = video {
-        let hold = signed_ms(video.presented, video.decoded);
+        let hold = signed_ms(video.presented_at, video.decoded_at);
         parts.push(format!("hold:{hold:.0}ms"));
         lines.push(Line::metric(
             "time.hold",
@@ -620,12 +620,12 @@ mod tests {
     fn time_reports_hold_and_av_offset() {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        let timing = |kind, pts_ms: u64, decoded: u64, presented: u64| FrameTiming {
+        let timing = |kind, pts_ms: u64, decoded: u64, presented: u64| PlayoutTiming {
             kind,
             pts: Duration::from_millis(pts_ms),
-            arrived: None,
-            decoded: at(decoded),
-            presented: at(presented),
+            arrived_at: None,
+            decoded_at: at(decoded),
+            presented_at: at(presented),
         };
         let timeline = [
             timing(MediaKind::Audio, 0, 0, 100),

@@ -47,7 +47,7 @@ use super::{
 };
 use crate::{
     clean_close::CleanClose as _,
-    stats::{FrameTiming, MediaKind, VideoPlaybackStats},
+    stats::{MediaKind, PlayoutTiming, VideoPlaybackStats},
 };
 
 /// How long a replacement decoder has to take over before the switch is given up.
@@ -263,12 +263,12 @@ fn show(delivery: Delivery, frames: &FrameSlot, stats: &PlaybackRecorder) {
         decoded,
         ..
     } = delivery;
-    let timing = FrameTiming {
+    let timing = PlayoutTiming {
         kind: MediaKind::Video,
         pts: crate::duration(frame.timestamp),
-        arrived,
-        decoded,
-        presented: Instant::now(),
+        arrived_at: arrived,
+        decoded_at: decoded,
+        presented_at: Instant::now(),
     };
     let frame = Arc::new(frame);
     // The timing goes into the log before the picture is handed out, so a

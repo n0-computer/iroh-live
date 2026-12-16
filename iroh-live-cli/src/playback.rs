@@ -17,7 +17,7 @@ pub(crate) type Speaker = iroh_live::media::audio::playback::Engine;
 /// Returns a player config from `--decoder` and `--latency`, with audio on `speaker`.
 pub(crate) fn player_config(args: &PlaybackArgs, speaker: Option<&Speaker>) -> PlayerConfig {
     let config = PlayerConfig::default()
-        .with_decoder(args.decoder.into())
+        .with_decoder(args.decoder)
         .with_latency(args.latency.latency());
     audio_on(config, speaker)
 }

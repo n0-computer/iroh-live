@@ -1322,7 +1322,7 @@ async fn a_file_passes_through() {
             assert!(!has_video && has_audio, "{name} still has its video");
         }
         let broadcast = LocalBroadcast::new();
-        let options = moq_ext_sources::spec::OpenOptions::default().with_file(file);
+        let options = moq_ext_sources::spec::OpenOpts::default().with_file(file);
         let spec = MediaSpec::file(&path, moq_ext_sources::FileEnd::Stop).with_options(options);
         broadcast.set_media(spec).await.expect("H.264 or AAC");
         // The catalog lists the renditions while they play, described by the file's records.
@@ -1399,11 +1399,11 @@ async fn pre_encoded_streams_stay_aligned() {
 #[cfg(feature = "file")]
 #[tokio::test]
 async fn a_spec_publishes_its_sources() {
-    use moq_ext_sources::spec::{AudioSourceSpec, OpenOptions, TestTone};
+    use moq_ext_sources::spec::{AudioSourceSpec, OpenOpts, TestTone};
 
     let clip = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../moq-ext-sources/src/source/test_data/clip.mp4");
-    let options = OpenOptions::default().with_size(moq_video::Size::new(64, 48));
+    let options = OpenOpts::default().with_size(moq_video::Size::new(64, 48));
     let broadcast = LocalBroadcast::new();
 
     let pattern = MediaSpec::from(test_spec("test:bounce"))
@@ -1504,7 +1504,7 @@ async fn a_switch_keeps_the_video_encoding() {
     let spec = MediaSpec::from(test_spec("test:bounce"))
         .with_video_encoding(VideoEncoding::single(small))
         .with_options(
-            moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(64, 48)),
+            moq_ext_sources::spec::OpenOpts::default().with_size(moq_video::Size::new(64, 48)),
         );
     broadcast.set_media(spec).await.expect("the pattern opens");
     broadcast
@@ -1558,7 +1558,7 @@ async fn an_encoding_alone_leaves_a_pending_call_its_slot() {
         .await
         .expect("the pattern opens");
     let pending = MediaSpec::from(test_spec("test:gradient")).with_options(
-        moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(32, 24)),
+        moq_ext_sources::spec::OpenOpts::default().with_size(moq_video::Size::new(32, 24)),
     );
     let claims = broadcast.claim(&pending);
     let ladder =
@@ -1591,7 +1591,7 @@ async fn an_encoding_alone_leaves_a_pending_call_its_slot() {
 async fn the_last_call_wins() {
     let broadcast = LocalBroadcast::new();
     let sized = |width, height| {
-        moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(width, height))
+        moq_ext_sources::spec::OpenOpts::default().with_size(moq_video::Size::new(width, height))
     };
     let first = MediaSpec::test().with_options(sized(64, 48));
     let claims = broadcast.claim(&first);
@@ -1619,7 +1619,7 @@ async fn the_last_call_wins() {
 async fn a_switch_keeps_the_open_options() {
     let broadcast = LocalBroadcast::new();
     let sized = |width, height| {
-        moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(width, height))
+        moq_ext_sources::spec::OpenOpts::default().with_size(moq_video::Size::new(width, height))
     };
     let first = MediaSpec::from(test_spec("test")).with_options(sized(64, 48));
     let claims = broadcast.claim(&first);
@@ -1690,7 +1690,7 @@ fn the_presets_are_their_specifiers() {
 async fn a_setter_overtakes_a_claimed_call() {
     let broadcast = LocalBroadcast::new();
     let first = MediaSpec::from(test_spec("test")).with_options(
-        moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(64, 48)),
+        moq_ext_sources::spec::OpenOpts::default().with_size(moq_video::Size::new(64, 48)),
     );
     let claims = broadcast.claim(&first);
     let pattern = VideoSource::test_pattern(
@@ -1714,7 +1714,7 @@ async fn a_setter_overtakes_a_claimed_call() {
 async fn a_failed_later_call_overtakes_an_earlier_one() {
     let broadcast = LocalBroadcast::new();
     let first = MediaSpec::from(test_spec("test")).with_options(
-        moq_ext_sources::spec::OpenOptions::default().with_size(moq_video::Size::new(64, 48)),
+        moq_ext_sources::spec::OpenOpts::default().with_size(moq_video::Size::new(64, 48)),
     );
     let claims = broadcast.claim(&first);
     let empty =

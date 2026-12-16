@@ -154,7 +154,7 @@ values from the player:
   a level meter or a speaking indicator.
 - `Player::status()` returns a watcher of the rendition on screen, the
   decoder, and the reason the last switch failed.
-- `Player::video_timing(frame.timestamp)` returns a picture's `FrameTiming`:
+- `Player::video_timing(frame.timestamp)` returns a picture's `PlayoutTiming`:
   when its data arrived, when it left the decoder and when it was presented.
   `decode_time()` and `queued()` are the spans between them.
 - `RemoteBroadcast::closed()` resolves when the broadcast ends.

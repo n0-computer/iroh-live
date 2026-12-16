@@ -27,7 +27,7 @@ use tracing::{Instrument, debug_span, info, info_span};
 use crate::{
     RemoteBroadcast,
     frames::{FrameSlot, VideoFrames},
-    stats::{AudioPlaybackStats, FrameLog, FrameTiming, PlaybackStats, VideoPlaybackStats},
+    stats::{AudioPlaybackStats, FrameLog, PlaybackStats, PlayoutTiming, VideoPlaybackStats},
 };
 
 mod audio;
@@ -201,8 +201,8 @@ impl PlayerConfig {
 
     /// Returns this config with `decoder` as the decoder backend to open.
     #[must_use]
-    pub fn with_decoder(mut self, decoder: moq_video::decode::Backend) -> Self {
-        self.decoder = decoder;
+    pub fn with_decoder(mut self, decoder: impl Into<moq_video::decode::Backend>) -> Self {
+        self.decoder = decoder.into();
         self
     }
 
@@ -477,8 +477,8 @@ impl Player {
     /// says so in [`PlayerStatus::switch_error`]. Automatic rendition switches
     /// also open under the failing backend, so they fail until the next
     /// `set_decoder`.
-    pub fn set_decoder(&self, decoder: moq_video::decode::Backend) {
-        self.controls.decoder.send_replace(decoder);
+    pub fn set_decoder(&self, decoder: impl Into<moq_video::decode::Backend>) {
+        self.controls.decoder.send_replace(decoder.into());
     }
 
     /// Sets the audio volume, where 1.0 is unattenuated.
@@ -527,23 +527,23 @@ impl Player {
     /// rates. It is meant for a debugging view of pacing and A/V sync. Read it
     /// once per redraw of that view, not per frame.
     #[must_use]
-    pub fn timeline(&self) -> Vec<FrameTiming> {
-        let mut frames: Vec<FrameTiming> = self
+    pub fn timeline(&self) -> Vec<PlayoutTiming> {
+        let mut frames: Vec<PlayoutTiming> = self
             .stats
             .video_log
             .snapshot()
             .into_iter()
             .chain(self.stats.audio_log.snapshot())
             .collect();
-        frames.sort_by_key(|timing| timing.presented);
+        frames.sort_by_key(|timing| timing.presented_at);
         frames
     }
 
     /// Returns the timing of the presented picture at `timestamp`, or `None` once it left the timeline.
     ///
     /// `timestamp` is the `timestamp` of a frame from
-    /// [`video_frames`](Self::video_frames). Its `arrived`, `decoded` and
-    /// `presented` tell the time on the network from the time in the decoder
+    /// [`video_frames`](Self::video_frames). Its `arrived_at`, `decoded_at` and
+    /// `presented_at` tell the time on the network from the time in the decoder
     /// and in the playout clock. Look a frame up soon after it is handed out.
     /// Also `None` for a timestamp without a timescale, which no presented
     /// picture has.
@@ -557,7 +557,7 @@ impl Player {
     ///     let Some(timing) = player.video_timing(frame.timestamp) else {
     ///         continue;
     ///     };
-    ///     if let Some(arrived) = timing.arrived {
+    ///     if let Some(arrived) = timing.arrived_at {
     ///         println!("{:?} since its data arrived", arrived.elapsed());
     ///     }
     ///     println!("{:?} in the decoder", timing.decode_time());
@@ -565,7 +565,7 @@ impl Player {
     /// # }
     /// ```
     #[must_use]
-    pub fn video_timing(&self, timestamp: moq_net::Timestamp) -> Option<FrameTiming> {
+    pub fn video_timing(&self, timestamp: moq_net::Timestamp) -> Option<PlayoutTiming> {
         let pts = Duration::try_from(timestamp).ok()?;
         self.stats.video_log.find(pts)
     }
@@ -614,9 +614,9 @@ impl Player {
     /// take turns at the same pictures. A reader that needs its own cursor
     /// can use a [`video_backlog`](Self::video_backlog) of capacity 1.
     ///
-    /// [`FrameTiming::arrived`] tells the time on the network from the time
+    /// [`PlayoutTiming::arrived_at`] tells the time on the network from the time
     /// in the decoder. It is `None` for a picture the decoder could not match
-    /// to one access unit, and then `decoded` is the earliest instant the
+    /// to one access unit, and then `decoded_at` is the earliest instant the
     /// player knows of.
     ///
     /// # Examples
@@ -627,14 +627,14 @@ impl Player {
     /// loop {
     ///     tick.tick().await;
     ///     if let Some((frame, timing)) = player.take_latest_video() {
-    ///         let age = timing.presented.elapsed();
+    ///         let age = timing.presented_at.elapsed();
     ///         println!("{} picture, presented {age:?} ago", frame.size());
     ///     }
     /// }
     /// # }
     /// ```
     #[must_use]
-    pub fn take_latest_video(&self) -> Option<(Arc<moq_video::Frame>, FrameTiming)> {
+    pub fn take_latest_video(&self) -> Option<(Arc<moq_video::Frame>, PlayoutTiming)> {
         let frame = self.latest.lock().expect("poisoned").try_next()?;
         // A picture's timing is logged before the picture is handed out.
         let timing = self

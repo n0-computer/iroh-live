@@ -22,7 +22,7 @@ use tracing::{debug, warn};
 /// [`keep_after_end`](Self::keep_after_end) is set.
 ///
 /// The file holds the token as text, readable only by its owner.
-/// [`OpenOptions::with_portal_grants`](crate::spec::OpenOptions::with_portal_grants)
+/// [`OpenOpts::with_portal_grants`](crate::spec::OpenOpts::with_portal_grants)
 /// keeps grants for sources opened from a specifier.
 ///
 /// # Examples

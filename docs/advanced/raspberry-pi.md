@@ -24,7 +24,7 @@ stream. `LocalBroadcast::set_encoded_video` publishes it as the one rendition
 `video`, with the catalog entry taken from the stream's SPS. Dropping the
 stream kills the process. The Pi does no software encoding, and no raw
 pictures cross the pipe. `set_media` with the `rpicam` specifier does the
-same, at the size and frame rate of the spec's `OpenOptions` and 500 kbit/s.
+same, at the size and frame rate of the spec's `OpenOpts` and 500 kbit/s.
 Call `rpicam_h264` yourself to set `RpicamConfig::bitrate`.
 
 `VideoSource::rpicam(config)` reads raw pictures from `rpicam-vid` instead,

@@ -134,7 +134,7 @@ async fn a_local_broadcast_plays_in_process() {
     assert!(
         timeline
             .iter()
-            .all(|timing| timing.presented >= timing.decoded)
+            .all(|timing| timing.presented_at >= timing.decoded_at)
     );
 }
 
@@ -1195,7 +1195,7 @@ async fn a_decoded_timestamp_maps_back_to_its_source_frame() {
     broadcast
         .set_video(
             source,
-            software(VideoEncoding::single(VideoRendition::new("video")).with_record_timing(true)),
+            software(VideoEncoding::single(VideoRendition::new("video")).with_timing(true)),
         )
         .expect("valid");
     let player = RemoteBroadcast::from_local(&broadcast)
@@ -1260,7 +1260,7 @@ async fn a_decoded_timestamp_maps_back_to_when_its_frame_was_pushed() {
     broadcast
         .set_video(
             source,
-            software(VideoEncoding::single(VideoRendition::new("video")).with_record_timing(true)),
+            software(VideoEncoding::single(VideoRendition::new("video")).with_timing(true)),
         )
         .expect("valid");
     let player = RemoteBroadcast::from_local(&broadcast)
@@ -1366,9 +1366,9 @@ async fn take_latest_video_hands_out_the_newest_picture_once() {
         Duration::try_from(first.timestamp),
         "the timing is the frame's"
     );
-    assert!(timing.decoded <= timing.presented);
+    assert!(timing.decoded_at <= timing.presented_at);
     assert_eq!(player.video_timing(first.timestamp), Some(timing));
-    let mut arrived = timing.arrived.is_some();
+    let mut arrived = timing.arrived_at.is_some();
     for _ in 0..10 {
         let (next, timing) = take().await;
         assert!(
@@ -1376,7 +1376,7 @@ async fn take_latest_video_hands_out_the_newest_picture_once() {
             "{:?} was handed out again",
             next.timestamp
         );
-        arrived |= timing.arrived.is_some();
+        arrived |= timing.arrived_at.is_some();
     }
     assert!(arrived, "no picture knew when its data arrived");
     drop(player);
@@ -1466,8 +1466,11 @@ async fn a_presented_frame_knows_when_its_data_arrived() {
         let timing = player
             .video_timing(frame.timestamp)
             .expect("a presented frame is on the timeline");
-        if let Some(at) = timing.arrived {
-            assert!(at <= timing.decoded, "{timing:?} decoded before it arrived");
+        if let Some(at) = timing.arrived_at {
+            assert!(
+                at <= timing.decoded_at,
+                "{timing:?} decoded before it arrived"
+            );
             arrived += 1;
         }
     }
