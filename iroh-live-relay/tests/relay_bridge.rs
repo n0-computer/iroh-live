@@ -1577,6 +1577,30 @@ async fn a_pull_resolves_again_over_its_session_and_keeps_other_broadcasts_out()
     publisher.shutdown().await;
 }
 
+/// A ticket that names the relay itself pulls nothing.
+#[tokio::test]
+async fn a_ticket_naming_the_relay_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::open().start().await;
+    let pull_ep = endpoint().await;
+    let own = LivePaths::default()
+        .ticket_for(pull_ep.id(), "own")
+        .expect("a valid broadcast name");
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
+        .with_limits(lingering());
+    let err = step(
+        "pull timeout",
+        pulls.pull(Client::Unknown, &own.to_string(), &own),
+    )
+    .await
+    .expect_err("a pull of the relay's own ticket");
+    assert!(
+        matches!(err, iroh_live_relay::Error::OwnTicket { .. }),
+        "{err:#}"
+    );
+}
+
 /// A forged room broadcast that a relay routes never reaches the room.
 ///
 /// The room reads each member over its own session, even with the forgery routed first.

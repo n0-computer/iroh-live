@@ -40,6 +40,9 @@ pub enum Error {
     /// as `live/<peer>/<name>`, and never at a room member's path.
     #[error("{} does not own {path}", peer.fmt_short())]
     NotOwner { path: Path, peer: EndpointId },
+    /// A session asked for a ticket that names this relay as the publisher.
+    #[error("the ticket for {path} names this relay")]
+    OwnTicket { path: Path },
     /// The media relay already holds as many pulls as its limits allow.
     #[error("the relay already holds its limit of {limit} pulls")]
     PullLimit { limit: usize },

@@ -488,7 +488,8 @@ impl Pulls {
     /// # Errors
     ///
     /// Fails as [`start`](Self::start) does, then with [`Error::NotOwner`] if
-    /// the ticket's peer does not own its path, [`Error::Connect`] or
+    /// the ticket's peer does not own its path, [`Error::OwnTicket`] if the
+    /// ticket names this relay, [`Error::Connect`] or
     /// [`Error::Subscribe`] if the publisher cannot be reached or refuses the
     /// path, and [`Error::Timeout`] if it does not announce the broadcast
     /// within 15 seconds.
@@ -815,6 +816,13 @@ impl PublisherShare {
             return Err(e!(Error::NotOwner {
                 path: ticket.path().clone(),
                 peer: publisher,
+            }));
+        }
+        // The node reads its own paths from its local view of the cluster,
+        // without a dial, so nothing would vouch for the publisher.
+        if publisher == shared.node.id() {
+            return Err(e!(Error::OwnTicket {
+                path: ticket.path().clone()
             }));
         }
         *shared
