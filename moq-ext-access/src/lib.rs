@@ -346,10 +346,7 @@ impl SessionRequest {
     /// Reports whether the peer dialed with the [media relay role](MEDIA_RELAY_ROLE).
     #[must_use]
     pub fn is_media_relay(&self) -> bool {
-        matches!(
-            self.query(ROLE_QUERY_KEY),
-            Some(MEDIA_RELAY_ROLE | LEGACY_MEDIA_RELAY_ROLE)
-        )
+        self.query(ROLE_QUERY_KEY) == Some(MEDIA_RELAY_ROLE)
     }
 
     /// Returns the token the peer presented.
@@ -388,9 +385,6 @@ pub const ROLE_QUERY_KEY: &str = "role";
 /// relay that pulls the broadcast a ticket names dials the publisher with
 /// this role. [`SessionRequest::is_media_relay`] reads it.
 pub const MEDIA_RELAY_ROLE: &str = "media-relay";
-
-/// The earlier value of [`MEDIA_RELAY_ROLE`], which receivers still accept.
-pub const LEGACY_MEDIA_RELAY_ROLE: &str = "forwarder";
 
 /// Identifies a peer group on the node that holds it.
 ///
@@ -1060,7 +1054,6 @@ mod tests {
     fn the_media_relay_role_rides_the_setup_path() {
         assert!(SessionRequest::new("/?role=media-relay").is_media_relay());
         assert!(SessionRequest::new("/studio?jwt=t&role=media-relay").is_media_relay());
-        assert!(SessionRequest::new("/studio?role=forwarder").is_media_relay());
         assert!(!SessionRequest::new("/studio?role=viewer").is_media_relay());
         assert!(!SessionRequest::new("/studio").is_media_relay());
         let url = format!("/studio?{ROLE_QUERY_KEY}={MEDIA_RELAY_ROLE}");
