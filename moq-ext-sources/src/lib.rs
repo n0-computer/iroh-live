@@ -114,14 +114,17 @@ pub use self::{
     error::{Error, SourceClosed},
     frames::VideoFrames,
     source::{
-        AudioFormat, AudioRing, AudioSource, FileEnd, FrameSender, PushError, VideoFormat,
-        VideoSource, VideoSwitch,
+        AudioFormat, AudioRing, AudioSource, DemandGuard, FileEnd, FrameSender, PushError,
+        VideoFormat, VideoSource, VideoSwitch,
     },
     status::{ByPtr, SlotState},
 };
-// Shared with moq-ext-publisher and moq-ext-player, not public API.
+// Hidden because moq-ext-publisher reads audio sources through these types,
+// and moq-ext-player shares `send_if_changed`. They are not part of this
+// crate's API: an application publishes an `AudioSource` with
+// `LocalBroadcast::set_audio`.
 #[doc(hidden)]
 pub use self::{
-    source::{AudioKind, Demand, DemandGuard, PcmFanout, PcmFrame, WeakPcmFanout},
+    source::{AudioKind, PcmFanout, PcmFrame, WeakPcmFanout},
     status::send_if_changed,
 };

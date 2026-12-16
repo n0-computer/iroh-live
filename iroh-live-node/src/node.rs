@@ -88,20 +88,8 @@ pub struct NodeConfig {
     paths: Arc<dyn PathConvention>,
     /// Whether every admitted peer may also publish at its own paths, such as `live/<its id>/...`.
     pub publish_own_paths: bool,
-    /// Whether this node passes the broadcasts it reads on to other peers, as a media relay does.
-    ///
-    /// Such a node is a *forwarder*. A peer must not hand a forwarder a
-    /// broadcast meant for a few peers only, since the forwarder would pass
-    /// it on to everyone it serves. So every session a forwarder dials says so,
-    /// with [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE) in its SETUP
-    /// path, and the peer then offers on that session only its publications
-    /// with the [`Audience::Granted`](crate::Audience::Granted) audience.
-    ///
-    /// Sessions that peers dial into a forwarder have no such mark, so do not
-    /// mount a forwarder on a router. `iroh-live-relay` uses a forwarder node
-    /// to pull a broadcast that a ticket names.
-    #[doc(hidden)]
-    pub forwarder: bool,
+    /// Whether every session this node dials is a forwarder session, set by [`with_forwarder`](Self::with_forwarder).
+    forwarder: bool,
 }
 
 impl Default for NodeConfig {
@@ -220,9 +208,17 @@ impl NodeConfig {
 
     /// Returns this configuration for a node that passes what it reads on to other peers.
     ///
-    /// See [`forwarder`](Self::forwarder).
+    /// Such a node is a *forwarder*, as a media relay is (see
+    /// [`FORWARDER_ROLE`](moq_ext_access::FORWARDER_ROLE)). Every session it
+    /// dials says so, and the peer then offers on that session only its
+    /// [`Audience::Granted`](crate::Audience::Granted) publications, never one
+    /// meant for chosen peers or a peer group.
+    ///
+    /// Only the sessions this node dials are marked. Peers that dial a
+    /// forwarder still offer it everything their audiences allow, so do not
+    /// mount a forwarder on a router. A media relay that pulls the broadcast
+    /// a ticket names uses a forwarder node to dial the publisher.
     #[must_use]
-    #[doc(hidden)]
     pub fn with_forwarder(mut self) -> Self {
         self.forwarder = true;
         self
@@ -275,7 +271,7 @@ pub(crate) struct Shared {
     pub(crate) id: EndpointId,
     pub(crate) policy: Arc<dyn DynPolicy<EndpointId>>,
     pub(crate) decide_timeout: Duration,
-    /// Whether the node dials every session as a forwarder, see [`NodeConfig::forwarder`].
+    /// Whether the node dials every session as a forwarder, see [`NodeConfig::with_forwarder`].
     pub(crate) forwarder: bool,
     /// The peers whose sessions the application asked to re-decide, until the actor takes them.
     pub(crate) reauth_requests: Mutex<reauth::Requests>,

@@ -7,6 +7,9 @@
 //! A switch is bounded from the first frame the new source publishes, not
 //! from the switch call. Opening an encoder takes a load-dependent time that
 //! says nothing about whether the player follows the switch.
+//!
+//! Built with the `test-util` feature, for the tests of this workspace. The
+//! helpers panic on failure, and may change in any release.
 
 use std::{
     cell::Cell,

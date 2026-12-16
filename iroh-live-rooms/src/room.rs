@@ -167,12 +167,11 @@ pub(crate) struct Inner {
 }
 
 impl Room {
-    /// Ends the room's gossip map subscription, as smol-kv does when the room falls behind.
+    /// Ends the room's subscription to its gossip map, as iroh-smol-kv does when the room falls behind.
     ///
-    /// Returns once the room has resubscribed. Only for tests: nothing else
-    /// can make the room resubscribe on demand.
+    /// Returns once the room has subscribed again. Built with the `test-util`
+    /// feature, so a test can check that the room state survives this.
     #[cfg(feature = "test-util")]
-    #[doc(hidden)]
     pub async fn restart_map_subscription(&self) {
         let (reply, resubscribed) = oneshot::channel();
         if self.inner.restart_map.send(reply).await.is_ok() {

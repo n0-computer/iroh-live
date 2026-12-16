@@ -592,8 +592,6 @@ impl OpenOptions {
     /// Fails with [`Error::Device`] if the file is not the one the options
     /// hold and does not open, as [`MediaFile::open`](crate::MediaFile::open)
     /// does.
-    // Shared with moq-ext-publisher, not public API.
-    #[doc(hidden)]
     #[cfg(feature = "file")]
     pub async fn open_file(
         &self,
@@ -619,8 +617,6 @@ impl OpenOptions {
     /// Returns the config of the Raspberry Pi camera at the size and rate these options ask for.
     ///
     /// 640x360 at 30 fps without them.
-    // Shared with moq-ext-publisher, not public API.
-    #[doc(hidden)]
     #[cfg(all(target_os = "linux", feature = "rpicam"))]
     #[must_use]
     pub fn rpicam_config(&self) -> crate::RpicamConfig {

@@ -2,6 +2,10 @@
 //!
 //! The endpoints find each other through one in-memory address lookup, so no
 //! test needs an iroh relay server or DNS.
+//!
+//! Built with the `test-util` feature, for the tests of this crate and the
+//! crates built on it. The helpers panic on failure, and may change in any
+//! release.
 
 use std::{future::IntoFuture, sync::OnceLock, time::Duration};
 

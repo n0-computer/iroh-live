@@ -16,14 +16,14 @@ use crate::{SourceClosed, audio, frames::FrameSlot, video};
 /// from [`VideoSource::frames`](crate::VideoSource::frames). The source is
 /// wanted while any guard lives.
 #[derive(Debug, Clone, Default)]
-pub struct Demand {
+pub(crate) struct Demand {
     count: Arc<Mutex<usize>>,
     wanted: watch::Sender<bool>,
 }
 
 impl Demand {
     /// Registers one consumer that wants frames, for as long as the guard lives.
-    pub fn acquire(&self) -> DemandGuard {
+    pub(crate) fn acquire(&self) -> DemandGuard {
         let mut count = self.count.lock().expect("poisoned");
         *count += 1;
         self.wanted
@@ -35,12 +35,14 @@ impl Demand {
 
     /// Returns a receiver that reports whether anything wants frames.
     #[must_use]
-    pub fn watch(&self) -> watch::Receiver<bool> {
+    pub(crate) fn watch(&self) -> watch::Receiver<bool> {
         self.wanted.subscribe()
     }
 }
 
-/// One consumer's claim on a source's frames, withdrawn on drop.
+/// A guard that counts as demand for a source's frames until it is dropped.
+///
+/// [`VideoSource::want`](crate::VideoSource::want) returns one.
 #[derive(Debug)]
 #[must_use = "the demand ends when the guard is dropped"]
 pub struct DemandGuard {
