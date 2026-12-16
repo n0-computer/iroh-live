@@ -144,6 +144,12 @@ pub(crate) async fn dial_session(
 /// 4,096 tracks a dozen tracks for each of a few hundred broadcasts. A peer
 /// past the announcement bounds loses the session. Media relay links keep
 /// moq's defaults, since they carry many publishers.
+///
+/// The bounds hold per session, for every peer whatever its grant, so a
+/// trusted peer with a wide grant hits them too. They do not cap how many
+/// sessions a peer, or all peers together, may open. moq applies the byte
+/// bound only on moq-lite-07, the one version the iroh transport speaks; a
+/// transport on another version would keep the count bound alone.
 pub(crate) fn peer_limits() -> moq_net::session::Limits {
     let mut limits = moq_net::session::Limits::default();
     limits.announces = 1_024;

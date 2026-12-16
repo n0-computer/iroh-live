@@ -85,6 +85,9 @@ impl NodeConfig {
     /// only at `live/<its id>/...`, and anywhere outside `live/` and the roots
     /// of peer groups. A node in the
     /// [media relay role](Self::with_media_relay_role) adds no own paths.
+    /// Outside that role, a policy cannot keep an admitted peer from its own
+    /// paths: only rejecting the peer does. Whatever the grant, each peer
+    /// session may hold at most 1,024 announcements.
     ///
     /// The node asks it when it accepts a session, after the peer's MoQ
     /// SETUP, and before it dials a peer. A rejection closes an accepted

@@ -9,8 +9,10 @@ use common::{
     session_with, stays_pending, step, subscription,
 };
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, LivePaths, NodeConfig, Session, Via, policy,
+    Audience, Direction, Error, Grant, LivePaths, NodeConfig, PeerGroupRoots, Session, Via, policy,
+    test_util,
 };
+use moq_ext_access::policy::{JwtVerifier, Verify};
 use moq_net::{
     SessionError, broadcast,
     origin::{self as moq_origin, RouteOptions},
@@ -697,6 +699,92 @@ async fn a_peer_past_the_announcement_limit_loses_its_session() {
     carol.shutdown().await;
 }
 
+/// A peer that announces more paths than a peer session may hold loses a session the node dialed too.
+#[tokio::test]
+#[traced_test]
+async fn a_dialed_peer_past_the_announcement_limit_loses_its_session() {
+    let alice = Peer::bare(NodeConfig::default()).await;
+    let carol = iroh::Endpoint::builder(iroh_live_node::MinimalPreset)
+        .address_lookup(test_util::lookup().clone())
+        .alpns(vec![iroh_live_node::ALPN.to_vec()])
+        .bind()
+        .await
+        .expect("failed to bind endpoint");
+    test_util::lookup().add_endpoint_info(carol.addr());
+    let published = origin(13);
+    let _routes: Vec<_> = (0..1_025)
+        .map(|n| {
+            published
+                .route(
+                    format!("live/{}/cam{n}", carol.id()),
+                    RouteOptions::default(),
+                )
+                .expect("route")
+        })
+        .collect();
+    let accepting = {
+        let (carol, published) = (carol.clone(), published.consume());
+        tokio::spawn(async move { accept(&carol, published).await })
+    };
+    let session = step("alice dials carol", alice.node.connect(carol.addr()))
+        .await
+        .expect("alice's dial failed");
+    let _raw = step("carol accepts", accepting)
+        .await
+        .expect("the accept task panicked");
+    step("alice closes carol's session", session.closed()).await;
+
+    alice.shutdown().await;
+    carol.close().await;
+}
+
+/// A JWT for every path names no room, so a peer that dials a room with it publishes in no room.
+///
+/// The node reads the path of every SETUP it accepts, so a client outside
+/// any node may ask for a room's path.
+#[tokio::test]
+#[traced_test]
+async fn a_jwt_dialed_at_a_room_publishes_in_no_room() {
+    let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+    let keys = moq_auth::KeySet::new([std::sync::Arc::new(key)]).expect("one key");
+    let everything = moq_auth::Claims::default()
+        .with_publish([moq_auth::Prefix::all()])
+        .with_subscribe([moq_auth::Prefix::all()]);
+    let token = keys.sign(&everything).expect("signed");
+    let rooms = PeerGroupRoots::new("rooms".parse().expect("a prefix"));
+    let config = NodeConfig::default()
+        .with_policy(Verify::new(JwtVerifier::new(keys)))
+        .with_paths((LivePaths::default(), rooms))
+        .expect("a convention the clamp enforces");
+    let alice = Peer::bare(config).await;
+    let bob = Peer::spawn().await;
+
+    let client = moq_net::Client::new()
+        .with_url(url::Url::parse("moqt://iroh/rooms/abc").expect("a valid URL"))
+        .with_token(moq_ext_access::token::setup_token(&token));
+    let _raw = step(
+        "bob dials the room",
+        dial_with(&bob.endpoint, alice.endpoint.addr(), client),
+    )
+    .await;
+    let session = step("alice registers bob", session_with(&alice.node, bob.id())).await;
+    assert_eq!(session.request().path(), "rooms/abc");
+    let grant = session.grant();
+    let bob_id = bob.id();
+    assert!(
+        grant.allows_publish(&format!("live/{bob_id}/cam")),
+        "{grant:?}"
+    );
+    assert!(
+        !grant.allows_publish(&format!("rooms/abc/{bob_id}/cam")),
+        "{grant:?}"
+    );
+    assert!(grant.allows_subscribe("rooms/xyz/carol/cam"), "{grant:?}");
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}
+
 /// Returns the config of a node that lets any peer publish at another's live path.
 ///
 /// Its own convention lies under `elsewhere`, so the ownership rule does not
@@ -738,21 +826,55 @@ async fn dial(
     publisher: moq_origin::Consumer,
     subscriber: moq_origin::Producer,
 ) -> RawSession {
+    let client = moq_net::Client::new()
+        .with_publisher(publisher)
+        .with_subscriber(subscriber);
+    dial_with(endpoint, peer, client).await
+}
+
+/// Dials `peer` from `endpoint` outside any node, as `client`.
+async fn dial_with(
+    endpoint: &iroh::Endpoint,
+    peer: iroh::EndpointAddr,
+    client: moq_net::Client,
+) -> RawSession {
     let transport = moq_transport_iroh::Transport::connect(endpoint, peer)
         .await
         .expect("dial failed");
-    let (session, driver) = moq_net::Client::new()
-        .with_publisher(publisher)
-        .with_subscriber(subscriber)
+    let (session, driver) = client
         .connect(moq_net::clock::Instant::now(), transport)
         .await
         .expect("handshake failed");
-    let driver = tokio::spawn(async move {
-        moq_net::clock::run(driver).await;
-    });
-    RawSession {
-        session,
-        _driver: n0_future::task::AbortOnDropHandle::new(driver),
+    RawSession::driven(session, driver)
+}
+
+/// Accepts one MoQ session on `endpoint` outside any node, publishing `publisher`.
+async fn accept(endpoint: &iroh::Endpoint, publisher: moq_origin::Consumer) -> RawSession {
+    let connection = endpoint
+        .accept()
+        .await
+        .expect("the endpoint closed")
+        .await
+        .expect("accept failed");
+    let transport = moq_transport_iroh::Transport::new(connection).expect("the MoQ ALPN");
+    let (session, driver) = moq_net::Server::new()
+        .with_publisher(publisher)
+        .accept(moq_net::clock::Instant::now(), transport)
+        .await
+        .expect("handshake failed");
+    RawSession::driven(session, driver)
+}
+
+impl RawSession {
+    /// Drives `session` on a task until the returned value drops.
+    fn driven(session: moq_net::Session, driver: moq_net::Driver) -> Self {
+        let driver = tokio::spawn(async move {
+            moq_net::clock::run(driver).await;
+        });
+        Self {
+            session,
+            _driver: n0_future::task::AbortOnDropHandle::new(driver),
+        }
     }
 }
 

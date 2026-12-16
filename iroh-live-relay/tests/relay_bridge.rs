@@ -1455,6 +1455,128 @@ async fn a_pull_keeps_the_publishers_other_broadcasts_out() {
     publisher.shutdown().await;
 }
 
+/// Waits until `announced` reports `path` present, or absent, collecting every path it reports in `seen`.
+///
+/// Panics with `what` after [`TIMEOUT`].
+async fn wait_for_announcement(
+    announced: &mut moq_net::announce::Consumer,
+    path: &str,
+    present: bool,
+    seen: &mut Vec<String>,
+    what: &str,
+) {
+    loop {
+        let event = tokio::time::timeout(TIMEOUT, announced.next())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}, saw {seen:?}"))
+            .expect("the cluster closed");
+        let (announce, is_present) = announcement(&event);
+        seen.push(announce.prefix.as_str().to_owned());
+        if announce.prefix.as_str() == path && is_present == present {
+            return;
+        }
+    }
+}
+
+/// A pull resolves its broadcast again over the session it holds, and still keeps the publisher's other broadcasts out.
+///
+/// The pull node claims the ticket's path only while a read lives. When the
+/// broadcast ends, the claim goes and the session with the publisher narrows,
+/// and resolving again widens the same session.
+#[tokio::test]
+async fn a_pull_resolves_again_over_its_session_and_keeps_other_broadcasts_out() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let relay = TestRelay::open().start().await;
+    let (publisher, wanted_broadcast, wanted) = start_publisher("wanted").await;
+    let other_broadcast = publish_video(&publisher.node, "other");
+    let other = live_path(publisher.id(), "other");
+    let (local_name, wanted_path) = (wanted.to_string(), wanted.path().to_string());
+
+    // Every path the cluster announces, from before the dial on.
+    let cluster = relay.cluster.origin.consume();
+    let mut announced = cluster.announced();
+    let mut seen = Vec::new();
+
+    let pull_ep = endpoint().await;
+    let pull_id = pull_ep.id();
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+        .expect("a valid rule")
+        .with_limits(lingering());
+    let guard = step(
+        "pull timeout",
+        pulls.pull(Client::Unknown, &local_name, &wanted),
+    )
+    .await
+    .expect("pull");
+    wait_for_announcement(
+        &mut announced,
+        &wanted_path,
+        true,
+        &mut seen,
+        "the first announcement",
+    )
+    .await;
+    let pull_sessions = || {
+        publisher
+            .node
+            .sessions()
+            .get()
+            .into_iter()
+            .filter(|session| session.peer() == pull_id)
+            .collect::<Vec<_>>()
+    };
+    let session = pull_sessions();
+    assert_eq!(session.len(), 1, "one pull, {} sessions", session.len());
+
+    // The broadcast ends, which ends the read and releases its claim.
+    drop(wanted_broadcast);
+    wait_for_announcement(
+        &mut announced,
+        &wanted_path,
+        false,
+        &mut seen,
+        "the retraction",
+    )
+    .await;
+
+    // The publisher serves the path again, and the pull resolves it again.
+    let again = publish_video(&publisher.node, "wanted");
+    wait_for_announcement(
+        &mut announced,
+        &wanted_path,
+        true,
+        &mut seen,
+        "the second announcement",
+    )
+    .await;
+    let mirrored = routed_broadcast(
+        &pulled(&relay.cluster, &local_name).origin.consume(),
+        local_name.as_str(),
+    )
+    .await
+    .expect("the pull's mirror");
+    first_frame(&mirrored, "catalog.json").await;
+    assert_eq!(
+        pull_sessions(),
+        session,
+        "resolving again replaced the session with the publisher"
+    );
+
+    // Give anything announced alongside it time to arrive.
+    let settle = tokio::time::Instant::now() + Duration::from_millis(500);
+    while let Ok(Some(event)) = tokio::time::timeout_at(settle, announced.next()).await {
+        seen.push(announcement(&event).0.prefix.as_str().to_owned());
+    }
+    assert!(
+        !seen.contains(&other),
+        "the publisher's other broadcast entered the cluster: {seen:?}"
+    );
+
+    drop((guard, mirrored));
+    drop((again, other_broadcast));
+    publisher.shutdown().await;
+}
+
 /// A forged room broadcast that a relay routes never reaches the room.
 ///
 /// The room reads each member over its own session, even with the forgery routed first.
