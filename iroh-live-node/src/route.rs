@@ -159,6 +159,8 @@ pub struct SubscribeBuilder<'a> {
     publisher: Option<EndpointId>,
     via: Via,
     redial: bool,
+    /// The session the first read goes over, set by [`Self::over`].
+    session: Option<Session>,
 }
 
 impl<'a> SubscribeBuilder<'a> {
@@ -170,6 +172,7 @@ impl<'a> SubscribeBuilder<'a> {
             publisher: None,
             via: Via::Any,
             redial: false,
+            session: None,
         }
     }
 
@@ -192,13 +195,27 @@ impl<'a> SubscribeBuilder<'a> {
         self
     }
 
+    /// Reads over `session` only, and never dials.
+    ///
+    /// The session's peer is the publisher, and the read goes over its
+    /// sessions only, as with [`Via::Direct`], so this replaces
+    /// [`from`](Self::from) and [`via`](Self::via). The read waits on
+    /// `session` until the peer serves the path, and fails with
+    /// [`Error::NotAnnounced`] if `session` ends first. Once it serves, the
+    /// subscription follows the path as a [`Via::Direct`] read does. A
+    /// session of another node fails the read with [`Error::NoRoute`].
+    pub fn over(mut self, session: &Session) -> Self {
+        self.session = Some(session.clone());
+        self
+    }
+
     /// Dials the publisher once when the broadcast is lost and no allowed carrier serves the path.
     ///
     /// The read then waits briefly for the publisher to serve again, and
     /// ends if it does not. Awaiting the builder fails with
     /// [`Error::CannotRedial`] on a read that never dials: one with
-    /// [`Via::Relays`], one without a publisher, and one of this node's own
-    /// path.
+    /// [`Via::Relays`], one without a publisher, one [`over`](Self::over) a
+    /// session, and one of this node's own path.
     pub fn redial(mut self) -> Self {
         self.redial = true;
         self
@@ -219,7 +236,15 @@ impl IntoFuture for SubscribeBuilder<'_> {
                 let state = shared.state.lock().expect("poisoned");
                 (state.root_at(&path), state.owner_of(&path))
             };
-            let publisher = self.publisher.or(owner);
+            let (publisher, via) = match &self.session {
+                Some(session) => {
+                    if !Weak::ptr_eq(&session.inner.shared, &Arc::downgrade(shared)) {
+                        return Err(e!(Error::NoRoute { path }));
+                    }
+                    (Some(session.peer()), Via::Direct)
+                }
+                None => (self.publisher.or(owner), self.via),
+            };
             if let (Some(owner), Some(publisher)) = (owner, publisher)
                 && owner != publisher
             {
@@ -232,7 +257,7 @@ impl IntoFuture for SubscribeBuilder<'_> {
             // On a path no peer owns, any peer whose grant covers the path may
             // publish there, so only the sessions of the publisher named with
             // `from` may answer.
-            let via = match self.via {
+            let via = match via {
                 via if root.is_some() || owner.is_some() || publisher.is_none() => via,
                 Via::Relays => return Err(e!(Error::NoRoute { path })),
                 _ => Via::Direct,
@@ -259,8 +284,9 @@ impl IntoFuture for SubscribeBuilder<'_> {
                 (_, _, None) => return Err(e!(Error::NoRoute { path })),
             };
             // A read without a publisher, which includes a read of this
-            // node's own path, never dials.
-            if self.redial && mode.publisher().is_none() {
+            // node's own path, never dials, and neither does a read over a
+            // given session.
+            if self.redial && (mode.publisher().is_none() || self.session.is_some()) {
                 return Err(e!(Error::CannotRedial { path }));
             }
             let read = Read {
@@ -276,7 +302,7 @@ impl IntoFuture for SubscribeBuilder<'_> {
                 }
                 _ => None,
             };
-            subscribe(&node, path, read, claim).await
+            subscribe(&node, path, read, claim, self.session).await
         })
     }
 }
@@ -1249,6 +1275,7 @@ async fn subscribe(
     path: Path,
     read: Read,
     claim: Option<PathClaim>,
+    session: Option<Session>,
 ) -> Result<Subscription, Error> {
     let shared = &node.shared;
     if shared.shutdown.is_cancelled() {
@@ -1256,7 +1283,7 @@ async fn subscribe(
     }
     let weak = Arc::downgrade(shared);
     let (view, broadcast, link) = tokio::select! {
-        resolved = resolve(node, &path, read) => resolved?,
+        resolved = resolve(node, &path, read, session) => resolved?,
         () = root_moves(&weak, &path, read.root) => {
             info!(%path, "the peer group covering the path changed while the read waited");
             return Err(e!(Error::NoRoute { path }));
@@ -1280,11 +1307,13 @@ async fn subscribe(
 
 /// Returns the first broadcast at `path` for `read`, with its view and the link it came over.
 ///
-/// The link is `None` unless the broadcast was read over a session.
+/// The link is `None` unless the broadcast was read over a session. A
+/// [`Mode::Sessions`] read with a publisher goes over `session` if given.
 async fn resolve(
     node: &Node,
     path: &Path,
     read: Read,
+    session: Option<Session>,
 ) -> Result<(origin::Consumer, broadcast::Consumer, Option<LinkId>), Error> {
     let shared = &node.shared;
     let path = path.clone();
@@ -1304,7 +1333,7 @@ async fn resolve(
         Mode::Sessions { peer, relays } => {
             let view = shared.table.consume();
             let (link, broadcast) =
-                over_sessions(node, &view, &path, peer, relays, read.root).await?;
+                over_sessions(node, &view, &path, peer, relays, read.root, session).await?;
             debug!(%path, %link, "reading the path over a session");
             Ok((view, broadcast, Some(link)))
         }
@@ -1383,7 +1412,8 @@ async fn from_table(
 /// path. With both a peer and `relays`, this reads over whichever session
 /// serves first, and waits up to [`RELAY_GRACE`] for a media relay if the
 /// peer cannot serve the path. Fails with [`Error::NoRoute`] when neither
-/// may serve.
+/// may serve. With `session`, the peer's read goes over that session and
+/// never dials.
 async fn over_sessions(
     node: &Node,
     view: &origin::Consumer,
@@ -1391,6 +1421,7 @@ async fn over_sessions(
     peer: Option<EndpointId>,
     relays: bool,
     root: Option<PeerGroupId>,
+    session: Option<Session>,
 ) -> Result<(LinkId, broadcast::Consumer), Error> {
     let shared = &node.shared;
     // Only a media relay attached now counts for the first broadcast. The
@@ -1405,7 +1436,10 @@ async fn over_sessions(
         return read_relayed.await;
     };
     let read_direct = async {
-        let session = node.connect(peer).await?;
+        let session = match session {
+            Some(session) => session,
+            None => node.connect(peer).await?,
+        };
         let (_, broadcast) = session.read(path).await?;
         Ok::<_, Error>((session.inner.link, broadcast))
     };
