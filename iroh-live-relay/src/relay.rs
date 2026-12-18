@@ -11,7 +11,7 @@ use std::{
 
 use axum::{extract::Path, routing::get};
 use iroh::{Endpoint, EndpointId, SecretKey, protocol::RouterBuilder};
-use iroh_live_node::{EndpointConfig, Mdns};
+use iroh_live_node::{EndpointConfig, Mdns, SessionSlots};
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_future::task::AbortOnDropHandle;
@@ -137,6 +137,7 @@ impl Relay {
             moq.auth().clone(),
             pulls,
             access.clone(),
+            SessionSlots::new(config.max_iroh_sessions, config.max_iroh_sessions_per_peer),
         );
         let mut relay = Self {
             moq,

@@ -298,8 +298,10 @@ An application can embed the media relay on its own iroh endpoint and
 router, with `Relay::bind`, `Relay::mount` and `Relay::run`, and replace the
 policy for iroh clients with `Access::set_iroh_policy`. The
 [crate docs](https://iroh.live/api/iroh_live_relay/) show both. `Config::default()`
-holds the command line's defaults, and `Config::pull_limits` sets the pull
-limits, which have no flag. The mounted handler serves iroh clients while the
+holds the command line's defaults. `Config::pull_limits` sets the pull
+limits, and `Config::max_iroh_sessions` and `Config::max_iroh_sessions_per_peer`
+cap the iroh client sessions, 4,096 at once and 8 with one client by default.
+None of them has a flag. The mounted handler serves iroh clients while the
 `Relay` lives: when `run` returns, or its future is dropped, the live iroh
 sessions close and new ones are refused, while the router and the
 application's other protocols keep running.

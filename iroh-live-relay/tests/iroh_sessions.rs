@@ -326,3 +326,31 @@ async fn an_iroh_client_granted_nothing_is_refused() {
     };
     assert!(unauthorized(&err), "refused with {err:?}");
 }
+
+#[tokio::test]
+async fn the_relay_caps_iroh_sessions_per_client_and_in_total() {
+    let mut relay = TestRelay::shipped();
+    relay.iroh_live_config().max_iroh_sessions = 2;
+    relay.iroh_live_config().max_iroh_sessions_per_peer = 1;
+    let relay = relay.start().await;
+    let (alice, bob, carol) = (endpoint().await, endpoint().await, endpoint().await);
+    let admitted = async |client: &iroh::Endpoint| {
+        let path = format!("live/{}/cam", client.id());
+        let raw = RawClient::connect(client, &relay, &path, None).await;
+        routed(&relay.cluster.origin.consume(), &path).await;
+        raw
+    };
+    let too_many = async |client: &iroh::Endpoint| {
+        let path = format!("live/{}/more", client.id());
+        let err = match RawClient::try_connect(client, &relay, &path, None).await {
+            Ok(raw) => raw.closed().await,
+            Err(err) => err,
+        };
+        matches!(err, moq_net::Error::Session(SessionError::TooManyRequests))
+    };
+
+    let _alice = admitted(&alice).await;
+    assert!(too_many(&alice).await, "past the client's share");
+    let _bob = admitted(&bob).await;
+    assert!(too_many(&carol).await, "past the total");
+}

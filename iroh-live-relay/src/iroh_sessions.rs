@@ -13,7 +13,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest, SessionSlots,
     policy::{self, Event, PeerRequest},
 };
 use moq_auth::lease;
@@ -35,7 +35,7 @@ use crate::{
 /// whose grant bounds what the client publishes and reads. A rejection closes
 /// the session. At expiry the session gets a GOAWAY, so the client reconnects
 /// with a renewed token or is refused. moq-relay's limits and drain apply as
-/// to its own sessions.
+/// to its own sessions, and [`SessionSlots`] caps how many sessions it holds.
 #[derive(Clone, derive_more::Debug)]
 pub(crate) struct IrohSessions {
     #[debug(skip)]
@@ -46,6 +46,8 @@ pub(crate) struct IrohSessions {
     /// Pulls the broadcasts that sessions name by ticket.
     pulls: Pulls,
     access: Access,
+    /// The slots of the sessions this handler holds.
+    slots: SessionSlots,
     /// Cancelled when the router shuts down or the relay drops, closing every session.
     shutdown: CancellationToken,
 }
@@ -55,13 +57,21 @@ impl IrohSessions {
     ///
     /// A session that names a ticket pulls it if `access` lets it, and is
     /// refused if it may not read the ticket's path or would exceed the
-    /// [`Limits`](crate::pull::Limits).
-    pub(crate) fn new(cluster: Cluster, auth: Auth, pulls: Pulls, access: Access) -> Self {
+    /// [`Limits`](crate::pull::Limits). A session past the caps of `slots` is
+    /// refused before its handshake.
+    pub(crate) fn new(
+        cluster: Cluster,
+        auth: Auth,
+        pulls: Pulls,
+        access: Access,
+        slots: SessionSlots,
+    ) -> Self {
         Self {
             cluster,
             auth,
             pulls,
             access,
+            slots,
             shutdown: CancellationToken::new(),
         }
     }
@@ -81,6 +91,10 @@ impl IrohSessions {
 
     /// Runs one session until it closes or the media relay shuts down.
     async fn serve(&self, connection: Connection) -> Result<(), AcceptError> {
+        // A refusal is no error here, or the router would warn for each.
+        let Ok(_slot) = self.slots.take(&connection) else {
+            return Ok(());
+        };
         // A stopped relay drops a session it was admitting, with its pull.
         let admitted = tokio::select! {
             biased;
