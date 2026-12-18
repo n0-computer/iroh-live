@@ -18,12 +18,11 @@ use std::{
 };
 
 use iroh::protocol::AcceptError;
-use iroh_live::{
-    LivePaths, PathConvention,
-    media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
+use iroh_live::media::{
+    PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video,
 };
 use iroh_live_node::{
-    Audience, Error, LinkKind, MediaRelayConfig, MediaRelayStatus, Refusal,
+    Audience, Error, LinkKind, MediaRelayConfig, MediaRelayStatus, PeerArea, PeerAreas, Refusal,
     test_util::{TIMEOUT, TestNode, announcement, endpoint, lookup, retracted, step},
 };
 use iroh_live_relay::{
@@ -377,6 +376,13 @@ pub(crate) fn lingering() -> Limits {
 
 /// How long an unwatched pull lingers in these tests.
 pub(crate) const PULL_LINGER: Duration = Duration::from_millis(200);
+
+/// Returns the peer areas of a relay with the default config: `live/{peer}` and `rooms/{group}/{peer}`.
+pub(crate) fn peer_areas() -> PeerAreas {
+    iroh_live_relay::AuthConfig::default()
+        .peer_areas()
+        .expect("the default peer areas are valid")
+}
 
 /// Binds a node for the relay-link tests.
 ///

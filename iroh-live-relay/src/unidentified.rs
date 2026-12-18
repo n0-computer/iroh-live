@@ -188,7 +188,7 @@ async fn admit_one(
     let forbidden = moq_relay::auth::Error::Forbidden;
     let request = &admission.request;
     let attached = admission.attached();
-    let requested = requested_ticket(&request.path, access.paths())
+    let requested = requested_ticket(&request.path, access.areas())
         .map_err(|err| forbidden(err.to_string()))?;
     let session = session_of(request, attached).map_err(forbidden)?;
     // A ticket's session is decided at the ticket's broadcast path.
@@ -419,9 +419,9 @@ mod tests {
         }
     }
 
-    /// A token that grants publishing only under the owned roots is refused, naming the rule.
+    /// A token that grants publishing only in peer areas is refused, naming them.
     #[test]
-    fn a_grant_the_own_paths_rule_empties_is_refused_by_name() {
+    fn a_grant_the_peer_areas_empty_is_refused_by_name() {
         let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
         let (access, _dir) = keyed(&key);
         let mut claims = moq_auth::Claims::default()
@@ -437,7 +437,45 @@ mod tests {
         let rejection = access
             .decide_unidentified(&session, "/", Event::Connect)
             .expect_err("nothing left to grant");
-        assert!(rejection.reason().contains("own paths"), "{rejection}");
+        assert!(rejection.reason().contains("peer areas"), "{rejection}");
+    }
+
+    /// A token that publishes everything is refused where that reaches above a peer area, and admitted elsewhere.
+    ///
+    /// Dialed at an area's root, the grant is the area itself, where an
+    /// unidentified client has no spot and so publishes nothing.
+    #[test]
+    fn a_grant_above_a_peer_area_is_refused_for_an_unidentified_client() {
+        let key = moq_auth::Key::generate(moq_auth::Algorithm::HS256, None).expect("a key");
+        let (access, _dir) = keyed(&key);
+        let mut claims = moq_auth::Claims::default()
+            .with_publish(["".parse::<moq_auth::Prefix>().expect("the root")])
+            .with_subscribe(["".parse::<moq_auth::Prefix>().expect("the root")]);
+        claims.expires = Some(
+            (SystemTime::now() + Duration::from_secs(3600))
+                .try_into()
+                .expect("after 1970"),
+        );
+        let token = key.sign(&claims).expect("signed");
+        let session =
+            session_of(&request(Some(&format!("jwt={token}")), None), false).expect("a session");
+        for path in ["/", "/rooms"] {
+            let rejection = access
+                .decide_unidentified(&session, path, Event::Connect)
+                .expect_err(path);
+            assert!(
+                rejection.reason().contains("peer area"),
+                "{path}: {rejection}"
+            );
+        }
+        let grant = access
+            .decide_unidentified(&session, "/live", Event::Connect)
+            .expect("the area's root");
+        assert!(grant.publish.path.is_empty(), "{grant:?}");
+        let grant = access
+            .decide_unidentified(&session, "/demo", Event::Connect)
+            .expect("outside the peer areas");
+        assert!(!grant.publish.path.is_empty(), "{grant:?}");
     }
 
     /// `?token=` is verified for unidentified clients too, never ignored.

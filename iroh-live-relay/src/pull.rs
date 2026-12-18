@@ -6,10 +6,10 @@
 //! the cluster at its own path. The node's base grant is nothing, so a
 //! publisher announces only what the node reads from it: each pull's read
 //! lets the publisher announce the pulled path and the paths beneath it while
-//! the read lasts, so its other broadcasts stay out. Only a path the
-//! ticket's peer owns by [`Config::paths`](crate::Config::paths) is pulled
-//! (see [`Error::NotOwner`]). The session reads the broadcast under the name
-//! it asked for through [`mounted`].
+//! the read lasts, so its other broadcasts stay out. Only a path in the
+//! ticket's peer's spot in an ungrouped peer area of the relay is pulled (see
+//! [`Error::NotOwner`]). The session reads the broadcast under the name it
+//! asked for through [`mounted`].
 //!
 //! The node dials each publisher in the media relay role (see
 //! [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)), since it passes
@@ -44,11 +44,10 @@ use std::{
 
 use iroh::EndpointId;
 use iroh_live_node::{
-    BroadcastTicket, Error as NodeError, Grant, LivePaths, Node, NodeConfig, PathConvention,
-    PathOwnership, Subscription, Via, policy,
+    BroadcastTicket, Error as NodeError, Grant, Node, NodeConfig, PeerAreas, Subscription, Via,
+    policy,
 };
-use moq_ext_access::owns_path;
-use moq_net::{Path, Prefix, Prefixes, SessionError};
+use moq_net::SessionError;
 use moq_relay::cluster::Cluster;
 use n0_error::e;
 use n0_watcher::Watcher;
@@ -245,11 +244,12 @@ pub fn mounted(cluster: &Cluster, requested: &str, ticket: &BroadcastTicket) -> 
 /// # ) -> Result<(), iroh_live_relay::Error> {
 /// use iroh_live_node::BroadcastTicket;
 /// use iroh_live_relay::{
-///     default_paths,
+///     AuthConfig,
 ///     pull::{Client, Pulls, mounted},
 /// };
 ///
-/// let pulls = Pulls::new(endpoint, cluster.clone(), default_paths())?;
+/// let areas = AuthConfig::default().peer_areas()?;
+/// let pulls = Pulls::new(endpoint, cluster.clone(), areas)?;
 /// if let Ok(ticket) = requested.parse::<BroadcastTicket>() {
 ///     // Hold the guard while the session that asked runs.
 ///     let _guard = pulls.pull(Client::Unknown, requested, &ticket).await?;
@@ -266,47 +266,13 @@ pub struct Pulls {
     tasks: Arc<Mutex<JoinSet<()>>>,
 }
 
-/// Wraps the relay's ownership rule as the pull node's [`PathConvention`].
-///
-/// A node needs a convention to name the broadcasts it publishes. The pull
-/// node publishes none, so [`LivePaths`] fills that part, and only the
-/// relay's rule matters: it decides which ticket paths a pull reads from a
-/// publisher.
-#[derive(Debug)]
-struct PullPaths(Arc<dyn PathOwnership<EndpointId>>);
-
-impl PathConvention for PullPaths {
-    fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, iroh_live_node::Error> {
-        LivePaths::default().path_for(publisher, name)
-    }
-}
-
-impl PathOwnership<EndpointId> for PullPaths {
-    fn domain(&self) -> Prefixes {
-        self.0.domain()
-    }
-
-    fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
-        self.0.owned_paths(peer, within)
-    }
-
-    fn owner_of(&self, path: &str) -> Option<EndpointId> {
-        self.0.owner_of(path)
-    }
-
-    fn overlapping_parts(&self) -> Option<(Prefix, Prefix)> {
-        self.0.overlapping_parts()
-    }
-}
-
 /// What the pull tasks share: all of [`Pulls`] but its tasks.
 ///
 /// A task holds this, so it never keeps its own set alive.
 #[derive(Clone, derive_more::Debug)]
 struct Shared {
-    /// Which peer owns which path: a pull claims only a path its ticket's peer owns.
-    #[debug(skip)]
-    paths: Arc<dyn PathOwnership<EndpointId>>,
+    /// The relay's peer areas: a pull claims only a path in its ticket's peer's spot.
+    areas: PeerAreas,
     /// The node that dials publishers.
     node: Node,
     /// Live or dialing pulls, by the publisher and path they pull.
@@ -424,15 +390,15 @@ impl Drop for PullGuard {
 impl Pulls {
     /// Creates the pulls of a media relay, which dial over `endpoint` into `cluster`.
     ///
-    /// `paths` is the relay's ownership rule, see
-    /// [`Config::paths`](crate::Config::paths). A pull serves a ticket only
-    /// when the rule names the ticket's peer as the owner of its path.
+    /// `areas` are the relay's peer areas, see
+    /// [`AuthConfig::peer_areas`](crate::AuthConfig::peer_areas). A pull
+    /// serves a ticket only when its path is in the ticket's peer's spot in an
+    /// ungrouped area.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::AccessConfig`] when `paths` fails
-    /// [`check_rule`](moq_ext_access::check_rule), as the relay's config
-    /// check does.
+    /// Fails with [`Error::AccessConfig`] when `areas` lack the home area
+    /// `live`, which the relay's defaults always declare.
     ///
     /// # Panics
     ///
@@ -440,7 +406,7 @@ impl Pulls {
     pub fn new(
         endpoint: iroh::Endpoint,
         cluster: Cluster,
-        paths: Arc<dyn PathOwnership<EndpointId>>,
+        areas: PeerAreas,
     ) -> Result<Self, Error> {
         // In the media relay role the pull node sees only what a publisher lets every
         // session with a grant see, never a publication for chosen peers, even
@@ -449,15 +415,15 @@ impl Pulls {
             .with_media_relay_role()
             .with_policy(policy::Open(Grant::nothing()))
             .with_route_table(cluster.origin.clone())
-            .with_paths(PullPaths(paths.clone()))
+            .with_peer_areas(areas.clone())
             .map_err(|err| {
                 e!(Error::AccessConfig {
-                    message: format!("the pull node's ownership rule: {err}"),
+                    message: format!("the pull node's peer areas: {err}"),
                 })
             })?;
         Ok(Self {
             shared: Shared {
-                paths,
+                areas,
                 node: Node::new(endpoint, config),
                 pulls: Arc::new(Mutex::new(HashMap::new())),
                 publishers: Arc::new(Mutex::new(HashMap::new())),
@@ -809,10 +775,12 @@ impl PublisherShare {
     /// Takes a share in the session with the ticket's peer, if the peer owns the ticket's path.
     fn new(shared: &Shared, ticket: &BroadcastTicket) -> Result<Self, Error> {
         let publisher = ticket.publisher();
-        // Pull only a path the relay's rule gives the publisher. A path
-        // elsewhere that names it, such as `demo/<peer>/x` under a public
-        // area, would let the publisher announce where no grant lets it.
-        if !owns_path(&*shared.paths, &publisher, ticket.path().as_str()) {
+        // Elsewhere, such as `demo/<peer>/x`, the publisher would announce
+        // where no grant lets it, and a group's spot is for its members.
+        if !shared
+            .areas
+            .owns_ungrouped_spot(&publisher, ticket.path().as_str())
+        {
             return Err(e!(Error::NotOwner {
                 path: ticket.path().clone(),
                 peer: publisher,
@@ -903,8 +871,10 @@ mod tests {
 
     #[test]
     fn owner_accepts_only_canonical_live_paths() {
-        let paths = crate::paths::default_paths();
-        let owner = |path: &Path| paths.owner_of(path.as_str());
+        let areas = crate::AuthConfig::default()
+            .peer_areas()
+            .expect("the default peer areas are valid");
+        let owner = |path: &Path| areas.owner_of(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[4; 32]).public();
         assert_eq!(owner(&path(&format!("live/{peer}/cam"))), Some(peer));
@@ -913,7 +883,8 @@ mod tests {
         let room = iroh_live::rooms::RoomTicket::generate().room_id();
         let room_path = path(&format!("rooms/{room}/{peer}/cam"));
         assert_eq!(owner(&room_path), Some(peer));
-        assert!(!owns_path(&*paths, &peer, room_path.as_str()));
+        assert!(!areas.owns_ungrouped_spot(&peer, room_path.as_str()));
+        assert!(areas.owns_ungrouped_spot(&peer, &format!("live/{peer}/cam")));
         assert_eq!(owner(&path(&format!("rooms/{peer}/{room}/cam"))), None);
         assert_eq!(owner(&path("fleet/robot/cam")), None);
         assert_eq!(owner(&path(&format!("live/{peer}"))), None);

@@ -15,16 +15,16 @@ use std::{
 };
 
 use iroh::protocol::AcceptError;
-use iroh_live::{
-    LivePaths, PathConvention,
-    media::{PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video},
+use iroh_live::media::{
+    PlayerConfig, SubscriptionExt, VideoEncoding, VideoRendition, VideoSource, video,
 };
 use iroh_live_node::{
-    Audience, Error, LinkKind, MediaRelayConfig, MediaRelayMode, MediaRelayStatus, Refusal, Via,
+    Audience, Error, LinkKind, MediaRelayConfig, MediaRelayMode, MediaRelayStatus, PeerArea,
+    PeerAreas, Refusal, Via,
     test_util::{TIMEOUT, TestNode, announcement, endpoint, retracted, step},
 };
 use iroh_live_relay::{
-    Config, OwnPathsFor, Relay, default_paths,
+    Config, OwnPathsFor, Relay,
     pull::{Client, Pulls},
 };
 use moq_auth::{Algorithm, Key, KeySet};
@@ -72,7 +72,7 @@ async fn announced_at(origin: &origin::Producer, path: &str) -> moq_net::broadca
 
 /// Returns the path of `peer`'s broadcast `name` under the default live paths.
 fn live_path(peer: iroh::EndpointId, name: &str) -> String {
-    LivePaths::default()
+    PeerArea::default()
         .path_for(peer, name)
         .expect("a valid broadcast name")
         .to_string()
@@ -368,7 +368,7 @@ async fn start_publisher(
 ) {
     let node = TestNode::spawn(iroh_live::NodeConfig::default()).await;
     let broadcast = publish_video(&node.node, name);
-    let ticket = LivePaths::default()
+    let ticket = PeerArea::default()
         .ticket_for(node.id(), name)
         .expect("a valid broadcast name");
     (node, broadcast, ticket)
@@ -432,7 +432,7 @@ async fn a_pull_is_announced_under_the_name_that_was_asked_for() {
         .expect("a ticket serializes with its scheme");
     assert_ne!(bare, canonical);
 
-    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), peer_areas())
         .expect("a valid rule")
         .with_limits(lingering());
 
@@ -459,7 +459,7 @@ async fn pull_retires_an_unwatched_session() {
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), peer_areas())
         .expect("a valid rule")
         .with_limits(lingering());
 
@@ -513,7 +513,7 @@ async fn a_pull_survives_the_publisher_republishing() {
     let (publisher, broadcast, ticket) = start_publisher("republished").await;
     let local_name = ticket.to_string();
 
-    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), peer_areas())
         .expect("a valid rule")
         .with_limits(lingering());
     let guard = step(
@@ -762,7 +762,7 @@ async fn a_relay_served_subscription_carries_link_samples() {
 
     let (_viewer_endpoint, viewer) = relay_node().await;
     let link = attached(&viewer, &relay).await;
-    let ticket = LivePaths::default()
+    let ticket = PeerArea::default()
         .ticket_for(publisher.id(), "studio")
         .expect("a valid broadcast name");
     let subscription = step(
@@ -1173,7 +1173,7 @@ async fn the_shipped_relay_refuses_forged_paths() {
     let (mallory_endpoint, mallory) = relay_node().await;
     let own = mallory
         .publish_at(
-            LivePaths::default()
+            PeerArea::default()
                 .path_for(mallory.id(), "cam")
                 .expect("a path"),
         )
@@ -1330,14 +1330,14 @@ async fn a_publisher_session_outlives_all_but_its_last_pull() {
     let relay = TestRelay::open().start().await;
     let (publisher, first_broadcast, first) = start_publisher("first").await;
     let second_broadcast = publish_video(&publisher.node, "second");
-    let second = LivePaths::default()
+    let second = PeerArea::default()
         .ticket_for(publisher.id(), "second")
         .expect("a valid broadcast name");
     let (first_name, second_name) = (first.to_string(), second.to_string());
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), peer_areas())
         .expect("a valid rule")
         .with_limits(lingering());
     let first_guard = step(
@@ -1416,7 +1416,7 @@ async fn a_pull_keeps_the_publishers_other_broadcasts_out() {
     // Every path the cluster announces, from before the dial on.
     let cluster = relay.cluster.origin.consume();
     let mut announced = cluster.announced();
-    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), default_paths())
+    let pulls = Pulls::new(endpoint().await, relay.cluster.clone(), peer_areas())
         .expect("a valid rule")
         .with_limits(lingering());
     let guard = step(
@@ -1498,7 +1498,7 @@ async fn a_pull_resolves_again_over_its_session_and_keeps_other_broadcasts_out()
 
     let pull_ep = endpoint().await;
     let pull_id = pull_ep.id();
-    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), peer_areas())
         .expect("a valid rule")
         .with_limits(lingering());
     let guard = step(
@@ -1582,10 +1582,10 @@ async fn a_ticket_naming_the_relay_is_refused() {
     let _ = tracing_subscriber::fmt::try_init();
     let relay = TestRelay::open().start().await;
     let pull_ep = endpoint().await;
-    let own = LivePaths::default()
+    let own = PeerArea::default()
         .ticket_for(pull_ep.id(), "own")
         .expect("a valid broadcast name");
-    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), default_paths())
+    let pulls = Pulls::new(pull_ep, relay.cluster.clone(), peer_areas())
         .expect("a valid rule")
         .with_limits(lingering());
     let err = step(
@@ -1681,8 +1681,20 @@ async fn a_relay_cannot_forge_a_room_members_broadcast() {
 fn trusted_with_room_token(relay: &TestRelay, keys: &KeySet, room: &str) -> MediaRelayConfig {
     let token = jwt(keys, claims(&[room], &[room]));
     MediaRelayConfig::iroh(relay.iroh_id)
-        .with_trusted_root(room.parse().expect("a prefix"))
+        .with_trusted_prefix(prefix(room))
         .with_token(token.parse().expect("not empty"))
+}
+
+/// Binds a node that declares the rooms peer area, as a rooms node does.
+async fn room_node() -> (iroh::Endpoint, iroh_live::Node) {
+    let endpoint = endpoint().await;
+    let areas = PeerAreas::default()
+        .with_area(PeerArea::per_group(prefix("rooms")))
+        .expect("apart from live");
+    let config = iroh_live::NodeConfig::default()
+        .with_peer_areas(areas)
+        .expect("declares live");
+    (endpoint.clone(), iroh_live::Node::new(endpoint, config))
 }
 
 /// Room members reach each other through the shipped media relay, each only at its own paths.
@@ -1695,9 +1707,9 @@ async fn room_members_fan_out_through_a_trusted_relay_at_their_own_paths() {
     let keys = signing_keys();
     let relay = TestRelay::shipped().keys(&keys).start().await;
     let room = "rooms/abc";
-    let (_alice_endpoint, alice) = relay_node().await;
-    let (_bob_endpoint, bob) = relay_node().await;
-    let (_mallory_endpoint, mallory) = relay_node().await;
+    let (_alice_endpoint, alice) = room_node().await;
+    let (_bob_endpoint, bob) = room_node().await;
+    let (_mallory_endpoint, mallory) = room_node().await;
 
     let alice_group = alice.peer_group(room).expect("a peer group");
     alice_group.set_members([bob.id()]);
@@ -1795,7 +1807,7 @@ async fn an_iroh_client_with_a_valid_token_publishes_where_it_allows() {
     let _granted = counter(granted.broadcast(), 0);
     let own = holder
         .publish_at(
-            LivePaths::default()
+            PeerArea::default()
                 .path_for(holder.id(), "cam")
                 .expect("a path"),
         )
@@ -1824,7 +1836,7 @@ async fn an_iroh_client_with_a_bad_token_is_refused() {
     let (_endpoint, forger) = relay_node().await;
     let own = forger
         .publish_at(
-            LivePaths::default()
+            PeerArea::default()
                 .path_for(forger.id(), "cam")
                 .expect("a path"),
         )
@@ -2242,7 +2254,7 @@ async fn a_relay_link_waits_for_a_relay_that_is_down_at_attach() {
     let (_endpoint, holder) = relay_node().await;
     let cam = holder
         .publish_at(
-            LivePaths::default()
+            PeerArea::default()
                 .path_for(holder.id(), "cam")
                 .expect("a path"),
         )
@@ -2422,7 +2434,7 @@ fn delegated_chain(
 fn publish_own(node: &iroh_live::Node, name: &str) -> (String, Box<dyn std::any::Any>) {
     let publication = node
         .publish_at(
-            LivePaths::default()
+            PeerArea::default()
                 .path_for(node.id(), name)
                 .expect("a path"),
         )
@@ -2630,14 +2642,13 @@ async fn a_relay_with_a_key_and_a_principal_takes_either() {
     chain_holder.shutdown().await;
 }
 
-/// On a private relay, a token for every path publishes under `live/` only at the holder's own paths, and nothing under `rooms/`.
+/// On a private relay, a token for `live` publishes there only at the holder's spot, and nothing under `rooms/`.
 ///
-/// A chain with `write` on every path and a JWT that publishes `''` publish
-/// at the holder's own paths, never at another publisher's, so a viewer of
-/// that publisher's ticket never reads a forgery. A browser has no own
-/// paths, so its JWT publishes nothing there.
+/// A chain and a JWT that publish `live` publish at the holder's spot, never
+/// at another publisher's, so a viewer of that publisher's ticket never
+/// reads a forgery. A browser has no spot, so its JWT publishes nothing there.
 #[tokio::test]
-async fn a_token_for_every_path_publishes_only_at_its_own_live_paths() {
+async fn a_token_for_the_live_area_publishes_only_at_the_holders_spot() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let team = iroh::SecretKey::generate();
@@ -2650,13 +2661,13 @@ async fn a_token_for_every_path_publishes_only_at_its_own_live_paths() {
     let chain = delegated_chain(
         &team,
         chain_holder.id(),
-        MoqCapability::all(),
+        membership().with_publish(prefix("live")),
         Duration::from_secs(600),
     );
     let (_jwt_endpoint, jwt_holder) = relay_node().await;
     for (name, holder, token) in [
         ("chain", &chain_holder, chain),
-        ("jwt", &jwt_holder, jwt(&keys, claims(&[""], &[""]))),
+        ("jwt", &jwt_holder, jwt(&keys, claims(&["live"], &[""]))),
     ] {
         let (own, _own) = publish_own(holder, name);
         let own_room = format!("rooms/abc/{}/{name}", holder.id());
@@ -2667,7 +2678,7 @@ async fn a_token_for_every_path_publishes_only_at_its_own_live_paths() {
         let _forged_room = publish_at(holder, &forged_room);
         let _link = attach_with_token(holder, &relay, Some(token));
         routed(&relay.cluster.origin.consume(), &own).await;
-        // A grant of every path names no room, so not even its own room path.
+        // A grant of `live` names no room, so not even its own room path.
         for path in [forged, forged_room, own_room] {
             assert!(
                 !routed_soon(&relay.cluster.origin, &path).await,
@@ -2678,11 +2689,68 @@ async fn a_token_for_every_path_publishes_only_at_its_own_live_paths() {
     }
 
     let forged = live_path(victim, "browser");
-    let _browser = browser_publishing(&relay, &forged, &jwt(&keys, claims(&[""], &[""]))).await;
+    let _browser = browser_publishing(&relay, &forged, &jwt(&keys, claims(&["live"], &[""]))).await;
     assert!(
         !routed_soon(&relay.cluster.origin, &forged).await,
         "a browser's JWT published at an iroh publisher's path"
     );
+}
+
+/// A token that publishes every path reaches above the peer areas, so the relay refuses its session.
+///
+/// The relay never cuts such a grant down to a spot. This holds for a
+/// chain, an iroh client's JWT, a ticket's session and a browser alike, even
+/// where the rest of the grant lies outside the peer areas.
+#[tokio::test]
+async fn a_token_for_every_path_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let team = iroh::SecretKey::generate();
+    let relay = TestRelay::with_config(principal_config(&team))
+        .keys(&keys)
+        .open_pulls()
+        .start()
+        .await;
+    let (publisher, broadcast, ticket) = start_publisher("refused").await;
+    let everything = || jwt(&keys, claims(&[""], &[""]));
+    let (_chain_endpoint, chain_holder) = relay_node().await;
+    let chain = delegated_chain(
+        &team,
+        chain_holder.id(),
+        MoqCapability::all(),
+        Duration::from_secs(600),
+    );
+    let (_jwt_endpoint, jwt_holder) = relay_node().await;
+    let (_ticket_endpoint, ticket_holder) = relay_node().await;
+    for (name, holder, token) in [
+        ("chain", &chain_holder, chain),
+        ("jwt", &jwt_holder, everything()),
+        ("ticket", &ticket_holder, everything()),
+    ] {
+        let (own, _own) = publish_own(holder, name);
+        let outside = format!("tokens/{name}");
+        let _outside = publish_at(holder, &outside);
+        let _link = if name == "ticket" {
+            attach_at_ticket(holder, &relay, &ticket.to_string(), Some(token))
+        } else {
+            attach_with_token(holder, &relay, Some(token))
+        };
+        for path in [own, outside] {
+            assert!(
+                !routed_soon(&relay.cluster.origin, &path).await,
+                "a {name} session publishing every path was admitted at {path}"
+            );
+        }
+        holder.shutdown().await;
+    }
+
+    let _browser = browser_publishing(&relay, "tokens/browser", &everything()).await;
+    assert!(
+        !routed_soon(&relay.cluster.origin, "tokens/browser").await,
+        "a browser's JWT for every path was admitted"
+    );
+    drop(broadcast);
+    publisher.shutdown().await;
 }
 
 /// Returns the config of a private relay that takes a custom iroh policy, where clients publish at their own paths.
@@ -3093,9 +3161,9 @@ async fn a_ticket_session_gets_no_rights_from_the_ticket_path_but_reading_it() {
     publisher.shutdown().await;
 }
 
-/// A ticket's session whose token grants every path gets the whole grant, not only the ticket's string.
+/// A ticket's session whose token grants more than the ticket gets the whole grant, not only the ticket's string.
 #[tokio::test]
-async fn a_ticket_session_with_a_token_for_every_path_gets_its_whole_grant() {
+async fn a_ticket_session_with_a_token_gets_its_whole_grant() {
     let _ = tracing_subscriber::fmt::try_init();
     let keys = signing_keys();
     let relay = TestRelay::shipped().keys(&keys).open_pulls().start().await;
@@ -3110,7 +3178,7 @@ async fn a_ticket_session_with_a_token_for_every_path_gets_its_whole_grant() {
 
     let (_endpoint, client) = relay_node().await;
     let (own, _own) = publish_own(&client, "cam");
-    let token = jwt(&keys, claims(&[""], &[""]));
+    let token = jwt(&keys, claims(&["live"], &[""]));
     let _link = attach_at_ticket(&client, &relay, &name, Some(token));
     routed(&relay.cluster.origin.consume(), &own).await;
     assert!(reads(&client, "tokens/elsewhere").await);

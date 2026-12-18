@@ -13,7 +13,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant, PathOwnership, SessionRequest,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
     policy::{self, Event, PeerRequest},
 };
 use moq_auth::lease;
@@ -26,7 +26,6 @@ use tracing::{Instrument, debug, info, info_span, warn};
 use crate::{
     Access,
     admission::{HeldPull, requested_ticket},
-    paths,
     pull::{Client, Pulls},
 };
 
@@ -128,7 +127,7 @@ impl IrohSessions {
         let path = session.path().to_owned();
         // A named ticket, with the request at its path that decides whether
         // the session reads and pulls it.
-        let ticket = match requested_ticket(handshake.path(), self.access.paths()) {
+        let ticket = match requested_ticket(handshake.path(), self.access.areas()) {
             Ok(requested) => requested.map(|(name, ticket)| {
                 let at_ticket = PeerRequest::new(
                     peer,
@@ -270,7 +269,9 @@ impl IrohSessions {
     /// Decides the session `requests` describe, and returns its lease's grant and earliest expiry.
     ///
     /// With `may_lack_rights`, a ticket's session that the dialed path's
-    /// decision rejects gets no rights there instead of being refused.
+    /// decision rejects gets no rights there instead of being refused. A
+    /// grant that publishes above a peer area is refused either way, never
+    /// cut and never taken for a rejection there.
     async fn decide_session(
         &self,
         requests: &Requests,
@@ -280,6 +281,8 @@ impl IrohSessions {
         let mut mounted = None;
         if let Some((request, name, ticket)) = &requests.ticket {
             let mount = self.decide(request).await?;
+            self.access
+                .cut_publish(Some(&requests.peer), &mount.publish, "")?;
             expires = mount.expires;
             // A session whose ticket cannot be mounted at its name never reads
             // what others publish there.
@@ -304,7 +307,7 @@ impl IrohSessions {
             }
         }
         Ok(Decided {
-            grant: leased_grant(self.access.paths(), &own, requests.peer, mounted),
+            grant: leased_grant(&self.access, &own, requests.peer, mounted)?,
             expires,
             reads_ticket: mounted.is_some(),
             dialed_admitted,
@@ -444,24 +447,27 @@ fn redecided<T>(decision: Result<T, policy::Rejection>) -> Result<Option<T>, lea
 
 /// Returns the lease's grant for a session that `grant` admits, reading `mounted` at its name.
 ///
-/// Inside `rule`'s domain the client publishes only at its own paths beneath
-/// `grant`'s publish prefixes. `grant` holds absolute paths, as the
-/// credential names them whatever path the client dialed, so a room is in it
-/// only where the credential names the room.
+/// Inside a peer area the client publishes only at its spot, where `grant`
+/// reaches it. `grant` holds absolute paths, as the credential names them
+/// whatever path the client dialed, so a room is in it only where the
+/// credential names the room.
+///
+/// # Errors
+///
+/// Rejects a grant that publishes above a peer area.
 pub(crate) fn leased_grant(
-    rule: &dyn PathOwnership<EndpointId>,
+    access: &Access,
     grant: &Grant,
     peer: EndpointId,
     mounted: Option<(&str, &BroadcastTicket)>,
-) -> moq_auth::Grant {
-    let own = rule.owned_paths(&peer, &grant.publish);
-    let own_publish = paths::own_publish(rule, &grant.publish, "", &own);
-    let mut leased = moq_auth::Grant::new(own_publish, grant.subscribe.clone());
+) -> Result<moq_auth::Grant, policy::Rejection> {
+    let publish = access.cut_publish(Some(&peer), &grant.publish, "")?;
+    let mut leased = moq_auth::Grant::new(publish, grant.subscribe.clone());
     leased.root = Some(String::new());
     if let Some((name, ticket)) = mounted {
         crate::pull::mount(&mut leased, name, ticket);
     }
-    leased
+    Ok(leased)
 }
 
 /// Reports whether `grant` reaches past `admitted`, which bounds the session's origins.
