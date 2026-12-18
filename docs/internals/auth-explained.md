@@ -299,48 +299,27 @@ announce another publisher's path could therefore take over that publisher's
 readers. iroh-live prevents that with *peer areas*, in which a path names its
 publisher.
 
-A peer area is declared as a pattern. `live/{peer}` makes `live/<id>` and
-everything beneath it the *spot* of the peer `<id>`. `rooms/{group}/{peer}`
-gives each group its own peer area: every `rooms/<room id>` is one, with the
-spots `rooms/<room id>/<id>`. A reserved prefix is a declared prefix in
-which no peer has a spot. `PeerAreas` holds a node's declarations, which
-never overlap, and the media relay holds the same type. A node declares
-`live/{peer}`, and a node that runs rooms adds `rooms/{group}/{peer}`.
-
-The node cuts every session grant to the peer areas: the policy's grant,
-claims and peer group membership together. Each publish prefix `p` of a
-grant held by the peer `h` is read against the declarations:
-
-- `p` above a peer area or a reserved prefix, such as `""` above `live`, or
-  `rooms` above every room: the decision is refused, and the session with
-  it. The node checks this when it decides, so the cut itself never meets
-  such a prefix.
-- `p` at an area's root, such as `live` or `rooms/abc`: "publish here as
-  yourself", which keeps `h`'s spot, `live/<h>` or `rooms/abc/<h>`. A client
-  without an endpoint id has no spot and keeps nothing there.
-- `p` inside `h`'s spot stays as it is, and `p` in another peer's spot, in a
-  reserved prefix or in no spot keeps nothing.
-- `p` outside every peer area, such as `studio`, stays as granted.
-
-Where a peer group lives, membership decides instead of the grant: the node
-adds each member's spot in it, and drops every prefix under the group's
-root from a peer outside the group, whatever the policy or a claim grants.
+[Paths and tickets](../concepts/paths.md#peer-areas-and-spots) defines peer
+areas and spots, and lists how the node cuts each publish prefix. The node
+cuts the whole session grant, the policy's grant, claims and peer group
+membership together. It refuses a prefix above a peer area when it decides,
+so the cut itself never meets one. Where a peer group lives, membership
+decides instead of the grant: the node adds each member's spot in it, and
+drops every prefix under the group's root from a peer outside the group.
 
 So Bob can announce `live/<bob>/cam`, but an announcement of
 `live/<carol>/cam` from Bob never enters Alice's route table, whatever
-Alice's policy grants. A policy that grants the area's root, `live`, lets
-each admitted peer publish at its spot.
+Alice's policy grants.
 
 Reads keep impersonation out too. A read with a publisher, the owner of the
 spot or the peer that `.from` or a ticket names, takes only the publisher's
-own sessions and the media relays the node trusts for the path. A
-`Via::Direct` read sends every request over a session with the publisher,
-never through the route table, and checks that the peer's grant lets it
-publish the path. Every read under a peer group's root, `Room::subscribe`
-included, does the same over a member's session or that of a media relay
-trusted for the root, and only for a member's path. An identity is claimed text
-that anyone granted a path can copy, so the table alone cannot tell the
-peer's broadcast from a copy.
+own sessions and the media relays the node trusts for the path. Outside an
+ungrouped spot, such a read sends every request over one of those sessions,
+never through the route table, and checks that the publisher may publish
+the path. An identity is claimed text that anyone granted a path can copy,
+so the table alone cannot tell the peer's broadcast from a copy.
+[Nodes, sessions and routes](../advanced/nodes.md#reading-and-via) lists
+which reads take which carriers.
 
 ### Claims
 
@@ -355,10 +334,10 @@ the grant narrows again, and moq ends what local readers read there.
 A claim must not let one peer stand in for another, so the node takes one
 only in the publisher's own spot, in any peer area, or outside every peer
 area, and never above one. `State::claim_path` checks this itself. The cut
-applies to claims too, so a reserved prefix stays closed to them, and a
-live peer group's root to peers outside the group. A node accepts at most 64 claimed
-paths, and 16 KiB of them, per peer, and refuses a read past that with
-`NotGranted`. A claim holds from before the read dials until the
+applies to claims too, so a reserved prefix stays closed to them, and so
+does a group's peer area to peers outside the group. A node accepts at most
+64 claimed paths, and 16 KiB of them, per peer, and refuses a read past that
+with `NotGranted`. A claim holds from before the read dials until the
 subscription ends, so it also lets the publisher in while a read waits for
 a path the publisher has not announced yet, as a call service's reads do.
 
@@ -479,8 +458,9 @@ else in the libraries publishes with `Granted`, the default of
 ### Calls
 
 `CallService::new` publishes the node's call side at `live/<its id>/call` with
-`Audience::Peers` over an empty set. Nobody sees it. `CallService::ring(peer)` adds
-the peer to the set and dials it if no session exists:
+`Audience::Peers` over an empty set. Nobody sees it. A ring, from
+`CallService::call(peer)` or an answer, adds the peer to the set and dials
+it if no session exists:
 
 ```rust,ignore
 let publication = node
@@ -494,8 +474,9 @@ if state.audience.insert(peer) {
 }
 ```
 
-The new audience recomputes every link's link grant. The peer sees `live/<caller>/call` appear in its route table, and that
-appearance *is* the ring. The peer answers by ringing back, and each side
+The new audience recomputes every link's link grant. The peer sees
+`live/<caller>/call` appear in its route table, and that appearance *is* the
+ring. The peer answers by ringing back, and each side
 subscribes to the other. A hang-up removes the peer from the set, and the
 path disappears at once.
 
@@ -504,7 +485,8 @@ decides who is offered the call side. The callee's policy decides whether
 the caller's announcement enters its route table. A node takes a peer's
 announcement only when it reads the path or its policy grants it, so while a
 `CallService` runs, it reads `live/<peer id>/call` from every peer with a
-session. The read goes over that session only, so it never dials. It claims
+session. The read goes over that session only
+(`SubscribeBuilder::over`), so it never dials. It claims
 the path, and the paths beneath it, waits until the peer announces it, and
 ends with the session or the service. A node in the media relay role runs no
 such reads, so it is never rung.
@@ -538,10 +520,11 @@ admits. The publisher's set ends at the publisher's node, so offering the
 publication to a media relay would hand it to strangers.
 
 A node's relay links do not go through the policy at all. Their grant is
-`Grant::everything()`, and the `LinkRole::MediaRelay` arm of `visible_paths` is the
-only thing that keeps a publication off them. A relay link attached as
-trusted also sees the node's peer group publications, for fan-out. A browser can reach a node only
-through a media relay, so it never sees a `Peers` publication.
+`Grant::everything()`, and the `LinkRole::MediaRelay` arm of `visible_paths`
+is the only thing that keeps a publication off them. A relay link attached as
+trusted also sees the node's peer group publications, for fan-out. A browser
+reaches a node only through a media relay, so it never sees a `Peers`
+publication.
 
 ### Why not a policy instead?
 
@@ -560,76 +543,37 @@ decided, next to the policy.
 A media relay appears in two roles.
 
 **A node attached to a media relay.** `Node::attach_relay` opens a relay link
-of `LinkKind::Relay`. Its grant is `Grant::everything()`, not a policy
-decision. The media relay sees every `Granted` publication and no `Peers`
-one, and peer group publications only when it is attached as trusted for
-their root. The node accepts the media relay's announcements outside the
-ungrouped peer areas and reserved prefixes it does not trust the relay for:
-the relay is trusted for `live` by default and for the prefixes
-`MediaRelayConfig::with_trusted_prefix` names, and its announcements in an
-untrusted area never enter the route table. A read with a publisher takes a
-media relay only where the node trusts it for the path, inside a peer area
-only for a path in a spot (a spot's own path, such as `live/<id>`, included),
-and in a live peer group only for a member's path. Attach as trusted only media relays that
-keep each publisher to its own spot. The node presents tokens to the
-media relay, added with `MediaRelayConfig::with_token`, on every dial. `MediaRelayLink::tokens()`
-returns moq-net's `auth::Tokens`, whose `set` replaces them on the live link
-before the old ones expire.
+of `LinkKind::Relay`, which bypasses the policy, see
+[Media relays and narrowed audiences](#media-relays-and-narrowed-audiences).
+The node trusts it for `live` by default and for the prefixes
+`MediaRelayConfig::with_trusted_prefix` names. Only there does it serve a
+read with a publisher, and only under a peer group's root that it is trusted
+for does it see the group's publications. [Peer groups](../concepts/peer-groups.md#trusted-media-relays)
+explains what a trusted media relay has to enforce.
 
-**`iroh-live-relay` itself.** It has two doors.
+**`iroh-live-relay` itself.** It has two doors, both owned by one `Access`
+that `Relay::bind` builds from the flags.
 
-The media relay is open with `--auth-open`, private with any other
-`--auth-*` or `--rcan-*` setting, and refuses to start without either. `Relay::bind` builds the media relay's
-`Access` from the flags. It is the one owner of both doors' admission steps, the
-key file and the token verifier.
-
-- *iroh clients* come in through the media relay's iroh session handler,
-  which knows their endpoint id. On an open media relay it decides each
-  session in open mode: read the whole media relay, and publish at its
-  spots in the relay's ungrouped peer areas, `live/<id>/` by default. The
-  own-paths setting of a private media relay adds those spots to the
-  publish half. The relay declares `live/{peer}`, `rooms/{group}/{peer}` and
-  each `--peer-area`, refuses a grant that publishes above one, and cuts
-  every other grant to the client's spots, as a node does. Under `rooms/` a
-  client publishes only in a room its token names, see
-  [Rooms](../reference/relay.md#rooms).
-  On a private one the policy is a
-  `Verify` over the media relay's token verifier, with the public prefixes
-  as its fallback, or a refusal without them. An embedder's policy from
-  `Access::set_iroh_policy` replaces the default one.
-- When the key file changes, or the policy is replaced, the media relay decides every live iroh session again. A
-  session the new decision refuses closes, and one whose grant changed gets
-  a GOAWAY, so its relay link dials a new session while the old one serves.
+- *Identified clients*, iroh nodes, come in through the media relay's iroh
+  session handler, which knows their endpoint id. It decides each session
+  with a policy, as a node does, and cuts every grant to the client's spots
+  in the media relay's peer areas.
 - *Unidentified clients*, browsers and native moq clients, come in through
-  moq-relay's server. The media relay decides them with the same admission steps as
-  iroh clients, in one place: on an open media relay every session reads
-  anything, and an unidentified one publishes under the prefix `anon/`,
-  reduced to the dialed path. That keeps it out of `live/` and `rooms/`,
-  whose paths name an iroh publisher. On a private media relay its JWT is
-  verified with `--auth-key`, and without one it gets the public prefixes.
-  An unidentified client has no spot, so it publishes in no peer area, and
-  a token that publishes above one is refused.
-- An unidentified client cannot present an rcan chain. A chain's last link must name the
-  key that presents it, and only iroh's handshake proves which key a client
-  holds. A browser reaches the media relay over WebTransport, with no client
-  key, so a chain from a browser would be a bearer token with extra steps.
+  moq-relay's server. The media relay decides them with the same admission
+  steps. An unidentified client has no spot, so it publishes in no peer
+  area.
 
-The [media relay's access reference](../reference/relay.md#access) lists what
-each session gets, and how token lifetimes and sessions are bounded.
+An unidentified client cannot present an rcan chain. A chain's last link
+names the key that presents it, and only iroh's handshake proves which key a
+client holds. A browser reaches the media relay over WebTransport with no
+client key, so a chain from a browser would be a bearer token with extra
+steps.
 
-When a session names a broadcast ticket, the media relay *pulls* the
-broadcast, but only if the session may. Pulling is a right of its own, since
-it makes the media relay dial an endpoint the client chose. An iroh client's
-chain, checked by a `Verify` with no fallback, has to grant `read` and `use`
-on the ticket's path. A JWT has no pull right in its claims, so it never
-pulls by itself. `--auth-open-pulls` lets any session pull that the media relay
-admits to read the ticket's path, a JWT holder included. Without it, a
-media relay with no `--rcan-principal` pulls nothing. The pull node runs with
-`Open(Grant::nothing())`, so no publisher may announce anything by default.
-Each pull's read claims the ticket's path, as any node's read with a
-publisher does. The pull node holds the relay's peer areas, and pulls only a
-ticket whose path lies in its peer's spot in an ungrouped peer area. A
-ticket for another path fails with `NotOwner`.
+The [media relay's reference](../reference/relay.md#access) lists what each
+session gets in each access mode, how key changes reach live sessions, and
+which sessions may make the media relay [pull](../reference/relay.md#pulls) a
+ticket. The pull node runs with `Open(Grant::nothing())`, so each pull's read
+claims the ticket's path, as any node's read with a publisher does.
 
 ## What isn't there yet
 

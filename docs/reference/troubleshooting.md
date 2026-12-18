@@ -39,23 +39,22 @@ dialing a stranger. See [Control access](../advanced/control-access.md).
 
 ### A subscribe fails with `NotGranted`, or a call with `calls::Error::NotGranted`
 
-A node lets a peer publish only the paths it reads from it, in the peer's
-own spot or outside the node's peer areas, unless its policy grants more,
-so a read of `node.path_for(peer, ..)` works, but a path in another peer's
-spot, in a reserved prefix, or in a live peer group the publisher is not a
-member of is refused. A node also refuses a read once the peer holds 64
-claimed paths there. Grant the path in the policy, or move it out of the
-peer areas. Two peers with different home areas also miss each other, since
-each looks for the other's broadcasts in its own.
+A read [claims](../concepts/access.md#what-goes-into-nodeconfig) its path
+for the publisher only in the publisher's own spot or outside the node's
+peer areas. A path in another peer's spot, in a reserved prefix, or in a
+peer group the publisher is not a member of is refused, and so is a read
+once the peer holds 64 claimed paths. Grant the path in the policy, or move
+it out of the peer areas. Two peers with different home areas also miss
+each other, since each looks for the other's broadcasts in its own.
 
-### A session is refused with "publishes above a peer area"
+### A session is refused with "the grant publishes under ..., above ..."
 
-The node's policy, or a media relay's token, grants publishing at a prefix
-above a peer area, such as the empty prefix of `Grant::everything()` above
-`live`, or `rooms` above every room. A grant cannot leave the other peers'
-spots out, so the node refuses it instead of guessing. Grant the area's root,
-such as `live`, which keeps each peer to its spot there, and prefixes beside
-the areas for anything else.
+This is `Error::GrantAbovePeerArea`. The node's policy, or a media relay's
+token, grants publishing at a prefix above a peer area, such as the empty
+prefix of `Grant::everything()` above `live`, or `rooms` above every room.
+Grant the area's root, such as `live`, which keeps each peer to its spot
+there, and prefixes beside the areas for anything else. See
+[Paths and tickets](../concepts/paths.md#peer-areas-and-spots).
 
 ### A broadcast is unpublished as soon as it is published
 
@@ -143,16 +142,16 @@ work.
 The media relay needs to know who may read from it. Pass `--auth-key` or
 `--rcan-principal` for token holders, `--auth-public-subscribe` for a public
 area, or `--auth-open` for local use, which lets anyone who reaches the media
-relay read every broadcast. See [Access](relay.md#access).
+relay read every broadcast. `--auth-open-pulls` alone is not enough, since
+it grants no reading. See [Access](relay.md#access).
 
 ### The media relay refuses a ticket
 
 The media relay pulls a ticket only for a session whose token lets it pull
 the ticket's path: a chain with `read` and `use` on it, from `irl rcan mint
---pull`. With `--auth-open-pulls` it pulls for any session it admits to read the
-path, a JWT holder included. A
-media relay that verifies no tokens and lacks `--auth-open-pulls` pulls nothing.
-See [Pulls](relay.md#pulls).
+--pull`, or with `--auth-open-pulls` for any session it admits to read the
+path. It also pulls only a ticket in its publisher's spot, such as
+`live/<peer>/<name>`. See [Pulls](relay.md#pulls).
 
 ### `irl publish` says the media relay refused this node
 

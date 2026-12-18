@@ -38,20 +38,19 @@ fn open_lan() -> Result<NodeConfig, Box<dyn std::error::Error>> {
 
 ## Live broadcasts, rooms and peer areas
 
-`NodeConfig::default()` lets a peer publish under `live/<endpoint id>/` only
-the paths the node reads from it, for as long as it reads. Rooms need only
-their peer area, `rooms/{group}/{peer}`, which `RoomsNode` declares: each
-room's peer group lets its members publish at their spots there.
+`NodeConfig::default()` lets a peer publish only its
+[claims](../concepts/access.md#what-goes-into-nodeconfig), the paths the node
+reads from it. Rooms need only their peer area, `rooms/{group}/{peer}`, which
+`RoomsNode` declares: each room's peer group lets its members publish at
+their spots there.
 
-The node cuts every grant to its peer areas: inside a peer area, `live` by
-default, a peer publishes only at its spot, whatever the policy grants. A
-policy that grants an area's root, `Grant::publish_under("live")`, lets each
-admitted peer publish at its spot there. A prefix above a peer area, such as
-the empty one of `Grant::everything()`, is refused with the session, since a
-prefix set cannot leave the other peers' spots out. To let peers publish
-elsewhere, grant prefixes beside the areas, such as `studio` above. Peer
-areas of your own are declared with `NodeConfig::with_peer_areas`, as in
-[Publish at your own path](custom-paths.md).
+The node cuts every grant to its
+[peer areas](../concepts/paths.md#peer-areas-and-spots), so a policy that
+grants an area's root, `Grant::publish_under("live")`, lets each admitted
+peer publish at its spot there, and one that grants `Grant::everything()` is
+refused. Grant prefixes beside the areas, such as `studio` above, to let
+peers publish elsewhere, and declare peer areas of your own with
+`NodeConfig::with_peer_areas`, as in [Publish at your own path](custom-paths.md).
 
 ## Contacts only
 

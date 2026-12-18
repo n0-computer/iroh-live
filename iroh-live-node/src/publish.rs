@@ -31,7 +31,7 @@ use crate::{
 /// See [`moq_ext_access::Audience`].
 pub type Audience = moq_ext_access::Audience<EndpointId>;
 
-/// An [`Audience`] as the registry keeps it: the current set, not its watcher.
+/// An [`Audience`] as the registry keeps it, with a peer group's current members.
 pub(crate) type ResolvedAudience = moq_ext_access::ResolvedAudience<EndpointId>;
 
 /// A builder for a single publication, from [`Node::publish`] or [`Node::publish_at`].

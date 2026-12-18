@@ -224,7 +224,7 @@ impl MediaRelayConfig {
     }
 }
 
-/// The state of a relay link.
+/// The state of a media relay link.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MediaRelayStatus {
@@ -235,21 +235,21 @@ pub enum MediaRelayStatus {
     Connected,
     /// The session dropped, and the link redials with backoff.
     Reconnecting,
-    /// The relay refused the link's tokens, or closed its session over them.
+    /// The media relay refused the link's tokens, or closed its session over them.
     ///
-    /// A relay that only renews a session sends a GOAWAY instead, which is
+    /// A media relay that only renews a session sends a GOAWAY instead, which is
     /// no refusal. The link keeps redialing with backoff and the tokens set
-    /// through [`MediaRelayLink::tokens`], since the relay's keys may change.
+    /// through [`MediaRelayLink::tokens`], since the media relay's keys may change.
     Refused(Refusal),
     /// The link was detached, or the node shut down.
     Detached,
 }
 
-/// Why a relay refused a link, as [`MediaRelayStatus::Refused`] reports it.
+/// Why a media relay refused a link, as [`MediaRelayStatus::Refused`] reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Refusal {
-    /// The relay does not admit the tokens, or a link without tokens.
+    /// The media relay does not admit the tokens, or a link without tokens.
     Unauthorized,
     /// A token expired. Set a fresh one through [`MediaRelayLink::tokens`].
     Expired,

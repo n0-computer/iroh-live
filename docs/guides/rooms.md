@@ -41,12 +41,11 @@ bootstrap member.
 ## From Rust
 
 Rooms need the `rooms` feature. `RoomsNode::bind` binds an endpoint and
-sets up a node for rooms on it. The node lets peers publish at their own
-live paths, which calls need, and the router accepts both the node's
-sessions and the rooms' gossip. Each room runs on a
-[peer group](../concepts/peer-groups.md), which lets its members publish at
-their own room paths. Joining a room this node is in already returns that
-room. `RoomsNode::shutdown` leaves every joined room, which tells the other
+sets up a node for rooms on it: the default config plus the rooms peer area,
+and a router that accepts both the node's sessions and the rooms' gossip.
+Each room runs on a [peer group](../concepts/peer-groups.md), which lets its
+members publish at their spots in the room. Joining a room this node is in
+already returns that room. `RoomsNode::shutdown` leaves every joined room, which tells the other
 members at once, and then shuts the node and the router down. Dropping the
 last `Room` handle leaves that room in the background, and the shutdown
 waits for such leaves too.
@@ -108,18 +107,17 @@ grants its members their spots there. It creates the service with
 and mounts it with `RoomService::mount` next to `Node::mount`.
 
 ```rust,no_run
-# use iroh_live::{Node, NodeConfig, PeerAreas, rooms::RoomService};
+# use iroh_live::{Node, NodeConfig, rooms::RoomService};
 # fn run(endpoint: iroh::Endpoint) -> Result<(), Box<dyn std::error::Error>> {
-let areas = PeerAreas::default().with_area(RoomService::peer_area())?;
-let node = Node::new(endpoint, NodeConfig::default().with_peer_areas(areas)?);
+let node = Node::new(endpoint, NodeConfig::default().with_peer_area(RoomService::peer_area())?);
 let rooms = RoomService::new(&node)?;
 # drop(rooms);
 # Ok(())
 # }
 ```
- A node that joins a room without
-`RoomService::mount` logs a warning, since the other members cannot reach its
-gossip.
+
+A node that joins a room without `RoomService::mount` logs a warning, since
+the other members cannot reach its gossip.
 
 ## Membership
 
@@ -161,7 +159,8 @@ member when its lease runs out.
 
 `Room::publish(name)` returns the publish builder of the room's peer group.
 It puts the broadcast at `rooms/<room id>/<endpoint id>/<name>`, where only
-the room's members can read it. The room id is derived from the ticket's
+the room's members can read it. Do not call `.audience(..)` on it: that
+moves the broadcast out of the room, to the node's home area. The room id is derived from the ticket's
 secret, and reveals neither the secret nor the gossip topic.
 `Room::path_for(member, name)` names a member's broadcast. A member that
 leaves or expires loses the path at once. The name stays in this member's
@@ -179,8 +178,9 @@ directly.
 
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, or with a trusted media relay
-(see [Limits](#limits)), so no other peer can stand in for it. It waits until the room state lists the peer and the member
-announces the name, so bound the wait with a timeout. Leaving the room
+(see [Limits](#limits)), so no other peer can stand in for it. It waits
+until the room state lists the peer and the member announces the name, so
+bound the wait with a timeout. Leaving the room
 revokes the members' room paths on this node, which ends the subscriptions.
 
 `Room::subscriptions(peer, name)` subscribes to one member's broadcast, and
@@ -220,13 +220,10 @@ such as one of `build_value`, apart from one whose catalog is late.
 - Members send room broadcasts only to media relays they attached as
   trusted for the room's root
   (`MediaRelayConfig::with_trusted_prefix(ticket.room_id().prefix())`), which
-  fan them out to larger rooms. Reads under the room's root then take a
-  member's session or a trusted relay's, only for the paths of members, and
-  never a route another media relay announces at a room path. [Peer groups](../concepts/peer-groups.md#trusted-media-relays)
-  says what a trusted relay has to enforce. `iroh-live-relay` is one, since
-  it declares `rooms/{group}/{peer}` and keeps each member to its spot, when
-  each member presents a token for the room (see
-  [its reference](../reference/relay.md#rooms)).
+  fan them out to larger rooms. See
+  [trusted media relays](../concepts/peer-groups.md#trusted-media-relays),
+  and [Rooms](../reference/relay.md#rooms) for the tokens iroh-live-relay
+  needs.
 - If every member listed in a ticket is offline, joining succeeds, but the
   room stays empty until another member reaches this one.
 

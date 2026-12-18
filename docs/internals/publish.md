@@ -96,8 +96,7 @@ dropped camera source therefore leaves a *release token* in a small
 process-wide list, and `capture` waits on those tokens before it opens a
 camera. Some captures get stuck in a read, such as a Media Foundation camera
 that delivers neither a frame nor an error. The wait gives up on such a
-capture after three seconds. `VideoSource::released` returns the same token,
-for a device that something else opens next.
+capture after three seconds.
 
 `set_encoded_video` takes H.264 that is already encoded: an Annex-B byte
 stream such as `rpicam_h264(config)` returns, or a file's access units with

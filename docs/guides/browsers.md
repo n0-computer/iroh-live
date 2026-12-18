@@ -9,7 +9,7 @@ explains the model.
 ## In short
 
 ```sh
-cargo run -p iroh-live-relay -- --auth-open --auth-open-pulls --bind 127.0.0.1:4443   # a relay on this machine
+cargo run -p iroh-live-relay -- --auth-open --auth-open-pulls --bind 127.0.0.1:4443   # a media relay on this machine
 irl publish                                                                    # then open http://localhost:4443/?name=<TICKET>
 ```
 

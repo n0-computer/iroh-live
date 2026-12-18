@@ -259,8 +259,8 @@ impl RoomService {
     /// # Errors
     ///
     /// Fails with [`Error::Node`] if the node cannot create the room's peer
-    /// group, such as when another peer group or the node's path convention
-    /// already uses the path `rooms/<room id>`. Fails with [`Error::Gossip`]
+    /// group: another peer group already holds `rooms/<room id>`, or the node
+    /// has shut down. Fails with [`Error::Gossip`]
     /// if the gossip topic cannot be joined.
     pub async fn join(
         &self,

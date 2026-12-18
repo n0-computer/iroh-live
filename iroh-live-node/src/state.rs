@@ -974,7 +974,7 @@ mod tests {
     }
 
     /// Returns a grant that lets a peer subscribe anywhere and publish under `live/<peer>/`.
-    fn own_paths(peer: EndpointId) -> Grant {
+    fn own_spot(peer: EndpointId) -> Grant {
         let own: moq_net::Prefix = format!("live/{peer}").parse().expect("a prefix");
         Grant::publish_under(own)
     }
@@ -1059,7 +1059,7 @@ mod tests {
     async fn a_ticket_claim_widens_the_policy_grant_to_its_path() {
         let mut state = State::default();
         let peer = SecretKey::generate().public();
-        add(&mut state, LinkId(1), direct_with(peer, own_paths(peer)));
+        add(&mut state, LinkId(1), direct_with(peer, own_spot(peer)));
         let own = format!("live/{peer}/cam");
         let claimed = Path::new("shows/news").expect("a valid path");
         assert!(grant_of(&state, LinkId(1)).publish.matches(&own));
@@ -1388,7 +1388,7 @@ mod tests {
     }
 
     #[test]
-    fn a_member_publishes_only_its_own_paths() {
+    fn a_member_publishes_only_at_its_spot() {
         let mut state = State::default();
         let (peer, other) = (
             SecretKey::generate().public(),
@@ -1421,7 +1421,7 @@ mod tests {
 
     /// Under a peer group's root, the peer group decides alone what each peer may publish.
     #[test]
-    fn a_peer_group_root_keeps_each_peer_to_its_own_paths_whatever_the_policy_grants() {
+    fn a_peer_group_keeps_each_peer_to_its_spot_whatever_the_policy_grants() {
         let mut state = State::default();
         let (member, other, outsider) = (
             SecretKey::generate().public(),

@@ -379,7 +379,7 @@ pub const MEDIA_RELAY_ROLE: &str = "media-relay";
 /// Identifies a peer group on the node that holds it.
 ///
 /// A peer group is a member list that shares the paths under a root, such as
-/// the members of a call under `rooms/<room id>`. A publication for the members only has
+/// the members of a room under `rooms/<room id>`. A publication for the members only has
 /// the audience [`Audience::PeerGroup`] with the group's id.
 ///
 /// A node picks each id at random. So an audience that names a peer group

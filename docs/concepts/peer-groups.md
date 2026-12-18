@@ -18,17 +18,19 @@ it, such as `groups/party`, and the same member list from
 `PeerGroup::set_members`. `Node::peer_group` fails with `NotAGroupPeerArea`
 for a root that is not a group's peer area. A member publishes at
 `<root>/<its id>/<name>` with `group.publish(name)`, and only the members can
-read it. Keep the peer group alive as long as its publications, since they
-reach nobody once its last handle drops:
+read it. An `.audience(..)` on that builder replaces the peer group, and
+moves the broadcast to the node's home area. Keep the peer group alive as
+long as its publications, since they reach nobody once its last handle
+drops:
 
 ```rust,no_run
 use iroh::EndpointId;
-use iroh_live::{Node, NodeConfig, PeerArea, PeerAreas, Publication, node::PeerGroup};
+use iroh_live::{Node, NodeConfig, PeerArea, Publication, node::PeerGroup};
 
 /// Returns the config of a node that runs peer groups under `groups/`.
 fn config() -> Result<NodeConfig, Box<dyn std::error::Error>> {
     let groups = PeerArea::per_group("groups".parse()?);
-    Ok(NodeConfig::default().with_peer_areas(PeerAreas::default().with_area(groups)?)?)
+    Ok(NodeConfig::default().with_peer_area(groups)?)
 }
 
 /// The peer group and this member's camera in it, kept together.
@@ -57,33 +59,32 @@ resolves its own publication.
 
 A media relay's route proves nothing about who published it, so by default
 a peer group's paths never come from one. Large peer groups still need media
-relays to fan their media out. Attach such a relay with
-`MediaRelayConfig::iroh(relay).with_trusted_prefix(root)` when it keeps each
-publisher to its own spot under the peer group's root too: it admits an
-announcement at `<root>/<id>/...` only from `<id>`'s own authenticated
-session. The node cannot check that, so it trusts the relay and its operator
-with it, under the prefixes it names and no others.
-`iroh-live-relay` keeps rooms this way: it declares `rooms/{group}/{peer}`,
-so with a token for `rooms/<room id>` each client publishes there only at its
-spot, and an unidentified client has none (see
-[its reference](../reference/relay.md#rooms)). A media relay trusted under
-a root:
+relays to fan their media out. Attach one with
+`MediaRelayConfig::iroh(relay).with_trusted_prefix(root)` only when it keeps
+each publisher to its own spot under the root: it admits an announcement at
+`<root>/<id>/...` only from `<id>`'s own authenticated session. The node
+cannot check that, so it trusts the media relay and its operator with it,
+under the prefixes it names and no others. `iroh-live-relay` does this for
+rooms, see [its reference](../reference/relay.md#rooms).
 
-- serves reads of the current members' paths under that root over its
-  session, with `Via::Any`, which takes the member's session or the
-  relay's, whichever serves first, and with `Via::Relays`. It never serves
-  a path of a peer outside the group, and a route an untrusted media relay
-  brings to the same path never answers.
+A media relay trusted under a root:
+
+- serves reads of the current members' paths under that root, with
+  `Via::Any`, which takes the member's session or the media relay's,
+  whichever serves first, and with `Via::Relays`. It never serves a path of
+  a peer outside the group, and an untrusted media relay's route never
+  answers there.
 - is offered the node's publications in the peer groups under that root,
-  even in `MediaRelayMode::PublishOnly`, and serves them to everyone it admits.
+  even in `MediaRelayMode::PublishOnly`, and serves them to everyone it
+  admits.
 
-The relay's peer areas limit who may publish as whom, not who reads.
-It serves the peer group's media to any client whose subscribe grant covers
-the root, so its operator has to keep those grants to the members, see
-[the media relay's Rooms section](../reference/relay.md#rooms).
+The media relay's peer areas limit who may publish as whom, not who reads.
+Its operator has to keep subscribe grants for the root to the members, see
+[the media relay's Rooms section](../reference/relay.md#rooms). Without a
+trusted media relay, `Via::Any` reads directly and `Via::Relays` fails with
+`NoRoute`.
 
-Without such a relay, `Via::Any` reads directly and `Via::Relays`
-fails with `NoRoute`.
+## Who publishes under the root
 
 Under the root the peer group decides alone what each peer may publish,
 whatever the node's policy or a claim grants there: a member publishes under
@@ -97,8 +98,8 @@ lies beside the root, and the policy grants it: with
 `Open(Grant::subscribe_only().with_publish_prefix("board")?)`, any admitted
 peer may publish at `board`, and a read resolves whichever member
 publishes it. Publish it to `Audience::peers(members)` to keep it among
-the members. A media relay shares a path the same way, through a
-token that grants it outside the relay's peer areas, `live/` and `rooms/`.
+the members. A media relay shares such a path through a token that grants
+it outside the media relay's peer areas.
 
 A peer group adds its members' paths to every session the policy admits.
 To keep a member out, reject its session in the policy.

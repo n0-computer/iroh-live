@@ -805,8 +805,8 @@ impl Node {
 
     /// Creates a peer group on the group's peer area at `root`, such as `rooms/abc`.
     ///
-    /// A [peer group](crate::PeerGroup) is a member list, as a room or a call
-    /// keeps one. `root` must be one segment beneath the prefix of a
+    /// A [peer group](crate::PeerGroup) is a member list, as a room keeps
+    /// one. `root` must be one segment beneath the prefix of a
     /// declaration per group, such as `rooms/{group}/{peer}` (see
     /// [`NodeConfig::with_peer_areas`]). Each member may read everything under
     /// the root and publish at its spot `<root>/<its id>/`, and while the

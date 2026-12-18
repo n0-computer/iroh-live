@@ -250,7 +250,7 @@ pub use iroh_live_rooms as rooms;
 /// let publication = node.publish("control").build_value::<u64>("latency")?;
 /// publication.broadcast().update(&150)?;
 ///
-/// // On another node, which lets `node` publish into it.
+/// // On another node.
 /// let subscription = other.subscribe(publication.path()).await?;
 /// let mut latency = subscription.value_track::<u64>("latency")?;
 /// while let Some(newest) = latency.latest().await? {

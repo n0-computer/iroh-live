@@ -78,7 +78,7 @@ impl Anonymous {
     /// identified client with `--auth-own-paths everyone`. `None` refuses the
     /// session.
     ///
-    /// The spots here are those in the peer areas without groups, such as
+    /// The spots here are those in the ungrouped peer areas, such as
     /// `live/<id>`, which leave out every room: a client publishes in a room
     /// only with a token that names it.
     // TODO(upstream): moq-relay checks an announcement only against the
@@ -334,7 +334,7 @@ fn raw_name(path: &str) -> &str {
 /// # Errors
 ///
 /// Fails with [`Error::NotOwner`] for a ticket whose path lies outside its
-/// peer's spots in the peer areas without groups of `areas`, see
+/// peer's spots in the ungrouped peer areas of `areas`, see
 /// [`PeerAreas::owns_ungrouped_spot`]. Pulling it would let one peer's
 /// broadcast pass for another's.
 pub(crate) fn requested_ticket(

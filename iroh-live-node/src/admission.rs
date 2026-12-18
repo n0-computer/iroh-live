@@ -75,8 +75,7 @@ impl ConnectOpts {
 ///
 /// A peer that sends the media relay role in its SETUP path (see
 /// [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)) opens a media relay
-/// session, which sees only `Granted` publications. The role value older
-/// peers send is accepted as well.
+/// session, which sees only `Granted` publications.
 pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Result<(), Error> {
     if shared.shutdown.is_cancelled() {
         return Err(e!(Error::ShutDown));

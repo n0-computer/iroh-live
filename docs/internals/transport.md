@@ -50,46 +50,45 @@ means no link: the path is the node's own publication, or no route is
 announced yet. A media relay that declares a hop of its own is matched to
 its relay link only while exactly one relay link feeds the table.
 
-A `Via::Direct` subscription reads a path over the publisher's session
-only. moq-lite-07 identities are claimed text, so any peer or media relay granted a
-path can announce it under another publisher's identity, and the table ranks
-such a route like any other. A direct read therefore never reads through the
-table, and sends every request straight to the session's peer. A route at the path only
-prompts it to ask the peer for the broadcast's track listing over the session.
-It returns once the peer answers, and otherwise asks again on the next route
-change, or after a second while a route covers the path, so another link
-announcing the path first cannot end the wait. When the session ends, the
-subscription moves to another open session with the publisher that serves the
-path, and ends if there is none. Calls and ticket pulls read this way.
-Every read under a peer group's root, rooms included, reads over one session
-too: the member's, or that of a media relay attached as trusted (see
-[Peer groups](../concepts/peer-groups.md#trusted-media-relays)).
+Most reads with a publisher never read through the table: a `Via::Direct`
+or `Via::Relays` read, a `.from` or ticket read outside the peer areas, and
+every read in a group's peer area. moq-lite-07 identities are claimed text,
+so any peer or media relay granted a path can announce it under another
+publisher's identity, and the table ranks such a route like any other. Such
+a read sends every request straight to one session's peer: the publisher,
+or a media relay trusted for the path. A route at the path only prompts it
+to ask that peer for the broadcast's track listing. It returns once the peer
+answers. Otherwise it asks again on the next route change, or after a second
+while a route covers the path, so another link that announces the path first
+cannot end the wait. When the session ends, the subscription moves to
+another open session that serves the path, and ends if there is none.
 
-Outside peer group roots, `Node::subscribe` with the default `Via::Any`
-reads through the table instead, so once
-the direct session goes it moves to a relay route of the same identity. That
-route is trusted by its identity claim alone.
+Only a `Via::Any` read in a spot of an ungrouped peer area, or without a
+publisher, reads through the table. In an ungrouped peer area the
+table holds only the owner's, trusted media relays' and this node's routes,
+so once the direct session goes such a read moves to a media relay's route
+of the same instance.
+[Nodes, sessions and routes](../advanced/nodes.md#reading-and-via) lists
+every outcome.
 
 ## What a peer may announce
 
 A direct session's routes enter the table only within the session's grant.
 The node's policy decides the grant for each peer. The default policy grants
 `Grant::subscribe_only()`: a peer may read anything and publish nothing.
-Each peer group lets its members publish under `<root>/<member>/`, and a
-subscribe that may dial the publisher claims the path it reads when the
-publisher owns it, so that one path enters the table while the subscription
-lives. Nothing else a peer announces enters the table unless the policy
-grants it.
+Each peer group lets its members publish under `<root>/<member>/`. A read
+with a publisher *claims* the path it reads, in the publisher's spot or
+outside every peer area, so that path enters the table while the
+subscription lives. Nothing else a peer announces enters the table unless
+the policy grants it.
 
 The table is shared by everything on the node, and answers a ticket without
 dialing. A peer whose grant let it announce another publisher's path could
-stand in for that publisher, so the node cuts every grant to its peer areas:
-inside a peer area a peer publishes only at its spot, and a grant above one
-is refused. A media relay forwards other publishers' broadcasts, so the node
-trusts it only for the prefixes it names, `live` by default: an untrusted
-relay's announcements in an ungrouped peer area never enter the table, and
-a read with a publisher never takes an untrusted relay. Trust only media
-relays that keep each publisher to its own spot.
+stand in for that publisher, so the node cuts every grant to its
+[peer areas](../concepts/paths.md#peer-areas-and-spots). A media relay
+forwards other publishers' broadcasts, so the node trusts it only for the
+prefixes it names, `live` by default. An untrusted media relay's
+announcements in an ungrouped peer area never enter the table.
 
 `Node::subscribe(path)` resolves a path in the table. If there is no route
 yet, it reaches out as its `Via` says: dial the publisher, wait for a
@@ -126,7 +125,7 @@ first announcements already keep to it.
 
 The grant's subscribe half lists the paths of the publications whose
 audience includes the peer, within the session's `Grant`, each as a prefix.
-The audience is `Granted`, a watched set of `Peers`, or a peer group's
+The audience is `Granted`, a set of `Peers`, or a peer group's
 members. A relay link sees every `Granted` publication and never a `Peers`
 one, which a media relay would forward to anyone. It sees peer group
 publications only when attached as trusted, to fan them out.
@@ -218,10 +217,13 @@ attaches.
 
 Publications with the `Granted` audience go to the media relay.
 The link's mode, from `MediaRelayConfig::with_mode`, defaults to
-`MediaRelayMode::PublishAndRead`, which feeds every route the media relay knows into the node's route table. A node
-that only publishes through the media relay sets `MediaRelayMode::PublishOnly`,
-and the media relay then may publish nothing into the node. In
-`MediaRelayMode::ReadOnly` the node offers the media relay nothing.
+`MediaRelayMode::PublishAndRead`, which feeds the media relay's routes into
+the node's route table, within the trust that
+[Nodes, sessions and routes](../advanced/nodes.md#routes-and-relay-links)
+describes. A node that only publishes through the media relay sets
+`MediaRelayMode::PublishOnly`, and the media relay then may publish nothing
+into the node. In `MediaRelayMode::ReadOnly` the node offers the media relay
+nothing.
 
 The tokens `MediaRelayConfig::with_token` adds are presented on every dial,
 the first in the MoQ SETUP as the connection credential. A `jwt` already in the URL wins.
@@ -230,7 +232,7 @@ relay that refused the old tokens is dialed again at once. The link presents
 new tokens on the live session in band, on AUTH streams.
 `iroh-live-relay` takes no in-band tokens on its iroh sessions and answers
 them as unsupported, so the link keeps its session and presents the new
-tokens on the redial the relay asks for when the old token expires.
+tokens on the redial the media relay asks for when the old token expires.
 
 `NodeConfig::with_route_table` hands the node an existing route table instead of a new
 one. `iroh-live-relay` gives its pull node the cluster origin this way, so a

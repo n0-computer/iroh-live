@@ -82,9 +82,8 @@
 //! members' broadcasts through it, only those of members. Trust a media relay
 //! this way only if it lets each client publish at that client's spot and
 //! nowhere else.
-//! `iroh-live-relay` does so while every client it lets publish under
-//! `rooms/` is an identified client, one that connects over iroh with its
-//! endpoint id. The media relay serves the room to every client its operator
+//! `iroh-live-relay` does so: only identified clients, which connect over
+//! iroh with their endpoint ids, publish there, each at its own spot. The media relay serves the room to every client its operator
 //! lets read it, which need not be the members only.
 //!
 //! A member can end a broadcast and publish it again, or briefly drop this

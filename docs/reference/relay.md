@@ -11,7 +11,7 @@ cargo run -p iroh-live-relay -- [FLAGS]
 ```
 
 The media relay needs an access setting to start: `--auth-open`, or a
-setting of a private relay such as `--auth-key`, `--rcan-principal` or
+setting of a private media relay such as `--auth-key`, `--rcan-principal` or
 `--auth-public-subscribe`. Without one it exits with an error that names
 them, as moq-relay does without an auth setting.
 
@@ -20,7 +20,7 @@ warnings about it, and the addresses it listens at:
 
 ```text
 iroh endpoint: <ENDPOINT_ID>
-access: open; every session reads everything, unidentified clients publish under anon/ and identified (iroh) clients at their spots
+access: open; every session reads everything, unidentified clients publish under anon/ and identified (iroh) clients at their spots in the ungrouped peer areas, such as live/<id>/
 warning: access is open: anyone who reaches the relay reads every broadcast on it; ...
 http port: 4443
 iroh-live relay listening at http://localhost:4443
@@ -28,8 +28,9 @@ iroh-live relay listening at http://localhost:4443
   needs a browser with WebTransport: Chromium, or Firefox 153+
 ```
 
-The first SIGINT or SIGTERM drains every session, iroh clients' too, with a GOAWAY, closes those still open after `--drain-timeout`, and a
-second signal ends the media relay at once.
+The first SIGINT or SIGTERM drains every session, iroh clients' too, with a
+GOAWAY, and closes those still open after `--drain-timeout`. A second signal
+ends the media relay at once.
 
 ## Flags
 
@@ -53,8 +54,8 @@ second signal ends the media relay at once.
 The prefix flags take a comma-separated list, such as `anon,demo`. A prefix
 covers its path and every path beneath it, and the empty prefix `""` covers
 every path. A wildcard such as `anon/**` is refused. Every `--auth-*` and
-`--rcan-*` flag makes the media relay private, except `--auth-open`, the
-duration flags and `--auth-own-paths none`.
+`--rcan-*` flag makes the media relay private, except `--auth-open`,
+`--auth-open-pulls`, which grants no reading, and `--auth-own-paths none`.
 
 TLS certificates are self-signed and generated at startup. There is no ACME.
 
@@ -76,17 +77,14 @@ use one. A *bearer* credential, a JWT, works for whoever holds it, and
 either kind of client can present one.
 
 The media relay declares the *peer areas* `live/{peer}` and
-`rooms/{group}/{peer}`, and each `--peer-area`, as a node does (see
+`rooms/{group}/{peer}`, and each `--peer-area`, and cuts every grant to them
+as a node does (see
 [Paths and tickets](../concepts/paths.md#peer-areas-and-spots)). An iroh
 client's *spot* in `live` is `live/<id>/...`, and in a room
-`rooms/<room id>/<id>/...` (see [Rooms](#rooms)). In either access mode,
-whatever a token grants, an iroh client publishes in a peer area only at its
-spot, and an unidentified client, which has no spot, not at all. A publish
-grant of an area's root, such as `live`, keeps the client's spot there. A
-grant is a set of prefixes and cannot say "everything except `live/`", so a
-publish grant above a peer area, such as `""` or `rooms`, is refused rather
-than narrowed. A token that should also publish elsewhere names those
-prefixes, such as `studio`.
+`rooms/<room id>/<id>/...` (see [Rooms](#rooms)). An unidentified client has
+no spot, so it publishes in no peer area. A publish grant above a peer area,
+such as `""` or `rooms`, is refused, so a token that should also publish
+elsewhere names those prefixes, such as `studio`.
 
 ### Open
 
@@ -104,16 +102,15 @@ it is open.
 
 ### Private
 
-With any other `--auth-*` or `--rcan-*` setting the media relay is private:
+With any other `--auth-*` or `--rcan-*` setting, `--auth-open-pulls` aside,
+the media relay is private:
 
-- A session with a valid token gets what the token grants, and nothing more,
-  except that it publishes under `live/` only at its
-  [spot](#access), and under `rooms/` only at its spot in a room the token
-  names. A token that publishes above a peer area is refused. A token that does not
-  verify is refused, and so is one the media relay has no key or principal
-  for, a SETUP token of another kind, and one that is not UTF-8. A new session that presents a credential never falls back
-  to the public area, so a client that expects its token to be checked never
-  ends up anonymous.
+- A session with a valid token gets what the token grants, cut to its
+  [spots](#access). A token that does not verify is refused, and so is one
+  the media relay has no key or principal for, a SETUP token of another
+  kind, and one that is not UTF-8. A new session that presents a credential
+  never falls back to the public area, so a client that expects its token
+  to be checked never ends up anonymous.
 - An iroh client's token grants what it names, whatever path the client
   dialed. The dialed path only admits or refuses: a token that grants
   nothing there is refused. So a node that attaches the media relay at
@@ -127,15 +124,15 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
   prefixes, rooted at `/`, for both kinds of client alike. Without
   prefixes it is refused.
 - `--auth-own-paths everyone` adds an iroh client's spots in the ungrouped
-  peer areas for every iroh client, with a token or without. Anyone can make a new endpoint id,
-  so then anyone may publish.
+  peer areas for every iroh client, with a token or without. Anyone can make
+  a new endpoint id, so then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
   bound the media relay sends an iroh client a GOAWAY, and the client dials
   a new session with its token while the old one serves for up to
-  `--drain-timeout`. The client sees no refusal. An unidentified client gets no GOAWAY: moq-relay
-  closes its session as expired, and the viewer dials again. The bound runs
-  from the session's first admission, so a fresh token an unidentified client presents
-  in band does not extend it. When an iroh client's token expires first, the
+  `--drain-timeout`. The client sees no refusal. An unidentified client
+  gets no GOAWAY: moq-relay closes its session as expired, and the viewer
+  dials again. The bound runs from the session's first admission, so a fresh
+  token that an unidentified client presents in band does not extend it. When an iroh client's token expires first, the
   media relay sends a GOAWAY too: a client that renewed its token moves to a
   new session with it, and one that did not is refused as expired when it
   dials again. An unidentified client's session closes as expired.
@@ -150,16 +147,15 @@ A private media relay with public prefixes has a *public area*. For example,
 `--auth-key public.jwk --auth-public-subscribe demo` lets anyone watch
 `demo/`, and only token holders read the rest.
 The startup line names the public prefixes, and the media relay warns when
-the public area reads every path or reaches `live/` or `rooms/`.
+the public area reads every path or reaches into a peer area.
 
 The media relay refuses to start when the flags are missing or contradict
 each other:
 
 - No access setting at all.
 - `--auth-open` with any setting of a private media relay.
-
-- A public publish prefix that reaches `live/<id>/...` or `rooms/`,
-  such as `live`, `rooms` or `""`. Viewers could not tell an anonymous
+- A public publish prefix in or above a peer area, such as `live`, `rooms`,
+  `""` or one under a `--peer-area`. Viewers could not tell an anonymous
   publisher there from the real one. Use `--auth-public-subscribe` for
   read-only access.
 - An empty prefix next to others in a public prefix list, such as the
@@ -169,25 +165,22 @@ each other:
   public subscribe prefix.
 - A `--max-session` under a second, or a zero `--max-token-lifetime`.
 - An `--rcan-principal` that is the media relay's own endpoint id. Its
-  secret key sits in the relay's data directory, so anyone who reads that
+  secret key sits in the media relay's data directory, so anyone who reads that
   directory, from a backup or a shared volume, could mint any chain.
 
 ### Rooms
 
-Each room runs on a peer group at `rooms/<room id>`, and a member that
-attaches the media relay with `MediaRelayConfig::with_trusted_prefix(root)` for the
+Each room runs on a peer group at `rooms/<room id>`. A member that attaches
+the media relay with `MediaRelayConfig::with_trusted_prefix(root)` for the
 room's root, `rooms/<room id>` (`RoomId::prefix`), sends its room broadcasts
 there, so the media relay fans them out to large rooms. A member publishes in
 a room only with a token that names the room: a JWT that publishes
 `rooms/<room id>`, or an rcan chain with `write` on `moq/rooms/<room id>/`.
-The media relay cuts that grant to `rooms/<room id>/<the client's id>`. A
-token for `rooms` or `""` lies above every room and is refused, whatever path
-the client dials, and an unidentified client publishes nothing under
-`rooms/`. Members
-trust the media relay with the room on that ground: every client publishes
-in it only at its own spot, so no client can pose as a member to a node that
-trusts the relay with the room. A relay that declared no `rooms/{group}/{peer}`,
-such as a plain moq-relay, gives no such ground.
+The media relay cuts that grant to `rooms/<room id>/<the client's id>`, and
+refuses a token for `rooms` or `""`. Members trust the media relay with the
+room on that ground: no client can pose as a member. A media relay that
+declares no `rooms/{group}/{peer}`, such as a plain moq-relay, gives no such
+ground.
 
 Reads through the media relay are not limited to a room's members: the
 media relay does not know who is in a room. Any token, and any
@@ -205,10 +198,10 @@ root, so a media relay trusted with one room never receives the node's other
 rooms. Under a trust of all of `rooms`, the media relay's per-room publish
 grant alone keeps the other rooms off it.
 
-An open media relay and `--auth-own-paths everyone` grant only the own
-paths a rule can list, which leaves every room out, and an open media
-relay verifies no tokens, so it carries no room broadcasts. A pull never
-claims a room path either.
+An open media relay and `--auth-own-paths everyone` grant only spots in the
+ungrouped peer areas, which leaves every room out, and an open media relay
+verifies no tokens, so it carries no room broadcasts. A pull never claims a
+room path either.
 
 ### Which verifier decides a token
 
@@ -327,11 +320,8 @@ of its own. The media relay pulls only for:
   the path.
 
 JWT claims cannot tell reading from pulling, so a JWT never pulls without
-`--auth-open-pulls`. On a private media relay, `--auth-key` with `--auth-open-pulls`
-lets a JWT that reads the ticket's path pull it.
-
-A media relay that verifies no tokens and lacks `--auth-open-pulls` pulls nothing.
-A session that names a ticket but may not pull it still reads the ticket's
+`--auth-open-pulls`, and a media relay that verifies no tokens and lacks it
+pulls nothing. A session that names a ticket but may not pull it still reads the ticket's
 path, if it may read there. It then gets what the publisher pushed, and waits
 for a publisher that has not pushed yet.
 
@@ -342,13 +332,14 @@ own. Whether it reads the pulled broadcast is decided at the ticket's path.
 So a token for `live/<id>/cam` lets it read that ticket and nothing else,
 and a token for every path reads and publishes as it would at `/`.
 
-The media relay serves only a ticket whose path is its peer's own, such as
-`live/<peer>/<name>`. It refuses a session
-that names any other ticket with `NotOwner`, whether it would pull the ticket
-or read what was pushed there, since a viewer takes what it reads for the
+The media relay serves only a ticket whose path lies in its peer's spot in an
+ungrouped peer area, such as `live/<peer>/<name>`. It refuses a session that
+names any other ticket with `NotOwner`, whether it would pull the ticket or
+read what was pushed there, since a viewer takes what it reads for the
 ticket peer's broadcast. The media relay logs that reason. An iroh client
-sees its session close as unauthorized, and an unidentified one as forbidden. A viewer's node refuses such a ticket too, before it
-dials the media relay. A pull ends ten seconds after the last session that
+sees its session close as unauthorized, and an unidentified one as
+forbidden. A node refuses a ticket in another peer's spot as well, with
+`PublisherMismatch`. A pull ends ten seconds after the last session that
 named it.
 
 | Pull limit | Default |
@@ -362,16 +353,16 @@ A pull dials the endpoint id the ticket names, at the addresses and home
 relay that discovery (DNS, pkarr, mDNS) publishes for it. Whoever makes a
 new endpoint id chooses those, so a client allowed to pull can make the
 media relay send QUIC packets to any address, internal ones included, and
-connect to any relay URL over HTTPS. What it sends there is a QUIC handshake
+connect to any iroh relay URL over HTTPS. What it sends there is a QUIC handshake
 or an iroh relay request it does not choose, and it reads no answer. The
 pull right and the limits above bound this. Grant pulls only to clients you
 trust that far, or run the media relay where its network reaches nothing it
 must not.
 
-The per-client limits slow down one ordinary client, but they do not hold
-off a determined one: a new endpoint id costs nothing to make, and many
-unidentified clients behind one proxy share its address and so its limits. The limit
-on the pulls the media relay holds at once is the bound that always holds.
+The per-client limits slow down one ordinary client, but not a determined
+one: a new endpoint id costs nothing, and unidentified clients behind one
+proxy share its address and its limits. The limit on the pulls the media
+relay holds at once always holds.
 
 ## Native moq clients
 
@@ -386,9 +377,9 @@ unidentified client like a browser, and dials the QUIC port directly:
   trusted network.
 - Token: a JWT as `?jwt=<token>` in the URL, or as a SETUP token. An rcan
   chain is refused, since the client proves no key.
-- Paths: it publishes under the token's publish prefixes, outside the peer
-  areas `live/` and `rooms/`, which hold identified clients' spots, and
-  on an open media relay under `anon/`. Viewers find the broadcast at that path.
+- Paths: it publishes under the token's publish prefixes outside the peer
+  areas, which hold identified clients' spots, and on an open media relay
+  under `anon/`. Viewers find the broadcast at that path.
 - `--max-session`: the session closes as expired at the bound, with no
   GOAWAY, so the client dials again, with a fresh token if its token
   expired.

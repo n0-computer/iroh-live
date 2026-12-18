@@ -93,7 +93,7 @@ impl Access {
     ///
     /// A token gets what it grants, no token the public prefixes. On an open
     /// relay every client reads everything and publishes at its spots in the
-    /// peer areas without groups, such as `live/<id>`.
+    /// ungrouped peer areas, such as `live/<id>`.
     #[must_use]
     pub fn default_iroh_policy(&self) -> Arc<dyn DynPolicy<EndpointId>> {
         self.default_iroh.clone()
@@ -389,8 +389,8 @@ impl Config {
         if mode == AccessMode::Open {
             summary = format!(
                 "access: open; every session reads everything, unidentified clients publish \
-                 under {ANON}/ and identified (iroh) clients at their spots in the peer areas \
-                 without groups, such as live/<id>/"
+                 under {ANON}/ and identified (iroh) clients at their spots in the ungrouped \
+                 peer areas, such as live/<id>/"
             );
             warnings.push(
                 "access is open: anyone who reaches the relay reads every broadcast on it; replace \

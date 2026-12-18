@@ -100,10 +100,10 @@ pub enum Error {
     NotAnswered { peer: EndpointId },
     /// This node does not let the peer publish its side into it.
     ///
-    /// The peer's side, at `path`, is not in the peer's spot in one of this
-    /// node's peer areas, so subscribing to it cannot allow the peer to
-    /// publish there. A policy that grants the peer `path` fixes this.
-    /// `publish_prefixes` lists where the peer may publish now.
+    /// The side lies in the peer's spot in the home area, which a read always
+    /// claims, so this happens only when the peer already holds as many
+    /// claimed paths at this node as it may. `publish_prefixes` lists where
+    /// the peer may publish now.
     #[error(
         "this node does not let {} publish its call side at {path}",
         peer.fmt_short()

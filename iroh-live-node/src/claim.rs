@@ -1,4 +1,4 @@
-//! Path claims, which let a peer publish the one path this node reads from it.
+//! Path claims, which let a peer publish a path this node reads from it, and the paths beneath it.
 //!
 //! A peer announces into a node only what its grant allows. A read that names
 //! its publisher claims the path for the publisher for as long as it reads,

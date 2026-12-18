@@ -131,14 +131,13 @@ encoder opens. [Platform support](platforms.md) says which platform has which.
 
 `--relay` attaches the node to the media relay and redials it when the session
 drops. Every broadcast of the node with the `Granted` audience goes to the
-media relay. The link only publishes: it does not add the media relay's routes to this
-node's route table. The command prints the path at which viewers find the
-broadcast on the media relay. Use a media relay that keeps each publisher to
-its own spot, as [`iroh-live-relay`](relay.md) does: in the peer areas it
-declares, an iroh client publishes only at its [spot](relay.md#access),
-whatever its token grants, and a browser at none. On a media relay where anyone may publish anywhere, a viewer can be
-served a forgery. When a private media relay refuses the token, or the lack of one, the
-command prints why and exits with status 1.
+media relay. The link only publishes: it does not add the media relay's
+routes to this node's route table. The command prints the path at which
+viewers find the broadcast on the media relay. Use a media relay that keeps
+each publisher to its own [spot](relay.md#access), as `iroh-live-relay`
+does, since on one where anyone may publish anywhere a viewer can be served
+a forgery. When a private media relay refuses the token, or the lack of one,
+the command prints why and exits with status 1.
 
 `--preview` draws the frames that go to the encoders, so it decodes nothing.
 `--video rpicam` cannot be previewed, because its frames arrive encoded. A

@@ -6,7 +6,7 @@
 //! presents, if any.
 //!
 //! A relay needs an access setting to start. Any `--auth-*` or `--rcan-*`
-//! flag makes it *private*: a session gets what its token grants, or the
+//! flag but `--auth-open-pulls`, which grants no reading, makes it *private*: a session gets what its token grants, or the
 //! `--auth-public-*` prefixes without one. Unidentified clients present
 //! bearer tokens (JWTs); identified clients present bearer tokens or
 //! key-bound rcan chains. `--auth-open` makes it *open*: no tokens are
@@ -197,7 +197,7 @@ pub struct AuthConfig {
     #[arg(id = "auth_open_pulls", long = "auth-open-pulls")]
     pub open_pulls: bool,
 
-    /// Lets iroh clients also publish at their spots in the peer areas without groups, such as `live/<id>/...`.
+    /// Lets iroh clients also publish at their spots in the ungrouped peer areas, such as `live/<id>/...`.
     ///
     /// Any value but `none` makes the relay private.
     #[arg(
@@ -290,7 +290,7 @@ impl AuthConfig {
 
 /// Which iroh clients may also publish at their spots, the value of `--auth-own-paths`.
 ///
-/// A client's spots here are those in the peer areas without groups,
+/// A client's spots here are those in the ungrouped peer areas,
 /// `live/<id>/...` by default. This setting never covers a room path,
 /// `rooms/<room id>/<id>/...`: a client publishes there only with a token
 /// that names the room.
