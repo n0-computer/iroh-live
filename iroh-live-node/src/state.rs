@@ -195,7 +195,7 @@ pub(crate) enum LinkState {
         /// stale.
         authorized: Option<Authorized>,
     },
-    /// A media relay, trusted with every path it forwards.
+    /// A media relay, trusted for the prefixes in `trusted` only.
     Relay {
         /// Which way media flows over the link.
         mode: MediaRelayMode,
@@ -205,6 +205,8 @@ pub(crate) enum LinkState {
         /// peer group's root it is offered the node's publications for that
         /// peer group.
         trusted: Prefixes,
+        /// The ungrouped peer areas and reserved prefixes it is not trusted for, where its routes never enter the table.
+        excluded: Prefixes,
         /// The session with the media relay while one is up, for reads that go over it alone.
         session: Option<Box<moq_net::Session>>,
     },
@@ -805,18 +807,26 @@ impl State {
     /// in a reserved prefix or above a peer area, and inside a peer area a
     /// media relay's cut vouches for nobody outside a spot. Where a peer group
     /// lives, it serves only a member's path. It serves a read without a
-    /// publisher outside groups' peer areas.
+    /// publisher outside groups' peer areas and the prefixes whose routes it
+    /// never brings into the table.
     pub(crate) fn may_serve(&self, id: LinkId, path: &Path, relays: Relays) -> bool {
         let Some(link) = self.links.get(&id) else {
             return false;
         };
         match &link.role {
             LinkState::Direct { .. } => self.session_grant(id).allows_publish(path.as_str()),
-            LinkState::Relay { mode, trusted, .. } => {
+            LinkState::Relay {
+                mode,
+                trusted,
+                excluded,
+                ..
+            } => {
                 mode.reads()
                     && match relays {
                         Relays::None => false,
-                        Relays::Any => !self.in_group_area(path),
+                        Relays::Any => {
+                            !self.in_group_area(path) && !excluded.matches(path.as_str())
+                        }
                         Relays::Trusted => {
                             let owner = self.owner_of(path);
                             trusted.matches(path.as_str())
@@ -1039,6 +1049,7 @@ mod tests {
         link(LinkState::Relay {
             mode: MediaRelayMode::PublishAndRead,
             trusted: Prefixes::new(),
+            excluded: Prefixes::new(),
             session: None,
         })
     }
@@ -1048,6 +1059,7 @@ mod tests {
         link(LinkState::Relay {
             mode: MediaRelayMode::PublishAndRead,
             trusted: Prefixes::from(prefix.parse::<Prefix>().expect("a prefix")),
+            excluded: Prefixes::new(),
             session: None,
         })
     }
@@ -1627,6 +1639,7 @@ mod tests {
                 link(LinkState::Relay {
                     mode,
                     trusted: trusted.clone(),
+                    excluded: Prefixes::new(),
                     session: None,
                 }),
             );

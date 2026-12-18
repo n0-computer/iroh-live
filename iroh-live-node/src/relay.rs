@@ -434,11 +434,11 @@ pub(crate) fn attach(node: &Node, config: MediaRelayConfig) -> Result<MediaRelay
     if shared.areas.declares(&PeerArea::default()) {
         trusted.insert(PeerArea::default().prefix().clone());
     }
+    let excluded: Prefixes = shared.areas.exclusions(&trusted).into_iter().collect();
     // The table root is empty, so a declared prefix is always a valid scope.
     let subscriber = config.mode.reads().then(|| {
         let subscriber = shared.table.clone().with_link(Link::Upstream);
-        let exclusions = shared.areas.exclusions(&trusted);
-        exclusions.iter().fold(subscriber, |subscriber, prefix| {
+        excluded.iter().fold(subscriber, |subscriber, prefix| {
             subscriber
                 .exclude(prefix.as_str())
                 .expect("a declared prefix is a valid path")
@@ -454,6 +454,7 @@ pub(crate) fn attach(node: &Node, config: MediaRelayConfig) -> Result<MediaRelay
             role: LinkState::Relay {
                 mode: config.mode,
                 trusted: trusted.clone(),
+                excluded,
                 session: None,
             },
             hop,

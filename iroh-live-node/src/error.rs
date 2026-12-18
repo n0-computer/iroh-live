@@ -120,7 +120,9 @@ pub enum Error {
     /// The session's grant does not cover the path.
     ///
     /// For a subscribe, the peer may not publish the path. `publish_prefixes`
-    /// are the prefixes the grant lets the peer publish.
+    /// are the prefixes the grant lets the peer publish. A read also fails
+    /// with it when the publisher already holds 64 claimed paths, or 16 KiB
+    /// of them, at this node.
     #[error(
         "the grant of {} does not let it publish {path}, it may publish [{}]",
         peer.fmt_short(),
@@ -146,7 +148,9 @@ pub enum Error {
     ///
     /// Returned for [`SubscribeBuilder::redial`](crate::SubscribeBuilder::redial)
     /// on a read with [`Via::Relays`](crate::Via::Relays), on a read without
-    /// a publisher, and on a read of this node's own path.
+    /// a publisher, on a read
+    /// [`over`](crate::SubscribeBuilder::over) a session, and on a read of
+    /// this node's own path.
     #[error("a read of {path} never dials, so it cannot redial")]
     CannotRedial { path: Path },
     /// The path was not announced before its only link went away.

@@ -411,6 +411,39 @@ async fn an_untrusted_relay_never_brings_a_spot_or_a_reserved_path() {
     }
 }
 
+/// A read without a publisher where an untrusted media relay's announcements never enter the table fails with no route.
+#[tokio::test]
+#[traced_test]
+async fn a_read_without_a_publisher_takes_no_relay_whose_routes_are_kept_out() {
+    let areas = PeerAreas::default()
+        .with_area(PeerArea::new(prefix("fleet")))
+        .and_then(|areas| areas.with_reserved(prefix("admin")))
+        .expect("apart from live");
+    let config = NodeConfig::default()
+        .with_peer_areas(areas)
+        .expect("declares live");
+    let relay = Peer::spawn().await;
+    let bob = Peer::bare(config).await;
+    let _link = attach(&bob.node, &relay, &[]);
+    for path in ["fleet/x/cam", "admin/keys"] {
+        for via in [Via::Relays, Via::Any] {
+            let err = step(
+                "bob reads the path without a publisher",
+                bob.node.subscribe(path).via(via),
+            )
+            .await
+            .expect_err("no media relay may serve the path");
+            assert!(
+                matches!(err, Error::NoRoute { .. }),
+                "{path} {via:?}: {err:#}"
+            );
+        }
+    }
+    for node in [bob, relay] {
+        node.shutdown().await;
+    }
+}
+
 /// A node that does not declare `live` trusts no media relay for it.
 #[tokio::test]
 #[traced_test]

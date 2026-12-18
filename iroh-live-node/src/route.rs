@@ -75,7 +75,8 @@ const RELAY_GRACE: Duration = Duration::from_secs(5);
 /// only in a spot or where the path lies neither in nor above a peer area or
 /// reserved prefix, and where a peer group lives only for a current member's
 /// path. A read without a publisher takes any media relay outside groups'
-/// peer areas.
+/// peer areas, except in an ungrouped peer area or reserved prefix the node
+/// does not trust it for, whose routes never enter the route table.
 ///
 /// Every read then has one outcome:
 ///
@@ -125,8 +126,8 @@ pub enum Via {
     Direct,
     /// Only media relays trusted for the publisher's path, never the publisher itself.
     ///
-    /// A read without a publisher takes any media relay outside groups' peer
-    /// areas. Without a media relay that may serve it, the read fails with
+    /// A read without a publisher takes any media relay that [`Via`] allows
+    /// for it. Without a media relay that may serve it, the read fails with
     /// [`Error::NoRoute`].
     ///
     /// The read never dials the publisher, so the publisher does not learn
