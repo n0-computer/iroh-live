@@ -1,7 +1,7 @@
 //! The relay's access modes, and the access state it decides sessions with.
 
 use std::{
-    sync::{Arc, RwLock},
+    sync::{Arc, RwLock, atomic::AtomicBool},
     time::{Duration, SystemTime},
 };
 
@@ -70,6 +70,8 @@ pub struct Access {
     warnings: Vec<String>,
     /// Counts the changes that recheck the live sessions.
     changes: Arc<watch::Sender<u64>>,
+    /// Set once a grant above a peer area has warned.
+    pub(crate) warned_grant_above_area: Arc<AtomicBool>,
     /// Reads the files once a second while any clone lives.
     #[debug(skip)]
     file_check: Option<Arc<AbortOnDropHandle<()>>>,
@@ -198,6 +200,7 @@ impl Access {
             summary,
             warnings,
             changes: Arc::new(watch::Sender::new(0)),
+            warned_grant_above_area: Arc::default(),
             file_check: None,
         })
     }

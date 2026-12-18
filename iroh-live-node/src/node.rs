@@ -316,6 +316,8 @@ pub(crate) struct Shared {
     warned_unreachable: AtomicBool,
     /// Set once a node in the media relay role has warned that it refused an accepted session.
     pub(crate) warned_refused_accept: AtomicBool,
+    /// Set once the policy's grant above a peer area has warned.
+    pub(crate) warned_grant_above_area: AtomicBool,
 }
 
 /// The node's tasks, kept apart from [`Shared`] so the tasks can hold it.
@@ -376,6 +378,7 @@ impl Node {
             mounted: AtomicBool::new(false),
             warned_unreachable: AtomicBool::new(false),
             warned_refused_accept: AtomicBool::new(false),
+            warned_grant_above_area: AtomicBool::new(false),
         });
         info!(id = %id.fmt_short(), node = %shared.table.node(), "moq node started");
         let shutdown = shared.shutdown.clone();

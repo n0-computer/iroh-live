@@ -202,7 +202,12 @@ pub(crate) async fn decide(shared: &Shared, request: &PeerRequest) -> Result<Gra
         .areas
         .cut_publish(Some(request.peer()), &grant.publish)
     {
-        warn!(peer = %request.peer().fmt_short(), %err, "refusing a grant that publishes above a peer area");
+        // Any peer can trigger this by dialing, so it warns once per node.
+        if shared.warned_grant_above_area.swap(true, Ordering::Relaxed) {
+            debug!(peer = %request.peer().fmt_short(), %err, "refusing a grant that publishes above a peer area");
+        } else {
+            warn!(peer = %request.peer().fmt_short(), %err, "refusing a grant that publishes above a peer area, which the policy must not return; later refusals log at debug");
+        }
         return Err(Rejection::new(err.to_string()));
     }
     Ok(grant)

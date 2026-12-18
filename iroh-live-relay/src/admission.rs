@@ -21,7 +21,7 @@
 //! changed decisions: an identified client gets a GOAWAY, an unidentified
 //! client's lease is updated in place.
 
-use std::time::SystemTime;
+use std::{sync::atomic::Ordering, time::SystemTime};
 
 use iroh::EndpointId;
 use iroh_live_node::{
@@ -149,7 +149,13 @@ impl Access {
         match self.areas().cut_publish(peer, &absolute) {
             Ok(cut) => Ok(cut.rebase(root)),
             Err(err) => {
-                warn!(peer = ?peer.map(|peer| peer.fmt_short().to_string()), %err, "refusing a grant that publishes above a peer area");
+                let peer = peer.map(|peer| peer.fmt_short().to_string());
+                // A client can trigger this by connecting, so it warns once.
+                if self.warned_grant_above_area.swap(true, Ordering::Relaxed) {
+                    debug!(?peer, %err, "refusing a grant that publishes above a peer area");
+                } else {
+                    warn!(?peer, %err, "refusing a grant that publishes above a peer area; later refusals log at debug");
+                }
                 Err(Rejection::new(err.to_string()))
             }
         }
