@@ -20,7 +20,7 @@ warnings about it, and the addresses it listens at:
 
 ```text
 iroh endpoint: <ENDPOINT_ID>
-access: open; every session reads everything, unidentified clients publish under anon/ and identified (iroh) clients at their own paths
+access: open; every session reads everything, unidentified clients publish under anon/ and identified (iroh) clients at their spots
 warning: access is open: anyone who reaches the relay reads every broadcast on it; ...
 http port: 4443
 iroh-live relay listening at http://localhost:4443
@@ -42,7 +42,8 @@ second signal ends the media relay at once.
 | `--rcan-principal <KEY>` | none | Accepts rcan capability chains that this key issued, from iroh clients. Repeatable |
 | `--auth-public-publish <PREFIX>` | none | Lets sessions without a token publish under these prefixes |
 | `--auth-public-subscribe <PREFIX>` | none | Lets sessions without a token subscribe under these prefixes |
-| `--auth-own-paths <WHO>` | `none` | Lets these iroh clients also publish at their own paths: `none` or `everyone`, see [Private](#private) |
+| `--auth-own-paths <WHO>` | `none` | Lets these iroh clients also publish at their spots: `none` or `everyone`, see [Private](#private) |
+| `--peer-area <PATTERN>` | none | Declares another peer area beside `live/{peer}` and `rooms/{group}/{peer}`, such as `fleet/{peer}` or `events/{group}/{peer}`, see [Access](#access). Repeatable |
 | `--max-session <DURATION>` | `24h` | Bounds how long a session admitted with a token lasts |
 | `--max-token-lifetime <DURATION>` | `30d` | Refuses JWTs and chains that stay valid for longer, from when they are presented. `never` accepts any lifetime, and tokens that never expire |
 | `--drain-timeout <DURATION>` | `10s` | Bounds how long a session stays after its GOAWAY, at shutdown or when asked to reconnect |
@@ -74,22 +75,25 @@ chain, names the key that may present it, so only an identified client can
 use one. A *bearer* credential, a JWT, works for whoever holds it, and
 either kind of client can present one.
 
-*Own paths* are the paths that name an iroh client's endpoint id,
-`live/<id>/...` by default (`default_paths()`). An embedder sets another rule
-in `Config::paths`. Under `rooms/` the default rule treats each
-`rooms/<room id>` as a room's root, where a member owns
-`rooms/<room id>/<its id>/...` (see [Rooms](#rooms)). In either access mode,
-whatever a token grants, an iroh client publishes under `live/` and in every
-room only at its own paths, and an unidentified client not at all. A grant
-is a set of prefixes and cannot say "everything except `live/`", so a publish
-grant of `""` or `live` is narrowed to the client's own paths. A token that
-should also publish elsewhere names those prefixes, such as `studio`.
+The media relay declares the *peer areas* `live/{peer}` and
+`rooms/{group}/{peer}`, and each `--peer-area`, as a node does (see
+[Paths and tickets](../concepts/paths.md#peer-areas-and-spots)). An iroh
+client's *spot* in `live` is `live/<id>/...`, and in a room
+`rooms/<room id>/<id>/...` (see [Rooms](#rooms)). In either access mode,
+whatever a token grants, an iroh client publishes in a peer area only at its
+spot, and an unidentified client, which has no spot, not at all. A publish
+grant of an area's root, such as `live`, keeps the client's spot there. A
+grant is a set of prefixes and cannot say "everything except `live/`", so a
+publish grant above a peer area, such as `""` or `rooms`, is refused rather
+than narrowed. A token that should also publish elsewhere names those
+prefixes, such as `studio`.
 
 ### Open
 
 With `--auth-open` the media relay is open, and verifies no tokens:
 
-- An iroh client reads the whole media relay and publishes at its own paths.
+- An iroh client reads the whole media relay and publishes at its spots in
+  the ungrouped peer areas, `live/<id>/` by default.
 - An unidentified client reads the whole media relay and publishes under `anon/`, which
   keeps it out of `live/` and `rooms/`.
 
@@ -103,8 +107,8 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 
 - A session with a valid token gets what the token grants, and nothing more,
   except that it publishes under `live/` only at its
-  [own paths](#access), and under `rooms/` only at its own paths in a room
-  the token names. A token that does not
+  [spot](#access), and under `rooms/` only at its spot in a room the token
+  names. A token that publishes above a peer area is refused. A token that does not
   verify is refused, and so is one the media relay has no key or principal
   for, a SETUP token of another kind, and one that is not UTF-8. A new session that presents a credential never falls back
   to the public area, so a client that expects its token to be checked never
@@ -112,17 +116,17 @@ With any other `--auth-*` or `--rcan-*` setting the media relay is private:
 - An iroh client's token grants what it names, whatever path the client
   dialed. The dialed path only admits or refuses: a token that grants
   nothing there is refused. So a node that attaches the media relay at
-  `iroh://<relay>/rooms/abc` with a token for every path publishes its
-  `Granted` publications at its own `live/<id>/` paths and reads every path
-  the token names, not only `rooms/abc`. An unidentified client's token is
+  `iroh://<relay>/rooms/abc` with a token that publishes `live` publishes its
+  `Granted` publications at its `live/<id>/` spot and reads every path the
+  token names, not only `rooms/abc`. An unidentified client's token is
   read at the path it dialed, as moq-relay reads it, so the same token
   dialed at `/rooms/abc` from a browser reaches `rooms/abc` only. To keep a
   client to one room, issue a token that names the room.
 - A session without any credential gets exactly the `--auth-public-*`
   prefixes, rooted at `/`, for both kinds of client alike. Without
   prefixes it is refused.
-- `--auth-own-paths everyone` adds an iroh client's own paths for every
-  iroh client, with a token or without. Anyone can make a new endpoint id,
+- `--auth-own-paths everyone` adds an iroh client's spots in the ungrouped
+  peer areas for every iroh client, with a token or without. Anyone can make a new endpoint id,
   so then anyone may publish.
 - A session admitted with a token lasts at most `--max-session`. At that
   bound the media relay sends an iroh client a GOAWAY, and the client dials
@@ -170,18 +174,19 @@ each other:
 ### Rooms
 
 Each room runs on a peer group at `rooms/<room id>`, and a member that
-attaches the media relay with `MediaRelayConfig::with_trusted_root(root)` for the
+attaches the media relay with `MediaRelayConfig::with_trusted_prefix(root)` for the
 room's root, `rooms/<room id>` (`RoomId::prefix`), sends its room broadcasts
 there, so the media relay fans them out to large rooms. A member publishes in
 a room only with a token that names the room: a JWT that publishes
 `rooms/<room id>`, or an rcan chain with `write` on `moq/rooms/<room id>/`.
 The media relay cuts that grant to `rooms/<room id>/<the client's id>`. A
-token for `rooms` or `""` publishes nothing under `rooms/`, whatever path the
-client dials, and an unidentified client publishes nothing there. Members
-trust the media relay with the room on that ground alone: a setup that lets
-unidentified clients, such as browsers with a token, publish under `rooms/`
-would let them pose as any member to every node that trusts the relay with the
-room.
+token for `rooms` or `""` lies above every room and is refused, whatever path
+the client dials, and an unidentified client publishes nothing under
+`rooms/`. Members
+trust the media relay with the room on that ground: every client publishes
+in it only at its own spot, so no client can pose as a member to a node that
+trusts the relay with the room. A relay that declared no `rooms/{group}/{peer}`,
+such as a plain moq-relay, gives no such ground.
 
 Reads through the media relay are not limited to a room's members: the
 media relay does not know who is in a room. Any token, and any
@@ -380,8 +385,8 @@ unidentified client like a browser, and dials the QUIC port directly:
   trusted network.
 - Token: a JWT as `?jwt=<token>` in the URL, or as a SETUP token. An rcan
   chain is refused, since the client proves no key.
-- Paths: it publishes under the token's publish prefixes, outside `live/`
-  and `rooms/`, which hold identified clients' own paths, and
+- Paths: it publishes under the token's publish prefixes, outside the peer
+  areas `live/` and `rooms/`, which hold identified clients' spots, and
   on an open media relay under `anon/`. Viewers find the broadcast at that path.
 - `--max-session`: the session closes as expired at the bound, with no
   GOAWAY, so the client dials again, with a fresh token if its token

@@ -40,7 +40,7 @@ call. Every capture flag of `irl publish` applies to what this side sends.
 
 `CallService::new` publishes this side at `live/<endpoint id>/call`, visible to
 nobody until a call. A caller rings this node by publishing its side into
-it, at the caller's own path. A node takes only what it reads from a peer,
+it, at the caller's spot. A node takes only what it reads from a peer,
 so while the service runs, it reads that path from every peer with a
 session. The read waits for the side, and ends with the session. Dropping
 the service ends the reads, and no peer can ring the node any more.

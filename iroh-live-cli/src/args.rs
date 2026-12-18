@@ -24,7 +24,7 @@ pub(crate) struct TransportArgs {
 
     /// Also push the broadcast to this media relay endpoint.
     ///
-    /// Use a media relay that keeps each publisher to its own paths, as
+    /// Use a media relay that keeps each publisher to its own spot, as
     /// iroh-live-relay does. Elsewhere a viewer can be served a forgery.
     #[arg(long)]
     pub(crate) relay: Option<EndpointId>,

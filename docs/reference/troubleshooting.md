@@ -39,13 +39,23 @@ dialing a stranger. See [Control access](../advanced/control-access.md).
 
 ### A subscribe fails with `NotGranted`, or a call with `calls::Error::NotGranted`
 
-A node lets a peer publish only the paths it reads that the peer owns, unless
-its policy grants more, so a read of `node.path_for(peer, ..)` works, but a
-path the publisher does not own by the node's convention is refused. A node
-also refuses a read once the peer holds 64 claimed paths there. Grant the path in the
-policy. Two peers on different path conventions
-also refuse each other, since each looks for the other's broadcasts under its
-own.
+A node lets a peer publish only the paths it reads from it, in the peer's
+own spot or outside the node's peer areas, unless its policy grants more,
+so a read of `node.path_for(peer, ..)` works, but a path in another peer's
+spot, in a reserved prefix, or in a live peer group the publisher is not a
+member of is refused. A node also refuses a read once the peer holds 64
+claimed paths there. Grant the path in the policy, or move it out of the
+peer areas. Two peers with different home areas also miss each other, since
+each looks for the other's broadcasts in its own.
+
+### A session is refused with "publishes above a peer area"
+
+The node's policy, or a media relay's token, grants publishing at a prefix
+above a peer area, such as the empty prefix of `Grant::everything()` above
+`live`, or `rooms` above every room. A grant cannot leave the other peers'
+spots out, so the node refuses it instead of guessing. Grant the area's root,
+such as `live`, which keeps each peer to its spot there, and prefixes beside
+the areas for anything else.
 
 ### A broadcast is unpublished as soon as it is published
 

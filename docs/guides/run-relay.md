@@ -56,7 +56,7 @@ moq auth generate --algorithm ES256 --out private.jwk --public public.jwk
 
 # A viewer: read everything for 8 hours.
 moq auth sign --key private.jwk --subscribe '' --ttl 8h > viewer.jwt
-# A publisher with a known endpoint id: its own paths, read everything.
+# A publisher with a known endpoint id: its spot, read everything.
 moq auth sign --key private.jwk \
   --publish "live/$PUBLISHER_ID" \
   --subscribe '' --ttl 12h > publisher.jwt
@@ -72,7 +72,7 @@ iroh-live-relay --auth-key public.jwk
 # and publish.
 iroh-live-relay --auth-key public.jwk --auth-public-subscribe demo
 
-# Anyone may push at their own iroh paths, and only members watch.
+# Anyone may push at their spots in live/, and only members watch.
 iroh-live-relay --auth-key public.jwk --auth-own-paths everyone
 
 # iroh members only, with rcan chains that the team key issues.

@@ -11,9 +11,10 @@ page](https://doc.moq.dev/concept/layer/iroh) upstream.
 
 ## Paths
 
-`Node::publish(name)` places a name with the node's convention, `LivePaths`
-unless `NodeConfig::with_paths` sets another, and `Node::publish_at(path)`
-takes a full path. Rooms bring their own convention, as
+`Node::publish(name)` places a name at the node's spot in its home area,
+`live/<id>/<name>` unless `NodeConfig::with_home_area` sets another, and
+`Node::publish_at(path)` takes a full path. Rooms place names in their own
+peer area, `rooms/<room id>/<id>/<name>`, as
 [Paths and tickets](../concepts/paths.md) describes. A broadcast has
 the same path over every link, which lets the route table hold several routes
 to it.
@@ -82,11 +83,13 @@ grants it.
 
 The table is shared by everything on the node, and answers a ticket without
 dialing. A peer whose grant let it announce another publisher's path could
-stand in for that publisher, so the node clamps every grant to its ownership
-rule: inside the rule's domain a peer publishes only at its own paths. A media relay is
-trusted with every path it forwards, since forwarding other publishers'
-broadcasts is its job. Attach only media relays that keep each publisher to its
-own paths.
+stand in for that publisher, so the node cuts every grant to its peer areas:
+inside a peer area a peer publishes only at its spot, and a grant above one
+is refused. A media relay forwards other publishers' broadcasts, so the node
+trusts it only for the prefixes it names, `live` by default: an untrusted
+relay's announcements in an ungrouped peer area never enter the table, and
+a read with a publisher never takes an untrusted relay. Trust only media
+relays that keep each publisher to its own spot.
 
 `Node::subscribe(path)` resolves a path in the table. If there is no route
 yet, it reaches out as its `Via` says: dial the publisher, wait for a
@@ -157,8 +160,8 @@ policy, every session is admitted with `Grant::subscribe_only()`. Each
 decision may take up to the timeout `NodeConfig::with_decide_timeout` sets.
 
 The node keeps the policy's grant for each session. The *session grant* is
-that grant plus the peer's claims and its peer groups' paths, clamped to the
-ownership rule. The
+that grant plus the peer's claims and its peer groups' spots, cut to the
+peer areas. The
 node asks the policy again when the grant expires, and when the application
 calls `Node::reauthorize`. A new decision replaces the grant, and a
 rejection closes the session.
@@ -350,7 +353,9 @@ as a path that does not parse.
 - `iroh-live-node/src/route.rs`: the route table, hops and costs, the
   subscribe builder and its `Via`, and the 100 ms re-ask (`REASK_PAUSE`).
 - `iroh-live-node/src/state.rs`: the policy's grant per session, the session
-  and link grants with the clamp, and the `reauthorize` counter.
+  and link grants with the cut, and the `reauthorize` counter.
+- `iroh-live-node/src/peer_area.rs`: `PeerArea` and `PeerAreas`, the cut,
+  and where claims and trusted prefixes may lie.
 - `iroh-live-node/src/reauth.rs`: the deadline that re-decides a session when
   its grant expires.
 - `iroh-live-node/src/link.rs`: the connection monitor and its 200 ms
@@ -371,7 +376,7 @@ as a path that does not parse.
 
 `iroh-live` holds `CallService`, `RoomsNode` (with the `rooms` feature), the
 extension traits below and the re-exports. It is the only crate that joins
-the media crates to the node. `LivePaths` and `EndpointConfig` live in
+the media crates to the node. `PeerAreas` and `EndpointConfig` live in
 `iroh-live-node`, so a service without media, such as `iroh-live-relay`, uses
 them without the facade. [Nodes, sessions and routes](../advanced/nodes.md)
 and [Paths and tickets](../concepts/paths.md) describe how an

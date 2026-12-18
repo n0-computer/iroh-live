@@ -10,14 +10,15 @@ media relays it is attached to. A path resolves to its cheapest route. When that
 route dies, moq moves to another route of the same instance without ending the
 subscription, and `Subscription::closed` asks the table again for any other.
 `Node::subscribe(path)` returns a builder that dials the path's owner, and
-its `Via` says which routes may serve the path: any route, only the
-publisher's own sessions (`Via::Direct`), or only attached media relays.
+its `Via` says which routes may serve the path: the publisher's sessions and
+trusted media relays, only the publisher's own sessions (`Via::Direct`), or
+only media relays (`Via::Relays`).
 `Node::publish(name)` returns a builder, and the `Publication` it builds stays
 published while any clone of it lives. `build_value` publishes a latest-value
 JSON track that `Subscription::value_track` reads, and its `ValueWriter`
-stamps each update. The node names a broadcast with its convention,
-`LivePaths` (`live/<id>/<name>`) unless `NodeConfig::with_paths` sets
-another, and `Node::publish_at` takes any path. Nothing here knows about media: a
+stamps each update. The node names a broadcast at its spot in its home peer
+area, `live/<id>/<name>` unless `NodeConfig::with_home_area` sets another,
+and `Node::publish_at` takes any path. Nothing here knows about media: a
 broadcast holds whatever tracks you write. `EndpointConfig` binds an endpoint
 with `MoqPreset`, a secret key and, with the default `mdns` feature, mDNS.
 
@@ -54,17 +55,17 @@ let consumer = subscription.broadcast();
 ## Who sees what
 
 A publication's `Audience` says who sees it: `Granted`, a watched set of
-`Peers`, or the members of a peer group, a member list on a path root
-(`Node::peer_group`). A session's `Grant` says what the peer may subscribe to and publish,
+`Peers`, or the members of a peer group, a member list on a group's peer
+area (`Node::peer_group`). A session's `Grant` says what the peer may subscribe to and publish,
 as moq-auth's path prefixes. `Audience` and `Grant` come from
 [`moq-ext-access`](../moq-ext-access). The node's policy
 (`NodeConfig::with_policy`) gives each peer its grant, and without one a peer
 may read anything and publish nothing. The node then cuts every grant to its
-ownership rule, its path convention (`NodeConfig::with_paths`): inside the
-rule's domain, `live/` by default, a peer publishes only at its own paths,
-`live/<endpoint id>/...`, so no peer can stand in for another. Beyond its
-grant, a peer publishes only the paths the node reads from it, for as long as
-it reads, so two nodes on the default config read each other.
+peer areas (`NodeConfig::with_peer_areas`): inside a peer area, `live/{peer}`
+by default, a peer publishes only at its spot, `live/<endpoint id>/...`, so
+no peer can stand in for another, and a grant above a peer area is refused.
+Beyond its grant, a peer publishes only the paths the node reads from it, for
+as long as it reads, so two nodes on the default config read each other.
 
 moq enforces it on each live session: the node authorizes every session, dialed
 or accepted, for exactly the publications whose audience includes its peer, and
@@ -82,8 +83,12 @@ decision replaces the session's grant, and a rejection closes it.
 use iroh_live_node::{Grant, NodeConfig, policy};
 
 // A node on a trusted network: every peer reads anything, and publishes at
-// its own paths, since the node cuts every grant to them inside `live/`.
-let config = NodeConfig::default().with_policy(policy::Open(Grant::everything()));
+// its spot in live/, and anywhere under studio/.
+let grant = Grant::subscribe_only()
+    .with_publish_prefix("live")?
+    .with_publish_prefix("studio")?;
+let config = NodeConfig::default().with_policy(policy::Open(grant));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 To decide in the application, set a `policy::Queue` as the node's policy. Each
@@ -109,15 +114,16 @@ media relay's routes join the route table at a higher cost than a direct
 route. A node that only publishes through the media relay sets
 `MediaRelayMode::PublishOnly`.
 
-A media relay is trusted with every path it forwards. On a media relay where anyone may
-publish anywhere, a peer can publish `live/<victim>/cam`, and a subscriber whose
-media relay route arrives before its direct one reads the forgery. Attach only media relays
-that keep each publisher to its own paths, as `iroh-live-relay` and moq-relay's
-tokens do.
-A reader that trusts no media relay subscribes with `Via::Direct`. Under a
-peer group's root every read goes over the member's session or that of a
-media relay attached with `MediaRelayConfig::with_trusted_root` for that root,
-and only such a media relay sees the peer group's publications.
+A media relay is trusted for `live` by default, and for the prefixes
+`MediaRelayConfig::with_trusted_prefix` names. On a media relay where anyone
+may publish anywhere, a peer can publish `live/<victim>/cam`, so trust only
+media relays that keep each publisher to its own spot, as `iroh-live-relay`
+does. An untrusted media relay's announcements in an ungrouped peer area
+never enter the route table, and a read with a publisher never takes one. A
+reader that trusts no media relay subscribes with `Via::Direct`. Under a peer
+group's root every read goes over a member's session or that of a media relay
+trusted for that root, and only such a media relay sees the peer group's
+publications.
 
 ## Links
 

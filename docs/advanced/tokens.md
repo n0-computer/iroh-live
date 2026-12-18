@@ -191,7 +191,7 @@ own:
 
 ```sh
 # On the operator's machine: the principal. The media relay gets its public
-# key, and lets anyone publish at their own paths while only members watch.
+# key, and lets anyone publish at their spots while only members watch.
 irl key team
 iroh-live-relay --rcan-principal <TEAM_KEY> --auth-own-paths everyone
 
