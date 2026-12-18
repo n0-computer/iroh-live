@@ -95,7 +95,8 @@ With `--auth-open` the media relay is open, and verifies no tokens:
 - An iroh client reads the whole media relay and publishes at its spots in
   the ungrouped peer areas, `live/<id>/` by default.
 - An unidentified client reads the whole media relay and publishes under `anon/`, which
-  keeps it out of `live/` and `rooms/`.
+  keeps it out of `live/` and `rooms/`. An open media relay refuses to start
+  with a `--peer-area` at or beneath `anon/`.
 
 Anyone who reaches an open media relay reads every broadcast on it, so it
 suits local and development use. The media relay warns at every start that

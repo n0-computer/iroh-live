@@ -509,6 +509,22 @@ fn a_public_publish_prefix_may_not_reach_a_declared_peer_area() {
     }
 }
 
+/// An open relay refuses a peer area at or beneath `anon`, where unidentified clients publish.
+#[test]
+fn an_open_relay_refuses_a_peer_area_under_anon() {
+    for area in ["anon/{peer}", "anon/{group}/{peer}", "anon/x/{peer}"] {
+        let message = refused(&["--auth-open", "--peer-area", area]);
+        assert!(message.contains("anon"), "{area}: {message}");
+    }
+    load(&[
+        "--rcan-principal",
+        &principal(),
+        "--peer-area",
+        "anon/{peer}",
+    ])
+    .expect("a private relay publishes nothing under anon without a token");
+}
+
 /// The relay refuses a peer area that overlaps another, where they would disagree on an owner.
 #[test]
 fn a_peer_area_may_not_overlap_another() {

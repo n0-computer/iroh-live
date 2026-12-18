@@ -352,6 +352,14 @@ impl Config {
                 declarations(&areas),
             )));
         }
+        // On an open relay unidentified clients publish under `anon`.
+        let anon: Prefix = ANON.parse().expect("a valid prefix");
+        if self.mode() == AccessMode::Open && !outside(&anon) {
+            return Err(config_error(format!(
+                "--peer-area must lie outside {ANON}/, where unidentified clients publish on an \
+                 open relay; a peer area there would leave them nothing to publish or refuse them"
+            )));
+        }
         if auth.max_token_lifetime.is_zero() {
             return Err(config_error(
                 "--max-token-lifetime must be longer than zero; it bounds how long a token stays valid",

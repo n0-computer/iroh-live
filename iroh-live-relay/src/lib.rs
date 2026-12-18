@@ -260,7 +260,8 @@ pub struct AuthConfig {
     /// publishes above one is refused. `<prefix>/{group}/{peer}` declares a
     /// peer area for each group beneath `<prefix>`, as rooms use. Repeatable.
     /// The defaults stay, since nodes trust a media relay with `live` by
-    /// default.
+    /// default. On an open relay a peer area lies outside `anon/`, where
+    /// unidentified clients publish.
     #[arg(id = "peer_area", long = "peer-area", value_name = "PATTERN")]
     pub peer_areas: Vec<PeerArea>,
 }
