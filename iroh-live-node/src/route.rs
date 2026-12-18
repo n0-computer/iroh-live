@@ -371,7 +371,7 @@ impl IntoFuture for SubscribeBuilder<'_> {
 /// # }
 /// ```
 #[derive(Clone, derive_more::Debug)]
-#[debug("Subscription({}, over sessions {})", inner.path, inner.link.is_some())]
+#[debug("Subscription({}, over sessions {})", inner.path, matches!(inner.serving, Serving::Session(_)))]
 pub struct Subscription {
     inner: Arc<SubscriptionInner>,
 }
@@ -385,16 +385,21 @@ struct SubscriptionInner {
     ended: CancellationToken,
     /// Follows the path for as long as the subscription lives.
     _follow: AbortOnDropHandle<()>,
-    /// The link whose session a read over sessions goes over now.
-    link: Option<Arc<Mutex<LinkId>>>,
-    /// The route serving the path, as the table announces it.
-    routes: Mutex<Routes>,
+    serving: Serving,
     shared: Weak<Shared>,
     /// The claim that lets the publisher announce the path to this node, until the read ends.
     ///
     /// The follow task holds it weakly and releases it as it ends. Dropping
     /// the last handle releases it at once.
     _claim: Arc<Mutex<Option<PathClaim>>>,
+}
+
+/// Where a [`Subscription`] finds the link that serves it.
+enum Serving {
+    /// A read over sessions: the link whose session it goes over now.
+    Session(Arc<Mutex<LinkId>>),
+    /// Any other read: the route serving the path, as the table announces it.
+    Table(Mutex<Routes>),
 }
 
 /// The route that serves one path, as the route table announces it.
@@ -540,19 +545,25 @@ impl Subscription {
         claim: Option<PathClaim>,
         shared: Weak<Shared>,
     ) -> Self {
-        let routes = Routes::new(&origin, &path);
         let current = watch::Sender::new(broadcast);
         let ended = CancellationToken::new();
-        let link = link.map(|link| Arc::new(Mutex::new(link)));
+        let serving = match link {
+            Some(link) => Serving::Session(Arc::new(Mutex::new(link))),
+            None => Serving::Table(Mutex::new(Routes::new(&origin, &path))),
+        };
         let claim = Arc::new(Mutex::new(claim));
         let follow = {
             let (path, shared, current, ended) =
                 (path.clone(), shared.clone(), current.clone(), ended.clone());
-            let (link, held) = (link.clone(), Arc::downgrade(&claim));
+            let held = Arc::downgrade(&claim);
+            let link = match &serving {
+                Serving::Session(link) => Some(link.clone()),
+                Serving::Table(_) => None,
+            };
             async move {
                 match link {
                     Some(link) => {
-                        follow_pinned(path, origin, read, shared, current, link, ended).await;
+                        read_pinned(path, origin, read, shared, current, link, ended).await
                     }
                     None => follow(path, origin, read, shared, current, ended).await,
                 }
@@ -567,8 +578,7 @@ impl Subscription {
                 current,
                 ended,
                 _follow: AbortOnDropHandle::new(tokio::spawn(follow)),
-                link,
-                routes: Mutex::new(routes),
+                serving,
                 shared,
                 _claim: claim,
             }),
@@ -719,10 +729,10 @@ impl Subscription {
 
     /// Returns the link serving the broadcast now: the session's for a read over sessions, or the best route's.
     fn serving<'a>(&self, state: &'a State) -> Option<(LinkId, &'a LinkEntry)> {
-        let link = match &self.inner.link {
-            Some(link) => *link.lock().expect("poisoned"),
-            None => {
-                let hop = self.inner.routes.lock().expect("poisoned").hop()?;
+        let link = match &self.inner.serving {
+            Serving::Session(link) => *link.lock().expect("poisoned"),
+            Serving::Table(routes) => {
+                let hop = routes.lock().expect("poisoned").hop()?;
                 state.link_with_hop(hop)?
             }
         };
@@ -946,26 +956,7 @@ fn end_now(current: &watch::Sender<broadcast::Consumer>, ended: &CancellationTok
     current.send_replace(consumer);
 }
 
-/// Keeps a read over sessions on a session that serves `path`, until none does.
-///
-/// [`read_pinned`] does the work. However the read ends, this then makes
-/// [`Subscription::broadcast`] return a closed broadcast, since the one read
-/// last may still be open.
-async fn follow_pinned(
-    path: Path,
-    origin: origin::Consumer,
-    read: Read,
-    shared: Weak<Shared>,
-    current: watch::Sender<broadcast::Consumer>,
-    link: Arc<Mutex<LinkId>>,
-    ended: CancellationToken,
-) {
-    let _ended = ended.clone().drop_guard();
-    read_pinned(path, origin, read, shared, &current, link).await;
-    end_now(&current, &ended);
-}
-
-/// Keeps `current` and `link` on the session that serves `path`, for [`follow_pinned`].
+/// Keeps `current` and `link` on the session that serves `path`, until none does.
 ///
 /// A broadcast read over a session stays open when the peer only stops
 /// offering the path. So a route change at the path in `origin` probes the
@@ -979,112 +970,120 @@ async fn follow_pinned(
 /// media relay's link needs that check: moq aborts a direct session's
 /// broadcasts when its grant narrows, but nothing aborts a broadcast read
 /// over a media relay.
+///
+/// However the read ends, this then makes [`Subscription::broadcast`] return
+/// a closed broadcast, since the one read last may still be open.
 async fn read_pinned(
     path: Path,
     origin: origin::Consumer,
     read: Read,
     shared: Weak<Shared>,
-    current: &watch::Sender<broadcast::Consumer>,
+    current: watch::Sender<broadcast::Consumer>,
     link: Arc<Mutex<LinkId>>,
+    ended: CancellationToken,
 ) {
-    let Some(mut links) = shared
-        .upgrade()
-        .map(|shared| shared.state.lock().expect("poisoned").watch_links())
-    else {
-        return;
-    };
-    let mut routes = routes_under(&origin, &path).ok();
-    let mut noted_unlisted = false;
-    loop {
-        let serving = current.borrow().clone();
-        let serving_link = *link.lock().expect("poisoned");
-        // The read that found this broadcast asked the peer just now.
-        let mut probed = Instant::now();
-        let mut probe: Option<Instant> = None;
-        // A grant may have changed between the read and the watch.
-        let mut wake = check_link(&shared, serving_link, &path, read);
+    let _ended = ended.clone().drop_guard();
+    'read: {
+        let Some(mut links) = shared
+            .upgrade()
+            .map(|shared| shared.state.lock().expect("poisoned").watch_links())
+        else {
+            break 'read;
+        };
+        let mut routes = routes_under(&origin, &path).ok();
+        let mut noted_unlisted = false;
         loop {
-            match wake {
-                Wake::NextSession => break,
-                Wake::End(reason) => {
-                    info!(%path, link = %serving_link, reason, "ending the read");
-                    return;
-                }
-                Wake::Probe => {
-                    probe = None;
-                    probed = Instant::now();
-                    match peer_serves(&serving).await {
-                        Ok(Serves::Yes) => {}
-                        Ok(Serves::Unlisted) => {
-                            if !std::mem::replace(&mut noted_unlisted, true) {
-                                debug!(%path, "the peer cannot list its tracks, so only the end of the broadcast ends the read");
+            let serving = current.borrow().clone();
+            let serving_link = *link.lock().expect("poisoned");
+            // The read that found this broadcast asked the peer just now.
+            let mut probed = Instant::now();
+            let mut probe: Option<Instant> = None;
+            // A grant may have changed between the read and the watch.
+            let mut wake = check_link(&shared, serving_link, &path, read);
+            loop {
+                match wake {
+                    Wake::NextSession => break,
+                    Wake::End(reason) => {
+                        info!(%path, link = %serving_link, reason, "ending the read");
+                        break 'read;
+                    }
+                    Wake::Probe => {
+                        probe = None;
+                        probed = Instant::now();
+                        match peer_serves(&serving).await {
+                            Ok(Serves::Yes) => {}
+                            Ok(Serves::Unlisted) => {
+                                if !std::mem::replace(&mut noted_unlisted, true) {
+                                    debug!(%path, "the peer cannot list its tracks, so only the end of the broadcast ends the read");
+                                }
+                            }
+                            Ok(Serves::No) | Err(_) => {
+                                debug!(%path, "the publisher no longer serves the path over the session");
+                                break;
                             }
                         }
-                        Ok(Serves::No) | Err(_) => {
-                            debug!(%path, "the publisher no longer serves the path over the session");
-                            break;
+                    }
+                    Wake::Nothing => {}
+                }
+                let changed = async {
+                    match routes.as_mut() {
+                        Some(routes) => routes.next().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                let due = probe.unwrap_or_else(Instant::now);
+                wake = tokio::select! {
+                    _ = serving.closed() => Wake::NextSession,
+                    changed = links.changed() => match changed {
+                        Ok(()) => check_link(&shared, serving_link, &path, read),
+                        Err(_) => Wake::NextSession,
+                    },
+                    event = changed => match event {
+                        // Any link may announce at the path, so a route change
+                        // only schedules a probe of the peer.
+                        Some(event) if event.announce.prefix == path => {
+                            probe.get_or_insert_with(|| (probed + REPROBE_PAUSE).max(Instant::now()));
+                            Wake::Nothing
                         }
-                    }
-                }
+                        Some(_) => Wake::Nothing,
+                        // The route table closed with the node.
+                        None => {
+                            routes = None;
+                            Wake::Nothing
+                        }
+                    },
+                    () = tokio::time::sleep_until(due), if probe.is_some() => Wake::Probe,
+                };
+            }
+            tokio::time::sleep(REASK_PAUSE).await;
+            let Some((next_link, next)) = next_session(&shared, &origin, &path, read).await else {
+                break 'read;
+            };
+            // The link may have lost its right to serve the path while the next session was read.
+            match check_link(&shared, next_link, &path, read) {
                 Wake::Nothing => {}
-            }
-            let changed = async {
-                match routes.as_mut() {
-                    Some(routes) => routes.next().await,
-                    None => std::future::pending().await,
+                Wake::End(reason) => {
+                    info!(%path, link = %next_link, reason, "ending the read");
+                    break 'read;
                 }
-            };
-            let due = probe.unwrap_or_else(Instant::now);
-            wake = tokio::select! {
-                _ = serving.closed() => Wake::NextSession,
-                changed = links.changed() => match changed {
-                    Ok(()) => check_link(&shared, serving_link, &path, read),
-                    Err(_) => Wake::NextSession,
-                },
-                event = changed => match event {
-                    // Any link may announce at the path, so a route change
-                    // only schedules a probe of the peer.
-                    Some(event) if event.announce.prefix == path => {
-                        probe.get_or_insert_with(|| (probed + REPROBE_PAUSE).max(Instant::now()));
-                        Wake::Nothing
-                    }
-                    Some(_) => Wake::Nothing,
-                    // The route table closed with the node.
-                    None => {
-                        routes = None;
-                        Wake::Nothing
-                    }
-                },
-                () = tokio::time::sleep_until(due), if probe.is_some() => Wake::Probe,
-            };
-        }
-        tokio::time::sleep(REASK_PAUSE).await;
-        let Some((next_link, next)) = next_session(&shared, &origin, &path, read).await else {
-            return;
-        };
-        // The link may have lost its right to serve the path while the next session was read.
-        match check_link(&shared, next_link, &path, read) {
-            Wake::Nothing => {}
-            Wake::End(reason) => {
-                info!(%path, link = %next_link, reason, "ending the read");
-                return;
+                _ => {
+                    debug!(%path, link = %next_link, "the next session may no longer serve the path");
+                    break 'read;
+                }
             }
-            _ => {
-                debug!(%path, link = %next_link, "the next session may no longer serve the path");
-                return;
+            if next_link == serving_link
+                && !serving.is_closed()
+                && next.info().identity == serving.info().identity
+            {
+                debug!(%path, link = %next_link, "the session still serves the same broadcast");
+                continue;
             }
+            debug!(%path, link = %next_link, "another session serves the path");
+            *link.lock().expect("poisoned") = next_link;
+            current.send_replace(next);
         }
-        if next_link == serving_link
-            && !serving.is_closed()
-            && next.info().identity == serving.info().identity
-        {
-            debug!(%path, link = %next_link, "the session still serves the same broadcast");
-            continue;
-        }
-        debug!(%path, link = %next_link, "another session serves the path");
-        *link.lock().expect("poisoned") = next_link;
-        current.send_replace(next);
     }
+    end_now(&current, &ended);
 }
 
 /// Finds another session that `read` allows and that serves `path`, and its broadcast.
@@ -1109,7 +1108,7 @@ async fn next_session(
             .find(|session| session.peer() == peer && !session.is_closing())
     });
     if let Some(session) = &open
-        && let Ok(Ok((_, broadcast))) = tokio::time::timeout(within, session.read(path)).await
+        && let Ok(Ok(broadcast)) = tokio::time::timeout(within, session.read(path)).await
     {
         return Some((session.inner.link, broadcast));
     }
@@ -1133,7 +1132,7 @@ async fn next_session(
         }
     };
     match tokio::time::timeout(within, session.read(path)).await {
-        Ok(Ok((_, broadcast))) => Some((session.inner.link, broadcast)),
+        Ok(Ok(broadcast)) => Some((session.inner.link, broadcast)),
         _ => None,
     }
 }
@@ -1494,7 +1493,7 @@ async fn over_sessions(
             Some(session) => session,
             None => node.connect(peer).await?,
         };
-        let (_, broadcast) = session.read(path).await?;
+        let broadcast = session.read(path).await?;
         Ok::<_, Error>((session.inner.link, broadcast))
     };
     if !relays {
