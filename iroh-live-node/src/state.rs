@@ -800,8 +800,10 @@ impl State {
     /// A direct session serves what its session grant lets it publish, which
     /// the cut keeps to the owner in a spot, and to members where a peer group
     /// lives. A media relay serves a read that names a publisher only where it
-    /// is trusted for the path, and where a peer group lives only a member's
-    /// path. It serves a read without a publisher outside groups' peer areas.
+    /// is trusted for the path, inside a peer area only a spot's path, since
+    /// a media relay's cut vouches for nobody elsewhere there, and where a
+    /// peer group lives only a member's path. It serves a read without a
+    /// publisher outside groups' peer areas.
     pub(crate) fn may_serve(&self, id: LinkId, path: &Path, relays: Relays) -> bool {
         let Some(link) = self.links.get(&id) else {
             return false;
@@ -814,10 +816,11 @@ impl State {
                         Relays::None => false,
                         Relays::Any => !self.in_group_area(path),
                         Relays::Trusted => {
+                            let owner = self.owner_of(path);
                             trusted.matches(path.as_str())
+                                && (owner.is_some() || !self.areas.in_area(path.as_str()))
                                 && self.peer_group_at(path).is_none_or(|(_, peer_group)| {
-                                    self.owner_of(path)
-                                        .is_some_and(|owner| peer_group.members.contains(&owner))
+                                    owner.is_some_and(|owner| peer_group.members.contains(&owner))
                                 })
                         }
                     }
@@ -1494,6 +1497,38 @@ mod tests {
         state.remove_peer_group(PEER_GROUP);
         assert!(!state.may_serve(LinkId(1), &cam(member), Relays::Trusted));
         assert!(state.may_serve(LinkId(2), &cam(outsider), Relays::Trusted));
+    }
+
+    /// A trusted media relay serves a read with a publisher inside a peer area only at a spot, its root included.
+    #[test]
+    fn a_trusted_relay_serves_a_peer_area_only_at_a_spot() {
+        let member = SecretKey::generate().public();
+        let mut state = State::default();
+        add(&mut state, LinkId(1), trusted_relay("live"));
+        add(&mut state, LinkId(2), trusted_relay("groups"));
+        let path = |text: String| Path::new(&text).expect("a path");
+        let spots = [
+            (LinkId(1), path(format!("live/{member}"))),
+            (LinkId(1), path(format!("live/{member}/cam"))),
+            (LinkId(2), path(format!("groups/party/{member}"))),
+        ];
+        for (id, spot) in &spots {
+            assert!(state.may_serve(*id, spot, Relays::Trusted), "{spot}");
+        }
+        for (id, spotless) in [
+            (LinkId(1), path("live".to_owned())),
+            (LinkId(1), path("live/x/cam".to_owned())),
+            (LinkId(2), path("groups/party".to_owned())),
+            (LinkId(2), path("groups/party/x/cam".to_owned())),
+        ] {
+            assert!(
+                !state.may_serve(id, &spotless, Relays::Trusted),
+                "{spotless}"
+            );
+        }
+        // Where a peer group lives, a member's spot root is a member's path.
+        add_peer_group(&mut state, &[member]);
+        assert!(state.may_serve(LinkId(2), &spots[2].1, Relays::Trusted));
     }
 
     /// A read that names a publisher takes only the media relays trusted for its path; one without a publisher takes any outside groups' peer areas.

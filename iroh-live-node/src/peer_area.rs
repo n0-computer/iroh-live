@@ -322,16 +322,14 @@ impl PeerAreas {
 
     /// Returns the peer whose spot holds `path`, in any peer area, if any.
     ///
-    /// A spot's own path, such as `live/<id>`, holds no broadcast and names
-    /// no owner, nor does a segment that is not an endpoint id in its
-    /// canonical spelling.
+    /// A spot holds its own path too, such as `live/<id>`, since a grant of
+    /// the spot lets its owner publish there. A segment that is not an
+    /// endpoint id in its canonical spelling names no owner.
     #[must_use]
     pub fn owner_of(&self, path: &str) -> Option<EndpointId> {
         match self.place(path) {
             Place::Area {
-                spot: Some(spot),
-                named: true,
-                ..
+                spot: Some(spot), ..
             } => canonical_id(spot),
             _ => None,
         }
@@ -411,6 +409,11 @@ impl PeerAreas {
             }
         }
         Ok(kept)
+    }
+
+    /// Reports whether `path` lies at or inside a peer area, such as `live` or `rooms/abc`.
+    pub(crate) fn in_area(&self, path: &str) -> bool {
+        matches!(self.place(path), Place::Area { .. })
     }
 
     /// Reports whether `path` lies at or inside a group's peer area, such as `rooms/abc`.
@@ -693,7 +696,10 @@ mod tests {
             (format!("live/{peer}/{other}/cam"), Some(peer), true),
             (format!("studio/a/{peer}/monitor"), Some(peer), true),
             (format!("rooms/abc/{peer}/cam"), Some(peer), false),
-            (format!("live/{peer}"), None, false),
+            (format!("live/{peer}"), Some(peer), false),
+            (format!("rooms/abc/{peer}"), Some(peer), false),
+            ("live".to_owned(), None, false),
+            ("live/x/cam".to_owned(), None, false),
             (format!("live/x/{peer}/cam"), None, false),
             (format!("rooms/{peer}/cam"), None, false),
             (format!("rooms/abc/def/{peer}/cam"), None, false),
@@ -849,6 +855,12 @@ mod tests {
         assert!(areas.in_group_area("rooms/abc/x"));
         assert!(!areas.in_group_area(&format!("live/{peer}/cam")));
         assert!(!areas.in_group_area("rooms"));
+        for path in ["live", "live/x/cam", "rooms/abc", "studio/a/x"] {
+            assert!(areas.in_area(path), "{path}");
+        }
+        for path in ["rooms", "studio", "admin/x", "elsewhere"] {
+            assert!(!areas.in_area(path), "{path}");
+        }
     }
 
     #[test]

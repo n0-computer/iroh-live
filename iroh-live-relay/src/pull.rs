@@ -887,7 +887,10 @@ mod tests {
         assert!(areas.owns_ungrouped_spot(&peer, &format!("live/{peer}/cam")));
         assert_eq!(owner(&path(&format!("rooms/{peer}/{room}/cam"))), None);
         assert_eq!(owner(&path("fleet/robot/cam")), None);
-        assert_eq!(owner(&path(&format!("live/{peer}"))), None);
+        // A spot's own path names its owner, but a pull never claims it.
+        let root = format!("live/{peer}");
+        assert_eq!(owner(&path(&root)), Some(peer));
+        assert!(!areas.owns_ungrouped_spot(&peer, &root));
         assert_eq!(owner(&path(&format!("other/{peer}/cam"))), None);
         let base32 = data_encoding::BASE32_NOPAD
             .encode(other.as_bytes())

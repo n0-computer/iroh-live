@@ -210,6 +210,87 @@ async fn a_ticket_read_never_takes_an_untrusted_route() {
     }
 }
 
+/// A read that names a publisher never takes a media relay for another peer's spot root, nor for a path in no spot.
+///
+/// A media relay that keeps mallory to her spot still lets her publish at
+/// exactly `live/<mallory>`, the root of the spot, and so does a relay in a
+/// group's peer area where no peer group lives on bob. A ticket that names
+/// alice for either path fails with a publisher mismatch, with either `Via`,
+/// while a ticket that names mallory reads her broadcast through the relay.
+/// A path inside a peer area that lies in no spot, such as `live/x/cam`,
+/// takes no media relay for a read that names a publisher.
+#[tokio::test]
+#[traced_test]
+async fn a_read_never_takes_a_relay_for_another_peers_spot_root() {
+    let (alice, mallory) = (
+        SecretKey::generate().public(),
+        SecretKey::generate().public(),
+    );
+    let (live_root, room_root, spotless) = (
+        format!("live/{mallory}"),
+        format!("rooms/abc/{mallory}"),
+        "live/x/cam".to_owned(),
+    );
+    let relay = Peer::spawn().await;
+    let _forged: Vec<_> = [&live_root, &room_root, &spotless]
+        .into_iter()
+        .map(|path| publish(&relay.node, path, Audience::Granted).expect("publish"))
+        .collect();
+    let areas = PeerAreas::default()
+        .with_area(PeerArea::per_group(prefix("rooms")))
+        .expect("apart from live");
+    let config = NodeConfig::default()
+        .with_peer_areas(areas)
+        .expect("declares live");
+    let bob = Peer::bare(config).await;
+    let link = attach(&bob.node, &relay, &["rooms"]);
+    for path in [&live_root, &room_root, &spotless] {
+        routed(&bob.node, path).await;
+    }
+
+    for path in [&live_root, &room_root] {
+        let ticket = BroadcastTicket::at(alice, Path::new(path).expect("a path"));
+        for via in [Via::Any, Via::Relays] {
+            let err = step(
+                "bob reads mallory's spot root as alice's",
+                bob.node.subscribe_ticket(&ticket).via(via),
+            )
+            .await
+            .expect_err("another peer's spot root");
+            assert!(
+                matches!(err, Error::PublisherMismatch { .. }),
+                "{path} {via:?}: {err:#}"
+            );
+        }
+        let ticket = BroadcastTicket::at(mallory, Path::new(path).expect("a path"));
+        let read = step(
+            "bob reads mallory's spot root through the relay",
+            bob.node.subscribe_ticket(&ticket).via(Via::Relays),
+        )
+        .await
+        .expect("subscribe");
+        assert_eq!(
+            read.serving_link().map(|serving| serving.id),
+            Some(link.id()),
+            "{path}"
+        );
+    }
+
+    let err = step(
+        "bob reads a path in no spot from relays",
+        bob.node
+            .subscribe(spotless.as_str())
+            .from(alice)
+            .via(Via::Relays),
+    )
+    .await
+    .expect_err("no relay vouches for a path in no spot");
+    assert!(matches!(err, Error::NoRoute { .. }), "{err:#}");
+    for node in [bob, relay] {
+        node.shutdown().await;
+    }
+}
+
 /// An untrusted media relay's announcements in an ungrouped peer area or a reserved prefix never enter the table.
 #[tokio::test]
 #[traced_test]

@@ -77,8 +77,12 @@ const RELAY_GRACE: Duration = Duration::from_secs(5);
 ///
 /// Every read then has one outcome:
 ///
-/// - In a spot the owner is the publisher. `from(owner)` changes nothing,
-///   and `from(other)` fails with [`Error::PublisherMismatch`].
+/// - In a spot, its own path such as `live/<id>` included, the owner is the
+///   publisher. `from(owner)` changes nothing, and `from(other)` fails with
+///   [`Error::PublisherMismatch`].
+/// - Inside a peer area but in no spot, such as at `live` or `live/x/cam`,
+///   a read that names a publisher takes no media relay, since no media
+///   relay's cut vouches for a publisher there.
 /// - With a publisher, [`Via::Direct`] reads over its sessions only,
 ///   [`Via::Relays`] over trusted media relays only, and [`Via::Any`] over
 ///   both. In an ungrouped peer area, such as `live`, [`Via::Any`] follows

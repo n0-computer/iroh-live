@@ -568,8 +568,9 @@ ungrouped peer areas and reserved prefixes it does not trust the relay for:
 the relay is trusted for `live` by default and for the prefixes
 `MediaRelayConfig::with_trusted_prefix` names, and its announcements in an
 untrusted area never enter the route table. A read with a publisher takes a
-media relay only where the node trusts it for the path, and in a live peer
-group only for a member's path. Attach as trusted only media relays that
+media relay only where the node trusts it for the path, inside a peer area
+only for a path in a spot (a spot's own path, such as `live/<id>`, included),
+and in a live peer group only for a member's path. Attach as trusted only media relays that
 keep each publisher to its own spot. The node presents tokens to the
 media relay, added with `MediaRelayConfig::with_token`, on every dial. `MediaRelayLink::tokens()`
 returns moq-net's `auth::Tokens`, whose `set` replaces them on the live link

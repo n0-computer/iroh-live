@@ -645,7 +645,10 @@ impl Node {
     /// never widens a session that the policy rejected or whose grant
     /// expired. A read with [`Via::Direct`] waits, while the session lasts,
     /// for a path the publisher has not announced yet, and lets the publisher
-    /// announce it while it waits.
+    /// announce it while it waits. Outside every peer area the claim covers a
+    /// whole subtree: a read of `spaces` from Mallory lets her announce any
+    /// path beneath `spaces` into the route table while the read lives, so a
+    /// read without a publisher beneath it may take her routes.
     ///
     /// The [crate docs](crate) explain the trust model.
     ///
@@ -662,8 +665,9 @@ impl Node {
     /// - [`Error::NoRoute`] if the [`Via`] allows no way to reach the path,
     ///   such as [`Via::Direct`] on a path in no spot and without a named
     ///   publisher, [`Via::Relays`] without an attached media relay that may
-    ///   serve the path, or a path in a group's peer area that lies in no
-    ///   spot.
+    ///   serve the path, such as for a named publisher of a path inside a
+    ///   peer area that lies in no spot, or a path in a group's peer area
+    ///   that lies in no spot.
     /// - [`Error::Transport`] if the publisher cannot be dialed and no media
     ///   relay can stand in.
     /// - [`Error::NotGranted`] if the publisher's grant does not let it
