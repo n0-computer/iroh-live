@@ -108,10 +108,14 @@ async fn an_ended_subscription_gives_its_claim_back() {
     bob.shutdown().await;
 }
 
-/// A ticket for a path its peer does not own needs the session grant, since no claim widens it.
+/// A ticket outside peer areas resolves through the session grant, or by a claim on its path alone.
+///
+/// The grant lets alice publish `desk` for as long as the session runs. A
+/// ticket for `elsewhere/cam` claims that path for her while the read lives,
+/// and nothing beside it.
 #[tokio::test]
 #[traced_test]
-async fn a_ticket_for_an_unowned_path_resolves_through_the_session_grant() {
+async fn a_ticket_resolves_through_the_session_grant_or_its_claim() {
     let alice = Peer::spawn().await;
     let desk = Grant::publish_under("desk".parse::<Prefix>().expect("a prefix"));
     let bob = Peer::bare(NodeConfig::default().with_policy(policy::Open(desk))).await;
@@ -135,16 +139,30 @@ async fn a_ticket_for_an_unowned_path_resolves_through_the_session_grant() {
     .expect("the session grant covers the path");
 
     let ungranted = publish(&alice.node, "elsewhere/cam", Audience::Granted).expect("publish");
-    let refused = step(
+    let claimed = step(
         "an ungranted ticket",
         bob.node
             .subscribe_ticket(&ungranted.publication.ticket())
             .via(Via::Direct),
     )
+    .await
+    .expect("the read claims its path outside peer areas");
+    reading(&claimed.broadcast()).await;
+    let session = claimed.session().expect("a session");
+    let grant = session.grant();
+    assert!(grant.allows_publish("elsewhere/cam/hd"), "{grant:?}");
+    for beside in ["elsewhere", "elsewhere/mic"] {
+        assert!(!grant.allows_publish(beside), "{beside}: {grant:?}");
+    }
+
+    drop(claimed);
+    eventually("the claim goes with the read", || {
+        !session.grant().allows_publish("elsewhere/cam")
+    })
     .await;
     assert!(
-        matches!(refused, Err(Error::NotGranted { .. })),
-        "{refused:?}"
+        session.grant().allows_publish("desk/mic"),
+        "the session grant stays"
     );
 
     alice.shutdown().await;
@@ -186,19 +204,48 @@ async fn a_ticket_read_from_relays_claims_nothing() {
     bob.shutdown().await;
 }
 
-/// A read of a path no peer owns claims nothing, so it needs the policy's grant.
+/// A read from a peer outside peer areas claims the path it reads for that peer, and nothing beside it.
+///
+/// The default policy lets alice publish nothing, so her announcement of
+/// `spaces/board` reaches bob only while he reads it, and her `spaces/notes`
+/// never does.
 #[tokio::test]
 #[traced_test]
-async fn a_default_viewer_claims_only_what_the_publisher_owns() {
+async fn a_default_viewer_claims_the_path_it_reads_outside_peer_areas() {
     let alice = Peer::spawn().await;
     let bob = viewer().await;
-    let shared = Path::new("spaces/board").expect("path");
-    let _board = publish(&alice.node, shared.as_str(), Audience::Granted).expect("publish");
+    let board = Path::new("spaces/board").expect("path");
+    let _board = publish(&alice.node, board.as_str(), Audience::Granted).expect("publish");
+    let _notes = publish(&alice.node, "spaces/notes", Audience::Granted).expect("publish");
+    let mut to_board = bob.node.route_table().announced();
+    let mut to_notes = bob.node.route_table().announced();
 
-    let err = step("refused", bob.node.subscribe(&shared).from(alice.id()))
-        .await
-        .expect_err("the default grant lets alice publish nothing");
-    assert!(matches!(err, Error::NotGranted { .. }), "{err:#}");
+    let subscription = step(
+        "bob reads the board from alice",
+        bob.node.subscribe(&board).from(alice.id()),
+    )
+    .await
+    .expect("the read claims the path for alice");
+    reading(&subscription.broadcast()).await;
+    announced(&mut to_board, board.as_str()).await;
+    let session = subscription.session().expect("a session");
+    let grant = session.grant();
+    assert!(grant.allows_publish("spaces/board/hd"), "{grant:?}");
+    for beside in ["spaces", "spaces/notes"] {
+        assert!(!grant.allows_publish(beside), "{beside}: {grant:?}");
+    }
+    stays_pending(
+        "a path beside the claim reached bob",
+        Duration::from_millis(500),
+        announced(&mut to_notes, "spaces/notes"),
+    )
+    .await;
+
+    drop(subscription);
+    eventually("the claim goes with the read", || {
+        !session.grant().allows_publish(board.as_str())
+    })
+    .await;
 
     alice.shutdown().await;
     bob.shutdown().await;
