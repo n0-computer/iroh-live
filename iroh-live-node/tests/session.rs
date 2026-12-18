@@ -1055,3 +1055,138 @@ async fn a_redialing_direct_read_ends_when_the_new_session_does_not_serve_the_pa
     alice.shutdown().await;
     bob.shutdown().await;
 }
+
+/// Returns a node that accepts `total` sessions at once, and `per_peer` of them from one peer.
+async fn capped(total: usize, per_peer: usize) -> Peer {
+    let config = NodeConfig::default()
+        .with_max_sessions(total)
+        .with_max_sessions_per_peer(per_peer);
+    Peer::bare(config).await
+}
+
+/// Waits until `node` lists a session with `peer`.
+async fn admitted(node: &Peer, peer: &Peer) {
+    eventually("the node admits the session", || {
+        sessions_with(node, peer) > 0
+    })
+    .await;
+}
+
+/// Dials `node` from `peer`'s endpoint outside its node, and returns why `node` closes the session.
+async fn refused(peer: &Peer, node: &Peer) -> moq_net::Error {
+    let transport = moq_transport_iroh::Transport::connect(&peer.endpoint, node.endpoint.addr())
+        .await
+        .expect("dial failed");
+    // The handshake may finish before the refusal arrives.
+    let client = moq_net::Client::new();
+    match client
+        .connect(moq_net::clock::Instant::now(), transport)
+        .await
+    {
+        Ok((session, driver)) => {
+            let raw = RawSession::driven(session, driver);
+            step("the node closes the session", raw.session.closed()).await
+        }
+        Err(err) => err,
+    }
+}
+
+fn too_many(err: &moq_net::Error) -> bool {
+    matches!(err, moq_net::Error::Session(SessionError::TooManyRequests))
+}
+
+/// A peer past its cap of accepted sessions is refused, and another peer is not.
+#[tokio::test]
+#[traced_test]
+async fn a_peer_past_its_session_cap_is_refused() {
+    let bob = capped(8, 1).await;
+    let alice = Peer::spawn().await;
+    let carol = Peer::spawn().await;
+    let _session = step("dial", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("failed to dial");
+    admitted(&bob, &alice).await;
+
+    let err = refused(&alice, &bob).await;
+    assert!(too_many(&err), "{err:?}");
+    let _other = step("carol's dial", carol.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("failed to dial");
+    admitted(&bob, &carol).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// A node at its cap of accepted sessions refuses a new peer.
+#[tokio::test]
+#[traced_test]
+async fn the_session_cap_refuses_a_new_peer() {
+    let bob = capped(1, 8).await;
+    let alice = Peer::spawn().await;
+    let carol = Peer::spawn().await;
+    let _session = step("dial", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("failed to dial");
+    admitted(&bob, &alice).await;
+
+    let err = refused(&carol, &bob).await;
+    assert!(too_many(&err), "{err:?}");
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// A session that closed frees its slot for another peer.
+#[tokio::test]
+#[traced_test]
+async fn a_closed_session_frees_its_slot() {
+    let bob = capped(1, 8).await;
+    let alice = Peer::spawn().await;
+    let carol = Peer::spawn().await;
+    let session = step("dial", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("failed to dial");
+    admitted(&bob, &alice).await;
+
+    session.close(SessionError::Cancel.into());
+    eventually("bob drops the session", || sessions_with(&bob, &alice) == 0).await;
+    let _other = step("carol's dial", carol.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("failed to dial");
+    admitted(&bob, &carol).await;
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+    carol.shutdown().await;
+}
+
+/// A peer at its cap of one session reconnects at once after closing it.
+#[tokio::test]
+#[traced_test]
+async fn a_peer_at_its_session_cap_reconnects() {
+    let bob = capped(8, 1).await;
+    let alice = Peer::spawn().await;
+    let mut accepted = bob.node.accepted();
+    let first = step("dial", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("failed to dial");
+    let old = step("bob accepts", accepted.next())
+        .await
+        .expect("node gone");
+
+    first.close(SessionError::Cancel.into());
+    let _second = step("dial again", alice.node.connect(bob.endpoint.addr()))
+        .await
+        .expect("failed to dial again");
+    let new = step("bob accepts the reconnect", accepted.next())
+        .await
+        .expect("node gone");
+    assert_eq!(new.peer(), alice.id());
+    assert_ne!(new, old);
+
+    alice.shutdown().await;
+    bob.shutdown().await;
+}

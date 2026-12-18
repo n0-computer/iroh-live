@@ -1,8 +1,14 @@
 //! Admission: who gets a session, and what it may do once it has one.
 
-use std::sync::{Arc, atomic::Ordering};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
+};
 
-use iroh::{EndpointId, endpoint::Connection};
+use iroh::{
+    EndpointId,
+    endpoint::{Connection, WeakConnectionHandle},
+};
 /// What a session may subscribe to from this node, and publish into it.
 ///
 /// See [`moq_ext_access::Grant`].
@@ -15,7 +21,7 @@ use tracing::{debug, info, warn};
 
 use crate::{
     Direction, Error,
-    handshake::{SessionParts, authorize_direct, node_id, peer_limits, subscriber},
+    handshake::{SessionParts, authorize_direct, node_id, subscriber},
     node::Shared,
     policy::{Event, PeerRequest, Rejection},
     state::served,
@@ -81,11 +87,16 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         return Err(e!(Error::ShutDown));
     }
     let peer = connection.remote_id();
+    // Taken before the handshake, which a peer may stall until its timeout. A
+    // refusal is no error here, or the router would warn for each.
+    let Ok(slot) = shared.slots.take(&connection) else {
+        return Ok(());
+    };
     let transport = transport::Transport::new(connection.clone())?;
     let opened = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
         moq_net::Server::new()
-            .with_limits(peer_limits())
+            .with_limits(shared.session_limits)
             .handshake(moq_net::clock::Instant::now(), transport),
     )
     .await;
@@ -164,9 +175,120 @@ pub(crate) async fn accept(shared: &Arc<Shared>, connection: Connection) -> Resu
         moq,
         driver,
         auth,
+        slot: Some(slot),
     };
     shared.register(parts).await?;
     Ok(())
+}
+
+/// Caps the sessions accepted at once, in total and per peer.
+///
+/// A [`Node`](crate::Node) holds one for the sessions it accepts, see
+/// [`NodeConfig::with_max_sessions`](crate::NodeConfig::with_max_sessions).
+/// An accept loop of your own, such as a media relay's, takes a slot for
+/// each session it accepts. Clones share the slots.
+#[derive(Debug, Clone)]
+pub struct SessionSlots {
+    total: usize,
+    per_peer: usize,
+    held: Arc<Mutex<HeldSlots>>,
+}
+
+/// The slots taken from one [`SessionSlots`].
+#[derive(Debug, Default)]
+struct HeldSlots {
+    next: u64,
+    /// The peer and the connection of each slot, by slot id.
+    slots: HashMap<u64, (EndpointId, WeakConnectionHandle)>,
+    /// Set once a refusal has warned.
+    warned: bool,
+}
+
+impl SessionSlots {
+    /// Creates slots for `total` sessions, of which one peer may hold `per_peer`.
+    #[must_use]
+    pub fn new(total: usize, per_peer: usize) -> Self {
+        Self {
+            total,
+            per_peer,
+            held: Default::default(),
+        }
+    }
+
+    /// Takes a slot for the session on `connection`, or refuses it at a cap.
+    ///
+    /// Take it before the MoQ handshake and hold it until the session ends.
+    /// A session whose connection is closing keeps its slot in the total until
+    /// the slot drops, but no longer counts for its peer, so a peer that
+    /// reconnects while its old session winds down is not refused.
+    ///
+    /// # Errors
+    ///
+    /// At either cap, closes `connection` with
+    /// [`SessionError::TooManyRequests`] and returns the rejection. Any peer
+    /// can cause one, so the first refusal warns and later ones log at debug:
+    /// do not log them again at a higher level.
+    pub fn take(&self, connection: &Connection) -> Result<SessionSlot, Rejection> {
+        let peer = connection.remote_id();
+        let mut held = self.held.lock().expect("poisoned");
+        let open = |weak: &WeakConnectionHandle| {
+            weak.upgrade()
+                .is_some_and(|connection| connection.close_reason().is_none())
+        };
+        let full = if held.slots.len() >= self.total {
+            Some("every session slot is taken")
+        } else if held
+            .slots
+            .values()
+            .filter(|(holder, weak)| *holder == peer && open(weak))
+            .count()
+            >= self.per_peer
+        {
+            Some("the peer holds every session slot one peer may")
+        } else {
+            None
+        };
+        if let Some(reason) = full {
+            if std::mem::replace(&mut held.warned, true) {
+                debug!(peer = %peer.fmt_short(), reason, "refusing a session");
+            } else {
+                warn!(
+                    peer = %peer.fmt_short(),
+                    reason,
+                    total = self.total,
+                    per_peer = self.per_peer,
+                    "refusing a session at the session caps; later refusals log at debug",
+                );
+            }
+            drop(held);
+            let code = SessionError::TooManyRequests;
+            connection.close(code.to_code().into(), code.to_string().as_bytes());
+            return Err(Rejection::new(reason).with_code(code));
+        }
+        let id = held.next;
+        held.next += 1;
+        held.slots.insert(id, (peer, connection.weak_handle()));
+        Ok(SessionSlot {
+            id,
+            held: self.held.clone(),
+        })
+    }
+}
+
+/// A session's place under the caps of [`SessionSlots`], free again once it drops.
+#[derive(Debug)]
+#[must_use = "dropping the slot frees it"]
+pub struct SessionSlot {
+    id: u64,
+    held: Arc<Mutex<HeldSlots>>,
+}
+
+impl Drop for SessionSlot {
+    fn drop(&mut self) {
+        // Frees the slot even if a panic elsewhere poisoned the lock.
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.slots.remove(&self.id);
+    }
 }
 
 /// Decides a new session with `peer`, opened in `direction`.
@@ -215,6 +337,38 @@ pub(crate) async fn decide(shared: &Shared, request: &PeerRequest) -> Result<Gra
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::endpoint;
+
+    /// Opens a connection from `from` to `to`, and returns the accepted end and the dialed one.
+    async fn connection(from: &iroh::Endpoint, to: &iroh::Endpoint) -> (Connection, Connection) {
+        let (dialed, accepted) = tokio::join!(from.connect(to.addr(), crate::ALPN), async {
+            to.accept().await.expect("an open endpoint").await
+        });
+        (accepted.expect("accepted"), dialed.expect("dialed"))
+    }
+
+    /// A closing session keeps its slot in the total, but no longer counts for its peer.
+    #[tokio::test]
+    async fn a_closing_session_holds_its_slot_but_not_its_peers_share() {
+        let (alice, bob, carol) = (endpoint().await, endpoint().await, endpoint().await);
+        bob.set_alpns(vec![crate::ALPN.to_vec()]);
+        let slots = SessionSlots::new(2, 1);
+        let (old, _dialed) = connection(&alice, &bob).await;
+        let held = slots.take(&old).expect("a free slot");
+        let (second, _dialed) = connection(&alice, &bob).await;
+        slots.take(&second).expect_err("past the peer's share");
+
+        old.close(0u32.into(), b"bye");
+        let (reconnect, _dialed) = connection(&alice, &bob).await;
+        let _reconnected = slots.take(&reconnect).expect("the peer's share is free");
+        let (other, _dialed) = connection(&carol, &bob).await;
+        slots
+            .take(&other)
+            .expect_err("the closing session holds its slot");
+        drop(held);
+        let (other, _dialed) = connection(&carol, &bob).await;
+        let _slot = slots.take(&other).expect("the dropped slot is free");
+    }
 
     #[test]
     fn connect_options_debug_hides_the_token() {

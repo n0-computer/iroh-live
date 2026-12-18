@@ -24,10 +24,10 @@ use tracing::{Instrument, info, info_span, trace, warn};
 
 use crate::{
     BroadcastTicket, ConnectOpts, Direction, Error, Grant, LinkId, MediaRelayConfig,
-    MediaRelayLink, PeerArea, PeerAreas, PublishBuilder, Session, SubscribeBuilder,
+    MediaRelayLink, PeerArea, PeerAreas, PublishBuilder, Session, SessionSlots, SubscribeBuilder,
     actor::{Actor, ActorMessage},
     admission,
-    handshake::SessionParts,
+    handshake::{self, SessionParts},
     peer_group::PeerGroup,
     policy::{self, DynPolicy, Policy},
     reauth, relay, route,
@@ -42,6 +42,12 @@ pub const DECIDE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Every message is a connect or a session to register. Sixteen absorb a
 /// burst of dials, and a full inbox only makes the next sender wait.
 const ACTOR_INBOX: usize = 16;
+
+/// The default of [`NodeConfig::with_max_sessions`].
+const MAX_SESSIONS: usize = 256;
+
+/// The default of [`NodeConfig::with_max_sessions_per_peer`].
+const MAX_SESSIONS_PER_PEER: usize = 8;
 
 /// The configuration of a [`Node`].
 #[derive(Clone, derive_more::Debug)]
@@ -60,6 +66,12 @@ pub struct NodeConfig {
     home_area: Prefix,
     /// Whether every session this node dials is in the media relay role, set by [`with_media_relay_role`](Self::with_media_relay_role).
     media_relay_role: bool,
+    /// How many sessions the node accepts at once, set by [`with_max_sessions`](Self::with_max_sessions).
+    max_sessions: usize,
+    /// How many sessions the node accepts at once from one peer, set by [`with_max_sessions_per_peer`](Self::with_max_sessions_per_peer).
+    max_sessions_per_peer: usize,
+    /// What each peer session may make the node hold, set by [`with_session_limits`](Self::with_session_limits).
+    session_limits: moq_net::session::Limits,
 }
 
 impl Default for NodeConfig {
@@ -71,6 +83,9 @@ impl Default for NodeConfig {
             peer_areas: PeerAreas::default(),
             home_area: PeerArea::default().prefix().clone(),
             media_relay_role: false,
+            max_sessions: MAX_SESSIONS,
+            max_sessions_per_peer: MAX_SESSIONS_PER_PEER,
+            session_limits: handshake::peer_limits(),
         }
     }
 }
@@ -89,7 +104,7 @@ impl NodeConfig {
     /// had rejected the session. Beyond the grant, a peer publishes the paths
     /// this node reads from it, as [`Node::subscribe`] describes, and a peer
     /// group member its spot in the group's area. Whatever the grant, each
-    /// peer session may hold at most 1,024 announcements.
+    /// peer session keeps to the [session limits](Self::with_session_limits).
     ///
     /// [`Prefix`]: moq_net::Prefix
     ///
@@ -252,6 +267,48 @@ impl NodeConfig {
         self.media_relay_role = true;
         self
     }
+
+    /// Returns this configuration with at most `max` sessions accepted at once, 256 by default.
+    ///
+    /// An iroh identity costs nothing, so one party can open sessions from
+    /// many keys, each held to the [session limits](Self::with_session_limits),
+    /// and only this cap bounds them together. A session past it is refused
+    /// before its MoQ handshake with
+    /// [`SessionError::TooManyRequests`](moq_net::SessionError::TooManyRequests).
+    /// Sessions this node dials do not count.
+    #[must_use]
+    pub fn with_max_sessions(mut self, max: usize) -> Self {
+        self.max_sessions = max;
+        self
+    }
+
+    /// Returns this configuration with at most `max` sessions accepted at once from one peer, 8 by default.
+    ///
+    /// It keeps one peer from taking every session the node accepts, and a
+    /// session past it is refused as one past
+    /// [`with_max_sessions`](Self::with_max_sessions) is. A peer holds one
+    /// accepted session, and more only while an old connection lingers after
+    /// the peer restarted. A session whose connection is closing no longer
+    /// counts, so a peer that reconnects at once is admitted.
+    #[must_use]
+    pub fn with_max_sessions_per_peer(mut self, max: usize) -> Self {
+        self.max_sessions_per_peer = max;
+        self
+    }
+
+    /// Returns this configuration with `limits` bounding what each peer session may make the node hold.
+    ///
+    /// They apply to every direct session, dialed or accepted, whatever its
+    /// grant. The defaults allow 1,024 announcements with 256 KiB of path
+    /// bytes, and 4,096 tracks, far below moq's, which suit a relay mesh.
+    /// Raise them for a peer that announces many broadcasts into this node,
+    /// such as an aggregator. A peer past the announcement bounds loses the
+    /// session. Media relay links keep moq's defaults.
+    #[must_use]
+    pub fn with_session_limits(mut self, limits: moq_net::session::Limits) -> Self {
+        self.session_limits = limits;
+        self
+    }
 }
 
 /// A MoQ node on an iroh endpoint.
@@ -302,6 +359,10 @@ pub(crate) struct Shared {
     pub(crate) decide_timeout: Duration,
     /// Whether the node dials every session in the media relay role, see [`NodeConfig::with_media_relay_role`].
     pub(crate) media_relay_role: bool,
+    /// The slots of accepted sessions, see [`NodeConfig::with_max_sessions`].
+    pub(crate) slots: SessionSlots,
+    /// What each peer session may make the node hold, see [`NodeConfig::with_session_limits`].
+    pub(crate) session_limits: moq_net::session::Limits,
     /// The peers whose sessions the application asked to re-decide, until the actor takes them.
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
@@ -375,6 +436,8 @@ impl Node {
             policy,
             decide_timeout: config.decide_timeout,
             media_relay_role: config.media_relay_role,
+            slots: SessionSlots::new(config.max_sessions, config.max_sessions_per_peer),
+            session_limits: config.session_limits,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
             areas: config.peer_areas.clone(),

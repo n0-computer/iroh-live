@@ -9,7 +9,7 @@ use tracing::info;
 
 use crate::{
     ConnectOpts, Direction, Error, Grant, SessionRequest,
-    admission::authorize,
+    admission::{SessionSlot, authorize},
     node::Shared,
     state::{Authorized, served},
     transport,
@@ -78,6 +78,8 @@ pub(crate) struct SessionParts {
     pub(crate) driver: moq_net::Driver,
     /// The session's grant, which the node keeps up to date.
     pub(crate) auth: auth::Handle,
+    /// The accepted session's slot, held until the session ends.
+    pub(crate) slot: Option<SessionSlot>,
 }
 
 /// Dials `peer` and completes the MoQ handshake as the client.
@@ -104,22 +106,14 @@ pub(crate) async fn dial_session(
     let connection = transport.connection().clone();
     let auth = auth::Handle::new();
     authorize_direct(&shared, &auth, peer_id, false, &grant);
-    let (moq, driver) = client_handshake(
-        transport,
-        &options,
-        shared.media_relay_role,
-        peer_id,
-        &served(&shared.table, origin::Link::Peer),
-        Some(subscriber(&shared)),
-        auth.clone(),
-    )
-    .await
-    .map_err(|source| match source {
-        moq_net::Error::Session(SessionError::Unauthorized | SessionError::App(_)) => {
-            e!(Error::Refused { source })
-        }
-        source => e!(Error::Moq { source }),
-    })?;
+    let (moq, driver) = client_handshake(&shared, transport, &options, peer_id, auth.clone())
+        .await
+        .map_err(|source| match source {
+            moq_net::Error::Session(SessionError::Unauthorized | SessionError::App(_)) => {
+                e!(Error::Refused { source })
+            }
+            source => e!(Error::Moq { source }),
+        })?;
     Ok(SessionParts {
         peer: peer_id,
         media_relay_role: false,
@@ -131,12 +125,14 @@ pub(crate) async fn dial_session(
         moq,
         driver,
         auth,
+        slot: None,
     })
 }
 
-/// Returns the bounds on what one peer session may make this node hold.
+/// Returns the default bounds on what one peer session may make this node hold.
 ///
-/// moq holds a slot for every path a peer announces, inside its grant or
+/// [`NodeConfig::with_session_limits`](crate::NodeConfig::with_session_limits)
+/// replaces them. moq holds a slot for every path a peer announces, inside its grant or
 /// not, and an iroh identity costs nothing, so a peer session gets far
 /// tighter bounds than moq's defaults, which suit a relay mesh. A peer
 /// publishes a handful of broadcasts, so 1,024 announcements leave two
@@ -147,10 +143,11 @@ pub(crate) async fn dial_session(
 /// moq's defaults, since they carry many publishers.
 ///
 /// The bounds hold per session, for every peer whatever its grant, so a
-/// trusted peer with a wide grant hits them too. They do not cap how many
-/// sessions a peer, or all peers together, may open. moq applies the byte
-/// bound only on moq-lite-07, the one version the iroh transport speaks; a
-/// transport on another version would keep the count bound alone.
+/// trusted peer with a wide grant hits them too.
+/// [`NodeConfig::with_max_sessions`](crate::NodeConfig::with_max_sessions)
+/// caps how many sessions peers may open. moq applies the byte bound only on
+/// moq-lite-07, the one version the iroh transport speaks; a transport on
+/// another version would keep the count bound alone.
 pub(crate) fn peer_limits() -> moq_net::session::Limits {
     let mut limits = moq_net::session::Limits::default();
     limits.announces = 1_024;
@@ -161,30 +158,26 @@ pub(crate) fn peer_limits() -> moq_net::session::Limits {
 
 /// Completes the MoQ handshake as the client, over a transport this node dialed.
 ///
-/// Offers `publish` to the peer within what `auth` authorizes and, if given,
-/// writes what the peer announces to `subscriber`. With `media_relay_role`
-/// set, the SETUP path carries
+/// Offers the node's served table to the peer within what `auth` authorizes,
+/// and writes what the peer announces to the route table. In the node's
+/// media relay role the SETUP path carries
 /// [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE), so the peer offers
 /// only what a media relay may pass on. Fails with
 /// [`moq_net::Error::Timeout`] after [`transport::HANDSHAKE_TIMEOUT`], as the
 /// accepting side does.
 pub(crate) async fn client_handshake(
+    shared: &Shared,
     transport: transport::Transport,
     options: &ConnectOpts,
-    media_relay_role: bool,
     peer: EndpointId,
-    publish: &origin::Consumer,
-    subscriber: Option<origin::Producer>,
     auth: auth::Handle,
 ) -> Result<(moq_net::Session, moq_net::Driver), moq_net::Error> {
     let mut client = moq_net::Client::new()
-        .with_publisher(publish.clone())
+        .with_publisher(served(&shared.table, origin::Link::Peer))
+        .with_subscriber(subscriber(shared))
         .with_peer_node(node_id(&peer))
-        .with_limits(peer_limits())
+        .with_limits(shared.session_limits)
         .with_auth(auth);
-    if let Some(subscriber) = subscriber {
-        client = client.with_subscriber(subscriber);
-    }
     if let Some(cost) = options.cost {
         client = client.with_cost(cost);
     }
@@ -195,7 +188,7 @@ pub(crate) async fn client_handshake(
     {
         client = client.with_token(token);
     }
-    if media_relay_role {
+    if shared.media_relay_role {
         let mut url = url::Url::parse("moqt://iroh/").expect("a valid URL");
         url.query_pairs_mut().append_pair(
             moq_ext_access::ROLE_QUERY_KEY,
