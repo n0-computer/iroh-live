@@ -2758,8 +2758,9 @@ async fn a_token_for_every_path_is_refused() {
 /// A token in a peer area declared with `--peer-area` publishes there only at the holder's spot, and one above it is refused.
 ///
 /// A JWT for the area's root keeps the holder's spot and never another
-/// publisher's, and a browser, which has no spot, publishes nothing there. A
-/// JWT for a prefix above the area is refused, its part beside the area too.
+/// publisher's, and a browser, which has no spot, publishes nothing there
+/// while its session publishes beside the area. A JWT for a prefix above the
+/// area is refused, its part beside the area too.
 #[tokio::test]
 async fn a_token_in_a_declared_peer_area_keeps_the_spot_and_one_above_it_is_refused() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2785,8 +2786,10 @@ async fn a_token_in_a_declared_peer_area_keeps_the_spot_and_one_above_it_is_refu
     );
     holder.shutdown().await;
 
-    let browser = spot(victim, "browser");
-    let _browser = browser_publishing(&relay, &browser, &token).await;
+    let (browser, outside) = (spot(victim, "browser"), "browsers/a".to_owned());
+    let with_outside = jwt(&keys, claims(&["studio/a", "browsers"], &[""]));
+    let _browser = browser_publishing_each(&relay, &[&browser, &outside], &with_outside).await;
+    routed(&origin.consume(), &outside).await;
     assert!(
         !routed_soon(origin, &browser).await,
         "a browser's JWT published in the declared peer area"
@@ -2797,7 +2800,8 @@ async fn a_token_in_a_declared_peer_area_keeps_the_spot_and_one_above_it_is_refu
     let _own = publish_at(&holder, &own);
     let _beside = publish_at(&holder, &beside);
     let above = jwt(&keys, claims(&["studio"], &[""]));
-    let _link = attach_with_token(&holder, &relay, Some(above));
+    let link = attach_with_token(&holder, &relay, Some(above));
+    status_becomes(&link, MediaRelayStatus::Refused(Refusal::Unauthorized)).await;
     for path in [own, beside] {
         assert!(
             !routed_soon(origin, &path).await,

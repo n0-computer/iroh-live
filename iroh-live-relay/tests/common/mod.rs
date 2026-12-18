@@ -484,15 +484,29 @@ pub(crate) async fn browser_publishing(
     path: &str,
     token: &str,
 ) -> Box<dyn std::any::Any> {
+    browser_publishing_each(relay, &[path], token).await
+}
+
+/// Dials `relay` as a browser that publishes each of `paths` over one session with `token`, and returns what holds the session.
+pub(crate) async fn browser_publishing_each(
+    relay: &TestRelay,
+    paths: &[&str],
+    token: &str,
+) -> Box<dyn std::any::Any> {
     let browser = moq_tokio::origin::spawn();
-    let route = browser
-        .route(path, origin::RouteOptions::default())
-        .expect("broadcast");
+    let routes: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            browser
+                .route(*path, origin::RouteOptions::default())
+                .expect("broadcast")
+        })
+        .collect();
     let mut url = relay.url();
     url.query_pairs_mut().append_pair("jwt", token);
     let connection = noq_client().with_publisher(browser.consume()).connect(url);
     let session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;
-    Box::new((browser, route, session))
+    Box::new((browser, routes, session))
 }
 
 /// Returns the config of a relay with a public area: sessions without a token read and publish under `demo/`.
