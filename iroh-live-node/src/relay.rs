@@ -153,8 +153,11 @@ impl MediaRelayConfig {
     ///
     /// - serves reads that name a publisher, such as a ticket's, with
     ///   [`Via::Any`](crate::Via::Any) and [`Via::Relays`](crate::Via::Relays),
-    ///   if the [mode](Self::with_mode) reads from it. Where a peer group
-    ///   lives, it serves only a current member's path.
+    ///   if the [mode](Self::with_mode) reads from it. Inside a peer area it
+    ///   serves such a read only in a spot, and where a peer group lives only
+    ///   in a current member's. In a reserved prefix and at the prefix of a
+    ///   peer area per group, such as `rooms`, it serves none, since no peer
+    ///   publishes there.
     /// - is offered this node's publications for a peer group whose root lies
     ///   there, and forwards them to the peers it admits, if the mode
     ///   publishes to it.

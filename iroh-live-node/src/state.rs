@@ -800,9 +800,11 @@ impl State {
     /// A direct session serves what its session grant lets it publish, which
     /// the cut keeps to the owner in a spot, and to members where a peer group
     /// lives. A media relay serves a read that names a publisher only where it
-    /// is trusted for the path, inside a peer area only a spot's path, since
-    /// a media relay's cut vouches for nobody elsewhere there, and where a
-    /// peer group lives only a member's path. It serves a read without a
+    /// is trusted for the path, and only in a spot or where the path lies
+    /// neither in nor above a declaration: no peer publishes into this node
+    /// in a reserved prefix or above a peer area, and inside a peer area a
+    /// media relay's cut vouches for nobody outside a spot. Where a peer group
+    /// lives, it serves only a member's path. It serves a read without a
     /// publisher outside groups' peer areas.
     pub(crate) fn may_serve(&self, id: LinkId, path: &Path, relays: Relays) -> bool {
         let Some(link) = self.links.get(&id) else {
@@ -818,7 +820,7 @@ impl State {
                         Relays::Trusted => {
                             let owner = self.owner_of(path);
                             trusted.matches(path.as_str())
-                                && (owner.is_some() || !self.areas.in_area(path.as_str()))
+                                && (owner.is_some() || self.areas.is_outside(path.as_str()))
                                 && self.peer_group_at(path).is_none_or(|(_, peer_group)| {
                                     owner.is_some_and(|owner| peer_group.members.contains(&owner))
                                 })
@@ -1502,7 +1504,10 @@ mod tests {
     /// A trusted media relay serves a read with a publisher inside a peer area only at a spot, its root included.
     #[test]
     fn a_trusted_relay_serves_a_peer_area_only_at_a_spot() {
-        let member = SecretKey::generate().public();
+        let (member, outsider) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
         let mut state = State::default();
         add(&mut state, LinkId(1), trusted_relay("live"));
         add(&mut state, LinkId(2), trusted_relay("groups"));
@@ -1526,9 +1531,35 @@ mod tests {
                 "{spotless}"
             );
         }
-        // Where a peer group lives, a member's spot root is a member's path.
+        // Where a peer group lives, a member's spot root is a member's path,
+        // and an outsider's is not.
         add_peer_group(&mut state, &[member]);
         assert!(state.may_serve(LinkId(2), &spots[2].1, Relays::Trusted));
+        let outsiders = path(format!("groups/party/{outsider}"));
+        assert!(!state.may_serve(LinkId(2), &outsiders, Relays::Trusted));
+    }
+
+    /// A trusted media relay serves no read with a publisher in a reserved prefix or at the prefix of a peer area per group.
+    ///
+    /// No peer publishes into the node there, so a broadcast a media relay
+    /// serves there is never the named publisher's. A read without a
+    /// publisher still takes the media relay.
+    #[test]
+    fn a_trusted_relay_serves_no_read_with_a_publisher_where_no_peer_publishes() {
+        let areas = PeerAreas::default()
+            .with_area(crate::PeerArea::per_group(
+                "groups".parse().expect("a prefix"),
+            ))
+            .and_then(|areas| areas.with_reserved("admin".parse().expect("a prefix")))
+            .expect("apart from live");
+        let mut state = State::new(areas);
+        add(&mut state, LinkId(1), trusted_relay("admin"));
+        add(&mut state, LinkId(2), trusted_relay("groups"));
+        for (id, path) in [(LinkId(1), "admin/keys"), (LinkId(2), "groups")] {
+            let path = Path::new(path).expect("a path");
+            assert!(!state.may_serve(id, &path, Relays::Trusted), "{path}");
+            assert!(state.may_serve(id, &path, Relays::Any), "{path}");
+        }
     }
 
     /// A read that names a publisher takes only the media relays trusted for its path; one without a publisher takes any outside groups' peer areas.

@@ -411,9 +411,9 @@ impl PeerAreas {
         Ok(kept)
     }
 
-    /// Reports whether `path` lies at or inside a peer area, such as `live` or `rooms/abc`.
-    pub(crate) fn in_area(&self, path: &str) -> bool {
-        matches!(self.place(path), Place::Area { .. })
+    /// Reports whether `path` lies neither in nor above a declaration, such as `spaces/board`.
+    pub(crate) fn is_outside(&self, path: &str) -> bool {
+        matches!(self.place(path), Place::Outside)
     }
 
     /// Reports whether `path` lies at or inside a group's peer area, such as `rooms/abc`.
@@ -855,11 +855,20 @@ mod tests {
         assert!(areas.in_group_area("rooms/abc/x"));
         assert!(!areas.in_group_area(&format!("live/{peer}/cam")));
         assert!(!areas.in_group_area("rooms"));
-        for path in ["live", "live/x/cam", "rooms/abc", "studio/a/x"] {
-            assert!(areas.in_area(path), "{path}");
+        for path in [
+            "live",
+            "live/x/cam",
+            "rooms/abc",
+            "studio/a/x",
+            "rooms",
+            "studio",
+            "admin",
+            "admin/x",
+        ] {
+            assert!(!areas.is_outside(path), "{path}");
         }
-        for path in ["rooms", "studio", "admin/x", "elsewhere"] {
-            assert!(!areas.in_area(path), "{path}");
+        for path in ["elsewhere", "studio/b", "administration"] {
+            assert!(areas.is_outside(path), "{path}");
         }
     }
 

@@ -697,9 +697,14 @@ impl Node {
     ///
     /// - If the path lies in another peer's spot, the read fails with
     ///   [`Error::PublisherMismatch`].
-    /// - Otherwise the read lets the ticket's publisher publish the path, and
-    ///   the paths beneath it, while it reads, and takes the publisher's own
-    ///   sessions and the media relays
+    /// - If it lies inside a peer area in no spot, such as `live/x/cam`, in a
+    ///   reserved prefix, or above a peer area, such as `rooms`, no peer
+    ///   publishes there, so the read takes no media relay and fails unless
+    ///   the ticket names this node.
+    /// - Otherwise, in the publisher's spot or where the path lies neither in
+    ///   nor above a peer area or reserved prefix, the read lets the ticket's
+    ///   publisher publish the path, and the paths beneath it, while it reads,
+    ///   and takes the publisher's own sessions and the media relays
     ///   [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the path.
     ///   Outside every peer area no media relay is trusted by default, so the
     ///   read goes over the publisher's sessions, and with

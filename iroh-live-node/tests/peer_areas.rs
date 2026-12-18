@@ -295,6 +295,69 @@ async fn a_read_never_takes_a_relay_for_another_peers_spot_root() {
     }
 }
 
+/// A ticket read takes no media relay in a reserved prefix or at the prefix of a peer area per group, even one trusted there.
+///
+/// No peer publishes into bob at `admin/keys`, which bob reserves, nor at
+/// exactly `rooms` beside `rooms/{group}/{peer}`, so a broadcast a media
+/// relay serves there is never alice's. A ticket that names alice for
+/// either path fails over media relays with no route, and over alice's
+/// session as not granted, while a read without a publisher reads the same
+/// paths through the relay.
+#[tokio::test]
+#[traced_test]
+async fn a_ticket_read_takes_no_relay_where_no_peer_publishes() {
+    let paths = ["admin/keys", "rooms"];
+    let relay = Peer::spawn().await;
+    let _forged: Vec<_> = paths
+        .into_iter()
+        .map(|path| publish(&relay.node, path, Audience::Granted).expect("publish"))
+        .collect();
+    let areas = PeerAreas::default()
+        .with_area(PeerArea::per_group(prefix("rooms")))
+        .and_then(|areas| areas.with_reserved(prefix("admin")))
+        .expect("apart from live");
+    let bob = Peer::bare(
+        NodeConfig::default()
+            .with_peer_areas(areas)
+            .expect("declares live"),
+    )
+    .await;
+    let alice = Peer::spawn().await;
+    let link = attach(&bob.node, &relay, &["admin", "rooms"]);
+
+    for path in paths {
+        let read = step(
+            "bob reads the path without a publisher",
+            bob.node.subscribe(path).via(Via::Relays),
+        )
+        .await
+        .expect("subscribe");
+        assert_eq!(
+            read.serving_link().map(|serving| serving.id),
+            Some(link.id()),
+            "{path}"
+        );
+        let ticket = BroadcastTicket::at(alice.id(), Path::new(path).expect("a path"));
+        let err = step(
+            "bob reads alice's ticket from relays",
+            bob.node.subscribe_ticket(&ticket).via(Via::Relays),
+        )
+        .await
+        .expect_err("no media relay vouches for alice here");
+        assert!(matches!(err, Error::NoRoute { .. }), "{path}: {err:#}");
+        let err = step(
+            "bob reads alice's ticket",
+            bob.node.subscribe_ticket(&ticket),
+        )
+        .await
+        .expect_err("alice may not publish here");
+        assert!(matches!(err, Error::NotGranted { .. }), "{path}: {err:#}");
+    }
+    for node in [bob, alice, relay] {
+        node.shutdown().await;
+    }
+}
+
 /// An untrusted media relay's announcements in an ungrouped peer area or a reserved prefix never enter the table.
 #[tokio::test]
 #[traced_test]

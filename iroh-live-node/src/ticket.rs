@@ -30,7 +30,8 @@ const SELF_SEGMENT: &str = "~";
 ///
 /// [`Node::subscribe_ticket`](crate::Node::subscribe_ticket) lets the
 /// ticket's peer publish the path while the read lives, if the path lies in
-/// the peer's spot or outside every peer area of the reading node.
+/// the peer's spot or neither in nor above a peer area or reserved prefix of
+/// the reading node.
 ///
 /// # Examples
 ///

@@ -72,8 +72,10 @@ const RELAY_GRACE: Duration = Duration::from_secs(5);
 /// bring that publisher's broadcast. A media relay serves a read that names
 /// a publisher only where the node trusts it for the path (see
 /// [`MediaRelayConfig::with_trusted_prefix`](crate::MediaRelayConfig::with_trusted_prefix)),
-/// and where a peer group lives only for a current member's path. A read
-/// without a publisher takes any media relay outside groups' peer areas.
+/// only in a spot or where the path lies neither in nor above a peer area or
+/// reserved prefix, and where a peer group lives only for a current member's
+/// path. A read without a publisher takes any media relay outside groups'
+/// peer areas.
 ///
 /// Every read then has one outcome:
 ///
@@ -81,8 +83,9 @@ const RELAY_GRACE: Duration = Duration::from_secs(5);
 ///   publisher. `from(owner)` changes nothing, and `from(other)` fails with
 ///   [`Error::PublisherMismatch`].
 /// - Inside a peer area but in no spot, such as at `live` or `live/x/cam`,
-///   a read that names a publisher takes no media relay, since no media
-///   relay's cut vouches for a publisher there.
+///   in a reserved prefix, or above a peer area, such as at `rooms` beside
+///   `rooms/{group}/{peer}`, no peer publishes into this node, so a read
+///   that names a publisher takes no media relay.
 /// - With a publisher, [`Via::Direct`] reads over its sessions only,
 ///   [`Via::Relays`] over trusted media relays only, and [`Via::Any`] over
 ///   both. In an ungrouped peer area, such as `live`, [`Via::Any`] follows
@@ -185,14 +188,20 @@ impl<'a> SubscribeBuilder<'a> {
     /// Requires that `publisher` published the broadcast, and makes it the peer the read dials.
     ///
     /// In a spot the owner is the publisher, and naming another peer fails
-    /// with [`Error::PublisherMismatch`]. Outside every peer area, such as
-    /// `spaces/board`, any peer whose grant covers the path may publish
-    /// there, so the read goes over `publisher`'s sessions and the media
-    /// relays trusted for the path only. While the read lives, `publisher`
-    /// may publish the path and the paths beneath it into this node, in its
-    /// own spot or outside every peer area, whatever the node's policy
+    /// with [`Error::PublisherMismatch`]. Where the path lies neither in nor
+    /// above a peer area or reserved prefix, such as `spaces/board`, any peer
+    /// whose grant covers the path may publish there, so the read goes over
+    /// `publisher`'s sessions and the media relays trusted for the path only.
+    /// In both cases, while the read lives, `publisher` may publish the path
+    /// and the paths beneath it into this node, whatever the node's policy
     /// grants. A publisher that forwards the broadcasts of other peers
-    /// vouches for what it serves. [`Via`] lists every outcome.
+    /// vouches for what it serves.
+    ///
+    /// No peer publishes inside a peer area in no spot, such as at `live` or
+    /// `live/x/cam`, in a reserved prefix, or above a peer area, such as at
+    /// `rooms` beside `rooms/{group}/{peer}`. There the read lets `publisher`
+    /// publish nothing and takes no media relay, so a read of another peer
+    /// fails. [`Via`] lists every outcome.
     pub fn from(mut self, publisher: EndpointId) -> Self {
         self.publisher = Some(publisher);
         self
