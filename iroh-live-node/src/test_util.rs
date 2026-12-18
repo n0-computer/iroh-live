@@ -202,14 +202,9 @@ impl TestNode {
 #[must_use]
 pub fn with_groups(config: NodeConfig) -> NodeConfig {
     let groups = PeerArea::per_group("groups".parse().expect("a prefix"));
-    let areas = config
-        .peer_areas
-        .clone()
-        .with_area(groups)
-        .expect("groups lies apart from the other peer areas");
     config
-        .with_peer_areas(areas)
-        .expect("the home area stays declared")
+        .with_peer_area(groups)
+        .expect("groups lies apart from the other peer areas")
 }
 
 /// A claim that [`claim`] took, which lets its peer publish its path until it drops.

@@ -20,7 +20,7 @@ use iroh_live::media::{
 };
 use iroh_live_node::{
     Audience, Error, LinkKind, MediaRelayConfig, MediaRelayMode, MediaRelayStatus, PeerArea,
-    PeerAreas, Refusal, Via,
+    Refusal, Via,
     test_util::{TIMEOUT, TestNode, announcement, endpoint, retracted, step},
 };
 use iroh_live_relay::{
@@ -1688,12 +1688,9 @@ fn trusted_with_room_token(relay: &TestRelay, keys: &KeySet, room: &str) -> Medi
 /// Binds a node that declares the rooms peer area, as a rooms node does.
 async fn room_node() -> (iroh::Endpoint, iroh_live::Node) {
     let endpoint = endpoint().await;
-    let areas = PeerAreas::default()
-        .with_area(PeerArea::per_group(prefix("rooms")))
-        .expect("apart from live");
     let config = iroh_live::NodeConfig::default()
-        .with_peer_areas(areas)
-        .expect("declares live");
+        .with_peer_area(PeerArea::per_group(prefix("rooms")))
+        .expect("apart from live");
     (endpoint.clone(), iroh_live::Node::new(endpoint, config))
 }
 

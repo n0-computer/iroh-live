@@ -13,7 +13,7 @@ use iroh_live::{
     rooms::{Room, RoomService, RoomTicket},
 };
 use iroh_live_node::{
-    NodeConfig, PeerAreas,
+    NodeConfig,
     test_util::{TIMEOUT, TestNode, step},
 };
 use moq_net::SessionError;
@@ -22,12 +22,9 @@ use n0_watcher::Watcher as _;
 
 /// Spawns a node with rooms on the default config and the rooms peer area, which is all rooms need.
 async fn spawn() -> (TestNode, RoomService) {
-    let areas = PeerAreas::default()
-        .with_area(RoomService::peer_area())
-        .expect("apart from live");
     let config = NodeConfig::default()
-        .with_peer_areas(areas)
-        .expect("declares live");
+        .with_peer_area(RoomService::peer_area())
+        .expect("apart from live");
     let mut rooms = None;
     let test = TestNode::spawn_with(config, |node, router| {
         rooms

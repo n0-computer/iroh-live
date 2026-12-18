@@ -4,7 +4,7 @@
 
 pub(crate) use iroh_live_node::test_util::TIMEOUT;
 use iroh_live_node::{
-    Grant, NodeConfig, PeerAreas,
+    Grant, NodeConfig,
     policy::Open,
     test_util::{TestNode, step},
 };
@@ -44,10 +44,9 @@ impl Peer {
 
     /// Spawns a peer with `config`, which declares the rooms peer area beside `live/{peer}`.
     async fn spawn_with(config: NodeConfig) -> Self {
-        let areas = PeerAreas::default()
-            .with_area(RoomService::peer_area())
+        let config = config
+            .with_peer_area(RoomService::peer_area())
             .expect("apart from live");
-        let config = config.with_peer_areas(areas).expect("declares live");
         let mut rooms = None;
         let test = TestNode::spawn_with(config, |node, router| {
             rooms

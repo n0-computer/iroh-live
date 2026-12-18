@@ -240,12 +240,9 @@ async fn a_read_never_takes_a_relay_for_another_peers_spot_root() {
         .into_iter()
         .map(|path| publish(&relay.node, path, Audience::Granted).expect("publish"))
         .collect();
-    let areas = PeerAreas::default()
-        .with_area(PeerArea::per_group(prefix("rooms")))
-        .expect("apart from live");
     let config = NodeConfig::default()
-        .with_peer_areas(areas)
-        .expect("declares live");
+        .with_peer_area(PeerArea::per_group(prefix("rooms")))
+        .expect("apart from live");
     let bob = Peer::bare(config).await;
     let link = attach(&bob.node, &relay, &["rooms"]);
     for path in [&live_root, &room_root, &spotless] {

@@ -136,18 +136,17 @@ impl RoomService {
     ///
     /// Each room is a group in it, so a member publishes only at its spot
     /// `rooms/<room id>/<member id>`. `iroh_live::RoomsNode` declares it, and
-    /// another node declares it with [`NodeConfig::with_peer_areas`].
+    /// another node declares it with [`NodeConfig::with_peer_area`].
     ///
-    /// [`NodeConfig::with_peer_areas`]: iroh_live_node::NodeConfig::with_peer_areas
+    /// [`NodeConfig::with_peer_area`]: iroh_live_node::NodeConfig::with_peer_area
     ///
     /// # Examples
     ///
     /// ```
-    /// use iroh_live_node::{NodeConfig, PeerAreas};
+    /// use iroh_live_node::NodeConfig;
     /// use iroh_live_rooms::RoomService;
     ///
-    /// let areas = PeerAreas::default().with_area(RoomService::peer_area())?;
-    /// let config = NodeConfig::default().with_peer_areas(areas)?;
+    /// let config = NodeConfig::default().with_peer_area(RoomService::peer_area())?;
     /// # drop(config);
     /// # Ok::<_, iroh_live_node::Error>(())
     /// ```
@@ -417,18 +416,15 @@ impl ProtocolHandler for Handler {
 #[cfg(test)]
 mod tests {
     use iroh::{Endpoint, protocol::Router};
-    use iroh_live_node::{NodeConfig, PeerAreas};
+    use iroh_live_node::NodeConfig;
 
     use super::*;
 
     /// Returns a node on `endpoint` that declares the rooms peer area.
     fn rooms_node(endpoint: Endpoint) -> Node {
-        let areas = PeerAreas::default()
-            .with_area(RoomService::peer_area())
-            .expect("apart from live");
         let config = NodeConfig::default()
-            .with_peer_areas(areas)
-            .expect("declares live");
+            .with_peer_area(RoomService::peer_area())
+            .expect("apart from live");
         Node::new(endpoint, config)
     }
 

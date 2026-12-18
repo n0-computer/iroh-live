@@ -55,15 +55,14 @@ use crate::{
 /// ```no_run
 /// # async fn run(endpoint: iroh::Endpoint, members: Vec<iroh::EndpointId>)
 /// # -> Result<(), Box<dyn std::error::Error>> {
-/// use iroh_live_node::{Node, NodeConfig, PeerArea, PeerAreas, Publication};
+/// use iroh_live_node::{Node, NodeConfig, Publication};
 ///
-/// let areas = PeerAreas::default().with_area("groups/{group}/{peer}".parse()?)?;
-/// let node = Node::new(endpoint, NodeConfig::default().with_peer_areas(areas)?);
+/// let config = NodeConfig::default().with_peer_area("groups/{group}/{peer}".parse()?)?;
+/// let node = Node::new(endpoint, config);
 /// let group = node.peer_group("groups/party")?;
 /// group.set_members(members);
 /// // groups/party/<this node's id>/cam, to the members only.
 /// let _cam: Publication = group.publish("cam").build()?;
-/// # let _ = PeerArea::default();
 /// # Ok(())
 /// # }
 /// ```

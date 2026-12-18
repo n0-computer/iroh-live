@@ -192,6 +192,16 @@ impl NodeConfig {
         Ok(self)
     }
 
+    /// Returns this configuration with `area` declared beside the current declarations.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`PeerAreas::with_area`] does.
+    pub fn with_peer_area(mut self, area: PeerArea) -> Result<Self, Error> {
+        self.peer_areas = self.peer_areas.with_area(area)?;
+        Ok(self)
+    }
+
     /// Returns this configuration with `<prefix>/{peer}` as the home area, `live` by default, and declares it.
     ///
     /// [`Node::publish`] puts `name` at `<prefix>/<this node>/<name>`, and

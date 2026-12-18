@@ -751,13 +751,10 @@ async fn a_jwt_dialed_at_a_room_publishes_in_no_room() {
         .with_publish(["live".parse::<moq_auth::Prefix>().expect("a prefix")])
         .with_subscribe([moq_auth::Prefix::all()]);
     let token = keys.sign(&live).expect("signed");
-    let rooms = PeerAreas::default()
-        .with_area(PeerArea::per_group("rooms".parse().expect("a prefix")))
-        .expect("apart from live");
     let config = NodeConfig::default()
         .with_policy(Verify::new(JwtVerifier::new(keys)))
-        .with_peer_areas(rooms)
-        .expect("declares live");
+        .with_peer_area(PeerArea::per_group("rooms".parse().expect("a prefix")))
+        .expect("apart from live");
     let alice = Peer::bare(config).await;
     let bob = Peer::spawn().await;
 
