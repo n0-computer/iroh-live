@@ -8,7 +8,7 @@ use std::{
 };
 
 use common::{Peer, dial_refused, has_session_with, live, publish, routed, step};
-use iroh::{EndpointId, SecretKey};
+use iroh::SecretKey;
 use iroh_live_node::{
     Audience, BroadcastTicket, Error, Grant, LinkKind, MediaRelayConfig, MediaRelayLink, Node,
     NodeConfig, PeerArea, PeerAreas, Via,
@@ -151,7 +151,8 @@ async fn a_grant_at_a_peer_area_keeps_the_spot_and_one_beside_it_stays_whole() {
 /// Alice never runs a node. Carol, whom bob's policy grants `studio`,
 /// announces `studio/main` directly, and an untrusted media relay announces
 /// it too, yet neither serves a read of alice's ticket, with either `Via`.
-/// Only the media relay trusted for `studio` does.
+/// Reads that start while only those routes exist wait for the media relay
+/// trusted for `studio`, and resolve over its link once it serves the path.
 #[tokio::test]
 #[traced_test]
 async fn a_ticket_read_never_takes_an_untrusted_route() {
@@ -181,26 +182,29 @@ async fn a_ticket_read_never_takes_an_untrusted_route() {
     .expect_err("no trusted media relay");
     assert!(matches!(err, Error::NoRoute { .. }), "{err:#}");
 
+    // A read that took carol's or the untrusted relay's route would resolve
+    // over that link before the trusted relay serves anything.
     let link = attach(&bob.node, &trusted, &["studio"]);
-    for via in [Via::Any, Via::Relays] {
-        let read = tokio::time::timeout(
-            Duration::from_secs(2),
-            bob.node.subscribe_ticket(&ticket).via(via),
-        )
-        .await;
+    let waiting: Vec<_> = [Via::Any, Via::Relays]
+        .into_iter()
+        .map(|via| {
+            let read = bob.node.subscribe_ticket(&ticket).via(via).into_future();
+            (via, tokio::spawn(read))
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for (via, read) in &waiting {
         assert!(
-            !matches!(read, Ok(Ok(_))),
-            "{via:?}: an untrusted route served the ticket"
+            !read.is_finished(),
+            "{via:?}: resolved before a trusted route"
         );
     }
     let _copy = publish(&trusted.node, "studio/main", Audience::Granted).expect("publish");
-    for via in [Via::Any, Via::Relays] {
-        let read = step(
-            "bob reads alice's ticket through the trusted relay",
-            bob.node.subscribe_ticket(&ticket).via(via),
-        )
-        .await
-        .expect("subscribe");
+    for (via, read) in waiting {
+        let read = step("bob reads alice's ticket through the trusted relay", read)
+            .await
+            .expect("the read task")
+            .expect("subscribe");
         let serving = read.serving_link().expect("a serving link");
         assert_eq!(serving.id, link.id(), "{via:?}");
         assert_eq!(serving.kind, LinkKind::Relay, "{via:?}");
@@ -436,11 +440,22 @@ async fn attach_refuses_a_trusted_prefix_above_a_declaration_or_inside_a_whole_a
     node.shutdown().await;
 }
 
-/// A claim holds in the peer's own spot and outside every peer area, and covers the paths beneath it.
+/// A claim above a peer area, at an area's root, in a reserved prefix or in another peer's spot holds nothing.
+///
+/// A claim in the peer's own spot, its root included, or outside every
+/// declaration holds, and covers the paths beneath it.
 #[tokio::test]
 #[traced_test]
 async fn a_claim_above_a_peer_area_holds_nothing() {
-    let bob = Peer::bare(NodeConfig::default()).await;
+    let areas = studio_areas()
+        .with_reserved(prefix("admin"))
+        .expect("apart");
+    let bob = Peer::bare(
+        NodeConfig::default()
+            .with_peer_areas(areas)
+            .expect("declares live"),
+    )
+    .await;
     let alice = Peer::bare(NodeConfig::default()).await;
     step("alice dials bob", alice.node.connect(bob.id()))
         .await
@@ -450,39 +465,55 @@ async fn a_claim_above_a_peer_area_holds_nothing() {
         common::session_with(&bob.node, alice.id()),
     )
     .await;
-    let other: EndpointId = SecretKey::generate().public();
-    let path = |text: &str| Path::new(text).expect("a path");
+    let (own, other) = (alice.id(), SecretKey::generate().public());
+    let claims = |paths: &[String]| -> Vec<_> {
+        paths
+            .iter()
+            .map(|text| {
+                let path = Path::new(text).expect("a path");
+                claim(&bob.node, own, &path).expect("a claim")
+            })
+            .collect()
+    };
+    let refused = [
+        "studio/main/hd".to_owned(),
+        format!("studio/a/{own}/cam"),
+        format!("live/{own}/cam"),
+        format!("live/{other}/cam"),
+        "admin/keys".to_owned(),
+    ];
 
-    let _above = claim(&bob.node, alice.id(), &path("live")).expect("a claim that holds nothing");
-    let _other = claim(&bob.node, alice.id(), &path(&format!("live/{other}/cam")))
-        .expect("a claim that holds nothing");
+    let _nothing = claims(&[
+        "studio".to_owned(),
+        "live".to_owned(),
+        "admin/keys".to_owned(),
+        format!("live/{other}/cam"),
+    ]);
     let grant = session.grant();
-    assert!(
-        !grant.allows_publish(&format!("live/{other}/cam")),
-        "{grant:?}"
-    );
-    assert!(
-        !grant.allows_publish(&format!("live/{}/cam", alice.id())),
-        "{grant:?}"
-    );
+    for path in &refused {
+        assert!(!grant.allows_publish(path), "{path}: {grant:?}");
+    }
 
-    let _studio = claim(&bob.node, alice.id(), &path("studio")).expect("a claim");
-    let _own = claim(
-        &bob.node,
-        alice.id(),
-        &path(&format!("live/{}", alice.id())),
-    )
-    .expect("a claim");
+    let _held = claims(&[
+        "elsewhere".to_owned(),
+        format!("live/{own}"),
+        format!("studio/a/{own}"),
+    ]);
     let grant = session.grant();
-    assert!(grant.allows_publish("studio/main/hd"), "{grant:?}");
-    assert!(
-        grant.allows_publish(&format!("live/{}/cam", alice.id())),
-        "{grant:?}"
-    );
-    assert!(
-        !grant.allows_publish(&format!("live/{other}/cam")),
-        "{grant:?}"
-    );
+    for path in [
+        "elsewhere/main/hd".to_owned(),
+        format!("live/{own}/cam"),
+        format!("studio/a/{own}/cam"),
+    ] {
+        assert!(grant.allows_publish(&path), "{path}: {grant:?}");
+    }
+    for path in [
+        "studio/main/hd".to_owned(),
+        format!("live/{other}/cam"),
+        "admin/keys".to_owned(),
+    ] {
+        assert!(!grant.allows_publish(&path), "{path}: {grant:?}");
+    }
     for node in [alice, bob] {
         node.shutdown().await;
     }

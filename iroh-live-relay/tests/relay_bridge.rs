@@ -2699,8 +2699,10 @@ async fn a_token_for_the_live_area_publishes_only_at_the_holders_spot() {
 /// A token that publishes every path reaches above the peer areas, so the relay refuses its session.
 ///
 /// The relay never cuts such a grant down to a spot. This holds for a
-/// chain, an iroh client's JWT, a ticket's session and a browser alike, even
-/// where the rest of the grant lies outside the peer areas.
+/// chain, an iroh client's JWT, a ticket's session and a browser that dials
+/// the relay's root alike, even where the rest of the grant lies outside the
+/// peer areas. A browser's grant roots at the path it dials, so the same JWT
+/// at `/demo` grants `demo` alone and is admitted.
 #[tokio::test]
 async fn a_token_for_every_path_is_refused() {
     let _ = tracing_subscriber::fmt::try_init();
@@ -2751,6 +2753,58 @@ async fn a_token_for_every_path_is_refused() {
     );
     drop(broadcast);
     publisher.shutdown().await;
+}
+
+/// A token in a peer area declared with `--peer-area` publishes there only at the holder's spot, and one above it is refused.
+///
+/// A JWT for the area's root keeps the holder's spot and never another
+/// publisher's, and a browser, which has no spot, publishes nothing there. A
+/// JWT for a prefix above the area is refused, its part beside the area too.
+#[tokio::test]
+async fn a_token_in_a_declared_peer_area_keeps_the_spot_and_one_above_it_is_refused() {
+    let _ = tracing_subscriber::fmt::try_init();
+    let keys = signing_keys();
+    let studio: PeerArea = "studio/a/{peer}".parse().expect("a peer area");
+    let mut config = Config::default();
+    config.auth.peer_areas = vec![studio.clone()];
+    let relay = TestRelay::with_config(config).keys(&keys).start().await;
+    let victim = iroh::SecretKey::generate().public();
+    let spot = |peer, name| studio.path_for(peer, name).expect("a path").to_string();
+    let origin = &relay.cluster.origin;
+
+    let (_endpoint, holder) = relay_node().await;
+    let (own, forged) = (spot(holder.id(), "cam"), spot(victim, "cam"));
+    let _own = publish_at(&holder, &own);
+    let _forged = publish_at(&holder, &forged);
+    let token = jwt(&keys, claims(&["studio/a"], &[""]));
+    let _link = attach_with_token(&holder, &relay, Some(token.clone()));
+    routed(&origin.consume(), &own).await;
+    assert!(
+        !routed_soon(origin, &forged).await,
+        "a token for the area published at another peer's spot"
+    );
+    holder.shutdown().await;
+
+    let browser = spot(victim, "browser");
+    let _browser = browser_publishing(&relay, &browser, &token).await;
+    assert!(
+        !routed_soon(origin, &browser).await,
+        "a browser's JWT published in the declared peer area"
+    );
+
+    let (_endpoint, holder) = relay_node().await;
+    let (own, beside) = (spot(holder.id(), "cam"), "studio/main".to_owned());
+    let _own = publish_at(&holder, &own);
+    let _beside = publish_at(&holder, &beside);
+    let above = jwt(&keys, claims(&["studio"], &[""]));
+    let _link = attach_with_token(&holder, &relay, Some(above));
+    for path in [own, beside] {
+        assert!(
+            !routed_soon(origin, &path).await,
+            "a token above the declared peer area was admitted at {path}"
+        );
+    }
+    holder.shutdown().await;
 }
 
 /// Returns the config of a private relay that takes a custom iroh policy, where clients publish at their own paths.
