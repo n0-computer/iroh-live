@@ -124,9 +124,10 @@ impl PeerGroup {
 
     /// Returns a builder that publishes this node's broadcast `name` to the members only.
     ///
-    /// The broadcast goes to `<root>/<this node's id>/<name>`. A media relay
-    /// sees it only if it is
-    /// [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the root.
+    /// The broadcast goes to `<root>/<this node's id>/<name>`, and takes no
+    /// other [audience](PublishBuilder::audience). A media relay sees it only
+    /// if it is [trusted](crate::MediaRelayConfig::with_trusted_prefix) for
+    /// the root.
     pub fn publish(&self, name: &str) -> PublishBuilder<'_> {
         self.inner.node.publish(name).in_peer_group(self)
     }

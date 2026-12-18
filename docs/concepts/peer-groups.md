@@ -18,8 +18,8 @@ it, such as `groups/party`, and the same member list from
 `PeerGroup::set_members`. `Node::peer_group` fails with `NotAGroupPeerArea`
 for a root that is not a group's peer area. A member publishes at
 `<root>/<its id>/<name>` with `group.publish(name)`, and only the members can
-read it. An `.audience(..)` on that builder replaces the peer group, and
-moves the broadcast to the node's home area. Keep the peer group alive as
+read it. That builder takes no other audience: `.audience(..)` with another
+one makes `build` fail with `PeerGroupMismatch`. Keep the peer group alive as
 long as its publications, since they reach nobody once its last handle
 drops:
 

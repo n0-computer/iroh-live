@@ -66,7 +66,7 @@ pub struct PublishBuilder<'a> {
     node: &'a Node,
     place: Place,
     audience: Audience,
-    /// The root of the peer group last chosen as the audience, which then places the name.
+    /// The root of the peer group that places the name, for [`PeerGroup::publish`].
     peer_group: Option<Path>,
 }
 
@@ -101,9 +101,6 @@ impl<'a> PublishBuilder<'a> {
     }
 
     /// Publishes into `peer_group` at `<root>/<this node's id>/<name>`, for [`PeerGroup::publish`].
-    ///
-    /// A later [`audience`](Self::audience) replaces the peer group, and the
-    /// home area places the name again.
     pub(crate) fn in_peer_group(self, peer_group: &PeerGroup) -> Self {
         let mut builder = self.audience(peer_group.audience());
         builder.peer_group = Some(peer_group.root().clone());
@@ -114,11 +111,12 @@ impl<'a> PublishBuilder<'a> {
     ///
     /// [`Publication::set_audience`] changes it later.
     ///
-    /// On a [`PeerGroup::publish`] builder it replaces the peer group, so the
-    /// name goes to this node's spot in its home area.
+    /// On a [`PeerGroup::publish`] builder the broadcast stays under the
+    /// peer group's root, so any other audience makes [`build`](Self::build)
+    /// fail with [`Error::PeerGroupMismatch`], as
+    /// [`Publication::set_audience`] does.
     pub fn audience(mut self, audience: Audience) -> Self {
         self.audience = audience;
-        self.peer_group = None;
         self
     }
 
@@ -709,9 +707,9 @@ mod tests {
         node.shutdown().await;
     }
 
-    /// The audience chosen last places a name: a peer group's root, or the home area.
+    /// The peer group chosen last places a name, and another audience is refused.
     #[tokio::test]
-    async fn the_last_audience_places_the_name() {
+    async fn a_peer_group_builder_keeps_its_root() {
         let node = node(with_groups(NodeConfig::default())).await;
         let (first, second) = (
             node.peer_group("groups/first").expect("a peer group"),
@@ -730,14 +728,15 @@ mod tests {
         assert_eq!(peer_group_at(&node, in_second.path()), Some(second.id()));
 
         let viewer = SecretKey::generate().public();
-        let to_viewer: Publication = node
-            .publish("cam")
-            .in_peer_group(&first)
-            .audience(Audience::peers([viewer]))
-            .build()
-            .expect("publish");
-        assert_eq!(to_viewer.path().as_str(), format!("live/{}/cam", node.id()));
-        assert_eq!(peer_group_at(&node, to_viewer.path()), None);
+        for audience in [Audience::peers([viewer]), Audience::Granted] {
+            let err = node
+                .publish("cam")
+                .in_peer_group(&first)
+                .audience(audience)
+                .build::<broadcast::Producer>()
+                .expect_err("another audience under the root");
+            assert!(matches!(err, Error::PeerGroupMismatch { .. }), "{err:?}");
+        }
         node.shutdown().await;
     }
 

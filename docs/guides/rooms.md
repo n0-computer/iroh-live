@@ -159,9 +159,9 @@ member when its lease runs out.
 
 `Room::publish(name)` returns the publish builder of the room's peer group.
 It puts the broadcast at `rooms/<room id>/<endpoint id>/<name>`, where only
-the room's members can read it. Do not call `.audience(..)` on it: that
-moves the broadcast out of the room, to the node's home area. The room id is derived from the ticket's
-secret, and reveals neither the secret nor the gossip topic.
+the room's members can read it. It takes no other audience: `.audience(..)`
+with another one makes `build` fail with `PeerGroupMismatch`. The room id is
+derived from the ticket's secret, and reveals neither the secret nor the gossip topic.
 `Room::path_for(member, name)` names a member's broadcast. A member that
 leaves or expires loses the path at once. The name stays in this member's
 announcement while the `Publication` lives.

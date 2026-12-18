@@ -209,7 +209,9 @@ impl Room {
     /// [`Publication`](iroh_live_node::Publication) that the builder returns
     /// lives. They read a broadcast built with
     /// [`build_value`](PublishBuilder::build_value) with
-    /// [`member_values`](Self::member_values).
+    /// [`member_values`](Self::member_values). The builder takes no other
+    /// [audience](PublishBuilder::audience): building then fails with
+    /// [`PeerGroupMismatch`](iroh_live_node::Error::PeerGroupMismatch).
     ///
     /// A media relay the node trusts with the room, as the
     /// [crate docs](crate) describe, receives the broadcast too. It serves the
