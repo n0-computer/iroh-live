@@ -408,9 +408,7 @@ mod tests {
 
     #[test]
     fn a_ticket_survives_the_round_trip_through_a_qr_code() {
-        let ticket = PeerArea::default()
-            .ticket_for(iroh::SecretKey::generate().public(), "hello")
-            .expect("a valid broadcast name");
+        let ticket = crate::test_ticket("hello");
         let text = decode(&render(&ticket.to_string())).expect("the code is there to be found");
         assert_eq!(
             text.parse::<BroadcastTicket>()

@@ -119,6 +119,14 @@ fn init_logging(command: &Command) {
         .init();
 }
 
+/// Returns a ticket for broadcast `name` of a random peer in the default home area.
+#[cfg(test)]
+fn test_ticket(name: &str) -> iroh_live::BroadcastTicket {
+    iroh_live::PeerArea::default()
+        .ticket_for(iroh::SecretKey::generate().public(), name)
+        .expect("a valid broadcast name")
+}
+
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};

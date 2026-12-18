@@ -161,15 +161,10 @@ mod tests {
     use moq_net::Prefix;
 
     use super::*;
+    use crate::default_peer_areas;
 
     fn key(seed: u8) -> SecretKey {
         SecretKey::from_bytes(&[seed; 32])
-    }
-
-    fn areas() -> PeerAreas {
-        crate::AuthConfig::default()
-            .peer_areas()
-            .expect("the default peer areas are valid")
     }
 
     fn request(peer: &SecretKey) -> PeerRequest<EndpointId> {
@@ -203,7 +198,7 @@ mod tests {
     }
 
     fn tokens(principals: &[PublicKey], own_paths: bool) -> IrohTokens {
-        IrohTokens::new(None, &config(principals, own_paths), &areas())
+        IrohTokens::new(None, &config(principals, own_paths), &default_peer_areas())
     }
 
     #[test]
@@ -264,7 +259,7 @@ mod tests {
         let principals = [team.public()];
         let mut limited = config(&principals, false);
         limited.auth.max_token_lifetime = Duration::from_secs(7 * 24 * 3600);
-        let verifier = IrohTokens::new(None, &limited, &areas());
+        let verifier = IrohTokens::new(None, &limited, &default_peer_areas());
         verifier
             .verify(
                 &reader_chain(&team, &device, in_hours(7 * 24)),
@@ -357,7 +352,7 @@ mod tests {
         let renewed = long
             .delegate(alice.as_signing_key(), holder, None, in_hours(1))
             .expect("alice holds the chain");
-        IrohTokens::new(None, &limited, &areas())
+        IrohTokens::new(None, &limited, &default_peer_areas())
             .verify(&renewed.to_token(), &request(&alice))
             .expect_err("the first link is valid for longer than the limit");
     }

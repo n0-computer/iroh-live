@@ -246,31 +246,22 @@ async fn read(
     from: EndpointId,
     tx: mpsc::Sender<Message>,
 ) {
-    let Some(mut subscriptions) = subscriptions else {
+    let Some(subscriptions) = subscriptions else {
         return;
     };
     let mut delivered = VecDeque::new();
-    loop {
-        let subscription = tokio::select! {
-            subscription = subscriptions.next() => subscription,
-            () = tx.closed() => return,
-        };
-        let Some(subscription) = subscription else {
+    // A subscription moves to a new broadcast on another session, or when the
+    // member restarts it.
+    let mut broadcasts = subscriptions.broadcasts();
+    while let Some((_, broadcast)) = tokio::select! {
+        broadcast = broadcasts.next() => broadcast,
+        () = tx.closed() => return,
+    } {
+        if let Err(err) = read_broadcast(&broadcast, from, &mut delivered, &tx).await {
+            debug!(peer = %from.fmt_short(), error = %err, "chat read ended");
+        }
+        if tx.is_closed() {
             return;
-        };
-        let mut broadcasts = subscription.broadcasts();
-        // The subscription moves to a new broadcast on another session, or
-        // when the member restarts it.
-        while let Some(broadcast) = tokio::select! {
-            broadcast = broadcasts.next() => broadcast,
-            () = tx.closed() => return,
-        } {
-            if let Err(err) = read_broadcast(&broadcast, from, &mut delivered, &tx).await {
-                debug!(peer = %from.fmt_short(), error = %err, "chat read ended");
-            }
-            if tx.is_closed() {
-                return;
-            }
         }
     }
 }

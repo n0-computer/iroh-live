@@ -271,9 +271,7 @@ pub struct Pulls {
 /// A task holds this, so it never keeps its own set alive.
 #[derive(Clone, derive_more::Debug)]
 struct Shared {
-    /// The relay's peer areas: a pull claims only a path in its ticket's peer's spot.
-    areas: PeerAreas,
-    /// The node that dials publishers.
+    /// The node that dials publishers, with the relay's peer areas.
     node: Node,
     /// Live or dialing pulls, by the publisher and path they pull.
     ///
@@ -415,7 +413,7 @@ impl Pulls {
             .with_media_relay_role()
             .with_policy(policy::Open(Grant::nothing()))
             .with_route_table(cluster.origin.clone())
-            .with_peer_areas(areas.clone())
+            .with_peer_areas(areas)
             .map_err(|err| {
                 e!(Error::AccessConfig {
                     message: format!("the pull node's peer areas: {err}"),
@@ -423,7 +421,6 @@ impl Pulls {
             })?;
         Ok(Self {
             shared: Shared {
-                areas,
                 node: Node::new(endpoint, config),
                 pulls: Arc::new(Mutex::new(HashMap::new())),
                 publishers: Arc::new(Mutex::new(HashMap::new())),
@@ -778,7 +775,8 @@ impl PublisherShare {
         // Elsewhere, such as `demo/<peer>/x`, the publisher would announce
         // where no grant lets it, and a group's spot is for its members.
         if !shared
-            .areas
+            .node
+            .peer_areas()
             .owns_ungrouped_spot(&publisher, ticket.path().as_str())
         {
             return Err(e!(Error::NotOwner {
@@ -838,6 +836,7 @@ mod tests {
     use moq_net::Path;
 
     use super::*;
+    use crate::default_peer_areas;
 
     /// Parses `path`, which must be valid.
     fn path(path: &str) -> Path {
@@ -871,9 +870,7 @@ mod tests {
 
     #[test]
     fn owner_accepts_only_canonical_live_paths() {
-        let areas = crate::AuthConfig::default()
-            .peer_areas()
-            .expect("the default peer areas are valid");
+        let areas = default_peer_areas();
         let owner = |path: &Path| areas.owner_of(path.as_str());
         let peer = iroh::SecretKey::from_bytes(&[3; 32]).public();
         let other = iroh::SecretKey::from_bytes(&[4; 32]).public();

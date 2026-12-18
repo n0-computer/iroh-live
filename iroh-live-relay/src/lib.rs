@@ -436,6 +436,14 @@ fn mime_from_path(path: &str) -> &'static str {
     }
 }
 
+/// Returns the relay's default peer areas, for the crate's tests.
+#[cfg(test)]
+pub(crate) fn default_peer_areas() -> PeerAreas {
+    AuthConfig::default()
+        .peer_areas()
+        .expect("the default peer areas are valid")
+}
+
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};

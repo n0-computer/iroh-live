@@ -6,8 +6,7 @@ use iroh::EndpointId;
 use iroh_live_node::Subscription;
 use iroh_live_rooms::Room;
 use moq_ext_player::RemoteBroadcast;
-use moq_net::broadcast;
-use n0_future::{StreamExt, boxed::BoxStream};
+use n0_future::StreamExt;
 use tracing::{Instrument, debug, info_span};
 
 use crate::network::{sealed, signals};
@@ -59,22 +58,18 @@ impl RoomExt for Room {
     fn remote_broadcast(&self, peer: EndpointId, name: &str) -> RemoteBroadcast {
         let serving = Arc::new(Mutex::new(None::<Subscription>));
         let span = info_span!("watch", peer = %peer.fmt_short(), %name);
-        let subscriptions = n0_future::stream::unfold(
-            self.subscriptions(peer, name),
-            |mut subscriptions| async move {
-                let subscription = subscriptions.next().await?;
-                Some((subscription, subscriptions))
-            },
+        let feed = (
+            self.subscriptions(peer, name).broadcasts(),
+            Serving(serving.clone()),
         );
-        let feed = Feed {
-            subscriptions: Box::pin(subscriptions),
-            broadcasts: None,
-            serving: Serving(serving.clone()),
-        };
-        let feed = n0_future::stream::unfold(feed, move |mut feed| {
+        let feed = n0_future::stream::unfold(feed, move |(mut broadcasts, serving)| {
             async move {
-                let broadcast = feed.next().await?;
-                Some((broadcast, feed))
+                let Some((subscription, broadcast)) = broadcasts.next().await else {
+                    debug!("the member stopped listing the broadcast, or the room was left");
+                    return None;
+                };
+                serving.set(Some(subscription));
+                Some((broadcast, (broadcasts, serving)))
             }
             .instrument(span.clone())
         });
@@ -84,47 +79,6 @@ impl RoomExt for Room {
             serving.as_ref().and_then(Subscription::serving_link)
         }));
         remote
-    }
-}
-
-/// The broadcasts of each of a member's subscriptions in turn.
-struct Feed {
-    subscriptions: BoxStream<Subscription>,
-    /// The broadcasts of the subscription that serves now.
-    broadcasts: Option<BoxStream<broadcast::Consumer>>,
-    serving: Serving,
-}
-
-impl Feed {
-    /// Returns the next broadcast of the current subscription, or of the next subscription.
-    ///
-    /// Returns `None` once the subscriptions end, even while the current one
-    /// is still open.
-    async fn next(&mut self) -> Option<broadcast::Consumer> {
-        loop {
-            let broadcast = async {
-                match self.broadcasts.as_mut() {
-                    Some(broadcasts) => broadcasts.next().await,
-                    None => std::future::pending().await,
-                }
-            };
-            tokio::select! {
-                // `MemberSubscriptions` yields the next subscription only once
-                // the current one has closed.
-                subscription = self.subscriptions.next() => {
-                    let Some(subscription) = subscription else {
-                        debug!("the member stopped listing the broadcast, or the room was left");
-                        return None;
-                    };
-                    self.broadcasts = Some(Box::pin(subscription.broadcasts()));
-                    self.serving.set(Some(subscription));
-                }
-                broadcast = broadcast => match broadcast {
-                    Some(broadcast) => return Some(broadcast),
-                    None => self.broadcasts = None,
-                },
-            }
-        }
     }
 }
 
