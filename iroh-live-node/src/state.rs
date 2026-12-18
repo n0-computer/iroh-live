@@ -82,6 +82,8 @@ pub(crate) struct PeerGroupEntry {
     #[debug(skip)]
     pub(crate) group: Weak<PeerGroupInner>,
     pub(crate) members: BTreeSet<EndpointId>,
+    /// Cancelled once the peer group ends, which ends every read made under it.
+    pub(crate) ended: CancellationToken,
 }
 
 impl PeerGroupEntry {
@@ -701,11 +703,6 @@ impl State {
             .map(|(id, peer_group)| (*id, peer_group))
     }
 
-    /// Returns the id of the peer group whose root covers `path`, if any.
-    pub(crate) fn root_at(&self, path: &Path) -> Option<PeerGroupId> {
-        self.peer_group_at(path).map(|(id, _)| id)
-    }
-
     /// Returns the peer whose spot holds `path`, in any peer area.
     pub(crate) fn owner_of(&self, path: &Path) -> Option<EndpointId> {
         self.areas.owner_of(path.as_str())
@@ -754,6 +751,7 @@ impl State {
         let Some(peer_group) = self.peer_groups.remove(&id) else {
             return;
         };
+        peer_group.ended.cancel();
         let orphaned = self
             .publications
             .values()
@@ -840,21 +838,6 @@ impl State {
         }
     }
 
-    /// Reports whether link `id` may serve `path` to a read made under peer group `root`.
-    ///
-    /// `None` stands for a read made outside every root. A read made under
-    /// one root trusts other links than a read under another root or none, so
-    /// once the root at the path changes, no link serves the read.
-    pub(crate) fn may_serve_under(
-        &self,
-        id: LinkId,
-        path: &Path,
-        root: Option<PeerGroupId>,
-        relays: Relays,
-    ) -> bool {
-        self.root_at(path) == root && self.may_serve(id, path, relays)
-    }
-
     /// Reports whether a relay link may serve `path` to a read that may take `relays`, connected or not.
     pub(crate) fn has_relays_for(&self, path: &Path, relays: Relays) -> bool {
         self.links.iter().any(|(id, link)| {
@@ -862,16 +845,12 @@ impl State {
         })
     }
 
-    /// Returns the live sessions of the relay links that may serve `path` to a read made under `root`.
+    /// Returns the live sessions of the relay links that may serve `path` to a read that may take `relays`.
     pub(crate) fn relay_sessions_for(
         &self,
         path: &Path,
-        root: Option<PeerGroupId>,
         relays: Relays,
     ) -> Vec<(LinkId, moq_net::Session)> {
-        if self.root_at(path) != root {
-            return Vec::new();
-        }
         self.links
             .iter()
             .filter_map(|(id, link)| match &link.role {
@@ -1393,6 +1372,7 @@ mod tests {
                 prefix: "groups/party".parse().expect("a prefix"),
                 group: Weak::new(),
                 members: members.iter().copied().collect(),
+                ended: CancellationToken::new(),
             },
         );
     }

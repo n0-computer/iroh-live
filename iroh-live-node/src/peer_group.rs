@@ -12,6 +12,7 @@ use iroh::EndpointId;
 use moq_ext_access::PeerGroupId;
 use moq_net::{Path, Prefix};
 use n0_error::e;
+use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::{
@@ -199,6 +200,7 @@ pub(crate) fn create(node: &Node, root: Path) -> Result<PeerGroup, Error> {
         prefix,
         group: Arc::downgrade(&inner),
         members: BTreeSet::new(),
+        ended: CancellationToken::new(),
     };
     state.add_peer_group(id, entry);
     info!(%root, "peer group created");

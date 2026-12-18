@@ -18,7 +18,6 @@ use std::{
 };
 
 use iroh::EndpointId;
-use moq_ext_access::PeerGroupId;
 use moq_net::{
     NodeId, Path, Prefix, Prefixes, broadcast,
     origin::{self, RouteEvent, RouteKind},
@@ -251,12 +250,13 @@ impl IntoFuture for SubscribeBuilder<'_> {
             let path = self.path?;
             check_path(&path)?;
             let shared = &node.shared;
-            let (root, owner, in_group_area) = {
+            let (owner, in_group_area, group) = {
                 let state = shared.state.lock().expect("poisoned");
+                let group = state.peer_group_at(&path).map(|(_, entry)| &entry.ended);
                 (
-                    state.root_at(&path),
                     state.owner_of(&path),
                     state.in_group_area(&path),
+                    group.map_or_else(CancellationToken::new, CancellationToken::child_token),
                 )
             };
             let (publisher, via) = match &self.session {
@@ -280,7 +280,7 @@ impl IntoFuture for SubscribeBuilder<'_> {
             // In an ungrouped spot the table holds only the owner, trusted
             // media relays and this node, so a read may follow it.
             let ungrouped_spot = owner.is_some() && !in_group_area;
-            // No arm drops a publisher.
+            // Only `Via::Relays` drops the publisher: it claims and dials nothing.
             let mode = match (via, publisher) {
                 (Via::Relays, Some(_)) => Mode::Sessions {
                     peer: None,
@@ -317,8 +317,8 @@ impl IntoFuture for SubscribeBuilder<'_> {
             }
             let read = Read {
                 mode,
-                root,
                 redial: self.redial,
+                group,
             };
             // The publisher may announce the path while the read lives, even
             // before it appears; `claim_path` checks where.
@@ -348,9 +348,10 @@ impl IntoFuture for SubscribeBuilder<'_> {
 ///   time, moves only to another session its [`Via`] allows, and ends
 ///   once none of them serves the path.
 ///
-/// A read also ends at once when the [peer group](crate::PeerGroup) whose
-/// root covered its path changes, when the member it reads leaves that peer
-/// group, and when a media relay it reads over may no longer serve the path.
+/// A read also ends at once when the [peer group](crate::PeerGroup) that
+/// covered its path as it started ends, when the member it reads leaves the
+/// peer group at its path, and when a media relay it reads over may no
+/// longer serve the path.
 /// Stop reading when [`closed`](Self::closed) resolves: moq cannot close a
 /// broadcast read over a session, so a broadcast taken earlier keeps
 /// delivering until it is dropped.
@@ -399,7 +400,7 @@ enum Serving {
     /// A read over sessions: the link whose session it goes over now.
     Session(Arc<Mutex<LinkId>>),
     /// Any other read: the route serving the path, as the table announces it.
-    Table(Mutex<Routes>),
+    Table(Box<Mutex<Routes>>),
 }
 
 /// The route that serves one path, as the route table announces it.
@@ -465,18 +466,16 @@ fn routes_under(table: &origin::Consumer, path: &Path) -> Result<origin::Routes,
 ///
 /// The subscription uses it for the first broadcast, for every later one,
 /// and to decide when the read ends.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Read {
     mode: Mode,
-    /// The peer group whose root covered the path when the read started, or `None`.
-    ///
-    /// A read trusts other links under a root than outside one. So when
-    /// another peer group, or none, comes to cover the path, a read that
-    /// still waits fails, and a read already under way ends. Otherwise a
-    /// route from any consuming media relay would pass once the root goes.
-    root: Option<PeerGroupId>,
     /// Whether to dial the publisher once when no session serves the path.
     redial: bool,
+    /// A child of the token of the peer group that covered the path when the read started.
+    ///
+    /// Cancelled once that peer group ends, which ends the read at once.
+    /// Never cancelled for a read made where no peer group lived.
+    group: CancellationToken,
 }
 
 /// The media relays a read over sessions may take.
@@ -549,7 +548,7 @@ impl Subscription {
         let ended = CancellationToken::new();
         let serving = match link {
             Some(link) => Serving::Session(Arc::new(Mutex::new(link))),
-            None => Serving::Table(Mutex::new(Routes::new(&origin, &path))),
+            None => Serving::Table(Box::new(Mutex::new(Routes::new(&origin, &path)))),
         };
         let claim = Arc::new(Mutex::new(claim));
         let follow = {
@@ -561,11 +560,28 @@ impl Subscription {
                 Serving::Table(_) => None,
             };
             async move {
-                match link {
-                    Some(link) => {
-                        read_pinned(path, origin, read, shared, current, link, ended).await
+                let group = read.group.clone();
+                let reading = async {
+                    match link {
+                        Some(link) => {
+                            let (path, current, ended) =
+                                (path.clone(), current.clone(), ended.clone());
+                            read_pinned(path, origin, read, shared, current, link, ended).await;
+                        }
+                        None => {
+                            let (path, current, ended) =
+                                (path.clone(), current.clone(), ended.clone());
+                            follow(path, origin, read, shared, current, ended).await;
+                        }
                     }
-                    None => follow(path, origin, read, shared, current, ended).await,
+                };
+                tokio::select! {
+                    () = reading => {}
+                    // `end_now` closes the broadcast before `closed` resolves.
+                    () = group.cancelled() => {
+                        info!(%path, "the peer group of the path ended, ending the read");
+                        end_now(&current, &ended);
+                    }
                 }
                 if let Some(held) = held.upgrade() {
                     held.lock().expect("poisoned").take();
@@ -747,41 +763,12 @@ impl Subscription {
     }
 }
 
-/// Resolves once the peer group whose root covers `path` is no longer `root`.
-///
-/// Never resolves once the node is gone, as nothing changes then.
-async fn root_moves(shared: &Weak<Shared>, path: &Path, root: Option<PeerGroupId>) {
-    let moved = |shared: &Shared| shared.state.lock().expect("poisoned").root_at(path) != root;
-    let mut links = match shared.upgrade() {
-        Some(shared) => {
-            let state = shared.state.lock().expect("poisoned");
-            if state.root_at(path) != root {
-                return;
-            }
-            state.watch_links()
-        }
-        None => return std::future::pending().await,
-    };
-    // Adding or removing a peer group changes the links' grants, which wakes
-    // the link watch.
-    while links.changed().await.is_ok() {
-        if shared.upgrade().is_some_and(|shared| moved(&shared)) {
-            return;
-        }
-    }
-    std::future::pending().await
-}
-
 /// Keeps `current` on whatever serves `path` in `origin`, until nothing does.
 ///
 /// moq moves between the routes of one publisher instance by itself, and
 /// reports each new instance that takes the path over. Once the broadcast
 /// ends, this asks the table again after [`REASK_PAUSE`], and ends if no
-/// route serves the path. It also ends once the peer group whose root covers
-/// the path is no longer `root`. For a read of the route table, made outside
-/// every root, that happens when a root comes to cover the path, since reads
-/// there go over the members' sessions only. For a read of this node's own
-/// publication, it happens when the publication's peer group ends.
+/// route serves the path.
 async fn follow(
     path: Path,
     origin: origin::Consumer,
@@ -793,10 +780,6 @@ async fn follow(
     let _ended = ended.drop_guard();
     let mut following = origin.follow(&path, None).ok();
     let mut redialed: Option<Instant> = None;
-    // This checks the root at once, since it may have changed between the
-    // read and the start of the watch.
-    let rooted = root_moves(&shared, &path, read.root);
-    tokio::pin!(rooted);
     loop {
         let serving = current.borrow().clone();
         let taken = async {
@@ -807,10 +790,6 @@ async fn follow(
         };
         tokio::select! {
             biased;
-            () = &mut rooted => {
-                info!(%path, "the peer group covering the path changed, ending the read");
-                return;
-            }
             taken = taken => match taken {
                 // The cursor first yields what serves the path now, usually
                 // the broadcast the read resolved. Another instance that takes
@@ -836,7 +815,7 @@ async fn follow(
                 debug!(%path, "broadcast ended, a route still serves it");
                 current.send_replace(next);
             }
-            _ => match redial_table(&shared, &origin, &path, read, &mut redialed).await {
+            _ => match redial_table(&shared, &origin, &path, &read, &mut redialed).await {
                 Some(next) => {
                     current.send_replace(next);
                 }
@@ -858,7 +837,7 @@ async fn redial_table(
     shared: &Weak<Shared>,
     origin: &origin::Consumer,
     path: &Path,
-    read: Read,
+    read: &Read,
     redialed: &mut Option<Instant>,
 ) -> Option<broadcast::Consumer> {
     let Mode::Table(Some(peer)) = read.mode else {
@@ -912,27 +891,23 @@ enum Wake {
 
 /// Decides under one lock whether `read` may still go over `link` at `path`.
 ///
-/// The read ends at once when the peer group root it started under
-/// changes, when the media relay `link` may no longer serve the path, and,
-/// under a root, when the member that `link` reads from leaves the peer
-/// group. A search for another session there would keep the read alive if
-/// the member were listed again soon after. A direct link that may no longer
-/// serve the path, or a link that is gone, lets the read move to another
-/// session.
-fn check_link(shared: &Weak<Shared>, link: LinkId, path: &Path, read: Read) -> Wake {
+/// The read ends at once when the media relay `link` may no longer serve the
+/// path, and, where a peer group lives, when the member that `link` reads
+/// from leaves it. A search for another session there would keep the read
+/// alive if the member were listed again soon after. A direct link that may
+/// no longer serve the path, or a link that is gone, lets the read move to
+/// another session.
+fn check_link(shared: &Weak<Shared>, link: LinkId, path: &Path, read: &Read) -> Wake {
     let Some(shared) = shared.upgrade() else {
         return Wake::NextSession;
     };
     let state = shared.state.lock().expect("poisoned");
-    if state.root_at(path) != read.root {
-        return Wake::End("the peer group covering the path changed");
-    }
     if state.may_serve(link, path, read.mode.relays()) {
         return Wake::Nothing;
     }
     match state.links.get(&link).map(LinkEntry::kind) {
         Some(crate::LinkKind::Relay) => Wake::End("the media relay may no longer serve the path"),
-        Some(crate::LinkKind::Direct) if read.root.is_some() => {
+        Some(crate::LinkKind::Direct) if state.peer_group_at(path).is_some() => {
             Wake::End("the member left the peer group")
         }
         // A removed relay link lands here too, which is harmless: removing it
@@ -999,7 +974,7 @@ async fn read_pinned(
             let mut probed = Instant::now();
             let mut probe: Option<Instant> = None;
             // A grant may have changed between the read and the watch.
-            let mut wake = check_link(&shared, serving_link, &path, read);
+            let mut wake = check_link(&shared, serving_link, &path, &read);
             loop {
                 match wake {
                     Wake::NextSession => break,
@@ -1035,7 +1010,7 @@ async fn read_pinned(
                 wake = tokio::select! {
                     _ = serving.closed() => Wake::NextSession,
                     changed = links.changed() => match changed {
-                        Ok(()) => check_link(&shared, serving_link, &path, read),
+                        Ok(()) => check_link(&shared, serving_link, &path, &read),
                         Err(_) => Wake::NextSession,
                     },
                     event = changed => match event {
@@ -1056,11 +1031,11 @@ async fn read_pinned(
                 };
             }
             tokio::time::sleep(REASK_PAUSE).await;
-            let Some((next_link, next)) = next_session(&shared, &origin, &path, read).await else {
+            let Some((next_link, next)) = next_session(&shared, &origin, &path, &read).await else {
                 break 'read;
             };
             // The link may have lost its right to serve the path while the next session was read.
-            match check_link(&shared, next_link, &path, read) {
+            match check_link(&shared, next_link, &path, &read) {
                 Wake::Nothing => {}
                 Wake::End(reason) => {
                     info!(%path, link = %next_link, reason, "ending the read");
@@ -1096,7 +1071,7 @@ async fn next_session(
     shared: &Weak<Shared>,
     view: &origin::Consumer,
     path: &Path,
-    read: Read,
+    read: &Read,
 ) -> Option<(LinkId, broadcast::Consumer)> {
     let shared = shared.upgrade()?;
     let within = 2 * REPROBE_PAUSE;
@@ -1115,7 +1090,7 @@ async fn next_session(
     let relays = read.mode.relays();
     if relays != Relays::None
         && let Ok(Ok(found)) =
-            tokio::time::timeout(within, relayed(&shared, view, path, read.root, relays)).await
+            tokio::time::timeout(within, relayed(&shared, view, path, relays)).await
     {
         return Some(found);
     }
@@ -1140,8 +1115,7 @@ async fn next_session(
 /// Waits until a media relay that may serve `path` serves it, and returns its link and broadcast.
 ///
 /// Reads over the session of each relay link that [`State::may_serve`]
-/// allows for a read made under `root` that may take `relays`, as soon as
-/// the session is up. A
+/// allows for a read that may take `relays`, as soon as the session is up. A
 /// route that another link announced, such as a direct peer's or an
 /// untrusted media relay's, thus never answers. A media relay may fail one
 /// read while its session stays up, so a failed link is read again once the
@@ -1153,7 +1127,6 @@ async fn relayed(
     shared: &Shared,
     view: &origin::Consumer,
     path: &Path,
-    root: Option<PeerGroupId>,
     relays: Relays,
 ) -> Result<(LinkId, broadcast::Consumer), Error> {
     let mut reads = FuturesUnordered::new();
@@ -1168,7 +1141,7 @@ async fn relayed(
             .state
             .lock()
             .expect("poisoned")
-            .relay_sessions_for(path, root, relays);
+            .relay_sessions_for(path, relays);
         for (link, session) in sessions {
             if reading.insert(link) {
                 let (view, path) = (view.clone(), path.clone());
@@ -1183,8 +1156,8 @@ async fn relayed(
         }
         tokio::select! {
             Some((link, read)) = reads.next() => match read {
-                // The relay, or the root, may have changed while the read waited.
-                Some(broadcast) if shared.state.lock().expect("poisoned").may_serve_under(link, path, root, relays) => {
+                // The relay may have changed while the read waited.
+                Some(broadcast) if shared.state.lock().expect("poisoned").may_serve(link, path, relays) => {
                     return Ok((link, broadcast));
                 }
                 _ => {
@@ -1310,10 +1283,9 @@ fn live_route(event: &RouteEvent) -> Option<&moq_net::announce::Announce> {
 
 /// Resolves `path` for `read`, for a [`SubscribeBuilder`].
 ///
-/// Fails with [`Error::NoRoute`] when the peer group whose root covers the
-/// path changes while the read waits. Before it returns the subscription, it
-/// checks under one lock that the root and the answering link still allow
-/// the read.
+/// Fails with [`Error::NoRoute`] when the peer group the read was made under
+/// ends while the read waits. Before it returns the subscription, it checks
+/// under one lock that the answering link still may serve the path.
 async fn subscribe(
     node: &Node,
     path: Path,
@@ -1327,21 +1299,19 @@ async fn subscribe(
     }
     let weak = Arc::downgrade(shared);
     let (view, broadcast, link) = tokio::select! {
-        resolved = resolve(node, &path, read, session) => resolved?,
-        () = root_moves(&weak, &path, read.root) => {
-            info!(%path, "the peer group covering the path changed while the read waited");
+        resolved = resolve(node, &path, &read, session) => resolved?,
+        () = read.group.cancelled() => {
+            info!(%path, "the peer group of the path ended while the read waited");
             return Err(e!(Error::NoRoute { path }));
         }
     };
     let stands = {
         let state = shared.state.lock().expect("poisoned");
-        match link {
-            Some(link) => state.may_serve_under(link, &path, read.root, read.mode.relays()),
-            None => state.root_at(&path) == read.root,
-        }
+        !read.group.is_cancelled()
+            && link.is_none_or(|link| state.may_serve(link, &path, read.mode.relays()))
     };
     if !stands {
-        info!(%path, "the peer group covering the path, or the link that serves it, changed as the read resolved");
+        info!(%path, "the peer group of the path, or the link that serves it, changed as the read resolved");
         return Err(e!(Error::NoRoute { path }));
     }
     Ok(Subscription::new(
@@ -1356,7 +1326,7 @@ async fn subscribe(
 async fn resolve(
     node: &Node,
     path: &Path,
-    read: Read,
+    read: &Read,
     session: Option<Session>,
 ) -> Result<(origin::Consumer, broadcast::Consumer, Option<LinkId>), Error> {
     let shared = &node.shared;
@@ -1377,7 +1347,7 @@ async fn resolve(
         Mode::Sessions { peer, relays } => {
             let view = shared.table.consume();
             let (link, broadcast) =
-                over_sessions(node, &view, &path, peer, relays, read.root, session).await?;
+                over_sessions(node, &view, &path, peer, relays, session).await?;
             debug!(%path, %link, "reading the path over a session");
             Ok((view, broadcast, Some(link)))
         }
@@ -1468,7 +1438,6 @@ async fn over_sessions(
     path: &Path,
     peer: Option<EndpointId>,
     allowed: Relays,
-    root: Option<PeerGroupId>,
     session: Option<Session>,
 ) -> Result<(LinkId, broadcast::Consumer), Error> {
     let shared = &node.shared;
@@ -1481,7 +1450,7 @@ async fn over_sessions(
             .lock()
             .expect("poisoned")
             .has_relays_for(path, allowed);
-    let read_relayed = relayed(shared, view, path, root, allowed);
+    let read_relayed = relayed(shared, view, path, allowed);
     let Some(peer) = peer else {
         if !relays {
             return Err(e!(Error::NoRoute { path: path.clone() }));
@@ -1566,8 +1535,8 @@ mod tests {
             let ended = CancellationToken::new();
             let read = Read {
                 mode: Mode::Table(None),
-                root: None,
                 redial: false,
+                group: CancellationToken::new(),
             };
             let task = tokio::spawn(follow(
                 path,

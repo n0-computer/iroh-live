@@ -170,9 +170,8 @@ pub enum Error {
     ///   names its publisher.
     /// - names this node as the publisher of a path it does not publish.
     ///
-    /// A read that waits also fails with it when a peer group's root comes to
-    /// cover the path, or the root that covered it goes away. That changes
-    /// which links the read may trust.
+    /// A read that waits also fails with it when the peer group that covered
+    /// the path as the read started ends.
     #[error("no link can reach {path}")]
     NoRoute { path: Path },
     /// The path could not be resolved.
