@@ -377,13 +377,13 @@ fn report(state: &watch::Sender<ScanState>, ctx: &egui::Context, next: ScanState
 
 #[cfg(test)]
 mod tests {
-    use iroh_live::LivePaths;
+    use iroh_live::PeerArea;
 
     use super::*;
 
     #[test]
     fn a_held_off_ticket_is_skipped_until_its_wait_runs_out() {
-        let ticket = LivePaths::default()
+        let ticket = PeerArea::default()
             .ticket_for(iroh::SecretKey::generate().public(), "hello")
             .expect("a valid broadcast name");
         let skip = Skip {
@@ -402,10 +402,10 @@ mod tests {
 
     #[test]
     fn a_different_ticket_is_never_held_off() {
-        let refused = LivePaths::default()
+        let refused = PeerArea::default()
             .ticket_for(iroh::SecretKey::generate().public(), "hello")
             .expect("a valid broadcast name");
-        let other = LivePaths::default()
+        let other = PeerArea::default()
             .ticket_for(iroh::SecretKey::generate().public(), "hello")
             .expect("a valid broadcast name");
         let skip = Skip {

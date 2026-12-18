@@ -20,7 +20,8 @@ use iroh_live_node::Publication;
 use iroh_live_rooms::{RoomTicket, RoomService};
 
 # async fn run(node: iroh_live_node::Node) -> Result<(), Box<dyn std::error::Error>> {
-let rooms = RoomService::new(&node);
+// The node declares `RoomService::peer_area()`, as `iroh_live::RoomsNode` does.
+let rooms = RoomService::new(&node)?;
 // Mount it on the router with `rooms.mount(router_builder)`.
 let room = rooms.join(&RoomTicket::generate(), Some("ada".into())).await?;
 // Published while `_cam` lives.
@@ -32,7 +33,7 @@ let _cam: Publication = room.publish("cam")?.build()?;
 A member's broadcast `cam` lives at `rooms/<room id>/<member id>/cam`. The
 room keeps a peer group of `iroh-live-node` at `rooms/<room id>`, which shows
 each broadcast to the members only, unless a trusted media relay is attached,
-and lets each member publish only at its own paths. The node needs nothing in its config for rooms.
+and lets each member publish only at its own spot. The node has to declare the peer area `rooms/{group}/{peer}`, `RoomService::peer_area()`, and `RoomService::new` fails without it.
 
 `RoomService::shutdown`, or the router's shutdown, leaves every joined room,
 which tells the other members at once, then stops the gossip. `iroh_live::RoomsNode` sets up the node, the room

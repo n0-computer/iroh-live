@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use iroh::EndpointId;
-use iroh_live::{BroadcastTicket, LivePaths, Token, rooms::RoomTicket};
+use iroh_live::{BroadcastTicket, PeerArea, Token, rooms::RoomTicket};
 use n0_error::{Result, anyerr};
 use serde::Deserialize;
 
@@ -534,7 +534,7 @@ impl RemoteArgs {
     pub(crate) fn ticket(&self) -> Result<BroadcastTicket> {
         match (&self.ticket, self.endpoint_id, &self.broadcast_name) {
             (Some(ticket), None, None) => Ok(ticket.clone()),
-            (None, Some(id), Some(name)) => Ok(LivePaths::default().ticket_for(id, name)?),
+            (None, Some(id), Some(name)) => Ok(PeerArea::default().ticket_for(id, name)?),
             _ => Err(anyerr!(
                 "provide either <TICKET> or --endpoint-id and --name"
             )),
@@ -663,11 +663,11 @@ pub(crate) struct RcanMintArgs {
     #[arg(long, value_name = "KEY")]
     pub(crate) to: iroh::PublicKey,
 
-    /// Grants subscribing and publishing under every path.
+    /// Grants subscribing under every path, and publishing under `live`.
     ///
-    /// iroh-live-relay limits an every-path publish grant to the holder's own
-    /// paths (`live/<key>/...`), so this chain publishes nowhere else. For
-    /// more, pass --subscribe-all and a --publish for each prefix.
+    /// Inside the peer area `live/{peer}`, nodes and iroh-live-relay keep the
+    /// holder to its own spot (`live/<key>/...`). For more, pass
+    /// --subscribe-all and a --publish for each prefix.
     #[arg(long, conflicts_with_all = ["subscribe", "subscribe_all", "publish"])]
     pub(crate) all: bool,
 
