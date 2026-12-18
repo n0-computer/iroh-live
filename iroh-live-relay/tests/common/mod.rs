@@ -493,6 +493,16 @@ pub(crate) async fn browser_publishing_each(
     paths: &[&str],
     token: &str,
 ) -> Box<dyn std::any::Any> {
+    browser_publishing_at(relay, "", paths, token).await
+}
+
+/// Dials `relay` at `root` as a browser that publishes each of `paths` beneath it with `token`, and returns what holds the session.
+pub(crate) async fn browser_publishing_at(
+    relay: &TestRelay,
+    root: &str,
+    paths: &[&str],
+    token: &str,
+) -> Box<dyn std::any::Any> {
     let browser = moq_tokio::origin::spawn();
     let routes: Vec<_> = paths
         .iter()
@@ -503,6 +513,7 @@ pub(crate) async fn browser_publishing_each(
         })
         .collect();
     let mut url = relay.url();
+    url.set_path(root);
     url.query_pairs_mut().append_pair("jwt", token);
     let connection = noq_client().with_publisher(browser.consume()).connect(url);
     let session = tokio::time::timeout(TIMEOUT, connection.into_future()).await;

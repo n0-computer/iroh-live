@@ -2732,11 +2732,12 @@ async fn a_token_for_every_path_is_refused() {
         let (own, _own) = publish_own(holder, name);
         let outside = format!("tokens/{name}");
         let _outside = publish_at(holder, &outside);
-        let _link = if name == "ticket" {
+        let link = if name == "ticket" {
             attach_at_ticket(holder, &relay, &ticket.to_string(), Some(token))
         } else {
             attach_with_token(holder, &relay, Some(token))
         };
+        status_becomes(&link, MediaRelayStatus::Refused(Refusal::Unauthorized)).await;
         for path in [own, outside] {
             assert!(
                 !routed_soon(&relay.cluster.origin, &path).await,
@@ -2751,6 +2752,8 @@ async fn a_token_for_every_path_is_refused() {
         !routed_soon(&relay.cluster.origin, "tokens/browser").await,
         "a browser's JWT for every path was admitted"
     );
+    let _demo = browser_publishing_at(&relay, "demo", &["browser"], &everything()).await;
+    routed(&relay.cluster.origin.consume(), "demo/browser").await;
     drop(broadcast);
     publisher.shutdown().await;
 }
