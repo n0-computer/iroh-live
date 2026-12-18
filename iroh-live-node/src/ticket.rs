@@ -29,8 +29,8 @@ const SELF_SEGMENT: &str = "~";
 /// lowercase hex. Serde uses the string form.
 ///
 /// [`Node::subscribe_ticket`](crate::Node::subscribe_ticket) lets the
-/// ticket's peer publish the path only if the reading node's path convention
-/// says the peer owns it, or if the reading node's policy grants it already.
+/// ticket's peer publish the path while the read lives, if the path lies in
+/// the peer's spot or outside every peer area of the reading node.
 ///
 /// # Examples
 ///
@@ -74,8 +74,8 @@ impl BroadcastTicket {
 
     /// Returns the publisher's endpoint id.
     ///
-    /// A reader's path convention decides whether the publisher owns the
-    /// ticket's path, see [`Node::subscribe_ticket`](crate::Node::subscribe_ticket).
+    /// A reader's peer areas decide whether the ticket's path lies in the
+    /// publisher's spot, see [`Node::subscribe_ticket`](crate::Node::subscribe_ticket).
     #[must_use]
     pub fn publisher(&self) -> EndpointId {
         self.peer

@@ -14,7 +14,7 @@ use iroh::{
     endpoint::Connection,
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
-use moq_net::{NodeId, Path, origin};
+use moq_net::{NodeId, Path, Prefix, origin};
 use n0_error::{AnyError, e};
 use n0_future::{Stream, StreamExt, stream, task::AbortOnDropHandle};
 use n0_watcher::{Watchable, Watcher};
@@ -23,8 +23,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{Instrument, info, info_span, trace, warn};
 
 use crate::{
-    BroadcastTicket, ConnectOpts, Direction, Error, Grant, LinkId, LivePaths, MediaRelayConfig,
-    MediaRelayLink, PathConvention, PublishBuilder, Session, SubscribeBuilder,
+    BroadcastTicket, ConnectOpts, Direction, Error, Grant, LinkId, MediaRelayConfig,
+    MediaRelayLink, PeerArea, PeerAreas, PublishBuilder, Session, SubscribeBuilder,
     actor::{Actor, ActorMessage},
     admission,
     handshake::SessionParts,
@@ -54,9 +54,10 @@ pub struct NodeConfig {
     /// A route table to use instead of a new one, set by [`with_route_table`](Self::with_route_table).
     #[debug("{}", table.is_some())]
     table: Option<origin::Producer>,
-    /// The convention that names this node's broadcasts, set by [`with_paths`](Self::with_paths).
-    #[debug("{paths:?}")]
-    paths: Arc<dyn PathConvention>,
+    /// The peer area declarations, set by [`with_peer_areas`](Self::with_peer_areas).
+    pub(crate) peer_areas: PeerAreas,
+    /// The prefix of the home area, set by [`with_home_area`](Self::with_home_area).
+    home_area: Prefix,
     /// Whether every session this node dials is in the media relay role, set by [`with_media_relay_role`](Self::with_media_relay_role).
     media_relay_role: bool,
 }
@@ -67,7 +68,8 @@ impl Default for NodeConfig {
             policy: None,
             decide_timeout: DECIDE_TIMEOUT,
             table: None,
-            paths: Arc::new(LivePaths::default()),
+            peer_areas: PeerAreas::default(),
+            home_area: PeerArea::default().prefix().clone(),
             media_relay_role: false,
         }
     }
@@ -76,14 +78,20 @@ impl Default for NodeConfig {
 impl NodeConfig {
     /// Returns this configuration with `policy` deciding which peers may connect, and their grants.
     ///
-    /// The node cuts what a grant lets a peer publish down to its
-    /// [ownership rule](Self::with_paths). With the default [`LivePaths`],
-    /// [`Grant::everything`] lets a peer publish under `live/` only at
-    /// `live/<its id>/...`, and anywhere outside `live/` and the roots of peer
-    /// groups. Beyond the grant, a peer publishes the paths this node reads
-    /// from it, as [`Node::subscribe`] describes, and a peer group member its
-    /// paths under the root. Whatever the grant, each peer session may hold
-    /// at most 1,024 announcements.
+    /// The node cuts what a grant lets a peer publish to its
+    /// [peer areas](Self::with_peer_areas): a prefix at an area's root, such
+    /// as `live`, keeps the peer's spot there, `live/<its id>`, and a prefix
+    /// outside every peer area stays whole. So
+    /// `Grant::publish_under("live".parse::<Prefix>()?)` lets every peer
+    /// publish at its spot in `live`, and a grant that also lets peers publish
+    /// elsewhere names those prefixes. A grant that publishes above a peer
+    /// area, such as [`Grant::everything`], is a rejection, as if the policy
+    /// had rejected the session. Beyond the grant, a peer publishes the paths
+    /// this node reads from it, as [`Node::subscribe`] describes, and a peer
+    /// group member its spot in the group's area. Whatever the grant, each
+    /// peer session may hold at most 1,024 announcements.
+    ///
+    /// [`Prefix`]: moq_net::Prefix
     ///
     /// The node asks it when it accepts a session, after the peer's MoQ
     /// SETUP, and before it dials a peer. A rejection closes an accepted
@@ -136,49 +144,81 @@ impl NodeConfig {
         self
     }
 
-    /// Returns this configuration with `paths` naming the node's broadcasts and their owners.
+    /// Returns this configuration with `areas` as the node's peer area declarations, `live/{peer}` by default.
     ///
-    /// [`Node::publish`] and [`Node::path_for`] place a name with the
-    /// convention, [`LivePaths`] by default. The convention is also the node's
-    /// *ownership rule*: inside its
-    /// [domain](crate::PathOwnership::domain), such as `live/`, a peer may
-    /// publish only at the paths it owns, whatever the policy grants.
+    /// Inside a peer area a peer publishes only at its spot, whatever the
+    /// policy grants, and a grant that publishes above one is refused (see
+    /// [`PeerAreas`]). A read of a path in a spot takes the spot's peer as its
+    /// publisher. A [peer group](Node::peer_group) lives only on a group's
+    /// peer area, which a declaration per group such as
+    /// `rooms/{group}/{peer}` provides.
     ///
-    /// A convention names an owner for each of its paths. Publish at paths
-    /// without an owner, such as a shared space that a token grants, with
-    /// [`Node::publish_at`]. Pair the convention with a
-    /// [`Reserved`](crate::Reserved) rule to keep every peer out of an area.
+    /// The declarations must include the home area, see
+    /// [`with_home_area`](Self::with_home_area). Neither call adds anything
+    /// behind the other's back, so set the home first.
     ///
     /// # Examples
     ///
     /// ```
-    /// use iroh_live_node::{LivePaths, NodeConfig, Reserved};
+    /// use iroh_live_node::{NodeConfig, PeerArea, PeerAreas};
     ///
-    /// let config = NodeConfig::default().with_paths(LivePaths::with_root("fleet".parse()?))?;
-    /// // The default live paths, and no peer may publish under `studio`.
-    /// let reserved =
-    ///     NodeConfig::default().with_paths((LivePaths::default(), Reserved("studio".parse()?)))?;
-    /// # drop((config, reserved));
+    /// // live/{peer}, a per-member studio area, and a prefix no peer publishes in.
+    /// let areas = PeerAreas::default()
+    ///     .with_area("studio/a/{peer}".parse()?)?
+    ///     .with_reserved("admin".parse()?)?;
+    /// let config = NodeConfig::default().with_peer_areas(areas)?;
+    /// // A node whose only peer area is fleet/{peer}: the home first.
+    /// let fleet = NodeConfig::default()
+    ///     .with_home_area("fleet".parse()?)?
+    ///     .with_peer_areas(PeerAreas::new().with_area(PeerArea::new("fleet".parse()?))?)?;
+    /// # drop((config, fleet));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::InvalidConvention`] when
-    /// [`check_rule`](moq_ext_access::check_rule) refuses the convention, for
-    /// example because it gives a peer paths outside its domain, and with
-    /// [`Error::InvalidPath`] when it makes no path of a name, as with a root
-    /// too deep to hold an id and a name.
-    pub fn with_paths(mut self, paths: impl PathConvention) -> Result<Self, Error> {
-        // Any id can stand in for every peer, as when the media relay checks
-        // its rule.
-        let sample = iroh::SecretKey::from_bytes(&[1; 32]).public();
-        // Checked first, since the own paths of a convention that makes no
-        // path of a name may not form a valid prefix either.
-        paths.path_for(sample, "name")?;
-        moq_ext_access::check_rule(&paths, &sample)
-            .map_err(|source| e!(Error::InvalidConvention { source }))?;
-        self.paths = Arc::new(paths);
+    /// Fails with [`Error::InvalidPeerArea`] when `areas` does not declare the
+    /// home area; set another home first with
+    /// [`with_home_area`](Self::with_home_area).
+    pub fn with_peer_areas(mut self, areas: PeerAreas) -> Result<Self, Error> {
+        let home = PeerArea::new(self.home_area.clone());
+        if !areas.declares(&home) {
+            return Err(e!(Error::InvalidPeerArea {
+                area: home.to_string(),
+                reason: "the declarations leave out the home area; set another home first",
+            }));
+        }
+        self.peer_areas = areas;
+        Ok(self)
+    }
+
+    /// Returns this configuration with `<prefix>/{peer}` as the home area, `live` by default, and declares it.
+    ///
+    /// [`Node::publish`] puts `name` at `<prefix>/<this node>/<name>`, and
+    /// [`Node::path_for`] a peer's at `<prefix>/<peer>/<name>`. The area is
+    /// declared beside the current declarations, which keep `live/{peer}`, so
+    /// `live/<x>/...` keeps naming its peer on a mixed network. Declaring an
+    /// area that is declared already changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use iroh_live_node::NodeConfig;
+    ///
+    /// // Publishes at fleet/<this node>/<name>, and declares live/{peer} and fleet/{peer}.
+    /// let config = NodeConfig::default().with_home_area("fleet".parse()?)?;
+    /// # drop(config);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`Error::PeerAreaOverlap`] when the area overlaps another
+    /// declaration, and with [`Error::InvalidPeerArea`] for the empty prefix
+    /// or one too deep for an id and a name.
+    pub fn with_home_area(mut self, prefix: Prefix) -> Result<Self, Error> {
+        self.peer_areas = self.peer_areas.with_area(PeerArea::new(prefix.clone()))?;
+        self.home_area = prefix;
         Ok(self)
     }
 
@@ -256,8 +296,10 @@ pub(crate) struct Shared {
     pub(crate) reauth_requests: Mutex<reauth::Requests>,
     /// Wakes the actor for new [`reauth_requests`](Self::reauth_requests).
     pub(crate) reauth_notify: Notify,
-    /// The convention that names this node's broadcasts, and decides which paths a peer may claim.
-    pub(crate) paths: Arc<dyn PathConvention>,
+    /// The node's peer area declarations, which cut every grant and decide which paths a read may claim.
+    pub(crate) areas: PeerAreas,
+    /// The home area, which places this node's named broadcasts.
+    pub(crate) home: PeerArea,
     pub(crate) table: origin::Producer,
     /// The node's publications and links.
     ///
@@ -323,9 +365,10 @@ impl Node {
             media_relay_role: config.media_relay_role,
             reauth_requests: Mutex::new(reauth::Requests::default()),
             reauth_notify: Notify::new(),
-            paths: config.paths.clone(),
+            areas: config.peer_areas.clone(),
+            home: PeerArea::new(config.home_area),
             table,
-            state: Mutex::new(State::new(config.paths)),
+            state: Mutex::new(State::new(config.peer_areas)),
             sessions: Watchable::new(Vec::new()),
             actor: actor_tx,
             shutdown: CancellationToken::new(),
@@ -390,7 +433,7 @@ impl Node {
     /// Returns the grant the policy decided for the newest session with `peer` that holds one.
     ///
     /// This is the policy's own decision, before the node adds the paths it
-    /// reads from the peer and applies its ownership rule. Outside tests, use
+    /// reads from the peer and cuts it to the peer's spots. Outside tests, use
     /// [`Session::grant`], which includes both and grants nothing once the
     /// grant expires.
     #[cfg(feature = "test-util")]
@@ -450,7 +493,7 @@ impl Node {
 
     /// Returns a builder that publishes this node's broadcast `name`.
     ///
-    /// The node's [path convention](NodeConfig::with_paths) places the name,
+    /// The node's [home area](NodeConfig::with_home_area) places the name,
     /// at `live/<this node's id>/<name>` by default. By default every session
     /// whose grant lets it read the path sees the broadcast, and the builder
     /// can set another [`Audience`](crate::Audience).
@@ -485,8 +528,10 @@ impl Node {
 
     /// Returns a builder that publishes at exactly `path`.
     ///
-    /// Use it for a path that the node's convention does not place, such as a
-    /// shared space that a token grants. Otherwise it works as
+    /// Use it for a path outside the home area, such as a shared space that a
+    /// token grants. It may place a broadcast anywhere, in another peer's spot
+    /// too, since peer areas bind what peers publish into this node, not what
+    /// the node publishes itself. Otherwise it works as
     /// [`publish`](Self::publish).
     ///
     /// # Examples
@@ -507,28 +552,26 @@ impl Node {
         PublishBuilder::at(self, crate::error::to_path(path))
     }
 
-    /// Returns a ticket for `peer`'s broadcast `name`, at the path this node's convention gives it.
+    /// Returns a ticket for `peer`'s broadcast `name`, at its path in this node's home area.
+    ///
+    /// Does not check that anything is published there.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`path_for`](Self::path_for) does.
+    pub fn ticket_for(&self, peer: EndpointId, name: &str) -> Result<BroadcastTicket, Error> {
+        let path = self.path_for(peer, name)?;
+        Ok(BroadcastTicket::at(peer, path))
+    }
+
+    /// Returns the path of `peer`'s broadcast `name` in this node's home area, `<home>/<peer>/<name>`.
     ///
     /// Does not check that anything is published there.
     ///
     /// # Errors
     ///
     /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
-    /// `/`, and if the convention makes no path of it.
-    pub fn ticket_for(&self, peer: EndpointId, name: &str) -> Result<BroadcastTicket, Error> {
-        let path = self.path_for(peer, name)?;
-        Ok(BroadcastTicket::at(peer, path))
-    }
-
-    /// Returns the path of `peer`'s broadcast `name` under this node's convention.
-    ///
-    /// The same as [`paths`](Self::paths)`().path_for(peer, name)`, after a
-    /// check of `name`. Does not check that anything is published there.
-    ///
-    /// # Errors
-    ///
-    /// Fails with [`Error::InvalidName`] for a name that is empty or holds a
-    /// `/`, and if the convention makes no path of it.
+    /// `/`, and with [`Error::InvalidPath`] if it makes no valid path.
     ///
     /// # Examples
     ///
@@ -541,16 +584,15 @@ impl Node {
     /// # }
     /// ```
     pub fn path_for(&self, peer: EndpointId, name: &str) -> Result<Path, Error> {
-        crate::publish::check_name(name)?;
-        self.shared.paths.path_for(peer, name)
+        self.shared.home.path_for(peer, name)
     }
 
-    /// Returns the convention that names this node's broadcasts.
+    /// Returns the node's peer area declarations.
     ///
-    /// See [`NodeConfig::with_paths`].
+    /// See [`NodeConfig::with_peer_areas`].
     #[must_use]
-    pub fn paths(&self) -> &dyn PathConvention {
-        &*self.shared.paths
+    pub fn peer_areas(&self) -> &PeerAreas {
+        &self.shared.areas
     }
 
     /// Returns the paths this node publishes, as they change.
@@ -584,26 +626,26 @@ impl Node {
 
     /// Returns a builder that subscribes to the broadcast at `path` when awaited.
     ///
-    /// By default the publisher is the path's owner, such as Bob for
-    /// `live/<bob>/cam`, and the read takes any carrier allowed for it.
-    /// [`SubscribeBuilder::from`] names the publisher of a path nobody owns,
-    /// and [`SubscribeBuilder::via`] limits the carriers. [`Via`] lists the
-    /// outcome of every combination.
-    /// Awaiting the builder is cancellation safe: a dial it started continues
-    /// for other callers.
+    /// By default the publisher is the peer whose spot holds the path, such as
+    /// Bob for `live/<bob>/cam`, and the read takes any carrier allowed for
+    /// it. [`SubscribeBuilder::from`] names the publisher of a path outside
+    /// every peer area, and [`SubscribeBuilder::via`] limits the carriers.
+    /// [`Via`] lists the outcome of every combination. Awaiting the builder is
+    /// cancellation safe: a dial it started continues for other callers.
     ///
     /// In MoQ the publisher offers its broadcast by publishing it into this
-    /// node, so the publisher's grant must let it publish the path. A
-    /// subscription to a path the publisher owns under the node's convention
-    /// lets the publisher publish that path until the subscription ends,
-    /// even where the [policy](crate::NodeConfig::with_policy) grants it
-    /// nothing. So two nodes read each other with the default policy, and a
-    /// peer announces into this node nothing it does not read, unless the
-    /// policy grants more. That never happens with [`Via::Relays`] or under a
-    /// peer group's root, and never widens a session that the policy rejected
-    /// or whose grant expired. A read with [`Via::Direct`] waits, while the
-    /// session lasts, for a path the publisher has not announced yet, and
-    /// lets the publisher announce it while it waits.
+    /// node, so the publisher's grant must let it publish the path. A read
+    /// with a publisher lets the publisher publish the path, and the paths
+    /// beneath it, until the read ends, even where the
+    /// [policy](crate::NodeConfig::with_policy) grants it nothing: in its own
+    /// spot, and outside every peer area. So two nodes read each other with
+    /// the default policy, and a peer announces into this node nothing it
+    /// does not read, unless the policy grants more. That never happens with
+    /// [`Via::Relays`], never for a non-member where a peer group lives, and
+    /// never widens a session that the policy rejected or whose grant
+    /// expired. A read with [`Via::Direct`] waits, while the session lasts,
+    /// for a path the publisher has not announced yet, and lets the publisher
+    /// announce it while it waits.
     ///
     /// The [crate docs](crate) explain the trust model.
     ///
@@ -614,14 +656,14 @@ impl Node {
     /// - [`Error::Moq`] or [`Error::InvalidPath`] for a path that cannot be
     ///   published, as [`publish`](Self::publish) does.
     /// - [`Error::PublisherMismatch`] if [`SubscribeBuilder::from`] names a
-    ///   peer other than the path's owner.
+    ///   peer other than the one whose spot holds the path.
     /// - [`Error::CannotRedial`] for [`SubscribeBuilder::redial`] on a read
     ///   that never dials.
     /// - [`Error::NoRoute`] if the [`Via`] allows no way to reach the path,
-    ///   such as [`Via::Direct`] on a path with no owner and no named
-    ///   publisher, [`Via::Relays`] without an attached media relay that
-    ///   may serve the path, or [`Via::Relays`] on a path no peer owns when
-    ///   the read names its publisher.
+    ///   such as [`Via::Direct`] on a path in no spot and without a named
+    ///   publisher, [`Via::Relays`] without an attached media relay that may
+    ///   serve the path, or a path in a group's peer area that lies in no
+    ///   spot.
     /// - [`Error::Transport`] if the publisher cannot be dialed and no media
     ///   relay can stand in.
     /// - [`Error::NotGranted`] if the publisher's grant does not let it
@@ -644,15 +686,24 @@ impl Node {
     /// Returns a builder that subscribes to the broadcast `ticket` names, from the ticket's peer.
     ///
     /// The same as `node.subscribe(ticket.path()).from(ticket.publisher())`,
-    /// so this node's path convention decides the outcome:
+    /// so this node's peer areas decide the outcome:
     ///
-    /// - If the convention gives the ticket's path to another peer, the read
-    ///   fails with [`Error::PublisherMismatch`].
-    /// - If it gives the path to the ticket's publisher, the read lets the
-    ///   publisher publish there, and media relays may vouch for it.
-    /// - If the path is outside the convention, the read goes over the
-    ///   publisher's sessions only, and this node's policy must let the
-    ///   publisher publish there.
+    /// - If the path lies in another peer's spot, the read fails with
+    ///   [`Error::PublisherMismatch`].
+    /// - Otherwise the read lets the ticket's publisher publish the path, and
+    ///   the paths beneath it, while it reads, and takes the publisher's own
+    ///   sessions and the media relays
+    ///   [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the path.
+    ///   Outside every peer area no media relay is trusted by default, so the
+    ///   read goes over the publisher's sessions, and with
+    ///   [`Via::Relays`](crate::Via::Relays) it fails with [`Error::NoRoute`]
+    ///   until one is.
+    ///
+    /// The broadcast is then the publisher's, or the one that a media relay
+    /// trusted for the path serves there, whose operator you trust to let
+    /// only the right party publish there. To take any route without a
+    /// publisher, subscribe to `ticket.path()` without
+    /// [`from`](crate::SubscribeBuilder::from).
     ///
     /// # Errors
     ///
@@ -682,9 +733,11 @@ impl Node {
     ///
     /// [`subscribe`](Self::subscribe) looks paths up in this table, and its
     /// [`announced`](origin::Consumer::announced) stream lists the paths it
-    /// routes. A route here proves nothing about who published it: a media
-    /// relay link may announce any path, this node's own paths and paths
-    /// under peer group roots included. A subscription checks where its route
+    /// routes. A route here proves little about who published it: a media
+    /// relay link may announce any path outside the ungrouped peer areas and
+    /// reserved prefixes it is not trusted for, this node's own paths and
+    /// groups' peer areas included, and a read may let its publisher announce
+    /// a path outside every peer area. A subscription checks where its route
     /// came from. Where it matters, a reader of the table itself checks
     /// [`direct_peer`](Self::direct_peer) of the route's hop.
     #[must_use]
@@ -728,22 +781,22 @@ impl Node {
         self.shared.connect(peer.into(), options).await
     }
 
-    /// Creates a peer group that shares the paths under `root`, such as `rooms/abc`.
+    /// Creates a peer group on the group's peer area at `root`, such as `rooms/abc`.
     ///
     /// A [peer group](crate::PeerGroup) is a member list, as a room or a call
-    /// keeps one. Each member may read everything under the root
-    /// and publish under `<root>/<its id>/`, and no other peer may publish
-    /// under the root. A root holds one peer group at a time.
+    /// keeps one. `root` must be one segment beneath the prefix of a
+    /// declaration per group, such as `rooms/{group}/{peer}` (see
+    /// [`NodeConfig::with_peer_areas`]). Each member may read everything under
+    /// the root and publish at its spot `<root>/<its id>/`, and while the
+    /// peer group lives no other peer may publish under the root. A root
+    /// holds one peer group at a time.
     ///
     /// # Errors
     ///
-    /// Fails with [`Error::RootOverlap`] when `root` covers, lies under or is
-    /// another peer group's root or the domain of the node's path convention,
-    /// such as `live`,
-    /// [`Error::PeerGroupMismatch`] when a publication already exists
-    /// under `root`, such as one for a peer group that ended, and
-    /// [`Error::InvalidPath`] when `root` leaves no room for a member's id
-    /// and a name.
+    /// Fails with [`Error::NotAGroupPeerArea`] unless `root` is a group's
+    /// peer area, with [`Error::RootOverlap`] while another peer group lives
+    /// at `root`, and with [`Error::PeerGroupMismatch`] when a publication
+    /// already exists under `root`, such as one for a peer group that ended.
     pub fn peer_group(
         &self,
         root: impl TryInto<Path, Error: Into<moq_net::Error>>,
@@ -834,8 +887,10 @@ impl Node {
     ///
     /// Fails with [`Error::InvalidRelayUrl`] for a URL other than
     /// `iroh://<endpoint-id>/`, such as an `https://` one, since a node
-    /// attaches to media relays over iroh only, and with [`Error::ShutDown`]
-    /// once the node has shut down.
+    /// attaches to media relays over iroh only, with
+    /// [`Error::InvalidTrustedPrefix`] for a
+    /// [trusted prefix](MediaRelayConfig::with_trusted_prefix) the node cannot
+    /// honour, and with [`Error::ShutDown`] once the node has shut down.
     ///
     /// # Panics
     ///
@@ -926,23 +981,23 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use iroh::SecretKey;
-    use moq_ext_access::{PathOwnership, owns_path};
-    use moq_net::{Path, Prefixes};
 
     use super::*;
-    use crate::{
-        Publication, Reserved, SessionRequest, policy::PeerRequest, test_util::StagePaths,
-    };
+    use crate::{Publication, SessionRequest, policy::PeerRequest};
 
     fn id() -> EndpointId {
         SecretKey::generate().public()
+    }
+
+    fn prefix(text: &str) -> Prefix {
+        text.parse().expect("a prefix")
     }
 
     /// Returns the session grant `node` gives `peer` when it connects, or `None` if the policy rejects it.
     fn session_grant(node: &Node, peer: EndpointId) -> Option<Grant> {
         let request = PeerRequest::new(peer, SessionRequest::default(), policy::Event::Connect);
         let decided =
-            n0_future::future::block_on(DynPolicy::decide(&*node.shared.policy, &request)).ok()?;
+            n0_future::future::block_on(admission::decide(&node.shared, &request)).ok()?;
         let state = node.shared.state.lock().expect("poisoned");
         Some(state.session_grant_for(&peer, Some(decided)))
     }
@@ -951,90 +1006,42 @@ mod tests {
         Node::new(crate::test_util::endpoint().await, config)
     }
 
-    /// [`StagePaths`] with an empty domain, so the clamp would keep every grant whole.
-    #[derive(Debug)]
-    struct NoDomain;
-
-    impl PathConvention for NoDomain {
-        fn path_for(&self, publisher: EndpointId, name: &str) -> Result<Path, Error> {
-            StagePaths.path_for(publisher, name)
-        }
-    }
-
-    impl PathOwnership<EndpointId> for NoDomain {
-        fn domain(&self) -> Prefixes {
-            Prefixes::new()
-        }
-
-        fn owned_paths(&self, peer: &EndpointId, within: &Prefixes) -> Prefixes {
-            StagePaths
-                .owned_paths(peer, &Prefixes::all())
-                .intersect(within)
-        }
-
-        fn owner_of(&self, path: &str) -> Option<EndpointId> {
-            StagePaths.owner_of(path)
-        }
-    }
-
     #[test]
-    fn a_convention_whose_domain_misses_own_paths_is_refused() {
+    fn peer_areas_without_the_home_area_are_refused() {
         let err = NodeConfig::default()
-            .with_paths(NoDomain)
-            .expect_err("own paths outside the domain");
-        assert!(matches!(err, Error::InvalidConvention { .. }), "{err:#}");
-    }
-
-    /// A pair whose rules govern overlapping domains may disagree on who owns a path.
-    #[test]
-    fn a_pair_of_overlapping_rules_is_refused() {
-        let eu = LivePaths::with_root("live/eu".parse().expect("a prefix"));
-        let err = NodeConfig::default()
-            .with_paths((LivePaths::default(), eu))
-            .expect_err("live and live/eu overlap");
-        assert!(matches!(err, Error::InvalidConvention { .. }), "{err:#}");
-    }
-
-    /// Returns a root of `depth` segments.
-    fn root_of_depth(depth: usize) -> String {
-        vec!["x"; depth].join("/")
-    }
-
-    /// A root takes at most two segments fewer than a path: one for the id, one for the name.
-    #[test]
-    fn a_root_without_room_for_an_id_and_a_name_is_refused() {
-        let paths = |depth| LivePaths::with_root(root_of_depth(depth).parse().expect("a prefix"));
+            .with_peer_areas(PeerAreas::new())
+            .expect_err("live is the home");
+        assert!(matches!(err, Error::InvalidPeerArea { .. }), "{err:#}");
+        let fleet = PeerAreas::new()
+            .with_area(PeerArea::new(prefix("fleet")))
+            .expect("one area");
         NodeConfig::default()
-            .with_paths(paths(Path::MAX_PARTS - 2))
-            .expect("room for an id and a name");
-        for depth in [Path::MAX_PARTS - 1, Path::MAX_PARTS] {
-            let err = NodeConfig::default()
-                .with_paths(paths(depth))
-                .expect_err("no room for an id and a name");
-            assert!(matches!(err, Error::InvalidPath { .. }), "{err:#}");
-        }
+            .with_home_area(prefix("fleet"))
+            .and_then(|config| config.with_peer_areas(fleet))
+            .expect("the home first, then the declarations");
     }
 
-    /// A peer group root needs room for a member's id and a name too.
-    #[tokio::test]
-    async fn a_peer_group_root_without_room_for_an_id_and_a_name_is_refused() {
-        let node = spawn_node(NodeConfig::default()).await;
-        let group = node
-            .peer_group(root_of_depth(Path::MAX_PARTS - 2).as_str())
-            .expect("room for an id and a name");
-        drop(group);
-        let err = node
-            .peer_group(root_of_depth(Path::MAX_PARTS - 1).as_str())
-            .expect_err("no room for an id and a name");
-        assert!(matches!(err, Error::InvalidPath { .. }), "{err:#}");
+    #[test]
+    fn a_home_area_that_overlaps_a_declaration_is_refused() {
+        let err = NodeConfig::default()
+            .with_home_area(prefix("live/eu"))
+            .expect_err("live and live/eu overlap");
+        assert!(matches!(err, Error::PeerAreaOverlap { .. }), "{err:#}");
+        NodeConfig::default()
+            .with_home_area(prefix("live"))
+            .expect("declaring live again changes nothing");
+        let err = NodeConfig::default()
+            .with_home_area(Prefix::all())
+            .expect_err("an empty home");
+        assert!(matches!(err, Error::InvalidPeerArea { .. }), "{err:#}");
     }
 
     #[tokio::test]
-    async fn with_paths_moves_publish_tickets_and_owners() {
+    async fn a_home_area_moves_publish_tickets_and_owners() {
         let node = spawn_node(
             NodeConfig::default()
-                .with_paths(StagePaths)
-                .expect("a valid convention"),
+                .with_home_area(prefix("stage"))
+                .expect("apart from live"),
         )
         .await;
         let (peer, other) = (id(), id());
@@ -1046,16 +1053,12 @@ mod tests {
             .path()
             .clone();
         assert_eq!(own.as_str(), format!("stage/{peer}/cam"));
-
-        let rule = &*node.shared.paths;
-        assert!(owns_path(rule, &peer, own.as_str()), "its own stage path");
+        let areas = node.peer_areas();
+        assert!(areas.owns_ungrouped_spot(&peer, own.as_str()));
+        assert!(!areas.owns_ungrouped_spot(&other, own.as_str()));
         assert!(
-            !owns_path(rule, &other, own.as_str()),
-            "another peer's stage path"
-        );
-        assert!(
-            !owns_path(rule, &peer, &format!("live/{peer}/cam")),
-            "outside the convention's domain nobody owns a path"
+            areas.owns_ungrouped_spot(&peer, &format!("live/{peer}/cam")),
+            "live/{{peer}} stays declared beside the home"
         );
         node.shutdown().await;
     }
@@ -1070,14 +1073,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_domain_grant_opens_the_convention_and_nothing_else() {
+    async fn a_grant_of_an_area_keeps_each_peer_to_its_spot() {
         let config = NodeConfig::default()
-            .with_paths(StagePaths)
-            .expect("a valid convention")
-            .with_policy(policy::Open(Grant::publish_under(StagePaths.domain())));
+            .with_home_area(prefix("stage"))
+            .expect("apart from live")
+            .with_policy(policy::Open(Grant::publish_under(prefix("stage"))));
         let node = spawn_node(config).await;
         let (peer, other) = (id(), id());
-
         let grant = session_grant(&node, peer).expect("admitted");
         assert!(grant.allows_publish(&format!("stage/{peer}/cam")));
         assert!(!grant.allows_publish(&format!("stage/{other}/cam")));
@@ -1086,7 +1088,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_grant_outside_the_domain_stays_whole() {
+    async fn a_grant_outside_the_peer_areas_stays_whole() {
         let studio = Grant::subscribe_only()
             .with_publish_prefix("studio")
             .expect("a prefix");
@@ -1101,50 +1103,38 @@ mod tests {
         node.shutdown().await;
     }
 
+    /// A grant above a peer area is a rejection at the decision, never a cut.
     #[tokio::test]
-    async fn only_the_convention_names_an_owner() {
-        let (alice, bob) = (id(), id());
-        let node = spawn_node(NodeConfig::default()).await;
-        let rule = &*node.shared.paths;
-
-        let live = format!("live/{bob}/{alice}/cam");
-        assert!(
-            owns_path(rule, &bob, &live),
-            "the live paths name bob, though a segment is alice's id"
-        );
-        assert!(!owns_path(rule, &alice, &live), "the live paths name bob");
-        for inside in [format!("live/{bob}"), format!("live/x/{bob}/cam")] {
-            assert!(
-                !owns_path(rule, &bob, &inside),
-                "{inside}: inside the live domain, the live paths name no owner"
-            );
+    async fn a_grant_above_a_peer_area_is_a_rejection() {
+        let studio = PeerAreas::default()
+            .with_area(PeerArea::new(prefix("studio/a")))
+            .expect("apart");
+        for above in [
+            Grant::everything(),
+            Grant::subscribe_only()
+                .with_publish_prefix("studio")
+                .expect("a prefix"),
+        ] {
+            let config = NodeConfig::default()
+                .with_peer_areas(studio.clone())
+                .expect("declares live")
+                .with_policy(policy::Open(above.clone()));
+            let node = spawn_node(config).await;
+            assert_eq!(session_grant(&node, id()), None, "{above:?}");
+            node.shutdown().await;
         }
-        assert!(
-            !owns_path(rule, &bob, &format!("other/{bob}/cam")),
-            "outside the domain nobody owns a path"
-        );
-        node.shutdown().await;
     }
 
     #[tokio::test]
-    async fn a_reserved_area_has_no_owner() {
-        let fleet = Reserved("fleet".parse().expect("a prefix"));
-        let node = spawn_node(
-            NodeConfig::default()
-                .with_paths((LivePaths::default(), fleet))
-                .expect("a valid convention"),
-        )
-        .await;
+    async fn a_reserved_prefix_has_no_owner() {
+        let areas = PeerAreas::default()
+            .with_reserved(prefix("fleet"))
+            .expect("apart");
+        let node = spawn_node(NodeConfig::default().with_peer_areas(areas).expect("live")).await;
         let peer = id();
-        let rule = &*node.shared.paths;
-        assert!(
-            !owns_path(rule, &peer, &format!("fleet/{peer}/cam")),
-            "nobody owns the reserved area"
-        );
-        assert!(
-            owns_path(rule, &peer, &format!("live/{peer}/cam")),
-            "the live paths still name the peer"
-        );
+        let areas = node.peer_areas();
+        assert_eq!(areas.owner_of(&format!("fleet/{peer}/cam")), None);
+        assert!(areas.owns_ungrouped_spot(&peer, &format!("live/{peer}/cam")));
         let cam: Publication = node.publish("cam").build().expect("publish");
         assert_eq!(cam.path().as_str(), format!("live/{}/cam", node.id()));
         node.shutdown().await;

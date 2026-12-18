@@ -71,18 +71,20 @@
 //! - [`crypto_provider`]: the rustls crypto provider that iroh and moq share,
 //!   which the `crypto-*` features select. [`MinimalPreset`] sets only it.
 //!
-//! A path usually names its owner. [`Node::publish`]`("camera")` publishes at
-//! `live/<this node's id>/camera`, and [`Node::path_for`] returns the same
-//! path for another peer. This *path convention*, [`LivePaths`] unless
-//! [`NodeConfig::with_paths`] sets another, is also the node's *ownership
-//! rule*, a [`PathOwnership`]: a peer owns `live/<its id>` and every path
-//! beneath it, its *own paths*. Inside
-//! `live/`, a peer may publish only at the paths it owns, so no peer can
-//! publish a broadcast in the name of another. [`Node::publish_at`] publishes
-//! at a path outside the convention, such as `studio/main`, which no peer
-//! owns. [`Reserved`] keeps every peer out of an area, and [`PeerGroupRoots`]
-//! is the rule a media relay applies to an area of [peer group](PeerGroup)
-//! roots, such as `rooms`.
+//! A path usually names its publisher. [`Node::publish`]`("camera")`
+//! publishes at `live/<this node's id>/camera`, and [`Node::path_for`]
+//! returns the same path for another peer. `live` is a *peer area*: a prefix
+//! whose next segment is a peer's endpoint id, declared as `live/{peer}`.
+//! `live/<id>` and every path beneath it is the *spot* of the peer `<id>`, and
+//! inside a peer area a peer publishes only at its spot, so no peer can
+//! publish a broadcast in the name of another. [`PeerAreas`] holds a node's
+//! declarations, `live/{peer}` by default, and
+//! [`NodeConfig::with_peer_areas`] sets others: more ungrouped areas such as
+//! `studio/a/{peer}`, a peer area for each group such as
+//! `rooms/{group}/{peer}`, and *reserved prefixes*, where no peer publishes.
+//! The *home area*, `live` unless [`NodeConfig::with_home_area`] sets
+//! another, is where [`Node::publish`] places names. [`Node::publish_at`]
+//! publishes at a path outside every peer area, such as `studio/main`.
 //!
 //! Each session has a [`Grant`]: the path prefixes the peer may read from
 //! this node, and the prefixes it may publish into this node. In MoQ a peer
@@ -91,17 +93,20 @@
 //! [`policy`] decides the grant when a session opens, in either direction,
 //! and again when the grant expires and on [`Node::reauthorize`]. Without a
 //! policy, every peer may read anything and publish nothing. The node then
-//! cuts what the grant lets a peer publish down to the ownership rule: inside
-//! `live/`, only the peer's own paths remain, so one peer never stands in for
-//! another.
+//! cuts what the grant lets a peer publish to the peer areas: a prefix at an
+//! area's root, such as `live`, keeps the peer's spot there, and a prefix
+//! inside another peer's spot keeps nothing. A grant that publishes above a
+//! peer area, such as `""` or [`Grant::everything`], is refused, since no
+//! prefix set covers the paths beside an area without the area.
 //!
 //! Reading a peer's path lets the peer publish it. Unless it reads from media
-//! relays only, a subscription to `live/<bob>/camera` adds that path to Bob's
-//! grant for as long as the subscription lives, so two nodes on the default
-//! config read each other with no further setting, and a peer announces
-//! nothing into a node that the node does not read or its policy does not
-//! grant. A read lets a peer publish only at paths the peer owns, so it never
-//! lets one peer stand in for another.
+//! relays only, a subscription to `live/<bob>/camera` adds that path and the
+//! paths beneath it to Bob's grant for as long as the subscription lives, so
+//! two nodes on the default config read each other with no further setting.
+//! A read that names its publisher with [`SubscribeBuilder::from`] or a
+//! [`BroadcastTicket`] does the same for a path outside every peer area. A
+//! read never lets a peer publish in another peer's spot, a reserved prefix,
+//! or above a peer area.
 //!
 //! The [`Audience`] of a publication says who sees it: every peer whose grant
 //! lets it read the path ([`Audience::Granted`], the default), a set of
@@ -118,25 +123,24 @@
 //!
 //! - A direct peer announces only the paths that its grant lets it publish.
 //! - An instance id reaches only the links that may see the publication.
-//! - A media relay is trusted with every path it forwards. Attach only media
-//!   relays that keep each publisher to its own paths, as `iroh-live-relay`
-//!   and the tokens of moq-relay do.
+//! - A read that names its publisher, which every read of a spot does, takes
+//!   only the publisher's own sessions and the media relays
+//!   [trusted](MediaRelayConfig::with_trusted_prefix) for its path. A media
+//!   relay is trusted for `live` by default while the node declares
+//!   `live/{peer}`, and for other prefixes only where the node says so. Trust
+//!   a media relay for a peer area only if it declares that area too, as
+//!   `iroh-live-relay` does for `live` and `rooms`.
 //!
 //! A reader that trusts no media relay subscribes with [`Via::Direct`],
-//! which reads only over a session with the publisher.
+//! which reads only over a session with the publisher. A read without a
+//! publisher, of a path outside every peer area without
+//! [`SubscribeBuilder::from`], takes any route and proves nothing about who
+//! published it.
 //!
-//! [`SubscribeBuilder::from`] and a [`BroadcastTicket`] name the publisher
-//! of a read. On a path the publisher owns, the ownership rule keeps other
-//! peers off the path, so a media relay this node trusts may serve the read
-//! too. On a path that no peer owns, any peer with a grant may publish, so
-//! only the sessions of the named publisher serve the read, as with
-//! [`Via::Direct`]. A publisher that serves the broadcast of another peer
-//! vouches for it.
-//!
-//! Under the root of a [peer group](PeerGroup), a read never takes a route that
-//! another peer or an untrusted media relay announced. It reads over the
-//! session of the member that owns the path, or of a media relay
-//! [trusted](MediaRelayConfig::with_trusted_root) under the root.
+//! Where a [peer group](PeerGroup) lives on a group's peer area, such as a
+//! room's `rooms/<room id>`, only its members keep their spots there,
+//! whatever the policy grants, and a read of a member's path takes the
+//! member's own session or a media relay trusted for the area.
 //!
 //! Every link runs a connection monitor. [`Subscription::serving_link`]
 //! returns the link that serves a subscription, with its latest
@@ -170,7 +174,7 @@ mod error;
 mod handshake;
 mod link;
 mod node;
-mod paths;
+mod peer_area;
 mod peer_group;
 pub mod policy;
 mod preset;
@@ -185,7 +189,7 @@ pub mod test_util;
 mod ticket;
 mod value;
 
-pub use moq_ext_access::{Direction, LinkKind, PathOwnership, PeerGroupId, Reserved};
+pub use moq_ext_access::{Direction, LinkKind, PeerGroupId};
 pub use moq_ext_adaptive::NetworkSample;
 pub use moq_ext_json::{ValueError, ValueOpts, ValueWriter};
 /// Typed JSON tracks, as [`PublishBuilder::build_value`] and [`Subscription::value_track`] use them.
@@ -206,7 +210,7 @@ pub use self::{
     error::Error,
     link::{LinkId, NetworkPath, NetworkPathKind, ServingLink},
     node::{DECIDE_TIMEOUT, Node, NodeConfig},
-    paths::{LivePaths, PathConvention, PeerGroupRoots},
+    peer_area::{PeerArea, PeerAreas},
     peer_group::PeerGroup,
     preset::{Congestion, MoqPreset, UnknownCongestion},
     publish::{Audience, Publication, PublishBuilder, WeakPublication},

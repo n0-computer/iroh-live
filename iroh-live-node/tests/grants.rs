@@ -14,11 +14,10 @@ use common::{
 };
 use iroh::EndpointId;
 use iroh_live_node::{
-    Audience, Direction, Error, Grant, LivePaths, MediaRelayConfig, NodeConfig, Session, Via,
+    Audience, Direction, Error, Grant, MediaRelayConfig, NodeConfig, PeerAreas, Session, Via,
     policy::{self, PeerRequest, Rejection},
-    test_util::claim,
+    test_util::{claim, with_groups},
 };
-use moq_ext_access::owns_path;
 use moq_net::{Path, Prefix, Prefixes};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
@@ -320,7 +319,7 @@ async fn a_read_widens_a_session_bob_accepted() {
 async fn a_forged_path_is_refused() {
     let alice = Peer::spawn().await;
     let bob = viewer().await;
-    let rule = LivePaths::default();
+    let areas = PeerAreas::default();
 
     for forged in [
         bob.path("cam"),
@@ -332,67 +331,57 @@ async fn a_forged_path_is_refused() {
                 .to_ascii_lowercase()
         ),
     ] {
-        assert!(!owns_path(&rule, &alice.id(), &forged), "{forged}");
+        assert!(!areas.owns_ungrouped_spot(&alice.id(), &forged), "{forged}");
     }
-    // The live paths give alice everything under `live/<alice>`, whatever ids
-    // the rest of the path holds.
+    // Alice's spot holds everything under `live/<alice>`, whatever ids the
+    // rest of the path holds.
     for own in [
         format!("live/{}/{}/cam", alice.id(), bob.id()),
         format!("live/{}/{}", alice.id(), alice.id()),
     ] {
-        assert!(owns_path(&rule, &alice.id(), &own), "{own}");
+        assert!(areas.owns_ungrouped_spot(&alice.id(), &own), "{own}");
     }
 
     alice.shutdown().await;
     bob.shutdown().await;
 }
 
-/// A grant of `live`, or of everything, still lets a peer announce only its own live paths.
+/// A grant of `live` still lets a peer announce only at its own spot there.
 #[tokio::test]
 #[traced_test]
-async fn a_grant_over_the_live_paths_never_lets_a_peer_forge_another() {
-    for prefixes in [
-        Prefixes::all(),
-        Prefixes::from("live".parse::<Prefix>().expect("a prefix")),
-    ] {
-        let mut grant = Grant::everything();
-        grant.publish = prefixes.clone();
-        let alice = Peer::bare(NodeConfig::default().with_policy(policy::Open(grant))).await;
-        let (bob, carol) = (Peer::spawn().await, Peer::spawn().await);
-        let forged = bob.path("cam");
-        let _forged = publish(&carol.node, &forged, Audience::Granted).expect("publish");
-        let err = step(
-            "alice refuses carol's forged path",
-            alice.node.subscribe(forged.as_str()).from(carol.id()),
-        )
-        .await
-        .expect_err("carol may not announce bob's path to alice");
-        assert!(
-            matches!(err, Error::PublisherMismatch { .. }),
-            "{prefixes:?}: {err:#}"
-        );
-        // The read refused before dialing, so check the grant of a session.
-        let session = step(
-            "alice dials carol",
-            alice.node.connect(carol.endpoint.addr()),
-        )
-        .await
-        .expect("a session with carol");
-        assert!(
-            !session.grant().allows_publish(forged.as_str()),
-            "{prefixes:?}"
-        );
-        let own = carol.path("cam");
-        let _own = publish(&carol.node, &own, Audience::Granted).expect("publish");
-        step(
-            "alice reads carol's own path",
-            alice.node.subscribe(own.as_str()).from(carol.id()),
-        )
-        .await
-        .expect("subscribe");
-        for node in [alice, bob, carol] {
-            node.shutdown().await;
-        }
+async fn a_grant_of_the_live_area_never_lets_a_peer_forge_another() {
+    let alice = Peer::bare(NodeConfig::default().with_policy(policy::Open(common::live()))).await;
+    let (bob, carol) = (Peer::spawn().await, Peer::spawn().await);
+    let forged = bob.path("cam");
+    let _forged = publish(&carol.node, &forged, Audience::Granted).expect("publish");
+    let err = step(
+        "alice refuses carol's forged path",
+        alice.node.subscribe(forged.as_str()).from(carol.id()),
+    )
+    .await
+    .expect_err("carol may not announce bob's path to alice");
+    assert!(matches!(err, Error::PublisherMismatch { .. }), "{err:#}");
+    // The read refused before dialing, so check the grant of a session.
+    let session = step(
+        "alice dials carol",
+        alice.node.connect(carol.endpoint.addr()),
+    )
+    .await
+    .expect("a session with carol");
+    assert!(
+        !session.grant().allows_publish(forged.as_str()),
+        "carol announces bob's path"
+    );
+    let own = carol.path("cam");
+    let _own = publish(&carol.node, &own, Audience::Granted).expect("publish");
+    step(
+        "alice reads carol's own path",
+        alice.node.subscribe(own.as_str()).from(carol.id()),
+    )
+    .await
+    .expect("subscribe");
+    for node in [alice, bob, carol] {
+        node.shutdown().await;
     }
 }
 
@@ -1001,12 +990,16 @@ async fn board_viewer() -> Peer {
 #[traced_test]
 async fn a_read_that_cannot_be_served_fails_at_once() {
     let alice = Peer::spawn().await;
-    let carol = board_viewer().await;
+    let board = Grant::publish_under("board".parse::<Prefix>().expect("a prefix"));
+    let carol = Peer::bare(with_groups(
+        NodeConfig::default().with_policy(policy::Open(board)),
+    ))
+    .await;
     let (bob, mallory) = (
         iroh::SecretKey::generate().public(),
         iroh::SecretKey::generate().public(),
     );
-    let group = carol.node.peer_group("party").expect("a peer group");
+    let group = carol.node.peer_group("groups/party").expect("a peer group");
     group.set_members([bob]);
     let member = group.path_for(bob, "cam").expect("a path");
     let board = Path::new("board/cam").expect("a path");
@@ -1028,11 +1021,11 @@ async fn a_read_that_cannot_be_served_fails_at_once() {
             node.subscribe("elsewhere/cam").via(Via::Direct),
         ),
         (
-            "relays only on a path no peer owns, from a named peer",
+            "relays only outside peer areas, from a named peer, with no trusted media relay",
             node.subscribe(&board).from(alice.id()).via(Via::Relays),
         ),
         (
-            "relays only on a ticket for a path no peer owns",
+            "relays only on a ticket outside peer areas, with no trusted media relay",
             node.subscribe_ticket(&ticket).via(Via::Relays),
         ),
         (

@@ -189,11 +189,23 @@ pub(crate) async fn authorize(
 /// Asks the node's policy about `request`, within [`NodeConfig::with_decide_timeout`].
 ///
 /// See [`decide_within`](moq_ext_access::policy::decide_within) for what it
-/// rejects on its own.
+/// rejects on its own. A grant that publishes above a peer area is rejected
+/// too, never cut, since no prefix set holds such a prefix without the area
+/// beneath it.
 ///
 /// [`NodeConfig::with_decide_timeout`]: crate::NodeConfig::with_decide_timeout
 pub(crate) async fn decide(shared: &Shared, request: &PeerRequest) -> Result<Grant, Rejection> {
-    moq_ext_access::policy::decide_within(&*shared.policy, request, shared.decide_timeout).await
+    let grant =
+        moq_ext_access::policy::decide_within(&*shared.policy, request, shared.decide_timeout)
+            .await?;
+    if let Err(err) = shared
+        .areas
+        .cut_publish(Some(request.peer()), &grant.publish)
+    {
+        warn!(peer = %request.peer().fmt_short(), %err, "refusing a grant that publishes above a peer area");
+        return Err(Rejection::new(err.to_string()));
+    }
+    Ok(grant)
 }
 
 #[cfg(test)]
