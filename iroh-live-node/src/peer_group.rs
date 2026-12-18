@@ -3,7 +3,10 @@
 #[cfg(test)]
 mod tests;
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, PoisonError},
+};
 
 use iroh::EndpointId;
 use moq_ext_access::PeerGroupId;
@@ -81,9 +84,14 @@ pub(crate) struct PeerGroupInner {
 
 impl Drop for PeerGroupInner {
     fn drop(&mut self) {
-        let Ok(mut state) = self.node.shared.state.lock() else {
-            return;
-        };
+        // A panic elsewhere may have poisoned the lock. Remove the peer group
+        // anyway, or its members would keep their spots and reads.
+        let mut state = self
+            .node
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         state.remove_peer_group(self.id);
     }
 }

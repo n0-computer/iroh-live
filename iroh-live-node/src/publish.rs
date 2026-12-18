@@ -2,7 +2,7 @@
 
 use std::{
     fmt,
-    sync::{Arc, Weak},
+    sync::{Arc, PoisonError, Weak},
     time::Instant,
 };
 
@@ -309,10 +309,9 @@ impl Core {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
-        // A panic elsewhere may have poisoned the lock, and this runs in a drop.
-        let Ok(mut state) = shared.state.lock() else {
-            return;
-        };
+        // A panic elsewhere may have poisoned the lock. Unpublish anyway, or
+        // the publication would stay offered.
+        let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = state.remove_publication(self.id) {
             info!(path = %entry.path, "unpublished");
         }
