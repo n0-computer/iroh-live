@@ -78,36 +78,23 @@ impl Default for NodeConfig {
 impl NodeConfig {
     /// Returns this configuration with `policy` deciding which peers may connect, and their grants.
     ///
-    /// The node cuts what a grant lets a peer publish to its
-    /// [peer areas](Self::with_peer_areas): a prefix at an area's root, such
-    /// as `live`, keeps the peer's spot there, `live/<its id>`, and a prefix
-    /// outside every peer area stays whole. So
-    /// `Grant::publish_under("live".parse::<Prefix>()?)` lets every peer
-    /// publish at its spot in `live`, and a grant that also lets peers publish
-    /// elsewhere names those prefixes. A grant that publishes above a peer
-    /// area, such as [`Grant::everything`], is a rejection, as if the policy
-    /// had rejected the session. Beyond the grant, a peer publishes the paths
-    /// this node reads from it, as [`Node::subscribe`] describes, and a peer
-    /// group member its spot in the group's area. Whatever the grant, each
-    /// peer session may hold at most 1,024 announcements.
+    /// The node asks the policy about each session on its own: when it
+    /// accepts one, after the peer's MoQ SETUP, and before it dials a peer. A
+    /// rejection closes an accepted session with its code, and fails a dial
+    /// with [`Error::Rejected`]. The node asks again with
+    /// [`Event::Reauthorize`](policy::Event::Reauthorize) when a grant expires
+    /// and on [`Node::reauthorize`]. An expired session may do nothing until
+    /// the new decision applies.
     ///
-    /// [`Prefix`]: moq_net::Prefix
+    /// The node cuts what a grant lets a peer publish to the peer's spots in
+    /// the [peer areas](Self::with_peer_areas), as the [crate docs](crate)
+    /// explain, so a grant to publish under `live` lets every peer publish at
+    /// its spot there. A grant that publishes above a peer area, such as
+    /// [`Grant::everything`], counts as a rejection. Each peer session may
+    /// hold at most 1,024 announcements.
     ///
-    /// The node asks it when it accepts a session, after the peer's MoQ
-    /// SETUP, and before it dials a peer. A rejection closes an accepted
-    /// session with the rejection's code, and fails a dial with
-    /// [`Error::Rejected`]. Each session is decided on its own, with the
-    /// request and token it opened with, so a peer's second session asks
-    /// the policy again.
-    ///
-    /// The node asks again about a live session when its grant
-    /// expires and on [`Node::reauthorize`], with
-    /// [`Event::Reauthorize`](policy::Event::Reauthorize). An expired
-    /// session may do nothing until the new decision applies.
-    ///
-    /// Without one, the policy is [`policy::Open`] with
-    /// [`Grant::subscribe_only`]: every peer may subscribe to anything, and
-    /// publishes only what this node reads from it.
+    /// Without a policy, the node uses [`policy::Open`] with
+    /// [`Grant::subscribe_only`].
     #[must_use]
     pub fn with_policy(mut self, policy: impl Policy<EndpointId>) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -117,11 +104,11 @@ impl NodeConfig {
     /// Returns this configuration with `timeout` bounding each decision of the policy.
     ///
     /// A decision that takes longer is a rejection with
-    /// [`moq_net::SessionError::Timeout`]. The default is [`DECIDE_TIMEOUT`]. Raise it
-    /// when a person answers, as with a [`policy::Queue`].
+    /// [`moq_net::SessionError::Timeout`]. The default is [`DECIDE_TIMEOUT`].
+    /// Raise it when a person answers, as with a [`policy::Queue`].
     ///
-    /// When the node asks again about a live session, a timeout or a full
-    /// queue ([`moq_net::SessionError::TooManyRequests`]) is no rejection: the
+    /// For a live session, a timeout or a full queue
+    /// ([`moq_net::SessionError::TooManyRequests`]) is no rejection: the
     /// session keeps its grant, and the node asks again later.
     #[must_use]
     pub fn with_decide_timeout(mut self, timeout: Duration) -> Self {
@@ -132,11 +119,10 @@ impl NodeConfig {
     /// Returns this configuration with `table` as the node's route table, instead of a new one.
     ///
     /// Use it for a table that outlives the node, such as a media relay's
-    /// cluster origin. What peers announce into the node, which their grants
-    /// and this node's reads allow, enters the table and passes on to
-    /// whatever else reads it. The caller runs its driver. The node serves its links
-    /// only the table's local view, which hides the routes of handles tagged
-    /// [`Link::Peer`](origin::Link::Peer) or
+    /// cluster origin. The caller runs its driver. What peers announce into
+    /// the node enters the table and passes on to whatever else reads it, but
+    /// the node serves its links only the table's local view, which hides the
+    /// routes tagged [`Link::Peer`](origin::Link::Peer) or
     /// [`Link::Upstream`](origin::Link::Upstream).
     #[must_use]
     pub fn with_route_table(mut self, table: origin::Producer) -> Self {
@@ -146,16 +132,10 @@ impl NodeConfig {
 
     /// Returns this configuration with `areas` as the node's peer area declarations, `live/{peer}` by default.
     ///
-    /// Inside a peer area a peer publishes only at its spot, whatever the
-    /// policy grants, and a grant that publishes above one is refused (see
-    /// [`PeerAreas`]). A read of a path in a spot takes the spot's peer as its
-    /// publisher. A [peer group](Node::peer_group) lives only on a group's
-    /// peer area, which a declaration per group such as
-    /// `rooms/{group}/{peer}` provides.
-    ///
-    /// The declarations must include the home area, see
-    /// [`with_home_area`](Self::with_home_area). Neither call adds anything
-    /// behind the other's back, so set the home first.
+    /// [`PeerAreas`] explains the declarations. A [peer group](Node::peer_group)
+    /// lives only on a group's peer area, such as one under
+    /// `rooms/{group}/{peer}`. The declarations must include the
+    /// [home area](Self::with_home_area), so set the home first.
     ///
     /// # Examples
     ///
@@ -237,16 +217,11 @@ impl NodeConfig {
     /// A media relay passes what it reads on to other peers. Every session
     /// such a node dials says so in its SETUP path (see
     /// [`MEDIA_RELAY_ROLE`](moq_ext_access::MEDIA_RELAY_ROLE)), and the peer
-    /// then offers on that session only its
-    /// [`Audience::Granted`](crate::Audience::Granted) publications, never one
-    /// meant for chosen peers or a peer group.
-    ///
-    /// Only the sessions this node dials are marked, since a peer that dials
-    /// in would be offered everything its audiences allow. So such a node
-    /// refuses every session it accepts, with
-    /// [`SessionError::Unauthorized`](moq_net::SessionError::Unauthorized). A media relay that
-    /// pulls the broadcast a ticket names dials the publisher from a node in
-    /// this role.
+    /// then offers on it only its
+    /// [`Audience::Granted`](crate::Audience::Granted) publications. A session
+    /// that a peer dials carries no such mark, so the node refuses every
+    /// session it accepts with
+    /// [`SessionError::Unauthorized`](moq_net::SessionError::Unauthorized).
     #[must_use]
     pub fn with_media_relay_role(mut self) -> Self {
         self.media_relay_role = true;
@@ -507,17 +482,15 @@ impl Node {
     /// Returns a builder that publishes this node's broadcast `name`.
     ///
     /// The node's [home area](NodeConfig::with_home_area) places the name,
-    /// at `live/<this node's id>/<name>` by default. By default every session
-    /// whose grant lets it read the path sees the broadcast, and the builder
-    /// can set another [`Audience`](crate::Audience).
+    /// at `live/<this node's id>/<name>` by default. Every session whose grant
+    /// lets it read the path sees the broadcast, unless the builder sets
+    /// another [`Audience`](crate::Audience).
     ///
-    /// A grant lists path prefixes, and a prefix covers every path beneath
-    /// it. So a publication beneath another, with a narrower audience, hides
-    /// the upper one from every link outside that audience: a peer that may
-    /// not see `live/<id>/cam/private` cannot see `live/<id>/cam` either.
-    /// Publish a private broadcast beside a public one, not beneath it. moq
-    /// limits the size of a grant, which bounds how many publications one
-    /// peer can see (see [`moq_ext_access::visible_paths`]).
+    /// A grant prefix covers every path beneath it, so a publication beneath
+    /// another, with a narrower audience, hides the upper one from every link
+    /// outside that audience. Publish a private broadcast beside a public one,
+    /// not beneath it. moq limits the size of a grant, which bounds how many
+    /// publications one peer can see (see [`moq_ext_access::visible_paths`]).
     ///
     /// # Examples
     ///
@@ -542,10 +515,9 @@ impl Node {
     /// Returns a builder that publishes at exactly `path`.
     ///
     /// Use it for a path outside the home area, such as a shared space that a
-    /// token grants. It may place a broadcast anywhere, in another peer's spot
-    /// too, since peer areas bind what peers publish into this node, not what
-    /// the node publishes itself. Otherwise it works as
-    /// [`publish`](Self::publish).
+    /// token grants. Peer areas bind what peers publish into this node, not
+    /// what the node publishes itself, so the path may lie in another peer's
+    /// spot too. Otherwise it works as [`publish`](Self::publish).
     ///
     /// # Examples
     ///
@@ -646,23 +618,17 @@ impl Node {
     /// [`Via`] lists the outcome of every combination. Awaiting the builder is
     /// cancellation safe: a dial it started continues for other callers.
     ///
-    /// In MoQ the publisher offers its broadcast by publishing it into this
-    /// node, so the publisher's grant must let it publish the path. A read
-    /// with a publisher lets the publisher publish the path, and the paths
-    /// beneath it, until the read ends, even where the
-    /// [policy](crate::NodeConfig::with_policy) grants it nothing: in its own
-    /// spot, and outside every peer area. So two nodes read each other with
-    /// the default policy, and a peer announces into this node nothing it
-    /// does not read, unless the policy grants more. That never happens with
-    /// [`Via::Relays`], never for a non-member where a peer group lives, and
-    /// never widens a session that the policy rejected or whose grant
-    /// expired. A read with [`Via::Direct`] waits, while the session lasts,
-    /// for a path the publisher has not announced yet, and lets the publisher
-    /// announce it while it waits. Outside every peer area the claim covers a
+    /// In MoQ a publisher offers its broadcast by publishing it into this
+    /// node. So a read with a publisher lets the publisher publish the path,
+    /// and the paths beneath it, in its own spot or outside every peer area
+    /// until the read ends, even where the
+    /// [policy](crate::NodeConfig::with_policy) grants it nothing. Two nodes
+    /// thus read each other with the default policy. A read with
+    /// [`Via::Relays`] claims nothing, and no read widens a non-member's
+    /// grant where a peer group lives, or a session that the policy rejected
+    /// or whose grant expired. Outside every peer area the claim covers a
     /// whole subtree: a read of `spaces` from Mallory lets her announce any
-    /// path beneath `spaces` into the route table while the read lives, so a
-    /// read without a publisher beneath it may take her routes.
-    ///
+    /// path beneath `spaces`, which a read without a publisher may then take.
     /// The [crate docs](crate) explain the trust model.
     ///
     /// # Errors
@@ -676,11 +642,9 @@ impl Node {
     /// - [`Error::CannotRedial`] for [`SubscribeBuilder::redial`] on a read
     ///   that never dials.
     /// - [`Error::NoRoute`] if the [`Via`] allows no way to reach the path,
-    ///   such as [`Via::Direct`] on a path in no spot and without a named
-    ///   publisher, [`Via::Relays`] without an attached media relay that may
-    ///   serve the path, such as for a named publisher of a path inside a
-    ///   peer area that lies in no spot, or a path in a group's peer area
-    ///   that lies in no spot.
+    ///   such as [`Via::Direct`] without a publisher, [`Via::Relays`] without
+    ///   an attached media relay that may serve the path, or a path in no
+    ///   spot of a group's peer area.
     /// - [`Error::Transport`] if the publisher cannot be dialed and no media
     ///   relay can stand in.
     /// - [`Error::NotGranted`] if the publisher's grant does not let it
@@ -703,28 +667,10 @@ impl Node {
     /// Returns a builder that subscribes to the broadcast `ticket` names, from the ticket's peer.
     ///
     /// The same as `node.subscribe(ticket.path()).from(ticket.publisher())`,
-    /// so this node's peer areas decide the outcome:
-    ///
-    /// - If the path lies in another peer's spot, the read fails with
-    ///   [`Error::PublisherMismatch`].
-    /// - If it lies inside a peer area in no spot, such as `live/x/cam`, in a
-    ///   reserved prefix, or above a peer area, such as `rooms`, no peer
-    ///   publishes there, so the read takes no media relay and fails unless
-    ///   the ticket names this node.
-    /// - Otherwise, in the publisher's spot or where the path lies neither in
-    ///   nor above a peer area or reserved prefix, the read lets the ticket's
-    ///   publisher publish the path, and the paths beneath it, while it reads,
-    ///   and takes the publisher's own sessions and the media relays
-    ///   [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the path.
-    ///   Outside every peer area no media relay is trusted by default, so the
-    ///   read goes over the publisher's sessions, and with
-    ///   [`Via::Relays`](crate::Via::Relays) it fails with [`Error::NoRoute`]
-    ///   until one is.
-    ///
-    /// The broadcast is then the publisher's, or the one that a media relay
-    /// trusted for the path serves there, whose operator you trust to let
-    /// only the right party publish there. To take any route without a
-    /// publisher, subscribe to `ticket.path()` without
+    /// so this node's peer areas decide the outcome as [`Via`](crate::Via)
+    /// lists it. Outside every peer area no media relay is trusted by
+    /// default, so the read goes over the publisher's sessions. To take any
+    /// route without a publisher, subscribe to `ticket.path()` without
     /// [`from`](crate::SubscribeBuilder::from).
     ///
     /// # Errors
@@ -739,11 +685,9 @@ impl Node {
     ///
     /// Every route in the [route table](Self::route_table) records the link it
     /// arrived on as its hop,
-    /// [`RouteInfo::peer_node`](origin::RouteInfo::peer_node). The node sets
-    /// the hop itself, so a peer cannot forge it. Use this to check who
-    /// announced a route: a route whose hop maps to `peer` came from `peer`
-    /// itself. Returns `None` for a media relay's hop, and for a hop of no
-    /// current link.
+    /// [`RouteInfo::peer_node`](origin::RouteInfo::peer_node), which the node
+    /// sets itself, so a peer cannot forge it. Returns `None` for a media
+    /// relay's hop, and for a hop of no current link.
     #[must_use]
     pub fn direct_peer(&self, hop: NodeId) -> Option<EndpointId> {
         let state = self.shared.state.lock().expect("poisoned");
@@ -753,15 +697,13 @@ impl Node {
 
     /// Returns the route table.
     ///
-    /// [`subscribe`](Self::subscribe) looks paths up in this table, and its
-    /// [`announced`](origin::Consumer::announced) stream lists the paths it
-    /// routes. A route here proves little about who published it: a media
-    /// relay link may announce any path outside the ungrouped peer areas and
-    /// reserved prefixes it is not trusted for, this node's own paths and
-    /// groups' peer areas included, and a read may let its publisher announce
-    /// a path outside every peer area. A subscription checks where its route
-    /// came from. Where it matters, a reader of the table itself checks
-    /// [`direct_peer`](Self::direct_peer) of the route's hop.
+    /// [`subscribe`](Self::subscribe) looks paths up in this table. A route
+    /// here proves little about who published it: a media relay may announce
+    /// any path outside the ungrouped peer areas and reserved prefixes it is
+    /// not trusted for, this node's own paths and groups' peer areas included.
+    /// A subscription checks where its route came from, and a reader of the
+    /// table itself checks [`direct_peer`](Self::direct_peer) of the route's
+    /// hop.
     #[must_use]
     pub fn route_table(&self) -> origin::Consumer {
         self.shared.table.consume()
@@ -805,13 +747,10 @@ impl Node {
 
     /// Creates a peer group on the group's peer area at `root`, such as `rooms/abc`.
     ///
-    /// A [peer group](crate::PeerGroup) is a member list, as a room keeps
-    /// one. `root` must be one segment beneath the prefix of a
-    /// declaration per group, such as `rooms/{group}/{peer}` (see
-    /// [`NodeConfig::with_peer_areas`]). Each member may read everything under
-    /// the root and publish at its spot `<root>/<its id>/`, and while the
-    /// peer group lives no other peer may publish under the root. A root
-    /// holds one peer group at a time.
+    /// `root` must be one segment beneath the prefix of a declaration per
+    /// group, such as `rooms/{group}/{peer}` (see
+    /// [`NodeConfig::with_peer_areas`]). [`PeerGroup`] explains what members
+    /// may do. A root holds one peer group at a time.
     ///
     /// # Errors
     ///
@@ -835,10 +774,9 @@ impl Node {
     /// Returns a stream of the sessions this node accepts.
     ///
     /// Yields every accepted session open when it is called, then each new
-    /// one as it opens, each once, and ends when the node shuts down. It
-    /// leaves out the sessions this node dialed, which
-    /// [`sessions`](Self::sessions) lists too. It reads the same list, so a
-    /// session that opens and closes between two polls may be skipped.
+    /// one once as it opens, and ends when the node shuts down. It reads the
+    /// list of [`sessions`](Self::sessions), so a session that opens and
+    /// closes between two polls may be skipped.
     ///
     /// # Examples
     ///
@@ -908,9 +846,7 @@ impl Node {
     /// # Errors
     ///
     /// Fails with [`Error::InvalidRelayUrl`] for a URL other than
-    /// `iroh://<endpoint-id>/`, such as an `https://` one, since a node
-    /// attaches to media relays over iroh only, with
-    /// [`Error::InvalidTrustedPrefix`] for a
+    /// `iroh://<endpoint-id>/`, with [`Error::InvalidTrustedPrefix`] for a
     /// [trusted prefix](MediaRelayConfig::with_trusted_prefix) the node cannot
     /// honour, and with [`Error::ShutDown`] once the node has shut down.
     ///
@@ -929,9 +865,8 @@ impl Node {
     /// again to finish.
     ///
     /// A node [mounted](Self::mount) on a router shuts down with
-    /// `Router::shutdown`, which calls this before it closes the endpoint, so
-    /// there is no need to call both. Call it for a node without a router, or
-    /// to stop the node while the router's other protocols keep running.
+    /// `Router::shutdown`, which calls this. Call it for a node without a
+    /// router, or to stop the node while the router's other protocols run on.
     pub async fn shutdown(&self) {
         // Set first, so a racing publish or attach fails instead of being
         // added and then cleared.

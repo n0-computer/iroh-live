@@ -77,8 +77,7 @@ pub enum Error {
     InvalidPeerArea { area: String, reason: &'static str },
     /// A grant publishes above a peer area or a reserved prefix.
     ///
-    /// A node and iroh-live-relay refuse such a grant, since a cut would
-    /// also take the paths beside the area. `declaration`
+    /// No cut can keep the area and drop the paths beside it. `declaration`
     /// names the area or reserved prefix the grant lies above.
     #[error(
         "the grant publishes under {prefix:?}, above {declaration}: grant the area's prefix to \
@@ -144,13 +143,7 @@ pub enum Error {
         owner: EndpointId,
         publisher: EndpointId,
     },
-    /// The read asks to redial, but never dials.
-    ///
-    /// Returned for [`SubscribeBuilder::redial`](crate::SubscribeBuilder::redial)
-    /// on a read with [`Via::Relays`](crate::Via::Relays), on a read without
-    /// a publisher, on a read
-    /// [`over`](crate::SubscribeBuilder::over) a session, and on a read of
-    /// this node's own path.
+    /// The read asks to [redial](crate::SubscribeBuilder::redial), but never dials.
     #[error("a read of {path} never dials, so it cannot redial")]
     CannotRedial { path: Path },
     /// The path was not announced before its only link went away.
@@ -158,20 +151,8 @@ pub enum Error {
     NotAnnounced { path: Path },
     /// No link may serve the path.
     ///
-    /// The read's [`Via`](crate::Via) rules out every way to reach the
-    /// path. For example, the read:
-    ///
-    /// - has no publisher to read from, such as
-    ///   [`Via::Direct`](crate::Via::Direct) on a path in no spot, without a
-    ///   publisher named, or any read of a path in a group's peer area that
-    ///   lies in no spot.
-    /// - reads from media relays only, and no media relay that may serve the
-    ///   path is attached, such as one trusted for the path when the read
-    ///   names its publisher.
-    /// - names this node as the publisher of a path it does not publish.
-    ///
-    /// A read that waits also fails with it when the peer group that covered
-    /// the path as the read started ends.
+    /// The read's [`Via`](crate::Via) rules out every way to reach the path,
+    /// or the peer group that covered the path ended while the read waited.
     #[error("no link can reach {path}")]
     NoRoute { path: Path },
     /// The path could not be resolved.
@@ -199,11 +180,9 @@ pub enum Error {
     RootOverlap { root: Path, other: Prefix },
     /// A publication's path and its peer group audience do not match.
     ///
-    /// A path under a peer group's root must have that peer group as its
-    /// audience, [`PeerGroup::audience`](crate::PeerGroup::audience).
-    /// A peer group audience needs a path under its peer group's root. `root`
-    /// is the root that covers the path, or `None` when no peer group's root
-    /// does.
+    /// A path under a peer group's root takes only that peer group's
+    /// [audience](crate::PeerGroup::audience), and the audience only such a
+    /// path. `root` is the root that covers the path, if any.
     #[error("the publication at {path} does not match its peer group audience")]
     PeerGroupMismatch { path: Path, root: Option<Path> },
     /// The node has shut down.

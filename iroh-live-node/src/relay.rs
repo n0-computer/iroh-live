@@ -47,20 +47,12 @@ const RELAY_COST: u64 = 10;
 
 /// Which way media flows over a media relay link.
 ///
-/// A media relay forwards the broadcasts of many publishers, and nothing
-/// tells the node who published one. The node's cut, which keeps each peer
-/// to its spots such as `live/<peer>/...` (see [`PeerAreas`](crate::PeerAreas)),
-/// applies to direct sessions only. So the node trusts a media relay it
-/// reads from only for the prefixes named with
-/// [`MediaRelayConfig::with_trusted_prefix`], and for `live` while it
-/// declares `live/{peer}`: a route the media relay announces at
-/// `live/<peer>/cam` then reads as that peer's broadcast. In the other
+/// A media relay forwards the broadcasts of many publishers, and the node's
+/// cut to each peer's spots applies to direct sessions only. So the node
+/// trusts a media relay it reads from only for its
+/// [trusted prefixes](MediaRelayConfig::with_trusted_prefix). In the other
 /// ungrouped peer areas and reserved prefixes, the media relay's
-/// announcements never enter the route table. Trust a media relay for a peer
-/// area only if it declares that area too, as iroh-live-relay declares
-/// `live/{peer}`, and for a prefix outside peer areas only if you trust whoever
-/// its grants let publish there. A plain moq-relay cuts no grant, and only
-/// [`Via::Direct`](crate::Via::Direct) proves who published a broadcast.
+/// announcements never enter the route table.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MediaRelayMode {
@@ -148,27 +140,16 @@ impl MediaRelayConfig {
     /// Returns this config with the media relay trusted to decide who publishes beneath `prefix`.
     ///
     /// A link is trusted for `live` by default while the node declares
-    /// `live/{peer}`, and for nothing else. Beneath a trusted prefix, the
-    /// media relay:
-    ///
-    /// - serves reads that name a publisher, such as a ticket's, with
-    ///   [`Via::Any`](crate::Via::Any) and [`Via::Relays`](crate::Via::Relays),
-    ///   if the [mode](Self::with_mode) reads from it. Inside a peer area it
-    ///   serves such a read only in a spot, and where a peer group lives only
-    ///   in a current member's. In a reserved prefix and at the prefix of a
-    ///   peer area per group, such as `rooms`, it serves none, since no peer
-    ///   publishes there.
-    /// - is offered this node's publications for a peer group whose root lies
-    ///   there, and forwards them to the peers it admits, if the mode
-    ///   publishes to it.
+    /// `live/{peer}`, and for nothing else. Beneath a trusted prefix the media
+    /// relay serves reads that name a publisher, within the limits that
+    /// [`Via`](crate::Via) lists, if the [mode](Self::with_mode) reads from
+    /// it. It is also offered this node's publications for a peer group whose
+    /// root lies there, if the mode publishes to it.
     ///
     /// Trust a media relay for a peer area only if it declares that area too,
     /// such as `iroh-live-relay --peer-area 'studio/a/{peer}'`, and for a
     /// prefix outside peer areas only if you trust whoever its grants let
-    /// publish there. The node cannot check either. A grant to publish in a
-    /// group's peer area for an unidentified client, such as a browser with
-    /// a bearer token, keeps nothing there on iroh-live-relay, which leaves
-    /// such a client no spot.
+    /// publish there. The node cannot check either.
     ///
     /// [`Node::attach_relay`] refuses a prefix above a declaration's prefix,
     /// such as `studio` beside `studio/a/{peer}`, and one inside an ungrouped
@@ -578,13 +559,11 @@ const REDIAL_MAX: Duration = Duration::from_secs(30);
 /// Returns moq's connect policy for an iroh relay link.
 ///
 /// The link redials forever with backoff from [`REDIAL_MIN`] to
-/// [`REDIAL_MAX`]. A GOAWAY that names no new address redials the relay
-/// while the drained session serves, with the link's current tokens. The
-/// relay sends one when a token expires or a session reaches its longest
-/// allowed life, however young the session is, so the redial never waits for
-/// the relay to close the drained session. A session drained before
-/// [`STABLE_SESSION`] counts as a failed attempt, so a relay that drains
-/// every session is redialed with growing backoff, not in a loop.
+/// [`REDIAL_MAX`]. A GOAWAY that names no new address, which the relay sends
+/// when a token expires or a session reaches its longest life, redials at
+/// once with the link's current tokens while the drained session serves. A
+/// session drained before [`STABLE_SESSION`] counts as a failed attempt, so
+/// a relay that drains every session meets growing backoff.
 fn policy_config() -> reconnect::Config {
     let mut config = reconnect::Config::default();
     config.backoff.initial = REDIAL_MIN;

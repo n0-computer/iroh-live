@@ -101,7 +101,7 @@ pub(crate) struct Authorized {
     expires: Option<kio::clock::Wall>,
     /// Whether the grant expired before a new decision replaced it.
     ///
-    /// A expired grant grants nothing, so an expired token loses its
+    /// An expired grant grants nothing, so an expired token loses its
     /// rights at expiry, not when a slow policy answers.
     is_expired: bool,
 }
@@ -549,9 +549,8 @@ impl State {
 
     /// Re-authorizes every link for what it may see now.
     ///
-    /// Costs links times publications under the node lock, on every change of
-    /// a publication or an audience. That is fine at today's sizes, tens of
-    /// each. A node with thousands of either needs an index by path.
+    /// Costs links times publications under the node lock, which suits tens
+    /// of each. Thousands of either need an index by path.
     ///
     /// Signals [`watch_links`](Self::watch_links) once even without links,
     /// since a peer group's root that came or went changes what reads trust.
@@ -797,16 +796,12 @@ impl State {
 
     /// Reports whether link `id` may serve `path` to a read that may take `relays`.
     ///
-    /// A direct session serves what its session grant lets it publish, which
-    /// the cut keeps to the owner in a spot, and to members where a peer group
-    /// lives. A media relay serves a read that names a publisher only where it
-    /// is trusted for the path, and only in a spot or where the path lies
-    /// neither in nor above a declaration: no peer publishes into this node
-    /// in a reserved prefix or above a peer area, and inside a peer area a
-    /// media relay's cut vouches for nobody outside a spot. Where a peer group
-    /// lives, it serves only a member's path. It serves a read without a
-    /// publisher outside groups' peer areas and the prefixes whose routes it
-    /// never brings into the table.
+    /// A direct session serves what its session grant lets it publish. A
+    /// media relay serves a read that names a publisher only where it is
+    /// trusted for the path, only in a spot or where the path lies neither in
+    /// nor above a declaration, and where a peer group lives only for a
+    /// member's path. It serves a read without a publisher outside groups'
+    /// peer areas and its `excluded` prefixes.
     pub(crate) fn may_serve(&self, id: LinkId, path: &Path, relays: Relays) -> bool {
         let Some(link) = self.links.get(&id) else {
             return false;
@@ -888,7 +883,7 @@ pub(crate) fn served(table: &origin::Producer, link: origin::Link) -> origin::Co
     table.clone().with_link(link).consume().local()
 }
 
-/// Returns the grant of an admitted session: `None` without an grant or once it expired.
+/// Returns the grant of an admitted session: `None` without a grant or once it expired.
 fn admitted(authorized: Option<&Authorized>) -> Option<Grant> {
     authorized
         .filter(|authorized| !authorized.is_expired)
