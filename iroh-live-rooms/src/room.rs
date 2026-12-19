@@ -248,10 +248,12 @@ impl Room {
     ///
     /// Reads the broadcast over a direct session with `peer`, or through a
     /// media relay the node trusts with the room, as the [crate docs](crate)
-    /// describe. No other peer can serve it in the member's place. Waits until
-    /// [`state`](Self::state) lists `peer` and the broadcast is there, however
-    /// long that takes, so bound the wait. For this member's own id, reads its
-    /// own publication at once.
+    /// describe. No other peer can serve it in the member's place, except
+    /// the site's ingress for `peer` with
+    /// [site forwarding](crate::JoinOptions::with_site_forwarding) on. Waits
+    /// until [`state`](Self::state) lists `peer` and the broadcast is there,
+    /// however long that takes, so bound the wait. For this member's own id,
+    /// reads its own publication at once.
     ///
     /// # Errors
     ///

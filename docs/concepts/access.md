@@ -104,7 +104,10 @@ it trusts. [Use tokens](../advanced/tokens.md) shows both.
   is cut to the peer's *spot*, `live/<id>` by default. A peer group keeps
   its members to `<root>/<their id>` under its root, adds those spots for
   its members to every session the policy admits, and keeps every other
-  peer out, see [Peer groups](peer-groups.md).
+  peer out, see [Peer groups](peer-groups.md). The exception is site
+  forwarding: a member with it on lets its site's ingress serve, and so
+  alter, the broadcasts of each remote member it reads through that
+  ingress (see [Trust](peer-groups.md#trust)).
 - A relay link sees every `Granted` publication, and may forward it to anyone
   the media relay admits. Attach only media relays that keep each publisher
   to its own spot. `iroh-live-relay` admits anyone when it is open, and

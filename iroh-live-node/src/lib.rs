@@ -134,7 +134,10 @@
 //! Where a [peer group](PeerGroup) lives on a group's peer area, such as a
 //! room's `rooms/<room id>`, only its members keep their spots there,
 //! whatever the policy grants, and a read of a member's path takes the
-//! member's own session or a media relay trusted for the area.
+//! member's own session or a media relay trusted for the area. With
+//! [site forwarding](site::PeerGroupOptions::with_site_forwarding) on, it
+//! may also take the site's ingress for the member, which can alter what it
+//! serves.
 //!
 //! Every link runs a connection monitor. [`Subscription::serving_link`]
 //! returns the link that serves a subscription, with its latest

@@ -88,7 +88,10 @@ trusted media relay, `Via::Any` reads directly and `Via::Relays` fails with
 
 Under the root the peer group decides alone what each peer may publish,
 whatever the node's policy or a claim grants there: a member publishes under
-`<root>/<its id>/`, and any other peer nothing. Once the peer group ends, the
+`<root>/<its id>/`, and any other peer nothing. With
+[site forwarding](#site-forwarding) on, a member also lets its site's
+ingress publish at the spots of the remote members it reads through that
+ingress. Once the peer group ends, the
 policy decides again, each peer at its spot. A policy grant *above* the
 group's peer area, such as `Grant::everything()` or the declaration's
 prefix `groups`, is refused with the session.
@@ -181,20 +184,33 @@ cuts what each publisher uploads.
 A peer group rests on these assumptions:
 
 - Members are trusted with each other's media.
-- With site forwarding on, the members the site rule admits are trusted
-  with the remote broadcasts they forward: an ingress can withhold or
-  alter what it serves, and announce broadcast names the remote member
-  never published, all under that member's paths. It reads the remote
-  member as any of its own reads, so through the media relays it trusts,
-  not those the reader trusts. Reads fall back to the member only when the
-  ingress stops serving, not when it serves altered media. Each member
-  still publishes only at its own spot, and a node lets its ingress
-  publish only at the spots of the remote members it reads through that
-  ingress. A read outside the group's peer area, such as a `.from` or
-  ticket read of `studio/main`, never goes through an ingress.
-- Every member is willing to be an ingress, and the choice spreads the
-  remote members evenly only over honest ids: someone on the LAN with many
-  admitted ids can draw more of the site's reads to them.
+- With site forwarding on, a member trusts the site's ingress for a remote
+  member with everything it reads of that member: the ingress can
+  withhold, delay or alter what it serves, and announce broadcast names
+  the remote member never published, all under that member's paths. In a
+  room this covers the member's chat and values too. Reads fall back to
+  the member only when the ingress stops serving, not when it stalls or
+  serves altered media; `Via::Direct` reads the member alone.
+- Any member the site rule admits can make itself the ingress for any
+  remote member it targets, since it can choose its endpoint id so that
+  it wins the pick. With `DirectLan`, anyone on the same network who holds
+  the ticket can so stand in for every remote member.
+- The ingress reads a remote member as any of its own reads, so through
+  the media relays it trusts, not those the reader trusts.
+- A member whose hint names no site, including one with site forwarding
+  off, counts as remote, so the members at its site that have site
+  forwarding on may read it through their ingress.
+- A member that drops another from its member list stops serving it, but
+  the dropped member keeps reading it through its site's ingress while
+  that ingress lists it. Removing a member has to reach the members at its
+  site too, which rooms do through their gossip.
+- A hint carries the member's site, which `DirectLan` derives from the
+  public IPv4 address and the root. Members know the root, so any member
+  can recover every other member's public IPv4 address from its hint.
+- Each member still publishes only at its own spot, a node lets its
+  ingress publish only at the spots of the remote members it reads through
+  that ingress, and a read outside the group's peer area, such as a
+  `.from` or ticket read of `studio/main`, never goes through an ingress.
 - The member list is trusted. Each node trusts its own list, and nothing
   checks that two members hold the same one.
 - Media relays see a peer group's media only when trusted for its root.

@@ -6,7 +6,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
@@ -160,6 +160,10 @@ pub(crate) async fn run(
     shared: Weak<Shared>,
     tasks: Weak<NodeTasks>,
 ) {
+    let _withdraw = WithdrawGrants {
+        shared: shared.clone(),
+        id,
+    };
     let Some((mut addr, mut sessions)) = shared
         .upgrade()
         .map(|shared| (shared.endpoint.watch_addr(), shared.sessions.watch()))
@@ -214,6 +218,35 @@ pub(crate) async fn run(
             },
         }
         tokio::time::sleep_until(recomputed_at + RECOMPUTE_PAUSE).await;
+    }
+}
+
+/// Withdraws the site grants of peer group `id` when its driver ends.
+///
+/// Only the driver updates them, so without this a panic in the site rule
+/// would leave its last grants in force for the peer group's lifetime.
+struct WithdrawGrants {
+    shared: Weak<Shared>,
+    id: PeerGroupId,
+}
+
+impl Drop for WithdrawGrants {
+    fn drop(&mut self) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        // A panic may have poisoned the lock. Withdraw the grants anyway.
+        let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let granted = state
+            .peer_groups
+            .get(&self.id)
+            .is_some_and(|peer_group| peer_group.site.is_some());
+        if granted {
+            warn!(
+                "the site forwarding driver ended while its peer group lives, withdrawing its grants"
+            );
+            state.set_site_grants(self.id, None);
+        }
     }
 }
 
@@ -385,7 +418,7 @@ impl Mirror {
             }
         };
         debug!(%path, "routing a remote member's path for the site");
-        let answers = answer_requests(claim.clone(), self.node.clone(), self.remote);
+        let answers = answer_requests(claim.clone(), path.clone(), self.node.clone(), self.remote);
         let answers = AbortOnDropHandle::new(tokio::spawn(answers.in_current_span()));
         self.paths.insert(
             path,
@@ -528,9 +561,14 @@ async fn refused(node: (Weak<Shared>, Weak<NodeTasks>), paths: Vec<(Path, LinkId
         .await
 }
 
-/// Answers each request under `claim` by reading the path from its owner, `remote`.
+/// Answers each request for `path`, which `claim` holds, by reading it from its owner, `remote`.
+///
+/// Refuses a request for a path beneath `path`, which the claim covers too.
+/// Each would take one of the node's read claims for `remote`, so a member
+/// at the site could use them all up and block this node's reads of it.
 async fn answer_requests(
     claim: origin::Claim,
+    path: Path,
     node: (Weak<Shared>, Weak<NodeTasks>),
     remote: EndpointId,
 ) {
@@ -538,6 +576,10 @@ async fn answer_requests(
     loop {
         tokio::select! {
             request = claim.requested() => match request {
+                Some(request) if *request.path() != path => {
+                    debug!(%path, requested = %request.path(), "refusing a request beneath a mirrored path");
+                    request.reject(moq_net::StreamError::NotFound.into());
+                }
                 Some(request) => answers.push(answer(request, node.clone(), remote)),
                 None => return,
             },

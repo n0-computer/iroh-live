@@ -6,12 +6,18 @@ mod common;
 
 use std::{
     collections::BTreeSet,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use bytes::Bytes;
-use common::{MAX_AGE, TestNode, eventually, publish_from, read_counter, reading, step};
+use common::{
+    MAX_AGE, TestNode, eventually, publish_from, read_counter, reading, session_with, step,
+    subscription,
+};
 use iroh::EndpointId;
 use iroh_live_node::{
     Audience, Grant, NodeConfig, PeerGroup, Publication, Subscription, Via,
@@ -20,7 +26,7 @@ use iroh_live_node::{
     test_util::with_groups,
 };
 use moq_net::track;
-use n0_future::task::AbortOnDropHandle;
+use n0_future::{FuturesUnordered, StreamExt, task::AbortOnDropHandle};
 use n0_tracing_test::traced_test;
 use n0_watcher::Watcher;
 
@@ -38,6 +44,8 @@ struct Lab {
     trusted: Option<BTreeSet<EndpointId>>,
     /// Whether the node may be its site's ingress.
     ingress: bool,
+    /// Set to make the rule panic on its next check.
+    panics: Arc<AtomicBool>,
 }
 
 impl Lab {
@@ -47,6 +55,7 @@ impl Lab {
             site,
             trusted: None,
             ingress: true,
+            panics: Arc::default(),
         }
     }
 }
@@ -57,6 +66,7 @@ impl SiteRule for Lab {
     }
 
     fn shares_site(&self, peer: EndpointId, link: &LinkView<'_>, _ctx: &SiteContext<'_>) -> bool {
+        assert!(!self.panics.load(Ordering::Relaxed), "the site rule failed");
         self.trusted
             .as_ref()
             .is_none_or(|trusted| trusted.contains(&peer))
@@ -400,6 +410,99 @@ async fn a_member_the_rule_rejects_never_serves_a_forwarded_path() {
         }
     }
     members.push(alice);
+    shutdown(members).await;
+}
+
+/// The ingress refuses a path beneath one it mirrors, so a member at its site cannot use up its reads of the remote member.
+///
+/// Each such request would otherwise make the ingress read the path from
+/// carol and hold a read claim for it, and a node holds only so many claims
+/// for one peer.
+#[tokio::test]
+#[traced_test]
+async fn the_ingress_answers_only_the_paths_it_mirrors() {
+    let members = members(vec![
+        Some(Lab::at("lab")),
+        Some(Lab::at("lab")),
+        Some(Lab::at("home")),
+    ])
+    .await;
+    let (site, carol) = (&members[..2], &members[2]);
+    let cam = carol.cam_of(carol.id());
+    let mic = carol.group.path_for(carol.id(), "mic").expect("a path");
+    let _cam =
+        publish_from(&carol.node.node, &cam, carol.group.audience(), COUNT_STEP).expect("publish");
+    let _mic =
+        publish_from(&carol.node.node, &mic, carol.group.audience(), COUNT_STEP).expect("publish");
+    let ingress = settled(&site.iter().collect::<Vec<_>>(), carol.id()).await;
+    let (ingress, reader) = (&site[ingress], &site[1 - ingress]);
+    let read = step("the reader reads carol", reader.node.node.subscribe(&cam))
+        .await
+        .expect("subscribe");
+    assert_eq!(served_by(&read), Some(ingress.id()));
+
+    let session = session_with(&reader.node.node, ingress.id()).await;
+    let requests = (0..=64).map(|n| {
+        let broadcast = session
+            .moq()
+            .consume_broadcast(format!("{cam}/x{n}"))
+            .expect("a broadcast");
+        async move {
+            let track = broadcast.track("video").expect("track");
+            track.subscribe(subscription()).await.map(drop)
+        }
+    });
+    let answers = step(
+        "the ingress answers each path beneath carol's camera",
+        requests
+            .collect::<FuturesUnordered<_>>()
+            .collect::<Vec<_>>(),
+    )
+    .await;
+    assert!(answers.iter().all(Result::is_err), "{answers:?}");
+
+    let own = step("the ingress reads carol", ingress.node.node.subscribe(&mic))
+        .await
+        .expect("the ingress still reads carol");
+    assert_eq!(served_by(&own), Some(carol.id()));
+    let counter = read_counter(&read.broadcast()).await;
+    assert!((COUNT_STEP..2 * COUNT_STEP).contains(&counter), "{counter}");
+    shutdown(members).await;
+}
+
+/// When the site driver fails, the grants it set go with it.
+///
+/// The reader's site rule panics on its next check, which must not leave
+/// the ingress trusted with carol's spot.
+#[tokio::test]
+#[traced_test]
+async fn a_failed_driver_withdraws_its_grants() {
+    let reader = Lab {
+        ingress: false,
+        ..Lab::at("lab")
+    };
+    let panics = reader.panics.clone();
+    let members = members(vec![
+        Some(reader),
+        Some(Lab::at("lab")),
+        Some(Lab::at("home")),
+    ])
+    .await;
+    let (reader, ingress, carol) = (&members[0], &members[1], &members[2]);
+    assert_eq!(settled(&[reader, ingress], carol.id()).await, 1);
+    let session = session_with(&reader.node.node, ingress.id()).await;
+    let spot = reader.cam_of(carol.id());
+    eventually("the reader lets the ingress publish carol's camera", || {
+        session.grant().allows_publish(spot.as_str())
+    })
+    .await;
+
+    panics.store(true, Ordering::Relaxed);
+    reader.group.recheck_sites();
+    eventually("the grant goes with the driver", || {
+        !session.grant().allows_publish(spot.as_str())
+    })
+    .await;
     shutdown(members).await;
 }
 

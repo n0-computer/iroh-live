@@ -38,7 +38,8 @@ The code lives in `iroh-live-node/src/peer_group/`:
   rendezvous hashing over the root, the remote member and their own id,
   and the first is the ingress. Honest members of a site admit each other,
   so they compute the same plan without talking, and a member that joins
-  or leaves moves only its own share.
+  or leaves moves only its own share. The scores are public, so a member
+  that chooses its id can win the pick for any remote member it targets.
 - **The driver** (`driver.rs`). One task per peer group recomputes the
   plan whenever the members, hints, addresses, sessions or paths change,
   at most once a second, so a flapping hint cannot move the grants and
@@ -48,7 +49,9 @@ The code lives in `iroh-live-node/src/peer_group/`:
   that claims the site but is not admitted yet only if it ranks first for
   that member among the members it admits, so such a member is dialed
   once per site rather than by every member. It hands the grants below to
-  the node state, and serves what it pulls.
+  the node state, and serves what it pulls. However the task ends, a panic
+  in the site rule included, it withdraws its grants, so its reads leave
+  their ingress and its site loses what it served.
 
 ## Grants
 
@@ -78,8 +81,11 @@ The route table serves a link only its local view, so the ingress
 re-serves what it pulls as local routes. For each path C announces under
 `<root>/<C>`, over C's own session or a media relay trusted with the path,
 the driver claims the exact path, since a claim on the prefix would lose to
-C's more specific route, and answers each request with the node's own read
-of the path. It mirrors at most 64 paths. The claims hide C's route in the
+C's more specific route, and answers each request for that exact path with
+the node's own read of it. A claim covers the paths beneath it too, so the
+driver refuses a request for any of those: each would take one of the
+node's read claims for C, and a member at the site could otherwise use
+them all up. It mirrors at most 64 paths. The claims hide C's route in the
 ingress's own table, so every few seconds the driver asks the route's link
 whether it still serves each path. Only a refusal withdraws a claim, and a
 route that comes back announces the same claim again, so readers keep their
@@ -107,7 +113,10 @@ path, probing it with the same backoff as any read of a covered path, up to
 ## Gaps
 
 - No stall detection: a read over an ingress that is announced but sends
-  nothing stays there.
+  nothing, or sends it late, stays there, so a hostile ingress can stall
+  every remote member it serves. A read with `Via::Direct`, or a site rule
+  that refuses the ingress followed by `PeerGroup::recheck_sites`, gets
+  away from it.
 - While the link a path came over is down or slow, the ingress cannot ask
   about the path, so it keeps the claim, and reads of a path the member
   dropped fail until the link answers again.

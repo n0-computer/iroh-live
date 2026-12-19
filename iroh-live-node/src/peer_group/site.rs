@@ -132,7 +132,8 @@ impl<'a> LinkView<'a> {
 ///
 /// - True means this node accepts `peer`'s copies of the remote broadcasts
 ///   its plan assigns to `peer`, and serves `peer` the ones it pulls. `peer`
-///   can then withhold, alter or invent broadcasts at those paths.
+///   can then withhold, alter or invent broadcasts at those paths, and can
+///   choose its endpoint id so that the plan assigns it any remote member.
 /// - The answer must rest on this node's own observation of the connection or
 ///   the application's records of `peer`'s endpoint id, never on what `peer`
 ///   says about itself, its hint included.
@@ -142,7 +143,8 @@ impl<'a> LinkView<'a> {
 /// - False is always safe: the node reads from the owners.
 ///
 /// The node calls the rule synchronously, so it must be cheap and must not
-/// block or call back into the node. It asks again when addresses, members,
+/// block or call back into the node. A panic in the rule ends site
+/// forwarding for the peer group and withdraws its grants. It asks again when addresses, members,
 /// hints or connection paths change, and on
 /// [`PeerGroup::recheck_sites`](super::PeerGroup::recheck_sites).
 ///

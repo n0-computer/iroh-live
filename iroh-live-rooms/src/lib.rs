@@ -83,7 +83,11 @@
 //! A room joined with [`JoinOptions::with_site_forwarding`] also reads a
 //! remote member through the member at its own site that pulls that
 //! member's broadcasts, so the broadcasts cross the site's uplink once. That
-//! member can withhold or alter what it forwards, so turn site forwarding on
+//! member, the site's ingress, serves the remote member's media, chat and
+//! values in its place, and can withhold, alter or invent them. Any member
+//! at the site can make itself the ingress for any remote member by choosing
+//! its key, so with the default rule anyone on the same network who holds
+//! the ticket can stand in for every remote member. Turn site forwarding on
 //! only where the members at a site trust each other.
 //!
 //! A member can end a broadcast and publish it again, or briefly drop this

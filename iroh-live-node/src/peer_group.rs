@@ -66,9 +66,16 @@ impl PeerGroupOptions {
     /// on the plan once the application carries each member's
     /// [`local_hint`](PeerGroup::local_hint) to the others.
     ///
-    /// An ingress can withhold or alter what it forwards, so turn this on only
-    /// where the members the rule admits are trusted with that. A member with
-    /// site forwarding off reads every member directly.
+    /// The site's ingress for a remote member serves that member's broadcasts
+    /// in its place, and can withhold, stall or alter them. Any member the
+    /// rule admits can make itself the ingress for any remote member by
+    /// choosing its endpoint id, so turn this on only where every member the
+    /// rule admits, with [`DirectLan`] anyone on the same network, is trusted
+    /// with that. A reader that a remote member drops from its own list keeps
+    /// reading it through its site's ingress while the ingress lists the
+    /// reader. A member with site forwarding off reads every member directly,
+    /// but the members at its site that have it on may read it through their
+    /// ingress.
     #[must_use]
     pub fn with_site_forwarding(mut self, site_forwarding: bool) -> Self {
         self.site_forwarding = site_forwarding;
@@ -117,17 +124,20 @@ pub struct SiteView {
 /// [`set_members`](Self::set_members) sets its members. Each member may read
 /// everything under the root, and publish at its spot,
 /// `rooms/abc/<its id>/...`. No other peer may publish under the root,
-/// whatever the node's policy grants or a read claims.
-/// [`publish`](Self::publish) publishes a broadcast of this node to the
-/// members only.
+/// whatever the node's policy grants or a read claims, except the site's
+/// ingress with site forwarding on, at the spots of the remote members this
+/// node reads through it. [`publish`](Self::publish) publishes a broadcast
+/// of this node to the members only.
 ///
 /// Each member's node creates its own peer group with the same root and
 /// member list. A node trusts the member list it is given, and does not
 /// check it with the other members.
 ///
 /// [`Node::subscribe`] reads a member's path only over the member's own
-/// session, or over the session of a media relay
-/// [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the root. A
+/// session, over the session of a media relay
+/// [trusted](crate::MediaRelayConfig::with_trusted_prefix) for the root, or,
+/// with site forwarding on, over the session of the site's ingress for the
+/// member. A
 /// trusted media relay is also offered this node's publications for the peer
 /// group, so it can fan them out to a large group.
 ///

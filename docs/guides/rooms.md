@@ -174,10 +174,13 @@ directly.
 
 `Room::subscribe(peer, name)` dials the member if needed, and reads the
 broadcast over the session with that member, or with a trusted media relay
-(see [Limits](#limits)), so no other peer can stand in for it. It waits
-until the room state lists the peer and the member announces the name, so
-bound the wait with a timeout. Leaving the room revokes the members' room
-paths on this node, which ends the subscriptions.
+(see [Limits](#limits)), so no other peer can stand in for it. The one
+exception is site forwarding, where the member at this node's site that
+pulls the remote member's broadcasts serves them, chat and values included,
+and so can alter them. It waits until the room state lists the peer and
+the member announces the name, so bound the wait with a timeout. Leaving
+the room revokes the members' room paths on this node, which ends the
+subscriptions.
 
 `Room::subscriptions(peer, name)` subscribes to one member's broadcast, and
 again after each end of the subscription while the member lists the name,
