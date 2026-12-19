@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use iroh::{EndpointAddr, EndpointId, endpoint::PathEventStream};
+use iroh::{EndpointAddr, EndpointId, TransportAddr, endpoint::PathEventStream};
 use moq_ext_access::PeerGroupId;
 use moq_net::{
     Path,
@@ -447,11 +447,37 @@ fn carried(
     trusted.then_some(link)
 }
 
-/// Returns the open session with `peer`, the newest if there are several.
-fn open_session(sessions: &[Session], peer: EndpointId) -> Option<&Session> {
-    sessions
+/// Returns the remote address of the path iroh sends to `peer` on now, and watches each open session's paths in `watched`.
+///
+/// Two peers that dial each other at once hold two sessions. iroh selects
+/// one path per peer and marks it only on the connections that have that
+/// path, and only the dialing side opens a path, so one of the two
+/// connections may never show a selected path. Hence any open session
+/// counts, the newest first.
+fn selected_path(
+    sessions: &[Session],
+    peer: EndpointId,
+    watched: &mut Vec<PathEventStream>,
+) -> Option<TransportAddr> {
+    let mut selected = None;
+    let open = sessions
         .iter()
-        .rfind(|session| session.peer() == peer && !session.is_closing())
+        .rev()
+        .filter(|session| session.peer() == peer && !session.is_closing());
+    for session in open {
+        let connection = session.connection();
+        // Subscribed before the paths are read, so a switch in between
+        // still wakes the driver.
+        watched.push(connection.path_events());
+        if selected.is_none() {
+            let paths = connection.paths();
+            selected = paths
+                .iter()
+                .find(|path| path.is_selected())
+                .map(|path| path.remote_addr().clone());
+        }
+    }
+    selected
 }
 
 /// Returns the paths of `paths` whose link refuses them now.
@@ -596,15 +622,7 @@ fn recompute(
     let mut watched = Vec::new();
     let mut admitted = BTreeSet::new();
     for member in &site_members {
-        let selected = open_session(&sessions, *member).and_then(|session| {
-            let connection = session.connection();
-            // Subscribed before the paths are read, so a switch in between
-            // still wakes the driver.
-            watched.push(connection.path_events());
-            let paths = connection.paths();
-            let selected = paths.iter().find(|path| path.is_selected());
-            selected.map(|path| path.remote_addr().clone())
-        });
+        let selected = selected_path(&sessions, *member, &mut watched);
         if site
             .rule
             .shares_site(*member, &LinkView::new(selected.as_ref()), &ctx)
