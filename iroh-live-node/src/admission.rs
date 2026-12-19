@@ -210,8 +210,15 @@ async fn admit(
     Ok(())
 }
 
-/// How many sessions of one [`SessionSlots`] may wait for admission at once.
+/// How many sessions of one [`SessionSlots`] may wait for admission at once, at least.
 const PENDING: usize = 64;
+
+/// How many sessions of the total cap get one place past [`PENDING`].
+///
+/// A cap of 4,096, as a media relay's, gets 256 places, so a reconnect storm
+/// under a policy that takes a while to decide does not close the places of
+/// honest peers.
+const SESSIONS_PER_PLACE: usize = 16;
 
 /// How often a refusal at the caps warns at most; the others log at debug.
 const WARN_EVERY: Duration = Duration::from_secs(60);
@@ -292,13 +299,15 @@ fn oldest<'a>(places: impl Iterator<Item = (&'a u64, &'a Place)>) -> Option<u64>
 impl SessionSlots {
     /// Creates slots for `total` sessions, of which one peer may hold `per_peer`.
     ///
-    /// A cap of zero refuses every session once the policy admits it.
+    /// Sessions wait for admission in 64 places, or one for every 16 sessions
+    /// of a larger `total`. A cap of zero refuses every session once the
+    /// policy admits it.
     #[must_use]
     pub fn new(total: usize, per_peer: usize) -> Self {
         Self {
             total,
             per_peer,
-            places: PENDING,
+            places: PENDING.max(total / SESSIONS_PER_PLACE),
             held: Default::default(),
         }
     }
@@ -308,13 +317,14 @@ impl SessionSlots {
     /// Take it before the MoQ handshake, mark it with
     /// [`mark_deciding`](SessionSlot::mark_deciding) once the SETUP arrives,
     /// and hand it to [`admit`](Self::admit) once the policy admits the
-    /// session. A peer may stall its handshake until the timeout, so the 64
-    /// places are shared, and a peer takes no more than its share. When the
+    /// session. A peer may stall its handshake until the timeout, so the
+    /// places [`new`](Self::new) sets are shared, and a peer takes no more
+    /// than its share. When the
     /// pool or the peer's share is full, the oldest place still waiting for
     /// SETUP is closed with [`SessionError::TooManyRequests`] to make room, or
     /// the oldest under a decision when none waits, so connections that stall
     /// their handshake close each other. To close a place under decision, an
-    /// attacker must keep 64 sessions under decision at once: out of reach
+    /// attacker must keep every place under decision at once: out of reach
     /// while the policy answers at once, but not with one that takes a while,
     /// such as a remote decider.
     pub fn pending(&self, connection: &Connection) -> SessionSlot {
@@ -557,6 +567,14 @@ mod tests {
             .admit(first_place)
             .expect_err("the closed place gets no slot");
         let _slot = slots.admit(second_place).expect("a free slot");
+    }
+
+    /// The pool of pending places grows with a total cap past 1,024.
+    #[test]
+    fn the_pending_places_grow_with_a_large_cap() {
+        assert_eq!(SessionSlots::new(0, 8).places, 64);
+        assert_eq!(SessionSlots::new(256, 8).places, 64);
+        assert_eq!(SessionSlots::new(4_096, 8).places, 256);
     }
 
     /// A per-peer cap of zero leaves the pool of pending places bounded.

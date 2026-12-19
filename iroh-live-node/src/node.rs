@@ -256,12 +256,13 @@ impl NodeConfig {
     /// rate. A session counts once the policy admits it, and one past the cap
     /// is refused with
     /// [`SessionError::TooManyRequests`](moq_net::SessionError::TooManyRequests).
-    /// Until then it waits in one of 64 places of its own, which make room by
-    /// closing the oldest connection that has not sent its SETUP, see
-    /// [`SessionSlots::pending`]: peers the policy refuses, or that stall
-    /// their handshake, never keep an admitted peer out. A policy that takes a
-    /// while to decide narrows this, since peers that keep 64 decisions
-    /// running close the oldest of them. With a policy that admits everyone,
+    /// Until then it waits in one of 64 places of its own, or one for every
+    /// 16 sessions of a cap above 1,024, which make room by closing the oldest
+    /// connection that has not sent its SETUP, see [`SessionSlots::pending`]:
+    /// peers the policy refuses, or that stall their handshake, never keep an
+    /// admitted peer out. A policy that takes a while to decide narrows this,
+    /// since peers that keep every place under decision close the oldest of
+    /// them. With a policy that admits everyone,
     /// enough idle sessions fill the cap and keep new peers out until they
     /// leave. A cap of zero refuses every session.
     ///
