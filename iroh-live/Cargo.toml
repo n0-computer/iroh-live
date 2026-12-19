@@ -52,6 +52,8 @@ tracing-subscriber = "0.3.23"
 # ELF initialiser, before the test harness has spawned a thread.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ctor = "1.0"
+# The site forwarding lab runs its own relay, for address discovery.
+iroh-relay = { version = "1.7.0", features = ["server", "test-utils"] }
 patchbay = "0.8.0"
 
 [lints]

@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -28,7 +28,7 @@ use crate::{
     actor::{Actor, ActorMessage},
     admission,
     handshake::{self, SessionParts},
-    peer_group::PeerGroup,
+    peer_group::{PeerGroup, PeerGroupOptions},
     policy::{self, DynPolicy, Policy},
     reauth, relay, route,
     state::State,
@@ -850,7 +850,22 @@ impl Node {
         &self,
         root: impl TryInto<Path, Error: Into<moq_net::Error>>,
     ) -> Result<PeerGroup, Error> {
-        crate::peer_group::create(self, crate::error::to_path(root)?)
+        self.peer_group_with(root, PeerGroupOptions::default())
+    }
+
+    /// Creates the peer group whose paths lie under `root`, with `options`.
+    ///
+    /// # Errors
+    ///
+    /// As [`peer_group`](Self::peer_group), and
+    /// [`Error::MediaRelayRoleSiteForwarding`] for site forwarding on a node
+    /// in the [media relay role](NodeConfig::with_media_relay_role).
+    pub fn peer_group_with(
+        &self,
+        root: impl TryInto<Path, Error: Into<moq_net::Error>>,
+        options: PeerGroupOptions,
+    ) -> Result<PeerGroup, Error> {
+        crate::peer_group::create(self, crate::error::to_path(root)?, options)
     }
 
     /// Returns the open direct sessions, dialed and accepted, as they change.
@@ -967,6 +982,21 @@ impl Node {
                 break;
             }
         }
+    }
+}
+
+impl Node {
+    /// Returns weak handles to the node's parts, for tasks the node must not keep alive.
+    pub(crate) fn weak(shared: &Arc<Shared>, tasks: &Weak<Tasks>) -> (Weak<Shared>, Weak<Tasks>) {
+        (Arc::downgrade(shared), tasks.clone())
+    }
+
+    /// Returns the node of [`weak`](Self::weak)'s handles, while it lives.
+    pub(crate) fn upgrade((shared, tasks): &(Weak<Shared>, Weak<Tasks>)) -> Option<Self> {
+        Some(Self {
+            shared: shared.upgrade()?,
+            tasks: tasks.upgrade()?,
+        })
     }
 }
 

@@ -59,6 +59,9 @@ const MAX_REPROBE_PAUSE: Duration = Duration::from_secs(30);
 /// How long a read waits for a trusted media relay after the publisher could not serve it.
 const RELAY_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a read under a peer group's root waits for its site's ingress before it reads the owner.
+const INGRESS_GRACE: Duration = Duration::from_secs(5);
+
 /// Which carriers may bring a read's broadcast: the publisher's own sessions, media relays, or both.
 ///
 /// Set with [`SubscribeBuilder::via`]. A read's publisher is the owner of the
@@ -101,7 +104,10 @@ pub enum Via {
     /// the route table and moves to a new broadcast that replaces the old
     /// one, such as after the publisher restarts. Elsewhere it reads over
     /// sessions, and waits a few seconds for a trusted media relay if the
-    /// publisher cannot serve the path.
+    /// publisher cannot serve the path. With
+    /// [site forwarding](crate::site::PeerGroupOptions::with_site_forwarding)
+    /// a read of a member reads over the site's ingress for the member
+    /// first, and moves to it once there is one.
     #[default]
     Any,
     /// Only the publisher's own sessions with this node.
@@ -420,7 +426,10 @@ pub(crate) fn spawn_table(config: origin::Config) -> (origin::Producer, AbortOnD
 /// Returns the routes `table` announces at `path` and beneath it.
 ///
 /// A caller after `path` alone skips the routes beneath it.
-fn routes_under(table: &origin::Consumer, path: &Path) -> Result<origin::Routes, moq_net::Error> {
+pub(crate) fn routes_under(
+    table: &origin::Consumer,
+    path: &Path,
+) -> Result<origin::Routes, moq_net::Error> {
     let prefix = path
         .as_str()
         .parse::<Prefix>()
@@ -487,6 +496,17 @@ impl Mode {
             Self::Local => Relays::None,
             Self::Sessions { relays, .. } => relays,
         }
+    }
+
+    /// Reports whether the site's ingress for the path's owner may carry the read.
+    fn ingress(self) -> bool {
+        matches!(
+            self,
+            Self::Sessions {
+                peer: Some(_),
+                relays: Relays::Trusted
+            }
+        )
     }
 }
 
@@ -834,6 +854,8 @@ enum Wake {
     NextSession,
     /// Ends the read at once, for the given reason.
     End(&'static str),
+    /// Moves the read to the site's ingress for the path's owner, which serves it over this link.
+    Ingress(EndpointId, LinkId, broadcast::Consumer),
     /// Probes the peer, to learn whether it still serves the path.
     Probe,
     /// Keeps reading.
@@ -846,7 +868,9 @@ enum Wake {
 /// path, and, where a peer group lives, when the member that `link` reads
 /// from leaves it, since a search for another session would revive the read
 /// if the member were listed again. A direct link that may no longer serve
-/// the path, or a link that is gone, lets the read move to another session.
+/// the path, or a link that is gone, lets the read move to another session,
+/// as does the site's ingress once the plan moves the owner, still a member,
+/// off it.
 fn check_link(shared: &Weak<Shared>, link: LinkId, path: &Path, read: &Read) -> Wake {
     let Some(shared) = shared.upgrade() else {
         return Wake::NextSession;
@@ -855,9 +879,20 @@ fn check_link(shared: &Weak<Shared>, link: LinkId, path: &Path, read: &Read) -> 
     if state.may_serve(link, path, read.mode.relays()) {
         return Wake::Nothing;
     }
-    match state.links.get(&link).map(LinkEntry::kind) {
-        Some(crate::LinkKind::Relay) => Wake::End("the media relay may no longer serve the path"),
-        Some(crate::LinkKind::Direct) if state.peer_group_at(path).is_some() => {
+    let owner = read.mode.publisher();
+    match state.links.get(&link) {
+        Some(entry) if entry.kind() == crate::LinkKind::Relay => {
+            Wake::End("the media relay may no longer serve the path")
+        }
+        // Where a peer group lives, the read ends with the owner's own
+        // session, or once the owner leaves. A site's ingress that the plan
+        // moved off the owner falls through, so the read moves on.
+        Some(entry)
+            if state.peer_group_at(path).is_some_and(|(_, group)| {
+                entry.peer().copied() == owner
+                    || !owner.is_some_and(|owner| group.members.contains(&owner))
+            }) =>
+        {
             Wake::End("the member left the peer group")
         }
         // A removed relay link lands here too, which is harmless: removing it
@@ -890,8 +925,10 @@ fn end_now(current: &watch::Sender<broadcast::Consumer>, ended: &CancellationTok
 /// nothing aborts a broadcast read over a media relay.
 ///
 /// When the serving session stops serving, [`next_session`] looks for
-/// another. However the read ends, [`Subscription::broadcast`] then returns a
-/// closed broadcast, since the one read last may still be open.
+/// another. While the site's plan names an ingress for the path's owner and
+/// another link serves the read, it waits for that ingress and moves the
+/// read to it. However the read ends, [`Subscription::broadcast`] then
+/// returns a closed broadcast, since the one read last may still be open.
 async fn read_pinned(
     path: Path,
     origin: origin::Consumer,
@@ -911,9 +948,30 @@ async fn read_pinned(
         };
         let mut routes = routes_under(&origin, &path).ok();
         let mut noted_unlisted = false;
-        loop {
+        // The ingress the read waits for, the last one that failed with when
+        // to try it again, and the one the read last moved to with when.
+        let mut to: Option<ToIngress> = None;
+        let mut failed: Option<(EndpointId, Instant, Duration)> = None;
+        let mut moved_to: Option<(EndpointId, Instant)> = None;
+        'serving: loop {
             let serving = current.borrow().clone();
             let serving_link = *link.lock().expect("poisoned");
+            let serving_peer = peer_of(&shared, serving_link);
+            // Leaving an ingress soon after moving to it backs off from it, so
+            // an ingress that serves and drops the path in turn cannot flap
+            // the read.
+            if let Some((ingress, since)) = moved_to
+                && serving_peer != Some(ingress)
+            {
+                moved_to = None;
+                failed = match since.elapsed() >= MAX_REPROBE_PAUSE {
+                    true => None,
+                    false => Some(next_failure(failed, ingress)),
+                };
+            }
+            // A read over an ingress never had a session with the owner, so
+            // it may dial the owner once.
+            let over_ingress = serving_peer.is_some_and(|peer| Some(peer) != read.mode.publisher());
             // The read that found this broadcast asked the peer just now.
             let mut probed = Instant::now();
             let mut probe: Option<Instant> = None;
@@ -925,6 +983,16 @@ async fn read_pinned(
                     Wake::End(reason) => {
                         info!(%path, link = %serving_link, reason, "ending the read");
                         break 'read;
+                    }
+                    Wake::Ingress(ingress, next_link, next) => {
+                        if matches!(check_link(&shared, next_link, &path, &read), Wake::Nothing) {
+                            debug!(%path, from = %serving_link, to = %next_link, "the site's ingress serves the path, moving to it");
+                            *link.lock().expect("poisoned") = next_link;
+                            current.send_replace(next);
+                            moved_to = Some((ingress, Instant::now()));
+                            continue 'serving;
+                        }
+                        debug!(%path, link = %next_link, "the site's ingress may no longer serve the path");
                     }
                     Wake::Probe => {
                         probe = None;
@@ -944,6 +1012,32 @@ async fn read_pinned(
                     }
                     Wake::Nothing => {}
                 }
+                let wanted = wanted_ingress(&shared, serving_peer, &path, &read);
+                if to.as_ref().map(|to| to.ingress) != wanted {
+                    to = None;
+                }
+                let retry_at = match (wanted, failed) {
+                    (Some(ingress), Some((last, at, _))) if last == ingress => Some(at),
+                    _ => None,
+                };
+                if let Some(ingress) = wanted
+                    && to.is_none()
+                    && retry_at.is_none_or(|at| at <= Instant::now())
+                {
+                    debug!(%path, ingress = %ingress.fmt_short(), "waiting for the site's ingress to serve the path");
+                    to = Some(ToIngress {
+                        ingress,
+                        found: Box::pin(through(shared.clone(), ingress, path.clone())),
+                    });
+                }
+                let waiting = to.is_some();
+                let moved = async {
+                    match to.as_mut() {
+                        Some(to) => (to.ingress, (&mut to.found).await),
+                        None => std::future::pending().await,
+                    }
+                };
+                let retry = retry_at.filter(|_| !waiting);
                 let changed = async {
                     match routes.as_mut() {
                         Some(routes) => routes.next().await,
@@ -957,6 +1051,19 @@ async fn read_pinned(
                         Ok(()) => check_link(&shared, serving_link, &path, &read),
                         Err(_) => Wake::NextSession,
                     },
+                    (ingress, moved) = moved, if waiting => {
+                        to = None;
+                        match moved {
+                            Ok((next_link, next)) => Wake::Ingress(ingress, next_link, next),
+                            Err(err) => {
+                                let failure = next_failure(failed, ingress);
+                                debug!(%path, ingress = %ingress.fmt_short(), error = %err, next = ?failure.2, "the site's ingress cannot serve the path yet");
+                                failed = Some(failure);
+                                Wake::Nothing
+                            }
+                        }
+                    },
+                    () = tokio::time::sleep_until(retry.unwrap_or_else(Instant::now)), if retry.is_some() => Wake::Nothing,
                     event = changed => match event {
                         // Any link may announce at the path, so a route change
                         // only schedules a probe of the peer.
@@ -975,7 +1082,9 @@ async fn read_pinned(
                 };
             }
             tokio::time::sleep(REASK_PAUSE).await;
-            let Some((next_link, next)) = next_session(&shared, &origin, &path, &read).await else {
+            let dial = read.redial || over_ingress;
+            let Some((next_link, next)) = next_session(&shared, &origin, &path, &read, dial).await
+            else {
                 break 'read;
             };
             // The link may have lost its right to serve the path while the next session was read.
@@ -1007,18 +1116,26 @@ async fn read_pinned(
 
 /// Finds another session that `read` allows and that serves `path`, and its broadcast.
 ///
-/// Tries an open session with the publisher first, then the sessions of
-/// media relays that may serve the path. Last, if `read` redials and no
-/// session with the publisher was open, it dials the publisher once. Each
-/// try has two [`REPROBE_PAUSE`]s to serve the path.
+/// Tries the site's ingress for the path's owner first, then an open
+/// session with the publisher, then the sessions of media relays that may
+/// serve the path. Last, with `dial` and no session with the publisher open,
+/// it dials the publisher once. Each try has two [`REPROBE_PAUSE`]s to serve
+/// the path.
 async fn next_session(
-    shared: &Weak<Shared>,
+    weak: &Weak<Shared>,
     view: &origin::Consumer,
     path: &Path,
     read: &Read,
+    dial: bool,
 ) -> Option<(LinkId, broadcast::Consumer)> {
-    let shared = shared.upgrade()?;
+    let shared = weak.upgrade()?;
     let within = 2 * REPROBE_PAUSE;
+    if let Some(ingress) = ingress_for(&shared, path, read)
+        && let Ok(Ok(found)) =
+            tokio::time::timeout(within, through(weak.clone(), ingress, path.clone())).await
+    {
+        return Some(found);
+    }
     let open = read.mode.publisher().and_then(|peer| {
         shared
             .sessions
@@ -1038,10 +1155,7 @@ async fn next_session(
     {
         return Some(found);
     }
-    let peer = read
-        .mode
-        .publisher()
-        .filter(|_| read.redial && open.is_none())?;
+    let peer = read.mode.publisher().filter(|_| dial && open.is_none())?;
     debug!(peer = %peer.fmt_short(), "no session with the publisher is left, redialing");
     let session = match shared.connect(peer.into(), Default::default()).await {
         Ok(session) => session,
@@ -1054,6 +1168,73 @@ async fn next_session(
         Ok(Ok(broadcast)) => Some((session.inner.link, broadcast)),
         _ => None,
     }
+}
+
+/// A wait for the site's ingress to serve a read's path, while another link serves it.
+struct ToIngress {
+    ingress: EndpointId,
+    found: BoxFuture<Result<(LinkId, broadcast::Consumer), Error>>,
+}
+
+/// Returns the peer of direct link `link`, or `None` for a media relay or a link that went.
+fn peer_of(shared: &Weak<Shared>, link: LinkId) -> Option<EndpointId> {
+    let shared = shared.upgrade()?;
+    let state = shared.state.lock().expect("poisoned");
+    state.links.get(&link)?.peer().copied()
+}
+
+/// Returns the site's ingress for `path`'s owner if `read` may move to it, unless `serving` is that ingress.
+fn wanted_ingress(
+    shared: &Weak<Shared>,
+    serving: Option<EndpointId>,
+    path: &Path,
+    read: &Read,
+) -> Option<EndpointId> {
+    let ingress = ingress_for(&*shared.upgrade()?, path, read)?;
+    (serving != Some(ingress)).then_some(ingress)
+}
+
+/// Returns the site's ingress for `path`'s owner, if `read` may read through it.
+fn ingress_for(shared: &Shared, path: &Path, read: &Read) -> Option<EndpointId> {
+    let state = shared.state.lock().expect("poisoned");
+    read.mode
+        .ingress()
+        .then(|| state.site_ingress_for(path))
+        .flatten()
+}
+
+/// Returns `ingress` with its next retry time and pause after it failed once more.
+///
+/// The pause doubles from [`REPROBE_PAUSE`] up to [`MAX_REPROBE_PAUSE`]
+/// while the same ingress keeps failing.
+fn next_failure(
+    failed: Option<(EndpointId, Instant, Duration)>,
+    ingress: EndpointId,
+) -> (EndpointId, Instant, Duration) {
+    let pause = match failed {
+        Some((last, _, pause)) if last == ingress => (pause * 2).min(MAX_REPROBE_PAUSE),
+        _ => REPROBE_PAUSE,
+    };
+    (ingress, Instant::now() + pause, pause)
+}
+
+/// Reads `path` over the session with `ingress`, the member of this node's site that pulls the path's owner, dialing it if needed.
+///
+/// The session's grant lets `ingress` publish the path only while this
+/// node's plan names it, so a read the plan no longer backs fails with
+/// [`Error::NotGranted`]. [`Session::read`] waits until the ingress serves
+/// the path. Holds the node only while dialing.
+async fn through(
+    shared: Weak<Shared>,
+    ingress: EndpointId,
+    path: Path,
+) -> Result<(LinkId, broadcast::Consumer), Error> {
+    let session = match shared.upgrade() {
+        Some(shared) => shared.connect(ingress.into(), Default::default()).await?,
+        None => return Err(e!(Error::ShutDown)),
+    };
+    let broadcast = session.read(&path).await?;
+    Ok((session.inner.link, broadcast))
 }
 
 /// Waits until a media relay that may serve `path` serves it, and returns its link and broadcast.
@@ -1209,7 +1390,7 @@ async fn peer_serves(broadcast: &broadcast::Consumer) -> Result<Serves, moq_net:
 }
 
 /// Returns the route an event leaves covering the prefix, or `None` once no route does.
-fn live_route(event: &RouteEvent) -> Option<&moq_net::announce::Announce> {
+pub(crate) fn live_route(event: &RouteEvent) -> Option<&moq_net::announce::Announce> {
     match event.kind {
         RouteKind::Start | RouteKind::Update | RouteKind::Restart => Some(&event.announce),
         RouteKind::End | RouteKind::Offline => None,
@@ -1364,7 +1545,9 @@ async fn from_table(
 
 /// Reads `path` over `peer`'s session or a media relay's that `relays` allows, for [`Mode::Sessions`].
 ///
-/// With both a peer and media relays, this reads over whichever session
+/// With a peer and trusted media relays, this first waits [`INGRESS_GRACE`]
+/// for the site's ingress for `peer` if the plan names one. Then, with both
+/// a peer and media relays, it reads over whichever session
 /// serves first, and waits up to [`RELAY_GRACE`] for a media relay if the
 /// peer cannot serve the path. Fails with [`Error::NoRoute`] when neither
 /// may serve. With `session`, the peer's read goes over that session and
@@ -1378,6 +1561,26 @@ async fn over_sessions(
     session: Option<Session>,
 ) -> Result<(LinkId, broadcast::Consumer), Error> {
     let shared = &node.shared;
+    let ingress = match (peer, allowed, &session) {
+        (Some(_), Relays::Trusted, None) => shared
+            .state
+            .lock()
+            .expect("poisoned")
+            .site_ingress_for(path),
+        _ => None,
+    };
+    if let Some(ingress) = ingress {
+        let read = through(Arc::downgrade(shared), ingress, path.clone());
+        match tokio::time::timeout(INGRESS_GRACE, read).await {
+            Ok(Ok(found)) => return Ok(found),
+            Ok(Err(err)) => {
+                info!(%path, ingress = %ingress.fmt_short(), error = %err, "the site's ingress cannot serve the path, reading the owner");
+            }
+            Err(_) => {
+                info!(%path, ingress = %ingress.fmt_short(), "the site's ingress did not serve the path in time, reading the owner");
+            }
+        }
+    }
     // Only a media relay attached now counts for the first broadcast. The
     // read's mode keeps its relays, so a media relay attached later may still
     // take the read over once the peer's sessions no longer serve it.

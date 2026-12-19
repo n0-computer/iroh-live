@@ -123,8 +123,10 @@
 //! - A read that names its publisher, which every read of a spot does, takes
 //!   only the publisher's own sessions and the media relays
 //!   [trusted](MediaRelayConfig::with_trusted_prefix) for its path, `live` by
-//!   default. Trust a media relay for a peer area only if it declares that
-//!   area too, as `iroh-live-relay` does for `live` and `rooms`.
+//!   default, and for a peer group member with site forwarding on, the
+//!   site's ingress for that member (see below). Trust a media relay for a
+//!   peer area only if it declares that area too, as `iroh-live-relay` does
+//!   for `live` and `rooms`.
 //!
 //! A reader that trusts no media relay subscribes with [`Via::Direct`]. A
 //! read without a publisher, of a path outside every peer area without
@@ -134,7 +136,10 @@
 //! Where a [peer group](PeerGroup) lives on a group's peer area, such as a
 //! room's `rooms/<room id>`, only its members keep their spots there,
 //! whatever the policy grants, and a read of a member's path takes the
-//! member's own session or a media relay trusted for the area.
+//! member's own session or a media relay trusted for the area. With
+//! [site forwarding](site::PeerGroupOptions::with_site_forwarding) on, it
+//! may also take the site's ingress for the member, which can alter what it
+//! serves.
 //!
 //! Every link runs a connection monitor. [`Subscription::serving_link`]
 //! returns the link that serves a subscription, with its latest
@@ -177,6 +182,15 @@ mod reauth;
 mod relay;
 mod route;
 mod session;
+pub mod site {
+    //! Site forwarding in a [peer group](crate::PeerGroup), where one member per site pulls each remote member's broadcasts and serves them to the others.
+    //!
+    //! Site forwarding is experimental, and [`PeerGroupOptions::with_site_forwarding`] turns it on.
+
+    pub use crate::peer_group::{
+        DirectLan, HintError, LinkView, PeerGroupOptions, SiteContext, SiteId, SiteRule, SiteView,
+    };
+}
 mod state;
 #[cfg(feature = "test-util")]
 pub mod test_util;

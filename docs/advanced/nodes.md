@@ -115,7 +115,10 @@ path, such as `<peer>` in `live/<peer>/cam`. Outside every peer area,
 
 A read with a publisher takes the publisher's own sessions and the media
 relays the node trusts for the path: `live` by default, and the prefixes
-`MediaRelayConfig::with_trusted_prefix` names. It never takes an untrusted
+`MediaRelayConfig::with_trusted_prefix` names. Where a peer group has site
+forwarding on, a read of a member's spot also takes the site's ingress for
+that member, which can alter what it serves, see
+[Trust](../concepts/peer-groups.md#trust). It never takes an untrusted
 media relay. Only `Via::Direct` proves who published the broadcast. Over a
 media relay, the media relay vouches for it: iroh-live-relay keeps each
 client to its spots, and a plain moq-relay does not. `.via(..)` picks the
@@ -123,7 +126,7 @@ carriers:
 
 | `Via` | Effect |
 |---|---|
-| `Via::Any` (default) | In a spot of an ungrouped peer area, such as `live/<peer>/cam`, and without a publisher, follows the route table (below). Otherwise, for `.from` and ticket reads outside the peer areas and every read in a group's peer area, reads over the publisher's session or a trusted media relay's, whichever serves first |
+| `Via::Any` (default) | In a spot of an ungrouped peer area, such as `live/<peer>/cam`, and without a publisher, follows the route table (below). Otherwise, for `.from` and ticket reads outside the peer areas and every read in a group's peer area, reads over the publisher's session or a trusted media relay's, whichever serves first, and with site forwarding on tries the site's ingress for the publisher before both |
 | `Via::Direct` | Only the publisher's own sessions with this node |
 | `Via::Relays` | Never dials the publisher, and claims nothing. Reads over a media relay trusted for the path, or, for a read without a publisher, any attached media relay outside groups' peer areas and the ungrouped peer areas and reserved prefixes it is not trusted for |
 
