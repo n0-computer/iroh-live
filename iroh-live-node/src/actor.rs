@@ -17,7 +17,7 @@ use tokio::{
 use tracing::{Instrument, debug, error, info, info_span, warn};
 
 use crate::{
-    ConnectOpts, Error, Grant, LinkId, Session,
+    ConnectOpts, Error, Grant, LinkId, Session, SessionSlot,
     admission::decide,
     handshake::{SessionParts, dial_session, node_id},
     link::{self, LatestSample},
@@ -391,7 +391,8 @@ impl Actor {
     }
 
     /// Starts running an established session and makes it reachable.
-    fn register(&mut self, parts: SessionParts) -> Session {
+    fn register(&mut self, mut parts: SessionParts) -> Session {
+        let slot = parts.slot.take();
         let (session, driver) = self.add_link(parts);
         self.add_peer_session(&session);
         let inner = &session.inner;
@@ -401,7 +402,7 @@ impl Actor {
             direction = ?inner.direction,
             "session started",
         );
-        self.spawn_session(session.clone(), driver);
+        self.spawn_session(session.clone(), driver, slot);
         session
     }
 
@@ -420,6 +421,7 @@ impl Actor {
             moq,
             driver,
             auth,
+            slot: _,
         } = parts;
         let latest_sample = LatestSample::default();
         let hop = node_id(&peer);
@@ -493,7 +495,15 @@ impl Actor {
     }
 
     /// Spawns the task that runs `session` until it ends or the node shuts down.
-    fn spawn_session(&mut self, session: Session, driver: moq_net::Driver) {
+    ///
+    /// The task holds an accepted session's `slot`, so a session that ends or
+    /// aborts frees it.
+    fn spawn_session(
+        &mut self,
+        session: Session,
+        driver: moq_net::Driver,
+        slot: Option<SessionSlot>,
+    ) {
         let SessionInner {
             link,
             peer,
@@ -528,6 +538,7 @@ impl Actor {
                     }
                 };
                 drop(session);
+                drop(slot);
                 err
             }
             .instrument(info_span!("session", peer = %peer.fmt_short(), %link)),

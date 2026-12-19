@@ -13,7 +13,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, RouterBuilder},
 };
 use iroh_live_node::{
-    BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest,
+    BroadcastTicket, DECIDE_TIMEOUT, Grant, SessionRequest, SessionSlot, SessionSlots,
     policy::{self, Event, PeerRequest},
 };
 use moq_auth::lease;
@@ -35,7 +35,7 @@ use crate::{
 /// whose grant bounds what the client publishes and reads. A rejection closes
 /// the session. At expiry the session gets a GOAWAY, so the client reconnects
 /// with a renewed token or is refused. moq-relay's limits and drain apply as
-/// to its own sessions.
+/// to its own sessions, and [`SessionSlots`] caps how many sessions it holds.
 #[derive(Clone, derive_more::Debug)]
 pub(crate) struct IrohSessions {
     #[debug(skip)]
@@ -46,6 +46,8 @@ pub(crate) struct IrohSessions {
     /// Pulls the broadcasts that sessions name by ticket.
     pulls: Pulls,
     access: Access,
+    /// The slots of the sessions this handler holds.
+    slots: SessionSlots,
     /// Cancelled when the router shuts down or the relay drops, closing every session.
     shutdown: CancellationToken,
 }
@@ -55,13 +57,21 @@ impl IrohSessions {
     ///
     /// A session that names a ticket pulls it if `access` lets it, and is
     /// refused if it may not read the ticket's path or would exceed the
-    /// [`Limits`](crate::pull::Limits).
-    pub(crate) fn new(cluster: Cluster, auth: Auth, pulls: Pulls, access: Access) -> Self {
+    /// [`Limits`](crate::pull::Limits). A session the policy admits past the
+    /// caps of `slots` is refused.
+    pub(crate) fn new(
+        cluster: Cluster,
+        auth: Auth,
+        pulls: Pulls,
+        access: Access,
+        slots: SessionSlots,
+    ) -> Self {
         Self {
             cluster,
             auth,
             pulls,
             access,
+            slots,
             shutdown: CancellationToken::new(),
         }
     }
@@ -81,16 +91,29 @@ impl IrohSessions {
 
     /// Runs one session until it closes or the media relay shuts down.
     async fn serve(&self, connection: Connection) -> Result<(), AcceptError> {
-        // A stopped relay drops a session it was admitting, with its pull.
+        let pending = self.slots.pending(&connection);
+        let closed = connection.weak_handle().closed();
+        // A stopped relay drops a session it was admitting, with its pull, and
+        // a client that leaves frees its place at once.
         let admitted = tokio::select! {
             biased;
             () = self.shutdown.cancelled() => {
                 debug!("the relay stopped, refusing an iroh client");
                 return Err(AcceptError::from_err(moq_net::Error::from(SessionError::Cancel)));
             }
-            admitted = self.admit(connection) => admitted?,
+            _ = closed => {
+                debug!("the iroh client left during its admission");
+                return Ok(());
+            }
+            admitted = self.admit(connection, pending) => admitted?,
+        };
+        // No error at the caps, unlike a policy rejection: any client the
+        // policy admits can cause one, and the router would warn for each.
+        let Some(admitted) = admitted else {
+            return Ok(());
         };
         let Admitted {
+            slot: _slot,
             handshake,
             scoped,
             lease,
@@ -111,7 +134,14 @@ impl IrohSessions {
     }
 
     /// Decides an iroh client's session and scopes it to the grant.
-    async fn admit(&self, connection: Connection) -> Result<Admitted, AcceptError> {
+    ///
+    /// Holds the `pending` place until the caps answer, and returns `None`
+    /// for a session refused at them.
+    async fn admit(
+        &self,
+        connection: Connection,
+        pending: SessionSlot,
+    ) -> Result<Option<Admitted>, AcceptError> {
         let peer = connection.remote_id();
         let transport =
             moq_transport_iroh::Transport::new(connection).map_err(AcceptError::from_err)?;
@@ -122,6 +152,7 @@ impl IrohSessions {
         .await
         .map_err(|_| AcceptError::from_err(moq_net::Error::Timeout))?
         .map_err(AcceptError::from_err)?;
+        pending.mark_deciding();
         // Logged without the query: a token rides it as `?jwt=`.
         let session = SessionRequest::from_handshake(&handshake);
         let path = session.path().to_owned();
@@ -181,6 +212,13 @@ impl IrohSessions {
                 );
                 handshake.close(rejection.code().clone().into());
                 return Err(AcceptError::from_err(rejection));
+            }
+        };
+        let slot = match self.slots.admit(pending) {
+            Ok(slot) => slot,
+            Err(rejection) => {
+                handshake.close(rejection.code().clone().into());
+                return Ok(None);
             }
         };
         // A session that presents a credential ends at `--max-session` from now.
@@ -244,7 +282,8 @@ impl IrohSessions {
         let pull_expires = pull.as_ref().and_then(|pull| pull.expires);
         let expires = earliest(expires, pull_expires);
         info!(%path, publish = ?leased.publish.path, subscribe = ?leased.subscribe.path, reads_ticket, ?expires, bounded = start.is_some(), "iroh client admitted");
-        Ok(Admitted {
+        Ok(Some(Admitted {
+            slot,
             handshake,
             scoped,
             lease,
@@ -257,7 +296,7 @@ impl IrohSessions {
             recheck,
             access_changes,
             pull,
-        })
+        }))
     }
 
     /// Asks the session policy about `request` within the decide timeout.
@@ -517,6 +556,8 @@ fn earliest(a: Option<SystemTime>, b: Option<SystemTime>) -> Option<SystemTime> 
 
 /// An iroh client's session as admitted, before moq-relay answers its handshake.
 struct Admitted {
+    /// The session's slot, held until it ends.
+    slot: SessionSlot,
     handshake: moq_net::server::Handshake,
     /// The session's origins and limits, scoped to its lease.
     scoped: moq_relay::cluster::Admitted,

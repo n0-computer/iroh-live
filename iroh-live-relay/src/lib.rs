@@ -165,6 +165,29 @@ pub struct Config {
     #[arg(skip)]
     pub pull_limits: PullLimits,
 
+    /// The most iroh client sessions the media relay holds at once, 4,096 by default.
+    ///
+    /// An iroh identity costs nothing, so this cap, not the per-peer one,
+    /// bounds how many sessions iroh clients hold together. It bounds the
+    /// count, not memory: each session may hold up to moq-relay's client
+    /// limits, and its connection up to 16 MiB that QUIC received but the
+    /// media relay has not read yet, on an endpoint with
+    /// [`MoqPreset`](iroh_live_node::MoqPreset). A connection the media relay
+    /// closed, such as a refused one, keeps that data until QUIC drains it, up
+    /// to a minute later. It leaves out unidentified clients, which moq-relay
+    /// serves without a cap. A session counts once the policy admits it, and a
+    /// cap of zero refuses every session.
+    #[arg(skip = 4_096_usize)]
+    pub max_iroh_sessions: usize,
+
+    /// The most sessions the media relay holds at once with one iroh client, 8 by default.
+    ///
+    /// A session whose connection is closing no longer counts, so a client
+    /// that reconnects at once is admitted. A cap of zero refuses every
+    /// session.
+    #[arg(skip = 8_usize)]
+    pub max_iroh_sessions_per_peer: usize,
+
     /// Bounds how long a session may stay after its GOAWAY, at shutdown or when asked to reconnect.
     #[arg(long, value_name = "DURATION", default_value = "10s", value_parser = humantime::parse_duration)]
     pub drain_timeout: Duration,

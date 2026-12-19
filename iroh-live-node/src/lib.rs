@@ -198,7 +198,7 @@ pub use moq_transport_iroh::{ALPN, HANDSHAKE_TIMEOUT};
 #[cfg(feature = "mdns")]
 pub use self::endpoint::Mdns;
 pub use self::{
-    admission::{ConnectOpts, Grant, SessionRequest},
+    admission::{ConnectOpts, Grant, SessionRequest, SessionSlot, SessionSlots},
     crypto::{MinimalPreset, crypto_provider},
     endpoint::{EndpointConfig, EndpointError, load_or_create_secret_key},
     error::Error,
