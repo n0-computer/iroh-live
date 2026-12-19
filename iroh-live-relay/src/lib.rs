@@ -167,7 +167,10 @@ pub struct Config {
     /// The most iroh client sessions the media relay holds at once, 4,096 by default.
     ///
     /// An iroh identity costs nothing, so this cap, not the per-peer one,
-    /// bounds what iroh clients make the relay hold together.
+    /// bounds how many sessions iroh clients hold together. It bounds the
+    /// count, not memory, and leaves out unidentified clients, which
+    /// moq-relay serves without a cap. A session counts once the policy
+    /// admits it.
     #[arg(skip = 4_096_usize)]
     pub max_iroh_sessions: usize,
 
